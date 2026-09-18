@@ -1,0 +1,283 @@
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use flate2::read::GzDecoder;
+use tempfile::NamedTempFile;
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "asterion-vmm",
+    about = "Asterion's replaceable VM bootstrap backend"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Boot an ARM64 Linux kernel using Apple's Virtualization framework.
+    Boot {
+        /// Uncompressed Linux kernel or EFI-stub kernel image.
+        #[arg(long)]
+        kernel: PathBuf,
+
+        /// Optional initial RAM filesystem.
+        #[arg(long)]
+        initrd: Option<PathBuf>,
+
+        /// Kernel command line.
+        #[arg(long, default_value = "console=hvc0 rdinit=/bin/sh")]
+        command_line: String,
+
+        /// Virtual CPU count.
+        #[arg(long, default_value_t = 2)]
+        cpus: usize,
+
+        /// Guest memory in mebibytes.
+        #[arg(long, default_value_t = 1024)]
+        memory_mib: u64,
+
+        /// Validate the complete VM configuration without starting it.
+        #[arg(long)]
+        validate_only: bool,
+    },
+
+    /// Convert a distro kernel into the raw ARM64 Image expected by Apple.
+    PrepareKernel {
+        /// Raw Image or ARM64 EFI zboot wrapper.
+        #[arg(long)]
+        input: PathBuf,
+
+        /// New raw Image path. Existing files are not overwritten.
+        #[arg(long)]
+        output: PathBuf,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    match cli.command {
+        Command::Boot {
+            kernel,
+            initrd,
+            command_line,
+            cpus,
+            memory_mib,
+            validate_only,
+        } => {
+            validate_file(&kernel, "kernel")?;
+            validate_raw_arm64_kernel(&kernel)?;
+            if let Some(path) = &initrd {
+                validate_file(path, "initrd")?;
+            }
+            if cpus == 0 {
+                bail!("--cpus must be at least 1");
+            }
+            if memory_mib == 0 {
+                bail!("--memory-mib must be at least 1");
+            }
+
+            let boot = BootRequest {
+                kernel,
+                initrd,
+                command_line,
+                cpus,
+                memory_bytes: memory_mib
+                    .checked_mul(1024 * 1024)
+                    .context("--memory-mib is too large")?,
+                validate_only,
+            };
+            run(&boot)
+        }
+        Command::PrepareKernel { input, output } => {
+            validate_file(&input, "input kernel")?;
+            prepare_kernel(&input, &output)
+        }
+    }
+}
+
+#[derive(Debug)]
+struct BootRequest {
+    kernel: PathBuf,
+    initrd: Option<PathBuf>,
+    command_line: String,
+    cpus: usize,
+    memory_bytes: u64,
+    validate_only: bool,
+}
+
+fn validate_file(path: &Path, label: &str) -> Result<()> {
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("could not read {label} at {}", path.display()))?;
+    if !metadata.is_file() {
+        bail!("{label} is not a regular file: {}", path.display());
+    }
+    Ok(())
+}
+
+const ARM64_IMAGE_MAGIC_OFFSET: usize = 0x38;
+const ARM64_IMAGE_MAGIC: [u8; 4] = *b"ARMd";
+const ZBOOT_HEADER_LEN: usize = 32;
+
+fn validate_raw_arm64_kernel(path: &Path) -> Result<()> {
+    let mut header = [0_u8; 64];
+    File::open(path)
+        .with_context(|| format!("could not open kernel {}", path.display()))?
+        .read_exact(&mut header)
+        .with_context(|| format!("kernel is too short: {}", path.display()))?;
+
+    if header[ARM64_IMAGE_MAGIC_OFFSET..ARM64_IMAGE_MAGIC_OFFSET + 4] == ARM64_IMAGE_MAGIC {
+        return Ok(());
+    }
+    if parse_zboot_header(&header).is_some() {
+        bail!(
+            "kernel is an EFI zboot wrapper, not a raw ARM64 Image; run `asterion-vmm prepare-kernel --input {} --output <Image path>` first",
+            path.display()
+        );
+    }
+    bail!(
+        "kernel does not contain the ARM64 Image magic at offset 0x38: {}",
+        path.display()
+    )
+}
+
+fn parse_zboot_header(header: &[u8]) -> Option<(u64, u64)> {
+    if header.len() < ZBOOT_HEADER_LEN
+        || header[0..2] != *b"MZ"
+        || header[4..8] != *b"zimg"
+        || header[24..28] != *b"gzip"
+    {
+        return None;
+    }
+
+    let offset = u32::from_le_bytes(header[8..12].try_into().ok()?).into();
+    let size = u32::from_le_bytes(header[12..16].try_into().ok()?).into();
+    Some((offset, size))
+}
+
+fn prepare_kernel(input: &Path, output: &Path) -> Result<()> {
+    if output.exists() {
+        bail!(
+            "refusing to overwrite existing output: {}",
+            output.display()
+        );
+    }
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        bail!("output directory does not exist: {}", parent.display());
+    }
+
+    let mut source = File::open(input)
+        .with_context(|| format!("could not open input kernel {}", input.display()))?;
+    let mut header = [0_u8; 64];
+    source
+        .read_exact(&mut header)
+        .with_context(|| format!("input kernel is too short: {}", input.display()))?;
+
+    let mut temporary = NamedTempFile::new_in(parent)
+        .with_context(|| format!("could not create temporary file in {}", parent.display()))?;
+
+    let format = if header[ARM64_IMAGE_MAGIC_OFFSET..ARM64_IMAGE_MAGIC_OFFSET + 4]
+        == ARM64_IMAGE_MAGIC
+    {
+        source.seek(SeekFrom::Start(0))?;
+        std::io::copy(&mut source, &mut temporary).context("could not copy raw kernel")?;
+        "raw ARM64 Image"
+    } else if let Some((offset, size)) = parse_zboot_header(&header) {
+        let file_size = source.metadata()?.len();
+        let payload_end = offset
+            .checked_add(size)
+            .context("zboot payload range overflows")?;
+        if offset < ZBOOT_HEADER_LEN as u64 || payload_end > file_size {
+            bail!(
+                "zboot payload range {offset}..{payload_end} is outside the {file_size}-byte input"
+            );
+        }
+
+        source.seek(SeekFrom::Start(offset))?;
+        let payload = source.take(size);
+        let mut decoder = GzDecoder::new(payload);
+        std::io::copy(&mut decoder, &mut temporary)
+            .context("could not decompress zboot payload")?;
+        "EFI zboot/gzip"
+    } else {
+        bail!("unsupported kernel format: {}", input.display());
+    };
+
+    temporary.flush()?;
+    temporary.as_file_mut().seek(SeekFrom::Start(0))?;
+    let mut output_header = [0_u8; 64];
+    temporary
+        .as_file_mut()
+        .read_exact(&mut output_header)
+        .context("prepared kernel is too short")?;
+    if output_header[ARM64_IMAGE_MAGIC_OFFSET..ARM64_IMAGE_MAGIC_OFFSET + 4] != ARM64_IMAGE_MAGIC {
+        bail!("prepared kernel is not a raw ARM64 Image");
+    }
+
+    let bytes = temporary.as_file().metadata()?.len();
+    temporary
+        .persist(output)
+        .map_err(|error| error.error)
+        .with_context(|| format!("could not persist prepared kernel to {}", output.display()))?;
+    println!("prepared {format} as {} ({bytes} bytes)", output.display());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn run(boot: &BootRequest) -> Result<()> {
+    macos::run(boot)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run(boot: &BootRequest) -> Result<()> {
+    let _ = (
+        &boot.kernel,
+        &boot.initrd,
+        &boot.command_line,
+        boot.cpus,
+        boot.memory_bytes,
+        boot.validate_only,
+    );
+    bail!("the Virtualization.framework backend only runs on macOS")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_conversion_is_binary_mebibytes() {
+        assert_eq!(1024_u64.checked_mul(1024 * 1024), Some(1_073_741_824));
+    }
+
+    #[test]
+    fn parses_arm64_zboot_header() {
+        let mut header = [0_u8; 64];
+        header[0..2].copy_from_slice(b"MZ");
+        header[4..8].copy_from_slice(b"zimg");
+        header[8..12].copy_from_slice(&51_832_u32.to_le_bytes());
+        header[12..16].copy_from_slice(&10_326_648_u32.to_le_bytes());
+        header[24..28].copy_from_slice(b"gzip");
+
+        assert_eq!(parse_zboot_header(&header), Some((51_832, 10_326_648)));
+    }
+
+    #[test]
+    fn rejects_similar_non_zboot_header() {
+        let mut header = [0_u8; 64];
+        header[0..2].copy_from_slice(b"MZ");
+        header[4..8].copy_from_slice(b"zimg");
+        header[24..28].copy_from_slice(b"lz4 ");
+
+        assert_eq!(parse_zboot_header(&header), None);
+    }
+}

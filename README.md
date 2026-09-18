@@ -20,10 +20,13 @@ The first vertical slice is deliberately below the VM layer:
 - pinned runtime manifests with component sources and revisions;
 - host readiness checks on macOS;
 - deterministic summaries of captured frame-time runs.
+- a Rust bootstrap VMM command that reaches an ARM64 Linux serial console on
+  Apple's Virtualization framework.
 
-The VM and renderer integrations come next. Keeping policy out of those layers
-means we can compare a small custom VMM, libkrun, and other implementations
-without rewriting game knowledge or the measurement system.
+The bootstrap backend proves our boot inputs and guest console independently of
+the eventual graphics device model. The custom Hypervisor.framework and
+renderer integrations come next. Keeping policy out of those layers means we
+can compare implementations without rewriting game knowledge or measurements.
 
 ## Try it
 
@@ -39,6 +42,12 @@ cargo run -p asterion-cli -- profile select \
 
 cargo run -p asterion-cli -- metrics summarize \
   examples/frame-run.json
+
+scripts/fetch-alpine-bootstrap
+
+scripts/run-vmm boot \
+  --kernel build/boot/alpine-3.24.1/Image-virt \
+  --initrd build/boot/alpine-3.24.1/initramfs-virt
 ```
 
 Inside an ARM64 Linux guest, install the runtime manifest and run:
@@ -54,6 +63,9 @@ artifacts and FEX version match the manifest. See
 The agent serves that probe over an ordered byte stream. It currently uses
 stdio and is designed to move unchanged onto virtio-console. The wire format is
 documented in [Control protocol](docs/CONTROL_PROTOCOL.md).
+
+The current macOS boot command and its deliberate limits are documented in
+[Bootstrap VM backend](docs/BOOTSTRAP_BACKEND.md).
 
 Run the checks with:
 

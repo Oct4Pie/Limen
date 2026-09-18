@@ -1,0 +1,53 @@
+[package]
+name = "asterion-vmm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "asterion-vmm"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+flate2.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "NSArray",
+  "NSDate",
+  "NSError",
+  "NSFileHandle",
+  "NSObject",
+  "NSRunLoop",
+  "NSString",
+  "NSURL",
+  "std",
+] }
+objc2-virtualization = { version = "0.3", default-features = false, features = [
+  "VZBootLoader",
+  "VZFileHandleSerialPortAttachment",
+  "VZLinuxBootLoader",
+  "VZPlatformConfiguration",
+  "VZSerialPortAttachment",
+  "VZSerialPortConfiguration",
+  "VZVirtualMachine",
+  "VZVirtualMachineConfiguration",
+  "VZVirtioConsoleDeviceSerialPortConfiguration",
+  "block2",
+  "std",
+] }
+
+# This crate is Asterion's only Objective-C FFI boundary. All other workspace
+# crates continue to inherit `unsafe_code = "forbid"`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
