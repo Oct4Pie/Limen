@@ -10,6 +10,8 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub runtime_bundle: Option<String>,
     #[serde(default)]
+    pub guest: Option<GuestCapabilities>,
+    #[serde(default)]
     pub backends: BTreeMap<GraphicsBackend, BackendCapabilities>,
 }
 
@@ -35,12 +37,44 @@ pub struct BackendCapabilities {
     pub vulkan: Option<VulkanCapabilities>,
     #[serde(default)]
     pub features: Vec<String>,
+    #[serde(default)]
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestCapabilities {
+    pub architecture: String,
+    pub kernel_release: String,
+    pub ntsync_available: bool,
+    #[serde(default)]
+    pub fex: Option<FexCapabilities>,
+    #[serde(default)]
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FexCapabilities {
+    pub version: String,
+    #[serde(default)]
+    pub gpr_tso_strategy: Option<String>,
+    #[serde(default)]
+    pub diagnostics: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VulkanCapabilities {
     pub api_version: VulkanVersion,
+    #[serde(default)]
+    pub device_name: Option<String>,
+    #[serde(default)]
+    pub device_type: Option<String>,
+    #[serde(default)]
+    pub driver_name: Option<String>,
+    #[serde(default)]
+    pub driver_info: Option<String>,
     #[serde(default)]
     pub features: Vec<String>,
     #[serde(default)]

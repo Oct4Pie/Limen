@@ -15,6 +15,8 @@ The first vertical slice is deliberately below the VM layer:
 - versioned, validated per-game profiles;
 - capability-based selection between Neptune/DXMT and Venus/MoltenVK;
 - an inspectable explanation when a backend is rejected;
+- a Linux guest probe for Vulkan, NTSync, FEX, and installed artifact hashes;
+- pinned runtime manifests with component sources and revisions;
 - host readiness checks on macOS;
 - deterministic summaries of captured frame-time runs.
 
@@ -37,6 +39,16 @@ cargo run -p asterion-cli -- profile select \
 cargo run -p asterion-cli -- metrics summarize \
   examples/frame-run.json
 ```
+
+Inside an ARM64 Linux guest, install the runtime manifest and run:
+
+```sh
+asterion-probe --format toml
+```
+
+The probe only reports a runtime-bundle identity after the installed core
+artifacts and FEX version match the manifest. See
+[Guest probe](docs/GUEST_PROBE.md).
 
 Run the checks with:
 

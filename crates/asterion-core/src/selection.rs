@@ -222,6 +222,7 @@ mod tests {
         RuntimeCapabilities {
             schema_version: 1,
             runtime_bundle: Some("baseline-2026-09".to_owned()),
+            guest: None,
             backends: BTreeMap::from([
                 (
                     GraphicsBackend::NeptuneDxmt,
@@ -230,6 +231,7 @@ mod tests {
                         implementation_version: None,
                         vulkan: None,
                         features: vec!["d3d11".to_owned()],
+                        diagnostics: Vec::new(),
                     },
                 ),
                 (
@@ -239,10 +241,15 @@ mod tests {
                         implementation_version: None,
                         vulkan: Some(VulkanCapabilities {
                             api_version: VulkanVersion::new(1, 3, 0),
+                            device_name: None,
+                            device_type: None,
+                            driver_name: None,
+                            driver_info: None,
                             features: vec!["timelineSemaphore".to_owned()],
                             extensions: Vec::new(),
                         }),
                         features: Vec::new(),
+                        diagnostics: Vec::new(),
                     },
                 ),
             ]),

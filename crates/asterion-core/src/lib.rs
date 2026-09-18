@@ -4,12 +4,17 @@
 //! It is the contract between probes, per-game profiles, launchers, and reports.
 
 mod capabilities;
+mod manifest;
 mod measurement;
 mod profile;
 mod selection;
 
 pub use capabilities::{
-    BackendCapabilities, RuntimeCapabilities, VulkanCapabilities, VulkanVersion,
+    BackendCapabilities, FexCapabilities, GuestCapabilities, RuntimeCapabilities,
+    VulkanCapabilities, VulkanVersion,
+};
+pub use manifest::{
+    BackendInstall, ManifestError, RuntimeArtifact, RuntimeComponent, RuntimeManifest,
 };
 pub use measurement::{CacheState, MeasurementError, MeasurementRun, MeasurementSummary};
 pub use profile::{
