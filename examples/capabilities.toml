@@ -1,0 +1,17 @@
+schema_version = 1
+runtime_bundle = "baseline-2026-09"
+
+[backends.neptune-dxmt]
+available = true
+implementation_version = "example"
+features = ["d3d11"]
+
+[backends.venus-molten-vk]
+available = true
+implementation_version = "example"
+
+[backends.venus-molten-vk.vulkan]
+api_version = "1.3.0"
+features = ["timelineSemaphore"]
+extensions = ["VK_EXT_robustness2"]
+
