@@ -1,0 +1,20 @@
+[package]
+name = "asterion-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "asterion-agent"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+asterion-core = { path = "../asterion-core" }
+asterion-protocol = { path = "../asterion-protocol" }
+clap.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

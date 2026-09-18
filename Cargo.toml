@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/asterion-cli", "crates/asterion-core", "crates/asterion-probe"]
+members = [
+  "crates/asterion-agent",
+  "crates/asterion-cli",
+  "crates/asterion-core",
+  "crates/asterion-probe",
+  "crates/asterion-protocol",
+]
 resolver = "3"
 
 [workspace.package]

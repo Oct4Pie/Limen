@@ -16,6 +16,7 @@ The first vertical slice is deliberately below the VM layer:
 - capability-based selection between Neptune/DXMT and Venus/MoltenVK;
 - an inspectable explanation when a backend is rejected;
 - a Linux guest probe for Vulkan, NTSync, FEX, and installed artifact hashes;
+- a bounded, versioned host/guest protocol and Linux control agent;
 - pinned runtime manifests with component sources and revisions;
 - host readiness checks on macOS;
 - deterministic summaries of captured frame-time runs.
@@ -49,6 +50,10 @@ asterion-probe --format toml
 The probe only reports a runtime-bundle identity after the installed core
 artifacts and FEX version match the manifest. See
 [Guest probe](docs/GUEST_PROBE.md).
+
+The agent serves that probe over an ordered byte stream. It currently uses
+stdio and is designed to move unchanged onto virtio-console. The wire format is
+documented in [Control protocol](docs/CONTROL_PROTOCOL.md).
 
 Run the checks with:
 
