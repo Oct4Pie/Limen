@@ -9,6 +9,7 @@ build = "build.rs"
 [features]
 default = []
 venus = []
+neptune = ["venus"]
 
 [[bin]]
 name = "asterion-vmm"

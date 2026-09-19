@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+build_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
+lib_dir="$build_dir/src"
+server="$build_dir/server/virgl_render_server"
+dxmt="$project_dir/build/runtime/dxmt/lib/libdxmt-native.dylib"
+
+cd "$project_dir"
+scripts/build-dxmt-host
+scripts/build-venus-host
+ASTERION_VIRGL_LIB_DIR="$lib_dir" \
+    cargo build -p asterion-vmm -p asterion-cli --features asterion-vmm/venus
+NPT_BACKEND=dxmt \
+NPT_D3D11_LIBRARY_PATH="$dxmt" \
+NPT_DXGI_LIBRARY_PATH="$dxmt" \
+RENDER_SERVER_EXEC_PATH="$server" \
+DYLD_LIBRARY_PATH="$lib_dir:/opt/homebrew/lib:$project_dir/build/runtime/dxmt/lib" \
+    target/debug/asterion-vmm venus-host-smoke
+target/debug/asterion host audit \
+    target/debug/asterion-vmm \
+    "$lib_dir/libvirglrenderer.1.dylib" \
+    "$server" \
+    "$dxmt" \
+    /opt/homebrew/lib/libMoltenVK.dylib \
+    /opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib

@@ -13,9 +13,11 @@ use sha2::{Digest, Sha256};
 
 const CALLBACKS_VERSION: i32 = 4;
 const CAPSET_VENUS: u32 = 4;
+const CAPSET_NEPTUNE: u32 = 7;
 const VIRGL_RENDERER_VENUS: i32 = 1 << 6;
 const VIRGL_RENDERER_NO_VIRGL: i32 = 1 << 7;
 const VIRGL_RENDERER_RENDER_SERVER: i32 = 1 << 9;
+const VIRGL_RENDERER_NEPTUNE: i32 = 1 << 15;
 const MAX_CAPSET_BYTES: u32 = 64 * 1024;
 const FENCE_TIMEOUT: Duration = Duration::from_secs(5);
 const NATIVE_HANDLE_METAL_TEXTURE: i32 = 2;
@@ -76,7 +78,7 @@ pub(crate) struct GuestIovec {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct VenusMapping {
+pub(crate) struct RendererMapping {
     pub(crate) host_address: usize,
     pub(crate) length: u64,
     pub(crate) map_info: u32,
@@ -147,7 +149,7 @@ extern "C" fn write_fence(cookie: *mut c_void, fence: u32) {
         return;
     }
     // SAFETY: The cookie points to the boxed callback state owned by the live
-    // `VenusRenderer`. Cleanup finishes before that box is dropped.
+    // `VirglRenderer`. Cleanup finishes before that box is dropped.
     let state = unsafe { &*cookie.cast::<CallbackState>() };
     if let Ok(mut fences) = state.legacy_fences.lock() {
         fences.push(fence);
@@ -165,14 +167,14 @@ extern "C" fn write_context_fence(cookie: *mut c_void, context: u32, ring: u32, 
     }
 }
 
-pub(crate) struct VenusRenderer {
+pub(crate) struct VirglRenderer {
     cookie: *mut c_void,
     callback_state: Box<CallbackState>,
     _callbacks: Box<RendererCallbacks>,
 }
 
 #[allow(clippy::unused_self)]
-impl VenusRenderer {
+impl VirglRenderer {
     pub(crate) fn initialize() -> Result<Self> {
         let callbacks = Box::new(RendererCallbacks {
             version: CALLBACKS_VERSION,
@@ -187,13 +189,16 @@ impl VenusRenderer {
         });
         let mut callback_state = Box::<CallbackState>::default();
         let cookie = (&raw mut *callback_state).cast::<c_void>();
-        let flags = VIRGL_RENDERER_VENUS | VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_RENDER_SERVER;
+        let flags = VIRGL_RENDERER_VENUS
+            | VIRGL_RENDERER_NEPTUNE
+            | VIRGL_RENDERER_NO_VIRGL
+            | VIRGL_RENDERER_RENDER_SERVER;
         // SAFETY: `callbacks` matches virglrenderer ABI version 4 and remains
         // live for this synchronous initialization. The callbacks stored by
         // virglrenderer are function pointers with static code lifetime.
         let result = unsafe { virgl_renderer_init(cookie, flags, &raw const *callbacks) };
         if result != 0 {
-            bail!("virglrenderer Venus initialization failed with status {result}");
+            bail!("virglrenderer graphics initialization failed with status {result}");
         }
         Ok(Self {
             cookie,
@@ -202,24 +207,24 @@ impl VenusRenderer {
         })
     }
 
-    pub(crate) fn capset() -> Result<(u32, Vec<u8>)> {
+    pub(crate) fn capset(capset_id: u32, name: &str) -> Result<(u32, Vec<u8>)> {
         let mut version = 0;
         let mut size = 0;
         // SAFETY: Both pointers name valid writable u32 values.
         unsafe {
-            virgl_renderer_get_cap_set(CAPSET_VENUS, &raw mut version, &raw mut size);
+            virgl_renderer_get_cap_set(capset_id, &raw mut version, &raw mut size);
         }
         if size == 0 || size > MAX_CAPSET_BYTES {
-            bail!("virglrenderer returned invalid Venus capset size {size}");
+            bail!("virglrenderer returned invalid {name} capset size {size}");
         }
         let length: usize = size
             .try_into()
-            .context("Venus capset size does not fit usize")?;
+            .with_context(|| format!("{name} capset size does not fit usize"))?;
         let mut bytes = vec![0_u8; length];
         // SAFETY: `bytes` has exactly the size reported for this capset and
         // remains exclusively writable for the duration of the call.
         unsafe {
-            virgl_renderer_fill_caps(CAPSET_VENUS, version, bytes.as_mut_ptr().cast());
+            virgl_renderer_fill_caps(capset_id, version, bytes.as_mut_ptr().cast());
         }
         Ok((version, bytes))
     }
@@ -252,7 +257,7 @@ impl VenusRenderer {
 
     pub(crate) fn submit(&self, context_id: u32, bytes: &[u8]) -> Result<()> {
         if !bytes.len().is_multiple_of(4) {
-            bail!("Venus submission length must be a multiple of four");
+            bail!("renderer submission length must be a multiple of four");
         }
         let mut words = Vec::with_capacity(bytes.len() / 4);
         for chunk in bytes.as_chunks::<4>().0 {
@@ -324,7 +329,7 @@ impl VenusRenderer {
         unsafe { virgl_renderer_resource_unref(resource_id) };
     }
 
-    pub(crate) fn map_resource(&self, resource_id: u32) -> Result<VenusMapping> {
+    pub(crate) fn map_resource(&self, resource_id: u32) -> Result<RendererMapping> {
         let mut address = ptr::null_mut();
         let mut length = 0_u64;
         // SAFETY: Both output pointers are valid and initialized.
@@ -343,7 +348,7 @@ impl VenusRenderer {
             let _ = unsafe { virgl_renderer_resource_unmap(resource_id) };
             return Err(error);
         }
-        Ok(VenusMapping {
+        Ok(RendererMapping {
             host_address: address as usize,
             length,
             map_info,
@@ -434,7 +439,7 @@ impl VenusRenderer {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                bail!("Venus fence {fence_id} timed out after five seconds");
+                bail!("renderer fence {fence_id} timed out after five seconds");
             }
             thread::yield_now();
         }
@@ -471,7 +476,7 @@ fn remove_context_fence(
 ) -> Result<bool> {
     let mut fences = fences
         .lock()
-        .map_err(|_| anyhow::anyhow!("Venus context-fence state is poisoned"))?;
+        .map_err(|_| anyhow::anyhow!("renderer context-fence state is poisoned"))?;
     Ok(fences
         .iter()
         .position(|value| *value == expected)
@@ -482,7 +487,7 @@ fn remove_context_fence(
 fn remove_legacy_fence(fences: &Mutex<Vec<u32>>, expected: u32) -> Result<bool> {
     let mut fences = fences
         .lock()
-        .map_err(|_| anyhow::anyhow!("Venus legacy-fence state is poisoned"))?;
+        .map_err(|_| anyhow::anyhow!("renderer legacy-fence state is poisoned"))?;
     Ok(fences
         .iter()
         .position(|value| *value == expected)
@@ -490,7 +495,7 @@ fn remove_legacy_fence(fences: &Mutex<Vec<u32>>, expected: u32) -> Result<bool> 
         .is_some())
 }
 
-impl Drop for VenusRenderer {
+impl Drop for VirglRenderer {
     fn drop(&mut self) {
         // SAFETY: This cookie identifies the one successful initialization
         // owned by this wrapper. Drop executes exactly once.
@@ -499,12 +504,18 @@ impl Drop for VenusRenderer {
 }
 
 pub(super) fn host_smoke() -> Result<()> {
-    let _renderer = VenusRenderer::initialize()?;
-    let (version, capset) = VenusRenderer::capset()?;
-    let digest = Sha256::digest(&capset);
-    println!("native Venus renderer initialized");
-    println!("capset version: {version}");
-    println!("capset bytes: {}", capset.len());
-    println!("capset sha256: {digest:x}");
+    let renderer = VirglRenderer::initialize()?;
+    println!("native Venus + Neptune renderer initialized");
+    for (id, name) in [(CAPSET_VENUS, "Venus"), (CAPSET_NEPTUNE, "Neptune")] {
+        let (version, capset) = VirglRenderer::capset(id, name)?;
+        let digest = Sha256::digest(&capset);
+        println!("{name} capset id: {id}");
+        println!("{name} capset version: {version}");
+        println!("{name} capset bytes: {}", capset.len());
+        println!("{name} capset sha256: {digest:x}");
+    }
+    renderer.create_context(1, CAPSET_NEPTUNE, b"asterion-neptune-host-smoke")?;
+    renderer.destroy_context(1);
+    println!("Neptune render worker context lifecycle passed");
     Ok(())
 }

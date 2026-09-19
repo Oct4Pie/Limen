@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+
+# The bootstrap initramfs mounts the ext4 root read-only before switch_root.
+# Runtime state (the Wine prefix and FEX cache) must live on that root, so make
+# the requested `rw` command-line policy explicit here as well.
+mount -o remount,rw /
+mountpoint -q /proc || mount -t proc proc /proc
+mountpoint -q /sys || mount -t sysfs sysfs /sys
+mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /run /tmp /var/cache/asterion/fex /var/lib/asterion
+mountpoint -q /dev/pts || mount -t devpts devpts /dev/pts
+mountpoint -q /run || mount -t tmpfs tmpfs /run
+
+echo "ASTERION_RUNTIME_ARCH:$(uname -m)"
+echo "ASTERION_RUNTIME_KERNEL:$(uname -r)"
+test -e /dev/ntsync && echo ASTERION_NTSYNC_OK || echo ASTERION_NTSYNC_MISSING
+file /usr/bin/FEX /opt/asterion/x86-rootfs/usr/lib/wine/wine64 2>/dev/null || true
+/usr/bin/FEXGetConfig --version || true
+/usr/bin/FEXGetConfig --current-rootfs || true
+/usr/bin/FEXGetConfig --tso-emulation-info || true
+
+export HOME=/root
+export WINEPREFIX=/var/lib/asterion/wineprefix
+export WINEDEBUG=-all
+export WINEDLLPATH=/opt/asterion/x86-rootfs/usr/lib/x86_64-linux-gnu/wine:/usr/lib/x86_64-linux-gnu/wine
+export WINEDLLOVERRIDES='d3d11,dxgi=n,b;nptunix=b;d3d12,d3d12core=;nvapi,nvapi64='
+export FEX_APP_CACHE_LOCATION=/var/cache/asterion/fex
+
+if /usr/bin/FEX /usr/lib/wine/wine64 \
+    /opt/asterion/x86-rootfs/opt/asterion/neptune/neptune-smoke.exe; then
+    echo ASTERION_NEPTUNE_D3D11_OK
+else
+    status=$?
+    echo "ASTERION_NEPTUNE_D3D11_FAILED:$status"
+    /bin/busybox poweroff -f
+    exit "$status"
+fi
+
+sync
+echo ASTERION_RUNTIME_COMPLETE
+/bin/busybox poweroff -f

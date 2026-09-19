@@ -74,12 +74,12 @@ export PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONF
 if test -f "$build_dir/build.ninja"; then
     meson setup --reconfigure "$build_dir" "$source_dir" \
         -Dtests=false -Dvtest=false -Dcheck-gl-errors=false \
-        -Dvenus=true -Dneptune=false -Dvulkan-dload=true \
+        -Dvenus=true -Dneptune=true -Dvulkan-dload=true \
         -Drender-server-mode=process '-Dplatforms=[]'
 else
     meson setup "$build_dir" "$source_dir" \
         -Dtests=false -Dvtest=false -Dcheck-gl-errors=false \
-        -Dvenus=true -Dneptune=false -Dvulkan-dload=true \
+        -Dvenus=true -Dneptune=true -Dvulkan-dload=true \
         -Drender-server-mode=process '-Dplatforms=[]'
 fi
 meson compile -C "$build_dir"

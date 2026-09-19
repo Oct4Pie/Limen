@@ -2,15 +2,43 @@
 set -eu
 
 version=${1:?Linux version is required}
+case "$version" in
+    ''|*[!0-9.]*)
+        printf '%s\n' "unsupported Linux version: $version" >&2
+        exit 1
+        ;;
+esac
+page_size=${2:-16k}
+case "$page_size" in
+    4k|16k) ;;
+    *)
+        printf '%s\n' "unsupported ARM64 page size: $page_size" >&2
+        exit 1
+        ;;
+esac
 archive="/workspace/build/upstream/linux-$version.tar.xz"
 source_dir="/build/linux-$version"
-build_dir="/build/linux-$version-build-16k"
-output_dir="/workspace/build/boot/linux-$version-16k"
+build_dir="/build/linux-$version-build-$page_size"
+output_dir="/workspace/build/boot/linux-$version-$page_size"
+virtgpu_patch="/workspace/tools/linux-kernel-builder/virtio-gpu-host-visible-16k.patch"
+source_patch_stamp="$source_dir/.asterion-virtgpu-patch.sha256"
 
 test -f "$archive"
+patch_hash=$(sha256sum "$virtgpu_patch" | awk '{print $1}')
+if test -f "$source_dir/Makefile" \
+    && { test ! -f "$source_patch_stamp" \
+        || test "$(cat "$source_patch_stamp")" != "$patch_hash"; }; then
+    rm -rf "$source_dir"
+fi
 if test ! -f "$source_dir/Makefile"; then
     tar -xJf "$archive" -C /build
 fi
+virtgpu_source="$source_dir/drivers/gpu/drm/virtio/virtgpu_vram.c"
+if ! grep -q ASTERION_HOST_VISIBLE_ALIGNMENT "$virtgpu_source"; then
+    patch --directory "$source_dir" --strip 1 \
+        < "$virtgpu_patch"
+fi
+printf '%s\n' "$patch_hash" > "$source_patch_stamp"
 mkdir -p "$build_dir"
 
 export ARCH=arm64
@@ -24,8 +52,13 @@ make -C "$source_dir" O="$build_dir" mrproper
 make -C "$source_dir" O="$build_dir" defconfig
 
 config="$source_dir/scripts/config --file $build_dir/.config"
-$config --disable ARM64_4K_PAGES
-$config --enable ARM64_16K_PAGES
+if test "$page_size" = 4k; then
+    $config --enable ARM64_4K_PAGES
+    $config --disable ARM64_16K_PAGES
+else
+    $config --disable ARM64_4K_PAGES
+    $config --enable ARM64_16K_PAGES
+fi
 $config --disable ARM64_64K_PAGES
 $config --enable BLK_DEV_INITRD
 $config --enable RD_GZIP
@@ -34,6 +67,19 @@ $config --enable DEVTMPFS_MOUNT
 $config --enable VIRTIO
 $config --enable VIRTIO_MMIO
 $config --enable VIRTIO_BLK
+$config --enable NTSYNC
+$config --enable NET
+$config --enable INET
+$config --enable NETDEVICES
+$config --enable VIRTIO_NET
+$config --enable INPUT
+$config --enable INPUT_EVDEV
+$config --enable INPUT_JOYDEV
+$config --enable VIRTIO_INPUT
+$config --enable SOUND
+$config --enable SND
+$config --enable SND_PCM
+$config --enable SND_VIRTIO
 $config --enable EXT4_FS
 $config --enable DRM
 $config --enable DRM_VIRTIO_GPU

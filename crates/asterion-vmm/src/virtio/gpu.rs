@@ -13,7 +13,7 @@ use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTran
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use super::mmio::SharedMemoryRegion;
 #[cfg(all(target_os = "macos", feature = "venus"))]
-use crate::virgl::{GuestIovec, MetalScanoutHandle, VenusRenderer};
+use crate::virgl::{GuestIovec, MetalScanoutHandle, VirglRenderer};
 
 const DEVICE_ID: u32 = 16;
 const CONTROL_QUEUE: u16 = 0;
@@ -90,9 +90,8 @@ const FEATURE_VIRGL: u64 = 1;
 const FEATURE_RESOURCE_BLOB: u64 = 1 << 3;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const FEATURE_CONTEXT_INIT: u64 = 1 << 4;
-#[cfg(all(target_os = "macos", feature = "venus"))]
-const FEATURE_BLOB_ALIGNMENT: u64 = 1 << 5;
 const CAPSET_VENUS: u32 = 4;
+const CAPSET_NEPTUNE: u32 = 7;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const BLOB_MEMORY_GUEST: u32 = 1;
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -279,18 +278,24 @@ pub(crate) struct GpuDevice {
     frame_sink: Box<dyn FrameSink>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     blob_scanout: Option<BlobScanout>,
-    venus: Option<VenusState>,
+    graphics: Option<GraphicsState>,
 }
 
-struct VenusState {
-    version: u32,
-    capset: Vec<u8>,
+struct GraphicsState {
+    capsets: Vec<GraphicsCapset>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    renderer: VenusRenderer,
+    renderer: VirglRenderer,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     contexts: BTreeSet<u32>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     resources: BTreeMap<u32, BlobResource>,
+}
+
+struct GraphicsCapset {
+    id: u32,
+    name: &'static str,
+    version: u32,
+    capset: Vec<u8>,
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -345,23 +350,36 @@ impl GpuDevice {
             frame_sink,
             #[cfg(all(target_os = "macos", feature = "venus"))]
             blob_scanout: None,
-            venus: None,
+            graphics: None,
         }
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    pub(crate) fn new_venus() -> Result<Self> {
-        Self::new_venus_with_frame_sink(NullFrameSink::boxed())
+    pub(crate) fn new_graphics() -> Result<Self> {
+        Self::new_graphics_with_frame_sink(NullFrameSink::boxed())
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    pub(crate) fn new_venus_with_frame_sink(frame_sink: Box<dyn FrameSink>) -> Result<Self> {
-        let renderer = VenusRenderer::initialize()?;
-        let (version, capset) = VenusRenderer::capset()?;
+    pub(crate) fn new_graphics_with_frame_sink(frame_sink: Box<dyn FrameSink>) -> Result<Self> {
+        let renderer = VirglRenderer::initialize()?;
+        let mut capsets = Vec::with_capacity(2);
+        for (id, name) in [(CAPSET_VENUS, "Venus"), (CAPSET_NEPTUNE, "Neptune")] {
+            let (version, capset) = VirglRenderer::capset(id, name)?;
+            eprintln!(
+                "virtio-gpu {name} enabled: capset version {version}, {} bytes",
+                capset.len()
+            );
+            capsets.push(GraphicsCapset {
+                id,
+                name,
+                version,
+                capset,
+            });
+        }
         let mut device = Self::new_with_frame_sink(frame_sink);
         device.transport = MmioTransport::new(
             DEVICE_ID,
-            FEATURE_VIRGL | FEATURE_RESOURCE_BLOB | FEATURE_CONTEXT_INIT | FEATURE_BLOB_ALIGNMENT,
+            FEATURE_VIRGL | FEATURE_RESOURCE_BLOB | FEATURE_CONTEXT_INIT,
             &[CONTROL_QUEUE_SIZE, CURSOR_QUEUE_SIZE],
         )
         .with_shared_memory_region(SharedMemoryRegion {
@@ -369,13 +387,8 @@ impl GpuDevice {
             base: HOST_VISIBLE_START,
             length: HOST_VISIBLE_LENGTH,
         });
-        eprintln!(
-            "virtio-gpu Venus enabled: capset version {version}, {} bytes",
-            capset.len()
-        );
-        device.venus = Some(VenusState {
-            version,
-            capset,
+        device.graphics = Some(GraphicsState {
+            capsets,
             renderer,
             contexts: BTreeSet::new(),
             resources: BTreeMap::new(),
@@ -424,8 +437,11 @@ impl GpuDevice {
         let mut config = [0_u8; 20];
         config[0..4].copy_from_slice(&self.events_read.to_le_bytes());
         config[8..12].copy_from_slice(&1_u32.to_le_bytes());
-        config[12..16].copy_from_slice(&u32::from(self.venus.is_some()).to_le_bytes());
-        if self.venus.is_some() {
+        let capset_count = self.graphics.as_ref().map_or(0, |graphics| {
+            u32::try_from(graphics.capsets.len()).unwrap_or(u32::MAX)
+        });
+        config[12..16].copy_from_slice(&capset_count.to_le_bytes());
+        if self.graphics.is_some() {
             config[16..20].copy_from_slice(&(16 * 1024_u32).to_le_bytes());
         }
         config
@@ -455,7 +471,7 @@ impl GpuDevice {
         self.events_read = 0;
         self.last_frame_checksum = None;
         #[cfg(all(target_os = "macos", feature = "venus"))]
-        self.reset_venus(memory)?;
+        self.reset_renderer(memory)?;
         Ok(())
     }
 
@@ -463,7 +479,7 @@ impl GpuDevice {
     pub(crate) fn shutdown(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
         self.frame_sink.clear()?;
         #[cfg(all(target_os = "macos", feature = "venus"))]
-        self.reset_venus(memory)?;
+        self.reset_renderer(memory)?;
         Ok(())
     }
 
@@ -537,9 +553,9 @@ impl GpuDevice {
             && is_accelerated_command(command)
             && response_type.is_success()
             && header.flags & FLAG_FENCE != 0
-            && let Err(error) = self.finish_venus_fence(header)
+            && let Err(error) = self.finish_renderer_fence(header)
         {
-            eprintln!("virtio-gpu Venus fence failed: {error:#}");
+            eprintln!("virtio-gpu renderer fence failed: {error:#}");
             response_type = CommandResponse::Header(RESP_ERR_UNSPEC);
         }
         match response_type {
@@ -608,15 +624,19 @@ impl GpuDevice {
         let Some(index) = get_u32(request, 24) else {
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         };
-        let Some(venus) = self.venus.as_ref().filter(|_| index == 0) else {
+        let Some(capset) = self
+            .graphics
+            .as_ref()
+            .and_then(|graphics| graphics.capsets.get(index as usize))
+        else {
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         };
-        let Ok(size) = u32::try_from(venus.capset.len()) else {
+        let Ok(size) = u32::try_from(capset.capset.len()) else {
             return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
         };
         CommandResponse::CapsetInfo {
-            capset_id: CAPSET_VENUS,
-            version: venus.version,
+            capset_id: capset.id,
+            version: capset.version,
             size,
         }
     }
@@ -625,18 +645,25 @@ impl GpuDevice {
         let (Some(capset_id), Some(version)) = (get_u32(request, 24), get_u32(request, 28)) else {
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         };
-        let Some(venus) = self
-            .venus
+        let Some(capset) = self
+            .graphics
             .as_ref()
-            .filter(|venus| capset_id == CAPSET_VENUS && version <= venus.version)
+            .and_then(|graphics| {
+                graphics
+                    .capsets
+                    .iter()
+                    .find(|capset| capset.id == capset_id)
+            })
+            .filter(|capset| version <= capset.version)
         else {
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         };
         eprintln!(
-            "virtio-gpu guest requested Venus capset version {version}: {} bytes",
-            venus.capset.len()
+            "virtio-gpu guest requested {} capset version {version}: {} bytes",
+            capset.name,
+            capset.capset.len()
         );
-        CommandResponse::Capset(venus.capset.clone())
+        CommandResponse::Capset(capset.capset.clone())
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -656,24 +683,24 @@ impl GpuDevice {
         };
         if context_id == 0
             || name_length > 64
-            || context_flags & 0xff != CAPSET_VENUS
+            || !matches!(context_flags & 0xff, CAPSET_VENUS | CAPSET_NEPTUNE)
             || self
-                .venus
+                .graphics
                 .as_ref()
-                .is_none_or(|venus| venus.contexts.contains(&context_id))
+                .is_none_or(|graphics| graphics.contexts.contains(&context_id))
         {
             return RESP_ERR_INVALID_PARAMETER;
         }
         let name = &request[32..32 + name_length];
-        let venus = self.venus.as_mut().expect("validated Venus state");
-        if let Err(error) = venus
+        let graphics = self.graphics.as_mut().expect("validated graphics state");
+        if let Err(error) = graphics
             .renderer
             .create_context(context_id, context_flags, name)
         {
-            eprintln!("virtio-gpu could not create Venus context {context_id}: {error:#}");
+            eprintln!("virtio-gpu could not create accelerated context {context_id}: {error:#}");
             return RESP_ERR_UNSPEC;
         }
-        venus.contexts.insert(context_id);
+        graphics.contexts.insert(context_id);
         RESP_OK_NODATA
     }
 
@@ -682,13 +709,13 @@ impl GpuDevice {
         let Some(context_id) = get_u32(request, 16) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
-        let Some(venus) = self.venus.as_mut() else {
+        let Some(graphics) = self.graphics.as_mut() else {
             return RESP_ERR_INVALID_CONTEXT_ID;
         };
-        if !venus.contexts.remove(&context_id) {
+        if !graphics.contexts.remove(&context_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
-        venus.renderer.destroy_context(context_id);
+        graphics.renderer.destroy_context(context_id);
         RESP_OK_NODATA
     }
 
@@ -698,22 +725,22 @@ impl GpuDevice {
         else {
             return RESP_ERR_INVALID_PARAMETER;
         };
-        let Some(venus) = self.venus.as_ref() else {
+        let Some(graphics) = self.graphics.as_ref() else {
             return RESP_ERR_INVALID_CONTEXT_ID;
         };
-        if !venus.contexts.contains(&context_id) {
+        if !graphics.contexts.contains(&context_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
-        if !venus.resources.contains_key(&resource_id) {
+        if !graphics.resources.contains_key(&resource_id) {
             return RESP_ERR_INVALID_RESOURCE_ID;
         }
         let result = if attach {
-            venus.renderer.attach_resource(context_id, resource_id)
+            graphics.renderer.attach_resource(context_id, resource_id)
         } else {
-            venus.renderer.detach_resource(context_id, resource_id)
+            graphics.renderer.detach_resource(context_id, resource_id)
         };
         if let Err(error) = result {
-            eprintln!("virtio-gpu Venus context/resource operation failed: {error:#}");
+            eprintln!("virtio-gpu accelerated context/resource operation failed: {error:#}");
             return RESP_ERR_UNSPEC;
         }
         RESP_OK_NODATA
@@ -733,14 +760,14 @@ impl GpuDevice {
         if !size.is_multiple_of(4) || end != request.len() {
             return RESP_ERR_INVALID_PARAMETER;
         }
-        let Some(venus) = self.venus.as_ref() else {
+        let Some(graphics) = self.graphics.as_ref() else {
             return RESP_ERR_INVALID_CONTEXT_ID;
         };
-        if !venus.contexts.contains(&context_id) {
+        if !graphics.contexts.contains(&context_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
-        if let Err(error) = venus.renderer.submit(context_id, &request[32..end]) {
-            eprintln!("virtio-gpu Venus submission failed: {error:#}");
+        if let Err(error) = graphics.renderer.submit(context_id, &request[32..end]) {
+            eprintln!("virtio-gpu accelerated submission failed: {error:#}");
             return RESP_ERR_UNSPEC;
         }
         RESP_OK_NODATA
@@ -797,15 +824,15 @@ impl GpuDevice {
         {
             return RESP_ERR_INVALID_PARAMETER;
         }
-        let Some(venus) = self.venus.as_ref() else {
+        let Some(graphics) = self.graphics.as_ref() else {
             return RESP_ERR_UNSPEC;
         };
         let context_is_valid = if blob_memory == BLOB_MEMORY_GUEST {
             context_id == 0
         } else {
-            venus.contexts.contains(&context_id)
+            graphics.contexts.contains(&context_id)
         };
-        if !context_is_valid || venus.resources.contains_key(&resource_id) {
+        if !context_is_valid || graphics.resources.contains_key(&resource_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
 
@@ -846,7 +873,7 @@ impl GpuDevice {
         if blob_memory != BLOB_MEMORY_HOST_3D && total_length < size {
             return RESP_ERR_INVALID_PARAMETER;
         }
-        if let Err(error) = venus.renderer.create_blob(
+        if let Err(error) = graphics.renderer.create_blob(
             resource_id,
             context_id,
             blob_memory,
@@ -855,12 +882,12 @@ impl GpuDevice {
             size,
             &iovecs,
         ) {
-            eprintln!("virtio-gpu could not create Venus blob {resource_id}: {error:#}");
+            eprintln!("virtio-gpu could not create accelerated blob {resource_id}: {error:#}");
             return RESP_ERR_UNSPEC;
         }
-        self.venus
+        self.graphics
             .as_mut()
-            .expect("validated Venus state")
+            .expect("validated graphics state")
             .resources
             .insert(
                 resource_id,
@@ -937,10 +964,10 @@ impl GpuDevice {
                 .checked_add(u64::from(offset))?
                 .checked_add(u64::from(row_bytes))
         });
-        let Some(venus) = self.venus.as_ref() else {
+        let Some(graphics) = self.graphics.as_ref() else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
-        let Some(resource) = venus.resources.get(&resource_id) else {
+        let Some(resource) = graphics.resources.get(&resource_id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
         if width < 16
@@ -955,7 +982,7 @@ impl GpuDevice {
         let source = if resource.blob_memory == BLOB_MEMORY_GUEST {
             BlobScanoutSource::Guest
         } else {
-            match venus.renderer.create_scanout_handle(
+            match graphics.renderer.create_scanout_handle(
                 resource_id,
                 width,
                 height,
@@ -1002,10 +1029,10 @@ impl GpuDevice {
         let Some(rectangle) = parse_rectangle(request, 24) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
-        let Some(venus) = self.venus.as_ref() else {
+        let Some(graphics) = self.graphics.as_ref() else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
-        let Some(resource) = venus.resources.get(&resource_id) else {
+        let Some(resource) = graphics.resources.get(&resource_id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
         let Some(scanout) = self
@@ -1103,32 +1130,32 @@ impl GpuDevice {
         let (Some(resource_id), Some(offset)) = (get_u32(request, 24), get_u64(request, 32)) else {
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         };
-        let Some(venus) = self.venus.as_mut() else {
+        let Some(graphics) = self.graphics.as_mut() else {
             return CommandResponse::Header(RESP_ERR_INVALID_RESOURCE_ID);
         };
-        let Some(resource) = venus.resources.get(&resource_id) else {
+        let Some(resource) = graphics.resources.get(&resource_id) else {
             return CommandResponse::Header(RESP_ERR_INVALID_RESOURCE_ID);
         };
         if resource.mapping.is_some() || resource.flags & BLOB_FLAG_MAPPABLE == 0 {
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         }
-        let mapping = match venus.renderer.map_resource(resource_id) {
+        let mapping = match graphics.renderer.map_resource(resource_id) {
             Ok(mapping) => mapping,
             Err(error) => {
-                eprintln!("virtio-gpu could not map Venus blob {resource_id}: {error:#}");
+                eprintln!("virtio-gpu could not map accelerated blob {resource_id}: {error:#}");
                 return CommandResponse::Header(RESP_ERR_UNSPEC);
             }
         };
         let Ok(logical_length) = usize::try_from(mapping.length) else {
-            let _ = venus.renderer.unmap_resource(resource_id);
+            let _ = graphics.renderer.unmap_resource(resource_id);
             return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
         };
         let Some(length) = align_up(logical_length, 16 * 1024) else {
-            let _ = venus.renderer.unmap_resource(resource_id);
+            let _ = graphics.renderer.unmap_resource(resource_id);
             return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
         };
         let Some(guest_address) = HOST_VISIBLE_START.checked_add(offset) else {
-            let _ = venus.renderer.unmap_resource(resource_id);
+            let _ = graphics.renderer.unmap_resource(resource_id);
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         };
         let range_is_valid = offset
@@ -1138,15 +1165,15 @@ impl GpuDevice {
             && resource.size > 0
             && resource.size.is_multiple_of(4096);
         if !range_is_valid {
-            let _ = venus.renderer.unmap_resource(resource_id);
+            let _ = graphics.renderer.unmap_resource(resource_id);
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         }
         if let Err(error) = memory.map_external(guest_address, mapping.host_address, length) {
-            let _ = venus.renderer.unmap_resource(resource_id);
-            eprintln!("virtio-gpu could not install Venus blob mapping: {error:#}");
+            let _ = graphics.renderer.unmap_resource(resource_id);
+            eprintln!("virtio-gpu could not install accelerated blob mapping: {error:#}");
             return CommandResponse::Header(RESP_ERR_UNSPEC);
         }
-        venus
+        graphics
             .resources
             .get_mut(&resource_id)
             .expect("resource stayed live")
@@ -1162,10 +1189,10 @@ impl GpuDevice {
         let Some(resource_id) = get_u32(request, 24) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
-        let Some(venus) = self.venus.as_mut() else {
+        let Some(graphics) = self.graphics.as_mut() else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
-        let Some(mapping) = venus
+        let Some(mapping) = graphics
             .resources
             .get(&resource_id)
             .and_then(|resource| resource.mapping)
@@ -1173,14 +1200,14 @@ impl GpuDevice {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
         if let Err(error) = memory.unmap_external(mapping.guest_address, mapping.length) {
-            eprintln!("virtio-gpu could not remove Venus blob mapping: {error:#}");
+            eprintln!("virtio-gpu could not remove accelerated blob mapping: {error:#}");
             return RESP_ERR_UNSPEC;
         }
-        if let Err(error) = venus.renderer.unmap_resource(resource_id) {
-            eprintln!("virtio-gpu renderer could not unmap Venus blob: {error:#}");
+        if let Err(error) = graphics.renderer.unmap_resource(resource_id) {
+            eprintln!("virtio-gpu renderer could not unmap accelerated blob: {error:#}");
             return RESP_ERR_UNSPEC;
         }
-        venus
+        graphics
             .resources
             .get_mut(&resource_id)
             .expect("resource stayed live")
@@ -1201,34 +1228,37 @@ impl GpuDevice {
                 return RESP_ERR_UNSPEC;
             }
         }
-        let Some(venus) = self.venus.as_mut() else {
+        let Some(graphics) = self.graphics.as_mut() else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
-        let Some(resource) = venus.resources.remove(&resource_id) else {
+        let Some(resource) = graphics.resources.remove(&resource_id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
         if let Some(mapping) = resource.mapping {
             if let Err(error) = memory.unmap_external(mapping.guest_address, mapping.length) {
-                eprintln!("virtio-gpu could not remove Venus blob mapping: {error:#}");
-                venus.resources.insert(resource_id, resource);
+                eprintln!("virtio-gpu could not remove accelerated blob mapping: {error:#}");
+                graphics.resources.insert(resource_id, resource);
                 return RESP_ERR_UNSPEC;
             }
-            if let Err(error) = venus.renderer.unmap_resource(resource_id) {
-                eprintln!("virtio-gpu renderer could not unmap Venus blob: {error:#}");
+            if let Err(error) = graphics.renderer.unmap_resource(resource_id) {
+                eprintln!("virtio-gpu renderer could not unmap accelerated blob: {error:#}");
                 return RESP_ERR_UNSPEC;
             }
         }
-        venus.renderer.unref_resource(resource_id);
+        graphics.renderer.unref_resource(resource_id);
         RESP_OK_NODATA
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    fn finish_venus_fence(&self, header: ControlHeader) -> Result<()> {
-        let venus = self.venus.as_ref().context("Venus renderer is disabled")?;
-        if !venus.contexts.contains(&header.context_id) {
+    fn finish_renderer_fence(&self, header: ControlHeader) -> Result<()> {
+        let graphics = self
+            .graphics
+            .as_ref()
+            .context("accelerated renderer is disabled")?;
+        if !graphics.contexts.contains(&header.context_id) {
             bail!("fence references missing context {}", header.context_id);
         }
-        venus.renderer.finish_fence(
+        graphics.renderer.finish_fence(
             header.context_id,
             header.ring_index,
             header.fence_id,
@@ -1237,19 +1267,19 @@ impl GpuDevice {
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    fn reset_venus(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+    fn reset_renderer(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
         self.blob_scanout = None;
-        let Some(venus) = self.venus.as_mut() else {
+        let Some(graphics) = self.graphics.as_mut() else {
             return Ok(());
         };
-        for resource in venus.resources.values_mut() {
+        for resource in graphics.resources.values_mut() {
             if let Some(mapping) = resource.mapping.take() {
                 memory.unmap_external(mapping.guest_address, mapping.length)?;
             }
         }
-        venus.renderer.reset();
-        venus.resources.clear();
-        venus.contexts.clear();
+        graphics.renderer.reset();
+        graphics.resources.clear();
+        graphics.contexts.clear();
         Ok(())
     }
 
@@ -1300,9 +1330,9 @@ impl GpuDevice {
         };
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if self
-            .venus
+            .graphics
             .as_ref()
-            .is_some_and(|venus| venus.resources.contains_key(&resource_id))
+            .is_some_and(|graphics| graphics.resources.contains_key(&resource_id))
         {
             return self.unref_blob(memory, resource_id);
         }
@@ -1483,17 +1513,17 @@ impl GpuDevice {
         };
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if self
-            .venus
+            .graphics
             .as_ref()
-            .is_some_and(|venus| venus.resources.contains_key(&resource_id))
+            .is_some_and(|graphics| graphics.resources.contains_key(&resource_id))
         {
             eprintln!("virtio-gpu received blob flush: resource={resource_id}");
         }
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if self
-            .venus
+            .graphics
             .as_ref()
-            .is_some_and(|venus| venus.resources.contains_key(&resource_id))
+            .is_some_and(|graphics| graphics.resources.contains_key(&resource_id))
         {
             return self.flush_blob(memory, request, resource_id);
         }

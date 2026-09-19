@@ -13,6 +13,11 @@ command -v rustup >/dev/null 2>&1 || {
 }
 
 brew bundle install --file "$project_dir/Brewfile"
+xcrun -sdk macosx -find metal >/dev/null 2>&1 || {
+    printf '%s\n' 'Apple Metal Toolchain is missing.' >&2
+    printf '%s\n' 'Install it once with: xcodebuild -downloadComponent MetalToolchain' >&2
+    exit 1
+}
 rustup toolchain install 1.98.1 --profile minimal
 rustup target add --toolchain 1.98.1 aarch64-unknown-linux-musl
 rustup component add --toolchain 1.98.1 clippy rustfmt

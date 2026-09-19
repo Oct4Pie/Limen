@@ -1,0 +1,90 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+source_dir="$project_dir/build/upstream/virtio-win-mesa"
+host_protocol="$project_dir/build/upstream/virglrenderer/src/neptune/neptune-protocol"
+guest_protocol="$source_dir/src/virtio/neptune/neptune-protocol"
+build_dir="$project_dir/build/build/neptune-guest"
+output_dir="$project_dir/build/runtime/neptune-guest"
+mesa_revision=9af316b3d8690c6f8a3026e4e88bd8035362d0b1
+image=asterion-neptune-builder:debian-trixie-arm64
+
+for command in docker git shasum file; do
+    command -v "$command" >/dev/null 2>&1 || {
+        printf '%s\n' "missing required command: $command" >&2
+        exit 1
+    }
+done
+
+test -d "$source_dir/.git" || {
+    mkdir -p "$project_dir/build/upstream"
+    git clone https://github.com/osy/virtio-win-mesa.git "$source_dir"
+    git -C "$source_dir" checkout --detach "$mesa_revision"
+}
+actual_revision=$(git -C "$source_dir" rev-parse HEAD)
+test "$actual_revision" = "$mesa_revision" || {
+    printf '%s\n' "virtio-win-mesa is at $actual_revision, expected $mesa_revision" >&2
+    exit 1
+}
+test -z "$(git -C "$source_dir" status --short)" || {
+    printf '%s\n' 'virtio-win-mesa source tree has uncommitted changes' >&2
+    exit 1
+}
+
+for protocol_file in npt_protocol_defs.h npt_protocol_common_types.h; do
+    host_hash=$(shasum -a 256 "$host_protocol/$protocol_file" | awk '{print $1}')
+    guest_hash=$(shasum -a 256 "$guest_protocol/$protocol_file" | awk '{print $1}')
+    test "$host_hash" = "$guest_hash" || {
+        printf '%s\n' "Neptune host/guest protocol mismatch in $protocol_file" >&2
+        exit 1
+    }
+done
+
+docker build --platform linux/arm64 \
+    --tag "$image" \
+    --file "$project_dir/tools/neptune-builder.Dockerfile" \
+    "$project_dir/tools"
+mkdir -p "$build_dir" "$output_dir"
+docker run --rm --platform linux/arm64 \
+    --volume "$source_dir:/src" \
+    --volume "$build_dir:/build" \
+    --volume "$output_dir:/out" \
+    --volume "$project_dir/tools:/config:ro" \
+    "$image" sh -ec '
+        if test -f /build/build.ninja; then
+            meson setup --reconfigure /build /src \
+                --cross-file /config/neptune-build-win64.ini \
+                --native-file /config/neptune-native-amd64.ini \
+                -Dneptune=true -Dnpt_wine=true -Dnpt_umd=off \
+                -Dgallium-drivers= -Dvulkan-drivers= -Dplatforms= \
+                -Dglx=disabled -Db_lto=false
+        else
+            meson setup /build /src \
+                --cross-file /config/neptune-build-win64.ini \
+                --native-file /config/neptune-native-amd64.ini \
+                -Dneptune=true -Dnpt_wine=true -Dnpt_umd=off \
+                -Dgallium-drivers= -Dvulkan-drivers= -Dplatforms= \
+                -Dglx=disabled -Db_lto=false
+        fi
+        # The compilers themselves are native ARM64 cross-compilers. Four jobs
+        # keep the one-time guest build responsive without translated cc1 jobs.
+        meson compile -C /build -j 4
+        install -m 0644 /build/src/virtio/neptune/d3d11.dll /out/d3d11.dll
+        install -m 0644 /build/src/virtio/neptune/dxgi.dll /out/dxgi.dll
+        install -m 0644 /build/src/virtio/neptune/nptunix/nptunix.dll /out/nptunix.dll
+        install -m 0755 /build/src/virtio/neptune/nptunix/nptunix.so /out/nptunix.so
+        dpkg-query -W -f="${Package}\t${Version}\n" | sort > /out/builder-packages.lock
+    '
+
+test -z "$(git -C "$source_dir" status --short)" || {
+    printf '%s\n' 'virtio-win-mesa build modified tracked source files' >&2
+    exit 1
+}
+
+for artifact in d3d11.dll dxgi.dll nptunix.dll nptunix.so; do
+    test -f "$output_dir/$artifact"
+    file "$output_dir/$artifact"
+    shasum -a 256 "$output_dir/$artifact"
+done
+printf '%s\n' "virtio-win-mesa revision: $actual_revision"

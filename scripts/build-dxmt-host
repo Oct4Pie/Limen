@@ -1,0 +1,99 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+source_dir="$project_dir/build/upstream/dxmt"
+build_dir="$source_dir/build-asterion"
+install_dir="$project_dir/build/runtime/dxmt"
+tool_dir="$project_dir/build/tools/meson"
+revision=bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6
+nvapi_revision=d08488fcc82eef313b0464db37d2955709691e94
+directx_headers_revision=9df86f2341616ef1888ae59919feaa6d4fad693d
+llvm_prefix=/opt/homebrew/opt/llvm@15
+
+for command in git python3 xcrun file lipo otool shasum; do
+    command -v "$command" >/dev/null 2>&1 || {
+        printf '%s\n' "missing required command: $command" >&2
+        exit 1
+    }
+done
+
+test -x "$llvm_prefix/bin/llvm-config" || {
+    printf '%s\n' 'Homebrew llvm@15 is required at /opt/homebrew/opt/llvm@15' >&2
+    exit 1
+}
+llvm_version=$($llvm_prefix/bin/llvm-config --version)
+test "$llvm_version" = 15.0.7 || {
+    printf '%s\n' "LLVM version is $llvm_version; expected 15.0.7" >&2
+    exit 1
+}
+xcrun -sdk macosx -find metal >/dev/null 2>&1 || {
+    printf '%s\n' 'Apple Metal Toolchain is missing; install it with: xcodebuild -downloadComponent MetalToolchain' >&2
+    exit 1
+}
+
+mkdir -p "$project_dir/build/upstream" "$project_dir/build/runtime" "$project_dir/build/tools"
+if test ! -d "$source_dir/.git"; then
+    git clone https://github.com/utmapp/dxmt.git "$source_dir"
+    git -C "$source_dir" checkout --detach "$revision"
+fi
+actual_revision=$(git -C "$source_dir" rev-parse HEAD)
+test "$actual_revision" = "$revision" || {
+    printf '%s\n' "DXMT is at $actual_revision, expected $revision" >&2
+    exit 1
+}
+git -C "$source_dir" submodule update --init --recursive
+actual_nvapi=$(git -C "$source_dir/external/nvapi" rev-parse HEAD)
+actual_directx_headers=$(git -C "$source_dir/include/native/directx" rev-parse HEAD)
+test "$actual_nvapi" = "$nvapi_revision" || {
+    printf '%s\n' "DXMT nvapi is at $actual_nvapi, expected $nvapi_revision" >&2
+    exit 1
+}
+test "$actual_directx_headers" = "$directx_headers_revision" || {
+    printf '%s\n' "DXMT DirectX headers are at $actual_directx_headers, expected $directx_headers_revision" >&2
+    exit 1
+}
+test -z "$(git -C "$source_dir" status --short)" || {
+    printf '%s\n' 'DXMT source tree has uncommitted changes' >&2
+    git -C "$source_dir" status --short >&2
+    exit 1
+}
+
+if test ! -x "$tool_dir/bin/meson"; then
+    python3 -m venv "$tool_dir"
+fi
+"$tool_dir/bin/pip" install --quiet --require-hashes \
+    --requirement "$project_dir/tools/requirements-venus-build.txt"
+export PATH="$tool_dir/bin:$llvm_prefix/bin:$PATH"
+
+if test -f "$build_dir/build.ninja"; then
+    meson setup --reconfigure "$build_dir" "$source_dir" \
+        --prefix "$install_dir" --buildtype=release \
+        -Dnative_llvm_path="$llvm_prefix" \
+        -Denable_tests=false -Denable_d3d12=false
+else
+    meson setup "$build_dir" "$source_dir" \
+        --prefix "$install_dir" --buildtype=release \
+        -Dnative_llvm_path="$llvm_prefix" \
+        -Denable_tests=false -Denable_d3d12=false
+fi
+meson compile -C "$build_dir"
+meson install -C "$build_dir"
+
+artifact="$install_dir/lib/libdxmt-native.dylib"
+test -f "$artifact"
+architectures=$(lipo -archs "$artifact")
+test "$architectures" = arm64 || {
+    printf '%s\n' "DXMT architectures are '$architectures'; expected only arm64" >&2
+    exit 1
+}
+if otool -L "$artifact" | tail -n +2 | grep -E '/opt/homebrew|/usr/local|x86_64' >/dev/null; then
+    printf '%s\n' 'DXMT has a non-system or x86 runtime dependency:' >&2
+    otool -L "$artifact" >&2
+    exit 1
+fi
+
+printf '%s\n' "DXMT revision: $actual_revision"
+printf '%s\n' "LLVM version: $llvm_version"
+file "$artifact"
+shasum -a 256 "$artifact"

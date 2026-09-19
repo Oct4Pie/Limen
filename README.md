@@ -49,7 +49,11 @@ The first vertical slice is deliberately below the VM layer:
   shared-memory window, command submission, and context-ring fences;
 - a reproducible 16 KiB-page Linux kernel and Alpine Mesa Venus guest that
   creates `Virtio-GPU Venus (Apple M5 Max)` and verifies a deterministic
-  4,096-pixel shader readback through MoltenVK.
+  4,096-pixel shader readback through MoltenVK;
+- a reproducible 4 KiB-page ARM64 Linux runtime with NTSync, native ARM64 FEX
+  2609, x86-64 Wine, and the pinned Neptune guest driver;
+- native ARM64 DXMT behind Neptune, with a deterministic Windows D3D11 clear
+  and staging readback that verifies all 4,096 pixels through Metal.
 
 The bootstrap backend proves our boot inputs, persistent disk, control channel,
 and guest lifecycle independently of the eventual graphics device model. The
@@ -91,6 +95,7 @@ scripts/run-venus-host-smoke
 scripts/run-direct-venus-smoke
 scripts/run-direct-presentation-smoke
 scripts/run-direct-venus-scanout-smoke
+scripts/run-direct-neptune-smoke
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 
@@ -118,6 +123,8 @@ The implemented graphics-device surface and its remaining accelerated work are
 documented in [Virtio-gpu implementation](docs/VIRTIO_GPU.md).
 The pinned native virglrenderer/MoltenVK bring-up is documented in
 [Native Venus host backend](docs/VENUS_HOST.md).
+The native FEX/Wine/Neptune/DXMT bring-up is documented in
+[Native Neptune runtime](docs/NEPTUNE_RUNTIME.md).
 The guest-memory and zero-copy Venus display proofs are documented in
 [Virtio-gpu implementation](docs/VIRTIO_GPU.md#native-presentation).
 The exact host and container setup is documented in

@@ -1,0 +1,123 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+runtime_dir="$project_dir/build/runtime/linux-guest"
+guest_dir="$project_dir/build/guest"
+arm_image=asterion-runtime-arm64:debian-trixie
+x86_image=asterion-runtime-x86_64:debian-trixie
+base_digest=sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
+disk_blocks=1048576
+e2fs_prefix=/opt/homebrew/opt/e2fsprogs
+
+for command in docker tar shasum; do
+    command -v "$command" >/dev/null 2>&1 || {
+        printf '%s\n' "missing required command: $command" >&2
+        exit 1
+    }
+done
+test -x "$e2fs_prefix/sbin/mke2fs" || {
+    printf '%s\n' 'Homebrew e2fsprogs is required' >&2
+    exit 1
+}
+
+"$project_dir/scripts/build-fex-guest"
+"$project_dir/scripts/build-neptune-guest"
+"$project_dir/scripts/build-neptune-smoke"
+
+docker build --platform linux/arm64 \
+    --tag "$arm_image" \
+    --file "$project_dir/tools/runtime-arm64.Dockerfile" \
+    "$project_dir/tools"
+docker build --platform linux/amd64 \
+    --tag "$x86_image" \
+    --file "$project_dir/tools/runtime-x86_64.Dockerfile" \
+    "$project_dir/tools"
+
+mkdir -p "$runtime_dir" "$guest_dir"
+stage=$(mktemp -d /tmp/asterion-runtime-root.XXXXXX)
+arm_tar=$(mktemp /tmp/asterion-runtime-arm64.XXXXXX.tar)
+x86_tar=$(mktemp /tmp/asterion-runtime-x86.XXXXXX.tar)
+disk_temporary=$(mktemp "$guest_dir/runtime-root.ext4.XXXXXX")
+arm_container=
+x86_container=
+cleanup() {
+    test -z "$arm_container" || docker rm -f "$arm_container" >/dev/null 2>&1 || true
+    test -z "$x86_container" || docker rm -f "$x86_container" >/dev/null 2>&1 || true
+    rm -rf "$stage"
+    rm -f "$arm_tar" "$x86_tar" "$disk_temporary"
+}
+trap cleanup EXIT HUP INT TERM
+
+arm_container=$(docker create --platform linux/arm64 "$arm_image" /bin/true)
+x86_container=$(docker create --platform linux/amd64 "$x86_image" /bin/true)
+docker export --output "$arm_tar" "$arm_container"
+docker export --output "$x86_tar" "$x86_container"
+docker rm "$arm_container" "$x86_container" >/dev/null
+arm_container=
+x86_container=
+
+tar -xf "$arm_tar" -C "$stage"
+install -d "$stage/opt/asterion/x86-rootfs"
+tar -xf "$x86_tar" -C "$stage/opt/asterion/x86-rootfs"
+cp -a "$project_dir/build/runtime/fex/root/." "$stage/"
+
+# Debian's wine64 loader resolves PE DLLs through WINEDLLPATH, but prefix
+# creation opens the architecture-independent wine.inf at this absolute host
+# path. Expose that data in the ARM root while keeping executable Wine code in
+# the nested x86 root used by FEX.
+cp -a "$stage/opt/asterion/x86-rootfs/usr/share/wine" "$stage/usr/share/"
+
+install -d \
+    "$stage/usr/share/fex-emu" \
+    "$stage/opt/asterion/neptune" \
+    "$stage/opt/asterion/x86-rootfs/opt/asterion/neptune" \
+    "$stage/opt/asterion/x86-rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-windows" \
+    "$stage/opt/asterion/x86-rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-unix"
+install -m 0644 "$project_dir/guest/runtime/fex-config.json" \
+    "$stage/usr/share/fex-emu/Config.json"
+install -m 0755 "$project_dir/guest/runtime/asterion-runtime-init" \
+    "$stage/sbin/asterion-runtime-init"
+
+for dll in d3d11.dll dxgi.dll nptunix.dll; do
+    install -m 0644 "$project_dir/build/runtime/neptune-guest/$dll" \
+        "$stage/opt/asterion/x86-rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/$dll"
+    install -m 0644 "$project_dir/build/runtime/neptune-guest/$dll" \
+        "$stage/opt/asterion/x86-rootfs/opt/asterion/neptune/$dll"
+done
+install -m 0755 "$project_dir/build/runtime/neptune-guest/nptunix.so" \
+    "$stage/opt/asterion/x86-rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/nptunix.so"
+install -m 0755 "$project_dir/build/runtime/neptune-smoke/neptune-smoke.exe" \
+    "$stage/opt/asterion/x86-rootfs/opt/asterion/neptune/neptune-smoke.exe"
+
+docker run --rm --platform linux/arm64 "$arm_image" \
+    dpkg-query -W '-f=${Package}\t${Version}\n' \
+    | LC_ALL=C sort >"$runtime_dir/arm64-packages.lock"
+docker run --rm --platform linux/amd64 "$x86_image" \
+    dpkg-query -W '-f=${Package}\t${Version}\n' \
+    | LC_ALL=C sort >"$runtime_dir/x86_64-packages.lock"
+
+"$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L asterion-runtime \
+    -U 6d7a3033-b97a-49d6-b59b-270f86be6d67 \
+    -d "$stage" "$disk_temporary" "$disk_blocks"
+"$e2fs_prefix/sbin/e2fsck" -fn "$disk_temporary" >/dev/null
+mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
+
+{
+    printf 'base_image=%s\n' "$base_digest"
+    printf 'fex_revision=%s\n' 395b132f346b1a45def246d10c52245edba1ef02
+    printf 'virtio_win_mesa_revision=%s\n' 9af316b3d8690c6f8a3026e4e88bd8035362d0b1
+    shasum -a 256 \
+        "$project_dir/build/runtime/fex/root/usr/bin/FEX" \
+        "$project_dir/build/runtime/neptune-guest/d3d11.dll" \
+        "$project_dir/build/runtime/neptune-guest/dxgi.dll" \
+        "$project_dir/build/runtime/neptune-guest/nptunix.dll" \
+        "$project_dir/build/runtime/neptune-guest/nptunix.so" \
+        "$project_dir/build/runtime/neptune-smoke/neptune-smoke.exe"
+} >"$runtime_dir/artifacts.lock"
+
+shasum -a 256 "$guest_dir/runtime-root.ext4"
+printf '%s\n' "built $guest_dir/runtime-root.ext4"
+
+trap - EXIT HUP INT TERM
+cleanup

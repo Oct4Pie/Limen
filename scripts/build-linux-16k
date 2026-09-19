@@ -28,6 +28,7 @@ input_hash=$(
         "$project_dir/tools/linux-kernel-builder/Dockerfile" \
         "$project_dir/tools/linux-kernel-builder/debian.sources" \
         "$project_dir/tools/linux-kernel-builder/build.sh" \
+        "$project_dir/tools/linux-kernel-builder/virtio-gpu-host-visible-16k.patch" \
         | shasum -a 256 | awk '{print $1}'
 )
 if test -f "$output_dir/Image" \
@@ -54,7 +55,7 @@ docker run --rm \
     --env "ASTERION_HOST_GID=$(id -g)" \
     --volume "$project_dir:/workspace" \
     --volume "$volume:/build" \
-    "$builder" "$version"
+    "$builder" "$version" 16k
 
 temporary_stamp=$(mktemp "$output_dir/build-input.XXXXXX")
 printf '%s\n' "$input_hash" >"$temporary_stamp"

@@ -116,9 +116,9 @@ enum Command {
         #[arg(long)]
         gpu: bool,
 
-        /// Enable the native virglrenderer/MoltenVK Venus backend.
-        #[arg(long, requires = "gpu")]
-        venus: bool,
+        /// Enable native Venus/MoltenVK and Neptune/DXMT acceleration.
+        #[arg(long, alias = "venus", requires = "gpu")]
+        graphics: bool,
 
         /// Present the guest scanout in a native Metal-backed macOS window.
         #[arg(long, requires = "gpu")]
@@ -159,7 +159,7 @@ enum Command {
         verify_crash_isolation: bool,
     },
 
-    /// Initialize the native virglrenderer/MoltenVK Venus backend and inspect its capset.
+    /// Initialize native Venus and Neptune backends and inspect both capsets.
     #[cfg(all(target_os = "macos", feature = "venus"))]
     VenusHostSmoke,
 }
@@ -245,7 +245,7 @@ fn main() -> Result<()> {
             disk,
             control,
             gpu,
-            venus,
+            graphics,
             display,
             shutdown_after_probe,
             command_line,
@@ -280,7 +280,7 @@ fn main() -> Result<()> {
                     ControlMode::Disabled
                 },
                 gpu,
-                venus,
+                graphics,
                 display,
                 command_line,
                 memory_bytes,
@@ -322,7 +322,7 @@ struct DirectBootRequest {
     disk: Option<PathBuf>,
     control: ControlMode,
     gpu: bool,
-    venus: bool,
+    graphics: bool,
     display: bool,
     command_line: String,
     memory_bytes: u64,
@@ -349,7 +349,7 @@ fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
         &boot.disk,
         boot.control,
         boot.gpu,
-        boot.venus,
+        boot.graphics,
         boot.display,
         &boot.command_line,
         boot.memory_bytes,

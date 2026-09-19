@@ -182,7 +182,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     let mut block = request.disk.as_deref().map(BlockDevice::open).transpose()?;
     let mut console = (request.control != ControlMode::Disabled).then(ConsoleDevice::new);
     let mut gpu = if request.gpu {
-        Some(create_gpu(request.venus, request.display)?)
+        Some(create_gpu(request.graphics, request.display)?)
     } else {
         None
     };
@@ -220,19 +220,19 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     Ok(report)
 }
 
-fn create_gpu(venus: bool, display: bool) -> Result<GpuDevice> {
+fn create_gpu(graphics: bool, display: bool) -> Result<GpuDevice> {
     let frame_sink = display.then(MetalWindowSink::create).transpose()?;
-    if venus {
+    if graphics {
         #[cfg(feature = "venus")]
         {
             return if let Some(frame_sink) = frame_sink {
-                GpuDevice::new_venus_with_frame_sink(frame_sink)
+                GpuDevice::new_graphics_with_frame_sink(frame_sink)
             } else {
-                GpuDevice::new_venus()
+                GpuDevice::new_graphics()
             };
         }
         #[cfg(not(feature = "venus"))]
-        bail!("--venus requires building asterion-vmm with the venus feature");
+        bail!("--graphics requires building asterion-vmm with the venus feature");
     }
     Ok(frame_sink.map_or_else(GpuDevice::new, GpuDevice::new_with_frame_sink))
 }
@@ -1558,13 +1558,14 @@ impl GuestAddressSpace for GuestMemory {
 
     #[cfg(feature = "venus")]
     fn map_external(&mut self, address: u64, host_address: usize, length: usize) -> Result<()> {
+        const HVF_MAPPING_GRANULE: usize = 16 * 1024;
         if length == 0
-            || !address.is_multiple_of(16 * 1024)
-            || !host_address.is_multiple_of(16 * 1024)
-            || !length.is_multiple_of(4096)
+            || !address.is_multiple_of(HVF_MAPPING_GRANULE as u64)
+            || !host_address.is_multiple_of(HVF_MAPPING_GRANULE)
+            || !length.is_multiple_of(HVF_MAPPING_GRANULE)
         {
             bail!(
-                "external HVF mapping requires 16 KiB-aligned addresses and a 4 KiB-multiple length: guest={address:#x}, host={host_address:#x}, length={length:#x}"
+                "external HVF mapping requires 16 KiB-aligned addresses and length: guest={address:#x}, host={host_address:#x}, length={length:#x}"
             );
         }
         let end = address
