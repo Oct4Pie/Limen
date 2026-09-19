@@ -178,7 +178,11 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     memory.write(DTB_START, &dtb)?;
     let mut block = request.disk.as_deref().map(BlockDevice::open).transpose()?;
     let mut console = (request.control != ControlMode::Disabled).then(ConsoleDevice::new);
-    let mut gpu = request.gpu.then(GpuDevice::new);
+    let mut gpu = if request.gpu {
+        Some(create_gpu(request.venus)?)
+    } else {
+        None
+    };
     let mut control = DirectControl::new(request.control);
 
     eprintln!(
@@ -206,6 +210,18 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     memory.destroy()?;
     vm.destroy()?;
     Ok(report)
+}
+
+fn create_gpu(venus: bool) -> Result<GpuDevice> {
+    if venus {
+        #[cfg(feature = "venus")]
+        {
+            return GpuDevice::new_venus();
+        }
+        #[cfg(not(feature = "venus"))]
+        bail!("--venus requires building asterion-vmm with the venus feature");
+    }
+    Ok(GpuDevice::new())
 }
 
 fn checked_end(start: u64, len: usize, label: &str) -> Result<u64> {

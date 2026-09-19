@@ -52,12 +52,12 @@ extern "C" fn write_fence(_cookie: *mut c_void, _fence: u32) {}
 
 extern "C" fn write_context_fence(_cookie: *mut c_void, _context: u32, _ring: u32, _fence: u64) {}
 
-struct VenusRenderer {
+pub(crate) struct VenusRenderer {
     cookie: *mut c_void,
 }
 
 impl VenusRenderer {
-    fn initialize() -> Result<Self> {
+    pub(crate) fn initialize() -> Result<Self> {
         let callbacks = RendererCallbacks {
             version: CALLBACKS_VERSION,
             write_fence: Some(write_fence),
@@ -81,7 +81,7 @@ impl VenusRenderer {
         Ok(Self { cookie })
     }
 
-    fn capset() -> Result<(u32, Vec<u8>)> {
+    pub(crate) fn capset() -> Result<(u32, Vec<u8>)> {
         let mut version = 0;
         let mut size = 0;
         // SAFETY: Both pointers name valid writable u32 values.

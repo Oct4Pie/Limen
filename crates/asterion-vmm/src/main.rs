@@ -114,6 +114,10 @@ enum Command {
         #[arg(long)]
         gpu: bool,
 
+        /// Enable the native virglrenderer/MoltenVK Venus backend.
+        #[arg(long, requires = "gpu")]
+        venus: bool,
+
         /// Ask the guest to power off after reporting capabilities.
         #[arg(long, requires = "control")]
         shutdown_after_probe: bool,
@@ -235,6 +239,7 @@ fn main() -> Result<()> {
             disk,
             control,
             gpu,
+            venus,
             shutdown_after_probe,
             command_line,
             memory_mib,
@@ -268,6 +273,7 @@ fn main() -> Result<()> {
                     ControlMode::Disabled
                 },
                 gpu,
+                venus,
                 command_line,
                 memory_bytes,
                 cpus,
@@ -308,6 +314,7 @@ struct DirectBootRequest {
     disk: Option<PathBuf>,
     control: ControlMode,
     gpu: bool,
+    venus: bool,
     command_line: String,
     memory_bytes: u64,
     cpus: usize,
@@ -333,6 +340,7 @@ fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
         &boot.disk,
         boot.control,
         boot.gpu,
+        boot.venus,
         &boot.command_line,
         boot.memory_bytes,
         boot.cpus,

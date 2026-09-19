@@ -4,6 +4,9 @@ use anyhow::{Context, Result, bail};
 
 use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
 
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use crate::virgl::VenusRenderer;
+
 const DEVICE_ID: u32 = 16;
 const CONTROL_QUEUE: u16 = 0;
 const CURSOR_QUEUE: u16 = 1;
@@ -25,11 +28,15 @@ const CMD_RESOURCE_FLUSH: u32 = 0x0104;
 const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
+const CMD_GET_CAPSET_INFO: u32 = 0x0108;
+const CMD_GET_CAPSET: u32 = 0x0109;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
 const CMD_MOVE_CURSOR: u32 = 0x0301;
 
 const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+const RESP_OK_CAPSET_INFO: u32 = 0x1102;
+const RESP_OK_CAPSET: u32 = 0x1103;
 const RESP_ERR_UNSPEC: u32 = 0x1200;
 const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
 const RESP_ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
@@ -37,6 +44,13 @@ const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
 const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
 
 const FLAG_FENCE: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const FEATURE_VIRGL: u64 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const FEATURE_RESOURCE_BLOB: u64 = 1 << 3;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const FEATURE_CONTEXT_INIT: u64 = 1 << 4;
+const CAPSET_VENUS: u32 = 4;
 const SUPPORTED_FORMATS: [u32; 8] = [1, 2, 3, 4, 67, 68, 121, 134];
 
 #[derive(Debug, Clone, Copy)]
@@ -114,6 +128,14 @@ pub(crate) struct GpuDevice {
     events_read: u32,
     flush_count: u64,
     last_frame_checksum: Option<u64>,
+    venus: Option<VenusState>,
+}
+
+struct VenusState {
+    version: u32,
+    capset: Vec<u8>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    _renderer: VenusRenderer,
 }
 
 impl GpuDevice {
@@ -126,7 +148,30 @@ impl GpuDevice {
             events_read: 0,
             flush_count: 0,
             last_frame_checksum: None,
+            venus: None,
         }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pub(crate) fn new_venus() -> Result<Self> {
+        let renderer = VenusRenderer::initialize()?;
+        let (version, capset) = VenusRenderer::capset()?;
+        let mut device = Self::new();
+        device.transport = MmioTransport::new(
+            DEVICE_ID,
+            FEATURE_VIRGL | FEATURE_RESOURCE_BLOB | FEATURE_CONTEXT_INIT,
+            &[CONTROL_QUEUE_SIZE, CURSOR_QUEUE_SIZE],
+        );
+        eprintln!(
+            "virtio-gpu Venus enabled: capset version {version}, {} bytes",
+            capset.len()
+        );
+        device.venus = Some(VenusState {
+            version,
+            capset,
+            _renderer: renderer,
+        });
+        Ok(device)
     }
 
     pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u64> {
@@ -166,7 +211,7 @@ impl GpuDevice {
         let mut config = [0_u8; 20];
         config[0..4].copy_from_slice(&self.events_read.to_le_bytes());
         config[8..12].copy_from_slice(&1_u32.to_le_bytes());
-        // No capset or blob alignment is exposed by the 2D-only gate.
+        config[12..16].copy_from_slice(&u32::from(self.venus.is_some()).to_le_bytes());
         config
     }
 
@@ -256,6 +301,12 @@ impl GpuDevice {
         match response_type {
             CommandResponse::Header(kind) => response_header(kind, Some(header)),
             CommandResponse::DisplayInfo => display_info_response(header),
+            CommandResponse::CapsetInfo {
+                capset_id,
+                version,
+                size,
+            } => capset_info_response(header, capset_id, version, size),
+            CommandResponse::Capset(capset) => capset_response(header, &capset),
         }
     }
 
@@ -276,9 +327,50 @@ impl GpuDevice {
             CMD_TRANSFER_TO_HOST_2D => self.transfer_to_host(memory, request),
             CMD_RESOURCE_ATTACH_BACKING => self.attach_backing(request),
             CMD_RESOURCE_DETACH_BACKING => self.detach_backing(request),
+            CMD_GET_CAPSET_INFO => {
+                return self.capset_info(request);
+            }
+            CMD_GET_CAPSET => {
+                return self.capset(request);
+            }
             _ => RESP_ERR_UNSPEC,
         };
         CommandResponse::Header(kind)
+    }
+
+    fn capset_info(&self, request: &[u8]) -> CommandResponse {
+        let Some(index) = get_u32(request, 24) else {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        let Some(venus) = self.venus.as_ref().filter(|_| index == 0) else {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        let Ok(size) = u32::try_from(venus.capset.len()) else {
+            return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
+        };
+        CommandResponse::CapsetInfo {
+            capset_id: CAPSET_VENUS,
+            version: venus.version,
+            size,
+        }
+    }
+
+    fn capset(&self, request: &[u8]) -> CommandResponse {
+        let (Some(capset_id), Some(version)) = (get_u32(request, 24), get_u32(request, 28)) else {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        let Some(venus) = self
+            .venus
+            .as_ref()
+            .filter(|venus| capset_id == CAPSET_VENUS && version <= venus.version)
+        else {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        eprintln!(
+            "virtio-gpu guest requested Venus capset version {version}: {} bytes",
+            venus.capset.len()
+        );
+        CommandResponse::Capset(venus.capset.clone())
     }
 
     fn create_resource(&mut self, request: &[u8]) -> u32 {
@@ -565,6 +657,12 @@ impl GpuDevice {
 enum CommandResponse {
     Header(u32),
     DisplayInfo,
+    CapsetInfo {
+        capset_id: u32,
+        version: u32,
+        size: u32,
+    },
+    Capset(Vec<u8>),
 }
 
 fn parse_header(request: &[u8]) -> Result<(u32, ControlHeader)> {
@@ -605,6 +703,21 @@ fn display_info_response(header: ControlHeader) -> Vec<u8> {
     response[32..36].copy_from_slice(&DISPLAY_WIDTH.to_le_bytes());
     response[36..40].copy_from_slice(&DISPLAY_HEIGHT.to_le_bytes());
     response[40..44].copy_from_slice(&1_u32.to_le_bytes());
+    response
+}
+
+fn capset_info_response(header: ControlHeader, capset_id: u32, version: u32, size: u32) -> Vec<u8> {
+    let mut response = response_header(RESP_OK_CAPSET_INFO, Some(header));
+    response.resize(40, 0);
+    response[24..28].copy_from_slice(&capset_id.to_le_bytes());
+    response[28..32].copy_from_slice(&version.to_le_bytes());
+    response[32..36].copy_from_slice(&size.to_le_bytes());
+    response
+}
+
+fn capset_response(header: ControlHeader, capset: &[u8]) -> Vec<u8> {
+    let mut response = response_header(RESP_OK_CAPSET, Some(header));
+    response.extend_from_slice(capset);
     response
 }
 
@@ -808,6 +921,21 @@ mod tests {
     }
 
     #[test]
+    fn serializes_venus_capset_metadata_and_bytes() {
+        let (_, header) = parse_header(&request(CMD_GET_CAPSET, 32)).unwrap();
+        let info = capset_info_response(header, CAPSET_VENUS, 7, 3);
+        assert_eq!(info.len(), 40);
+        assert_eq!(get_u32(&info, 0), Some(RESP_OK_CAPSET_INFO));
+        assert_eq!(get_u32(&info, 24), Some(CAPSET_VENUS));
+        assert_eq!(get_u32(&info, 28), Some(7));
+        assert_eq!(get_u32(&info, 32), Some(3));
+
+        let capset = capset_response(header, &[0xaa, 0xbb, 0xcc]);
+        assert_eq!(get_u32(&capset, 0), Some(RESP_OK_CAPSET));
+        assert_eq!(&capset[24..], &[0xaa, 0xbb, 0xcc]);
+    }
+
+    #[test]
     fn transfers_backing_into_a_scanned_out_resource() {
         let mut gpu = GpuDevice::new();
         let mut memory = TestMemory::new();
@@ -877,7 +1005,9 @@ mod tests {
         fn header(self) -> u32 {
             match self {
                 Self::Header(header) => header,
-                Self::DisplayInfo => panic!("expected header response"),
+                Self::DisplayInfo | Self::CapsetInfo { .. } | Self::Capset(_) => {
+                    panic!("expected header response")
+                }
             }
         }
     }
