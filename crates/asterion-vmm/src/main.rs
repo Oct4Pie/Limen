@@ -108,6 +108,10 @@ enum Command {
         #[arg(long, requires = "disk")]
         control: bool,
 
+        /// Attach Asterion's 2D virtio-gpu device.
+        #[arg(long)]
+        gpu: bool,
+
         /// Ask the guest to power off after reporting capabilities.
         #[arg(long, requires = "control")]
         shutdown_after_probe: bool,
@@ -224,6 +228,7 @@ fn main() -> Result<()> {
             initrd,
             disk,
             control,
+            gpu,
             shutdown_after_probe,
             command_line,
             memory_mib,
@@ -256,6 +261,7 @@ fn main() -> Result<()> {
                 } else {
                     ControlMode::Disabled
                 },
+                gpu,
                 command_line,
                 memory_bytes,
                 cpus,
@@ -293,6 +299,7 @@ struct DirectBootRequest {
     initrd: PathBuf,
     disk: Option<PathBuf>,
     control: ControlMode,
+    gpu: bool,
     command_line: String,
     memory_bytes: u64,
     cpus: usize,
@@ -317,6 +324,7 @@ fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
         &boot.initrd,
         &boot.disk,
         boot.control,
+        boot.gpu,
         &boot.command_line,
         boot.memory_bytes,
         boot.cpus,

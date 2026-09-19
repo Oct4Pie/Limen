@@ -24,9 +24,10 @@ use crate::{
     machine::{
         self, DTB_START, DeviceTree, GICD_START, GICR_START, INITRD_START, RAM_START, UART_SIZE,
         UART_START, VIRTIO_BLOCK_SIZE, VIRTIO_BLOCK_SPI_OFFSET, VIRTIO_BLOCK_START,
-        VIRTIO_CONSOLE_SIZE, VIRTIO_CONSOLE_SPI_OFFSET, VIRTIO_CONSOLE_START,
+        VIRTIO_CONSOLE_SIZE, VIRTIO_CONSOLE_SPI_OFFSET, VIRTIO_CONSOLE_START, VIRTIO_GPU_SIZE,
+        VIRTIO_GPU_SPI_OFFSET, VIRTIO_GPU_START,
     },
-    virtio::{BlockDevice, ConsoleDevice, GuestAddressSpace},
+    virtio::{BlockDevice, ConsoleDevice, GpuDevice, GuestAddressSpace},
 };
 
 const GUEST_RAM_BASE: u64 = RAM_START;
@@ -160,6 +161,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         gicr_size: advertised_gicr_size,
         has_block_device: request.disk.is_some(),
         has_console_device: request.control != ControlMode::Disabled,
+        has_gpu_device: request.gpu,
     })?;
     validate_boot_layout(
         memory_bytes,
@@ -176,6 +178,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     memory.write(DTB_START, &dtb)?;
     let mut block = request.disk.as_deref().map(BlockDevice::open).transpose()?;
     let mut console = (request.control != ControlMode::Disabled).then(ConsoleDevice::new);
+    let mut gpu = request.gpu.then(GpuDevice::new);
     let mut control = DirectControl::new(request.control);
 
     eprintln!(
@@ -190,6 +193,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         &mut memory,
         &mut block,
         &mut console,
+        &mut gpu,
         &mut control,
         &mut serial,
     )?;
@@ -585,6 +589,7 @@ fn run_vcpus(
     memory: &mut GuestMemory,
     block: &mut Option<BlockDevice>,
     console: &mut Option<ConsoleDevice>,
+    gpu: &mut Option<GpuDevice>,
     control: &mut Option<DirectControl>,
     serial: &mut SerialOutput,
 ) -> Result<(u64, &'static str)> {
@@ -697,6 +702,7 @@ fn run_vcpus(
                             memory,
                             block,
                             console,
+                            gpu,
                             serial,
                         )?;
                         let register = mmio_target_register(exception.syndrome)?;
@@ -720,6 +726,9 @@ fn run_vcpus(
                 }
                 if let Some(console) = console.as_ref() {
                     set_console_irq(console.interrupt_asserted())?;
+                }
+                if let Some(gpu) = gpu.as_ref() {
+                    set_gpu_irq(gpu.interrupt_asserted())?;
                 }
             }
 
@@ -1088,6 +1097,7 @@ fn handle_mmio_access(
     memory: &mut GuestMemory,
     block: &mut Option<BlockDevice>,
     console: &mut Option<ConsoleDevice>,
+    gpu: &mut Option<GpuDevice>,
     serial: &mut SerialOutput,
 ) -> Result<MmioResult> {
     let syndrome = exception.syndrome;
@@ -1101,7 +1111,9 @@ fn handle_mmio_access(
     let is_console = (VIRTIO_CONSOLE_START..VIRTIO_CONSOLE_START + VIRTIO_CONSOLE_SIZE)
         .contains(&address)
         && console.is_some();
-    if !is_uart && !is_block && !is_console {
+    let is_gpu =
+        (VIRTIO_GPU_START..VIRTIO_GPU_START + VIRTIO_GPU_SIZE).contains(&address) && gpu.is_some();
+    if !is_uart && !is_block && !is_console && !is_gpu {
         bail!("unhandled MMIO at {address:#x}, esr={syndrome:#x}");
     }
 
@@ -1144,7 +1156,7 @@ fn handle_mmio_access(
             read_value = Some(block.read(offset, size)?);
         }
         set_block_irq(block.interrupt_asserted())?;
-    } else {
+    } else if is_console {
         let console = console
             .as_mut()
             .expect("console address requires a console device");
@@ -1160,6 +1172,20 @@ fn handle_mmio_access(
             read_value = Some(console.read(offset, size)?);
         }
         set_console_irq(console.interrupt_asserted())?;
+    } else {
+        let gpu = gpu.as_mut().expect("GPU address requires a GPU device");
+        let offset = address - VIRTIO_GPU_START;
+        if is_write {
+            gpu.write(
+                offset,
+                size,
+                write_value.expect("validated MMIO write value"),
+                memory,
+            )?;
+        } else {
+            read_value = Some(gpu.read(offset, size)?);
+        }
+        set_gpu_irq(gpu.interrupt_asserted())?;
     }
     Ok(MmioResult {
         read_value,
@@ -1231,6 +1257,13 @@ fn set_block_irq(asserted: bool) -> Result<()> {
 fn set_console_irq(asserted: bool) -> Result<()> {
     const GIC_SPI_BASE: u32 = 32;
     let intid = GIC_SPI_BASE + VIRTIO_CONSOLE_SPI_OFFSET;
+    // SAFETY: The native GIC is active and `intid` matches the generated FDT.
+    check("hv_gic_set_spi", unsafe { hv_gic_set_spi(intid, asserted) })
+}
+
+fn set_gpu_irq(asserted: bool) -> Result<()> {
+    const GIC_SPI_BASE: u32 = 32;
+    let intid = GIC_SPI_BASE + VIRTIO_GPU_SPI_OFFSET;
     // SAFETY: The native GIC is active and `intid` matches the generated FDT.
     check("hv_gic_set_spi", unsafe { hv_gic_set_spi(intid, asserted) })
 }

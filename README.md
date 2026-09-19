@@ -41,7 +41,10 @@ The first vertical slice is deliberately below the VM layer:
   clean lifecycle runs with 1, 2, and 4 online ARM64 CPUs;
 - a native ARM64 renderer helper with a bounded versioned protocol, explicit
   resource and fence ownership, clean lifecycle, timing, and tested crash
-  isolation from the VMM.
+  isolation from the VMM;
+- a direct virtio-gpu 2D device that Linux's real DRM driver binds to, with a
+  working 1280×720 framebuffer resource, scanout, transfer, flush, and cursor
+  lifecycle.
 
 The bootstrap backend proves our boot inputs, persistent disk, control channel,
 and guest lifecycle independently of the eventual graphics device model. The
@@ -76,6 +79,7 @@ scripts/run-vmm hvf-boot \
 scripts/run-direct-block-smoke
 scripts/run-direct-control-smoke
 scripts/run-renderer-smoke
+scripts/run-direct-gpu-smoke
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 
@@ -99,6 +103,8 @@ The native VM/memory/vCPU bring-up is documented in
 [Direct Hypervisor.framework backend](docs/DIRECT_HVF_BACKEND.md).
 The isolated graphics-process contract is documented in
 [Renderer process boundary](docs/RENDERER_BOUNDARY.md).
+The implemented graphics-device surface and its remaining accelerated work are
+documented in [Virtio-gpu implementation](docs/VIRTIO_GPU.md).
 
 Run the checks with:
 

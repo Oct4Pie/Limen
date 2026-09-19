@@ -14,6 +14,9 @@ pub(super) const VIRTIO_BLOCK_SPI_OFFSET: u32 = 32;
 pub(super) const VIRTIO_CONSOLE_START: u64 = 0x0c00_1000;
 pub(super) const VIRTIO_CONSOLE_SIZE: u64 = 0x1000;
 pub(super) const VIRTIO_CONSOLE_SPI_OFFSET: u32 = 33;
+pub(super) const VIRTIO_GPU_START: u64 = 0x0c00_2000;
+pub(super) const VIRTIO_GPU_SIZE: u64 = 0x1000;
+pub(super) const VIRTIO_GPU_SPI_OFFSET: u32 = 34;
 
 const GIC_PHANDLE: u32 = 1;
 const CLOCK_PHANDLE: u32 = 2;
@@ -28,8 +31,10 @@ pub(super) struct DeviceTree<'a> {
     pub(super) gicr_size: u64,
     pub(super) has_block_device: bool,
     pub(super) has_console_device: bool,
+    pub(super) has_gpu_device: bool,
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
     let mut fdt = FdtWriter::new().context("could not create FDT writer")?;
     fdt.set_boot_cpuid_phys(0);
@@ -137,6 +142,14 @@ pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
         fdt.end_node(console)?;
     }
 
+    if config.has_gpu_device {
+        let gpu = fdt.begin_node(&format!("virtio_mmio@{VIRTIO_GPU_START:x}"))?;
+        fdt.property_string("compatible", "virtio,mmio")?;
+        fdt.property_array_u64("reg", &[VIRTIO_GPU_START, VIRTIO_GPU_SIZE])?;
+        fdt.property_array_u32("interrupts", &[0, VIRTIO_GPU_SPI_OFFSET, 4])?;
+        fdt.end_node(gpu)?;
+    }
+
     fdt.end_node(root)?;
     fdt.finish().context("could not finish FDT")
 }
@@ -156,6 +169,7 @@ mod tests {
             gicr_size: 128 * 1024,
             has_block_device: true,
             has_console_device: true,
+            has_gpu_device: true,
         })
         .expect("device tree should build");
 

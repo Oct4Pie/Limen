@@ -101,9 +101,29 @@ printf '%s\n' \
 chmod 0755 "$root_stage/usr/local/sbin/asterion-direct-root-init"
 
 printf '%s\n' \
+    '#!/bin/sh' \
+    'case " $(cat /proc/cmdline) " in' \
+    '  *" asterion.gpu_smoke=1 "*) ;;' \
+    '  *) exit 0 ;;' \
+    'esac' \
+    'attempt=0' \
+    'while test ! -e /dev/dri/card0 && test "$attempt" -lt 100; do' \
+    '  attempt=$((attempt + 1))' \
+    '  sleep 0.1' \
+    'done' \
+    'test -e /dev/dri/card0 || { echo ASTERION_VIRTIO_GPU_NO_CARD; exit 1; }' \
+    'if test -e /dev/fb0; then' \
+    '  dd if=/dev/zero of=/dev/fb0 bs=4096 count=1 2>/dev/null' \
+    'fi' \
+    'echo ASTERION_VIRTIO_GPU_OK >/dev/console' \
+    >"$root_stage/usr/local/sbin/asterion-gpu-smoke"
+chmod 0755 "$root_stage/usr/local/sbin/asterion-gpu-smoke"
+
+printf '%s\n' \
     '::sysinit:/bin/mount -o remount,rw /' \
     '::sysinit:/bin/mkdir -p /run /tmp' \
     'hvc0::respawn:/bin/sh' \
+    '::once:/usr/local/sbin/asterion-gpu-smoke' \
     '::respawn:/usr/local/sbin/asterion-agent-service' \
     '::ctrlaltdel:/sbin/reboot' \
     '::shutdown:/bin/umount -a -r' \
@@ -130,6 +150,16 @@ fi
     "modules/$kernel_release/kernel/fs/jbd2/jbd2.ko" \
     "modules/$kernel_release/kernel/fs/mbcache.ko" \
     "modules/$kernel_release/kernel/lib/crc/crc16.ko" \
+    "modules/$kernel_release/kernel/drivers/virtio/virtio_dma_buf.ko" \
+    "modules/$kernel_release/kernel/drivers/gpu/drm/drm.ko" \
+    "modules/$kernel_release/kernel/drivers/gpu/drm/drm_kms_helper.ko" \
+    "modules/$kernel_release/kernel/drivers/gpu/drm/drm_shmem_helper.ko" \
+    "modules/$kernel_release/kernel/drivers/gpu/drm/drm_panel_orientation_quirks.ko" \
+    "modules/$kernel_release/kernel/drivers/gpu/drm/clients/drm_client_lib.ko" \
+    "modules/$kernel_release/kernel/drivers/gpu/drm/virtio/virtio-gpu.ko" \
+    "modules/$kernel_release/kernel/drivers/video/backlight/backlight.ko" \
+    "modules/$kernel_release/kernel/drivers/video/fbdev/core/*.ko" \
+    "modules/$kernel_release/kernel/drivers/i2c/i2c-core.ko" \
     >/dev/null
 module_destination="$init_stage/usr/lib/modules/$kernel_release"
 cp "$module_stage/modules/$kernel_release"/modules.* "$module_destination/"
@@ -138,6 +168,13 @@ install -d \
     "$module_destination/kernel/fs/jbd2" \
     "$module_destination/kernel/fs" \
     "$module_destination/kernel/lib/crc"
+install -d \
+    "$module_destination/kernel/drivers/virtio" \
+    "$module_destination/kernel/drivers/gpu/drm/clients" \
+    "$module_destination/kernel/drivers/gpu/drm/virtio" \
+    "$module_destination/kernel/drivers/video/backlight" \
+    "$module_destination/kernel/drivers/video/fbdev/core" \
+    "$module_destination/kernel/drivers/i2c"
 cp "$module_stage/modules/$kernel_release/kernel/fs/ext4/ext4.ko" \
     "$module_destination/kernel/fs/ext4/ext4.ko"
 cp "$module_stage/modules/$kernel_release/kernel/fs/jbd2/jbd2.ko" \
@@ -146,6 +183,26 @@ cp "$module_stage/modules/$kernel_release/kernel/fs/mbcache.ko" \
     "$module_destination/kernel/fs/mbcache.ko"
 cp "$module_stage/modules/$kernel_release/kernel/lib/crc/crc16.ko" \
     "$module_destination/kernel/lib/crc/crc16.ko"
+cp "$module_stage/modules/$kernel_release/kernel/drivers/virtio/virtio_dma_buf.ko" \
+    "$module_destination/kernel/drivers/virtio/virtio_dma_buf.ko"
+cp "$module_stage/modules/$kernel_release/kernel/drivers/gpu/drm/drm.ko" \
+    "$module_destination/kernel/drivers/gpu/drm/drm.ko"
+cp "$module_stage/modules/$kernel_release/kernel/drivers/gpu/drm/drm_kms_helper.ko" \
+    "$module_destination/kernel/drivers/gpu/drm/drm_kms_helper.ko"
+cp "$module_stage/modules/$kernel_release/kernel/drivers/gpu/drm/drm_shmem_helper.ko" \
+    "$module_destination/kernel/drivers/gpu/drm/drm_shmem_helper.ko"
+cp "$module_stage/modules/$kernel_release/kernel/drivers/gpu/drm/drm_panel_orientation_quirks.ko" \
+    "$module_destination/kernel/drivers/gpu/drm/drm_panel_orientation_quirks.ko"
+cp "$module_stage/modules/$kernel_release/kernel/drivers/gpu/drm/clients/drm_client_lib.ko" \
+    "$module_destination/kernel/drivers/gpu/drm/clients/drm_client_lib.ko"
+cp "$module_stage/modules/$kernel_release/kernel/drivers/gpu/drm/virtio/virtio-gpu.ko" \
+    "$module_destination/kernel/drivers/gpu/drm/virtio/virtio-gpu.ko"
+cp "$module_stage/modules/$kernel_release/kernel/drivers/video/backlight/backlight.ko" \
+    "$module_destination/kernel/drivers/video/backlight/backlight.ko"
+cp "$module_stage/modules/$kernel_release/kernel/drivers/video/fbdev/core"/*.ko \
+    "$module_destination/kernel/drivers/video/fbdev/core/"
+cp "$module_stage/modules/$kernel_release/kernel/drivers/i2c/i2c-core.ko" \
+    "$module_destination/kernel/drivers/i2c/i2c-core.ko"
 
 printf '%s\n' \
     '#!/bin/sh' \
