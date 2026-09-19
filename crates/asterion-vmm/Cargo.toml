@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+asterion-protocol = { path = "../asterion-protocol" }
 clap.workspace = true
 flate2.workspace = true
 tempfile.workspace = true
@@ -31,13 +32,17 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 objc2-virtualization = { version = "0.3", default-features = false, features = [
   "VZBootLoader",
+  "VZDiskImageStorageDeviceAttachment",
   "VZFileHandleSerialPortAttachment",
   "VZLinuxBootLoader",
   "VZPlatformConfiguration",
   "VZSerialPortAttachment",
   "VZSerialPortConfiguration",
+  "VZStorageDeviceAttachment",
+  "VZStorageDeviceConfiguration",
   "VZVirtualMachine",
   "VZVirtualMachineConfiguration",
+  "VZVirtioBlockDeviceConfiguration",
   "VZVirtioConsoleDeviceSerialPortConfiguration",
   "block2",
   "std",

@@ -124,6 +124,7 @@ name = "asterion-vmm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "asterion-protocol",
  "block2",
  "clap",
  "flate2",

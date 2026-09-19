@@ -63,6 +63,7 @@ impl CapabilitySource for CommandCapabilitySource {
 struct AgentSession {
     handshake_complete: bool,
     capabilities: Option<RuntimeCapabilities>,
+    shutdown_requested: bool,
 }
 
 impl AgentSession {
@@ -111,6 +112,15 @@ impl AgentSession {
                     Err(message) => error("probe-failed", message, true),
                 }
             }
+            RequestCommand::Shutdown if !self.handshake_complete => error(
+                "handshake-required",
+                "send hello before requesting guest shutdown".to_owned(),
+                false,
+            ),
+            RequestCommand::Shutdown => {
+                self.shutdown_requested = true;
+                success(ResponsePayload::ShutdownAccepted)
+            }
             RequestCommand::Ping { nonce } => success(ResponsePayload::Pong { nonce: *nonce }),
         };
         Response { id, body }
@@ -136,7 +146,16 @@ fn main() -> Result<()> {
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = BufWriter::new(stdout.lock());
 
-    serve(&mut reader, &mut writer, &mut session, &mut source)
+    serve(&mut reader, &mut writer, &mut session, &mut source)?;
+    if session.shutdown_requested {
+        let status = Command::new("/sbin/poweroff")
+            .status()
+            .context("failed to execute /sbin/poweroff")?;
+        if !status.success() {
+            bail!("/sbin/poweroff exited with {status}");
+        }
+    }
+    Ok(())
 }
 
 fn serve(
@@ -151,6 +170,9 @@ fn serve(
         };
         let response = Message::Response(session.handle(&request, source));
         write_message(writer, &response).context("failed to write guest response")?;
+        if session.shutdown_requested {
+            break;
+        }
     }
     Ok(())
 }
@@ -219,8 +241,8 @@ mod tests {
         let mut source = FakeSource { calls: 0 };
         let hello = RequestCommand::Hello {
             host_version: "test-host".to_owned(),
-            minimum_protocol: 1,
-            maximum_protocol: 1,
+            minimum_protocol: PROTOCOL_VERSION,
+            maximum_protocol: PROTOCOL_VERSION,
         };
         let response = session.handle(&request(1, hello), &mut source);
         assert!(matches!(response.body, ResponseBody::Success { .. }));
@@ -242,8 +264,8 @@ mod tests {
                 1,
                 RequestCommand::Hello {
                     host_version: "future".to_owned(),
-                    minimum_protocol: 2,
-                    maximum_protocol: 4,
+                    minimum_protocol: PROTOCOL_VERSION + 1,
+                    maximum_protocol: PROTOCOL_VERSION + 3,
                 },
             ),
             &mut source,
@@ -268,6 +290,30 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_requires_handshake_and_sets_session_state() {
+        let mut session = AgentSession::default();
+        let mut source = FakeSource { calls: 0 };
+        let response = session.handle(&request(1, RequestCommand::Shutdown), &mut source);
+        assert!(matches!(response.body, ResponseBody::Error { .. }));
+        assert!(!session.shutdown_requested);
+
+        let hello = RequestCommand::Hello {
+            host_version: "test-host".to_owned(),
+            minimum_protocol: PROTOCOL_VERSION,
+            maximum_protocol: PROTOCOL_VERSION,
+        };
+        session.handle(&request(2, hello), &mut source);
+        let response = session.handle(&request(3, RequestCommand::Shutdown), &mut source);
+        assert!(matches!(
+            response.body,
+            ResponseBody::Success {
+                payload: ResponsePayload::ShutdownAccepted
+            }
+        ));
+        assert!(session.shutdown_requested);
+    }
+
+    #[test]
     fn serves_a_framed_session_end_to_end() {
         let mut input = Vec::new();
         for request in [
@@ -275,8 +321,8 @@ mod tests {
                 1,
                 RequestCommand::Hello {
                     host_version: "test-host".to_owned(),
-                    minimum_protocol: 1,
-                    maximum_protocol: 1,
+                    minimum_protocol: PROTOCOL_VERSION,
+                    maximum_protocol: PROTOCOL_VERSION,
                 },
             ),
             request(2, RequestCommand::GetCapabilities),

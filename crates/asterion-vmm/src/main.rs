@@ -32,6 +32,22 @@ enum Command {
         #[arg(long)]
         initrd: Option<PathBuf>,
 
+        /// Optional raw disk image attached as the first virtio block device.
+        #[arg(long)]
+        disk: Option<PathBuf>,
+
+        /// Attach the disk read-only.
+        #[arg(long, requires = "disk")]
+        disk_read_only: bool,
+
+        /// Attach a second serial device and negotiate with asterion-agent.
+        #[arg(long, requires = "disk")]
+        control: bool,
+
+        /// Ask the guest to power off after reporting capabilities.
+        #[arg(long, requires = "control")]
+        shutdown_after_probe: bool,
+
         /// Kernel command line.
         #[arg(long, default_value = "console=hvc0 rdinit=/bin/sh")]
         command_line: String,
@@ -68,6 +84,10 @@ fn main() -> Result<()> {
         Command::Boot {
             kernel,
             initrd,
+            disk,
+            disk_read_only,
+            control,
+            shutdown_after_probe,
             command_line,
             cpus,
             memory_mib,
@@ -78,6 +98,9 @@ fn main() -> Result<()> {
             if let Some(path) = &initrd {
                 validate_file(path, "initrd")?;
             }
+            if let Some(path) = &disk {
+                validate_disk(path)?;
+            }
             if cpus == 0 {
                 bail!("--cpus must be at least 1");
             }
@@ -85,9 +108,23 @@ fn main() -> Result<()> {
                 bail!("--memory-mib must be at least 1");
             }
 
+            let disk = disk.map(|path| DiskRequest {
+                path,
+                read_only: disk_read_only,
+            });
+            let control = if shutdown_after_probe {
+                ControlMode::ProbeAndShutdown
+            } else if control {
+                ControlMode::Probe
+            } else {
+                ControlMode::Disabled
+            };
+
             let boot = BootRequest {
                 kernel,
                 initrd,
+                disk,
+                control,
                 command_line,
                 cpus,
                 memory_bytes: memory_mib
@@ -108,10 +145,37 @@ fn main() -> Result<()> {
 struct BootRequest {
     kernel: PathBuf,
     initrd: Option<PathBuf>,
+    disk: Option<DiskRequest>,
+    control: ControlMode,
     command_line: String,
     cpus: usize,
     memory_bytes: u64,
     validate_only: bool,
+}
+
+#[derive(Debug)]
+struct DiskRequest {
+    path: PathBuf,
+    read_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlMode {
+    Disabled,
+    Probe,
+    ProbeAndShutdown,
+}
+
+fn validate_disk(path: &Path) -> Result<()> {
+    validate_file(path, "disk")?;
+    let bytes = std::fs::metadata(path)?.len();
+    if bytes == 0 || bytes % 512 != 0 {
+        bail!(
+            "raw disk size must be a non-zero multiple of 512 bytes: {} has {bytes} bytes",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 fn validate_file(path: &Path, label: &str) -> Result<()> {
@@ -242,6 +306,8 @@ fn run(boot: &BootRequest) -> Result<()> {
     let _ = (
         &boot.kernel,
         &boot.initrd,
+        boot.disk.as_ref().map(|disk| (&disk.path, disk.read_only)),
+        boot.control,
         &boot.command_line,
         boot.cpus,
         boot.memory_bytes,

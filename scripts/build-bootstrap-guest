@@ -1,0 +1,145 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+boot_dir="$project_dir/build/boot/alpine-3.24.2"
+guest_dir="$project_dir/build/guest"
+release_url="https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64"
+rootfs_name="alpine-minirootfs-3.24.2-aarch64.tar.gz"
+rootfs_sha256="9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773"
+modloop_sha256="32a189d5e4ae4417cf65bfcc91d2cc8ffdf5957fbbc1f055b037861c595b7328"
+kernel_release="6.18.52-0-virt"
+
+mkdir -p "$boot_dir" "$guest_dir"
+"$project_dir/scripts/fetch-alpine-bootstrap" >/dev/null
+
+verify() {
+    expected=$1
+    path=$2
+    actual=$(shasum -a 256 "$path" | awk '{print $1}')
+    test "$actual" = "$expected"
+}
+
+fetch() {
+    url=$1
+    expected=$2
+    destination=$3
+
+    if test -e "$destination"; then
+        if verify "$expected" "$destination"; then
+            return
+        fi
+        printf '%s\n' "checksum mismatch for existing $destination; refusing to replace it" >&2
+        exit 1
+    fi
+
+    temporary=$(mktemp "$boot_dir/download.XXXXXX")
+    curl --fail --location --silent --show-error --output "$temporary" "$url"
+    if ! verify "$expected" "$temporary"; then
+        printf '%s\n' "checksum mismatch for $url" >&2
+        rm -f "$temporary"
+        exit 1
+    fi
+    mv "$temporary" "$destination"
+}
+
+fetch "$release_url/$rootfs_name" "$rootfs_sha256" "$boot_dir/$rootfs_name"
+fetch "$release_url/netboot-3.24.2/modloop-virt" "$modloop_sha256" "$boot_dir/modloop-virt"
+
+if ! rustup target list --installed | grep -qx aarch64-unknown-linux-musl; then
+    rustup target add aarch64-unknown-linux-musl
+fi
+linker="$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$linker" \
+    cargo build --quiet --manifest-path "$project_dir/Cargo.toml" \
+    -p asterion-agent -p asterion-probe --release \
+    --target aarch64-unknown-linux-musl
+
+root_stage=$(mktemp -d /tmp/asterion-root.XXXXXX)
+init_stage=$(mktemp -d /tmp/asterion-initramfs.XXXXXX)
+module_stage=$(mktemp -d /tmp/asterion-modules.XXXXXX)
+disk_temporary=$(mktemp "$guest_dir/root.ext4.XXXXXX")
+initrd_temporary=$(mktemp "$boot_dir/initramfs-asterion.XXXXXX")
+cleanup() {
+    rm -rf "$root_stage" "$init_stage" "$module_stage"
+    rm -f "$disk_temporary" "$initrd_temporary"
+}
+trap cleanup EXIT HUP INT TERM
+
+tar -xzf "$boot_dir/$rootfs_name" -C "$root_stage"
+install -d "$root_stage/usr/local/bin" "$root_stage/usr/local/sbin" \
+    "$root_stage/usr/local/share/asterion"
+install -m 0755 \
+    "$project_dir/target/aarch64-unknown-linux-musl/release/asterion-agent" \
+    "$root_stage/usr/local/bin/asterion-agent"
+install -m 0755 \
+    "$project_dir/target/aarch64-unknown-linux-musl/release/asterion-probe" \
+    "$root_stage/usr/local/bin/asterion-probe"
+
+printf '%s\n' \
+    '#!/bin/sh' \
+    'until exec 3<>/dev/hvc1 2>/dev/null; do sleep 0.1; done' \
+    'stty raw -echo <&3' \
+    'exec /usr/local/bin/asterion-agent <&3 >&3 2>/dev/console' \
+    >"$root_stage/usr/local/sbin/asterion-agent-service"
+chmod 0755 "$root_stage/usr/local/sbin/asterion-agent-service"
+
+printf '%s\n' \
+    '::sysinit:/bin/mount -o remount,rw /' \
+    '::sysinit:/bin/mkdir -p /run /tmp' \
+    'hvc0::respawn:/bin/sh' \
+    '::respawn:/usr/local/sbin/asterion-agent-service' \
+    '::ctrlaltdel:/sbin/reboot' \
+    '::shutdown:/bin/umount -a -r' \
+    >"$root_stage/etc/inittab"
+printf '%s\n' \
+    'schema_version = 1' \
+    'id = "bootstrap-alpine-3.24.2"' \
+    >"$root_stage/usr/local/share/asterion/runtime-manifest.toml"
+
+mke2fs -q -F -t ext4 -b 4096 -m 0 -L asterion-root \
+    -U 8d476ec0-5f2d-4b3f-b31e-c9aab8215934 \
+    -d "$root_stage" "$disk_temporary" 65536
+if command -v e2fsck >/dev/null 2>&1; then
+    e2fsck -fn "$disk_temporary" >/dev/null
+fi
+
+(
+    cd "$init_stage"
+    gzip -dc "$boot_dir/initramfs-virt" | cpio -idm --quiet
+)
+7z x -y -o"$module_stage" "$boot_dir/modloop-virt" \
+    "modules/$kernel_release/modules.*" \
+    "modules/$kernel_release/kernel/fs/ext4/ext4.ko" \
+    "modules/$kernel_release/kernel/fs/jbd2/jbd2.ko" \
+    "modules/$kernel_release/kernel/fs/mbcache.ko" \
+    "modules/$kernel_release/kernel/lib/crc/crc16.ko" \
+    >/dev/null
+module_destination="$init_stage/usr/lib/modules/$kernel_release"
+cp "$module_stage/modules/$kernel_release"/modules.* "$module_destination/"
+install -d \
+    "$module_destination/kernel/fs/ext4" \
+    "$module_destination/kernel/fs/jbd2" \
+    "$module_destination/kernel/fs" \
+    "$module_destination/kernel/lib/crc"
+cp "$module_stage/modules/$kernel_release/kernel/fs/ext4/ext4.ko" \
+    "$module_destination/kernel/fs/ext4/ext4.ko"
+cp "$module_stage/modules/$kernel_release/kernel/fs/jbd2/jbd2.ko" \
+    "$module_destination/kernel/fs/jbd2/jbd2.ko"
+cp "$module_stage/modules/$kernel_release/kernel/fs/mbcache.ko" \
+    "$module_destination/kernel/fs/mbcache.ko"
+cp "$module_stage/modules/$kernel_release/kernel/lib/crc/crc16.ko" \
+    "$module_destination/kernel/lib/crc/crc16.ko"
+
+(
+    cd "$init_stage"
+    find . -print | LC_ALL=C sort | cpio -o -H newc --quiet | gzip -9n
+) >"$initrd_temporary"
+
+mv "$disk_temporary" "$guest_dir/bootstrap-root.ext4"
+mv "$initrd_temporary" "$boot_dir/initramfs-asterion"
+trap - EXIT HUP INT TERM
+cleanup
+
+printf '%s\n' "built $guest_dir/bootstrap-root.ext4"
+printf '%s\n' "built $boot_dir/initramfs-asterion"

@@ -2,8 +2,8 @@
 set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-boot_dir="$project_dir/build/boot/alpine-3.24.1"
-base_url="https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/netboot"
+boot_dir="$project_dir/build/boot/alpine-3.24.2"
+base_url="https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/netboot-3.24.2"
 
 kernel_sha256="e45e1f6083d1ed45db6647b422e32b6ae6dc54de7b8190b7b97744fb293412e3"
 initrd_sha256="ffe65ec5a0c0bf470042ad28f7ce7aa5f842ce8090e4230fb2703a7a34e1bebe"

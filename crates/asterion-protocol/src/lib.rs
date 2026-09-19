@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use thiserror::Error;
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 
 const MAGIC: [u8; 4] = *b"ASTR";
@@ -38,6 +38,7 @@ pub enum RequestCommand {
         maximum_protocol: u16,
     },
     GetCapabilities,
+    Shutdown,
     Ping {
         nonce: u64,
     },
@@ -67,6 +68,7 @@ pub enum ResponsePayload {
     Capabilities {
         capabilities: Box<RuntimeCapabilities>,
     },
+    ShutdownAccepted,
     Pong {
         nonce: u64,
     },
