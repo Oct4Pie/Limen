@@ -30,7 +30,10 @@ The first vertical slice is deliberately below the VM layer:
   channels on Apple's Virtualization framework;
 - live host/guest capability negotiation and clean host-requested shutdown;
 - a direct Hypervisor.framework backend that boots the pinned raw ARM64 Linux
-  kernel and initramfs to userspace with a native GICv3 and emulated PL011.
+  kernel and initramfs to userspace with a native GICv3 and emulated PL011;
+- a reusable modern virtio-mmio split-ring transport and virtio-blk device
+  that mounts the pinned ext4 root read-write and preserves a counter across
+  two direct-backend boots.
 
 The bootstrap backend proves our boot inputs, persistent disk, control channel,
 and guest lifecycle independently of the eventual graphics device model. The
@@ -62,6 +65,7 @@ scripts/build-bootstrap-guest
 scripts/run-vmm hvf-boot \
   --kernel build/boot/alpine-3.24.2/Image-virt \
   --initrd build/boot/alpine-3.24.2/initramfs-asterion
+scripts/run-direct-block-smoke
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 

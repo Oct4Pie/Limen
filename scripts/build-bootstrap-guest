@@ -85,6 +85,21 @@ printf '%s\n' \
 chmod 0755 "$root_stage/usr/local/sbin/asterion-agent-service"
 
 printf '%s\n' \
+    '#!/bin/sh' \
+    'mount -o remount,rw /' \
+    'mkdir -p /var/lib/asterion' \
+    'counter=/var/lib/asterion/direct-boot-count' \
+    'count=$(cat "$counter" 2>/dev/null || echo 0)' \
+    'count=$((count + 1))' \
+    'printf "%s\\n" "$count" >"$counter"' \
+    'sync' \
+    'mount -o remount,ro /' \
+    'echo "ASTERION_DIRECT_ROOT_OK:$count"' \
+    'exec /sbin/init' \
+    >"$root_stage/usr/local/sbin/asterion-direct-root-init"
+chmod 0755 "$root_stage/usr/local/sbin/asterion-direct-root-init"
+
+printf '%s\n' \
     '::sysinit:/bin/mount -o remount,rw /' \
     '::sysinit:/bin/mkdir -p /run /tmp' \
     'hvc0::respawn:/bin/sh' \

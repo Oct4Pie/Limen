@@ -13,8 +13,9 @@ use crate::{
     DirectBootRequest,
     machine::{
         self, DTB_START, DeviceTree, GICD_START, GICR_START, INITRD_START, RAM_START, UART_SIZE,
-        UART_START,
+        UART_START, VIRTIO_BLOCK_SIZE, VIRTIO_BLOCK_SPI_OFFSET, VIRTIO_BLOCK_START,
     },
+    virtio::{BlockDevice, GuestAddressSpace},
 };
 
 const GUEST_RAM_BASE: u64 = RAM_START;
@@ -31,7 +32,6 @@ const HV_SYS_REG_MPIDR_EL1: u16 = 0xc005;
 const HV_SYS_REG_ACTLR_EL1: u16 = 0xc081;
 const PSTATE_EL1H_DAIF_MASKED: u64 = 0x3c5;
 const ESR_EC_HVC_AARCH64: u64 = 0x16;
-const DIRECT_BOOT_MARKER: &str = "ASTERION_DIRECT_BOOT_OK";
 
 #[link(name = "Hypervisor", kind = "framework")]
 unsafe extern "C" {
@@ -50,6 +50,7 @@ unsafe extern "C" {
     fn hv_gic_config_set_distributor_base(config: *mut c_void, address: u64) -> i32;
     fn hv_gic_config_set_redistributor_base(config: *mut c_void, address: u64) -> i32;
     fn hv_gic_create(config: *mut c_void) -> i32;
+    fn hv_gic_set_spi(intid: u32, level: bool) -> i32;
     fn os_release(object: *mut c_void);
     fn hv_vcpu_create(vcpu: *mut u64, exit: *mut *mut c_void, config: *mut c_void) -> i32;
     fn hv_vcpu_destroy(vcpu: u64) -> i32;
@@ -86,7 +87,7 @@ pub(super) struct ProbeReport {
 #[derive(Debug)]
 pub(super) struct BootReport {
     pub(super) vcpu_id: u64,
-    pub(super) marker: &'static str,
+    pub(super) marker: String,
     pub(super) serial_bytes: usize,
 }
 
@@ -128,6 +129,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         initrd: Some((INITRD_START, initrd_end)),
         gicd_size: gic.distributor_size as u64,
         gicr_size: gic.redistributor_size as u64,
+        has_block_device: request.disk.is_some(),
     })?;
     validate_boot_layout(
         memory_bytes,
@@ -143,6 +145,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     memory.write(kernel_start, &kernel)?;
     memory.write(INITRD_START, &initrd)?;
     memory.write(DTB_START, &dtb)?;
+    let mut block = request.disk.as_deref().map(BlockDevice::open).transpose()?;
 
     let mut vcpu = VirtualCpu::create()?;
     vcpu.set_sys_reg(HV_SYS_REG_MPIDR_EL1, 0)?;
@@ -158,11 +161,11 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         "starting direct guest: 1 vCPU, {} MiB; kernel={kernel_start:#x}, initrd={INITRD_START:#x}, dtb={DTB_START:#x}",
         memory_bytes / (1024 * 1024),
     );
-    let mut serial = SerialOutput::default();
-    run_until_marker(&vcpu, &mut serial)?;
+    let mut serial = SerialOutput::new(&request.success_marker);
+    run_until_marker(&vcpu, &mut memory, &mut block, &mut serial)?;
     let report = BootReport {
         vcpu_id: vcpu.id,
-        marker: DIRECT_BOOT_MARKER,
+        marker: request.success_marker.clone(),
         serial_bytes: serial.bytes.len(),
     };
 
@@ -269,21 +272,33 @@ fn query_size(operation: &str, query: unsafe extern "C" fn(*mut usize) -> i32) -
     Ok(value)
 }
 
-#[derive(Default)]
 struct SerialOutput {
     bytes: Vec<u8>,
+    marker: Vec<u8>,
 }
 
 impl SerialOutput {
+    fn new(marker: &str) -> Self {
+        Self {
+            bytes: Vec::new(),
+            marker: marker.as_bytes().to_vec(),
+        }
+    }
+
     fn write(&mut self, byte: u8) -> Result<bool> {
         io::stdout().write_all(&[byte])?;
         io::stdout().flush()?;
         self.bytes.push(byte);
-        Ok(self.bytes.ends_with(DIRECT_BOOT_MARKER.as_bytes()))
+        Ok(self.bytes.ends_with(&self.marker))
     }
 }
 
-fn run_until_marker(vcpu: &VirtualCpu, serial: &mut SerialOutput) -> Result<()> {
+fn run_until_marker(
+    vcpu: &VirtualCpu,
+    memory: &mut GuestMemory,
+    block: &mut Option<BlockDevice>,
+    serial: &mut SerialOutput,
+) -> Result<()> {
     loop {
         vcpu.run()?;
         let exit = vcpu.exit()?;
@@ -301,7 +316,7 @@ fn run_until_marker(vcpu: &VirtualCpu, serial: &mut SerialOutput) -> Result<()> 
                     }
                     0x18 => handle_sysreg(vcpu, syndrome)?,
                     0x24 | 0x25 => {
-                        if handle_mmio(vcpu, &exit.exception, serial)? {
+                        if handle_mmio(vcpu, &exit.exception, memory, block, serial)? {
                             return Ok(());
                         }
                     }
@@ -417,6 +432,8 @@ fn handle_hvc(vcpu: &VirtualCpu) -> Result<bool> {
 fn handle_mmio(
     vcpu: &VirtualCpu,
     exception: &VcpuExitException,
+    memory: &mut GuestMemory,
+    block: &mut Option<BlockDevice>,
     serial: &mut SerialOutput,
 ) -> Result<bool> {
     let syndrome = exception.syndrome;
@@ -424,7 +441,10 @@ fn handle_mmio(
         bail!("MMIO data abort has no valid instruction syndrome: {syndrome:#x}");
     }
     let address = exception.physical_address;
-    if !(UART_START..UART_START + UART_SIZE).contains(&address) {
+    let is_uart = (UART_START..UART_START + UART_SIZE).contains(&address);
+    let is_block = (VIRTIO_BLOCK_START..VIRTIO_BLOCK_START + VIRTIO_BLOCK_SIZE).contains(&address)
+        && block.is_some();
+    if !is_uart && !is_block {
         let pc = vcpu.get_reg(HV_REG_PC)?;
         bail!("unhandled MMIO at {address:#x}, esr={syndrome:#x}, pc={pc:#x}");
     }
@@ -432,19 +452,32 @@ fn handle_mmio(
     let is_write = ((syndrome >> 6) & 1) != 0;
     let register = ((syndrome >> 16) & 0x1f) as u32;
     let size = 1_usize << ((syndrome >> 22) & 0x3);
-    let offset = address - UART_START;
     let mut marker_seen = false;
-    if is_write {
-        let value = read_gpr(vcpu, register)?;
-        if offset == 0 {
-            marker_seen = serial.write(value.to_le_bytes()[0])?;
+    if is_uart {
+        let offset = address - UART_START;
+        if is_write {
+            let value = read_gpr(vcpu, register)?;
+            if offset == 0 {
+                marker_seen = serial.write(value.to_le_bytes()[0])?;
+            }
+        } else {
+            let value = match offset {
+                0x18 => (1 << 7) | (1 << 4),
+                _ => 0,
+            };
+            write_gpr(vcpu, register, value)?;
         }
     } else {
-        let value = match offset {
-            0x18 => (1 << 7) | (1 << 4),
-            _ => 0,
-        };
-        write_gpr(vcpu, register, value)?;
+        let block = block
+            .as_mut()
+            .expect("block address requires a block device");
+        let offset = address - VIRTIO_BLOCK_START;
+        if is_write {
+            block.write(offset, size, read_gpr(vcpu, register)?, memory)?;
+        } else {
+            write_gpr(vcpu, register, block.read(offset, size)?)?;
+        }
+        set_block_irq(block.interrupt_asserted())?;
     }
     if !matches!(size, 1 | 2 | 4 | 8) {
         bail!("invalid MMIO access size {size}");
@@ -453,6 +486,14 @@ fn handle_mmio(
     let pc = vcpu.get_reg(HV_REG_PC)?;
     vcpu.set_reg(HV_REG_PC, pc + 4)?;
     Ok(marker_seen)
+}
+
+fn set_block_irq(asserted: bool) -> Result<()> {
+    const GIC_SPI_BASE: u32 = 32;
+    let intid = GIC_SPI_BASE + VIRTIO_BLOCK_SPI_OFFSET;
+    // SAFETY: The native GIC is active for the VM and `intid` is the SPI
+    // advertised for the block device in Asterion's generated FDT.
+    check("hv_gic_set_spi", unsafe { hv_gic_set_spi(intid, asserted) })
 }
 
 fn read_gpr(vcpu: &VirtualCpu, register: u32) -> Result<u64> {
@@ -620,22 +661,7 @@ impl GuestMemory {
     }
 
     fn write(&mut self, guest_address: u64, bytes: &[u8]) -> Result<()> {
-        let offset = guest_address
-            .checked_sub(self.guest_address)
-            .with_context(|| format!("guest write starts before RAM: {guest_address:#x}"))?;
-        let offset: usize = offset
-            .try_into()
-            .context("guest write offset does not fit the host address space")?;
-        let end = offset
-            .checked_add(bytes.len())
-            .context("guest write range overflows")?;
-        if end > self.size {
-            bail!(
-                "guest write {guest_address:#x}..{:#x} exceeds RAM ending at {:#x}",
-                guest_address + bytes.len() as u64,
-                self.guest_address + self.size as u64
-            );
-        }
+        let offset = self.checked_offset(guest_address, bytes.len(), "write")?;
         // SAFETY: The checked range lies within the live host allocation and
         // `bytes` is a distinct valid source slice.
         unsafe {
@@ -646,6 +672,50 @@ impl GuestMemory {
             );
         }
         Ok(())
+    }
+
+    fn read(&self, guest_address: u64, bytes: &mut [u8]) -> Result<()> {
+        let offset = self.checked_offset(guest_address, bytes.len(), "read")?;
+        // SAFETY: The checked range lies within the live host allocation and
+        // `bytes` is a distinct valid destination slice.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                self.address.cast::<u8>().add(offset),
+                bytes.as_mut_ptr(),
+                bytes.len(),
+            );
+        }
+        Ok(())
+    }
+
+    fn checked_offset(&self, guest_address: u64, length: usize, operation: &str) -> Result<usize> {
+        let offset = guest_address
+            .checked_sub(self.guest_address)
+            .with_context(|| format!("guest {operation} starts before RAM: {guest_address:#x}"))?;
+        let offset: usize = offset
+            .try_into()
+            .with_context(|| format!("guest {operation} offset does not fit host address space"))?;
+        let end = offset
+            .checked_add(length)
+            .with_context(|| format!("guest {operation} range overflows"))?;
+        if end > self.size {
+            bail!(
+                "guest {operation} {guest_address:#x}..{:#x} exceeds RAM ending at {:#x}",
+                guest_address + length as u64,
+                self.guest_address + self.size as u64
+            );
+        }
+        Ok(offset)
+    }
+}
+
+impl GuestAddressSpace for GuestMemory {
+    fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()> {
+        Self::read(self, address, bytes)
+    }
+
+    fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        Self::write(self, address, bytes)
     }
 }
 

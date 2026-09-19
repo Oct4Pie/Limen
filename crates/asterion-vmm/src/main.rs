@@ -13,6 +13,8 @@ mod hvf;
 mod machine;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod virtio;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -97,6 +99,10 @@ enum Command {
         #[arg(long)]
         initrd: PathBuf,
 
+        /// Optional writable raw disk exposed as a virtio block device.
+        #[arg(long)]
+        disk: Option<PathBuf>,
+
         /// Kernel command line.
         #[arg(
             long,
@@ -107,6 +113,10 @@ enum Command {
         /// Guest memory in mebibytes. The current fixed boot layout needs 256 MiB.
         #[arg(long, default_value_t = 256)]
         memory_mib: u64,
+
+        /// Serial text that proves the requested boot stage was reached.
+        #[arg(long, default_value = "ASTERION_DIRECT_BOOT_OK")]
+        success_marker: String,
     },
 }
 
@@ -187,20 +197,30 @@ fn main() -> Result<()> {
         Command::HvfBoot {
             kernel,
             initrd,
+            disk,
             command_line,
             memory_mib,
+            success_marker,
         } => {
             validate_file(&kernel, "kernel")?;
             validate_raw_arm64_kernel(&kernel)?;
             validate_file(&initrd, "initrd")?;
+            if let Some(path) = &disk {
+                validate_disk(path)?;
+            }
+            if success_marker.is_empty() {
+                bail!("--success-marker must not be empty");
+            }
             let memory_bytes = memory_mib
                 .checked_mul(1024 * 1024)
                 .context("--memory-mib is too large")?;
             run_hvf_boot(&DirectBootRequest {
                 kernel,
                 initrd,
+                disk,
                 command_line,
                 memory_bytes,
+                success_marker,
             })
         }
     }
@@ -225,8 +245,10 @@ fn run_hvf_probe(memory_bytes: usize) -> Result<()> {
 struct DirectBootRequest {
     kernel: PathBuf,
     initrd: PathBuf,
+    disk: Option<PathBuf>,
     command_line: String,
     memory_bytes: u64,
+    success_marker: String,
 }
 
 #[cfg(target_os = "macos")]
@@ -245,8 +267,10 @@ fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
     let _ = (
         &boot.kernel,
         &boot.initrd,
+        &boot.disk,
         &boot.command_line,
         boot.memory_bytes,
+        &boot.success_marker,
     );
     bail!("the direct Hypervisor.framework backend only runs on macOS")
 }

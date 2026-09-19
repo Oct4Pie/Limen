@@ -8,6 +8,9 @@ pub(super) const GICD_START: u64 = 0x0800_0000;
 pub(super) const GICR_START: u64 = 0x080a_0000;
 pub(super) const UART_START: u64 = 0x0900_0000;
 pub(super) const UART_SIZE: u64 = 0x1000;
+pub(super) const VIRTIO_BLOCK_START: u64 = 0x0a00_0000;
+pub(super) const VIRTIO_BLOCK_SIZE: u64 = 0x1000;
+pub(super) const VIRTIO_BLOCK_SPI_OFFSET: u32 = 32;
 
 const GIC_PHANDLE: u32 = 1;
 const CLOCK_PHANDLE: u32 = 2;
@@ -19,6 +22,7 @@ pub(super) struct DeviceTree<'a> {
     pub(super) initrd: Option<(u64, u64)>,
     pub(super) gicd_size: u64,
     pub(super) gicr_size: u64,
+    pub(super) has_block_device: bool,
 }
 
 pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
@@ -107,6 +111,14 @@ pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
     fdt.property_string("status", "okay")?;
     fdt.end_node(uart)?;
 
+    if config.has_block_device {
+        let block = fdt.begin_node(&format!("virtio_mmio@{VIRTIO_BLOCK_START:x}"))?;
+        fdt.property_string("compatible", "virtio,mmio")?;
+        fdt.property_array_u64("reg", &[VIRTIO_BLOCK_START, VIRTIO_BLOCK_SIZE])?;
+        fdt.property_array_u32("interrupts", &[0, VIRTIO_BLOCK_SPI_OFFSET, 4])?;
+        fdt.end_node(block)?;
+    }
+
     fdt.end_node(root)?;
     fdt.finish().context("could not finish FDT")
 }
@@ -123,6 +135,7 @@ mod tests {
             initrd: Some((INITRD_START, INITRD_START + 4096)),
             gicd_size: 64 * 1024,
             gicr_size: 128 * 1024,
+            has_block_device: true,
         })
         .expect("device tree should build");
 
