@@ -115,7 +115,7 @@ def run_one(arguments, result_dir: Path, disk: Path, cache: str, bundle_id: str)
         "--wait-for-poweroff",
     ]
     if mode == "window":
-        command.append("--display")
+        command.extend(["--display", "--input"])
     env = dict(os.environ)
     env["VIRGL_VULKAN_LIBRARY"] = str(
         ROOT / "build/runtime/moltenvk/libMoltenVK.dylib"

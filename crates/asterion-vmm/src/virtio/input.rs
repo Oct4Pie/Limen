@@ -24,6 +24,7 @@ const SYN_REPORT: u16 = 0;
 const KEY_A: u16 = 30;
 const BTN_LEFT: u16 = 0x110;
 const BTN_RIGHT: u16 = 0x111;
+const BTN_MIDDLE: u16 = 0x112;
 const BTN_SOUTH: u16 = 0x130;
 const BTN_EAST: u16 = 0x131;
 const REL_X: u16 = 0;
@@ -37,6 +38,14 @@ pub(crate) enum InputKind {
     Keyboard,
     RelativePointer,
     Gamepad,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostInputEvent {
+    Key { code: u16, value: i32 },
+    PointerMotion { dx: i32, dy: i32 },
+    PointerButton { button: u8, pressed: bool },
+    PointerWheel { value: i32 },
 }
 
 impl InputKind {
@@ -181,6 +190,50 @@ impl InputDevice {
         self.flush_events(memory)
     }
 
+    pub(crate) fn inject_host_event(
+        &mut self,
+        event: HostInputEvent,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        let mut queued = false;
+        match (self.kind, event) {
+            (InputKind::Keyboard, HostInputEvent::Key { code, value }) if code != 0 => {
+                self.queue_event(InputEvent::new(EV_KEY, code, value));
+                queued = true;
+            }
+            (InputKind::RelativePointer, HostInputEvent::PointerMotion { dx, dy }) => {
+                if dx != 0 {
+                    self.queue_event(InputEvent::new(EV_REL, REL_X, dx));
+                    queued = true;
+                }
+                if dy != 0 {
+                    self.queue_event(InputEvent::new(EV_REL, REL_Y, dy));
+                    queued = true;
+                }
+            }
+            (InputKind::RelativePointer, HostInputEvent::PointerButton { button, pressed }) => {
+                let code = match button {
+                    0 => BTN_LEFT,
+                    1 => BTN_RIGHT,
+                    2 => BTN_MIDDLE,
+                    _ => return Ok(()),
+                };
+                self.queue_event(InputEvent::new(EV_KEY, code, i32::from(pressed)));
+                queued = true;
+            }
+            (InputKind::RelativePointer, HostInputEvent::PointerWheel { value }) if value != 0 => {
+                self.queue_event(InputEvent::new(EV_REL, REL_WHEEL, value));
+                queued = true;
+            }
+            _ => {}
+        }
+        if queued {
+            self.queue_event(InputEvent::new(EV_SYN, SYN_REPORT, 0));
+            self.flush_events(memory)?;
+        }
+        Ok(())
+    }
+
     fn config(&self) -> [u8; CONFIG_SIZE] {
         let mut config = [0_u8; CONFIG_SIZE];
         config[0] = self.config_select;
@@ -268,10 +321,23 @@ fn copy_config(target: &mut [u8], bytes: &[u8]) -> usize {
 }
 
 fn event_bitmap(kind: InputKind, event_type: u8, target: &mut [u8]) -> usize {
+    if kind == InputKind::Keyboard && u16::from(event_type) == EV_KEY {
+        // macOS key codes are translated to the standard Linux keyboard range
+        // below. Advertising the whole conventional range keeps evdev/XKB from
+        // discarding a translated key simply because it was not used by the
+        // deterministic input smoke.
+        for code in 1_u16..=126 {
+            let byte = usize::from(code / 8);
+            if let Some(value) = target.get_mut(byte) {
+                *value |= 1 << (code % 8);
+            }
+        }
+        return usize::from(126_u16 / 8) + 1;
+    }
+
     let codes: &[u16] = match (kind, u16::from(event_type)) {
         (_, EV_SYN) => &[SYN_REPORT],
-        (InputKind::Keyboard, EV_KEY) => &[KEY_A],
-        (InputKind::RelativePointer, EV_KEY) => &[BTN_LEFT, BTN_RIGHT],
+        (InputKind::RelativePointer, EV_KEY) => &[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],
         (InputKind::RelativePointer, EV_REL) => &[REL_X, REL_Y, REL_WHEEL],
         (InputKind::Gamepad, EV_KEY) => &[BTN_SOUTH, BTN_EAST],
         (InputKind::Gamepad, EV_ABS) => &[ABS_X, ABS_Y],

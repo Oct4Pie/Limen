@@ -45,6 +45,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb=2:21.1.16-1.3+deb13u4 \
     x11-utils=7.7+7 \
     xserver-xorg-core=2:21.1.16-1.3+deb13u4 \
+    xserver-xorg-input-libinput=1.5.0-1 \
     vulkan-tools=1.4.304.0+dfsg1-1 \
     strace=6.13+ds-1 \
     procps=2:4.0.4-9 \

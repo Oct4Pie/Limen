@@ -1,14 +1,16 @@
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use std::collections::BTreeSet;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     ffi::c_void,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 
-use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
+use super::{
+    Descriptor, DescriptorChain, GuestAddressSpace, HostInputEvent, MmioAction, MmioTransport,
+};
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use super::mmio::SharedMemoryRegion;
@@ -174,7 +176,7 @@ pub(crate) trait FrameSink {
     #[allow(dead_code)]
     fn present_metal(&mut self, frame: MetalFrame) -> Result<PresentationReceipt>;
     fn clear(&mut self) -> Result<()>;
-    fn pump_events(&mut self) -> Result<bool>;
+    fn pump_events(&mut self, input: &mut VecDeque<HostInputEvent>) -> Result<bool>;
 }
 
 pub(crate) struct NullFrameSink {
@@ -212,7 +214,7 @@ impl FrameSink for NullFrameSink {
         Ok(())
     }
 
-    fn pump_events(&mut self) -> Result<bool> {
+    fn pump_events(&mut self, _input: &mut VecDeque<HostInputEvent>) -> Result<bool> {
         Ok(true)
     }
 }
@@ -444,8 +446,11 @@ impl GpuDevice {
         Ok(device)
     }
 
-    pub(crate) fn pump_host_events(&mut self) -> Result<bool> {
-        self.frame_sink.pump_events()
+    pub(crate) fn pump_host_events(
+        &mut self,
+        input: &mut VecDeque<HostInputEvent>,
+    ) -> Result<bool> {
+        self.frame_sink.pump_events(input)
     }
 
     pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u64> {

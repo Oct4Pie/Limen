@@ -12,8 +12,8 @@ use anyhow::{Context, Result, bail};
 use block2::RcBlock;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEventMask, NSView,
-    NSWindow, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
@@ -25,7 +25,8 @@ use objc2_metal::{
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use crate::virtio::{
-    CpuFrame, FrameSink, MetalFrame, PresentationPath, PresentationReceipt, PresentationRectangle,
+    CpuFrame, FrameSink, HostInputEvent, MetalFrame, PresentationPath, PresentationReceipt,
+    PresentationRectangle,
 };
 
 pub(crate) struct MetalWindowSink {
@@ -75,6 +76,7 @@ impl MetalWindowSink {
             )
         };
         window.setTitle(&NSString::from_str("Asterion"));
+        window.setAcceptsMouseMovedEvents(true);
         window.center();
 
         let view = NSView::initWithFrame(NSView::alloc(main_thread), rect);
@@ -271,7 +273,7 @@ impl FrameSink for MetalWindowSink {
         Ok(())
     }
 
-    fn pump_events(&mut self) -> Result<bool> {
+    fn pump_events(&mut self, input: &mut VecDeque<HostInputEvent>) -> Result<bool> {
         let expiration = NSDate::dateWithTimeIntervalSinceNow(0.0);
         // SAFETY: Foundation exposes this immutable process-lifetime run-loop
         // mode as an extern static reference.
@@ -285,6 +287,9 @@ impl FrameSink for MetalWindowSink {
                 true,
             )
         {
+            if event.windowNumber() == self.window.windowNumber() {
+                translate_input_event(&event, input);
+            }
             self.application.sendEvent(&event);
         }
         self.application.updateWindows();
@@ -309,6 +314,199 @@ impl FrameSink for MetalWindowSink {
         }
         Ok(self.window.isVisible())
     }
+}
+
+fn translate_input_event(event: &NSEvent, output: &mut VecDeque<HostInputEvent>) {
+    let event_type = event.r#type();
+    if event_type == NSEventType::KeyDown || event_type == NSEventType::KeyUp {
+        if let Some(code) = mac_key_to_linux(event.keyCode()) {
+            let value = if event_type == NSEventType::KeyUp {
+                0
+            } else if event.isARepeat() {
+                2
+            } else {
+                1
+            };
+            output.push_back(HostInputEvent::Key { code, value });
+        }
+        return;
+    }
+
+    if event_type == NSEventType::FlagsChanged {
+        if let Some((code, mask)) = mac_modifier_to_linux(event.keyCode()) {
+            output.push_back(HostInputEvent::Key {
+                code,
+                value: i32::from(event.modifierFlags().contains(mask)),
+            });
+        }
+        return;
+    }
+
+    if matches!(
+        event_type,
+        NSEventType::MouseMoved
+            | NSEventType::LeftMouseDragged
+            | NSEventType::RightMouseDragged
+            | NSEventType::OtherMouseDragged
+    ) {
+        let dx = quantize_relative(event.deltaX());
+        // AppKit window coordinates grow upward; Linux REL_Y grows downward.
+        let dy = quantize_relative(-event.deltaY());
+        if dx != 0 || dy != 0 {
+            output.push_back(HostInputEvent::PointerMotion { dx, dy });
+        }
+        return;
+    }
+
+    let button = match event_type {
+        NSEventType::LeftMouseDown | NSEventType::LeftMouseUp => Some(0),
+        NSEventType::RightMouseDown | NSEventType::RightMouseUp => Some(1),
+        NSEventType::OtherMouseDown | NSEventType::OtherMouseUp => {
+            u8::try_from(event.buttonNumber()).ok()
+        }
+        _ => None,
+    };
+    if let Some(button) = button {
+        let pressed = matches!(
+            event_type,
+            NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
+        );
+        output.push_back(HostInputEvent::PointerButton { button, pressed });
+        return;
+    }
+
+    if event_type == NSEventType::ScrollWheel {
+        let value = quantize_relative(event.scrollingDeltaY());
+        if value != 0 {
+            output.push_back(HostInputEvent::PointerWheel { value });
+        }
+    }
+}
+
+fn mac_modifier_to_linux(key_code: u16) -> Option<(u16, NSEventModifierFlags)> {
+    match key_code {
+        54 => Some((126, NSEventModifierFlags::Command)),
+        55 => Some((125, NSEventModifierFlags::Command)),
+        56 => Some((42, NSEventModifierFlags::Shift)),
+        57 => Some((58, NSEventModifierFlags::CapsLock)),
+        58 => Some((56, NSEventModifierFlags::Option)),
+        59 => Some((29, NSEventModifierFlags::Control)),
+        60 => Some((54, NSEventModifierFlags::Shift)),
+        61 => Some((100, NSEventModifierFlags::Option)),
+        62 => Some((97, NSEventModifierFlags::Control)),
+        _ => None,
+    }
+}
+
+fn mac_key_to_linux(key_code: u16) -> Option<u16> {
+    Some(match key_code {
+        0 => 30,    // A
+        1 => 31,    // S
+        2 => 32,    // D
+        3 => 33,    // F
+        4 => 35,    // H
+        5 => 34,    // G
+        6 => 44,    // Z
+        7 => 45,    // X
+        8 => 46,    // C
+        9 => 47,    // V
+        11 => 48,   // B
+        12 => 16,   // Q
+        13 => 17,   // W
+        14 => 18,   // E
+        15 => 19,   // R
+        16 => 21,   // Y
+        17 => 20,   // T
+        18 => 2,    // 1
+        19 => 3,    // 2
+        20 => 4,    // 3
+        21 => 5,    // 4
+        22 => 7,    // 6
+        23 => 6,    // 5
+        24 => 13,   // =
+        25 => 10,   // 9
+        26 => 8,    // 7
+        27 => 12,   // -
+        28 => 9,    // 8
+        29 => 11,   // 0
+        30 => 27,   // ]
+        31 => 24,   // O
+        32 => 22,   // U
+        33 => 26,   // [
+        34 => 23,   // I
+        35 => 25,   // P
+        36 => 28,   // Return
+        37 => 38,   // L
+        38 => 36,   // J
+        39 => 40,   // '
+        40 => 37,   // K
+        41 => 39,   // ;
+        42 => 43,   // backslash
+        43 => 51,   // ,
+        44 => 53,   // /
+        45 => 49,   // N
+        46 => 50,   // M
+        47 => 52,   // .
+        48 => 15,   // Tab
+        49 => 57,   // Space
+        50 => 41,   // grave
+        51 => 14,   // Backspace
+        53 => 1,    // Escape
+        65 => 83,   // keypad .
+        67 => 55,   // keypad *
+        69 => 78,   // keypad +
+        75 => 98,   // keypad /
+        76 => 96,   // keypad Enter
+        78 => 74,   // keypad -
+        81 => 117,  // keypad =
+        82 => 82,   // keypad 0
+        83 => 79,   // keypad 1
+        84 => 80,   // keypad 2
+        85 => 81,   // keypad 3
+        86 => 75,   // keypad 4
+        87 => 76,   // keypad 5
+        88 => 77,   // keypad 6
+        89 => 71,   // keypad 7
+        91 => 72,   // keypad 8
+        92 => 73,   // keypad 9
+        96 => 63,   // F5
+        97 => 64,   // F6
+        98 => 65,   // F7
+        99 => 61,   // F3
+        100 => 66,  // F8
+        101 => 67,  // F9
+        103 => 87,  // F11
+        109 => 68,  // F10
+        111 => 88,  // F12
+        114 => 110, // Insert/Help
+        115 => 102, // Home
+        116 => 104, // Page Up
+        117 => 111, // Forward Delete
+        118 => 62,  // F4
+        119 => 107, // End
+        120 => 60,  // F2
+        121 => 109, // Page Down
+        122 => 59,  // F1
+        123 => 105, // Left
+        124 => 106, // Right
+        125 => 108, // Down
+        126 => 103, // Up
+        _ => return None,
+    })
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn quantize_relative(value: f64) -> i32 {
+    if !value.is_finite() || value == 0.0 {
+        return 0;
+    }
+    let rounded = value.round();
+    let nonzero = if rounded == 0.0 {
+        value.signum()
+    } else {
+        rounded
+    };
+    nonzero.clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i32
 }
 
 fn metal_pixel_format(format: u32) -> Result<MTLPixelFormat> {

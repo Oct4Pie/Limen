@@ -13,7 +13,7 @@ pub(crate) use gpu::{
     CpuFrame, FrameSink, GpuDevice, MetalFrame, PresentationPath, PresentationReceipt,
     PresentationRectangle,
 };
-pub(crate) use input::{InputDevice, InputKind};
+pub(crate) use input::{HostInputEvent, InputDevice, InputKind};
 pub(crate) use mmio::{MmioAction, MmioTransport};
 pub(crate) use net::NetDevice;
 pub(crate) use queue::{Descriptor, DescriptorChain, GuestAddressSpace};

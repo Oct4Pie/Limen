@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     ffi::c_void,
     fs,
     io::{self, Write},
@@ -33,8 +33,8 @@ use crate::{
     },
     presentation::MetalWindowSink,
     virtio::{
-        BlockDevice, ConsoleDevice, GpuDevice, GuestAddressSpace, InputDevice, InputKind,
-        NetDevice, SoundDevice,
+        BlockDevice, ConsoleDevice, GpuDevice, GuestAddressSpace, HostInputEvent, InputDevice,
+        InputKind, NetDevice, SoundDevice,
     },
 };
 
@@ -727,6 +727,7 @@ fn run_vcpus(
             states[0] = CpuPowerState::On;
             let mut completion = None;
             let mut inputs_injected = false;
+            let mut host_input = VecDeque::<HostInputEvent>::new();
 
             while completion.is_none() {
                 let event = if display {
@@ -742,10 +743,22 @@ fn run_vcpus(
                 };
                 if let Some(gpu) = gpu.as_mut()
                     && display
-                    && !gpu.pump_host_events()?
+                    && !gpu.pump_host_events(&mut host_input)?
                 {
                     completion = Some("display window closed");
                     continue;
+                }
+                if let Some(inputs) = inputs.as_mut() {
+                    while let Some(host_event) = host_input.pop_front() {
+                        for input in inputs.iter_mut() {
+                            input.inject_host_event(host_event, memory)?;
+                        }
+                    }
+                    for (index, input) in inputs.iter().enumerate() {
+                        set_input_irq(index, input.interrupt_asserted())?;
+                    }
+                } else {
+                    host_input.clear();
                 }
                 let Some(event) = event else {
                     continue;
