@@ -89,6 +89,8 @@ scripts/run-renderer-smoke
 scripts/run-direct-gpu-smoke
 scripts/run-venus-host-smoke
 scripts/run-direct-venus-smoke
+scripts/run-direct-presentation-smoke
+scripts/run-direct-venus-scanout-smoke
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 
@@ -116,6 +118,8 @@ The implemented graphics-device surface and its remaining accelerated work are
 documented in [Virtio-gpu implementation](docs/VIRTIO_GPU.md).
 The pinned native virglrenderer/MoltenVK bring-up is documented in
 [Native Venus host backend](docs/VENUS_HOST.md).
+The guest-memory and zero-copy Venus display proofs are documented in
+[Virtio-gpu implementation](docs/VIRTIO_GPU.md#native-presentation).
 The exact host and container setup is documented in
 [Build environment](docs/BUILD_ENVIRONMENT.md).
 

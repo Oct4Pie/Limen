@@ -9,9 +9,10 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -28,6 +29,7 @@ use crate::{
         VIRTIO_CONSOLE_SIZE, VIRTIO_CONSOLE_SPI_OFFSET, VIRTIO_CONSOLE_START, VIRTIO_GPU_SIZE,
         VIRTIO_GPU_SPI_OFFSET, VIRTIO_GPU_START,
     },
+    presentation::MetalWindowSink,
     virtio::{BlockDevice, ConsoleDevice, GpuDevice, GuestAddressSpace},
 };
 
@@ -180,7 +182,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     let mut block = request.disk.as_deref().map(BlockDevice::open).transpose()?;
     let mut console = (request.control != ControlMode::Disabled).then(ConsoleDevice::new);
     let mut gpu = if request.gpu {
-        Some(create_gpu(request.venus)?)
+        Some(create_gpu(request.venus, request.display)?)
     } else {
         None
     };
@@ -201,6 +203,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         &mut gpu,
         &mut control,
         &mut serial,
+        request.display,
     )?;
     let report = BootReport {
         vcpu_id: boot_vcpu_id,
@@ -217,16 +220,21 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     Ok(report)
 }
 
-fn create_gpu(venus: bool) -> Result<GpuDevice> {
+fn create_gpu(venus: bool, display: bool) -> Result<GpuDevice> {
+    let frame_sink = display.then(MetalWindowSink::create).transpose()?;
     if venus {
         #[cfg(feature = "venus")]
         {
-            return GpuDevice::new_venus();
+            return if let Some(frame_sink) = frame_sink {
+                GpuDevice::new_venus_with_frame_sink(frame_sink)
+            } else {
+                GpuDevice::new_venus()
+            };
         }
         #[cfg(not(feature = "venus"))]
         bail!("--venus requires building asterion-vmm with the venus feature");
     }
-    Ok(GpuDevice::new())
+    Ok(frame_sink.map_or_else(GpuDevice::new, GpuDevice::new_with_frame_sink))
 }
 
 fn checked_end(start: u64, len: usize, label: &str) -> Result<u64> {
@@ -613,6 +621,7 @@ fn run_vcpus(
     gpu: &mut Option<GpuDevice>,
     control: &mut Option<DirectControl>,
     serial: &mut SerialOutput,
+    display: bool,
 ) -> Result<(u64, &'static str)> {
     let stopping = Arc::new(AtomicBool::new(false));
     let live_ids = Arc::new(Mutex::new(Vec::with_capacity(cpu_count)));
@@ -685,7 +694,27 @@ fn run_vcpus(
             let mut completion = None;
 
             while completion.is_none() {
-                let event = event_receiver.recv().context("all vCPU workers stopped")?;
+                let event = if display {
+                    match event_receiver.recv_timeout(Duration::from_millis(8)) {
+                        Ok(event) => Some(event),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => {
+                            bail!("all vCPU workers stopped")
+                        }
+                    }
+                } else {
+                    Some(event_receiver.recv().context("all vCPU workers stopped")?)
+                };
+                if let Some(gpu) = gpu.as_mut()
+                    && display
+                    && !gpu.pump_host_events()?
+                {
+                    completion = Some("display window closed");
+                    continue;
+                }
+                let Some(event) = event else {
+                    continue;
+                };
                 match event {
                     CpuEvent::Ready { index, .. } => {
                         bail!("duplicate ready event from vCPU {index}")

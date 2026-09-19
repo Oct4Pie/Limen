@@ -6,6 +6,8 @@ source_dir="$project_dir/build/upstream/virglrenderer"
 build_dir="$source_dir/build-asterion"
 tool_dir="$project_dir/build/tools/meson"
 revision=482f9d8b8c2d2288efa10a027116216909d2c226
+scanout_patch="$project_dir/patches/virglrenderer/0001-native-metal-scanout-without-egl.patch"
+scanout_patch_sha256=0d0108c9de4fcc171a5734d52f08a6cbeb450a94befdab8d609c94b9c5a22864
 moltenvk=/opt/homebrew/lib/libMoltenVK.dylib
 epoxy=/opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib
 moltenvk_sha256=05df2d2145b9ef5b86b08ed93a7a6e916815c2bbac244298a50b2d58061600d1
@@ -35,6 +37,11 @@ pkg-config --exists epoxy || {
     printf '%s\n' 'libepoxy development files are required' >&2
     exit 1
 }
+actual_patch_sha256=$(shasum -a 256 "$scanout_patch" | awk '{print $1}')
+test "$actual_patch_sha256" = "$scanout_patch_sha256" || {
+    printf '%s\n' "scanout patch checksum mismatch: $actual_patch_sha256" >&2
+    exit 1
+}
 
 mkdir -p "$project_dir/build/upstream" "$project_dir/build/tools"
 if test ! -d "$source_dir/.git"; then
@@ -46,6 +53,15 @@ test "$actual_revision" = "$revision" || {
     printf '%s\n' "virglrenderer is at $actual_revision, expected $revision" >&2
     exit 1
 }
+if git -C "$source_dir" apply --reverse --check "$scanout_patch" 2>/dev/null; then
+    :
+elif git -C "$source_dir" apply --check "$scanout_patch"; then
+    git -C "$source_dir" apply "$scanout_patch"
+else
+    printf '%s\n' 'virglrenderer native Metal scanout patch does not apply cleanly' >&2
+    exit 1
+fi
+git -C "$source_dir" diff --check
 
 if test ! -x "$tool_dir/bin/meson"; then
     python3 -m venv "$tool_dir"

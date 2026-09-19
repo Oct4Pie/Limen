@@ -1,6 +1,10 @@
-use std::collections::BTreeMap;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use std::collections::BTreeSet;
+use std::{
+    collections::BTreeMap,
+    ffi::c_void,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail};
 
@@ -9,7 +13,7 @@ use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTran
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use super::mmio::SharedMemoryRegion;
 #[cfg(all(target_os = "macos", feature = "venus"))]
-use crate::virgl::{GuestIovec, VenusRenderer};
+use crate::virgl::{GuestIovec, MetalScanoutHandle, VenusRenderer};
 
 const DEVICE_ID: u32 = 16;
 const CONTROL_QUEUE: u16 = 0;
@@ -25,6 +29,8 @@ const MAX_BLOB_BYTES: u64 = 1024 * 1024 * 1024;
 const DISPLAY_WIDTH: u32 = 1280;
 const DISPLAY_HEIGHT: u32 = 720;
 const BYTES_PER_PIXEL: usize = 4;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BYTES_PER_PIXEL_U32: u32 = 4;
 
 const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
 const CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
@@ -38,6 +44,8 @@ const CMD_GET_CAPSET_INFO: u32 = 0x0108;
 const CMD_GET_CAPSET: u32 = 0x0109;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const CMD_RESOURCE_CREATE_BLOB: u32 = 0x010c;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_SET_SCANOUT_BLOB: u32 = 0x010d;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const CMD_CTX_CREATE: u32 = 0x0200;
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -102,6 +110,96 @@ const HOST_VISIBLE_START: u64 = 0x1000_0000;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const HOST_VISIBLE_LENGTH: u64 = 256 * 1024 * 1024;
 const SUPPORTED_FORMATS: [u32; 8] = [1, 2, 3, 4, 67, 68, 121, 134];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PresentationRectangle {
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+pub(crate) struct CpuFrame<'a> {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) stride: usize,
+    pub(crate) format: u32,
+    pub(crate) source: PresentationRectangle,
+    pub(crate) pixels: &'a [u8],
+    pub(crate) flush_received_at: Instant,
+    pub(crate) path: PresentationPath,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum PresentationPath {
+    TwoDimensional,
+    GuestBlob,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub(crate) struct MetalFrame {
+    pub(crate) texture: *mut c_void,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) source: PresentationRectangle,
+    pub(crate) flush_received_at: Instant,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PresentationReceipt {
+    pub(crate) frame_number: u64,
+    pub(crate) enqueued_after: Duration,
+}
+
+pub(crate) trait FrameSink {
+    fn present_cpu(&mut self, frame: CpuFrame<'_>) -> Result<PresentationReceipt>;
+    #[allow(dead_code)]
+    fn present_metal(&mut self, frame: MetalFrame) -> Result<PresentationReceipt>;
+    fn clear(&mut self) -> Result<()>;
+    fn pump_events(&mut self) -> Result<bool>;
+}
+
+pub(crate) struct NullFrameSink {
+    epoch: Instant,
+    frame_count: u64,
+}
+
+impl NullFrameSink {
+    pub(crate) fn boxed() -> Box<dyn FrameSink> {
+        Box::new(Self {
+            epoch: Instant::now(),
+            frame_count: 0,
+        })
+    }
+
+    fn receipt(&mut self) -> PresentationReceipt {
+        self.frame_count = self.frame_count.saturating_add(1);
+        PresentationReceipt {
+            frame_number: self.frame_count,
+            enqueued_after: self.epoch.elapsed(),
+        }
+    }
+}
+
+impl FrameSink for NullFrameSink {
+    fn present_cpu(&mut self, _frame: CpuFrame<'_>) -> Result<PresentationReceipt> {
+        Ok(self.receipt())
+    }
+
+    fn present_metal(&mut self, _frame: MetalFrame) -> Result<PresentationReceipt> {
+        Ok(self.receipt())
+    }
+
+    fn clear(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn pump_events(&mut self) -> Result<bool> {
+        Ok(true)
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct ControlHeader {
@@ -178,6 +276,9 @@ pub(crate) struct GpuDevice {
     events_read: u32,
     flush_count: u64,
     last_frame_checksum: Option<u64>,
+    frame_sink: Box<dyn FrameSink>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    blob_scanout: Option<BlobScanout>,
     venus: Option<VenusState>,
 }
 
@@ -196,6 +297,8 @@ struct VenusState {
 struct BlobResource {
     size: u64,
     flags: u32,
+    blob_memory: u32,
+    backing: Vec<MemoryEntry>,
     mapping: Option<BlobMapping>,
 }
 
@@ -206,8 +309,31 @@ struct BlobMapping {
     length: usize,
 }
 
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct BlobScanout {
+    resource_id: u32,
+    rectangle: Rectangle,
+    width: u32,
+    height: u32,
+    format: u32,
+    stride: u32,
+    offset: u32,
+    byte_len: usize,
+    source: BlobScanoutSource,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+enum BlobScanoutSource {
+    Guest,
+    Metal(MetalScanoutHandle),
+}
+
 impl GpuDevice {
     pub(crate) fn new() -> Self {
+        Self::new_with_frame_sink(NullFrameSink::boxed())
+    }
+
+    pub(crate) fn new_with_frame_sink(frame_sink: Box<dyn FrameSink>) -> Self {
         Self {
             transport: MmioTransport::new(DEVICE_ID, 0, &[CONTROL_QUEUE_SIZE, CURSOR_QUEUE_SIZE]),
             resources: BTreeMap::new(),
@@ -216,15 +342,23 @@ impl GpuDevice {
             events_read: 0,
             flush_count: 0,
             last_frame_checksum: None,
+            frame_sink,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            blob_scanout: None,
             venus: None,
         }
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     pub(crate) fn new_venus() -> Result<Self> {
+        Self::new_venus_with_frame_sink(NullFrameSink::boxed())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pub(crate) fn new_venus_with_frame_sink(frame_sink: Box<dyn FrameSink>) -> Result<Self> {
         let renderer = VenusRenderer::initialize()?;
         let (version, capset) = VenusRenderer::capset()?;
-        let mut device = Self::new();
+        let mut device = Self::new_with_frame_sink(frame_sink);
         device.transport = MmioTransport::new(
             DEVICE_ID,
             FEATURE_VIRGL | FEATURE_RESOURCE_BLOB | FEATURE_CONTEXT_INIT | FEATURE_BLOB_ALIGNMENT,
@@ -247,6 +381,10 @@ impl GpuDevice {
             resources: BTreeMap::new(),
         });
         Ok(device)
+    }
+
+    pub(crate) fn pump_host_events(&mut self) -> Result<bool> {
+        self.frame_sink.pump_events()
     }
 
     pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u64> {
@@ -308,6 +446,11 @@ impl GpuDevice {
     fn reset(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
         self.resources.clear();
         self.scanout = None;
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        {
+            self.blob_scanout = None;
+        }
+        self.frame_sink.clear()?;
         self.cursor = CursorState::default();
         self.events_read = 0;
         self.last_frame_checksum = None;
@@ -318,6 +461,7 @@ impl GpuDevice {
 
     #[allow(clippy::unnecessary_wraps, clippy::unused_self, unused_variables)]
     pub(crate) fn shutdown(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        self.frame_sink.clear()?;
         #[cfg(all(target_os = "macos", feature = "venus"))]
         self.reset_venus(memory)?;
         Ok(())
@@ -425,7 +569,7 @@ impl GpuDevice {
             CMD_RESOURCE_CREATE_2D => self.create_resource(request),
             CMD_RESOURCE_UNREF => self.unref_resource(memory, request),
             CMD_SET_SCANOUT => self.set_scanout(request),
-            CMD_RESOURCE_FLUSH => self.flush_resource(request),
+            CMD_RESOURCE_FLUSH => self.flush_resource(memory, request),
             CMD_TRANSFER_TO_HOST_2D => self.transfer_to_host(memory, request),
             CMD_RESOURCE_ATTACH_BACKING => self.attach_backing(request),
             CMD_RESOURCE_DETACH_BACKING => self.detach_backing(request),
@@ -437,6 +581,8 @@ impl GpuDevice {
             }
             #[cfg(all(target_os = "macos", feature = "venus"))]
             CMD_RESOURCE_CREATE_BLOB => self.create_blob(memory, request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_SET_SCANOUT_BLOB => self.set_scanout_blob(request),
             #[cfg(all(target_os = "macos", feature = "venus"))]
             CMD_CTX_CREATE => self.create_context(request),
             #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -654,11 +800,17 @@ impl GpuDevice {
         let Some(venus) = self.venus.as_ref() else {
             return RESP_ERR_UNSPEC;
         };
-        if !venus.contexts.contains(&context_id) || venus.resources.contains_key(&resource_id) {
+        let context_is_valid = if blob_memory == BLOB_MEMORY_GUEST {
+            context_id == 0
+        } else {
+            venus.contexts.contains(&context_id)
+        };
+        if !context_is_valid || venus.resources.contains_key(&resource_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
 
         let mut iovecs = Vec::with_capacity(entry_count);
+        let mut backing = Vec::with_capacity(entry_count);
         let mut total_length = 0_u64;
         for index in 0..entry_count {
             let offset = 56 + index * 16;
@@ -683,6 +835,12 @@ impl GpuDevice {
             iovecs.push(GuestIovec {
                 host_address,
                 length,
+            });
+            backing.push(MemoryEntry {
+                address,
+                length: length
+                    .try_into()
+                    .expect("entry length originated in a guest u32"),
             });
         }
         if blob_memory != BLOB_MEMORY_HOST_3D && total_length < size {
@@ -709,10 +867,235 @@ impl GpuDevice {
                 BlobResource {
                     size,
                     flags: blob_flags,
+                    blob_memory,
+                    backing,
                     mapping: None,
                 },
             );
+        eprintln!(
+            "virtio-gpu created blob {resource_id}: memory={blob_memory}, bytes={size}, backing_entries={entry_count}"
+        );
         RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[allow(clippy::too_many_lines)]
+    fn set_scanout_blob(&mut self, request: &[u8]) -> u32 {
+        if request.len() < 96 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let (
+            Some(rectangle),
+            Some(scanout_id),
+            Some(resource_id),
+            Some(width),
+            Some(height),
+            Some(format),
+            Some(padding),
+            Some(stride),
+            Some(offset),
+        ) = (
+            parse_rectangle(request, 24),
+            get_u32(request, 40),
+            get_u32(request, 44),
+            get_u32(request, 48),
+            get_u32(request, 52),
+            get_u32(request, 56),
+            get_u32(request, 60),
+            get_u32(request, 64),
+            get_u32(request, 80),
+        )
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if scanout_id != 0 {
+            return RESP_ERR_INVALID_SCANOUT_ID;
+        }
+        if resource_id == 0 {
+            self.blob_scanout = None;
+            if let Err(error) = self.frame_sink.clear() {
+                eprintln!("virtio-gpu could not clear Metal scanout: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+            eprintln!("virtio-gpu cleared blob scanout");
+            return RESP_OK_NODATA;
+        }
+        let valid_rectangle = rectangle.width != 0
+            && rectangle.height != 0
+            && rectangle
+                .x
+                .checked_add(rectangle.width)
+                .is_some_and(|right| right <= width)
+            && rectangle
+                .y
+                .checked_add(rectangle.height)
+                .is_some_and(|bottom| bottom <= height);
+        let row_bytes = width.checked_mul(BYTES_PER_PIXEL_U32);
+        let required_end = row_bytes.and_then(|row_bytes| {
+            u64::from(height.saturating_sub(1))
+                .checked_mul(u64::from(stride))?
+                .checked_add(u64::from(offset))?
+                .checked_add(u64::from(row_bytes))
+        });
+        let Some(venus) = self.venus.as_ref() else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(resource) = venus.resources.get(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if width < 16
+            || height < 16
+            || !valid_rectangle
+            || !SUPPORTED_FORMATS.contains(&format)
+            || row_bytes.is_none_or(|row_bytes| stride < row_bytes)
+            || required_end.is_none_or(|end| end > resource.size)
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let source = if resource.blob_memory == BLOB_MEMORY_GUEST {
+            BlobScanoutSource::Guest
+        } else {
+            match venus.renderer.create_scanout_handle(
+                resource_id,
+                width,
+                height,
+                format,
+                padding,
+                stride,
+                offset,
+            ) {
+                Ok(handle) => BlobScanoutSource::Metal(handle),
+                Err(error) => {
+                    eprintln!("virtio-gpu could not create Metal scanout: {error:#}");
+                    return RESP_ERR_UNSPEC;
+                }
+            }
+        };
+        self.scanout = None;
+        self.blob_scanout = Some(BlobScanout {
+            resource_id,
+            rectangle,
+            width,
+            height,
+            format,
+            stride,
+            offset,
+            byte_len: usize::try_from(
+                required_end.expect("validated scanout byte range") - u64::from(offset),
+            )
+            .expect("scanout byte range is bounded by host resource size"),
+            source,
+        });
+        eprintln!(
+            "virtio-gpu selected blob scanout: resource={resource_id}, format={format}, {width}x{height}, stride={stride}"
+        );
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn flush_blob(
+        &mut self,
+        memory: &impl GuestAddressSpace,
+        request: &[u8],
+        resource_id: u32,
+    ) -> u32 {
+        let Some(rectangle) = parse_rectangle(request, 24) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(venus) = self.venus.as_ref() else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(resource) = venus.resources.get(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(scanout) = self
+            .blob_scanout
+            .as_ref()
+            .filter(|scanout| scanout.resource_id == resource_id)
+        else {
+            eprintln!(
+                "virtio-gpu ignored blob flush without an active scanout: resource={resource_id}"
+            );
+            return RESP_OK_NODATA;
+        };
+        let damage_is_valid = rectangle.width != 0
+            && rectangle.height != 0
+            && rectangle
+                .x
+                .checked_add(rectangle.width)
+                .is_some_and(|right| right <= scanout.width)
+            && rectangle
+                .y
+                .checked_add(rectangle.height)
+                .is_some_and(|bottom| bottom <= scanout.height);
+        if !damage_is_valid {
+            eprintln!(
+                "virtio-gpu rejected blob damage: resource={resource_id}, {}x{}+{},{}",
+                rectangle.width, rectangle.height, rectangle.x, rectangle.y
+            );
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let started = Instant::now();
+        let presentation = match &scanout.source {
+            BlobScanoutSource::Guest => {
+                let mut pixels = vec![0_u8; scanout.byte_len];
+                if read_backing(
+                    memory,
+                    &resource.backing,
+                    u64::from(scanout.offset),
+                    &mut pixels,
+                )
+                .is_err()
+                {
+                    eprintln!(
+                        "virtio-gpu could not read guest blob backing: resource={resource_id}, offset={}, bytes={}",
+                        scanout.offset, scanout.byte_len
+                    );
+                    return RESP_ERR_INVALID_PARAMETER;
+                }
+                self.last_frame_checksum = Some(checksum(&pixels));
+                self.frame_sink.present_cpu(CpuFrame {
+                    width: scanout.width,
+                    height: scanout.height,
+                    stride: scanout.stride as usize,
+                    format: scanout.format,
+                    source: scanout.rectangle.into(),
+                    pixels: &pixels,
+                    flush_received_at: started,
+                    path: PresentationPath::GuestBlob,
+                })
+            }
+            BlobScanoutSource::Metal(handle) => {
+                self.last_frame_checksum = None;
+                self.frame_sink.present_metal(MetalFrame {
+                    texture: handle.as_ptr(),
+                    width: scanout.width,
+                    height: scanout.height,
+                    source: scanout.rectangle.into(),
+                    flush_received_at: started,
+                })
+            }
+        };
+        match presentation {
+            Ok(receipt) => {
+                self.flush_count = self.flush_count.saturating_add(1);
+                eprintln!(
+                    "virtio-gpu presented blob frame {}: enqueue_us={}, sink_clock_us={}, checksum={}",
+                    receipt.frame_number,
+                    started.elapsed().as_micros(),
+                    receipt.enqueued_after.as_micros(),
+                    self.last_frame_checksum.map_or_else(
+                        || "native-metal".to_owned(),
+                        |value| format!("{value:#018x}")
+                    ),
+                );
+                RESP_OK_NODATA
+            }
+            Err(error) => {
+                eprintln!("virtio-gpu Metal presentation failed: {error:#}");
+                RESP_ERR_UNSPEC
+            }
+        }
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -807,6 +1190,17 @@ impl GpuDevice {
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn unref_blob(&mut self, memory: &mut impl GuestAddressSpace, resource_id: u32) -> u32 {
+        if self
+            .blob_scanout
+            .as_ref()
+            .is_some_and(|scanout| scanout.resource_id == resource_id)
+        {
+            self.blob_scanout = None;
+            if let Err(error) = self.frame_sink.clear() {
+                eprintln!("virtio-gpu could not clear released Metal scanout: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+        }
         let Some(venus) = self.venus.as_mut() else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
@@ -844,6 +1238,7 @@ impl GpuDevice {
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn reset_venus(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        self.blob_scanout = None;
         let Some(venus) = self.venus.as_mut() else {
             return Ok(());
         };
@@ -1051,6 +1446,15 @@ impl GpuDevice {
         }
         if resource_id == 0 {
             self.scanout = None;
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            {
+                self.blob_scanout = None;
+            }
+            if let Err(error) = self.frame_sink.clear() {
+                eprintln!("virtio-gpu could not clear scanout: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+            eprintln!("virtio-gpu cleared scanout");
             return RESP_OK_NODATA;
         }
         let Some(resource) = self.resources.get(&resource_id) else {
@@ -1063,15 +1467,36 @@ impl GpuDevice {
             resource_id,
             rectangle,
         });
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        {
+            self.blob_scanout = None;
+        }
         RESP_OK_NODATA
     }
 
-    fn flush_resource(&mut self, request: &[u8]) -> u32 {
+    #[allow(unused_variables)]
+    fn flush_resource(&mut self, memory: &impl GuestAddressSpace, request: &[u8]) -> u32 {
         let (Some(rectangle), Some(resource_id)) =
             (parse_rectangle(request, 24), get_u32(request, 40))
         else {
             return RESP_ERR_INVALID_PARAMETER;
         };
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .venus
+            .as_ref()
+            .is_some_and(|venus| venus.resources.contains_key(&resource_id))
+        {
+            eprintln!("virtio-gpu received blob flush: resource={resource_id}");
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .venus
+            .as_ref()
+            .is_some_and(|venus| venus.resources.contains_key(&resource_id))
+        {
+            return self.flush_blob(memory, request, resource_id);
+        }
         let Some(resource) = self.resources.get(&resource_id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
@@ -1080,6 +1505,44 @@ impl GpuDevice {
         }
         self.flush_count = self.flush_count.saturating_add(1);
         self.last_frame_checksum = Some(checksum(&resource.pixels) ^ u64::from(resource.format));
+        if let Some(scanout) = self
+            .scanout
+            .filter(|scanout| scanout.resource_id == resource_id)
+        {
+            let Some(stride) = usize::try_from(resource.width)
+                .ok()
+                .and_then(|width| width.checked_mul(BYTES_PER_PIXEL))
+            else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            let started = Instant::now();
+            let frame = CpuFrame {
+                width: resource.width,
+                height: resource.height,
+                stride,
+                format: resource.format,
+                source: scanout.rectangle.into(),
+                pixels: &resource.pixels,
+                flush_received_at: started,
+                path: PresentationPath::TwoDimensional,
+            };
+            match self.frame_sink.present_cpu(frame) {
+                Ok(receipt) => {
+                    if self.flush_count == 1 {
+                        eprintln!(
+                            "virtio-gpu presented frame {}: enqueue_us={}, sink_clock_us={}",
+                            receipt.frame_number,
+                            started.elapsed().as_micros(),
+                            receipt.enqueued_after.as_micros(),
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!("virtio-gpu presentation failed: {error:#}");
+                    return RESP_ERR_UNSPEC;
+                }
+            }
+        }
         if self.flush_count == 1 {
             let scanout = self
                 .scanout
@@ -1145,6 +1608,17 @@ impl GpuDevice {
             self.cursor.hot_y = hot_y;
         }
         RESP_OK_NODATA
+    }
+}
+
+impl From<Rectangle> for PresentationRectangle {
+    fn from(value: Rectangle) -> Self {
+        Self {
+            x: value.x,
+            y: value.y,
+            width: value.width,
+            height: value.height,
+        }
     }
 }
 
@@ -1253,6 +1727,7 @@ fn is_accelerated_command(command: u32) -> bool {
             | CMD_SUBMIT_3D
             | CMD_RESOURCE_MAP_BLOB
             | CMD_RESOURCE_UNMAP_BLOB
+            | CMD_SET_SCANOUT_BLOB
     )
 }
 

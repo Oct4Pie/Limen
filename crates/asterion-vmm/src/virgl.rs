@@ -18,6 +18,7 @@ const VIRGL_RENDERER_NO_VIRGL: i32 = 1 << 7;
 const VIRGL_RENDERER_RENDER_SERVER: i32 = 1 << 9;
 const MAX_CAPSET_BYTES: u32 = 64 * 1024;
 const FENCE_TIMEOUT: Duration = Duration::from_secs(5);
+const NATIVE_HANDLE_METAL_TEXTURE: i32 = 2;
 
 type GlContext = *mut c_void;
 
@@ -81,6 +82,16 @@ pub(crate) struct VenusMapping {
     pub(crate) map_info: u32,
 }
 
+pub(crate) struct MetalScanoutHandle {
+    handle: *mut c_void,
+}
+
+impl MetalScanoutHandle {
+    pub(crate) fn as_ptr(&self) -> *mut c_void {
+        self.handle
+    }
+}
+
 unsafe extern "C" {
     fn virgl_renderer_init(
         cookie: *mut c_void,
@@ -118,6 +129,17 @@ unsafe extern "C" {
     ) -> i32;
     fn virgl_renderer_poll();
     fn virgl_renderer_reset();
+    fn virgl_renderer_create_handle_for_scanout(
+        resource_id: u32,
+        width: u32,
+        height: u32,
+        format: u32,
+        padding: u32,
+        stride: u32,
+        offset: u32,
+        handle: *mut *mut c_void,
+    ) -> i32;
+    fn virgl_renderer_release_handle_for_scanout(handle_type: i32, handle: *mut c_void);
 }
 
 extern "C" fn write_fence(cookie: *mut c_void, fence: u32) {
@@ -335,6 +357,43 @@ impl VenusRenderer {
         renderer_status("unmap blob resource", status)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_scanout_handle(
+        &self,
+        resource_id: u32,
+        width: u32,
+        height: u32,
+        format: u32,
+        padding: u32,
+        stride: u32,
+        offset: u32,
+    ) -> Result<MetalScanoutHandle> {
+        let mut handle = ptr::null_mut();
+        // SAFETY: All scalar layout parameters are guest-validated and the
+        // output pointer is valid writable storage. A successful returned
+        // handle is released by `MetalScanoutHandle::drop`.
+        let handle_type = unsafe {
+            virgl_renderer_create_handle_for_scanout(
+                resource_id,
+                width,
+                height,
+                format,
+                padding,
+                stride,
+                offset,
+                &raw mut handle,
+            )
+        };
+        if handle_type != NATIVE_HANDLE_METAL_TEXTURE || handle.is_null() {
+            if handle_type != 0 && !handle.is_null() {
+                // SAFETY: The renderer returned this owned handle and type.
+                unsafe { virgl_renderer_release_handle_for_scanout(handle_type, handle) };
+            }
+            bail!("virglrenderer could not create a native Metal scanout handle");
+        }
+        Ok(MetalScanoutHandle { handle })
+    }
+
     pub(crate) fn finish_fence(
         &self,
         context_id: u32,
@@ -385,6 +444,16 @@ impl VenusRenderer {
         // SAFETY: The VMM has stopped exposing every renderer object before
         // resetting the one initialized renderer instance.
         unsafe { virgl_renderer_reset() };
+    }
+}
+
+impl Drop for MetalScanoutHandle {
+    fn drop(&mut self) {
+        // SAFETY: This wrapper exclusively owns the retained handle returned
+        // by virglrenderer and drops exactly once.
+        unsafe {
+            virgl_renderer_release_handle_for_scanout(NATIVE_HANDLE_METAL_TEXTURE, self.handle);
+        }
     }
 }
 

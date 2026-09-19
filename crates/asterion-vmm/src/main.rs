@@ -13,6 +13,8 @@ mod hvf;
 mod machine;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod presentation;
 mod renderer;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 mod virgl;
@@ -117,6 +119,10 @@ enum Command {
         /// Enable the native virglrenderer/MoltenVK Venus backend.
         #[arg(long, requires = "gpu")]
         venus: bool,
+
+        /// Present the guest scanout in a native Metal-backed macOS window.
+        #[arg(long, requires = "gpu")]
+        display: bool,
 
         /// Ask the guest to power off after reporting capabilities.
         #[arg(long, requires = "control")]
@@ -240,6 +246,7 @@ fn main() -> Result<()> {
             control,
             gpu,
             venus,
+            display,
             shutdown_after_probe,
             command_line,
             memory_mib,
@@ -274,6 +281,7 @@ fn main() -> Result<()> {
                 },
                 gpu,
                 venus,
+                display,
                 command_line,
                 memory_bytes,
                 cpus,
@@ -315,6 +323,7 @@ struct DirectBootRequest {
     control: ControlMode,
     gpu: bool,
     venus: bool,
+    display: bool,
     command_line: String,
     memory_bytes: u64,
     cpus: usize,
@@ -341,6 +350,7 @@ fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
         boot.control,
         boot.gpu,
         boot.venus,
+        boot.display,
         &boot.command_line,
         boot.memory_bytes,
         boot.cpus,

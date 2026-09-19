@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+boot_dir="$project_dir/build/boot/alpine-3.24.2"
+kernel_dir="$project_dir/build/boot/linux-6.18.52-16k"
+guest_dir="$project_dir/build/guest"
+build_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
+lib_dir="$build_dir/src"
+server="$build_dir/server/virgl_render_server"
+binary="$project_dir/target/debug/asterion-vmm"
+entitlements="$project_dir/config/asterion-vmm.entitlements"
+command_line='console=ttyAMA0 earlycon=pl011,mmio32,0x0b000000 root=/dev/vda rootfstype=ext4 rw init=/usr/local/sbin/asterion-direct-root-init asterion.venus_scanout_smoke=1'
+
+cd "$project_dir"
+scripts/build-linux-16k
+ASTERION_GUEST_VENUS=1 scripts/build-bootstrap-guest
+scripts/build-venus-host
+ASTERION_VIRGL_LIB_DIR="$lib_dir" \
+    cargo build -p asterion-vmm -p asterion-cli --features asterion-vmm/venus
+codesign --force --sign - --entitlements "$entitlements" "$binary"
+target/debug/asterion host audit \
+    "$binary" "$lib_dir/libvirglrenderer.1.dylib" "$server" \
+    /opt/homebrew/lib/libMoltenVK.dylib \
+    /opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib
+RENDER_SERVER_EXEC_PATH="$server" \
+DYLD_LIBRARY_PATH="$lib_dir:/opt/homebrew/lib" \
+    "$binary" hvf-boot \
+        --kernel "$kernel_dir/Image" \
+        --initrd "$boot_dir/initramfs-asterion" \
+        --disk "$guest_dir/bootstrap-root.ext4" \
+        --gpu --venus --display --memory-mib 512 \
+        --command-line "$command_line" \
+        --success-marker ASTERION_VENUS_SCANOUT_OK

@@ -79,6 +79,7 @@ if test "${ASTERION_GUEST_VENUS:-0}" = 1; then
         --lock "$project_dir/tools/alpine-venus-packages.lock.json" \
         mesa-vulkan-virtio vulkan-loader vulkan-tools
     "$project_dir/scripts/build-venus-smoke"
+    "$project_dir/scripts/build-presentation-smoke"
 fi
 install -d "$root_stage/usr/local/bin" "$root_stage/usr/local/sbin" \
     "$root_stage/usr/local/share/asterion"
@@ -95,6 +96,12 @@ if test "${ASTERION_GUEST_VENUS:-0}" = 1; then
     install -m 0644 \
         "$project_dir/build/guest/venus-smoke/venus-smoke.spv" \
         "$root_stage/usr/local/share/asterion/venus-smoke.spv"
+    install -m 0755 \
+        "$project_dir/build/guest/presentation-smoke/blob-scanout" \
+        "$root_stage/usr/local/bin/asterion-presentation-smoke"
+    install -m 0755 \
+        "$project_dir/build/guest/presentation-smoke/venus-scanout" \
+        "$root_stage/usr/local/bin/asterion-venus-scanout-smoke"
 fi
 
 printf '%s\n' \
@@ -174,10 +181,53 @@ printf '%s\n' \
 chmod 0755 "$root_stage/usr/local/sbin/asterion-venus-smoke"
 
 printf '%s\n' \
+    '#!/bin/sh' \
+    'case " $(cat /proc/cmdline) " in' \
+    '  *" asterion.presentation_smoke=1 "*) ;;' \
+    '  *) exit 0 ;;' \
+    'esac' \
+    'attempt=0' \
+    'while test ! -e /dev/dri/card0 && test "$attempt" -lt 100; do' \
+    '  attempt=$((attempt + 1))' \
+    '  sleep 0.1' \
+    'done' \
+    'test -e /dev/dri/card0 || { echo ASTERION_PRESENTATION_NO_CARD >/dev/console; exit 1; }' \
+    'if /usr/local/bin/asterion-presentation-smoke >/tmp/asterion-presentation 2>&1; then' \
+    '  cat /tmp/asterion-presentation >/dev/console' \
+    'else' \
+    '  cat /tmp/asterion-presentation >/dev/console' \
+    '  echo ASTERION_PRESENTATION_FAILED >/dev/console' \
+    'fi' \
+    >"$root_stage/usr/local/sbin/asterion-presentation-smoke-service"
+chmod 0755 "$root_stage/usr/local/sbin/asterion-presentation-smoke-service"
+
+printf '%s\n' \
+    '#!/bin/sh' \
+    'case " $(cat /proc/cmdline) " in' \
+    '  *" asterion.venus_scanout_smoke=1 "*) ;;' \
+    '  *) exit 0 ;;' \
+    'esac' \
+    'attempt=0' \
+    'while test ! -e /dev/dri/renderD128 && test "$attempt" -lt 100; do' \
+    '  attempt=$((attempt + 1))' \
+    '  sleep 0.1' \
+    'done' \
+    'if /usr/local/bin/asterion-venus-scanout-smoke >/tmp/asterion-venus-scanout 2>&1; then' \
+    '  cat /tmp/asterion-venus-scanout >/dev/console' \
+    'else' \
+    '  cat /tmp/asterion-venus-scanout >/dev/console' \
+    '  echo ASTERION_VENUS_SCANOUT_FAILED >/dev/console' \
+    'fi' \
+    >"$root_stage/usr/local/sbin/asterion-venus-scanout-smoke-service"
+chmod 0755 "$root_stage/usr/local/sbin/asterion-venus-scanout-smoke-service"
+
+printf '%s\n' \
     '::sysinit:/bin/mount -o remount,rw /' \
     '::sysinit:/bin/mkdir -p /run /tmp' \
     '::once:/usr/local/sbin/asterion-gpu-smoke' \
     '::once:/usr/local/sbin/asterion-venus-smoke' \
+    '::once:/usr/local/sbin/asterion-presentation-smoke-service' \
+    '::once:/usr/local/sbin/asterion-venus-scanout-smoke-service' \
     '::once:/usr/local/sbin/asterion-agent-service' \
     '::ctrlaltdel:/sbin/reboot' \
     '::shutdown:/bin/umount -a -r' \
