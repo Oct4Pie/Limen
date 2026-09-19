@@ -8,6 +8,8 @@ use flate2::read::GzDecoder;
 use tempfile::NamedTempFile;
 
 #[cfg(target_os = "macos")]
+mod hvf;
+#[cfg(target_os = "macos")]
 mod macos;
 
 #[derive(Debug, Parser)]
@@ -75,6 +77,13 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+
+    /// Exercise the direct Hypervisor.framework VM, memory, and vCPU path.
+    HvfProbe {
+        /// Guest memory to allocate and map, in mebibytes.
+        #[arg(long, default_value_t = 16)]
+        memory_mib: u64,
+    },
 }
 
 fn main() -> Result<()> {
@@ -138,7 +147,41 @@ fn main() -> Result<()> {
             validate_file(&input, "input kernel")?;
             prepare_kernel(&input, &output)
         }
+        Command::HvfProbe { memory_mib } => {
+            let memory_bytes = memory_mib
+                .checked_mul(1024 * 1024)
+                .context("--memory-mib is too large")?;
+            if memory_bytes == 0 {
+                bail!("--memory-mib must be at least 1");
+            }
+            run_hvf_probe(
+                memory_bytes
+                    .try_into()
+                    .context("guest memory does not fit the host address space")?,
+            )
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn run_hvf_probe(memory_bytes: usize) -> Result<()> {
+    let report = hvf::probe(memory_bytes)?;
+    println!("direct Hypervisor.framework probe passed");
+    println!("maximum vCPUs: {}", report.maximum_vcpus);
+    println!("created vCPU: {}", report.vcpu_id);
+    println!(
+        "guest memory: {} MiB at {:#x}",
+        report.memory_bytes / (1024 * 1024),
+        report.guest_ram_base
+    );
+    println!("vCPU exit state available: {}", report.exit_state_available);
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_hvf_probe(memory_bytes: usize) -> Result<()> {
+    let _ = memory_bytes;
+    bail!("the direct Hypervisor.framework backend only runs on macOS")
 }
 
 #[derive(Debug)]

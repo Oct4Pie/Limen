@@ -51,6 +51,11 @@ cargo run -p asterion-cli -- profile select \
 cargo run -p asterion-cli -- metrics summarize \
   examples/frame-run.json
 
+cargo run -p asterion-cli -- host audit \
+  target/debug/asterion
+
+scripts/run-vmm hvf-probe --memory-mib 16
+
 scripts/build-bootstrap-guest
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
@@ -71,6 +76,8 @@ format is documented in [Control protocol](docs/CONTROL_PROTOCOL.md).
 
 The current macOS boot command and its deliberate limits are documented in
 [Bootstrap VM backend](docs/BOOTSTRAP_BACKEND.md).
+The native VM/memory/vCPU bring-up is documented in
+[Direct Hypervisor.framework backend](docs/DIRECT_HVF_BACKEND.md).
 
 Run the checks with:
 
@@ -79,6 +86,10 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+`host audit` recursively inspects Mach-O files, rejects Intel or
+mixed-architecture artifacts, and reports each artifact's linked libraries.
+Release bundles will run the same check before signing.
 
 ## Direction
 

@@ -8,6 +8,8 @@ use std::{
     process::Command,
 };
 
+mod host_audit;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "asterion",
@@ -23,6 +25,11 @@ struct Cli {
 enum TopLevel {
     /// Inspect whether this host can run the planned macOS runtime.
     Doctor(DoctorArgs),
+    /// Inspect bundled host code for forbidden architectures.
+    Host {
+        #[command(subcommand)]
+        command: HostCommand,
+    },
     /// Validate profiles and select a compatible graphics backend.
     Profile {
         #[command(subcommand)]
@@ -32,6 +39,19 @@ enum TopLevel {
     Metrics {
         #[command(subcommand)]
         command: MetricsCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HostCommand {
+    /// Audit Mach-O slices and linked libraries under one or more paths.
+    Audit {
+        /// Mach-O file or directory to inspect recursively.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -79,8 +99,37 @@ struct HostReport {
 fn main() -> Result<()> {
     match Cli::parse().command {
         TopLevel::Doctor(args) => doctor(&args),
+        TopLevel::Host { command } => host(command),
         TopLevel::Profile { command } => profile(command),
         TopLevel::Metrics { command } => metrics(command),
+    }
+}
+
+fn host(command: HostCommand) -> Result<()> {
+    match command {
+        HostCommand::Audit { paths, json } => {
+            let report = host_audit::audit(&paths)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for artifact in &report.artifacts {
+                    println!("artifact: {}", artifact.path.display());
+                    println!("  kind: {}", artifact.kind);
+                    println!("  architectures: {}", artifact.architectures.join(", "));
+                    for dependency in &artifact.dependencies {
+                        println!("  dependency: {dependency}");
+                    }
+                }
+                println!("native ARM64 host bundle: {}", report.native);
+                for problem in &report.problems {
+                    println!("problem: {problem}");
+                }
+            }
+            if !report.native {
+                bail!("host artifact audit failed");
+            }
+            Ok(())
+        }
     }
 }
 
