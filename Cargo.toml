@@ -24,6 +24,7 @@ sha2 = "0.10"
 tempfile = "3.23"
 thiserror = "2.0"
 toml = "1.0"
+vm-fdt = "0.3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

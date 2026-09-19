@@ -15,6 +15,7 @@ asterion-protocol = { path = "../asterion-protocol" }
 clap.workspace = true
 flate2.workspace = true
 tempfile.workspace = true
+vm-fdt.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

@@ -131,6 +131,13 @@ cp "$module_stage/modules/$kernel_release/kernel/fs/mbcache.ko" \
 cp "$module_stage/modules/$kernel_release/kernel/lib/crc/crc16.ko" \
     "$module_destination/kernel/lib/crc/crc16.ko"
 
+printf '%s\n' \
+    '#!/bin/sh' \
+    'echo ASTERION_DIRECT_BOOT_OK' \
+    'exec /bin/sh' \
+    >"$init_stage/direct-init"
+chmod 0755 "$init_stage/direct-init"
+
 (
     cd "$init_stage"
     find . -print | LC_ALL=C sort | cpio -o -H newc --quiet | gzip -9n

@@ -10,6 +10,8 @@ use tempfile::NamedTempFile;
 #[cfg(target_os = "macos")]
 mod hvf;
 #[cfg(target_os = "macos")]
+mod machine;
+#[cfg(target_os = "macos")]
 mod macos;
 
 #[derive(Debug, Parser)]
@@ -82,6 +84,28 @@ enum Command {
     HvfProbe {
         /// Guest memory to allocate and map, in mebibytes.
         #[arg(long, default_value_t = 16)]
+        memory_mib: u64,
+    },
+
+    /// Boot a raw ARM64 Linux kernel through Asterion's direct HVF backend.
+    HvfBoot {
+        /// Raw ARM64 Linux Image.
+        #[arg(long)]
+        kernel: PathBuf,
+
+        /// Initial RAM filesystem containing /direct-init.
+        #[arg(long)]
+        initrd: PathBuf,
+
+        /// Kernel command line.
+        #[arg(
+            long,
+            default_value = "console=ttyAMA0 earlycon=pl011,mmio32,0x09000000 rdinit=/direct-init"
+        )]
+        command_line: String,
+
+        /// Guest memory in mebibytes. The current fixed boot layout needs 256 MiB.
+        #[arg(long, default_value_t = 256)]
         memory_mib: u64,
     },
 }
@@ -160,6 +184,25 @@ fn main() -> Result<()> {
                     .context("guest memory does not fit the host address space")?,
             )
         }
+        Command::HvfBoot {
+            kernel,
+            initrd,
+            command_line,
+            memory_mib,
+        } => {
+            validate_file(&kernel, "kernel")?;
+            validate_raw_arm64_kernel(&kernel)?;
+            validate_file(&initrd, "initrd")?;
+            let memory_bytes = memory_mib
+                .checked_mul(1024 * 1024)
+                .context("--memory-mib is too large")?;
+            run_hvf_boot(&DirectBootRequest {
+                kernel,
+                initrd,
+                command_line,
+                memory_bytes,
+            })
+        }
     }
 }
 
@@ -176,6 +219,36 @@ fn run_hvf_probe(memory_bytes: usize) -> Result<()> {
     );
     println!("vCPU exit state available: {}", report.exit_state_available);
     Ok(())
+}
+
+#[derive(Debug)]
+struct DirectBootRequest {
+    kernel: PathBuf,
+    initrd: PathBuf,
+    command_line: String,
+    memory_bytes: u64,
+}
+
+#[cfg(target_os = "macos")]
+fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
+    let report = hvf::boot(boot)?;
+    println!();
+    println!("direct ARM64 Linux boot passed");
+    println!("vCPU: {}", report.vcpu_id);
+    println!("serial marker: {}", report.marker);
+    println!("serial bytes observed: {}", report.serial_bytes);
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
+    let _ = (
+        &boot.kernel,
+        &boot.initrd,
+        &boot.command_line,
+        boot.memory_bytes,
+    );
+    bail!("the direct Hypervisor.framework backend only runs on macOS")
 }
 
 #[cfg(not(target_os = "macos"))]

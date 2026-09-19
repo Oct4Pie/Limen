@@ -28,7 +28,9 @@ The first vertical slice is deliberately below the VM layer:
 - deterministic summaries of captured frame-time runs;
 - a Rust bootstrap VMM with a persistent ext4 root disk and two virtio-console
   channels on Apple's Virtualization framework;
-- live host/guest capability negotiation and clean host-requested shutdown.
+- live host/guest capability negotiation and clean host-requested shutdown;
+- a direct Hypervisor.framework backend that boots the pinned raw ARM64 Linux
+  kernel and initramfs to userspace with a native GICv3 and emulated PL011.
 
 The bootstrap backend proves our boot inputs, persistent disk, control channel,
 and guest lifecycle independently of the eventual graphics device model. The
@@ -57,6 +59,9 @@ cargo run -p asterion-cli -- host audit \
 scripts/run-vmm hvf-probe --memory-mib 16
 
 scripts/build-bootstrap-guest
+scripts/run-vmm hvf-boot \
+  --kernel build/boot/alpine-3.24.2/Image-virt \
+  --initrd build/boot/alpine-3.24.2/initramfs-asterion
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 

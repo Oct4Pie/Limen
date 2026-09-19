@@ -1,0 +1,132 @@
+use anyhow::{Context, Result};
+use vm_fdt::FdtWriter;
+
+pub(super) const RAM_START: u64 = 0x4000_0000;
+pub(super) const INITRD_START: u64 = 0x4800_0000;
+pub(super) const DTB_START: u64 = 0x4f00_0000;
+pub(super) const GICD_START: u64 = 0x0800_0000;
+pub(super) const GICR_START: u64 = 0x080a_0000;
+pub(super) const UART_START: u64 = 0x0900_0000;
+pub(super) const UART_SIZE: u64 = 0x1000;
+
+const GIC_PHANDLE: u32 = 1;
+const CLOCK_PHANDLE: u32 = 2;
+const UART_SPI_OFFSET: u32 = 1;
+
+pub(super) struct DeviceTree<'a> {
+    pub(super) memory_size: u64,
+    pub(super) command_line: &'a str,
+    pub(super) initrd: Option<(u64, u64)>,
+    pub(super) gicd_size: u64,
+    pub(super) gicr_size: u64,
+}
+
+pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
+    let mut fdt = FdtWriter::new().context("could not create FDT writer")?;
+    fdt.set_boot_cpuid_phys(0);
+
+    let root = fdt.begin_node("")?;
+    fdt.property_string("compatible", "asterion,virt")?;
+    fdt.property_u32("#address-cells", 2)?;
+    fdt.property_u32("#size-cells", 2)?;
+    fdt.property_u32("interrupt-parent", GIC_PHANDLE)?;
+
+    let aliases = fdt.begin_node("aliases")?;
+    fdt.property_string("serial0", "/serial@9000000")?;
+    fdt.end_node(aliases)?;
+
+    let chosen = fdt.begin_node("chosen")?;
+    fdt.property_string("bootargs", config.command_line)?;
+    fdt.property_string("stdout-path", "serial0:115200n8")?;
+    if let Some((start, end)) = config.initrd {
+        fdt.property_u64("linux,initrd-start", start)?;
+        fdt.property_u64("linux,initrd-end", end)?;
+    }
+    fdt.end_node(chosen)?;
+
+    let psci = fdt.begin_node("psci")?;
+    fdt.property_string("compatible", "arm,psci-0.2")?;
+    fdt.property_string("method", "hvc")?;
+    fdt.end_node(psci)?;
+
+    let cpus = fdt.begin_node("cpus")?;
+    fdt.property_u32("#address-cells", 1)?;
+    fdt.property_u32("#size-cells", 0)?;
+    let cpu = fdt.begin_node("cpu@0")?;
+    fdt.property_string("device_type", "cpu")?;
+    fdt.property_string("compatible", "arm,armv8")?;
+    fdt.property_u32("reg", 0)?;
+    fdt.property_string("enable-method", "psci")?;
+    fdt.end_node(cpu)?;
+    fdt.end_node(cpus)?;
+
+    let gic = fdt.begin_node(&format!("interrupt-controller@{GICD_START:x}"))?;
+    fdt.property_string("compatible", "arm,gic-v3")?;
+    fdt.property_null("interrupt-controller")?;
+    fdt.property_u32("#interrupt-cells", 3)?;
+    fdt.property_array_u64(
+        "reg",
+        &[GICD_START, config.gicd_size, GICR_START, config.gicr_size],
+    )?;
+    fdt.property_phandle(GIC_PHANDLE)?;
+    fdt.end_node(gic)?;
+
+    let timer = fdt.begin_node("timer")?;
+    fdt.property_string("compatible", "arm,armv8-timer")?;
+    fdt.property_array_u32(
+        "interrupts",
+        &[1, 13, 0xf08, 1, 14, 0xf08, 1, 11, 0xf08, 1, 10, 0xf08],
+    )?;
+    fdt.end_node(timer)?;
+
+    let memory = fdt.begin_node(&format!("memory@{RAM_START:x}"))?;
+    fdt.property_string("device_type", "memory")?;
+    fdt.property_array_u64("reg", &[RAM_START, config.memory_size])?;
+    fdt.end_node(memory)?;
+
+    let clock = fdt.begin_node("clk24m")?;
+    fdt.property_string("compatible", "fixed-clock")?;
+    fdt.property_u32("#clock-cells", 0)?;
+    fdt.property_u32("clock-frequency", 24_000_000)?;
+    fdt.property_phandle(CLOCK_PHANDLE)?;
+    fdt.end_node(clock)?;
+
+    let uart = fdt.begin_node(&format!("serial@{UART_START:x}"))?;
+    fdt.property_string_list(
+        "compatible",
+        vec!["arm,pl011".to_owned(), "arm,primecell".to_owned()],
+    )?;
+    fdt.property_u32("arm,primecell-periphid", 0x0034_1011)?;
+    fdt.property_array_u64("reg", &[UART_START, UART_SIZE])?;
+    fdt.property_array_u32("interrupts", &[0, UART_SPI_OFFSET, 4])?;
+    fdt.property_array_u32("clocks", &[CLOCK_PHANDLE, CLOCK_PHANDLE])?;
+    fdt.property_string_list(
+        "clock-names",
+        vec!["uartclk".to_owned(), "apb_pclk".to_owned()],
+    )?;
+    fdt.property_string("status", "okay")?;
+    fdt.end_node(uart)?;
+
+    fdt.end_node(root)?;
+    fdt.finish().context("could not finish FDT")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_flattened_device_tree() {
+        let tree = build_device_tree(&DeviceTree {
+            memory_size: 256 * 1024 * 1024,
+            command_line: "console=ttyAMA0",
+            initrd: Some((INITRD_START, INITRD_START + 4096)),
+            gicd_size: 64 * 1024,
+            gicr_size: 128 * 1024,
+        })
+        .expect("device tree should build");
+
+        assert_eq!(&tree[..4], &0xd00d_feed_u32.to_be_bytes());
+        assert!(tree.len() > 512);
+    }
+}
