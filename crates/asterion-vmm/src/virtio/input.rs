@@ -272,6 +272,13 @@ impl InputDevice {
 
     fn flush_events(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
         self.source.drain(&mut self.pending);
+        // AppKit can deliver mouse/key events as soon as the host window is
+        // created, before Linux has configured virtio-input. Buffer those
+        // events until the guest marks the event queue ready; a later guest
+        // queue notification will drain them normally.
+        if !self.transport.queue_ready(EVENT_QUEUE)? {
+            return Ok(());
+        }
         while let Some(event) = self.pending.front().copied() {
             let chain = self
                 .transport
@@ -426,6 +433,35 @@ fn scripted_events(kind: InputKind) -> Vec<InputEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct NoAccessMemory;
+
+    impl GuestAddressSpace for NoAccessMemory {
+        fn read(&self, _address: u64, _bytes: &mut [u8]) -> Result<()> {
+            panic!("early input buffering must not read guest memory")
+        }
+
+        fn write(&mut self, _address: u64, _bytes: &[u8]) -> Result<()> {
+            panic!("early input buffering must not write guest memory")
+        }
+    }
+
+    #[test]
+    fn buffers_host_input_until_event_queue_is_ready() {
+        let mut device = InputDevice::new(InputKind::Keyboard);
+        let mut memory = NoAccessMemory;
+        device
+            .inject_host_event(
+                HostInputEvent::Key {
+                    code: KEY_A,
+                    value: 1,
+                },
+                &mut memory,
+            )
+            .unwrap();
+
+        assert_eq!(device.pending.len(), 2);
+    }
 
     #[test]
     fn advertises_relative_pointer_capabilities() {

@@ -154,6 +154,13 @@ impl MmioTransport {
             .ok_or_else(|| anyhow::anyhow!("virtio queue {index} does not exist"))
     }
 
+    pub(crate) fn queue_ready(&self, index: u16) -> Result<bool> {
+        self.queues
+            .get(usize::from(index))
+            .map(SplitQueue::ready)
+            .ok_or_else(|| anyhow::anyhow!("virtio queue {index} does not exist"))
+    }
+
     pub(crate) fn raise_used_interrupt(&mut self) {
         self.interrupt_status |= 1;
     }
