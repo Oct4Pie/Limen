@@ -35,6 +35,64 @@ prepare_xorg_input() {
     fi
 }
 
+
+if grep -qw asterion.linux_shell=1 /proc/cmdline; then
+    export DISPLAY=:99
+    export HOME=/root
+    export TERM=xterm-256color
+    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+    export XDG_CACHE_HOME=/var/cache/asterion
+    mkdir -p /tmp/.X11-unix /var/log/asterion /root/Shared "$XDG_CACHE_HOME"
+    chmod 1777 /tmp/.X11-unix
+
+    prepare_xorg_input
+    Xorg :99 -config /etc/X11/xorg.conf.d/20-asterion-gpu.conf \
+        -ac -nolisten tcp -noreset -novtswitch > /var/log/asterion/xorg.log 2>&1 &
+    display_pid=$!
+
+    display_ready=0
+    for _attempt in $(seq 1 30); do
+        if timeout -k 1 1 xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+            display_ready=1
+            break
+        fi
+        sleep 0.1
+    done
+    if test "$display_ready" != 1; then
+        cat /var/log/asterion/xorg.log
+        echo ASTERION_LINUX_SHELL_FAILED:display-unavailable
+        sync
+        /bin/busybox poweroff -f
+        exit 1
+    fi
+
+    echo ASTERION_LINUX_SHELL_READY
+    echo "Interactive Linux shell is open in the Asterion window."
+    echo "Files copied by scripts/run-linux appear under /root/Shared."
+    echo "Run Windows programs with: proton-run /root/Shared/program.exe"
+
+    status=0
+    if grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
+        xterm -geometry 100x30 -title "Asterion Linux Test" \
+            -e /bin/sh -c 'sleep 1' || status=$?
+        test "$status" = 0 && echo ASTERION_LINUX_XTERM_OK
+    else
+        xterm -geometry 120x40 -title "Asterion Linux" -e /bin/bash || status=$?
+    fi
+
+    kill "$display_pid" 2>/dev/null || true
+    wait "$display_pid" 2>/dev/null || true
+    sync
+    if test "$status" = 0 && mount -o remount,ro /; then
+        echo ASTERION_RUNTIME_ROOT_READONLY
+        echo ASTERION_RUNTIME_COMPLETE
+    else
+        echo "ASTERION_LINUX_SHELL_FAILED:$status"
+    fi
+    /bin/busybox poweroff -f
+    exit "$status"
+fi
+
 if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
     export DISPLAY=:99
     export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json

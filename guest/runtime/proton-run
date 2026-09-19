@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+if test "$#" -lt 1; then
+    echo "usage: proton-run /path/to/program.exe [arguments...]" >&2
+    exit 2
+fi
+
+proton=/opt/asterion/proton
+program=$1
+shift
+
+case "$program" in
+    /*) ;;
+    *) program="$(pwd)/$program" ;;
+esac
+
+test -f "$program" || {
+    echo "program not found: $program" >&2
+    exit 1
+}
+
+export HOME=/root
+export STEAM_COMPAT_DATA_PATH=/var/lib/asterion/proton-prefix
+export STEAM_COMPAT_CLIENT_INSTALL_PATH=/opt/asterion/steam-stub
+export SteamAppId="${SteamAppId:-480}"
+export SteamGameId="$SteamAppId"
+export PROTON_USE_ARM64=1
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
+export XDG_CACHE_HOME=/var/cache/asterion
+mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CACHE_HOME"
+
+python3 "$proton/proton" prepareprefix
+cd "$(dirname "$program")"
+exec python3 "$proton/proton" runinprefix "$program" "$@"
