@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
 
 use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
-use crate::virgl::VenusRenderer;
+use super::mmio::SharedMemoryRegion;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use crate::virgl::{GuestIovec, VenusRenderer};
 
 const DEVICE_ID: u32 = 16;
 const CONTROL_QUEUE: u16 = 0;
@@ -16,6 +20,8 @@ const HEADER_BYTES: usize = 24;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_BACKING_ENTRIES: usize = 16_384;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const MAX_BLOB_BYTES: u64 = 1024 * 1024 * 1024;
 const DISPLAY_WIDTH: u32 = 1280;
 const DISPLAY_HEIGHT: u32 = 720;
 const BYTES_PER_PIXEL: usize = 4;
@@ -30,6 +36,22 @@ const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
 const CMD_GET_CAPSET_INFO: u32 = 0x0108;
 const CMD_GET_CAPSET: u32 = 0x0109;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_RESOURCE_CREATE_BLOB: u32 = 0x010c;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_CTX_CREATE: u32 = 0x0200;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_CTX_DESTROY: u32 = 0x0201;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_SUBMIT_3D: u32 = 0x0207;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_RESOURCE_MAP_BLOB: u32 = 0x0208;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_RESOURCE_UNMAP_BLOB: u32 = 0x0209;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
 const CMD_MOVE_CURSOR: u32 = 0x0301;
 
@@ -37,20 +59,48 @@ const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 const RESP_OK_CAPSET_INFO: u32 = 0x1102;
 const RESP_OK_CAPSET: u32 = 0x1103;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const RESP_OK_MAP_INFO: u32 = 0x1106;
 const RESP_ERR_UNSPEC: u32 = 0x1200;
 const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
 const RESP_ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
 const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const RESP_ERR_INVALID_CONTEXT_ID: u32 = 0x1204;
 const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
 
 const FLAG_FENCE: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const FLAG_INFO_RING_INDEX: u32 = 1 << 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const SUPPORTED_HEADER_FLAGS: u32 = FLAG_FENCE | FLAG_INFO_RING_INDEX;
+#[cfg(not(all(target_os = "macos", feature = "venus")))]
+const SUPPORTED_HEADER_FLAGS: u32 = FLAG_FENCE;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const FEATURE_VIRGL: u64 = 1;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const FEATURE_RESOURCE_BLOB: u64 = 1 << 3;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const FEATURE_CONTEXT_INIT: u64 = 1 << 4;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const FEATURE_BLOB_ALIGNMENT: u64 = 1 << 5;
 const CAPSET_VENUS: u32 = 4;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BLOB_MEMORY_GUEST: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BLOB_MEMORY_HOST_3D: u32 = 2;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BLOB_MEMORY_HOST_3D_GUEST: u32 = 3;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BLOB_FLAG_MAPPABLE: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BLOB_FLAGS_VALID: u32 = 0x7;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const HOST_VISIBLE_REGION_ID: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const HOST_VISIBLE_START: u64 = 0x1000_0000;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const HOST_VISIBLE_LENGTH: u64 = 256 * 1024 * 1024;
 const SUPPORTED_FORMATS: [u32; 8] = [1, 2, 3, 4, 67, 68, 121, 134];
 
 #[derive(Debug, Clone, Copy)]
@@ -135,7 +185,25 @@ struct VenusState {
     version: u32,
     capset: Vec<u8>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    _renderer: VenusRenderer,
+    renderer: VenusRenderer,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    contexts: BTreeSet<u32>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    resources: BTreeMap<u32, BlobResource>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct BlobResource {
+    size: u64,
+    flags: u32,
+    mapping: Option<BlobMapping>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+#[derive(Debug, Clone, Copy)]
+struct BlobMapping {
+    guest_address: u64,
+    length: usize,
 }
 
 impl GpuDevice {
@@ -159,9 +227,14 @@ impl GpuDevice {
         let mut device = Self::new();
         device.transport = MmioTransport::new(
             DEVICE_ID,
-            FEATURE_VIRGL | FEATURE_RESOURCE_BLOB | FEATURE_CONTEXT_INIT,
+            FEATURE_VIRGL | FEATURE_RESOURCE_BLOB | FEATURE_CONTEXT_INIT | FEATURE_BLOB_ALIGNMENT,
             &[CONTROL_QUEUE_SIZE, CURSOR_QUEUE_SIZE],
-        );
+        )
+        .with_shared_memory_region(SharedMemoryRegion {
+            id: HOST_VISIBLE_REGION_ID,
+            base: HOST_VISIBLE_START,
+            length: HOST_VISIBLE_LENGTH,
+        });
         eprintln!(
             "virtio-gpu Venus enabled: capset version {version}, {} bytes",
             capset.len()
@@ -169,7 +242,9 @@ impl GpuDevice {
         device.venus = Some(VenusState {
             version,
             capset,
-            _renderer: renderer,
+            renderer,
+            contexts: BTreeSet::new(),
+            resources: BTreeMap::new(),
         });
         Ok(device)
     }
@@ -197,7 +272,7 @@ impl GpuDevice {
             .map_err(|_| anyhow::anyhow!("virtio-gpu MMIO control write does not fit u32"))?;
         match self.transport.write(offset, size, value)? {
             MmioAction::None => {}
-            MmioAction::Reset => self.reset(),
+            MmioAction::Reset => self.reset(memory)?,
             MmioAction::Notify(queue) => self.process_queue(queue, memory)?,
         }
         Ok(())
@@ -212,6 +287,9 @@ impl GpuDevice {
         config[0..4].copy_from_slice(&self.events_read.to_le_bytes());
         config[8..12].copy_from_slice(&1_u32.to_le_bytes());
         config[12..16].copy_from_slice(&u32::from(self.venus.is_some()).to_le_bytes());
+        if self.venus.is_some() {
+            config[16..20].copy_from_slice(&(16 * 1024_u32).to_le_bytes());
+        }
         config
     }
 
@@ -226,12 +304,23 @@ impl GpuDevice {
         Ok(())
     }
 
-    fn reset(&mut self) {
+    #[allow(clippy::unnecessary_wraps, unused_variables)]
+    fn reset(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
         self.resources.clear();
         self.scanout = None;
         self.cursor = CursorState::default();
         self.events_read = 0;
         self.last_frame_checksum = None;
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.reset_venus(memory)?;
+        Ok(())
+    }
+
+    #[allow(clippy::unnecessary_wraps, clippy::unused_self, unused_variables)]
+    pub(crate) fn shutdown(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.reset_venus(memory)?;
+        Ok(())
     }
 
     fn process_queue(
@@ -287,17 +376,28 @@ impl GpuDevice {
     fn command(
         &mut self,
         queue_index: u16,
-        memory: &impl GuestAddressSpace,
+        memory: &mut impl GuestAddressSpace,
         request: &[u8],
     ) -> Vec<u8> {
         let Ok((command, header)) = parse_header(request) else {
             return response_header(RESP_ERR_UNSPEC, None);
         };
-        let response_type = if queue_index == CURSOR_QUEUE {
+        #[allow(unused_mut)]
+        let mut response_type = if queue_index == CURSOR_QUEUE {
             CommandResponse::Header(self.cursor_command(command, request))
         } else {
             self.control_command(command, memory, request)
         };
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if queue_index == CONTROL_QUEUE
+            && is_accelerated_command(command)
+            && response_type.is_success()
+            && header.flags & FLAG_FENCE != 0
+            && let Err(error) = self.finish_venus_fence(header)
+        {
+            eprintln!("virtio-gpu Venus fence failed: {error:#}");
+            response_type = CommandResponse::Header(RESP_ERR_UNSPEC);
+        }
         match response_type {
             CommandResponse::Header(kind) => response_header(kind, Some(header)),
             CommandResponse::DisplayInfo => display_info_response(header),
@@ -307,13 +407,15 @@ impl GpuDevice {
                 size,
             } => capset_info_response(header, capset_id, version, size),
             CommandResponse::Capset(capset) => capset_response(header, &capset),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CommandResponse::MapInfo(map_info) => map_info_response(header, map_info),
         }
     }
 
     fn control_command(
         &mut self,
         command: u32,
-        memory: &impl GuestAddressSpace,
+        memory: &mut impl GuestAddressSpace,
         request: &[u8],
     ) -> CommandResponse {
         let kind = match command {
@@ -321,7 +423,7 @@ impl GpuDevice {
                 return CommandResponse::DisplayInfo;
             }
             CMD_RESOURCE_CREATE_2D => self.create_resource(request),
-            CMD_RESOURCE_UNREF => self.unref_resource(request),
+            CMD_RESOURCE_UNREF => self.unref_resource(memory, request),
             CMD_SET_SCANOUT => self.set_scanout(request),
             CMD_RESOURCE_FLUSH => self.flush_resource(request),
             CMD_TRANSFER_TO_HOST_2D => self.transfer_to_host(memory, request),
@@ -333,6 +435,24 @@ impl GpuDevice {
             CMD_GET_CAPSET => {
                 return self.capset(request);
             }
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_RESOURCE_CREATE_BLOB => self.create_blob(memory, request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_CTX_CREATE => self.create_context(request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_CTX_DESTROY => self.destroy_context(request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_CTX_ATTACH_RESOURCE => self.context_resource(request, true),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_CTX_DETACH_RESOURCE => self.context_resource(request, false),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_SUBMIT_3D => self.submit_3d(request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_RESOURCE_MAP_BLOB => {
+                return self.map_blob(memory, request);
+            }
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_RESOURCE_UNMAP_BLOB => self.unmap_blob(memory, request),
             _ => RESP_ERR_UNSPEC,
         };
         CommandResponse::Header(kind)
@@ -371,6 +491,371 @@ impl GpuDevice {
             venus.capset.len()
         );
         CommandResponse::Capset(venus.capset.clone())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn create_context(&mut self, request: &[u8]) -> u32 {
+        if request.len() < 96 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let (Some(context_id), Some(name_length), Some(context_flags)) = (
+            get_u32(request, 16),
+            get_u32(request, 24),
+            get_u32(request, 28),
+        ) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Ok(name_length) = usize::try_from(name_length) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if context_id == 0
+            || name_length > 64
+            || context_flags & 0xff != CAPSET_VENUS
+            || self
+                .venus
+                .as_ref()
+                .is_none_or(|venus| venus.contexts.contains(&context_id))
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let name = &request[32..32 + name_length];
+        let venus = self.venus.as_mut().expect("validated Venus state");
+        if let Err(error) = venus
+            .renderer
+            .create_context(context_id, context_flags, name)
+        {
+            eprintln!("virtio-gpu could not create Venus context {context_id}: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        venus.contexts.insert(context_id);
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn destroy_context(&mut self, request: &[u8]) -> u32 {
+        let Some(context_id) = get_u32(request, 16) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(venus) = self.venus.as_mut() else {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        };
+        if !venus.contexts.remove(&context_id) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        venus.renderer.destroy_context(context_id);
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn context_resource(&mut self, request: &[u8], attach: bool) -> u32 {
+        let (Some(context_id), Some(resource_id)) = (get_u32(request, 16), get_u32(request, 24))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(venus) = self.venus.as_ref() else {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        };
+        if !venus.contexts.contains(&context_id) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        if !venus.resources.contains_key(&resource_id) {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        let result = if attach {
+            venus.renderer.attach_resource(context_id, resource_id)
+        } else {
+            venus.renderer.detach_resource(context_id, resource_id)
+        };
+        if let Err(error) = result {
+            eprintln!("virtio-gpu Venus context/resource operation failed: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn submit_3d(&mut self, request: &[u8]) -> u32 {
+        let (Some(context_id), Some(size)) = (get_u32(request, 16), get_u32(request, 24)) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Ok(size) = usize::try_from(size) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(end) = 32_usize.checked_add(size) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if !size.is_multiple_of(4) || end != request.len() {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let Some(venus) = self.venus.as_ref() else {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        };
+        if !venus.contexts.contains(&context_id) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        if let Err(error) = venus.renderer.submit(context_id, &request[32..end]) {
+            eprintln!("virtio-gpu Venus submission failed: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[allow(clippy::too_many_lines)]
+    fn create_blob(&mut self, memory: &impl GuestAddressSpace, request: &[u8]) -> u32 {
+        if request.len() < 56 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let (
+            Some(context_id),
+            Some(resource_id),
+            Some(blob_memory),
+            Some(blob_flags),
+            Some(entry_count),
+            Some(blob_id),
+            Some(size),
+        ) = (
+            get_u32(request, 16),
+            get_u32(request, 24),
+            get_u32(request, 28),
+            get_u32(request, 32),
+            get_u32(request, 36),
+            get_u64(request, 40),
+            get_u64(request, 48),
+        )
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Ok(entry_count) = usize::try_from(entry_count) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(expected_length) = entry_count
+            .checked_mul(16)
+            .and_then(|entries| 56_usize.checked_add(entries))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if resource_id == 0
+            || size == 0
+            || size > MAX_BLOB_BYTES
+            || entry_count > MAX_BACKING_ENTRIES
+            || expected_length != request.len()
+            || !matches!(
+                blob_memory,
+                BLOB_MEMORY_GUEST | BLOB_MEMORY_HOST_3D | BLOB_MEMORY_HOST_3D_GUEST
+            )
+            || blob_flags & !BLOB_FLAGS_VALID != 0
+            || (blob_memory == BLOB_MEMORY_HOST_3D && entry_count != 0)
+            || (blob_memory != BLOB_MEMORY_HOST_3D && entry_count == 0)
+            || self.resources.contains_key(&resource_id)
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let Some(venus) = self.venus.as_ref() else {
+            return RESP_ERR_UNSPEC;
+        };
+        if !venus.contexts.contains(&context_id) || venus.resources.contains_key(&resource_id) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+
+        let mut iovecs = Vec::with_capacity(entry_count);
+        let mut total_length = 0_u64;
+        for index in 0..entry_count {
+            let offset = 56 + index * 16;
+            let (Some(address), Some(length)) =
+                (get_u64(request, offset), get_u32(request, offset + 8))
+            else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            let Ok(length) = usize::try_from(length) else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            if length == 0 {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            let Ok(host_address) = memory.host_address(address, length) else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            total_length = match total_length.checked_add(length as u64) {
+                Some(total) => total,
+                None => return RESP_ERR_INVALID_PARAMETER,
+            };
+            iovecs.push(GuestIovec {
+                host_address,
+                length,
+            });
+        }
+        if blob_memory != BLOB_MEMORY_HOST_3D && total_length < size {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        if let Err(error) = venus.renderer.create_blob(
+            resource_id,
+            context_id,
+            blob_memory,
+            blob_flags,
+            blob_id,
+            size,
+            &iovecs,
+        ) {
+            eprintln!("virtio-gpu could not create Venus blob {resource_id}: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        self.venus
+            .as_mut()
+            .expect("validated Venus state")
+            .resources
+            .insert(
+                resource_id,
+                BlobResource {
+                    size,
+                    flags: blob_flags,
+                    mapping: None,
+                },
+            );
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn map_blob(&mut self, memory: &mut impl GuestAddressSpace, request: &[u8]) -> CommandResponse {
+        let (Some(resource_id), Some(offset)) = (get_u32(request, 24), get_u64(request, 32)) else {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        let Some(venus) = self.venus.as_mut() else {
+            return CommandResponse::Header(RESP_ERR_INVALID_RESOURCE_ID);
+        };
+        let Some(resource) = venus.resources.get(&resource_id) else {
+            return CommandResponse::Header(RESP_ERR_INVALID_RESOURCE_ID);
+        };
+        if resource.mapping.is_some() || resource.flags & BLOB_FLAG_MAPPABLE == 0 {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        }
+        let mapping = match venus.renderer.map_resource(resource_id) {
+            Ok(mapping) => mapping,
+            Err(error) => {
+                eprintln!("virtio-gpu could not map Venus blob {resource_id}: {error:#}");
+                return CommandResponse::Header(RESP_ERR_UNSPEC);
+            }
+        };
+        let Ok(logical_length) = usize::try_from(mapping.length) else {
+            let _ = venus.renderer.unmap_resource(resource_id);
+            return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
+        };
+        let Some(length) = align_up(logical_length, 16 * 1024) else {
+            let _ = venus.renderer.unmap_resource(resource_id);
+            return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
+        };
+        let Some(guest_address) = HOST_VISIBLE_START.checked_add(offset) else {
+            let _ = venus.renderer.unmap_resource(resource_id);
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        let range_is_valid = offset
+            .checked_add(length as u64)
+            .is_some_and(|end| end <= HOST_VISIBLE_LENGTH)
+            && mapping.length >= resource.size
+            && resource.size > 0
+            && resource.size.is_multiple_of(4096);
+        if !range_is_valid {
+            let _ = venus.renderer.unmap_resource(resource_id);
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        }
+        if let Err(error) = memory.map_external(guest_address, mapping.host_address, length) {
+            let _ = venus.renderer.unmap_resource(resource_id);
+            eprintln!("virtio-gpu could not install Venus blob mapping: {error:#}");
+            return CommandResponse::Header(RESP_ERR_UNSPEC);
+        }
+        venus
+            .resources
+            .get_mut(&resource_id)
+            .expect("resource stayed live")
+            .mapping = Some(BlobMapping {
+            guest_address,
+            length,
+        });
+        CommandResponse::MapInfo(mapping.map_info)
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn unmap_blob(&mut self, memory: &mut impl GuestAddressSpace, request: &[u8]) -> u32 {
+        let Some(resource_id) = get_u32(request, 24) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(venus) = self.venus.as_mut() else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(mapping) = venus
+            .resources
+            .get(&resource_id)
+            .and_then(|resource| resource.mapping)
+        else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if let Err(error) = memory.unmap_external(mapping.guest_address, mapping.length) {
+            eprintln!("virtio-gpu could not remove Venus blob mapping: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        if let Err(error) = venus.renderer.unmap_resource(resource_id) {
+            eprintln!("virtio-gpu renderer could not unmap Venus blob: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        venus
+            .resources
+            .get_mut(&resource_id)
+            .expect("resource stayed live")
+            .mapping = None;
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn unref_blob(&mut self, memory: &mut impl GuestAddressSpace, resource_id: u32) -> u32 {
+        let Some(venus) = self.venus.as_mut() else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(resource) = venus.resources.remove(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if let Some(mapping) = resource.mapping {
+            if let Err(error) = memory.unmap_external(mapping.guest_address, mapping.length) {
+                eprintln!("virtio-gpu could not remove Venus blob mapping: {error:#}");
+                venus.resources.insert(resource_id, resource);
+                return RESP_ERR_UNSPEC;
+            }
+            if let Err(error) = venus.renderer.unmap_resource(resource_id) {
+                eprintln!("virtio-gpu renderer could not unmap Venus blob: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+        }
+        venus.renderer.unref_resource(resource_id);
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn finish_venus_fence(&self, header: ControlHeader) -> Result<()> {
+        let venus = self.venus.as_ref().context("Venus renderer is disabled")?;
+        if !venus.contexts.contains(&header.context_id) {
+            bail!("fence references missing context {}", header.context_id);
+        }
+        venus.renderer.finish_fence(
+            header.context_id,
+            header.ring_index,
+            header.fence_id,
+            header.flags & FLAG_INFO_RING_INDEX != 0,
+        )
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn reset_venus(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        let Some(venus) = self.venus.as_mut() else {
+            return Ok(());
+        };
+        for resource in venus.resources.values_mut() {
+            if let Some(mapping) = resource.mapping.take() {
+                memory.unmap_external(mapping.guest_address, mapping.length)?;
+            }
+        }
+        venus.renderer.reset();
+        venus.resources.clear();
+        venus.contexts.clear();
+        Ok(())
     }
 
     fn create_resource(&mut self, request: &[u8]) -> u32 {
@@ -413,10 +898,19 @@ impl GpuDevice {
         RESP_OK_NODATA
     }
 
-    fn unref_resource(&mut self, request: &[u8]) -> u32 {
+    #[allow(unused_variables)]
+    fn unref_resource(&mut self, memory: &mut impl GuestAddressSpace, request: &[u8]) -> u32 {
         let Some(resource_id) = get_u32(request, 24) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .venus
+            .as_ref()
+            .is_some_and(|venus| venus.resources.contains_key(&resource_id))
+        {
+            return self.unref_blob(memory, resource_id);
+        }
         if self.resources.remove(&resource_id).is_none() {
             return RESP_ERR_INVALID_RESOURCE_ID;
         }
@@ -663,6 +1157,20 @@ enum CommandResponse {
         size: u32,
     },
     Capset(Vec<u8>),
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    MapInfo(u32),
+}
+
+impl CommandResponse {
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn is_success(&self) -> bool {
+        match self {
+            Self::Header(kind) => (RESP_OK_NODATA..=RESP_OK_MAP_INFO).contains(kind),
+            Self::DisplayInfo | Self::CapsetInfo { .. } | Self::Capset(_) | Self::MapInfo(_) => {
+                true
+            }
+        }
+    }
 }
 
 fn parse_header(request: &[u8]) -> Result<(u32, ControlHeader)> {
@@ -671,8 +1179,12 @@ fn parse_header(request: &[u8]) -> Result<(u32, ControlHeader)> {
     }
     let command = get_u32(request, 0).expect("validated request header");
     let flags = get_u32(request, 4).expect("validated request header");
-    if flags & !FLAG_FENCE != 0 {
+    if flags & !SUPPORTED_HEADER_FLAGS != 0 {
         bail!("virtio-gpu request contains unsupported flags {flags:#x}");
+    }
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    if flags & FLAG_INFO_RING_INDEX != 0 && flags & FLAG_FENCE == 0 {
+        bail!("virtio-gpu ring-index flag requires a fence");
     }
     Ok((
         command,
@@ -721,12 +1233,43 @@ fn capset_response(header: ControlHeader, capset: &[u8]) -> Vec<u8> {
     response
 }
 
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn map_info_response(header: ControlHeader, map_info: u32) -> Vec<u8> {
+    let mut response = response_header(RESP_OK_MAP_INFO, Some(header));
+    response.resize(32, 0);
+    response[24..28].copy_from_slice(&map_info.to_le_bytes());
+    response
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn is_accelerated_command(command: u32) -> bool {
+    matches!(
+        command,
+        CMD_RESOURCE_CREATE_BLOB
+            | CMD_CTX_CREATE
+            | CMD_CTX_DESTROY
+            | CMD_CTX_ATTACH_RESOURCE
+            | CMD_CTX_DETACH_RESOURCE
+            | CMD_SUBMIT_3D
+            | CMD_RESOURCE_MAP_BLOB
+            | CMD_RESOURCE_UNMAP_BLOB
+    )
+}
+
 fn resource_byte_len(width: u32, height: u32) -> Option<usize> {
     let bytes = usize::try_from(width)
         .ok()?
         .checked_mul(usize::try_from(height).ok()?)?
         .checked_mul(BYTES_PER_PIXEL)?;
     (bytes <= MAX_RESOURCE_BYTES).then_some(bytes)
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn align_up(value: usize, alignment: usize) -> Option<usize> {
+    debug_assert!(alignment.is_power_of_two());
+    value
+        .checked_add(alignment - 1)
+        .map(|rounded| rounded & !(alignment - 1))
 }
 
 fn parse_rectangle(bytes: &[u8], offset: usize) -> Option<Rectangle> {
@@ -920,6 +1463,24 @@ mod tests {
         assert_eq!(get_u64(&response, 8), Some(42));
     }
 
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn accepts_context_specific_fence_headers() {
+        let mut request = request(CMD_SUBMIT_3D, 24);
+        request[4..8].copy_from_slice(&(FLAG_FENCE | FLAG_INFO_RING_INDEX).to_le_bytes());
+        request[8..16].copy_from_slice(&42_u64.to_le_bytes());
+        request[16..20].copy_from_slice(&7_u32.to_le_bytes());
+        request[20] = 3;
+        let (_, header) = parse_header(&request).unwrap();
+        assert_eq!(header.flags, FLAG_FENCE | FLAG_INFO_RING_INDEX);
+        assert_eq!(header.fence_id, 42);
+        assert_eq!(header.context_id, 7);
+        assert_eq!(header.ring_index, 3);
+
+        request[4..8].copy_from_slice(&FLAG_INFO_RING_INDEX.to_le_bytes());
+        assert!(parse_header(&request).is_err());
+    }
+
     #[test]
     fn serializes_venus_capset_metadata_and_bytes() {
         let (_, header) = parse_header(&request(CMD_GET_CAPSET, 32)).unwrap();
@@ -946,7 +1507,7 @@ mod tests {
         create[32..36].copy_from_slice(&2_u32.to_le_bytes());
         create[36..40].copy_from_slice(&2_u32.to_le_bytes());
         assert_eq!(
-            gpu.control_command(CMD_RESOURCE_CREATE_2D, &memory, &create)
+            gpu.control_command(CMD_RESOURCE_CREATE_2D, &mut memory, &create)
                 .header(),
             RESP_OK_NODATA
         );
@@ -958,7 +1519,7 @@ mod tests {
         attach[32..40].copy_from_slice(&0x2000_u64.to_le_bytes());
         attach[40..44].copy_from_slice(&16_u32.to_le_bytes());
         assert_eq!(
-            gpu.control_command(CMD_RESOURCE_ATTACH_BACKING, &memory, &attach)
+            gpu.control_command(CMD_RESOURCE_ATTACH_BACKING, &mut memory, &attach)
                 .header(),
             RESP_OK_NODATA
         );
@@ -968,7 +1529,7 @@ mod tests {
         transfer[36..40].copy_from_slice(&2_u32.to_le_bytes());
         transfer[48..52].copy_from_slice(&1_u32.to_le_bytes());
         assert_eq!(
-            gpu.control_command(CMD_TRANSFER_TO_HOST_2D, &memory, &transfer)
+            gpu.control_command(CMD_TRANSFER_TO_HOST_2D, &mut memory, &transfer)
                 .header(),
             RESP_OK_NODATA
         );
@@ -978,14 +1539,14 @@ mod tests {
     #[test]
     fn rejects_short_backing_without_reading_guest_memory() {
         let mut gpu = GpuDevice::new();
-        let memory = TestMemory::new();
+        let mut memory = TestMemory::new();
         let mut create = request(CMD_RESOURCE_CREATE_2D, 40);
         create[24..28].copy_from_slice(&1_u32.to_le_bytes());
         create[28..32].copy_from_slice(&1_u32.to_le_bytes());
         create[32..36].copy_from_slice(&64_u32.to_le_bytes());
         create[36..40].copy_from_slice(&64_u32.to_le_bytes());
         assert_eq!(
-            gpu.control_command(CMD_RESOURCE_CREATE_2D, &memory, &create)
+            gpu.control_command(CMD_RESOURCE_CREATE_2D, &mut memory, &create)
                 .header(),
             RESP_OK_NODATA
         );
@@ -995,7 +1556,7 @@ mod tests {
         attach[32..40].copy_from_slice(&0x2000_u64.to_le_bytes());
         attach[40..44].copy_from_slice(&4_u32.to_le_bytes());
         assert_eq!(
-            gpu.control_command(CMD_RESOURCE_ATTACH_BACKING, &memory, &attach)
+            gpu.control_command(CMD_RESOURCE_ATTACH_BACKING, &mut memory, &attach)
                 .header(),
             RESP_ERR_INVALID_PARAMETER
         );
@@ -1008,6 +1569,8 @@ mod tests {
                 Self::DisplayInfo | Self::CapsetInfo { .. } | Self::Capset(_) => {
                     panic!("expected header response")
                 }
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                Self::MapInfo(_) => panic!("expected header response"),
             }
         }
     }

@@ -44,7 +44,12 @@ The first vertical slice is deliberately below the VM layer:
   isolation from the VMM;
 - a direct virtio-gpu 2D device that Linux's real DRM driver binds to, with a
   working 1280×720 framebuffer resource, scanout, transfer, flush, and cursor
-  lifecycle.
+  lifecycle;
+- a native ARM64 Venus path with contexts, resource blobs, a host-visible
+  shared-memory window, command submission, and context-ring fences;
+- a reproducible 16 KiB-page Linux kernel and Alpine Mesa Venus guest that
+  creates `Virtio-GPU Venus (Apple M5 Max)` and verifies a deterministic
+  4,096-pixel shader readback through MoltenVK.
 
 The bootstrap backend proves our boot inputs, persistent disk, control channel,
 and guest lifecycle independently of the eventual graphics device model. The
@@ -55,6 +60,8 @@ knowledge or measurements.
 ## Try it
 
 ```sh
+scripts/setup-host
+
 cargo run -p asterion-cli -- doctor
 
 cargo run -p asterion-cli -- profile validate \
@@ -81,6 +88,7 @@ scripts/run-direct-control-smoke
 scripts/run-renderer-smoke
 scripts/run-direct-gpu-smoke
 scripts/run-venus-host-smoke
+scripts/run-direct-venus-smoke
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 
@@ -108,6 +116,8 @@ The implemented graphics-device surface and its remaining accelerated work are
 documented in [Virtio-gpu implementation](docs/VIRTIO_GPU.md).
 The pinned native virglrenderer/MoltenVK bring-up is documented in
 [Native Venus host backend](docs/VENUS_HOST.md).
+The exact host and container setup is documented in
+[Build environment](docs/BUILD_ENVIRONMENT.md).
 
 Run the checks with:
 

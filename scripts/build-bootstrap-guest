@@ -9,6 +9,11 @@ rootfs_name="alpine-minirootfs-3.24.2-aarch64.tar.gz"
 rootfs_sha256="9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773"
 modloop_sha256="32a189d5e4ae4417cf65bfcc91d2cc8ffdf5957fbbc1f055b037861c595b7328"
 kernel_release="6.18.52-0-virt"
+disk_blocks=65536
+e2fs_prefix=/opt/homebrew/opt/e2fsprogs
+if test "${ASTERION_GUEST_VENUS:-0}" = 1; then
+    disk_blocks=131072
+fi
 
 mkdir -p "$boot_dir" "$guest_dir"
 "$project_dir/scripts/fetch-alpine-bootstrap" >/dev/null
@@ -67,6 +72,14 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 tar -xzf "$boot_dir/$rootfs_name" -C "$root_stage"
+if test "${ASTERION_GUEST_VENUS:-0}" = 1; then
+    "$project_dir/scripts/install-alpine-apks" \
+        --root "$root_stage" \
+        --cache "$project_dir/build/alpine/v3.24" \
+        --lock "$project_dir/tools/alpine-venus-packages.lock.json" \
+        mesa-vulkan-virtio vulkan-loader vulkan-tools
+    "$project_dir/scripts/build-venus-smoke"
+fi
 install -d "$root_stage/usr/local/bin" "$root_stage/usr/local/sbin" \
     "$root_stage/usr/local/share/asterion"
 install -m 0755 \
@@ -75,9 +88,21 @@ install -m 0755 \
 install -m 0755 \
     "$project_dir/target/aarch64-unknown-linux-musl/release/asterion-probe" \
     "$root_stage/usr/local/bin/asterion-probe"
+if test "${ASTERION_GUEST_VENUS:-0}" = 1; then
+    install -m 0755 \
+        "$project_dir/build/guest/venus-smoke/venus-smoke" \
+        "$root_stage/usr/local/bin/asterion-venus-render-smoke"
+    install -m 0644 \
+        "$project_dir/build/guest/venus-smoke/venus-smoke.spv" \
+        "$root_stage/usr/local/share/asterion/venus-smoke.spv"
+fi
 
 printf '%s\n' \
     '#!/bin/sh' \
+    'case " $(cat /proc/cmdline) " in' \
+    '  *" asterion.control=1 "*) ;;' \
+    '  *) exit 0 ;;' \
+    'esac' \
     'until exec 3<>/dev/hvc1 2>/dev/null; do sleep 0.1; done' \
     'stty raw -echo <&3' \
     'echo ASTERION_CONTROL_READY >/dev/console' \
@@ -120,11 +145,40 @@ printf '%s\n' \
 chmod 0755 "$root_stage/usr/local/sbin/asterion-gpu-smoke"
 
 printf '%s\n' \
+    '#!/bin/sh' \
+    'case " $(cat /proc/cmdline) " in' \
+    '  *" asterion.venus_smoke=1 "*) ;;' \
+    '  *) exit 0 ;;' \
+    'esac' \
+    'attempt=0' \
+    'while test ! -e /dev/dri/renderD128 && test "$attempt" -lt 100; do' \
+    '  attempt=$((attempt + 1))' \
+    '  sleep 0.1' \
+    'done' \
+    'test -e /dev/dri/renderD128 || { echo ASTERION_VENUS_NO_RENDER_NODE >/dev/console; exit 1; }' \
+    'if vulkaninfo --summary >/tmp/asterion-vulkaninfo 2>&1; then' \
+    '  cat /tmp/asterion-vulkaninfo >/dev/console' \
+    '  echo ASTERION_VENUS_INSTANCE_OK >/dev/console' \
+    '  if /usr/local/bin/asterion-venus-render-smoke >/tmp/asterion-venus-render 2>&1; then' \
+    '    cat /tmp/asterion-venus-render >/dev/console' \
+    '    echo ASTERION_VENUS_RENDER_OK >/dev/console' \
+    '  else' \
+    '    cat /tmp/asterion-venus-render >/dev/console' \
+    '    echo ASTERION_VENUS_RENDER_FAILED >/dev/console' \
+    '  fi' \
+    'else' \
+    '  cat /tmp/asterion-vulkaninfo >/dev/console' \
+    '  echo ASTERION_VENUS_INSTANCE_FAILED >/dev/console' \
+    'fi' \
+    >"$root_stage/usr/local/sbin/asterion-venus-smoke"
+chmod 0755 "$root_stage/usr/local/sbin/asterion-venus-smoke"
+
+printf '%s\n' \
     '::sysinit:/bin/mount -o remount,rw /' \
     '::sysinit:/bin/mkdir -p /run /tmp' \
-    'hvc0::respawn:/bin/sh' \
     '::once:/usr/local/sbin/asterion-gpu-smoke' \
-    '::respawn:/usr/local/sbin/asterion-agent-service' \
+    '::once:/usr/local/sbin/asterion-venus-smoke' \
+    '::once:/usr/local/sbin/asterion-agent-service' \
     '::ctrlaltdel:/sbin/reboot' \
     '::shutdown:/bin/umount -a -r' \
     >"$root_stage/etc/inittab"
@@ -133,12 +187,10 @@ printf '%s\n' \
     'id = "bootstrap-alpine-3.24.2"' \
     >"$root_stage/usr/local/share/asterion/runtime-manifest.toml"
 
-mke2fs -q -F -t ext4 -b 4096 -m 0 -L asterion-root \
+"$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L asterion-root \
     -U 8d476ec0-5f2d-4b3f-b31e-c9aab8215934 \
-    -d "$root_stage" "$disk_temporary" 65536
-if command -v e2fsck >/dev/null 2>&1; then
-    e2fsck -fn "$disk_temporary" >/dev/null
-fi
+    -d "$root_stage" "$disk_temporary" "$disk_blocks"
+"$e2fs_prefix/sbin/e2fsck" -fn "$disk_temporary" >/dev/null
 
 (
     cd "$init_stage"

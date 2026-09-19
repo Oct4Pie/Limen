@@ -11,6 +11,21 @@ const AVAILABLE_F_NO_INTERRUPT: u16 = 1;
 pub(crate) trait GuestAddressSpace {
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()>;
     fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()>;
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn host_address(&self, _address: u64, _length: usize) -> Result<usize> {
+        bail!("guest address space does not expose stable host addresses")
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn map_external(&mut self, _address: u64, _host_address: usize, _length: usize) -> Result<()> {
+        bail!("guest address space does not support external mappings")
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn unmap_external(&mut self, _address: u64, _length: usize) -> Result<()> {
+        bail!("guest address space does not support external mappings")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

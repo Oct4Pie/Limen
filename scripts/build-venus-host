@@ -6,6 +6,10 @@ source_dir="$project_dir/build/upstream/virglrenderer"
 build_dir="$source_dir/build-asterion"
 tool_dir="$project_dir/build/tools/meson"
 revision=482f9d8b8c2d2288efa10a027116216909d2c226
+moltenvk=/opt/homebrew/lib/libMoltenVK.dylib
+epoxy=/opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib
+moltenvk_sha256=05df2d2145b9ef5b86b08ed93a7a6e916815c2bbac244298a50b2d58061600d1
+epoxy_sha256=3c18ff82d647b62b763c64f456e5cb908dcffe9b11f5b595a2e64a728002ea2c
 
 for command in git python3 pkg-config; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -14,10 +18,19 @@ for command in git python3 pkg-config; do
     }
 done
 
-test -f /opt/homebrew/lib/libMoltenVK.dylib || {
+test -f "$moltenvk" || {
     printf '%s\n' 'native MoltenVK is required at /opt/homebrew/lib/libMoltenVK.dylib' >&2
     exit 1
 }
+for dependency in "$moltenvk_sha256:$moltenvk" "$epoxy_sha256:$epoxy"; do
+    expected=${dependency%%:*}
+    path=${dependency#*:}
+    actual=$(shasum -a 256 "$path" | awk '{print $1}')
+    test "$actual" = "$expected" || {
+        printf '%s\n' "dependency checksum mismatch for $path: $actual" >&2
+        exit 1
+    }
+done
 pkg-config --exists epoxy || {
     printf '%s\n' 'libepoxy development files are required' >&2
     exit 1
@@ -37,7 +50,8 @@ test "$actual_revision" = "$revision" || {
 if test ! -x "$tool_dir/bin/meson"; then
     python3 -m venv "$tool_dir"
 fi
-"$tool_dir/bin/pip" install --quiet 'meson==1.12.0' ninja pyyaml
+"$tool_dir/bin/pip" install --quiet --require-hashes \
+    --requirement "$project_dir/tools/requirements-venus-build.txt"
 export PATH="$tool_dir/bin:$PATH"
 export PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 

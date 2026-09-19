@@ -11,6 +11,13 @@ const STATUS_DRIVER_OK: u32 = 4;
 const STATUS_FEATURES_OK: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SharedMemoryRegion {
+    pub(crate) id: u32,
+    pub(crate) base: u64,
+    pub(crate) length: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MmioAction {
     None,
     Notify(u16),
@@ -29,6 +36,8 @@ pub(crate) struct MmioTransport {
     interrupt_status: u32,
     status: u32,
     config_generation: u32,
+    shared_memory_region: Option<SharedMemoryRegion>,
+    shared_memory_selector: u32,
 }
 
 impl MmioTransport {
@@ -44,7 +53,16 @@ impl MmioTransport {
             interrupt_status: 0,
             status: 0,
             config_generation: 0,
+            shared_memory_region: None,
+            shared_memory_selector: 0,
         }
+    }
+
+    #[cfg(any(test, all(target_os = "macos", feature = "venus")))]
+    pub(crate) fn with_shared_memory_region(mut self, region: SharedMemoryRegion) -> Self {
+        assert_ne!(region.length, 0);
+        self.shared_memory_region = Some(region);
+        self
     }
 
     pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u32> {
@@ -61,7 +79,10 @@ impl MmioTransport {
                 .map_or(0, |queue| u32::from(queue.ready())),
             0x060 => self.interrupt_status,
             0x070 => self.status,
-            0x0b0 | 0x0b4 | 0x0b8 | 0x0bc => u32::MAX,
+            0x0b0 => self.shared_memory_word(|region| low_word(region.length)),
+            0x0b4 => self.shared_memory_word(|region| (region.length >> 32) as u32),
+            0x0b8 => self.shared_memory_word(|region| low_word(region.base)),
+            0x0bc => self.shared_memory_word(|region| (region.base >> 32) as u32),
             0x0c0 => 0,
             0x0fc => self.config_generation,
             _ => bail!("unsupported virtio-mmio read at offset {offset:#x}"),
@@ -121,7 +142,7 @@ impl MmioTransport {
             0x094 => self.selected_queue_mut()?.set_driver_high(value)?,
             0x0a0 => self.selected_queue_mut()?.set_device_low(value)?,
             0x0a4 => self.selected_queue_mut()?.set_device_high(value)?,
-            0x0ac => {}
+            0x0ac => self.shared_memory_selector = value,
             _ => bail!("unsupported virtio-mmio write at offset {offset:#x}"),
         }
         Ok(MmioAction::None)
@@ -155,6 +176,12 @@ impl MmioTransport {
             .ok_or_else(|| anyhow::anyhow!("virtio queue {selected} does not exist"))
     }
 
+    fn shared_memory_word(&self, value: impl FnOnce(SharedMemoryRegion) -> u32) -> u32 {
+        self.shared_memory_region
+            .filter(|region| region.id == self.shared_memory_selector)
+            .map_or(u32::MAX, value)
+    }
+
     fn driver_ok(&self) -> bool {
         self.status & STATUS_DRIVER_OK != 0
     }
@@ -171,6 +198,7 @@ impl MmioTransport {
         self.queue_selector = 0;
         self.interrupt_status = 0;
         self.status = 0;
+        self.shared_memory_selector = 0;
         for queue in &mut self.queues {
             queue.reset();
         }
@@ -184,6 +212,10 @@ fn feature_word(features: u64, selector: u32) -> u32 {
     } else {
         0
     }
+}
+
+fn low_word(value: u64) -> u32 {
+    u32::try_from(value & u64::from(u32::MAX)).expect("masked low word fits u32")
 }
 
 fn validate_control_access(offset: u64, size: usize) -> Result<()> {
@@ -253,5 +285,21 @@ mod tests {
         let transport = transport();
         assert!(transport.read(0x001, 4).is_err());
         assert!(transport.read(0x000, 2).is_err());
+    }
+
+    #[test]
+    fn selects_a_shared_memory_region_by_id() {
+        let mut transport = transport().with_shared_memory_region(SharedMemoryRegion {
+            id: 1,
+            base: 0x1234_5678_9000,
+            length: 0x2000_0000,
+        });
+        assert_eq!(transport.read(0x0b0, 4).unwrap(), u32::MAX);
+        transport.write(0x0ac, 4, 1).unwrap();
+        assert_eq!(transport.read(0x0b0, 4).unwrap(), 0x2000_0000);
+        assert_eq!(transport.read(0x0b8, 4).unwrap(), 0x5678_9000);
+        assert_eq!(transport.read(0x0bc, 4).unwrap(), 0x1234);
+        transport.write(0x0ac, 4, 2).unwrap();
+        assert_eq!(transport.read(0x0b8, 4).unwrap(), u32::MAX);
     }
 }

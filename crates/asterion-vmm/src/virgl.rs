@@ -1,6 +1,12 @@
 #![allow(unsafe_code)]
 
-use std::{ffi::c_void, ptr};
+use std::{
+    ffi::c_void,
+    ptr,
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
@@ -11,6 +17,7 @@ const VIRGL_RENDERER_VENUS: i32 = 1 << 6;
 const VIRGL_RENDERER_NO_VIRGL: i32 = 1 << 7;
 const VIRGL_RENDERER_RENDER_SERVER: i32 = 1 << 9;
 const MAX_CAPSET_BYTES: u32 = 64 * 1024;
+const FENCE_TIMEOUT: Duration = Duration::from_secs(5);
 
 type GlContext = *mut c_void;
 
@@ -37,6 +44,43 @@ struct RendererCallbacks {
     get_egl_display: Option<extern "C" fn(*mut c_void) -> *mut c_void>,
 }
 
+#[repr(C)]
+struct RendererIovec {
+    base: *mut c_void,
+    length: usize,
+}
+
+#[repr(C)]
+struct RendererBlobArgs {
+    resource_id: u32,
+    context_id: u32,
+    blob_memory: u32,
+    blob_flags: u32,
+    blob_id: u64,
+    size: u64,
+    iovecs: *const RendererIovec,
+    iovec_count: u32,
+}
+
+#[derive(Default)]
+struct CallbackState {
+    legacy_fences: Mutex<Vec<u32>>,
+    context_fences: Mutex<Vec<(u32, u32, u64)>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GuestIovec {
+    pub(crate) host_address: usize,
+    pub(crate) length: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VenusMapping {
+    pub(crate) host_address: usize,
+    pub(crate) length: u64,
+    pub(crate) map_info: u32,
+}
+
 unsafe extern "C" {
     fn virgl_renderer_init(
         cookie: *mut c_void,
@@ -46,19 +90,69 @@ unsafe extern "C" {
     fn virgl_renderer_cleanup(cookie: *mut c_void);
     fn virgl_renderer_get_cap_set(capset: u32, version: *mut u32, size: *mut u32);
     fn virgl_renderer_fill_caps(capset: u32, version: u32, caps: *mut c_void);
+    fn virgl_renderer_context_create_with_flags(
+        context_id: u32,
+        context_flags: u32,
+        name_length: u32,
+        name: *const i8,
+    ) -> i32;
+    fn virgl_renderer_context_destroy(context_id: u32);
+    fn virgl_renderer_submit_cmd(buffer: *mut c_void, context_id: i32, dwords: i32) -> i32;
+    fn virgl_renderer_ctx_attach_resource(context_id: i32, resource_id: i32);
+    fn virgl_renderer_ctx_detach_resource(context_id: i32, resource_id: i32);
+    fn virgl_renderer_resource_create_blob(args: *const RendererBlobArgs) -> i32;
+    fn virgl_renderer_resource_unref(resource_id: u32);
+    fn virgl_renderer_resource_map(
+        resource_id: u32,
+        mapping: *mut *mut c_void,
+        size: *mut u64,
+    ) -> i32;
+    fn virgl_renderer_resource_unmap(resource_id: u32) -> i32;
+    fn virgl_renderer_resource_get_map_info(resource_id: u32, map_info: *mut u32) -> i32;
+    fn virgl_renderer_create_fence(fence_id: i32, context_id: u32) -> i32;
+    fn virgl_renderer_context_create_fence(
+        context_id: u32,
+        flags: u32,
+        ring_index: u32,
+        fence_id: u64,
+    ) -> i32;
+    fn virgl_renderer_poll();
+    fn virgl_renderer_reset();
 }
 
-extern "C" fn write_fence(_cookie: *mut c_void, _fence: u32) {}
+extern "C" fn write_fence(cookie: *mut c_void, fence: u32) {
+    if cookie.is_null() {
+        return;
+    }
+    // SAFETY: The cookie points to the boxed callback state owned by the live
+    // `VenusRenderer`. Cleanup finishes before that box is dropped.
+    let state = unsafe { &*cookie.cast::<CallbackState>() };
+    if let Ok(mut fences) = state.legacy_fences.lock() {
+        fences.push(fence);
+    }
+}
 
-extern "C" fn write_context_fence(_cookie: *mut c_void, _context: u32, _ring: u32, _fence: u64) {}
+extern "C" fn write_context_fence(cookie: *mut c_void, context: u32, ring: u32, fence: u64) {
+    if cookie.is_null() {
+        return;
+    }
+    // SAFETY: See `write_fence`; both callbacks use the same live cookie.
+    let state = unsafe { &*cookie.cast::<CallbackState>() };
+    if let Ok(mut fences) = state.context_fences.lock() {
+        fences.push((context, ring, fence));
+    }
+}
 
 pub(crate) struct VenusRenderer {
     cookie: *mut c_void,
+    callback_state: Box<CallbackState>,
+    _callbacks: Box<RendererCallbacks>,
 }
 
+#[allow(clippy::unused_self)]
 impl VenusRenderer {
     pub(crate) fn initialize() -> Result<Self> {
-        let callbacks = RendererCallbacks {
+        let callbacks = Box::new(RendererCallbacks {
             version: CALLBACKS_VERSION,
             write_fence: Some(write_fence),
             create_gl_context: None,
@@ -68,17 +162,22 @@ impl VenusRenderer {
             write_context_fence: Some(write_context_fence),
             get_server_fd: None,
             get_egl_display: None,
-        };
-        let cookie = ptr::dangling_mut::<u8>().cast::<c_void>();
+        });
+        let mut callback_state = Box::<CallbackState>::default();
+        let cookie = (&raw mut *callback_state).cast::<c_void>();
         let flags = VIRGL_RENDERER_VENUS | VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_RENDER_SERVER;
         // SAFETY: `callbacks` matches virglrenderer ABI version 4 and remains
         // live for this synchronous initialization. The callbacks stored by
         // virglrenderer are function pointers with static code lifetime.
-        let result = unsafe { virgl_renderer_init(cookie, flags, &raw const callbacks) };
+        let result = unsafe { virgl_renderer_init(cookie, flags, &raw const *callbacks) };
         if result != 0 {
             bail!("virglrenderer Venus initialization failed with status {result}");
         }
-        Ok(Self { cookie })
+        Ok(Self {
+            cookie,
+            callback_state,
+            _callbacks: callbacks,
+        })
     }
 
     pub(crate) fn capset() -> Result<(u32, Vec<u8>)> {
@@ -102,6 +201,224 @@ impl VenusRenderer {
         }
         Ok((version, bytes))
     }
+
+    pub(crate) fn create_context(
+        &self,
+        context_id: u32,
+        context_flags: u32,
+        name: &[u8],
+    ) -> Result<()> {
+        let name_length: u32 = name.len().try_into().context("context name is too long")?;
+        // SAFETY: `name` remains readable for `name_length` bytes during this
+        // synchronous call, and the renderer copies the name.
+        let status = unsafe {
+            virgl_renderer_context_create_with_flags(
+                context_id,
+                context_flags,
+                name_length,
+                name.as_ptr().cast(),
+            )
+        };
+        renderer_status("create context", status)
+    }
+
+    pub(crate) fn destroy_context(&self, context_id: u32) {
+        // SAFETY: The public renderer API accepts any context ID and ignores
+        // destruction of renderer-owned state after the call returns.
+        unsafe { virgl_renderer_context_destroy(context_id) };
+    }
+
+    pub(crate) fn submit(&self, context_id: u32, bytes: &[u8]) -> Result<()> {
+        if !bytes.len().is_multiple_of(4) {
+            bail!("Venus submission length must be a multiple of four");
+        }
+        let mut words = Vec::with_capacity(bytes.len() / 4);
+        for chunk in bytes.as_chunks::<4>().0 {
+            words.push(u32::from_le_bytes(*chunk));
+        }
+        let context_id: i32 = context_id.try_into().context("context ID exceeds i32")?;
+        let dwords: i32 = words.len().try_into().context("submission is too large")?;
+        // SAFETY: `words` is aligned, initialized, and immutable to every
+        // other thread for the duration of this synchronous call.
+        let status =
+            unsafe { virgl_renderer_submit_cmd(words.as_mut_ptr().cast(), context_id, dwords) };
+        renderer_status("submit command", status)
+    }
+
+    pub(crate) fn attach_resource(&self, context_id: u32, resource_id: u32) -> Result<()> {
+        let context_id: i32 = context_id.try_into().context("context ID exceeds i32")?;
+        let resource_id: i32 = resource_id.try_into().context("resource ID exceeds i32")?;
+        // SAFETY: IDs have been validated and the renderer owns both objects.
+        unsafe { virgl_renderer_ctx_attach_resource(context_id, resource_id) };
+        Ok(())
+    }
+
+    pub(crate) fn detach_resource(&self, context_id: u32, resource_id: u32) -> Result<()> {
+        let context_id: i32 = context_id.try_into().context("context ID exceeds i32")?;
+        let resource_id: i32 = resource_id.try_into().context("resource ID exceeds i32")?;
+        // SAFETY: IDs have been validated and the renderer owns both objects.
+        unsafe { virgl_renderer_ctx_detach_resource(context_id, resource_id) };
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_blob(
+        &self,
+        resource_id: u32,
+        context_id: u32,
+        blob_memory: u32,
+        blob_flags: u32,
+        blob_id: u64,
+        size: u64,
+        guest_iovecs: &[GuestIovec],
+    ) -> Result<()> {
+        let iovecs: Vec<_> = guest_iovecs
+            .iter()
+            .map(|entry| RendererIovec {
+                base: entry.host_address as *mut c_void,
+                length: entry.length,
+            })
+            .collect();
+        let iovec_count: u32 = iovecs.len().try_into().context("too many blob iovecs")?;
+        let args = RendererBlobArgs {
+            resource_id,
+            context_id,
+            blob_memory,
+            blob_flags,
+            blob_id,
+            size,
+            iovecs: iovecs.as_ptr(),
+            iovec_count,
+        };
+        // SAFETY: The ABI layout matches virglrenderer.h and all referenced
+        // iovecs remain live for this synchronous creation call.
+        let status = unsafe { virgl_renderer_resource_create_blob(&raw const args) };
+        renderer_status("create blob resource", status)
+    }
+
+    pub(crate) fn unref_resource(&self, resource_id: u32) {
+        // SAFETY: The resource is no longer exposed by the device after this
+        // call and the renderer consumes the reference synchronously.
+        unsafe { virgl_renderer_resource_unref(resource_id) };
+    }
+
+    pub(crate) fn map_resource(&self, resource_id: u32) -> Result<VenusMapping> {
+        let mut address = ptr::null_mut();
+        let mut length = 0_u64;
+        // SAFETY: Both output pointers are valid and initialized.
+        let status =
+            unsafe { virgl_renderer_resource_map(resource_id, &raw mut address, &raw mut length) };
+        renderer_status("map blob resource", status)?;
+        if address.is_null() || length == 0 {
+            bail!("virglrenderer returned an empty blob mapping");
+        }
+        let mut map_info = 0;
+        // SAFETY: `map_info` is valid writable output storage.
+        let status =
+            unsafe { virgl_renderer_resource_get_map_info(resource_id, &raw mut map_info) };
+        if let Err(error) = renderer_status("get blob map info", status) {
+            // SAFETY: Undo the successful mapping before returning the error.
+            let _ = unsafe { virgl_renderer_resource_unmap(resource_id) };
+            return Err(error);
+        }
+        Ok(VenusMapping {
+            host_address: address as usize,
+            length,
+            map_info,
+        })
+    }
+
+    pub(crate) fn unmap_resource(&self, resource_id: u32) -> Result<()> {
+        // SAFETY: Device bookkeeping guarantees this resource is currently
+        // mapped once through this renderer instance.
+        let status = unsafe { virgl_renderer_resource_unmap(resource_id) };
+        renderer_status("unmap blob resource", status)
+    }
+
+    pub(crate) fn finish_fence(
+        &self,
+        context_id: u32,
+        ring_index: u8,
+        fence_id: u64,
+        use_context_ring: bool,
+    ) -> Result<()> {
+        if use_context_ring {
+            // SAFETY: The context and ring come from a validated live guest
+            // context; callbacks report completion through our live cookie.
+            let status = unsafe {
+                virgl_renderer_context_create_fence(context_id, 1, u32::from(ring_index), fence_id)
+            };
+            renderer_status("create context fence", status)?;
+        } else {
+            let legacy_id: i32 = fence_id
+                .try_into()
+                .context("legacy fence ID exceeds 31 bits")?;
+            // SAFETY: Callback completion is tracked through our live cookie.
+            let status = unsafe { virgl_renderer_create_fence(legacy_id, context_id) };
+            renderer_status("create legacy fence", status)?;
+        }
+
+        let deadline = Instant::now() + FENCE_TIMEOUT;
+        loop {
+            // SAFETY: Poll is serialized by the VMM coordinator thread.
+            unsafe { virgl_renderer_poll() };
+            let completed = if use_context_ring {
+                remove_context_fence(
+                    &self.callback_state.context_fences,
+                    (context_id, u32::from(ring_index), fence_id),
+                )?
+            } else {
+                let id: u32 = fence_id.try_into().context("legacy fence ID exceeds u32")?;
+                remove_legacy_fence(&self.callback_state.legacy_fences, id)?
+            };
+            if completed {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                bail!("Venus fence {fence_id} timed out after five seconds");
+            }
+            thread::yield_now();
+        }
+    }
+
+    pub(crate) fn reset(&self) {
+        // SAFETY: The VMM has stopped exposing every renderer object before
+        // resetting the one initialized renderer instance.
+        unsafe { virgl_renderer_reset() };
+    }
+}
+
+fn renderer_status(operation: &str, status: i32) -> Result<()> {
+    if status == 0 {
+        Ok(())
+    } else {
+        bail!("virglrenderer could not {operation}: status {status}")
+    }
+}
+
+fn remove_context_fence(
+    fences: &Mutex<Vec<(u32, u32, u64)>>,
+    expected: (u32, u32, u64),
+) -> Result<bool> {
+    let mut fences = fences
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Venus context-fence state is poisoned"))?;
+    Ok(fences
+        .iter()
+        .position(|value| *value == expected)
+        .map(|index| fences.swap_remove(index))
+        .is_some())
+}
+
+fn remove_legacy_fence(fences: &Mutex<Vec<u32>>, expected: u32) -> Result<bool> {
+    let mut fences = fences
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Venus legacy-fence state is poisoned"))?;
+    Ok(fences
+        .iter()
+        .position(|value| *value == expected)
+        .map(|index| fences.swap_remove(index))
+        .is_some())
 }
 
 impl Drop for VenusRenderer {

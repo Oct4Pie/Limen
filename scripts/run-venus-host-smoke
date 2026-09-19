@@ -17,4 +17,5 @@ target/debug/asterion host audit \
     target/debug/asterion-vmm \
     "$lib_dir/libvirglrenderer.1.dylib" \
     "$server" \
-    /opt/homebrew/lib/libMoltenVK.dylib
+    /opt/homebrew/lib/libMoltenVK.dylib \
+    /opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib

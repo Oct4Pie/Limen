@@ -1,6 +1,7 @@
 #![allow(unsafe_code)]
 
 use std::{
+    collections::BTreeMap,
     ffi::c_void,
     fs,
     io::{self, Write},
@@ -207,6 +208,10 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         serial_bytes: serial.bytes.len(),
     };
 
+    if let Some(gpu) = gpu.as_mut() {
+        gpu.shutdown(&mut memory)?;
+    }
+    drop(gpu);
     memory.destroy()?;
     vm.destroy()?;
     Ok(report)
@@ -1393,6 +1398,7 @@ struct GuestMemory {
     guest_address: u64,
     mapped: bool,
     allocated: bool,
+    external_mappings: BTreeMap<u64, usize>,
 }
 
 impl GuestMemory {
@@ -1426,10 +1432,19 @@ impl GuestMemory {
             guest_address,
             mapped: true,
             allocated: true,
+            external_mappings: BTreeMap::new(),
         })
     }
 
     fn destroy(&mut self) -> Result<()> {
+        let mappings = std::mem::take(&mut self.external_mappings);
+        for (guest_address, length) in mappings {
+            // SAFETY: Each exact range was successfully installed by
+            // `map_external` and has not otherwise been removed.
+            check("hv_vm_unmap external mapping", unsafe {
+                hv_vm_unmap(guest_address, length)
+            })?;
+        }
         if self.mapped {
             // SAFETY: This exact guest range was mapped by `allocate`.
             check("hv_vm_unmap", unsafe {
@@ -1505,10 +1520,76 @@ impl GuestAddressSpace for GuestMemory {
     fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
         Self::write(self, address, bytes)
     }
+
+    #[cfg(feature = "venus")]
+    fn host_address(&self, address: u64, length: usize) -> Result<usize> {
+        let offset = self.checked_offset(address, length, "host-address lookup")?;
+        Ok(self.address.cast::<u8>() as usize + offset)
+    }
+
+    #[cfg(feature = "venus")]
+    fn map_external(&mut self, address: u64, host_address: usize, length: usize) -> Result<()> {
+        if length == 0
+            || !address.is_multiple_of(16 * 1024)
+            || !host_address.is_multiple_of(16 * 1024)
+            || !length.is_multiple_of(4096)
+        {
+            bail!(
+                "external HVF mapping requires 16 KiB-aligned addresses and a 4 KiB-multiple length: guest={address:#x}, host={host_address:#x}, length={length:#x}"
+            );
+        }
+        let end = address
+            .checked_add(length as u64)
+            .context("external guest mapping overflows")?;
+        if self
+            .external_mappings
+            .iter()
+            .any(|(&start, &mapped_length)| {
+                let mapped_end = start + mapped_length as u64;
+                address < mapped_end && start < end
+            })
+        {
+            bail!("external guest mapping overlaps an existing mapping");
+        }
+        // SAFETY: The renderer returned a page-aligned live host mapping and
+        // the checked guest range does not overlap another external mapping.
+        check("hv_vm_map external mapping", unsafe {
+            hv_vm_map(
+                host_address as *mut c_void,
+                address,
+                length,
+                HV_MEMORY_READ | HV_MEMORY_WRITE,
+            )
+        })?;
+        self.external_mappings.insert(address, length);
+        Ok(())
+    }
+
+    #[cfg(feature = "venus")]
+    fn unmap_external(&mut self, address: u64, length: usize) -> Result<()> {
+        let Some(mapped_length) = self.external_mappings.get(&address).copied() else {
+            bail!("external guest mapping at {address:#x} does not exist");
+        };
+        if mapped_length != length {
+            bail!("external guest unmap length does not match its mapping");
+        }
+        // SAFETY: This exact range was successfully installed by
+        // `map_external` and remains mapped.
+        check("hv_vm_unmap external mapping", unsafe {
+            hv_vm_unmap(address, length)
+        })?;
+        self.external_mappings.remove(&address);
+        Ok(())
+    }
 }
 
 impl Drop for GuestMemory {
     fn drop(&mut self) {
+        for (&guest_address, &length) in &self.external_mappings {
+            // SAFETY: Best-effort cleanup for exact live external mappings.
+            let _ = unsafe { hv_vm_unmap(guest_address, length) };
+        }
+        self.external_mappings.clear();
         if self.mapped {
             // SAFETY: Best-effort cleanup of the mapping owned by this value.
             if unsafe { hv_vm_unmap(self.guest_address, self.size) } == HV_SUCCESS {
