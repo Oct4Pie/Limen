@@ -77,6 +77,12 @@ fn collect_files(path: &Path, files: &mut BTreeSet<PathBuf>) -> Result<()> {
     let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("could not inspect {}", path.display()))?;
     if metadata.file_type().is_symlink() {
+        let target = path
+            .canonicalize()
+            .with_context(|| format!("could not resolve symlink {}", path.display()))?;
+        if target.is_file() {
+            files.insert(target);
+        }
         return Ok(());
     }
     if metadata.is_file() {
@@ -186,6 +192,10 @@ fn parse_dependencies(output: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+
+    use tempfile::tempdir;
+
     use super::*;
 
     #[test]
@@ -207,5 +217,17 @@ mod tests {
             parse_dependencies(output),
             vec!["@rpath/libdxmt-native.dylib", "/usr/lib/libSystem.B.dylib"]
         );
+    }
+
+    #[test]
+    fn follows_explicit_file_symlinks() {
+        let directory = tempdir().unwrap();
+        let target = directory.path().join("target");
+        let link = directory.path().join("link");
+        fs::write(&target, b"artifact").unwrap();
+        symlink(&target, &link).unwrap();
+        let mut files = BTreeSet::new();
+        collect_files(&link, &mut files).unwrap();
+        assert_eq!(files, BTreeSet::from([target.canonicalize().unwrap()]));
     }
 }

@@ -14,6 +14,8 @@ mod machine;
 #[cfg(target_os = "macos")]
 mod macos;
 mod renderer;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+mod virgl;
 #[cfg(target_os = "macos")]
 mod virtio;
 
@@ -146,6 +148,10 @@ enum Command {
         #[arg(long)]
         verify_crash_isolation: bool,
     },
+
+    /// Initialize the native virglrenderer/MoltenVK Venus backend and inspect its capset.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    VenusHostSmoke,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -275,6 +281,8 @@ fn main() -> Result<()> {
             validate_file(&renderer, "renderer")?;
             renderer::smoke(&renderer, verify_crash_isolation)
         }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        Command::VenusHostSmoke => virgl::host_smoke(),
     }
 }
 

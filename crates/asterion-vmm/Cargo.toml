@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+build = "build.rs"
+
+[features]
+default = []
+venus = []
 
 [[bin]]
 name = "asterion-vmm"
@@ -15,6 +20,7 @@ asterion-protocol = { path = "../asterion-protocol" }
 asterion-renderer-protocol = { path = "../asterion-renderer-protocol" }
 clap.workspace = true
 flate2.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 vm-fdt.workspace = true
 

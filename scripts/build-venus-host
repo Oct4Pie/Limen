@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+source_dir="$project_dir/build/upstream/virglrenderer"
+build_dir="$source_dir/build-asterion"
+tool_dir="$project_dir/build/tools/meson"
+revision=482f9d8b8c2d2288efa10a027116216909d2c226
+
+for command in git python3 pkg-config; do
+    command -v "$command" >/dev/null 2>&1 || {
+        printf '%s\n' "missing required command: $command" >&2
+        exit 1
+    }
+done
+
+test -f /opt/homebrew/lib/libMoltenVK.dylib || {
+    printf '%s\n' 'native MoltenVK is required at /opt/homebrew/lib/libMoltenVK.dylib' >&2
+    exit 1
+}
+pkg-config --exists epoxy || {
+    printf '%s\n' 'libepoxy development files are required' >&2
+    exit 1
+}
+
+mkdir -p "$project_dir/build/upstream" "$project_dir/build/tools"
+if test ! -d "$source_dir/.git"; then
+    git clone https://github.com/utmapp/virglrenderer "$source_dir"
+    git -C "$source_dir" checkout "$revision"
+fi
+actual_revision=$(git -C "$source_dir" rev-parse HEAD)
+test "$actual_revision" = "$revision" || {
+    printf '%s\n' "virglrenderer is at $actual_revision, expected $revision" >&2
+    exit 1
+}
+
+if test ! -x "$tool_dir/bin/meson"; then
+    python3 -m venv "$tool_dir"
+fi
+"$tool_dir/bin/pip" install --quiet 'meson==1.12.0' ninja pyyaml
+export PATH="$tool_dir/bin:$PATH"
+export PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
+if test -f "$build_dir/build.ninja"; then
+    meson setup --reconfigure "$build_dir" "$source_dir" \
+        -Dtests=false -Dvtest=false -Dcheck-gl-errors=false \
+        -Dvenus=true -Dneptune=false -Dvulkan-dload=true \
+        -Drender-server-mode=process '-Dplatforms=[]'
+else
+    meson setup "$build_dir" "$source_dir" \
+        -Dtests=false -Dvtest=false -Dcheck-gl-errors=false \
+        -Dvenus=true -Dneptune=false -Dvulkan-dload=true \
+        -Drender-server-mode=process '-Dplatforms=[]'
+fi
+meson compile -C "$build_dir"
+
+file "$build_dir/src/libvirglrenderer.1.dylib"
+file "$build_dir/server/virgl_render_server"

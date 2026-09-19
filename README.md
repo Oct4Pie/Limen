@@ -80,6 +80,7 @@ scripts/run-direct-block-smoke
 scripts/run-direct-control-smoke
 scripts/run-renderer-smoke
 scripts/run-direct-gpu-smoke
+scripts/run-venus-host-smoke
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 
@@ -105,6 +106,8 @@ The isolated graphics-process contract is documented in
 [Renderer process boundary](docs/RENDERER_BOUNDARY.md).
 The implemented graphics-device surface and its remaining accelerated work are
 documented in [Virtio-gpu implementation](docs/VIRTIO_GPU.md).
+The pinned native virglrenderer/MoltenVK bring-up is documented in
+[Native Venus host backend](docs/VENUS_HOST.md).
 
 Run the checks with:
 

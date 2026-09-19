@@ -84,6 +84,7 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -150,6 +151,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-virtualization",
+ "sha2",
  "tempfile",
  "vm-fdt",
 ]
