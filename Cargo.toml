@@ -5,6 +5,8 @@ members = [
   "crates/asterion-core",
   "crates/asterion-probe",
   "crates/asterion-protocol",
+  "crates/asterion-renderer",
+  "crates/asterion-renderer-protocol",
   "crates/asterion-vmm",
 ]
 resolver = "3"

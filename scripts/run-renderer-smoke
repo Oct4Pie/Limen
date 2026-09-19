@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_dir"
+
+cargo build -p asterion-renderer -p asterion-vmm -p asterion-cli
+target/debug/asterion-vmm renderer-smoke \
+  --renderer target/debug/asterion-renderer \
+  --verify-crash-isolation
+target/debug/asterion host audit \
+  target/debug/asterion-vmm \
+  target/debug/asterion-renderer

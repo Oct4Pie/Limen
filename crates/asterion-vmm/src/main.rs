@@ -13,6 +13,7 @@ mod hvf;
 mod machine;
 #[cfg(target_os = "macos")]
 mod macos;
+mod renderer;
 #[cfg(target_os = "macos")]
 mod virtio;
 
@@ -129,6 +130,17 @@ enum Command {
         /// Serial text that proves the requested boot stage was reached.
         #[arg(long, default_value = "ASTERION_DIRECT_BOOT_OK")]
         success_marker: String,
+    },
+
+    /// Exercise the crash-isolated renderer process contract.
+    RendererSmoke {
+        /// Native asterion-renderer executable to launch.
+        #[arg(long)]
+        renderer: PathBuf,
+
+        /// Also prove a deliberate renderer crash does not terminate the VMM.
+        #[arg(long)]
+        verify_crash_isolation: bool,
     },
 }
 
@@ -249,6 +261,13 @@ fn main() -> Result<()> {
                 cpus,
                 success_marker,
             })
+        }
+        Command::RendererSmoke {
+            renderer,
+            verify_crash_isolation,
+        } => {
+            validate_file(&renderer, "renderer")?;
+            renderer::smoke(&renderer, verify_crash_isolation)
         }
     }
 }

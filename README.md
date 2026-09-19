@@ -38,7 +38,10 @@ The first vertical slice is deliberately below the VM layer:
   guest capabilities, acknowledges shutdown, and reaches PSCI poweroff with a
   journal-clean root on the following boot;
 - one worker per direct-backend vCPU, PSCI secondary-CPU startup, and verified
-  clean lifecycle runs with 1, 2, and 4 online ARM64 CPUs.
+  clean lifecycle runs with 1, 2, and 4 online ARM64 CPUs;
+- a native ARM64 renderer helper with a bounded versioned protocol, explicit
+  resource and fence ownership, clean lifecycle, timing, and tested crash
+  isolation from the VMM.
 
 The bootstrap backend proves our boot inputs, persistent disk, control channel,
 and guest lifecycle independently of the eventual graphics device model. The
@@ -72,6 +75,7 @@ scripts/run-vmm hvf-boot \
   --initrd build/boot/alpine-3.24.2/initramfs-asterion
 scripts/run-direct-block-smoke
 scripts/run-direct-control-smoke
+scripts/run-renderer-smoke
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 
@@ -93,6 +97,8 @@ The current macOS boot command and its deliberate limits are documented in
 [Bootstrap VM backend](docs/BOOTSTRAP_BACKEND.md).
 The native VM/memory/vCPU bring-up is documented in
 [Direct Hypervisor.framework backend](docs/DIRECT_HVF_BACKEND.md).
+The isolated graphics-process contract is documented in
+[Renderer process boundary](docs/RENDERER_BOUNDARY.md).
 
 Run the checks with:
 

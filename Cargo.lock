@@ -120,11 +120,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "asterion-renderer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "asterion-renderer-protocol",
+ "clap",
+]
+
+[[package]]
+name = "asterion-renderer-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "asterion-vmm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "asterion-protocol",
+ "asterion-renderer-protocol",
  "block2",
  "clap",
  "flate2",
