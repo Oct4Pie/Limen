@@ -6,12 +6,12 @@ pub(super) const INITRD_START: u64 = 0x4800_0000;
 pub(super) const DTB_START: u64 = 0x4f00_0000;
 pub(super) const GICD_START: u64 = 0x0800_0000;
 pub(super) const GICR_START: u64 = 0x080a_0000;
-pub(super) const UART_START: u64 = 0x0900_0000;
+pub(super) const UART_START: u64 = 0x0b00_0000;
 pub(super) const UART_SIZE: u64 = 0x1000;
-pub(super) const VIRTIO_BLOCK_START: u64 = 0x0a00_0000;
+pub(super) const VIRTIO_BLOCK_START: u64 = 0x0c00_0000;
 pub(super) const VIRTIO_BLOCK_SIZE: u64 = 0x1000;
 pub(super) const VIRTIO_BLOCK_SPI_OFFSET: u32 = 32;
-pub(super) const VIRTIO_CONSOLE_START: u64 = 0x0a00_1000;
+pub(super) const VIRTIO_CONSOLE_START: u64 = 0x0c00_1000;
 pub(super) const VIRTIO_CONSOLE_SIZE: u64 = 0x1000;
 pub(super) const VIRTIO_CONSOLE_SPI_OFFSET: u32 = 33;
 
@@ -20,6 +20,7 @@ const CLOCK_PHANDLE: u32 = 2;
 const UART_SPI_OFFSET: u32 = 1;
 
 pub(super) struct DeviceTree<'a> {
+    pub(super) cpu_count: usize,
     pub(super) memory_size: u64,
     pub(super) command_line: &'a str,
     pub(super) initrd: Option<(u64, u64)>,
@@ -40,7 +41,7 @@ pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
     fdt.property_u32("interrupt-parent", GIC_PHANDLE)?;
 
     let aliases = fdt.begin_node("aliases")?;
-    fdt.property_string("serial0", "/serial@9000000")?;
+    fdt.property_string("serial0", "/serial@b000000")?;
     fdt.end_node(aliases)?;
 
     let chosen = fdt.begin_node("chosen")?;
@@ -60,12 +61,17 @@ pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
     let cpus = fdt.begin_node("cpus")?;
     fdt.property_u32("#address-cells", 1)?;
     fdt.property_u32("#size-cells", 0)?;
-    let cpu = fdt.begin_node("cpu@0")?;
-    fdt.property_string("device_type", "cpu")?;
-    fdt.property_string("compatible", "arm,armv8")?;
-    fdt.property_u32("reg", 0)?;
-    fdt.property_string("enable-method", "psci")?;
-    fdt.end_node(cpu)?;
+    for cpu_index in 0..config.cpu_count {
+        let cpu = fdt.begin_node(&format!("cpu@{cpu_index:x}"))?;
+        fdt.property_string("device_type", "cpu")?;
+        fdt.property_string("compatible", "arm,armv8")?;
+        fdt.property_u32(
+            "reg",
+            u32::try_from(cpu_index).context("CPU index does not fit FDT reg cell")?,
+        )?;
+        fdt.property_string("enable-method", "psci")?;
+        fdt.end_node(cpu)?;
+    }
     fdt.end_node(cpus)?;
 
     let gic = fdt.begin_node(&format!("interrupt-controller@{GICD_START:x}"))?;
@@ -142,6 +148,7 @@ mod tests {
     #[test]
     fn creates_flattened_device_tree() {
         let tree = build_device_tree(&DeviceTree {
+            cpu_count: 4,
             memory_size: 256 * 1024 * 1024,
             command_line: "console=ttyAMA0",
             initrd: Some((INITRD_START, INITRD_START + 4096)),

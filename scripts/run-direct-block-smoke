@@ -4,7 +4,7 @@ set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 boot_dir="$project_dir/build/boot/alpine-3.24.2"
 disk="$project_dir/build/guest/bootstrap-root.ext4"
-command_line='console=ttyAMA0 earlycon=pl011,mmio32,0x09000000 root=/dev/vda rootfstype=ext4 rw modules=virtio_blk,ext4 init=/usr/local/sbin/asterion-direct-root-init'
+command_line='console=ttyAMA0 earlycon=pl011,mmio32,0x0b000000 root=/dev/vda rootfstype=ext4 rw modules=virtio_blk,ext4 init=/usr/local/sbin/asterion-direct-root-init'
 
 "$project_dir/scripts/build-bootstrap-guest"
 

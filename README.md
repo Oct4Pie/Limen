@@ -36,7 +36,9 @@ The first vertical slice is deliberately below the VM layer:
   two direct-backend boots;
 - a direct two-port virtio console that runs protocol v2 on `hvc1`, reports
   guest capabilities, acknowledges shutdown, and reaches PSCI poweroff with a
-  journal-clean root on the following boot.
+  journal-clean root on the following boot;
+- one worker per direct-backend vCPU, PSCI secondary-CPU startup, and verified
+  clean lifecycle runs with 1, 2, and 4 online ARM64 CPUs.
 
 The bootstrap backend proves our boot inputs, persistent disk, control channel,
 and guest lifecycle independently of the eventual graphics device model. The

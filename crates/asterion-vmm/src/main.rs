@@ -114,13 +114,17 @@ enum Command {
         /// Kernel command line.
         #[arg(
             long,
-            default_value = "console=ttyAMA0 earlycon=pl011,mmio32,0x09000000 rdinit=/direct-init"
+            default_value = "console=ttyAMA0 earlycon=pl011,mmio32,0x0b000000 rdinit=/direct-init"
         )]
         command_line: String,
 
         /// Guest memory in mebibytes. The current fixed boot layout needs 256 MiB.
         #[arg(long, default_value_t = 256)]
         memory_mib: u64,
+
+        /// Virtual CPU count.
+        #[arg(long, default_value_t = 1)]
+        cpus: usize,
 
         /// Serial text that proves the requested boot stage was reached.
         #[arg(long, default_value = "ASTERION_DIRECT_BOOT_OK")]
@@ -211,6 +215,7 @@ fn main() -> Result<()> {
             shutdown_after_probe,
             command_line,
             memory_mib,
+            cpus,
             success_marker,
         } => {
             validate_file(&kernel, "kernel")?;
@@ -221,6 +226,9 @@ fn main() -> Result<()> {
             }
             if success_marker.is_empty() {
                 bail!("--success-marker must not be empty");
+            }
+            if cpus == 0 {
+                bail!("--cpus must be at least 1");
             }
             let memory_bytes = memory_mib
                 .checked_mul(1024 * 1024)
@@ -238,6 +246,7 @@ fn main() -> Result<()> {
                 },
                 command_line,
                 memory_bytes,
+                cpus,
                 success_marker,
             })
         }
@@ -267,6 +276,7 @@ struct DirectBootRequest {
     control: ControlMode,
     command_line: String,
     memory_bytes: u64,
+    cpus: usize,
     success_marker: String,
 }
 
@@ -290,6 +300,7 @@ fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
         boot.control,
         &boot.command_line,
         boot.memory_bytes,
+        boot.cpus,
         &boot.success_marker,
     );
     bail!("the direct Hypervisor.framework backend only runs on macOS")

@@ -5,6 +5,12 @@ use std::{
     fs,
     io::{self, Write},
     ptr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
 };
 
 use anyhow::{Context, Result, bail};
@@ -51,12 +57,14 @@ unsafe extern "C" {
     fn hv_gic_get_distributor_size(size: *mut usize) -> i32;
     fn hv_gic_get_distributor_base_alignment(alignment: *mut usize) -> i32;
     fn hv_gic_get_redistributor_size(size: *mut usize) -> i32;
+    fn hv_gic_get_redistributor_region_size(size: *mut usize) -> i32;
     fn hv_gic_get_redistributor_base_alignment(alignment: *mut usize) -> i32;
     fn hv_gic_config_create() -> *mut c_void;
     fn hv_gic_config_set_distributor_base(config: *mut c_void, address: u64) -> i32;
     fn hv_gic_config_set_redistributor_base(config: *mut c_void, address: u64) -> i32;
     fn hv_gic_create(config: *mut c_void) -> i32;
     fn hv_gic_set_spi(intid: u32, level: bool) -> i32;
+    fn hv_gic_get_redistributor_base(vcpu: u64, address: *mut u64) -> i32;
     fn os_release(object: *mut c_void);
     fn hv_vcpu_create(vcpu: *mut u64, exit: *mut *mut c_void, config: *mut c_void) -> i32;
     fn hv_vcpu_destroy(vcpu: u64) -> i32;
@@ -64,6 +72,7 @@ unsafe extern "C" {
     fn hv_vcpu_set_reg(vcpu: u64, reg: u32, value: u64) -> i32;
     fn hv_vcpu_set_sys_reg(vcpu: u64, reg: u16, value: u64) -> i32;
     fn hv_vcpu_run(vcpu: u64) -> i32;
+    fn hv_vcpus_exit(vcpus: *mut u64, vcpu_count: u32) -> i32;
 }
 
 #[repr(C)]
@@ -126,15 +135,29 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         .with_context(|| format!("could not read kernel {}", request.kernel.display()))?;
     let initrd = fs::read(&request.initrd)
         .with_context(|| format!("could not read initrd {}", request.initrd.display()))?;
+    let mut vm = VirtualMachine::create()?;
+    let maximum_vcpus = vm.maximum_vcpus()?;
+    let requested_vcpus: u32 = request
+        .cpus
+        .try_into()
+        .context("requested vCPU count does not fit u32")?;
+    if requested_vcpus > maximum_vcpus {
+        bail!(
+            "requested {} vCPUs, but Hypervisor.framework supports at most {maximum_vcpus}",
+            request.cpus
+        );
+    }
     let gic = GicLayout::query()?;
+    let advertised_gicr_size = gic.redistributor_size_for(request.cpus)?;
     let kernel_start = kernel_entry(&kernel)?;
     let initrd_end = checked_end(INITRD_START, initrd.len(), "initrd")?;
     let dtb = machine::build_device_tree(&DeviceTree {
+        cpu_count: request.cpus,
         memory_size: request.memory_bytes,
         command_line: &request.command_line,
         initrd: Some((INITRD_START, initrd_end)),
         gicd_size: gic.distributor_size as u64,
-        gicr_size: gic.redistributor_size as u64,
+        gicr_size: advertised_gicr_size,
         has_block_device: request.disk.is_some(),
         has_console_device: request.control != ControlMode::Disabled,
     })?;
@@ -146,7 +169,6 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         dtb.len(),
     )?;
 
-    let mut vm = VirtualMachine::create()?;
     vm.create_gic(&gic)?;
     let mut memory = GuestMemory::allocate(memory_bytes, GUEST_RAM_BASE)?;
     memory.write(kernel_start, &kernel)?;
@@ -156,23 +178,15 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     let mut console = (request.control != ControlMode::Disabled).then(ConsoleDevice::new);
     let mut control = DirectControl::new(request.control);
 
-    let mut vcpu = VirtualCpu::create()?;
-    vcpu.set_sys_reg(HV_SYS_REG_MPIDR_EL1, 0)?;
-    vcpu.set_sys_reg(HV_SYS_REG_ACTLR_EL1, 1 << 1)?;
-    vcpu.set_reg(HV_REG_CPSR, PSTATE_EL1H_DAIF_MASKED)?;
-    vcpu.set_reg(HV_REG_PC, kernel_start)?;
-    vcpu.set_reg(0, DTB_START)?;
-    vcpu.set_reg(1, 0)?;
-    vcpu.set_reg(2, 0)?;
-    vcpu.set_reg(3, 0)?;
-
     eprintln!(
-        "starting direct guest: 1 vCPU, {} MiB; kernel={kernel_start:#x}, initrd={INITRD_START:#x}, dtb={DTB_START:#x}",
+        "starting direct guest: {} vCPUs, {} MiB; kernel={kernel_start:#x}, initrd={INITRD_START:#x}, dtb={DTB_START:#x}",
+        request.cpus,
         memory_bytes / (1024 * 1024),
     );
     let mut serial = SerialOutput::new(&request.success_marker);
-    let completion = run_guest(
-        &vcpu,
+    let (boot_vcpu_id, completion) = run_vcpus(
+        request.cpus,
+        kernel_start,
         &mut memory,
         &mut block,
         &mut console,
@@ -180,12 +194,11 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         &mut serial,
     )?;
     let report = BootReport {
-        vcpu_id: vcpu.id,
+        vcpu_id: boot_vcpu_id,
         completion,
         serial_bytes: serial.bytes.len(),
     };
 
-    vcpu.destroy()?;
     memory.destroy()?;
     vm.destroy()?;
     Ok(report)
@@ -237,6 +250,7 @@ fn validate_boot_layout(
 struct GicLayout {
     distributor_size: usize,
     redistributor_size: usize,
+    redistributor_region_size: usize,
     distributor_alignment: usize,
     redistributor_alignment: usize,
 }
@@ -248,6 +262,10 @@ impl GicLayout {
         let redistributor_size = query_size(
             "hv_gic_get_redistributor_size",
             hv_gic_get_redistributor_size,
+        )?;
+        let redistributor_region_size = query_size(
+            "hv_gic_get_redistributor_region_size",
+            hv_gic_get_redistributor_region_size,
         )?;
         let distributor_alignment = query_size(
             "hv_gic_get_distributor_base_alignment",
@@ -266,15 +284,33 @@ impl GicLayout {
         if GICD_START + distributor_size as u64 > GICR_START {
             bail!("GIC distributor overlaps the redistributor region");
         }
-        if GICR_START + redistributor_size as u64 > UART_START {
-            bail!("GIC redistributor overlaps the UART region");
+        if GICR_START + redistributor_region_size as u64 > UART_START {
+            bail!(
+                "GIC redistributor region {GICR_START:#x}..{:#x} overlaps the UART at {UART_START:#x}",
+                GICR_START + redistributor_region_size as u64
+            );
         }
         Ok(Self {
             distributor_size,
             redistributor_size,
+            redistributor_region_size,
             distributor_alignment,
             redistributor_alignment,
         })
+    }
+
+    fn redistributor_size_for(&self, cpu_count: usize) -> Result<u64> {
+        let size = self
+            .redistributor_size
+            .checked_mul(cpu_count)
+            .context("GIC redistributor size overflows")?;
+        if size > self.redistributor_region_size {
+            bail!(
+                "{cpu_count} vCPUs need {size:#x} bytes of GIC redistributors, but the host region has {:#x}",
+                self.redistributor_region_size
+            );
+        }
+        Ok(size as u64)
     }
 }
 
@@ -493,66 +529,366 @@ fn queue_message(
     console.queue_input(1, &frame, memory)
 }
 
-fn run_guest(
-    vcpu: &VirtualCpu,
+#[derive(Debug)]
+enum CpuEvent {
+    Ready {
+        index: usize,
+        id: u64,
+        redistributor: u64,
+    },
+    Exit {
+        index: usize,
+        kind: CpuExitKind,
+    },
+    Failed {
+        index: usize,
+        error: String,
+    },
+}
+
+#[derive(Debug)]
+enum CpuExitKind {
+    Hvc {
+        function: u64,
+        arguments: [u64; 3],
+    },
+    Mmio {
+        exception: VcpuExitException,
+        write_value: Option<u64>,
+    },
+}
+
+#[derive(Debug)]
+enum CpuCommand {
+    Start {
+        pc: u64,
+        arguments: [u64; 4],
+    },
+    Resume {
+        register: Option<(u32, u64)>,
+        advance_pc: bool,
+    },
+    Park,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CpuPowerState {
+    Off,
+    On,
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn run_vcpus(
+    cpu_count: usize,
+    kernel_start: u64,
     memory: &mut GuestMemory,
     block: &mut Option<BlockDevice>,
     console: &mut Option<ConsoleDevice>,
     control: &mut Option<DirectControl>,
     serial: &mut SerialOutput,
-) -> Result<&'static str> {
-    loop {
-        vcpu.run()?;
-        let exit = vcpu.exit()?;
-        match exit.reason {
-            HV_EXIT_REASON_EXCEPTION => {
-                let syndrome = exit.exception.syndrome;
-                let exception_class = (syndrome >> 26) & 0x3f;
-                match exception_class {
-                    ESR_EC_HVC_AARCH64 => {
-                        if handle_hvc(vcpu)? {
-                            if control
-                                .as_ref()
-                                .is_some_and(DirectControl::shutdown_accepted)
-                            {
-                                return Ok("control protocol completed and guest powered off");
-                            }
-                            bail!(
-                                "guest requested system shutdown before completing the boot goal"
-                            );
+) -> Result<(u64, &'static str)> {
+    let stopping = Arc::new(AtomicBool::new(false));
+    let live_ids = Arc::new(Mutex::new(Vec::with_capacity(cpu_count)));
+    let (event_sender, event_receiver) = mpsc::channel();
+
+    thread::scope(|scope| -> Result<(u64, &'static str)> {
+        let mut command_senders = Vec::with_capacity(cpu_count);
+        let mut workers = Vec::with_capacity(cpu_count);
+        for index in 0..cpu_count {
+            let (command_sender, command_receiver) = mpsc::channel();
+            command_senders.push(command_sender);
+            let event_sender = event_sender.clone();
+            let stopping = Arc::clone(&stopping);
+            let live_ids = Arc::clone(&live_ids);
+            workers.push(scope.spawn(move || {
+                let result = run_vcpu_worker(
+                    index,
+                    &event_sender,
+                    &command_receiver,
+                    &stopping,
+                    &live_ids,
+                );
+                if let Err(error) = &result {
+                    let _ = event_sender.send(CpuEvent::Failed {
+                        index,
+                        error: format!("{error:#}"),
+                    });
+                }
+                result
+            }));
+        }
+        drop(event_sender);
+
+        let coordinator_result = (|| -> Result<(Vec<u64>, &'static str)> {
+            let mut vcpu_ids = vec![None; cpu_count];
+            let mut redistributors = vec![None; cpu_count];
+            while vcpu_ids.iter().any(Option::is_none) {
+                match event_receiver
+                    .recv()
+                    .context("vCPU workers exited during creation")?
+                {
+                    CpuEvent::Ready {
+                        index,
+                        id,
+                        redistributor,
+                    } => {
+                        if index >= cpu_count || vcpu_ids[index].replace(id).is_some() {
+                            bail!("duplicate or invalid ready event from vCPU {index}");
                         }
+                        redistributors[index] = Some(redistributor);
                     }
-                    0x18 => handle_sysreg(vcpu, syndrome)?,
-                    0x24 | 0x25 => {
-                        if handle_mmio(vcpu, &exit.exception, memory, block, console, serial)?
-                            && control.is_none()
-                        {
-                            return Ok("serial boot marker observed");
-                        }
+                    CpuEvent::Failed { index, error } => {
+                        bail!("vCPU {index} failed during creation: {error}")
                     }
-                    _ => {
-                        let pc = vcpu.get_reg(HV_REG_PC)?;
-                        bail!(
-                            "unhandled vCPU exception: ec={exception_class:#x}, esr={syndrome:#x}, pc={pc:#x}, ipa={:#x}",
-                            exit.exception.physical_address
-                        );
+                    CpuEvent::Exit { index, .. } => {
+                        bail!("vCPU {index} ran before all vCPUs were created")
                     }
                 }
             }
-            HV_EXIT_REASON_VTIMER_ACTIVATED => {}
-            HV_EXIT_REASON_CANCELED => bail!("vCPU execution was canceled before the boot marker"),
-            reason => bail!("unexpected Hypervisor.framework exit reason {reason}"),
+
+            validate_redistributors(&redistributors)?;
+            command_senders[0]
+                .send(CpuCommand::Start {
+                    pc: kernel_start,
+                    arguments: [DTB_START, 0, 0, 0],
+                })
+                .context("could not start boot vCPU")?;
+            let mut states = vec![CpuPowerState::Off; cpu_count];
+            states[0] = CpuPowerState::On;
+            let mut completion = None;
+
+            while completion.is_none() {
+                let event = event_receiver.recv().context("all vCPU workers stopped")?;
+                match event {
+                    CpuEvent::Ready { index, .. } => {
+                        bail!("duplicate ready event from vCPU {index}")
+                    }
+                    CpuEvent::Failed { index, error } => bail!("vCPU {index} failed: {error}"),
+                    CpuEvent::Exit {
+                        index,
+                        kind:
+                            CpuExitKind::Hvc {
+                                function,
+                                arguments,
+                            },
+                    } => {
+                        completion = handle_psci(
+                            index,
+                            function,
+                            arguments,
+                            memory,
+                            control.as_ref(),
+                            &mut states,
+                            &command_senders,
+                        )?;
+                    }
+                    CpuEvent::Exit {
+                        index,
+                        kind:
+                            CpuExitKind::Mmio {
+                                exception,
+                                write_value,
+                            },
+                    } => {
+                        let result = handle_mmio_access(
+                            &exception,
+                            write_value,
+                            memory,
+                            block,
+                            console,
+                            serial,
+                        )?;
+                        let register = mmio_target_register(exception.syndrome)?;
+                        command_senders[index]
+                            .send(CpuCommand::Resume {
+                                register: result.read_value.map(|value| (register, value)),
+                                advance_pc: true,
+                            })
+                            .with_context(|| format!("could not resume vCPU {index}"))?;
+                        if result.marker_seen && control.is_none() {
+                            completion = Some("serial boot marker observed");
+                        }
+                    }
+                }
+
+                if completion.is_none()
+                    && let (Some(control), Some(console)) = (control.as_mut(), console.as_mut())
+                    && control.poll(console, memory, serial.contains(CONTROL_READY_MARKER))?
+                {
+                    completion = Some("control protocol capability probe completed");
+                }
+                if let Some(console) = console.as_ref() {
+                    set_console_irq(console.interrupt_asserted())?;
+                }
+            }
+
+            let ids = vcpu_ids
+                .into_iter()
+                .map(|id| id.expect("all vCPU IDs were collected"))
+                .collect::<Vec<_>>();
+            Ok((
+                ids,
+                completion.expect("loop exits only with a completion reason"),
+            ))
+        })();
+
+        stopping.store(true, Ordering::Release);
+        let live_ids = live_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let cleanup_result = cancel_vcpus(&live_ids);
+        for sender in &command_senders {
+            let _ = sender.send(CpuCommand::Stop);
+        }
+        let mut join_result = Ok(());
+        for worker in workers {
+            let result = worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("vCPU worker panicked"))
+                .and_then(|result| result);
+            if join_result.is_ok() {
+                join_result = result;
+            }
         }
 
-        if let (Some(control), Some(console)) = (control.as_mut(), console.as_mut())
-            && control.poll(console, memory, serial.contains(CONTROL_READY_MARKER))?
-        {
-            return Ok("control protocol capability probe completed");
-        }
-        if let Some(console) = console.as_ref() {
-            set_console_irq(console.interrupt_asserted())?;
+        let (ids, completion) = coordinator_result?;
+        cleanup_result?;
+        join_result?;
+        Ok((ids[0], completion))
+    })
+}
+
+fn run_vcpu_worker(
+    index: usize,
+    event_sender: &Sender<CpuEvent>,
+    command_receiver: &Receiver<CpuCommand>,
+    stopping: &AtomicBool,
+    live_ids: &Mutex<Vec<u64>>,
+) -> Result<()> {
+    let mut vcpu = VirtualCpu::create()?;
+    live_ids
+        .lock()
+        .map_err(|_| anyhow::anyhow!("live vCPU ID lock is poisoned"))?
+        .push(vcpu.id);
+    let mpidr: u64 = index.try_into().context("vCPU index does not fit MPIDR")?;
+    vcpu.set_sys_reg(HV_SYS_REG_MPIDR_EL1, mpidr)?;
+    vcpu.set_sys_reg(HV_SYS_REG_ACTLR_EL1, 1 << 1)?;
+    vcpu.set_reg(HV_REG_CPSR, PSTATE_EL1H_DAIF_MASKED)?;
+    let mut redistributor = 0_u64;
+    // SAFETY: The GIC exists, the vCPU is live on its owning thread, and its
+    // MPIDR affinity was set immediately above.
+    check("hv_gic_get_redistributor_base", unsafe {
+        hv_gic_get_redistributor_base(vcpu.id, &raw mut redistributor)
+    })?;
+    event_sender
+        .send(CpuEvent::Ready {
+            index,
+            id: vcpu.id,
+            redistributor,
+        })
+        .context("vCPU coordinator stopped during creation")?;
+
+    'worker: loop {
+        let command = command_receiver
+            .recv()
+            .context("vCPU coordinator closed command channel")?;
+        let CpuCommand::Start { pc, arguments } = command else {
+            match command {
+                CpuCommand::Stop => break,
+                CpuCommand::Park => continue,
+                CpuCommand::Resume { .. } => {
+                    bail!("vCPU {index} received resume while powered off")
+                }
+                CpuCommand::Start { .. } => unreachable!(),
+            }
+        };
+        prepare_vcpu_start(&vcpu, pc, arguments)?;
+
+        loop {
+            vcpu.run()?;
+            let exit = vcpu.exit()?;
+            match exit.reason {
+                HV_EXIT_REASON_EXCEPTION => {
+                    let syndrome = exit.exception.syndrome;
+                    let exception_class = (syndrome >> 26) & 0x3f;
+                    let kind = match exception_class {
+                        ESR_EC_HVC_AARCH64 => CpuExitKind::Hvc {
+                            function: vcpu.get_reg(0)?,
+                            arguments: [vcpu.get_reg(1)?, vcpu.get_reg(2)?, vcpu.get_reg(3)?],
+                        },
+                        0x18 => {
+                            handle_sysreg(&vcpu, syndrome)?;
+                            continue;
+                        }
+                        0x24 | 0x25 => CpuExitKind::Mmio {
+                            exception: exit.exception,
+                            write_value: mmio_write_value(&vcpu, syndrome)?,
+                        },
+                        _ => {
+                            let pc = vcpu.get_reg(HV_REG_PC)?;
+                            bail!(
+                                "unhandled vCPU {index} exception: ec={exception_class:#x}, esr={syndrome:#x}, pc={pc:#x}, ipa={:#x}",
+                                exit.exception.physical_address
+                            );
+                        }
+                    };
+                    event_sender
+                        .send(CpuEvent::Exit { index, kind })
+                        .context("vCPU coordinator stopped while handling an exit")?;
+                    match command_receiver
+                        .recv()
+                        .context("vCPU coordinator closed command channel")?
+                    {
+                        CpuCommand::Resume {
+                            register,
+                            advance_pc: should_advance_pc,
+                        } => {
+                            if let Some((register, value)) = register {
+                                write_gpr(&vcpu, register, value)?;
+                            }
+                            if should_advance_pc {
+                                advance_pc(&vcpu)?;
+                            }
+                        }
+                        CpuCommand::Park => continue 'worker,
+                        CpuCommand::Stop => break 'worker,
+                        CpuCommand::Start { .. } => {
+                            bail!("vCPU {index} received start while already running")
+                        }
+                    }
+                }
+                HV_EXIT_REASON_VTIMER_ACTIVATED => {}
+                HV_EXIT_REASON_CANCELED if stopping.load(Ordering::Acquire) => break 'worker,
+                HV_EXIT_REASON_CANCELED => {
+                    bail!("vCPU {index} execution was canceled unexpectedly")
+                }
+                reason => bail!("unexpected vCPU {index} exit reason {reason}"),
+            }
         }
     }
+
+    vcpu.destroy()
+}
+
+fn prepare_vcpu_start(vcpu: &VirtualCpu, pc: u64, arguments: [u64; 4]) -> Result<()> {
+    vcpu.set_reg(HV_REG_CPSR, PSTATE_EL1H_DAIF_MASKED)?;
+    vcpu.set_reg(HV_REG_PC, pc)?;
+    for (register, value) in arguments.into_iter().enumerate() {
+        vcpu.set_reg(
+            register
+                .try_into()
+                .expect("four argument registers fit u32"),
+            value,
+        )?;
+    }
+    Ok(())
+}
+
+fn advance_pc(vcpu: &VirtualCpu) -> Result<()> {
+    let pc = vcpu.get_reg(HV_REG_PC)?;
+    vcpu.set_reg(HV_REG_PC, pc + 4)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -629,33 +965,131 @@ fn handle_sysreg(vcpu: &VirtualCpu, syndrome: u64) -> Result<()> {
     vcpu.set_reg(HV_REG_PC, pc + 4)
 }
 
-fn handle_hvc(vcpu: &VirtualCpu) -> Result<bool> {
+#[allow(clippy::too_many_arguments)]
+fn handle_psci(
+    cpu_index: usize,
+    function: u64,
+    arguments: [u64; 3],
+    memory: &GuestMemory,
+    control: Option<&DirectControl>,
+    states: &mut [CpuPowerState],
+    command_senders: &[Sender<CpuCommand>],
+) -> Result<Option<&'static str>> {
     const PSCI_VERSION: u64 = 0x8400_0000;
+    const PSCI_CPU_OFF: u64 = 0x8400_0002;
+    const PSCI_CPU_ON_64: u64 = 0xc400_0003;
+    const PSCI_AFFINITY_INFO_64: u64 = 0xc400_0004;
     const PSCI_SYSTEM_OFF: u64 = 0x8400_0008;
     const PSCI_SYSTEM_RESET: u64 = 0x8400_0009;
+    const PSCI_FEATURES: u64 = 0x8400_000a;
     const PSCI_VERSION_0_2: u64 = 0x0000_0002;
     const PSCI_NOT_SUPPORTED: u64 = u64::MAX;
+    const PSCI_INVALID_PARAMETERS: u64 = u64::MAX - 1;
+    const PSCI_ALREADY_ON: u64 = u64::MAX - 3;
+    const PSCI_AFFINITY_ON: u64 = 0;
+    const PSCI_AFFINITY_OFF: u64 = 1;
 
-    let function = vcpu.get_reg(0)?;
     if matches!(function, PSCI_SYSTEM_OFF | PSCI_SYSTEM_RESET) {
-        return Ok(true);
+        if control.is_some_and(DirectControl::shutdown_accepted) {
+            return Ok(Some("control protocol completed and guest powered off"));
+        }
+        bail!("guest requested system shutdown before completing the boot goal");
     }
+
+    if function == PSCI_CPU_OFF {
+        states[cpu_index] = CpuPowerState::Off;
+        command_senders[cpu_index]
+            .send(CpuCommand::Park)
+            .with_context(|| format!("could not park vCPU {cpu_index}"))?;
+        return Ok(None);
+    }
+
     let result = match function {
         PSCI_VERSION => PSCI_VERSION_0_2,
+        PSCI_CPU_ON_64 => {
+            let Some(target) = affinity_index(arguments[0], states.len()) else {
+                send_psci_result(cpu_index, PSCI_INVALID_PARAMETERS, command_senders)?;
+                return Ok(None);
+            };
+            if states[target] == CpuPowerState::On {
+                PSCI_ALREADY_ON
+            } else if memory
+                .checked_offset(arguments[1], 4, "secondary CPU entry")
+                .is_err()
+            {
+                PSCI_INVALID_PARAMETERS
+            } else {
+                command_senders[target]
+                    .send(CpuCommand::Start {
+                        pc: arguments[1],
+                        arguments: [arguments[2], 0, 0, 0],
+                    })
+                    .with_context(|| format!("could not start vCPU {target}"))?;
+                states[target] = CpuPowerState::On;
+                0
+            }
+        }
+        PSCI_AFFINITY_INFO_64 if arguments[1] == 0 => {
+            let Some(target) = affinity_index(arguments[0], states.len()) else {
+                send_psci_result(cpu_index, PSCI_INVALID_PARAMETERS, command_senders)?;
+                return Ok(None);
+            };
+            match states[target] {
+                CpuPowerState::On => PSCI_AFFINITY_ON,
+                CpuPowerState::Off => PSCI_AFFINITY_OFF,
+            }
+        }
+        PSCI_FEATURES => match arguments[0] {
+            PSCI_VERSION
+            | PSCI_CPU_OFF
+            | PSCI_CPU_ON_64
+            | PSCI_AFFINITY_INFO_64
+            | PSCI_SYSTEM_OFF
+            | PSCI_SYSTEM_RESET
+            | PSCI_FEATURES => 0,
+            _ => PSCI_NOT_SUPPORTED,
+        },
         _ => PSCI_NOT_SUPPORTED,
     };
-    vcpu.set_reg(0, result)?;
-    Ok(false)
+    send_psci_result(cpu_index, result, command_senders)?;
+    Ok(None)
 }
 
-fn handle_mmio(
-    vcpu: &VirtualCpu,
+fn send_psci_result(
+    cpu_index: usize,
+    result: u64,
+    command_senders: &[Sender<CpuCommand>],
+) -> Result<()> {
+    command_senders[cpu_index]
+        .send(CpuCommand::Resume {
+            register: Some((0, result)),
+            advance_pc: false,
+        })
+        .with_context(|| format!("could not resume vCPU {cpu_index} after PSCI"))
+}
+
+fn affinity_index(mpidr: u64, cpu_count: usize) -> Option<usize> {
+    if mpidr & !0xff != 0 {
+        return None;
+    }
+    usize::try_from(mpidr)
+        .ok()
+        .filter(|index| *index < cpu_count)
+}
+
+struct MmioResult {
+    read_value: Option<u64>,
+    marker_seen: bool,
+}
+
+fn handle_mmio_access(
     exception: &VcpuExitException,
+    write_value: Option<u64>,
     memory: &mut GuestMemory,
     block: &mut Option<BlockDevice>,
     console: &mut Option<ConsoleDevice>,
     serial: &mut SerialOutput,
-) -> Result<bool> {
+) -> Result<MmioResult> {
     let syndrome = exception.syndrome;
     if (syndrome & (1 << 24)) == 0 {
         bail!("MMIO data abort has no valid instruction syndrome: {syndrome:#x}");
@@ -668,27 +1102,31 @@ fn handle_mmio(
         .contains(&address)
         && console.is_some();
     if !is_uart && !is_block && !is_console {
-        let pc = vcpu.get_reg(HV_REG_PC)?;
-        bail!("unhandled MMIO at {address:#x}, esr={syndrome:#x}, pc={pc:#x}");
+        bail!("unhandled MMIO at {address:#x}, esr={syndrome:#x}");
     }
 
     let is_write = ((syndrome >> 6) & 1) != 0;
-    let register = ((syndrome >> 16) & 0x1f) as u32;
     let size = 1_usize << ((syndrome >> 22) & 0x3);
+    if !matches!(size, 1 | 2 | 4 | 8) {
+        bail!("invalid MMIO access size {size}");
+    }
+    if is_write != write_value.is_some() {
+        bail!("MMIO access direction does not match captured register value");
+    }
     let mut marker_seen = false;
+    let mut read_value = None;
     if is_uart {
         let offset = address - UART_START;
         if is_write {
-            let value = read_gpr(vcpu, register)?;
+            let value = write_value.expect("validated MMIO write value");
             if offset == 0 {
                 marker_seen = serial.write(value.to_le_bytes()[0])?;
             }
         } else {
-            let value = match offset {
+            read_value = Some(match offset {
                 0x18 => (1 << 7) | (1 << 4),
                 _ => 0,
-            };
-            write_gpr(vcpu, register, value)?;
+            });
         }
     } else if is_block {
         let block = block
@@ -696,9 +1134,14 @@ fn handle_mmio(
             .expect("block address requires a block device");
         let offset = address - VIRTIO_BLOCK_START;
         if is_write {
-            block.write(offset, size, read_gpr(vcpu, register)?, memory)?;
+            block.write(
+                offset,
+                size,
+                write_value.expect("validated MMIO write value"),
+                memory,
+            )?;
         } else {
-            write_gpr(vcpu, register, block.read(offset, size)?)?;
+            read_value = Some(block.read(offset, size)?);
         }
         set_block_irq(block.interrupt_asserted())?;
     } else {
@@ -707,19 +1150,74 @@ fn handle_mmio(
             .expect("console address requires a console device");
         let offset = address - VIRTIO_CONSOLE_START;
         if is_write {
-            console.write(offset, size, read_gpr(vcpu, register)?, memory)?;
+            console.write(
+                offset,
+                size,
+                write_value.expect("validated MMIO write value"),
+                memory,
+            )?;
         } else {
-            write_gpr(vcpu, register, console.read(offset, size)?)?;
+            read_value = Some(console.read(offset, size)?);
         }
         set_console_irq(console.interrupt_asserted())?;
     }
-    if !matches!(size, 1 | 2 | 4 | 8) {
-        bail!("invalid MMIO access size {size}");
-    }
+    Ok(MmioResult {
+        read_value,
+        marker_seen,
+    })
+}
 
-    let pc = vcpu.get_reg(HV_REG_PC)?;
-    vcpu.set_reg(HV_REG_PC, pc + 4)?;
-    Ok(marker_seen)
+fn mmio_target_register(syndrome: u64) -> Result<u32> {
+    if syndrome & (1 << 24) == 0 {
+        bail!("MMIO data abort has no valid instruction syndrome: {syndrome:#x}");
+    }
+    Ok(((syndrome >> 16) & 0x1f) as u32)
+}
+
+fn mmio_write_value(vcpu: &VirtualCpu, syndrome: u64) -> Result<Option<u64>> {
+    let register = mmio_target_register(syndrome)?;
+    (((syndrome >> 6) & 1) != 0)
+        .then(|| read_gpr(vcpu, register))
+        .transpose()
+}
+
+fn validate_redistributors(redistributors: &[Option<u64>]) -> Result<()> {
+    let stride = query_size(
+        "hv_gic_get_redistributor_size",
+        hv_gic_get_redistributor_size,
+    )? as u64;
+    let mut addresses = redistributors
+        .iter()
+        .copied()
+        .collect::<Option<Vec<_>>>()
+        .context("a vCPU omitted its GIC redistributor address")?;
+    addresses.sort_unstable();
+    for (index, address) in addresses.into_iter().enumerate() {
+        let expected = GICR_START + u64::try_from(index).expect("vCPU index fits u64") * stride;
+        if address != expected {
+            bail!(
+                "vCPU redistributor layout is not contiguous: slot {index} is {address:#x}, expected {expected:#x}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cancel_vcpus(ids: &[u64]) -> Result<()> {
+    let mut first_error = None;
+    for id in ids {
+        let mut id = *id;
+        // SAFETY: The ID was returned by `hv_vcpu_create`. A one-element
+        // writable array remains valid for this synchronous cancellation.
+        let result = unsafe { hv_vcpus_exit(&raw mut id, 1) };
+        if result != HV_SUCCESS && first_error.is_none() {
+            first_error = Some(result);
+        }
+    }
+    if let Some(result) = first_error {
+        check("hv_vcpus_exit", result)?;
+    }
+    Ok(())
 }
 
 fn set_block_irq(asserted: bool) -> Result<()> {
@@ -1109,5 +1607,13 @@ mod tests {
         let mut header = [0_u8; 64];
         header[8..16].copy_from_slice(&0x80000_u64.to_le_bytes());
         assert_eq!(kernel_entry(&header).unwrap(), RAM_START + 0x80000);
+    }
+
+    #[test]
+    fn maps_flat_mpidr_affinities_to_cpu_indexes() {
+        assert_eq!(affinity_index(0, 4), Some(0));
+        assert_eq!(affinity_index(3, 4), Some(3));
+        assert_eq!(affinity_index(4, 4), None);
+        assert_eq!(affinity_index(0x100, 4), None);
     }
 }
