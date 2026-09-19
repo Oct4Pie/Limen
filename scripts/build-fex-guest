@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 source_dir="$project_dir/build/upstream/fex"
 build_dir="$project_dir/build/build/fex"
 output_dir="$project_dir/build/runtime/fex"
@@ -32,7 +32,7 @@ docker build --platform linux/arm64 \
     --file "$project_dir/tools/fex-builder.Dockerfile" \
     "$project_dir/tools"
 mkdir -p "$build_dir" "$output_dir"
-docker run --rm --platform linux/arm64 \
+docker run --rm --platform linux/arm64 --cpus 2 --memory 3g \
     --volume "$source_dir:/source:ro" \
     --volume "$build_dir:/build" \
     --volume "$output_dir:/output" \
@@ -54,7 +54,7 @@ docker run --rm --platform linux/arm64 \
             -DTUNE_CPU=generic \
             -DUSE_LINKER=lld \
             -DX86_DEV_ROOTFS=/
-        cmake --build /build --parallel 4
+        cmake --build /build --parallel 2
         rm -rf /output/root
         DESTDIR=/output/root cmake --install /build
         dpkg-query -W -f="${Package}\t${Version}\n" | sort > /output/builder-packages.lock

@@ -16,7 +16,9 @@ pub use capabilities::{
 pub use manifest::{
     BackendInstall, ManifestError, RuntimeArtifact, RuntimeComponent, RuntimeManifest,
 };
-pub use measurement::{CacheState, MeasurementError, MeasurementRun, MeasurementSummary};
+pub use measurement::{
+    CacheState, MeasurementError, MeasurementRun, MeasurementSummary, ResourceSample, RunFailure,
+};
 pub use profile::{
     BackendCandidate, BackendRequirements, CandidateStatus, GameIdentity, GameProfile,
     GraphicsBackend, LaunchConfiguration, ProfileError, RuntimeConfiguration, ValidationPlan,

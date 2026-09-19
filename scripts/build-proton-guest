@@ -1,0 +1,266 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+source_dir="$project_dir/build/upstream/proton"
+build_dir="$project_dir/build/build/proton-arm64"
+output_dir="$project_dir/build/runtime/proton-arm64"
+revision=5b89db940e0ebe3a137a6009a3589232fe084c09
+source_date_epoch=1788504814
+sdk_image=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
+build_name=asterion-proton-11.0-2c
+jobs=${ASTERION_BUILD_JOBS:-2}
+llvm_readobj=/opt/homebrew/opt/llvm@15/bin/llvm-readobj
+fex_expected_description=FEX-2607
+wine_mono_version=11.2.0
+wine_mono_sha256=c9fb2e2823acf30b000b8806177db0f40751786136dd3f8fb2be7897b1643d06
+wine_mono_archive="wine-mono-$wine_mono_version-x86.tar.xz"
+wine_mono_url="https://github.com/madewokherd/wine-mono/releases/download/wine-mono-$wine_mono_version/$wine_mono_archive"
+offline_patch="$project_dir/patches/proton/0001-add-offline-prefix-verb.patch"
+offline_patch_sha256=$(shasum -a 256 "$offline_patch" | awk '{print $1}')
+
+for command in curl docker git gmake patch rsync file shasum tar; do
+    command -v "$command" >/dev/null 2>&1 || {
+        printf '%s\n' "missing required command: $command" >&2
+        exit 1
+    }
+done
+
+bash_path=/opt/homebrew/bin/bash
+test -x "$bash_path" || {
+    printf '%s\n' 'Homebrew Bash 4 or newer is required' >&2
+    exit 1
+}
+test -x "$llvm_readobj" || {
+    printf '%s\n' 'Homebrew llvm@15 is required for the ARM64EC audit' >&2
+    exit 1
+}
+# The expression is evaluated by the child Bash, not this POSIX shell.
+# shellcheck disable=SC2016
+bash_major=$("$bash_path" -c 'printf "%s" "${BASH_VERSINFO[0]}"')
+test "$bash_major" -ge 4 || {
+    printf '%s\n' "Homebrew Bash is version $bash_major; expected 4 or newer" >&2
+    exit 1
+}
+case "$jobs" in
+    ''|*[!0-9]*|0)
+        printf '%s\n' 'ASTERION_BUILD_JOBS must be a positive integer' >&2
+        exit 1
+        ;;
+esac
+
+if test ! -d "$source_dir/.git"; then
+    mkdir -p "$project_dir/build/upstream"
+    git clone --filter=blob:none https://github.com/ValveSoftware/Proton.git "$source_dir"
+fi
+git -C "$source_dir" fetch --no-tags origin "$revision"
+git -C "$source_dir" checkout --detach "$revision"
+git -C "$source_dir" submodule sync --recursive
+git -C "$source_dir" submodule update --init --recursive --depth 1
+# Proton's ARM64 makefile embeds FEX's `git describe` output. A shallow FEX
+# checkout has the right source commit but not the tag objects required to
+# produce that version string. Fetch only FEX's history/tags and explicitly
+# suppress recursive fetching: some of FEX's test submodules have tag names
+# that collide by case on macOS filesystems.
+if test "$(git -C "$source_dir/FEX" rev-parse --is-shallow-repository)" = true; then
+    git -C "$source_dir/FEX" -c fetch.recurseSubmodules=false \
+        fetch --unshallow --tags --force origin
+else
+    git -C "$source_dir/FEX" -c fetch.recurseSubmodules=false \
+        fetch --tags --force origin
+fi
+fex_description=$(git -C "$source_dir/FEX" describe --abbrev=7)
+test "$fex_description" = "$fex_expected_description" || {
+    printf '%s\n' \
+        "FEX description changed to $fex_description; expected $fex_expected_description" >&2
+    exit 1
+}
+test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
+
+modified=$(git -C "$source_dir" status --short --untracked-files=no --ignore-submodules=none)
+test -z "$modified" || {
+    printf '%s\n' 'Proton source or a pinned submodule has tracked modifications:' >&2
+    printf '%s\n' "$modified" >&2
+    exit 1
+}
+bad_submodules=$(git -C "$source_dir" submodule status --recursive | awk 'substr($0, 1, 1) != " "')
+test -z "$bad_submodules" || {
+    printf '%s\n' 'Proton submodule checkout does not match its recorded gitlink:' >&2
+    printf '%s\n' "$bad_submodules" >&2
+    exit 1
+}
+
+docker pull "$sdk_image"
+resolved_sdk=$(docker image inspect --format '{{index .RepoDigests 0}}' "$sdk_image")
+test "$resolved_sdk" = "$sdk_image" || {
+    printf '%s\n' "Proton SDK resolved to $resolved_sdk; expected $sdk_image" >&2
+    exit 1
+}
+
+expected_inputs=$(mktemp /tmp/asterion-proton-inputs.XXXXXX)
+cleanup() {
+    rm -f "$expected_inputs"
+}
+trap cleanup EXIT HUP INT TERM
+{
+    printf 'project_dir=%s\n' "$project_dir"
+    printf 'proton_revision=%s\n' "$revision"
+    printf 'source_date_epoch=%s\n' "$source_date_epoch"
+    printf 'sdk_image=%s\n' "$sdk_image"
+    printf 'build_name=%s\n' "$build_name"
+    printf 'fex_description=%s\n' "$fex_description"
+    printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
+} >"$expected_inputs"
+
+if test -d "$build_dir"; then
+    if test ! -f "$build_dir/.asterion-inputs" || \
+       ! cmp -s "$expected_inputs" "$build_dir/.asterion-inputs"; then
+        # This path is a generated, project-local cache with an exact target.
+        rm -rf "$build_dir"
+    fi
+fi
+mkdir -p "$build_dir" "$output_dir"
+cp "$expected_inputs" "$build_dir/.asterion-inputs"
+
+(
+    cd "$build_dir"
+    if test ! -f "$build_dir/Makefile"; then
+        "$bash_path" "$source_dir/configure.sh" \
+            --target-arch=arm64 \
+            --container-engine=docker \
+            --build-name="$build_name" \
+            --proton-sdk-image="$sdk_image"
+    else
+        printf '%s\n' 'reusing configured Proton build tree'
+    fi
+
+    # Docker Desktop's bind mount cannot faithfully create Wine-Mono's
+    # relative symlinks: they appear as mode-000 placeholders and make a
+    # retry impossible. Download and verify the same pinned upstream archive,
+    # then extract it on the APFS host before the container build sees it.
+    mono_archive="$source_dir/contrib/$wine_mono_archive"
+    if test ! -f "$mono_archive" || \
+       test "$(shasum -a 256 "$mono_archive" | awk '{print $1}')" != "$wine_mono_sha256"; then
+        mkdir -p "$source_dir/contrib"
+        mono_temporary=$(mktemp "$source_dir/contrib/$wine_mono_archive.XXXXXX")
+        curl --fail --location --output "$mono_temporary" "$wine_mono_url"
+        observed_mono=$(shasum -a 256 "$mono_temporary" | awk '{print $1}')
+        test "$observed_mono" = "$wine_mono_sha256" || {
+            rm -f "$mono_temporary"
+            printf '%s\n' "Wine-Mono checksum mismatch: $observed_mono" >&2
+            exit 1
+        }
+        mv "$mono_temporary" "$mono_archive"
+    fi
+    mono_dir="$build_dir/dist/files/share/wine/mono"
+    mono_probe="$mono_dir/wine-mono-$wine_mono_version/lib/mono/4.5/System.Core.dll"
+    if test ! -f "$build_dir/.wine-mono-dist" || test ! -L "$mono_probe"; then
+        mkdir -p "$mono_dir"
+        rm -rf "$mono_dir/wine-mono-$wine_mono_version"
+        tar -xf "$mono_archive" -C "$mono_dir"
+        rm -f "$mono_dir/wine-mono"
+        ln -s "wine-mono-$wine_mono_version" "$mono_dir/wine-mono"
+        touch "$build_dir/.wine-mono-dist"
+    fi
+
+    parallel_log="$build_dir/build-parallel.log"
+    serial_log="$build_dir/build-serial.log"
+    printf '%s\n' "building Proton with $jobs workers (log: $parallel_log)"
+    if ! gmake -j"$jobs" MAKE=make \
+        BASE_SOURCE_DATE_EPOCH="$source_date_epoch" redist \
+        >"$parallel_log" 2>&1; then
+        printf '%s\n' \
+            "parallel Proton build failed; retrying cached targets with one job" >&2
+        # If a parallel extraction is interrupted, Wine-Mono's symlink
+        # placeholders can be left mode 000 on a macOS Docker bind mount.
+        # Make only this generated distribution tree owner-writable so the
+        # serial retry can remove and extract the target atomically.
+        test ! -d "$build_dir/dist" || chmod -R u+rwX "$build_dir/dist"
+        if ! gmake -j1 MAKE=make \
+            BASE_SOURCE_DATE_EPOCH="$source_date_epoch" redist \
+            >"$serial_log" 2>&1; then
+            tail -n 100 "$parallel_log" >&2
+            tail -n 100 "$serial_log" >&2
+            exit 1
+        fi
+    fi
+    printf '%s\n' 'Proton compile and packaging complete'
+)
+
+test -x "$build_dir/redist/proton"
+test -x "$build_dir/redist/files/bin-arm64/wine"
+test -x "$build_dir/redist/files/bin-arm64/wineserver"
+# Upstream writes wall-clock time into this otherwise deterministic identity
+# file. Replace it with the pinned source epoch used for every component.
+proton_description=$(git -C "$source_dir" describe --tags)
+printf '%s %s\n' "$source_date_epoch" "$proton_description" \
+    >"$build_dir/redist/version"
+rsync --delete -a "$build_dir/redist/" "$output_dir/"
+patch --directory "$output_dir" --strip 1 <"$offline_patch"
+
+wine_description=$(file -b "$output_dir/files/bin-arm64/wine")
+wineserver_description=$(file -b "$output_dir/files/bin-arm64/wineserver")
+dxvk_description=$(file -b "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll")
+case "$wine_description" in
+    *ELF*64-bit*AArch64*|*ELF*64-bit*ARM*aarch64*) ;;
+    *)
+        printf '%s\n' "unexpected native Wine architecture: $wine_description" >&2
+        exit 1
+        ;;
+esac
+
+dxvk_load_config=$($llvm_readobj --coff-load-config \
+    "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll")
+printf '%s\n' "$dxvk_load_config" | grep -Eq \
+    'CHPEMetadataPointer: 0x[1-9A-Fa-f][0-9A-Fa-f]*' || {
+    printf '%s\n' 'DXVK d3d11.dll is not an ARM64EC/CHPE image' >&2
+    exit 1
+}
+case "$wineserver_description" in
+    *ELF*64-bit*AArch64*|*ELF*64-bit*ARM*aarch64*) ;;
+    *)
+        printf '%s\n' "unexpected native wineserver architecture: $wineserver_description" >&2
+        exit 1
+        ;;
+esac
+
+git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
+{
+    printf 'schema=1\n'
+    printf 'proton_revision=%s\n' "$revision"
+    printf 'proton_tag=proton-11.0-2c\n'
+    printf 'proton_description=%s\n' "$proton_description"
+    printf 'source_date_epoch=%s\n' "$source_date_epoch"
+    printf 'sdk_image=%s\n' "$sdk_image"
+    printf 'build_name=%s\n' "$build_name"
+    printf 'target_arch=arm64\n'
+    printf 'fex_description=%s\n' "$fex_description"
+    printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
+    printf 'offline_patch_sha256=%s\n' "$offline_patch_sha256"
+    printf 'wine=%s\n' "$wine_description"
+    printf 'wineserver=%s\n' "$wineserver_description"
+    printf 'dxvk_d3d11=%s\n' "$dxvk_description"
+    printf 'dxvk_abi=arm64ec-chpe\n'
+} >"$output_dir/build.lock"
+
+{
+    shasum -a 256 \
+        "$output_dir/proton" \
+        "$output_dir/files/bin-arm64/wine" \
+        "$output_dir/files/bin-arm64/wineserver" \
+        "$output_dir/files/lib/wine/aarch64-unix/ntdll.so" \
+        "$output_dir/files/lib/wine/aarch64-windows/ntdll.dll" \
+        "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll" \
+        "$output_dir/files/lib/wine/dxvk/aarch64-windows/dxgi.dll"
+} >"$output_dir/artifacts.lock"
+
+file \
+    "$output_dir/files/bin-arm64/wine" \
+    "$output_dir/files/bin-arm64/wineserver" \
+    "$output_dir/files/lib/wine/aarch64-unix/ntdll.so" \
+    "$output_dir/files/lib/wine/aarch64-windows/ntdll.dll" \
+    "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll"
+printf '%s\n' "built pinned ARM64 Proton in $output_dir"
+
+trap - EXIT HUP INT TERM
+cleanup

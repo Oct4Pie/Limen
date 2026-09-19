@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+output_dir="$project_dir/build/runtime/d3d11-smoke"
+image=asterion-neptune-builder:debian-trixie-arm64
+source_date_epoch=1788504814
+
+command -v docker >/dev/null 2>&1 || {
+    printf '%s\n' 'missing required command: docker' >&2
+    exit 1
+}
+mkdir -p "$output_dir"
+
+docker image inspect "$image" >/dev/null 2>&1 ||
+    "$project_dir/scripts/build-neptune-guest"
+
+docker run --rm --platform linux/arm64 \
+    --env SOURCE_DATE_EPOCH="$source_date_epoch" \
+    --volume "$project_dir/guest:/source:ro" \
+    --volume "$output_dir:/out" \
+    "$image" \
+    x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
+        -static -o /out/d3d11-smoke.exe /source/d3d11-smoke/d3d11-smoke.c \
+        -ld3d11 -ldxgi -lole32 -luuid
+
+docker run --rm --platform linux/arm64 \
+    --env SOURCE_DATE_EPOCH="$source_date_epoch" \
+    --volume "$project_dir/guest:/source:ro" \
+    --volume "$output_dir:/out" \
+    "$image" \
+    x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
+        -static -o /out/d3d11-loop.exe /source/d3d11-loop/d3d11-loop.c \
+        -ld3d11 -ldxgi -lole32 -luuid
+
+file "$output_dir/d3d11-smoke.exe" "$output_dir/d3d11-loop.exe"
+shasum -a 256 "$output_dir/d3d11-smoke.exe" "$output_dir/d3d11-loop.exe"
+
+docker run --rm --platform linux/arm64 --cpus 2 --memory 1g \
+    --env SOURCE_DATE_EPOCH="$source_date_epoch" \
+    --volume "$project_dir/guest:/source:ro" \
+    --volume "$output_dir:/out" \
+    "$image" \
+    x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
+        -static -o /out/d3d11-window.exe /source/d3d11-window/d3d11-window.c \
+        -ld3d11 -ldxgi -lole32 -luuid
+file "$output_dir/d3d11-window.exe"
+shasum -a 256 "$output_dir/d3d11-window.exe"

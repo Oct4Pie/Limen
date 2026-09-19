@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     ffi::c_void,
     ptr::NonNull,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Instant,
 };
 
@@ -38,6 +38,8 @@ pub(crate) struct MetalWindowSink {
     frame_count: u64,
     presented: Arc<Mutex<VecDeque<PresentedTiming>>>,
 }
+
+static TRACE_PRESENTATION: OnceLock<bool> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy)]
 struct PresentedTiming {
@@ -85,7 +87,13 @@ impl MetalWindowSink {
         layer.setDevice(Some(&device));
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         layer.setFramebufferOnly(true);
-        layer.setMaximumDrawableCount(3);
+        let maximum_drawable_count = std::env::var("ASTERION_MAX_DRAWABLES")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|count| matches!(count, 2 | 3))
+            .unwrap_or(3);
+        layer.setMaximumDrawableCount(maximum_drawable_count);
+        eprintln!("Metal presentation drawable count: {maximum_drawable_count}");
         layer.setDrawableSize(CGSize::new(1280.0, 720.0));
         layer.setFrame(rect);
         view.setLayer(Some(layer.as_super()));
@@ -283,9 +291,11 @@ impl FrameSink for MetalWindowSink {
         if let Some(content_view) = self.window.contentView() {
             self.layer.setFrame(content_view.bounds());
         }
+        let trace_presentation = *TRACE_PRESENTATION
+            .get_or_init(|| std::env::var_os("ASTERION_PRESENTATION_TRACE").is_some());
         if let Ok(mut timings) = self.presented.lock() {
             while let Some(timing) = timings.pop_front() {
-                if timing.path != "2d" || timing.frame_number == 1 {
+                if trace_presentation || timing.frame_number == 1 {
                     eprintln!(
                         "presentation completed: path={}, frame={}, drawable={}, flush_to_present_callback_us={}, drawable_presented_time_seconds={:.9}",
                         timing.path,

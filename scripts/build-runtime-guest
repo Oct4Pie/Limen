@@ -1,13 +1,13 @@
 #!/bin/sh
 set -eu
 
-project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 runtime_dir="$project_dir/build/runtime/linux-guest"
 guest_dir="$project_dir/build/guest"
 arm_image=asterion-runtime-arm64:debian-trixie
 x86_image=asterion-runtime-x86_64:debian-trixie
 base_digest=sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
-disk_blocks=1048576
+disk_blocks=2097152
 e2fs_prefix=/opt/homebrew/opt/e2fsprogs
 
 for command in docker tar shasum; do
@@ -24,7 +24,10 @@ test -x "$e2fs_prefix/sbin/mke2fs" || {
 "$project_dir/scripts/build-fex-guest"
 "$project_dir/scripts/build-neptune-guest"
 "$project_dir/scripts/build-neptune-smoke"
+"$project_dir/scripts/build-d3d11-smoke"
 "$project_dir/scripts/build-device-smoke"
+"$project_dir/scripts/build-proton-guest"
+"$project_dir/scripts/build-dxvk-compat"
 
 docker build --platform linux/arm64 \
     --tag "$arm_image" \
@@ -71,6 +74,10 @@ cp -a "$stage/opt/asterion/x86-rootfs/usr/share/wine" "$stage/usr/share/"
 
 install -d \
     "$stage/usr/share/fex-emu" \
+    "$stage/opt/asterion/proton" \
+    "$stage/opt/asterion/steam-stub/steamapps" \
+    "$stage/opt/asterion/workloads" \
+    "$stage/opt/asterion/dxvk-compat" \
     "$stage/opt/asterion/neptune" \
     "$stage/opt/asterion/x86-rootfs/opt/asterion/neptune" \
     "$stage/opt/asterion/x86-rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-windows" \
@@ -79,6 +86,13 @@ install -m 0644 "$project_dir/guest/runtime/fex-config.json" \
     "$stage/usr/share/fex-emu/Config.json"
 install -m 0755 "$project_dir/guest/runtime/asterion-runtime-init" \
     "$stage/sbin/asterion-runtime-init"
+install -m 0444 "$project_dir/guest/runtime/machine-id" \
+    "$stage/etc/machine-id"
+install -m 0644 "$project_dir/guest/runtime/vulkan-probe.py" \
+    "$stage/opt/asterion/vulkan-probe.py"
+install -d "$stage/etc/X11/xorg.conf.d"
+install -m 0644 "$project_dir/guest/runtime/20-asterion-gpu.conf" \
+    "$stage/etc/X11/xorg.conf.d/20-asterion-gpu.conf"
 
 for dll in d3d11.dll dxgi.dll nptunix.dll; do
     install -m 0644 "$project_dir/build/runtime/neptune-guest/$dll" \
@@ -90,6 +104,21 @@ install -m 0755 "$project_dir/build/runtime/neptune-guest/nptunix.so" \
     "$stage/opt/asterion/x86-rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/nptunix.so"
 install -m 0755 "$project_dir/build/runtime/neptune-smoke/neptune-smoke.exe" \
     "$stage/opt/asterion/x86-rootfs/opt/asterion/neptune/neptune-smoke.exe"
+cp -a "$project_dir/build/runtime/proton-arm64/." \
+    "$stage/opt/asterion/proton/"
+install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-smoke.exe" \
+    "$stage/opt/asterion/workloads/d3d11-smoke.exe"
+install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-loop.exe" \
+    "$stage/opt/asterion/workloads/d3d11-loop.exe"
+# Keep the official Proton graphics DLLs untouched. The older upstream DXVK
+# overlay is a separately identified, explicitly requested compatibility path.
+install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-window.exe" "$stage/opt/asterion/workloads/d3d11-window.exe"
+for file in d3d11.dll dxgi.dll artifacts.sha256 build.lock; do
+    install -m 0644 "$project_dir/build/runtime/dxvk-compat/$file" "$stage/opt/asterion/dxvk-compat/$file"
+done
+for exe in d3d11-smoke.exe d3d11-loop.exe d3d11-window.exe; do
+    install -m 0755 "$project_dir/build/runtime/d3d11-smoke/$exe" "$stage/opt/asterion/dxvk-compat/$exe"
+done
 install -m 0755 "$project_dir/build/runtime/device-smoke/input-smoke" \
     "$stage/opt/asterion/input-smoke"
 
@@ -109,6 +138,11 @@ mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
 {
     printf 'base_image=%s\n' "$base_digest"
     printf 'fex_revision=%s\n' 395b132f346b1a45def246d10c52245edba1ef02
+    printf 'proton_revision=%s\n' 5b89db940e0ebe3a137a6009a3589232fe084c09
+    printf 'proton_sdk=%s\n' 'registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a'
+    printf 'dxvk_compat_revision=%s\n' 9d6f54a1ade20d1d27dd421024717a636f3d8c68
+    sed 's#  #  dxvk-compat/#' \
+        "$project_dir/build/runtime/dxvk-compat/artifacts.sha256"
     printf 'virtio_win_mesa_revision=%s\n' 9af316b3d8690c6f8a3026e4e88bd8035362d0b1
     shasum -a 256 \
         "$project_dir/build/runtime/fex/root/usr/bin/FEX" \
@@ -116,8 +150,12 @@ mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
         "$project_dir/build/runtime/neptune-guest/dxgi.dll" \
         "$project_dir/build/runtime/neptune-guest/nptunix.dll" \
         "$project_dir/build/runtime/neptune-guest/nptunix.so" \
-        "$project_dir/build/runtime/neptune-smoke/neptune-smoke.exe"
+        "$project_dir/build/runtime/neptune-smoke/neptune-smoke.exe" \
+        "$project_dir/build/runtime/d3d11-smoke/d3d11-smoke.exe" \
+        "$project_dir/build/runtime/d3d11-smoke/d3d11-loop.exe"
     shasum -a 256 "$project_dir/build/runtime/device-smoke/input-smoke"
+    sed 's#  .*/#  proton/#' \
+        "$project_dir/build/runtime/proton-arm64/artifacts.lock"
 } >"$runtime_dir/artifacts.lock"
 
 shasum -a 256 "$guest_dir/runtime-root.ext4"

@@ -158,6 +158,10 @@ enum Command {
         /// Serial text that proves the requested boot stage was reached.
         #[arg(long, default_value = "ASTERION_DIRECT_BOOT_OK")]
         success_marker: String,
+
+        /// Keep servicing devices after the marker until the guest reaches PSCI `SYSTEM_OFF`.
+        #[arg(long, conflicts_with = "control")]
+        wait_for_poweroff: bool,
     },
 
     /// Exercise the crash-isolated renderer process contract.
@@ -267,6 +271,7 @@ fn main() -> Result<()> {
             memory_mib,
             cpus,
             success_marker,
+            wait_for_poweroff,
         } => {
             validate_file(&kernel, "kernel")?;
             validate_raw_arm64_kernel(&kernel)?;
@@ -304,6 +309,7 @@ fn main() -> Result<()> {
                 memory_bytes,
                 cpus,
                 success_marker,
+                wait_for_poweroff,
             })
         }
         Command::RendererSmoke {
@@ -350,6 +356,7 @@ struct DirectBootRequest {
     memory_bytes: u64,
     cpus: usize,
     success_marker: String,
+    wait_for_poweroff: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -380,6 +387,7 @@ fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
         boot.memory_bytes,
         boot.cpus,
         &boot.success_marker,
+        boot.wait_for_poweroff,
     );
     bail!("the direct Hypervisor.framework backend only runs on macOS")
 }

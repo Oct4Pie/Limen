@@ -34,3 +34,8 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = "warn"
 pedantic = "warn"
+
+
+[profile.release]
+# Optimize benchmarks while retaining enough symbols for targeted sampling.
+debug = 1

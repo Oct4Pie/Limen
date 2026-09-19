@@ -1,0 +1,57 @@
+#!/bin/sh
+# An opt-in upstream compatibility build; never overwrite official Proton DLLs.
+set -eu
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+source_dir="$project_dir/build/upstream/dxvk-compat"
+build_dir="$project_dir/build/build/dxvk-compat-arm64ec"
+output_dir="$project_dir/build/runtime/dxvk-compat"
+revision=9d6f54a1ade20d1d27dd421024717a636f3d8c68
+sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
+jobs=${ASTERION_BUILD_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*|0) echo 'invalid ASTERION_BUILD_JOBS' >&2; exit 2;; esac
+if test ! -d "$source_dir/.git"; then
+    mkdir -p "$source_dir"
+    git -C "$source_dir" init -q
+    git -C "$source_dir" remote add origin https://github.com/doitsujin/dxvk.git
+    git -C "$source_dir" fetch --depth 1 origin "$revision"
+    git -C "$source_dir" -c advice.detachedHead=false checkout --detach FETCH_HEAD
+fi
+test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
+git -C "$source_dir" submodule update --init --recursive --depth 1
+test -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)"
+stage_dir="$project_dir/build/build/dxvk-compat-source"
+mkdir -p "$build_dir" "$output_dir" "$stage_dir"
+rsync -a --exclude=.git "$source_dir/" "$stage_dir/"
+patch -d "$stage_dir" -p1 < "$project_dir/patches/dxvk/0001-libcxx-empty-key-tuple.patch"
+docker run --rm --platform linux/arm64 --cpus "$jobs" --memory 3g \
+    --env JOBS="$jobs" \
+    --volume "$stage_dir:/source:ro" \
+    --volume "$build_dir:/build" \
+    --volume "$project_dir/tools/dxvk-arm64ec.ini:/cross.ini:ro" \
+    "$sdk" sh -ec '
+        if test ! -f /build/build.ninja; then
+            meson setup /build /source --cross-file /cross.ini --buildtype release \
+                --wrap-mode=nodownload -Denable_d3d8=false -Denable_d3d9=false \
+                -Denable_d3d10=false -Denable_d3d11=true -Denable_dxgi=true
+        fi
+        ninja -C /build -j "$JOBS" src/d3d11/d3d11.dll src/dxgi/dxgi.dll
+    ' > "$output_dir/build.log" 2>&1 || {
+        tail -n 60 "$output_dir/build.log" >&2
+        exit 1
+    }
+for dll in d3d11 dxgi; do
+    file="$build_dir/src/$dll/$dll.dll"
+    /opt/homebrew/opt/llvm@15/bin/llvm-readobj --coff-load-config "$file" \
+        | grep -Eq 'CHPEMetadataPointer: 0x[1-9A-Fa-f][0-9A-Fa-f]*'
+    install -m 0644 "$file" "$output_dir/$dll.dll"
+done
+{
+    printf 'dxvk_version=2.6.2\ndxvk_revision=%s\nabi=arm64ec\nsdk=%s\n' "$revision" "$sdk"
+    printf 'status=experimental-depth-clip-fallback\n'
+    shasum -a 256 "$project_dir/tools/dxvk-arm64ec.ini" \
+        "$project_dir/patches/dxvk/0001-libcxx-empty-key-tuple.patch"
+    git -C "$source_dir" submodule status --recursive
+} > "$output_dir/build.lock"
+(cd "$output_dir" && shasum -a 256 d3d11.dll dxgi.dll > artifacts.sha256)
+cp "$source_dir/LICENSE" "$output_dir/LICENSE"
+cat "$output_dir/artifacts.sha256"

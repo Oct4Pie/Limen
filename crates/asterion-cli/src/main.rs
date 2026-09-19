@@ -277,8 +277,32 @@ fn metrics(command: MetricsCommand) -> Result<()> {
                     "frame time: p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms",
                     summary.p50_frame_ms, summary.p95_frame_ms, summary.p99_frame_ms
                 );
+                if let (Some(p50), Some(p95)) = (summary.p50_render_ms, summary.p95_render_ms) {
+                    println!("render time: p50 {p50:.2} ms, p95 {p95:.2} ms");
+                }
+                if let (Some(p50), Some(p95)) = (
+                    summary.p50_presentation_latency_ms,
+                    summary.p95_presentation_latency_ms,
+                ) {
+                    println!("presentation latency: p50 {p50:.2} ms, p95 {p95:.2} ms");
+                }
+                if let (Some(p50), Some(p95)) =
+                    (summary.p50_present_call_ms, summary.p95_present_call_ms)
+                {
+                    println!("Present call: p50 {p50:.2} ms, p95 {p95:.2} ms");
+                }
+                if let Some(cpu) = summary.average_host_cpu_percent {
+                    println!("host CPU: {cpu:.1}% average across VMM and renderer");
+                }
+                if let Some(bytes) = summary.peak_resident_memory_bytes {
+                    println!("peak resident memory: {bytes} bytes");
+                }
+                if let Some(watts) = summary.average_package_power_watts {
+                    println!("package power: {watts:.2} W average");
+                }
                 println!("long frames (>50 ms): {}", summary.long_frames_over_50_ms);
                 println!("dropped frames: {}", summary.dropped_frames);
+                println!("failures: {}", summary.failure_count);
             }
             Ok(())
         }

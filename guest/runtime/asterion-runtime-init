@@ -8,9 +8,11 @@ mount -o remount,rw /
 mountpoint -q /proc || mount -t proc proc /proc
 mountpoint -q /sys || mount -t sysfs sysfs /sys
 mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+exec > /dev/ttyAMA0 2>&1
 mkdir -p /dev/pts /run /tmp /var/cache/asterion/fex /var/lib/asterion
 mountpoint -q /dev/pts || mount -t devpts devpts /dev/pts
 mountpoint -q /run || mount -t tmpfs tmpfs /run
+mountpoint -q /tmp || mount -t tmpfs -o mode=1777,size=64m tmpfs /tmp
 
 echo "ASTERION_RUNTIME_ARCH:$(uname -m)"
 echo "ASTERION_RUNTIME_KERNEL:$(uname -r)"
@@ -19,6 +21,176 @@ file /usr/bin/FEX /opt/asterion/x86-rootfs/usr/lib/wine/wine64 2>/dev/null || tr
 /usr/bin/FEXGetConfig --version || true
 /usr/bin/FEXGetConfig --current-rootfs || true
 /usr/bin/FEXGetConfig --tso-emulation-info || true
+
+
+if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
+    export DISPLAY=:99
+    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+    export VN_DEBUG=wsi
+    mkdir -p /tmp/.X11-unix /var/log/asterion
+    chmod 1777 /tmp/.X11-unix
+    Xorg :99 -config /etc/X11/xorg.conf.d/20-asterion-gpu.conf \
+        -ac -nolisten tcp -noreset -novtswitch > /var/log/asterion/xorg.log 2>&1 &
+    display_pid=$!
+    display_ready=0
+    for _attempt in $(seq 1 20); do
+        if timeout -k 1 1 xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+            display_ready=1
+            break
+        fi
+        sleep 0.1
+    done
+    if test "$display_ready" != 1; then
+        cat /var/log/asterion/xorg.log
+        echo ASTERION_VULKAN_WINDOW_FAILED:display-unavailable
+        sync
+        /bin/busybox poweroff -f
+        exit 1
+    fi
+    echo ASTERION_VULKAN_WINDOW_X11_READY
+    if timeout -k 5 30 vkcube --wsi xcb --c 180 --width 640 --height 360; then
+        status=0
+        echo ASTERION_VULKAN_WINDOW_OK
+    else
+        status=$?
+        echo "ASTERION_VULKAN_WINDOW_FAILED:$status"
+        cat /var/log/asterion/xorg.log
+    fi
+    kill "$display_pid" 2>/dev/null || true
+    wait "$display_pid" 2>/dev/null || true
+    sync
+    if test "$status" = 0 && mount -o remount,ro /; then
+        echo ASTERION_RUNTIME_ROOT_READONLY
+        echo ASTERION_RUNTIME_COMPLETE
+    fi
+    /bin/busybox poweroff -f
+    exit "$status"
+fi
+if grep -Eqw 'asterion\.proton_(smoke|benchmark|window)=1' /proc/cmdline; then
+    proton=/opt/asterion/proton
+    workload_dir=/opt/asterion/workloads
+    dxvk_dll="$proton/files/lib/wine/dxvk/aarch64-windows/d3d11.dll"
+    if grep -qw asterion.dxvk_compat=1 /proc/cmdline; then
+        workload_dir=/opt/asterion/dxvk-compat
+        (cd "$workload_dir" && sha256sum -c artifacts.sha256)
+        dxvk_dll="$workload_dir/d3d11.dll"
+        echo ASTERION_DXVK_VARIANT:2.6.2-experimental-depth-clip-fallback
+    else
+        echo ASTERION_DXVK_VARIANT:proton-bundled
+    fi
+    set --
+    if grep -qw asterion.proton_window=1 /proc/cmdline; then
+        workload="$workload_dir/d3d11-window.exe"
+        success_marker=ASTERION_PROTON_WINDOW_OK
+        failure_marker=ASTERION_PROTON_WINDOW_FAILED
+        if grep -qw asterion.window_benchmark=1 /proc/cmdline; then
+            set -- --benchmark
+        else
+            set -- --self-test
+        fi
+    elif grep -qw asterion.proton_benchmark=1 /proc/cmdline; then
+        workload="$workload_dir/d3d11-loop.exe"
+        success_marker=ASTERION_PROTON_BENCHMARK_OK
+        failure_marker=ASTERION_PROTON_BENCHMARK_FAILED
+    else
+        workload="$workload_dir/d3d11-smoke.exe"
+        success_marker=ASTERION_PROTON_D3D11_OK
+        failure_marker=ASTERION_PROTON_D3D11_FAILED
+    fi
+    export STEAM_COMPAT_DATA_PATH=/var/lib/asterion/proton-prefix
+    export STEAM_COMPAT_CLIENT_INSTALL_PATH=/opt/asterion/steam-stub
+    mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" /root
+    export HOME=/root
+    export SteamAppId=480
+    export SteamGameId=480
+    export PROTON_USE_ARM64=1
+    export PROTON_LOG=1
+    export PROTON_LOG_DIR=/var/log/asterion
+    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+    export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
+    export XDG_CACHE_HOME=/var/cache/asterion
+    mkdir -p "$PROTON_LOG_DIR"
+    if grep -qw asterion.graphics_debug=1 /proc/cmdline; then
+        export VK_LOADER_DEBUG=all
+        export WINEDEBUG=-all,+timestamp,+pid,+tid,+vulkan,+win32u
+        export DXVK_LOG_LEVEL=debug
+        echo ASTERION_NATIVE_VULKAN_PROBE_BEGIN
+        timeout -k 3 20 python3 /opt/asterion/vulkan-probe.py ||
+            echo "ASTERION_NATIVE_VULKAN_PROBE_FAILED:$?"
+    fi
+
+    # Offscreen tests only need an X11 discovery session. The windowed test
+    # must use the real virtio-gpu/KMS device so Vulkan WSI presents into the
+    # scanout Asterion exports to its native macOS window.
+    export DISPLAY=:99
+    mkdir -p /tmp/.X11-unix
+    chmod 1777 /tmp/.X11-unix
+    if grep -qw asterion.proton_window=1 /proc/cmdline; then
+        display_log="$PROTON_LOG_DIR/xorg.log"
+        Xorg :99 -config /etc/X11/xorg.conf.d/20-asterion-gpu.conf \
+            -ac -nolisten tcp -noreset -novtswitch > "$display_log" 2>&1 &
+    else
+        display_log="$PROTON_LOG_DIR/xvfb.log"
+        Xvfb :99 -screen 0 1280x720x24 -nolisten tcp -noreset > "$display_log" 2>&1 &
+    fi
+    display_pid=$!
+    display_ready=0
+    for _attempt in $(seq 1 10); do
+        if timeout -k 1 1 xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+            display_ready=1
+            break
+        fi
+        sleep 0.1
+    done
+    if test "$display_ready" != 1; then
+        cat "$display_log"
+        echo "$failure_marker:display-unavailable"
+        sync
+        /bin/busybox poweroff -f
+        exit 1
+    fi
+    echo ASTERION_X11_READY:1
+
+    echo "ASTERION_PROTON_UNIX_WINE:$(file -b "$proton/files/bin-arm64/wine")"
+    echo "ASTERION_PROTON_WINDOWS_NTDLL:$(file -b "$proton/files/lib/wine/aarch64-windows/ntdll.dll")"
+    echo "ASTERION_PROTON_DXVK_D3D11:$(file -b "$dxvk_dll")"
+    echo "ASTERION_PROTON_DXVK_SHA256:$(sha256sum "$dxvk_dll" | cut -d' ' -f1)"
+    echo ASTERION_PROTON_DXVK_ABI:arm64ec-chpe
+    echo "ASTERION_PROTON_WORKLOAD:$(file -b "$workload")"
+    echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk
+
+    if timeout -k 5 60 /usr/bin/python3 "$proton/proton" prepareprefix &&
+       timeout -k 5 60 /usr/bin/python3 "$proton/proton" runinprefix "$workload" "$@"; then
+        # PROTON_LOG redirects workload stdout; forward measurements explicitly.
+        grep -E '^(d3d11-smoke |ASTERION_FRAME |ASTERION_D3D11_LOOP_|ASTERION_WINDOW_)' \
+            "$PROTON_LOG_DIR/steam-480.log"
+        WINEPREFIX="$STEAM_COMPAT_DATA_PATH/pfx" timeout -k 2 5 "$proton/files/bin-arm64/wineserver" -k || true
+        WINEPREFIX="$STEAM_COMPAT_DATA_PATH/pfx" timeout -k 2 5 "$proton/files/bin-arm64/wineserver" -w || true
+        kill "$display_pid" 2>/dev/null || true
+        wait "$display_pid" 2>/dev/null || true
+        echo "$success_marker"
+        sync
+        if mount -o remount,ro /; then
+            echo ASTERION_RUNTIME_ROOT_READONLY
+            echo ASTERION_RUNTIME_COMPLETE
+        else
+            echo "$failure_marker:root-remount-failed"
+        fi
+        /bin/busybox poweroff -f
+        exit 0
+    else
+        status=$?
+    fi
+    if test -f "$PROTON_LOG_DIR/steam-480.log"; then
+        echo ASTERION_PROTON_LOG_BEGIN
+        tail -n 200 "$PROTON_LOG_DIR/steam-480.log"
+        echo ASTERION_PROTON_LOG_END
+    fi
+    echo "$failure_marker:$status"
+    sync
+    /bin/busybox poweroff -f
+    exit "$status"
+fi
 
 if grep -qw asterion.device_smoke=1 /proc/cmdline; then
     if /opt/asterion/input-smoke &&
@@ -38,6 +210,7 @@ if grep -qw asterion.device_smoke=1 /proc/cmdline; then
         status=$?
     fi
     echo "ASTERION_DEVICE_SMOKE_FAILED:$status"
+    sync
     /bin/busybox poweroff -f
     exit "$status"
 fi
@@ -55,6 +228,7 @@ if /usr/bin/FEX /usr/lib/wine/wine64 \
 else
     status=$?
     echo "ASTERION_NEPTUNE_D3D11_FAILED:$status"
+    sync
     /bin/busybox poweroff -f
     exit "$status"
 fi

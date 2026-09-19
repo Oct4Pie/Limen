@@ -1,0 +1,130 @@
+#!/bin/sh
+# Build the virtualization-capable MoltenVK fork, without changing Homebrew.
+set -eu
+
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+source_dir="$project_dir/build/upstream/moltenvk-utm"
+output_dir="$project_dir/build/runtime/moltenvk"
+wrapper_dir="$project_dir/build/tools/moltenvk-arm64"
+revision=ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384
+depth_clip_patch="$project_dir/patches/moltenvk/0001-depth-clip-enable.patch"
+depth_clip_upstream_pr=5620bb7410b83dc6f0cc8688d98e66cfe6684460
+jobs=${ASTERION_BUILD_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
+export ASTERION_BUILD_JOBS="$jobs"
+
+checkout() {
+    directory=$1
+    repository=$2
+    commit=$3
+    if test ! -d "$directory/.git"; then
+        mkdir -p "$directory"
+        git -C "$directory" init -q
+        git -C "$directory" remote add origin "$repository"
+        git -C "$directory" fetch --depth 1 origin "$commit"
+        git -C "$directory" -c advice.detachedHead=false checkout --detach FETCH_HEAD
+    fi
+    test "$(git -C "$directory" rev-parse HEAD)" = "$commit" || {
+        echo "unexpected revision in $directory; refusing to reset it" >&2
+        exit 1
+    }
+    test -z "$(git -C "$directory" status --porcelain --untracked-files=no)" || {
+        echo "modified dependency source: $directory" >&2
+        exit 1
+    }
+}
+
+# A killed build may have left only Asterion's known patch applied. Remove it
+# before enforcing the clean pinned source boundary; any unrelated source edit
+# will still make checkout() fail closed.
+if test -d "$source_dir/.git" &&
+   git -C "$source_dir" apply --reverse --check "$depth_clip_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$depth_clip_patch"
+fi
+checkout "$source_dir" https://github.com/utmapp/MoltenVK.git "$revision"
+git -C "$source_dir" apply --check "$depth_clip_patch"
+git -C "$source_dir" apply "$depth_clip_patch"
+patch_applied=1
+cleanup_patch() {
+    if test "$patch_applied" = 1; then
+        git -C "$source_dir" apply --reverse "$depth_clip_patch" || true
+        patch_applied=0
+    fi
+}
+trap cleanup_patch EXIT HUP INT TERM
+
+mkdir -p "$output_dir" "$wrapper_dir"
+depth_clip_patch_sha256=$(shasum -a 256 "$depth_clip_patch" | awk '{print $1}')
+inputs=$(printf '%s\n' "$revision" "$depth_clip_upstream_pr" "$depth_clip_patch_sha256" "$(xcodebuild -version)" "$(xcrun --sdk macosx --show-sdk-version)" 'arm64 Release deployment=26.0'; shasum -a 256 "$0")
+if test -f "$output_dir/build.inputs" && test -f "$output_dir/libMoltenVK.dylib" &&
+   test "$(cat "$output_dir/build.inputs")" = "$inputs" &&
+   (cd "$output_dir" && shasum -a 256 -c artifacts.sha256 >/dev/null 2>&1); then
+    printf '%s\n' 'pinned ARM64 MoltenVK is already built'
+    exit 0
+fi
+
+# Pre-fetch shallow, pinned dependencies. fetchDependencies will then reuse
+# these repositories, rather than cloning their entire histories.
+while IFS='|' read -r name repository path; do
+    commit=$(cat "$source_dir/ExternalRevisions/${name}_repo_revision")
+    checkout "$source_dir/External/$path" "$repository" "$commit"
+done <<'DEPS'
+cereal|https://github.com/USCiLab/cereal.git|cereal
+Vulkan-Headers|https://github.com/KhronosGroup/Vulkan-Headers.git|Vulkan-Headers
+SPIRV-Cross|https://github.com/utmapp/SPIRV-Cross.git|SPIRV-Cross
+SPIRV-Tools|https://github.com/KhronosGroup/SPIRV-Tools.git|SPIRV-Tools
+SPIRV-Headers|https://github.com/KhronosGroup/SPIRV-Headers.git|SPIRV-Tools/external/spirv-headers
+Vulkan-Tools|https://github.com/KhronosGroup/Vulkan-Tools.git|Vulkan-Tools
+Volk|https://github.com/zeux/Volk.git|Volk
+DEPS
+
+# Upstream invokes xcodebuild recursively. Scope this wrapper to this build;
+# do not change global Xcode preferences or allow automatic host-wide jobs.
+cat > "$wrapper_dir/xcodebuild" <<'WRAPPER'
+#!/bin/sh
+for argument do
+    case "$argument" in
+        -create-xcframework|-version|-showsdks) exec /usr/bin/xcodebuild "$@" ;;
+    esac
+done
+exec /usr/bin/xcodebuild -jobs "${ASTERION_BUILD_JOBS:-2}" "$@" \
+    ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
+    MACOSX_DEPLOYMENT_TARGET=26.0 COMPILER_INDEX_STORE_ENABLE=NO
+WRAPPER
+chmod 0755 "$wrapper_dir/xcodebuild"
+(
+    cd "$source_dir"
+    export PATH="$wrapper_dir:$PATH"
+    ./fetchDependencies --macos --keep-cache --no-parallel-build
+    xcodebuild build -project MoltenVKPackaging.xcodeproj \
+        -scheme 'MoltenVK Package (macOS only)' -configuration Release \
+        -sdk macosx -arch arm64
+) > "$output_dir/build.log" 2>&1 || {
+    tail -n 70 "$output_dir/build.log" >&2
+    exit 1
+}
+
+artifact="$source_dir/Package/Release/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
+test "$(lipo -archs "$artifact")" = arm64 || {
+    echo 'MoltenVK is not ARM64-only' >&2
+    exit 1
+}
+install -m 0755 "$artifact" "$output_dir/libMoltenVK.dylib"
+install_name_tool -id '@rpath/libMoltenVK.dylib' "$output_dir/libMoltenVK.dylib"
+codesign --force --sign - "$output_dir/libMoltenVK.dylib"
+cp "$source_dir/LICENSE" "$output_dir/LICENSE"
+{
+    printf 'moltenvk_revision=%s\n' "$revision"
+    printf 'depth_clip_upstream_pr=%s\ndepth_clip_patch_sha256=%s\n' "$depth_clip_upstream_pr" "$depth_clip_patch_sha256"
+    printf 'architecture=arm64\nconfiguration=Release\nminimum_macos=26.0\n'
+    for pin in "$source_dir"/ExternalRevisions/*_repo_revision; do
+        printf '%s=%s\n' "$(basename "$pin")" "$(cat "$pin")"
+    done
+    xcodebuild -version
+    xcrun --sdk macosx --show-sdk-version
+} > "$output_dir/build.lock"
+(cd "$output_dir" && shasum -a 256 libMoltenVK.dylib > artifacts.sha256)
+printf '%s\n' "$inputs" > "$output_dir/build.inputs"
+otool -L "$output_dir/libMoltenVK.dylib" > "$output_dir/linked-libraries.txt"
+file "$output_dir/libMoltenVK.dylib"
+cat "$output_dir/artifacts.sha256"

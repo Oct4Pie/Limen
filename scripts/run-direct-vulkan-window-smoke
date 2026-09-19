@@ -1,0 +1,60 @@
+#!/bin/sh
+# Validate native ARM64 Vulkan WSI through Xorg/DRI3/VirGL + Venus without rebuilding artifacts.
+set -eu
+
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+kernel="$project_dir/build/boot/linux-6.18.52-4k/Image"
+initrd="$project_dir/build/boot/alpine-3.24.2/initramfs-asterion"
+source_disk="$project_dir/build/guest/runtime-root.ext4"
+binary="$project_dir/target/release/asterion-vmm"
+renderer_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
+server="$renderer_dir/server/virgl_render_server"
+lib_dir="$renderer_dir/src"
+log_dir="$project_dir/build/results/vulkan-window-smoke"
+
+for artifact in \
+    "$kernel" \
+    "$initrd" \
+    "$source_disk" \
+    "$binary" \
+    "$server" \
+    "$project_dir/build/runtime/moltenvk/libMoltenVK.dylib" \
+    "$project_dir/build/runtime/epoxy-angle/lib/libepoxy.0.dylib" \
+    "$project_dir/build/runtime/angle/lib/libEGL.dylib" \
+    "$project_dir/build/runtime/angle/lib/libGLESv2.dylib"; do
+    test -s "$artifact" || {
+        printf '%s\n' "missing prepared artifact: $artifact" >&2
+        printf '%s\n' 'run scripts/prepare-proton-validation --build-runtime first' >&2
+        exit 1
+    }
+done
+
+rm -rf "$log_dir"
+mkdir -p "$log_dir"
+disk="$log_dir/runtime.ext4"
+cp -c "$source_disk" "$disk" 2>/dev/null || cp "$source_disk" "$disk"
+
+VIRGL_VULKAN_LIBRARY="$project_dir/build/runtime/moltenvk/libMoltenVK.dylib" \
+RENDER_SERVER_EXEC_PATH="$server" \
+DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runtime/epoxy-angle/lib:$project_dir/build/runtime/moltenvk:$lib_dir:/opt/homebrew/lib" \
+    python3 "$project_dir/tools/run_bounded.py" \
+        --timeout 60 \
+        --log "$log_dir/run.log" \
+        -- "$binary" hvf-boot \
+            --kernel "$kernel" \
+            --initrd "$initrd" \
+            --disk "$disk" \
+            --gpu --graphics --display \
+            --cpus 4 --memory-mib 4096 \
+            --command-line 'console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.vulkan_window=1' \
+            --success-marker ASTERION_RUNTIME_COMPLETE \
+            --wait-for-poweroff
+
+grep -q '^ASTERION_VULKAN_WINDOW_X11_READY' "$log_dir/run.log"
+grep -q '^ASTERION_VULKAN_WINDOW_OK' "$log_dir/run.log"
+grep -q '^ASTERION_RUNTIME_COMPLETE' "$log_dir/run.log"
+if grep -q 'gpu command end: command=0x104.*success=false' "$log_dir/run.log"; then
+    printf '%s\n' 'native Vulkan WSI emitted a failed RESOURCE_FLUSH' >&2
+    exit 1
+fi
+printf '%s\n' 'native ARM64 Vulkan X11/DRI3/Venus window smoke passed'

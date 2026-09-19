@@ -226,6 +226,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         &mut control,
         &mut serial,
         request.display,
+        request.wait_for_poweroff,
     )?;
     let report = BootReport {
         vcpu_id: boot_vcpu_id,
@@ -385,6 +386,7 @@ fn query_size(operation: &str, query: unsafe extern "C" fn(*mut usize) -> i32) -
 struct SerialOutput {
     bytes: Vec<u8>,
     marker: Vec<u8>,
+    goal_reached: bool,
 }
 
 impl SerialOutput {
@@ -392,6 +394,7 @@ impl SerialOutput {
         Self {
             bytes: Vec::new(),
             marker: marker.as_bytes().to_vec(),
+            goal_reached: false,
         }
     }
 
@@ -399,7 +402,9 @@ impl SerialOutput {
         io::stdout().write_all(&[byte])?;
         io::stdout().flush()?;
         self.bytes.push(byte);
-        Ok(self.bytes.ends_with(&self.marker))
+        let matched = self.bytes.ends_with(&self.marker);
+        self.goal_reached |= matched;
+        Ok(matched)
     }
 
     fn contains(&self, needle: &[u8]) -> bool {
@@ -650,6 +655,7 @@ fn run_vcpus(
     control: &mut Option<DirectControl>,
     serial: &mut SerialOutput,
     display: bool,
+    wait_for_poweroff: bool,
 ) -> Result<(u64, &'static str)> {
     let stopping = Arc::new(AtomicBool::new(false));
     let live_ids = Arc::new(Mutex::new(Vec::with_capacity(cpu_count)));
@@ -757,6 +763,14 @@ fn run_vcpus(
                                 arguments,
                             },
                     } => {
+                        if accepts_workload_poweroff(
+                            function,
+                            wait_for_poweroff,
+                            serial.goal_reached,
+                        ) {
+                            completion = Some("workload completed and guest powered off");
+                            continue;
+                        }
                         completion = handle_psci(
                             index,
                             function,
@@ -794,7 +808,7 @@ fn run_vcpus(
                                 advance_pc: true,
                             })
                             .with_context(|| format!("could not resume vCPU {index}"))?;
-                        if result.marker_seen && control.is_none() {
+                        if result.marker_seen && control.is_none() && !wait_for_poweroff {
                             completion = Some("serial boot marker observed");
                         }
                     }
@@ -1074,6 +1088,11 @@ fn handle_sysreg(vcpu: &VirtualCpu, syndrome: u64) -> Result<()> {
 
     let pc = vcpu.get_reg(HV_REG_PC)?;
     vcpu.set_reg(HV_REG_PC, pc + 4)
+}
+
+fn accepts_workload_poweroff(function: u64, wait_for_poweroff: bool, goal_reached: bool) -> bool {
+    const PSCI_SYSTEM_OFF: u64 = 0x8400_0008;
+    function == PSCI_SYSTEM_OFF && wait_for_poweroff && goal_reached
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1369,8 +1388,17 @@ fn mmio_target_register(syndrome: u64) -> Result<u32> {
 fn mmio_write_value(vcpu: &VirtualCpu, syndrome: u64) -> Result<Option<u64>> {
     let register = mmio_target_register(syndrome)?;
     (((syndrome >> 6) & 1) != 0)
-        .then(|| read_gpr(vcpu, register))
+        .then(|| read_gpr(vcpu, register).map(|value| truncate_mmio_write_value(value, syndrome)))
         .transpose()
+}
+
+fn truncate_mmio_write_value(value: u64, syndrome: u64) -> u64 {
+    let bytes = 1_u32 << ((syndrome >> 22) & 0x3);
+    if bytes == 8 {
+        value
+    } else {
+        value & ((1_u64 << (bytes * 8)) - 1)
+    }
 }
 
 fn validate_redistributors(redistributors: &[Option<u64>]) -> Result<()> {
@@ -1887,6 +1915,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workload_poweroff_requires_success_and_never_accepts_reset() {
+        assert!(accepts_workload_poweroff(0x8400_0008, true, true));
+        assert!(!accepts_workload_poweroff(0x8400_0008, true, false));
+        assert!(!accepts_workload_poweroff(0x8400_0008, false, true));
+        assert!(!accepts_workload_poweroff(0x8400_0009, true, true));
+    }
+
+    #[test]
     fn guest_ram_base_is_page_aligned() {
         assert_eq!(GUEST_RAM_BASE % 16_384, 0);
     }
@@ -1921,5 +1957,14 @@ mod tests {
         assert_eq!(affinity_index(3, 4), Some(3));
         assert_eq!(affinity_index(4, 4), None);
         assert_eq!(affinity_index(0x100, 4), None);
+    }
+
+    #[test]
+    fn truncates_mmio_store_registers_to_the_access_width() {
+        let value = 0xfeed_face_dead_beef;
+        assert_eq!(truncate_mmio_write_value(value, 0 << 22), 0xef);
+        assert_eq!(truncate_mmio_write_value(value, 1 << 22), 0xbeef);
+        assert_eq!(truncate_mmio_write_value(value, 2 << 22), 0xdead_beef);
+        assert_eq!(truncate_mmio_write_value(value, 3 << 22), value);
     }
 }

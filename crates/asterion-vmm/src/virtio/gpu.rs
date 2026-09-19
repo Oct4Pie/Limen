@@ -13,7 +13,9 @@ use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTran
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use super::mmio::SharedMemoryRegion;
 #[cfg(all(target_os = "macos", feature = "venus"))]
-use crate::virgl::{GuestIovec, MetalScanoutHandle, VirglRenderer};
+use crate::virgl::{
+    GuestIovec, MetalScanoutHandle, RendererResource3d, RendererTransfer3d, VirglRenderer,
+};
 
 const DEVICE_ID: u32 = 16;
 const CONTROL_QUEUE: u16 = 0;
@@ -55,6 +57,12 @@ const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
 #[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_TRANSFER_TO_HOST_3D: u32 = 0x0205;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
+#[cfg(all(target_os = "macos", feature = "venus"))]
 const CMD_SUBMIT_3D: u32 = 0x0207;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const CMD_RESOURCE_MAP_BLOB: u32 = 0x0208;
@@ -90,6 +98,10 @@ const FEATURE_VIRGL: u64 = 1;
 const FEATURE_RESOURCE_BLOB: u64 = 1 << 3;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const FEATURE_CONTEXT_INIT: u64 = 1 << 4;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CAPSET_VIRGL: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CAPSET_VIRGL2: u32 = 2;
 #[cfg(any(test, all(target_os = "macos", feature = "venus")))]
 const CAPSET_VENUS: u32 = 4;
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -107,9 +119,12 @@ const BLOB_FLAGS_VALID: u32 = 0x7;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const HOST_VISIBLE_REGION_ID: u32 = 1;
 #[cfg(all(target_os = "macos", feature = "venus"))]
-const HOST_VISIBLE_START: u64 = 0x1000_0000;
+// Keep the sparse host-visible aperture well above normal guest RAM and large
+// enough for modern Vulkan/D3D upload heaps. This reserves guest physical
+// address space only; individual renderer blobs are mapped on demand.
+const HOST_VISIBLE_START: u64 = 0xE_0000_0000;
 #[cfg(all(target_os = "macos", feature = "venus"))]
-const HOST_VISIBLE_LENGTH: u64 = 256 * 1024 * 1024;
+const HOST_VISIBLE_LENGTH: u64 = 4 * 1024 * 1024 * 1024;
 const SUPPORTED_FORMATS: [u32; 8] = [1, 2, 3, 4, 67, 68, 121, 134];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,6 +306,8 @@ struct GraphicsState {
     contexts: BTreeSet<u32>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     resources: BTreeMap<u32, BlobResource>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    classic_resources: BTreeMap<u32, ClassicResource>,
 }
 
 struct GraphicsCapset {
@@ -307,6 +324,29 @@ struct BlobResource {
     blob_memory: u32,
     backing: Vec<MemoryEntry>,
     mapping: Option<BlobMapping>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct ClassicResource {
+    width: u32,
+    height: u32,
+    backing: Vec<MemoryEntry>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+impl ClassicResource {
+    fn rectangle_is_valid(&self, rectangle: Rectangle) -> bool {
+        rectangle.width != 0
+            && rectangle.height != 0
+            && rectangle
+                .x
+                .checked_add(rectangle.width)
+                .is_some_and(|right| right <= self.width)
+            && rectangle
+                .y
+                .checked_add(rectangle.height)
+                .is_some_and(|bottom| bottom <= self.height)
+    }
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -364,8 +404,13 @@ impl GpuDevice {
     #[cfg(all(target_os = "macos", feature = "venus"))]
     pub(crate) fn new_graphics_with_frame_sink(frame_sink: Box<dyn FrameSink>) -> Result<Self> {
         let renderer = VirglRenderer::initialize()?;
-        let mut capsets = Vec::with_capacity(2);
-        for (id, name) in [(CAPSET_VENUS, "Venus"), (CAPSET_NEPTUNE, "Neptune")] {
+        let mut capsets = Vec::with_capacity(4);
+        for (id, name) in [
+            (CAPSET_VIRGL, "VirGL"),
+            (CAPSET_VIRGL2, "VirGL2"),
+            (CAPSET_VENUS, "Venus"),
+            (CAPSET_NEPTUNE, "Neptune"),
+        ] {
             let (version, capset) = VirglRenderer::capset(id, name)?;
             eprintln!(
                 "virtio-gpu {name} enabled: capset version {version}, {} bytes",
@@ -394,6 +439,7 @@ impl GpuDevice {
             renderer,
             contexts: BTreeSet::new(),
             resources: BTreeMap::new(),
+            classic_resources: BTreeMap::new(),
         });
         Ok(device)
     }
@@ -541,9 +587,21 @@ impl GpuDevice {
         memory: &mut impl GuestAddressSpace,
         request: &[u8],
     ) -> Vec<u8> {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let Ok((command, header)) = parse_header(request) else {
             return response_header(RESP_ERR_UNSPEC, None);
         };
+        let trace = *TRACE.get_or_init(|| std::env::var_os("ASTERION_GRAPHICS_TRACE").is_some());
+        let started = Instant::now();
+        if trace {
+            eprintln!(
+                "gpu command begin: command={command:#x}, context={}, fence={}, flags={:#x}, bytes={}",
+                header.context_id,
+                header.fence_id,
+                header.flags,
+                request.len()
+            );
+        }
         #[allow(unused_mut)]
         let mut response_type = if queue_index == CURSOR_QUEUE {
             CommandResponse::Header(self.cursor_command(command, request))
@@ -559,6 +617,15 @@ impl GpuDevice {
         {
             eprintln!("virtio-gpu renderer fence failed: {error:#}");
             response_type = CommandResponse::Header(RESP_ERR_UNSPEC);
+        }
+        if trace {
+            eprintln!(
+                "gpu command end: command={command:#x}, context={}, fence={}, elapsed_us={}, success={}",
+                header.context_id,
+                header.fence_id,
+                started.elapsed().as_micros(),
+                response_type.is_success()
+            );
         }
         match response_type {
             CommandResponse::Header(kind) => response_header(kind, Some(header)),
@@ -589,7 +656,7 @@ impl GpuDevice {
             CMD_SET_SCANOUT => self.set_scanout(request),
             CMD_RESOURCE_FLUSH => self.flush_resource(memory, request),
             CMD_TRANSFER_TO_HOST_2D => self.transfer_to_host(memory, request),
-            CMD_RESOURCE_ATTACH_BACKING => self.attach_backing(request),
+            CMD_RESOURCE_ATTACH_BACKING => self.attach_backing(memory, request),
             CMD_RESOURCE_DETACH_BACKING => self.detach_backing(request),
             CMD_GET_CAPSET_INFO => {
                 return self.capset_info(request);
@@ -609,6 +676,12 @@ impl GpuDevice {
             CMD_CTX_ATTACH_RESOURCE => self.context_resource(request, true),
             #[cfg(all(target_os = "macos", feature = "venus"))]
             CMD_CTX_DETACH_RESOURCE => self.context_resource(request, false),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_RESOURCE_CREATE_3D => self.create_resource_3d(request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_TRANSFER_TO_HOST_3D => self.transfer_3d(request, false),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_TRANSFER_FROM_HOST_3D => self.transfer_3d(request, true),
             #[cfg(all(target_os = "macos", feature = "venus"))]
             CMD_SUBMIT_3D => self.submit_3d(request),
             #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -685,7 +758,10 @@ impl GpuDevice {
         };
         if context_id == 0
             || name_length > 64
-            || !matches!(context_flags & 0xff, CAPSET_VENUS | CAPSET_NEPTUNE)
+            || !matches!(
+                context_flags & 0xff,
+                0 | CAPSET_VIRGL | CAPSET_VIRGL2 | CAPSET_VENUS | CAPSET_NEPTUNE
+            )
             || self
                 .graphics
                 .as_ref()
@@ -695,9 +771,15 @@ impl GpuDevice {
         }
         let name = &request[32..32 + name_length];
         let graphics = self.graphics.as_mut().expect("validated graphics state");
+        let requested_capset = context_flags & 0xff;
+        let renderer_flags = if requested_capset == 0 {
+            (context_flags & !0xff) | CAPSET_VIRGL2
+        } else {
+            context_flags
+        };
         if let Err(error) = graphics
             .renderer
-            .create_context(context_id, context_flags, name)
+            .create_context(context_id, renderer_flags, name)
         {
             eprintln!("virtio-gpu could not create accelerated context {context_id}: {error:#}");
             return RESP_ERR_UNSPEC;
@@ -733,7 +815,9 @@ impl GpuDevice {
         if !graphics.contexts.contains(&context_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
-        if !graphics.resources.contains_key(&resource_id) {
+        if !graphics.resources.contains_key(&resource_id)
+            && !graphics.classic_resources.contains_key(&resource_id)
+        {
             return RESP_ERR_INVALID_RESOURCE_ID;
         }
         let result = if attach {
@@ -743,6 +827,156 @@ impl GpuDevice {
         };
         if let Err(error) = result {
             eprintln!("virtio-gpu accelerated context/resource operation failed: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn create_resource_3d(&mut self, request: &[u8]) -> u32 {
+        if request.len() < 72 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let (
+            Some(resource_id),
+            Some(target),
+            Some(format),
+            Some(bind),
+            Some(width),
+            Some(height),
+            Some(depth),
+            Some(array_size),
+            Some(last_level),
+            Some(samples),
+            Some(flags),
+        ) = (
+            get_u32(request, 24),
+            get_u32(request, 28),
+            get_u32(request, 32),
+            get_u32(request, 36),
+            get_u32(request, 40),
+            get_u32(request, 44),
+            get_u32(request, 48),
+            get_u32(request, 52),
+            get_u32(request, 56),
+            get_u32(request, 60),
+            get_u32(request, 64),
+        )
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(graphics) = self.graphics.as_mut() else {
+            return RESP_ERR_UNSPEC;
+        };
+        if resource_id == 0
+            || width == 0
+            || height == 0
+            || depth == 0
+            || self.resources.contains_key(&resource_id)
+            || graphics.resources.contains_key(&resource_id)
+            || graphics.classic_resources.contains_key(&resource_id)
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let info = RendererResource3d {
+            target,
+            format,
+            bind,
+            width,
+            height,
+            depth,
+            array_size,
+            last_level,
+            samples,
+            flags,
+        };
+        if let Err(error) = graphics.renderer.create_resource_3d(resource_id, info) {
+            eprintln!("virtio-gpu could not create classic 3D resource {resource_id}: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        graphics.classic_resources.insert(
+            resource_id,
+            ClassicResource {
+                width,
+                height,
+                backing: Vec::new(),
+            },
+        );
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn transfer_3d(&mut self, request: &[u8], read: bool) -> u32 {
+        if request.len() < 72 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let Some(context_id) = get_u32(request, 16) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let (
+            Some(x),
+            Some(y),
+            Some(z),
+            Some(width),
+            Some(height),
+            Some(depth),
+            Some(offset),
+            Some(resource_id),
+            Some(level),
+            Some(stride),
+            Some(layer_stride),
+        ) = (
+            get_u32(request, 24),
+            get_u32(request, 28),
+            get_u32(request, 32),
+            get_u32(request, 36),
+            get_u32(request, 40),
+            get_u32(request, 44),
+            get_u64(request, 48),
+            get_u32(request, 56),
+            get_u32(request, 60),
+            get_u32(request, 64),
+            get_u32(request, 68),
+        )
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(graphics) = self.graphics.as_ref() else {
+            return RESP_ERR_UNSPEC;
+        };
+        if !graphics.classic_resources.contains_key(&resource_id)
+            || (context_id != 0 && !graphics.contexts.contains(&context_id))
+            || width == 0
+            || height == 0
+            || depth == 0
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let transfer = RendererTransfer3d {
+            x,
+            y,
+            z,
+            width,
+            height,
+            depth,
+            level,
+            stride,
+            layer_stride,
+            offset,
+        };
+        let result = if read {
+            graphics
+                .renderer
+                .transfer_from_host_3d(context_id, resource_id, transfer)
+        } else {
+            graphics
+                .renderer
+                .transfer_to_host_3d(context_id, resource_id, transfer)
+        };
+        if let Err(error) = result {
+            eprintln!(
+                "virtio-gpu classic 3D transfer failed: resource={resource_id}, context={context_id}, read={read}: {error:#}"
+            );
             return RESP_ERR_UNSPEC;
         }
         RESP_OK_NODATA
@@ -823,6 +1057,10 @@ impl GpuDevice {
             || (blob_memory == BLOB_MEMORY_HOST_3D && entry_count != 0)
             || (blob_memory != BLOB_MEMORY_HOST_3D && entry_count == 0)
             || self.resources.contains_key(&resource_id)
+            || self
+                .graphics
+                .as_ref()
+                .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
         {
             return RESP_ERR_INVALID_PARAMETER;
         }
@@ -1281,6 +1519,7 @@ impl GpuDevice {
         }
         graphics.renderer.reset();
         graphics.resources.clear();
+        graphics.classic_resources.clear();
         graphics.contexts.clear();
         Ok(())
     }
@@ -1338,6 +1577,29 @@ impl GpuDevice {
         {
             return self.unref_blob(memory, resource_id);
         }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
+        {
+            let was_scanout = self
+                .scanout
+                .is_some_and(|scanout| scanout.resource_id == resource_id);
+            {
+                let graphics = self.graphics.as_mut().expect("validated graphics state");
+                graphics.classic_resources.remove(&resource_id);
+                graphics.renderer.unref_resource(resource_id);
+            }
+            if was_scanout {
+                self.scanout = None;
+                if let Err(error) = self.frame_sink.clear() {
+                    eprintln!("virtio-gpu could not clear released classic 3D scanout: {error:#}");
+                    return RESP_ERR_UNSPEC;
+                }
+            }
+            return RESP_OK_NODATA;
+        }
         if self.resources.remove(&resource_id).is_none() {
             return RESP_ERR_INVALID_RESOURCE_ID;
         }
@@ -1353,7 +1615,9 @@ impl GpuDevice {
         RESP_OK_NODATA
     }
 
-    fn attach_backing(&mut self, request: &[u8]) -> u32 {
+    fn attach_backing(&mut self, memory: &impl GuestAddressSpace, request: &[u8]) -> u32 {
+        #[cfg(not(all(target_os = "macos", feature = "venus")))]
+        let _ = memory;
         let (Some(resource_id), Some(entry_count)) = (get_u32(request, 24), get_u32(request, 28))
         else {
             return RESP_ERR_INVALID_PARAMETER;
@@ -1373,12 +1637,7 @@ impl GpuDevice {
         if request.len() < expected {
             return RESP_ERR_INVALID_PARAMETER;
         }
-        let Some(resource) = self.resources.get_mut(&resource_id) else {
-            return RESP_ERR_INVALID_RESOURCE_ID;
-        };
-        if !resource.backing.is_empty() {
-            return RESP_ERR_INVALID_PARAMETER;
-        }
+
         let mut entries = Vec::with_capacity(entry_count);
         let mut total = 0_u64;
         for index in 0..entry_count {
@@ -1397,7 +1656,46 @@ impl GpuDevice {
             total = next_total;
             entries.push(MemoryEntry { address, length });
         }
-        if total < resource.byte_len() as u64 {
+
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
+        {
+            let graphics = self.graphics.as_mut().expect("validated graphics state");
+            let resource = graphics
+                .classic_resources
+                .get_mut(&resource_id)
+                .expect("validated classic resource");
+            if !resource.backing.is_empty() {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            let mut iovecs = Vec::with_capacity(entries.len());
+            for entry in &entries {
+                let Ok(length) = usize::try_from(entry.length) else {
+                    return RESP_ERR_INVALID_PARAMETER;
+                };
+                let Ok(host_address) = memory.host_address(entry.address, length) else {
+                    return RESP_ERR_INVALID_PARAMETER;
+                };
+                iovecs.push(GuestIovec {
+                    host_address,
+                    length,
+                });
+            }
+            if let Err(error) = graphics.renderer.attach_backing(resource_id, &iovecs) {
+                eprintln!("virtio-gpu could not attach classic 3D backing: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+            resource.backing = entries;
+            return RESP_OK_NODATA;
+        }
+
+        let Some(resource) = self.resources.get_mut(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if !resource.backing.is_empty() || total < resource.byte_len() as u64 {
             return RESP_ERR_INVALID_PARAMETER;
         }
         resource.backing = entries;
@@ -1408,6 +1706,27 @@ impl GpuDevice {
         let Some(resource_id) = get_u32(request, 24) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
+        {
+            let graphics = self.graphics.as_mut().expect("validated graphics state");
+            let resource = graphics
+                .classic_resources
+                .get_mut(&resource_id)
+                .expect("validated classic resource");
+            if resource.backing.is_empty() {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            if let Err(error) = graphics.renderer.detach_backing(resource_id) {
+                eprintln!("virtio-gpu could not detach classic 3D backing: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+            resource.backing.clear();
+            return RESP_OK_NODATA;
+        }
         let Some(resource) = self.resources.get_mut(&resource_id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
@@ -1489,6 +1808,27 @@ impl GpuDevice {
             eprintln!("virtio-gpu cleared scanout");
             return RESP_OK_NODATA;
         }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if let Some(resource) = self
+            .graphics
+            .as_ref()
+            .and_then(|graphics| graphics.classic_resources.get(&resource_id))
+        {
+            if !resource.rectangle_is_valid(rectangle) {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            self.scanout = Some(Scanout {
+                resource_id,
+                rectangle,
+            });
+            self.blob_scanout = None;
+            eprintln!(
+                "virtio-gpu selected classic 3D scanout: resource={resource_id}, {}x{}+{},{}",
+                rectangle.width, rectangle.height, rectangle.x, rectangle.y
+            );
+            return RESP_OK_NODATA;
+        }
+
         let Some(resource) = self.resources.get(&resource_id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
@@ -1504,6 +1844,94 @@ impl GpuDevice {
             self.blob_scanout = None;
         }
         RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn flush_classic_resource(&mut self, rectangle: Rectangle, resource_id: u32) -> u32 {
+        let Some(scanout) = self
+            .scanout
+            .filter(|scanout| scanout.resource_id == resource_id)
+        else {
+            // Off-screen DRI3 pixmaps are flushed routinely. They only need
+            // host presentation after KMS selects them as the active scanout.
+            return RESP_OK_NODATA;
+        };
+
+        let texture = {
+            let Some(graphics) = self.graphics.as_ref() else {
+                return RESP_ERR_INVALID_RESOURCE_ID;
+            };
+            let Some(resource) = graphics.classic_resources.get(&resource_id) else {
+                return RESP_ERR_INVALID_RESOURCE_ID;
+            };
+            if !resource.rectangle_is_valid(rectangle) {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            match graphics.renderer.native_texture(resource_id) {
+                Ok(texture) => texture,
+                Err(error) => {
+                    eprintln!(
+                        "virtio-gpu could not acquire classic 3D Metal scanout resource={resource_id}: {error:#}"
+                    );
+                    return RESP_ERR_UNSPEC;
+                }
+            }
+        };
+
+        let source_right = scanout.rectangle.x.checked_add(scanout.rectangle.width);
+        let source_bottom = scanout.rectangle.y.checked_add(scanout.rectangle.height);
+        if source_right.is_none_or(|right| right > texture.width)
+            || source_bottom.is_none_or(|bottom| bottom > texture.height)
+        {
+            eprintln!(
+                "virtio-gpu classic scanout exceeds native texture: resource={resource_id}, texture={}x{}, source={}x{}+{},{}",
+                texture.width,
+                texture.height,
+                scanout.rectangle.width,
+                scanout.rectangle.height,
+                scanout.rectangle.x,
+                scanout.rectangle.y
+            );
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+
+        let started = Instant::now();
+        self.last_frame_checksum = None;
+        match self.frame_sink.present_metal(MetalFrame {
+            texture: texture.handle,
+            width: texture.width,
+            height: texture.height,
+            source: scanout.rectangle.into(),
+            flush_received_at: started,
+        }) {
+            Ok(receipt) => {
+                self.flush_count = self.flush_count.saturating_add(1);
+                if receipt.frame_number <= 2 {
+                    eprintln!(
+                        "virtio-gpu presented classic 3D frame {}: resource={resource_id}, texture={}x{}, enqueue_us={}, sink_clock_us={}",
+                        receipt.frame_number,
+                        texture.width,
+                        texture.height,
+                        started.elapsed().as_micros(),
+                        receipt.enqueued_after.as_micros()
+                    );
+                }
+                RESP_OK_NODATA
+            }
+            Err(error) => {
+                eprintln!(
+                    "virtio-gpu classic 3D Metal presentation failed resource={resource_id}: {error:#}"
+                );
+                RESP_ERR_UNSPEC
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn has_classic_resource(&self, resource_id: u32) -> bool {
+        self.graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
     }
 
     #[allow(unused_variables)]
@@ -1528,6 +1956,10 @@ impl GpuDevice {
             .is_some_and(|graphics| graphics.resources.contains_key(&resource_id))
         {
             return self.flush_blob(memory, request, resource_id);
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self.has_classic_resource(resource_id) {
+            return self.flush_classic_resource(rectangle, resource_id);
         }
         let Some(resource) = self.resources.get(&resource_id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
@@ -1668,13 +2100,12 @@ enum CommandResponse {
 }
 
 impl CommandResponse {
-    #[cfg(all(target_os = "macos", feature = "venus"))]
     fn is_success(&self) -> bool {
         match self {
-            Self::Header(kind) => (RESP_OK_NODATA..=RESP_OK_MAP_INFO).contains(kind),
-            Self::DisplayInfo | Self::CapsetInfo { .. } | Self::Capset(_) | Self::MapInfo(_) => {
-                true
-            }
+            Self::Header(kind) => *kind == RESP_OK_NODATA,
+            Self::DisplayInfo | Self::CapsetInfo { .. } | Self::Capset(_) => true,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            Self::MapInfo(_) => true,
         }
     }
 }

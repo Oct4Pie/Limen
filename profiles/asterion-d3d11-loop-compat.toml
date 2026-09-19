@@ -1,0 +1,34 @@
+# Experimental upstream DXVK 2.6.2 ARM64EC. Depth-clip fallback is not exact.
+schema_version = 1
+id = "asterion-d3d11-loop-compat"
+
+[game]
+name = "Asterion sustained D3D11 loop"
+store = "local"
+executable = "/opt/asterion/dxvk-compat/d3d11-loop.exe"
+branch = "source-pinned"
+
+[runtime]
+bundle = "asterion-runtime-2026-09"
+proton = "proton-11.0-2c-5b89db940e0ebe3a137a6009a3589232fe084c09"
+fex = "proton-fex-FEX-2607"
+
+[[graphics]]
+backend = "venus-molten-vk"
+status = "experimental"
+
+[graphics.requirements]
+minimum_vulkan_api = "1.3"
+backend_features = ["hardware-device"]
+
+[launch]
+arguments = []
+
+[launch.environment]
+PROTON_USE_ARM64 = "1"
+
+[validation]
+scenario = "Run a paced 600-frame D3D11 render/readback loop, validating every frame and all pixels once per second"
+duration_seconds = 10
+resolution = "640x360 offscreen"
+settings = "60 FPS cap, alternating magenta/cyan clears, per-frame GPU completion"
