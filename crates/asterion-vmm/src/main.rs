@@ -103,6 +103,14 @@ enum Command {
         #[arg(long)]
         disk: Option<PathBuf>,
 
+        /// Attach a two-port virtio console and negotiate with asterion-agent.
+        #[arg(long, requires = "disk")]
+        control: bool,
+
+        /// Ask the guest to power off after reporting capabilities.
+        #[arg(long, requires = "control")]
+        shutdown_after_probe: bool,
+
         /// Kernel command line.
         #[arg(
             long,
@@ -120,6 +128,7 @@ enum Command {
     },
 }
 
+#[allow(clippy::too_many_lines)]
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -198,6 +207,8 @@ fn main() -> Result<()> {
             kernel,
             initrd,
             disk,
+            control,
+            shutdown_after_probe,
             command_line,
             memory_mib,
             success_marker,
@@ -218,6 +229,13 @@ fn main() -> Result<()> {
                 kernel,
                 initrd,
                 disk,
+                control: if shutdown_after_probe {
+                    ControlMode::ProbeAndShutdown
+                } else if control {
+                    ControlMode::Probe
+                } else {
+                    ControlMode::Disabled
+                },
                 command_line,
                 memory_bytes,
                 success_marker,
@@ -246,6 +264,7 @@ struct DirectBootRequest {
     kernel: PathBuf,
     initrd: PathBuf,
     disk: Option<PathBuf>,
+    control: ControlMode,
     command_line: String,
     memory_bytes: u64,
     success_marker: String,
@@ -257,7 +276,7 @@ fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
     println!();
     println!("direct ARM64 Linux boot passed");
     println!("vCPU: {}", report.vcpu_id);
-    println!("serial marker: {}", report.marker);
+    println!("completion: {}", report.completion);
     println!("serial bytes observed: {}", report.serial_bytes);
     Ok(())
 }
@@ -268,6 +287,7 @@ fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
         &boot.kernel,
         &boot.initrd,
         &boot.disk,
+        boot.control,
         &boot.command_line,
         boot.memory_bytes,
         &boot.success_marker,

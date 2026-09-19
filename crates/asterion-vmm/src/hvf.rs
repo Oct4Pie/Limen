@@ -8,14 +8,19 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use asterion_protocol::{
+    FrameDecoder, Message, PROTOCOL_VERSION, Request, RequestCommand, Response, ResponseBody,
+    ResponsePayload, encode_message,
+};
 
 use crate::{
-    DirectBootRequest,
+    ControlMode, DirectBootRequest,
     machine::{
         self, DTB_START, DeviceTree, GICD_START, GICR_START, INITRD_START, RAM_START, UART_SIZE,
         UART_START, VIRTIO_BLOCK_SIZE, VIRTIO_BLOCK_SPI_OFFSET, VIRTIO_BLOCK_START,
+        VIRTIO_CONSOLE_SIZE, VIRTIO_CONSOLE_SPI_OFFSET, VIRTIO_CONSOLE_START,
     },
-    virtio::{BlockDevice, GuestAddressSpace},
+    virtio::{BlockDevice, ConsoleDevice, GuestAddressSpace},
 };
 
 const GUEST_RAM_BASE: u64 = RAM_START;
@@ -32,6 +37,7 @@ const HV_SYS_REG_MPIDR_EL1: u16 = 0xc005;
 const HV_SYS_REG_ACTLR_EL1: u16 = 0xc081;
 const PSTATE_EL1H_DAIF_MASKED: u64 = 0x3c5;
 const ESR_EC_HVC_AARCH64: u64 = 0x16;
+const CONTROL_READY_MARKER: &[u8] = b"ASTERION_CONTROL_READY";
 
 #[link(name = "Hypervisor", kind = "framework")]
 unsafe extern "C" {
@@ -87,7 +93,7 @@ pub(super) struct ProbeReport {
 #[derive(Debug)]
 pub(super) struct BootReport {
     pub(super) vcpu_id: u64,
-    pub(super) marker: String,
+    pub(super) completion: &'static str,
     pub(super) serial_bytes: usize,
 }
 
@@ -130,6 +136,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         gicd_size: gic.distributor_size as u64,
         gicr_size: gic.redistributor_size as u64,
         has_block_device: request.disk.is_some(),
+        has_console_device: request.control != ControlMode::Disabled,
     })?;
     validate_boot_layout(
         memory_bytes,
@@ -146,6 +153,8 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     memory.write(INITRD_START, &initrd)?;
     memory.write(DTB_START, &dtb)?;
     let mut block = request.disk.as_deref().map(BlockDevice::open).transpose()?;
+    let mut console = (request.control != ControlMode::Disabled).then(ConsoleDevice::new);
+    let mut control = DirectControl::new(request.control);
 
     let mut vcpu = VirtualCpu::create()?;
     vcpu.set_sys_reg(HV_SYS_REG_MPIDR_EL1, 0)?;
@@ -162,10 +171,17 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         memory_bytes / (1024 * 1024),
     );
     let mut serial = SerialOutput::new(&request.success_marker);
-    run_until_marker(&vcpu, &mut memory, &mut block, &mut serial)?;
+    let completion = run_guest(
+        &vcpu,
+        &mut memory,
+        &mut block,
+        &mut console,
+        &mut control,
+        &mut serial,
+    )?;
     let report = BootReport {
         vcpu_id: vcpu.id,
-        marker: request.success_marker.clone(),
+        completion,
         serial_bytes: serial.bytes.len(),
     };
 
@@ -291,14 +307,200 @@ impl SerialOutput {
         self.bytes.push(byte);
         Ok(self.bytes.ends_with(&self.marker))
     }
+
+    fn contains(&self, needle: &[u8]) -> bool {
+        self.bytes
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
 }
 
-fn run_until_marker(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlStage {
+    WaitingForPort,
+    AwaitHello,
+    AwaitCapabilities,
+    AwaitShutdown,
+    WaitingForPoweroff,
+    Complete,
+}
+
+struct DirectControl {
+    shutdown_after_probe: bool,
+    stage: ControlStage,
+    decoder: FrameDecoder,
+}
+
+impl DirectControl {
+    fn new(mode: ControlMode) -> Option<Self> {
+        (mode != ControlMode::Disabled).then_some(Self {
+            shutdown_after_probe: mode == ControlMode::ProbeAndShutdown,
+            stage: ControlStage::WaitingForPort,
+            decoder: FrameDecoder::new(),
+        })
+    }
+
+    fn poll(
+        &mut self,
+        console: &mut ConsoleDevice,
+        memory: &mut impl GuestAddressSpace,
+        agent_ready: bool,
+    ) -> Result<bool> {
+        let console_output = console.take_output(0)?;
+        if !console_output.is_empty() {
+            io::stdout().write_all(&console_output)?;
+            io::stdout().flush()?;
+        }
+
+        if self.stage == ControlStage::WaitingForPort && console.guest_open(1) && agent_ready {
+            let hello = Message::Request(Request {
+                id: 1,
+                command: RequestCommand::Hello {
+                    host_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    minimum_protocol: PROTOCOL_VERSION,
+                    maximum_protocol: PROTOCOL_VERSION,
+                },
+            });
+            queue_message(console, memory, &hello)?;
+            self.stage = ControlStage::AwaitHello;
+        }
+
+        let output = console.take_output(1)?;
+        if !output.is_empty() {
+            self.decoder.push(&output)?;
+        }
+        while let Some(message) = self.decoder.next_message()? {
+            let Message::Response(response) = message else {
+                bail!("guest control agent sent a request to the host");
+            };
+            self.handle_response(console, memory, response)?;
+        }
+        Ok(self.stage == ControlStage::Complete)
+    }
+
+    fn handle_response(
+        &mut self,
+        console: &mut ConsoleDevice,
+        memory: &mut impl GuestAddressSpace,
+        response: Response,
+    ) -> Result<()> {
+        let expected_id = match self.stage {
+            ControlStage::AwaitHello => 1,
+            ControlStage::AwaitCapabilities => 2,
+            ControlStage::AwaitShutdown => 3,
+            stage => bail!("guest sent a control response while host was in {stage:?}"),
+        };
+        if response.id != expected_id {
+            bail!(
+                "guest response ID {} does not match request {expected_id}",
+                response.id
+            );
+        }
+
+        match (self.stage, response.body) {
+            (
+                ControlStage::AwaitHello,
+                ResponseBody::Success {
+                    payload:
+                        ResponsePayload::Hello {
+                            agent_version,
+                            protocol_version,
+                        },
+                },
+            ) => {
+                if protocol_version != PROTOCOL_VERSION {
+                    bail!(
+                        "agent selected protocol {protocol_version}, expected {PROTOCOL_VERSION}"
+                    );
+                }
+                eprintln!(
+                    "direct control connected: protocol {protocol_version}, agent {agent_version}"
+                );
+                queue_message(
+                    console,
+                    memory,
+                    &Message::Request(Request {
+                        id: 2,
+                        command: RequestCommand::GetCapabilities,
+                    }),
+                )?;
+                self.stage = ControlStage::AwaitCapabilities;
+            }
+            (
+                ControlStage::AwaitCapabilities,
+                ResponseBody::Success {
+                    payload: ResponsePayload::Capabilities { capabilities },
+                },
+            ) => {
+                let guest = capabilities
+                    .guest
+                    .as_ref()
+                    .context("capability response omitted guest information")?;
+                eprintln!(
+                    "direct guest capabilities: runtime={}, arch={}, kernel={}, ntsync={}, fex={}, backends={}",
+                    capabilities
+                        .runtime_bundle
+                        .as_deref()
+                        .unwrap_or("unverified"),
+                    guest.architecture,
+                    guest.kernel_release,
+                    guest.ntsync_available,
+                    guest.fex.is_some(),
+                    capabilities.backends.len()
+                );
+                if self.shutdown_after_probe {
+                    queue_message(
+                        console,
+                        memory,
+                        &Message::Request(Request {
+                            id: 3,
+                            command: RequestCommand::Shutdown,
+                        }),
+                    )?;
+                    self.stage = ControlStage::AwaitShutdown;
+                } else {
+                    self.stage = ControlStage::Complete;
+                }
+            }
+            (
+                ControlStage::AwaitShutdown,
+                ResponseBody::Success {
+                    payload: ResponsePayload::ShutdownAccepted,
+                },
+            ) => {
+                eprintln!("direct guest accepted shutdown request");
+                self.stage = ControlStage::WaitingForPoweroff;
+            }
+            (_, ResponseBody::Error { error }) => {
+                bail!("guest control error {}: {}", error.code, error.message)
+            }
+            (stage, body) => bail!("unexpected control response in {stage:?}: {body:?}"),
+        }
+        Ok(())
+    }
+
+    fn shutdown_accepted(&self) -> bool {
+        self.stage == ControlStage::WaitingForPoweroff
+    }
+}
+
+fn queue_message(
+    console: &mut ConsoleDevice,
+    memory: &mut impl GuestAddressSpace,
+    message: &Message,
+) -> Result<()> {
+    let frame = encode_message(message)?;
+    console.queue_input(1, &frame, memory)
+}
+
+fn run_guest(
     vcpu: &VirtualCpu,
     memory: &mut GuestMemory,
     block: &mut Option<BlockDevice>,
+    console: &mut Option<ConsoleDevice>,
+    control: &mut Option<DirectControl>,
     serial: &mut SerialOutput,
-) -> Result<()> {
+) -> Result<&'static str> {
     loop {
         vcpu.run()?;
         let exit = vcpu.exit()?;
@@ -309,15 +511,23 @@ fn run_until_marker(
                 match exception_class {
                     ESR_EC_HVC_AARCH64 => {
                         if handle_hvc(vcpu)? {
+                            if control
+                                .as_ref()
+                                .is_some_and(DirectControl::shutdown_accepted)
+                            {
+                                return Ok("control protocol completed and guest powered off");
+                            }
                             bail!(
-                                "guest requested system shutdown before emitting the boot marker"
+                                "guest requested system shutdown before completing the boot goal"
                             );
                         }
                     }
                     0x18 => handle_sysreg(vcpu, syndrome)?,
                     0x24 | 0x25 => {
-                        if handle_mmio(vcpu, &exit.exception, memory, block, serial)? {
-                            return Ok(());
+                        if handle_mmio(vcpu, &exit.exception, memory, block, console, serial)?
+                            && control.is_none()
+                        {
+                            return Ok("serial boot marker observed");
                         }
                     }
                     _ => {
@@ -332,6 +542,15 @@ fn run_until_marker(
             HV_EXIT_REASON_VTIMER_ACTIVATED => {}
             HV_EXIT_REASON_CANCELED => bail!("vCPU execution was canceled before the boot marker"),
             reason => bail!("unexpected Hypervisor.framework exit reason {reason}"),
+        }
+
+        if let (Some(control), Some(console)) = (control.as_mut(), console.as_mut())
+            && control.poll(console, memory, serial.contains(CONTROL_READY_MARKER))?
+        {
+            return Ok("control protocol capability probe completed");
+        }
+        if let Some(console) = console.as_ref() {
+            set_console_irq(console.interrupt_asserted())?;
         }
     }
 }
@@ -434,6 +653,7 @@ fn handle_mmio(
     exception: &VcpuExitException,
     memory: &mut GuestMemory,
     block: &mut Option<BlockDevice>,
+    console: &mut Option<ConsoleDevice>,
     serial: &mut SerialOutput,
 ) -> Result<bool> {
     let syndrome = exception.syndrome;
@@ -444,7 +664,10 @@ fn handle_mmio(
     let is_uart = (UART_START..UART_START + UART_SIZE).contains(&address);
     let is_block = (VIRTIO_BLOCK_START..VIRTIO_BLOCK_START + VIRTIO_BLOCK_SIZE).contains(&address)
         && block.is_some();
-    if !is_uart && !is_block {
+    let is_console = (VIRTIO_CONSOLE_START..VIRTIO_CONSOLE_START + VIRTIO_CONSOLE_SIZE)
+        .contains(&address)
+        && console.is_some();
+    if !is_uart && !is_block && !is_console {
         let pc = vcpu.get_reg(HV_REG_PC)?;
         bail!("unhandled MMIO at {address:#x}, esr={syndrome:#x}, pc={pc:#x}");
     }
@@ -467,7 +690,7 @@ fn handle_mmio(
             };
             write_gpr(vcpu, register, value)?;
         }
-    } else {
+    } else if is_block {
         let block = block
             .as_mut()
             .expect("block address requires a block device");
@@ -478,6 +701,17 @@ fn handle_mmio(
             write_gpr(vcpu, register, block.read(offset, size)?)?;
         }
         set_block_irq(block.interrupt_asserted())?;
+    } else {
+        let console = console
+            .as_mut()
+            .expect("console address requires a console device");
+        let offset = address - VIRTIO_CONSOLE_START;
+        if is_write {
+            console.write(offset, size, read_gpr(vcpu, register)?, memory)?;
+        } else {
+            write_gpr(vcpu, register, console.read(offset, size)?)?;
+        }
+        set_console_irq(console.interrupt_asserted())?;
     }
     if !matches!(size, 1 | 2 | 4 | 8) {
         bail!("invalid MMIO access size {size}");
@@ -493,6 +727,13 @@ fn set_block_irq(asserted: bool) -> Result<()> {
     let intid = GIC_SPI_BASE + VIRTIO_BLOCK_SPI_OFFSET;
     // SAFETY: The native GIC is active for the VM and `intid` is the SPI
     // advertised for the block device in Asterion's generated FDT.
+    check("hv_gic_set_spi", unsafe { hv_gic_set_spi(intid, asserted) })
+}
+
+fn set_console_irq(asserted: bool) -> Result<()> {
+    const GIC_SPI_BASE: u32 = 32;
+    let intid = GIC_SPI_BASE + VIRTIO_CONSOLE_SPI_OFFSET;
+    // SAFETY: The native GIC is active and `intid` matches the generated FDT.
     check("hv_gic_set_spi", unsafe { hv_gic_set_spi(intid, asserted) })
 }
 

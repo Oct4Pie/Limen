@@ -14,6 +14,7 @@ pub const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 
 const MAGIC: [u8; 4] = *b"ASTR";
 const HEADER_BYTES: usize = 12;
+const MAX_FRAME_BYTES: usize = HEADER_BYTES + MAX_PAYLOAD_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "direction", content = "message", rename_all = "kebab-case")]
@@ -94,6 +95,77 @@ pub enum ProtocolError {
     Oversized { declared: usize, maximum: usize },
     #[error("protocol payload is invalid JSON: {0}")]
     InvalidPayload(#[from] serde_json::Error),
+    #[error("protocol decoder buffered {buffered} bytes; maximum is {maximum}")]
+    BufferLimit { buffered: usize, maximum: usize },
+}
+
+/// Incremental decoder for transports whose receive buffers do not preserve
+/// protocol-frame boundaries.
+#[derive(Debug, Default)]
+pub struct FrameDecoder {
+    buffered: Vec<u8>,
+}
+
+impl FrameDecoder {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds the next ordered fragment to the decoder.
+    ///
+    /// The bound is one complete maximum-sized frame. Callers should drain
+    /// complete messages with [`Self::next_message`] between fragments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProtocolError::BufferLimit`] if the fragment would grow the
+    /// undecoded buffer beyond one maximum-sized frame.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {
+        let buffered =
+            self.buffered
+                .len()
+                .checked_add(bytes.len())
+                .ok_or(ProtocolError::BufferLimit {
+                    buffered: usize::MAX,
+                    maximum: MAX_FRAME_BYTES,
+                })?;
+        if buffered > MAX_FRAME_BYTES {
+            return Err(ProtocolError::BufferLimit {
+                buffered,
+                maximum: MAX_FRAME_BYTES,
+            });
+        }
+        self.buffered.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Returns the next complete message, or `None` when another fragment is
+    /// required. Malformed headers are rejected as soon as they are complete.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed headers, unsupported versions,
+    /// oversized payloads, or invalid JSON.
+    pub fn next_message(&mut self) -> Result<Option<Message>, ProtocolError> {
+        if self.buffered.len() < HEADER_BYTES {
+            return Ok(None);
+        }
+        validate_header(&self.buffered[..HEADER_BYTES])?;
+        let declared = payload_length(&self.buffered[..HEADER_BYTES])?;
+        let frame_bytes = HEADER_BYTES + declared;
+        if self.buffered.len() < frame_bytes {
+            return Ok(None);
+        }
+        let message = serde_json::from_slice(&self.buffered[HEADER_BYTES..frame_bytes])?;
+        self.buffered.drain(..frame_bytes);
+        Ok(Some(message))
+    }
+
+    #[must_use]
+    pub fn buffered_bytes(&self) -> usize {
+        self.buffered.len()
+    }
 }
 
 /// Writes one complete message to an ordered byte stream.
@@ -103,6 +175,20 @@ pub enum ProtocolError {
 /// Returns an error when serialization fails, the payload exceeds the protocol
 /// limit, or the transport cannot accept the complete frame.
 pub fn write_message(writer: &mut impl Write, message: &Message) -> Result<(), ProtocolError> {
+    let frame = encode_message(message)?;
+    writer.write_all(&frame)?;
+    writer.flush()?;
+    Ok(())
+}
+
+/// Encodes one complete message for a transport that queues owned byte
+/// buffers instead of implementing [`Write`].
+///
+/// # Errors
+///
+/// Returns an error when serialization fails or the payload exceeds the
+/// protocol limit.
+pub fn encode_message(message: &Message) -> Result<Vec<u8>, ProtocolError> {
     let payload = serde_json::to_vec(message)?;
     if payload.len() > MAX_PAYLOAD_BYTES {
         return Err(ProtocolError::Oversized {
@@ -120,10 +206,10 @@ pub fn write_message(writer: &mut impl Write, message: &Message) -> Result<(), P
     header[4..6].copy_from_slice(&PROTOCOL_VERSION.to_be_bytes());
     header[6..8].copy_from_slice(&0_u16.to_be_bytes());
     header[8..12].copy_from_slice(&payload_length.to_be_bytes());
-    writer.write_all(&header)?;
-    writer.write_all(&payload)?;
-    writer.flush()?;
-    Ok(())
+    let mut frame = Vec::with_capacity(HEADER_BYTES + payload.len());
+    frame.extend_from_slice(&header);
+    frame.extend_from_slice(&payload);
+    Ok(frame)
 }
 
 /// Reads one complete message from an ordered byte stream.
@@ -143,16 +229,29 @@ pub fn read_message(reader: &mut impl Read) -> Result<Option<Message>, ProtocolE
         Err(error) => return Err(error.into()),
     }
 
-    if header[0..4] != MAGIC {
+    validate_header(&header)?;
+    let declared = payload_length(&header)?;
+
+    let mut payload = vec![0_u8; declared];
+    reader.read_exact(&mut payload)?;
+    Ok(Some(serde_json::from_slice(&payload)?))
+}
+
+fn validate_header(header: &[u8]) -> Result<(), ProtocolError> {
+    debug_assert!(header.len() >= HEADER_BYTES);
+    if header[0..4] != MAGIC || header[6..8] != [0, 0] {
         return Err(ProtocolError::InvalidMagic);
     }
     let version = u16::from_be_bytes([header[4], header[5]]);
     if version != PROTOCOL_VERSION {
         return Err(ProtocolError::UnsupportedVersion(version));
     }
-    if header[6..8] != [0, 0] {
-        return Err(ProtocolError::InvalidMagic);
-    }
+    let _ = payload_length(header)?;
+    Ok(())
+}
+
+fn payload_length(header: &[u8]) -> Result<usize, ProtocolError> {
+    debug_assert!(header.len() >= HEADER_BYTES);
     let declared = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
     if declared > MAX_PAYLOAD_BYTES {
         return Err(ProtocolError::Oversized {
@@ -160,10 +259,7 @@ pub fn read_message(reader: &mut impl Read) -> Result<Option<Message>, ProtocolE
             maximum: MAX_PAYLOAD_BYTES,
         });
     }
-
-    let mut payload = vec![0_u8; declared];
-    reader.read_exact(&mut payload)?;
-    Ok(Some(serde_json::from_slice(&payload)?))
+    Ok(declared)
 }
 
 #[cfg(test)]
@@ -208,5 +304,43 @@ mod tests {
         header[4..6].copy_from_slice(&(PROTOCOL_VERSION + 1).to_be_bytes());
         let error = read_message(&mut Cursor::new(header)).unwrap_err();
         assert!(matches!(error, ProtocolError::UnsupportedVersion(_)));
+    }
+
+    #[test]
+    fn incrementally_decodes_every_possible_split() {
+        let frame = encode_message(&ping()).unwrap();
+        for split in 0..=frame.len() {
+            let mut decoder = FrameDecoder::new();
+            decoder.push(&frame[..split]).unwrap();
+            assert_eq!(
+                decoder.next_message().unwrap(),
+                (split == frame.len()).then(ping)
+            );
+            decoder.push(&frame[split..]).unwrap();
+            if split != frame.len() {
+                assert_eq!(decoder.next_message().unwrap(), Some(ping()));
+            }
+            assert_eq!(decoder.buffered_bytes(), 0);
+        }
+    }
+
+    #[test]
+    fn incrementally_decodes_back_to_back_frames() {
+        let mut bytes = encode_message(&ping()).unwrap();
+        bytes.extend_from_slice(&encode_message(&ping()).unwrap());
+        let first_len = encode_message(&ping()).unwrap().len();
+        let mut decoder = FrameDecoder::new();
+        decoder.push(&bytes[..first_len]).unwrap();
+        assert_eq!(decoder.next_message().unwrap(), Some(ping()));
+        decoder.push(&bytes[first_len..]).unwrap();
+        assert_eq!(decoder.next_message().unwrap(), Some(ping()));
+        assert_eq!(decoder.next_message().unwrap(), None);
+    }
+
+    #[test]
+    fn incremental_decoder_is_bounded() {
+        let mut decoder = FrameDecoder::new();
+        let error = decoder.push(&vec![0; MAX_FRAME_BYTES + 1]).unwrap_err();
+        assert!(matches!(error, ProtocolError::BufferLimit { .. }));
     }
 }

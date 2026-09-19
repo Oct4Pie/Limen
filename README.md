@@ -33,7 +33,10 @@ The first vertical slice is deliberately below the VM layer:
   kernel and initramfs to userspace with a native GICv3 and emulated PL011;
 - a reusable modern virtio-mmio split-ring transport and virtio-blk device
   that mounts the pinned ext4 root read-write and preserves a counter across
-  two direct-backend boots.
+  two direct-backend boots;
+- a direct two-port virtio console that runs protocol v2 on `hvc1`, reports
+  guest capabilities, acknowledges shutdown, and reaches PSCI poweroff with a
+  journal-clean root on the following boot.
 
 The bootstrap backend proves our boot inputs, persistent disk, control channel,
 and guest lifecycle independently of the eventual graphics device model. The
@@ -66,6 +69,7 @@ scripts/run-vmm hvf-boot \
   --kernel build/boot/alpine-3.24.2/Image-virt \
   --initrd build/boot/alpine-3.24.2/initramfs-asterion
 scripts/run-direct-block-smoke
+scripts/run-direct-control-smoke
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 

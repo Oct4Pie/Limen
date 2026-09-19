@@ -80,6 +80,7 @@ printf '%s\n' \
     '#!/bin/sh' \
     'until exec 3<>/dev/hvc1 2>/dev/null; do sleep 0.1; done' \
     'stty raw -echo <&3' \
+    'echo ASTERION_CONTROL_READY >/dev/console' \
     'exec /usr/local/bin/asterion-agent <&3 >&3 2>/dev/console' \
     >"$root_stage/usr/local/sbin/asterion-agent-service"
 chmod 0755 "$root_stage/usr/local/sbin/asterion-agent-service"
