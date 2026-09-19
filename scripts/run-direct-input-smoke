@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+kernel_dir="$project_dir/build/boot/linux-6.18.52-4k"
+boot_dir="$project_dir/build/boot/alpine-3.24.2"
+disk="$project_dir/build/guest/runtime-root.ext4"
+binary="$project_dir/target/debug/asterion-vmm"
+entitlements="$project_dir/config/asterion-vmm.entitlements"
+log=$(mktemp /tmp/asterion-input-smoke.XXXXXX.log)
+cleanup() {
+    rm -f "$log"
+}
+trap cleanup EXIT HUP INT TERM
+
+"$project_dir/scripts/build-linux-4k"
+"$project_dir/scripts/build-bootstrap-guest" >/dev/null
+"$project_dir/scripts/build-runtime-guest"
+cargo build --manifest-path "$project_dir/Cargo.toml" -p asterion-vmm
+codesign --force --sign - --entitlements "$entitlements" "$binary"
+
+command_line='console=ttyAMA0 earlycon=pl011,mmio32,0x0b000000 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init asterion.device_smoke=1'
+"$binary" hvf-boot \
+    --kernel "$kernel_dir/Image" \
+    --initrd "$boot_dir/initramfs-asterion" \
+    --disk "$disk" \
+    --input \
+    --network \
+    --audio \
+    --cpus 2 --memory-mib 1024 \
+    --command-line "$command_line" \
+    --success-marker ASTERION_RUNTIME_COMPLETE \
+    2>&1 | tee "$log"
+
+grep -q '^ASTERION_INPUT_OK' "$log"
+grep -q '^ASTERION_NETWORK_OK' "$log"
+grep -q '^ASTERION_AUDIO_OK' "$log"
+grep -q '^ASTERION_AUDIO_SINK_OK bytes=24576 ' "$log"
+grep -q '^ASTERION_DEVICE_SMOKE_OK' "$log"
+grep -q '^ASTERION_RUNTIME_COMPLETE' "$log"
+printf '%s\n' 'virtio-input, virtio-net, and virtio-snd smoke passed'

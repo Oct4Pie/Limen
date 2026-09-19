@@ -54,6 +54,8 @@ The first vertical slice is deliberately below the VM layer:
   2609, x86-64 Wine, and the pinned Neptune guest driver;
 - native ARM64 DXMT behind Neptune, with a deterministic Windows D3D11 clear
   and staging readback that verifies all 4,096 pixels through Metal.
+- Linux-validated virtio-input keyboard, relative-pointer, and gamepad
+  devices, plus replaceable virtio-net and virtio-snd backend interfaces;
 
 The bootstrap backend proves our boot inputs, persistent disk, control channel,
 and guest lifecycle independently of the eventual graphics device model. The
@@ -96,6 +98,7 @@ scripts/run-direct-venus-smoke
 scripts/run-direct-presentation-smoke
 scripts/run-direct-venus-scanout-smoke
 scripts/run-direct-neptune-smoke
+scripts/run-direct-input-smoke
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 

@@ -17,11 +17,21 @@ pub(super) const VIRTIO_CONSOLE_SPI_OFFSET: u32 = 33;
 pub(super) const VIRTIO_GPU_START: u64 = 0x0c00_2000;
 pub(super) const VIRTIO_GPU_SIZE: u64 = 0x1000;
 pub(super) const VIRTIO_GPU_SPI_OFFSET: u32 = 34;
+pub(super) const VIRTIO_INPUT_STARTS: [u64; 3] = [0x0c00_3000, 0x0c00_4000, 0x0c00_5000];
+pub(super) const VIRTIO_INPUT_SIZE: u64 = 0x1000;
+pub(super) const VIRTIO_INPUT_SPI_OFFSETS: [u32; 3] = [35, 36, 37];
+pub(super) const VIRTIO_NET_START: u64 = 0x0c00_6000;
+pub(super) const VIRTIO_NET_SIZE: u64 = 0x1000;
+pub(super) const VIRTIO_NET_SPI_OFFSET: u32 = 38;
+pub(super) const VIRTIO_SOUND_START: u64 = 0x0c00_7000;
+pub(super) const VIRTIO_SOUND_SIZE: u64 = 0x1000;
+pub(super) const VIRTIO_SOUND_SPI_OFFSET: u32 = 39;
 
 const GIC_PHANDLE: u32 = 1;
 const CLOCK_PHANDLE: u32 = 2;
 const UART_SPI_OFFSET: u32 = 1;
 
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct DeviceTree<'a> {
     pub(super) cpu_count: usize,
     pub(super) memory_size: u64,
@@ -32,6 +42,9 @@ pub(super) struct DeviceTree<'a> {
     pub(super) has_block_device: bool,
     pub(super) has_console_device: bool,
     pub(super) has_gpu_device: bool,
+    pub(super) has_input_devices: bool,
+    pub(super) has_network_device: bool,
+    pub(super) has_sound_device: bool,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -150,6 +163,35 @@ pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
         fdt.end_node(gpu)?;
     }
 
+    if config.has_input_devices {
+        for (start, interrupt) in VIRTIO_INPUT_STARTS
+            .into_iter()
+            .zip(VIRTIO_INPUT_SPI_OFFSETS)
+        {
+            let input = fdt.begin_node(&format!("virtio_mmio@{start:x}"))?;
+            fdt.property_string("compatible", "virtio,mmio")?;
+            fdt.property_array_u64("reg", &[start, VIRTIO_INPUT_SIZE])?;
+            fdt.property_array_u32("interrupts", &[0, interrupt, 4])?;
+            fdt.end_node(input)?;
+        }
+    }
+
+    if config.has_network_device {
+        let network = fdt.begin_node(&format!("virtio_mmio@{VIRTIO_NET_START:x}"))?;
+        fdt.property_string("compatible", "virtio,mmio")?;
+        fdt.property_array_u64("reg", &[VIRTIO_NET_START, VIRTIO_NET_SIZE])?;
+        fdt.property_array_u32("interrupts", &[0, VIRTIO_NET_SPI_OFFSET, 4])?;
+        fdt.end_node(network)?;
+    }
+
+    if config.has_sound_device {
+        let sound = fdt.begin_node(&format!("virtio_mmio@{VIRTIO_SOUND_START:x}"))?;
+        fdt.property_string("compatible", "virtio,mmio")?;
+        fdt.property_array_u64("reg", &[VIRTIO_SOUND_START, VIRTIO_SOUND_SIZE])?;
+        fdt.property_array_u32("interrupts", &[0, VIRTIO_SOUND_SPI_OFFSET, 4])?;
+        fdt.end_node(sound)?;
+    }
+
     fdt.end_node(root)?;
     fdt.finish().context("could not finish FDT")
 }
@@ -170,6 +212,9 @@ mod tests {
             has_block_device: true,
             has_console_device: true,
             has_gpu_device: true,
+            has_input_devices: true,
+            has_network_device: true,
+            has_sound_device: true,
         })
         .expect("device tree should build");
 

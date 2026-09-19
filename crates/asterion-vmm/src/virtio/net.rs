@@ -1,0 +1,310 @@
+use std::collections::VecDeque;
+
+use anyhow::{Context, Result, bail};
+
+use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
+
+const DEVICE_ID: u32 = 1;
+const RX_QUEUE: u16 = 0;
+const TX_QUEUE: u16 = 1;
+const QUEUE_SIZE: u16 = 256;
+const FEATURE_MAC: u64 = 1 << 5;
+// Modern virtio-net uses the 12-byte v1 header whenever VIRTIO_F_VERSION_1 is
+// negotiated, even when merged receive buffers are not offered.
+const NET_HEADER_SIZE: usize = 12;
+const MAX_PACKET_SIZE: usize = 65_535;
+
+pub(crate) const GUEST_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 1];
+const PEER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 2];
+const PEER_IP: [u8; 4] = [192, 0, 2, 1];
+
+pub(crate) trait NetworkBackend {
+    fn transmit(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>>;
+}
+
+#[derive(Default)]
+pub(crate) struct DeterministicNetworkBackend;
+
+impl NetworkBackend for DeterministicNetworkBackend {
+    fn transmit(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+        if frame.len() < 14 {
+            bail!("Ethernet frame is shorter than its header");
+        }
+        let reply = match u16::from_be_bytes([frame[12], frame[13]]) {
+            0x0806 => arp_reply(frame),
+            0x0800 => icmp_reply(frame),
+            _ => None,
+        };
+        Ok(reply)
+    }
+}
+
+pub(crate) struct NetDevice {
+    transport: MmioTransport,
+    backend: Box<dyn NetworkBackend>,
+    pending_rx: VecDeque<Vec<u8>>,
+}
+
+impl NetDevice {
+    pub(crate) fn deterministic() -> Self {
+        Self::new(Box::<DeterministicNetworkBackend>::default())
+    }
+
+    pub(crate) fn new(backend: Box<dyn NetworkBackend>) -> Self {
+        Self {
+            transport: MmioTransport::new(DEVICE_ID, FEATURE_MAC, &[QUEUE_SIZE, QUEUE_SIZE]),
+            backend,
+            pending_rx: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u64> {
+        if offset < 0x100 {
+            return Ok(u64::from(self.transport.read(offset, size)?));
+        }
+        read_config(&GUEST_MAC, offset - 0x100, size)
+    }
+
+    pub(crate) fn write(
+        &mut self,
+        offset: u64,
+        size: usize,
+        value: u64,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        if offset >= 0x100 {
+            bail!("virtio-net configuration is read-only");
+        }
+        let value: u32 = value
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("virtio-net MMIO write does not fit u32"))?;
+        match self.transport.write(offset, size, value)? {
+            MmioAction::None => {}
+            MmioAction::Reset => self.pending_rx.clear(),
+            MmioAction::Notify(RX_QUEUE) => self.flush_rx(memory)?,
+            MmioAction::Notify(TX_QUEUE) => self.process_tx(memory)?,
+            MmioAction::Notify(queue) => bail!("unknown virtio-net queue {queue}"),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn interrupt_asserted(&self) -> bool {
+        self.transport.interrupt_asserted()
+    }
+
+    fn process_tx(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        loop {
+            let chain = self.transport.queue_mut(TX_QUEUE)?.pop_available(memory)?;
+            let Some(chain) = chain else {
+                break;
+            };
+            let packet = read_chain(memory, &chain)?;
+            if packet.len() < NET_HEADER_SIZE {
+                bail!("virtio-net transmit buffer omits the device header");
+            }
+            if let Some(reply) = self.backend.transmit(&packet[NET_HEADER_SIZE..])? {
+                if reply.len() > MAX_PACKET_SIZE {
+                    bail!("network backend returned an oversized packet");
+                }
+                self.pending_rx.push_back(reply);
+            }
+            let notify = self
+                .transport
+                .queue_mut(TX_QUEUE)?
+                .add_used(memory, chain.head, 0)?;
+            if notify {
+                self.transport.raise_used_interrupt();
+            }
+        }
+        self.flush_rx(memory)
+    }
+
+    fn flush_rx(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        while let Some(frame) = self.pending_rx.front() {
+            let chain = self.transport.queue_mut(RX_QUEUE)?.pop_available(memory)?;
+            let Some(chain) = chain else {
+                break;
+            };
+            let mut packet = vec![0_u8; NET_HEADER_SIZE];
+            packet[10..12].copy_from_slice(&1_u16.to_le_bytes());
+            packet.extend_from_slice(frame);
+            write_chain(memory, &chain, &packet)?;
+            self.pending_rx.pop_front();
+            let written = u32::try_from(packet.len()).context("received packet length overflow")?;
+            let notify = self
+                .transport
+                .queue_mut(RX_QUEUE)?
+                .add_used(memory, chain.head, written)?;
+            if notify {
+                self.transport.raise_used_interrupt();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read_config(config: &[u8], offset: u64, size: usize) -> Result<u64> {
+    if !matches!(size, 1 | 2 | 4) || !offset.is_multiple_of(size as u64) {
+        bail!("invalid virtio-net config read: offset={offset:#x}, size={size}");
+    }
+    let start: usize = offset
+        .try_into()
+        .context("network config offset overflow")?;
+    let end = start
+        .checked_add(size)
+        .context("network config range overflow")?;
+    let bytes = config
+        .get(start..end)
+        .context("virtio-net config read exceeds MAC address")?;
+    let mut value = [0_u8; 8];
+    value[..size].copy_from_slice(bytes);
+    Ok(u64::from_le_bytes(value))
+}
+
+fn descriptor_bytes(descriptors: &[Descriptor]) -> Result<usize> {
+    descriptors.iter().try_fold(0_usize, |total, descriptor| {
+        let length: usize = descriptor.length.try_into()?;
+        let total = total.checked_add(length).context("packet size overflow")?;
+        if total > MAX_PACKET_SIZE + NET_HEADER_SIZE {
+            bail!("virtio-net packet exceeds maximum size");
+        }
+        Ok(total)
+    })
+}
+
+fn read_chain(memory: &impl GuestAddressSpace, chain: &DescriptorChain) -> Result<Vec<u8>> {
+    if chain
+        .descriptors
+        .iter()
+        .any(|descriptor| descriptor.writable)
+    {
+        bail!("virtio-net transmit chain contains a writable descriptor");
+    }
+    let mut bytes = Vec::with_capacity(descriptor_bytes(&chain.descriptors)?);
+    for descriptor in &chain.descriptors {
+        let length: usize = descriptor.length.try_into()?;
+        let start = bytes.len();
+        bytes.resize(start + length, 0);
+        memory.read(descriptor.address, &mut bytes[start..])?;
+    }
+    Ok(bytes)
+}
+
+fn write_chain(
+    memory: &mut impl GuestAddressSpace,
+    chain: &DescriptorChain,
+    bytes: &[u8],
+) -> Result<()> {
+    if chain
+        .descriptors
+        .iter()
+        .any(|descriptor| !descriptor.writable)
+    {
+        bail!("virtio-net receive chain contains a readable descriptor");
+    }
+    let capacity = descriptor_bytes(&chain.descriptors)?;
+    if capacity < bytes.len() {
+        bail!("virtio-net receive buffer is smaller than packet");
+    }
+    let mut consumed = 0;
+    for descriptor in &chain.descriptors {
+        if consumed == bytes.len() {
+            break;
+        }
+        let length: usize = descriptor.length.try_into()?;
+        let count = length.min(bytes.len() - consumed);
+        memory.write(descriptor.address, &bytes[consumed..consumed + count])?;
+        consumed += count;
+    }
+    Ok(())
+}
+
+fn arp_reply(frame: &[u8]) -> Option<Vec<u8>> {
+    if frame.len() < 42
+        || frame[14..20] != [0, 1, 8, 0, 6, 4]
+        || frame[20..22] != [0, 1]
+        || frame[38..42] != PEER_IP
+    {
+        return None;
+    }
+    let sender_mac: [u8; 6] = frame[22..28].try_into().ok()?;
+    let sender_ip: [u8; 4] = frame[28..32].try_into().ok()?;
+    let mut reply = vec![0_u8; 42];
+    reply[0..6].copy_from_slice(&sender_mac);
+    reply[6..12].copy_from_slice(&PEER_MAC);
+    reply[12..14].copy_from_slice(&0x0806_u16.to_be_bytes());
+    reply[14..20].copy_from_slice(&[0, 1, 8, 0, 6, 4]);
+    reply[20..22].copy_from_slice(&2_u16.to_be_bytes());
+    reply[22..28].copy_from_slice(&PEER_MAC);
+    reply[28..32].copy_from_slice(&PEER_IP);
+    reply[32..38].copy_from_slice(&sender_mac);
+    reply[38..42].copy_from_slice(&sender_ip);
+    Some(reply)
+}
+
+fn icmp_reply(frame: &[u8]) -> Option<Vec<u8>> {
+    if frame.len() < 42 || frame[23] != 1 || frame[30..34] != PEER_IP {
+        return None;
+    }
+    let ihl = usize::from(frame[14] & 0x0f) * 4;
+    if ihl < 20 || frame.len() < 14 + ihl + 8 || frame[14 + ihl] != 8 {
+        return None;
+    }
+    let mut reply = frame.to_vec();
+    reply[0..6].copy_from_slice(&frame[6..12]);
+    reply[6..12].copy_from_slice(&PEER_MAC);
+    reply[26..30].copy_from_slice(&PEER_IP);
+    reply[30..34].copy_from_slice(&frame[26..30]);
+    reply[24..26].fill(0);
+    let ip_checksum = checksum(&reply[14..14 + ihl]);
+    reply[24..26].copy_from_slice(&ip_checksum.to_be_bytes());
+    let icmp = 14 + ihl;
+    reply[icmp] = 0;
+    reply[icmp + 2..icmp + 4].fill(0);
+    let icmp_checksum = checksum(&reply[icmp..]);
+    reply[icmp + 2..icmp + 4].copy_from_slice(&icmp_checksum.to_be_bytes());
+    Some(reply)
+}
+
+fn checksum(bytes: &[u8]) -> u16 {
+    let mut sum = 0_u32;
+    for pair in bytes.chunks(2) {
+        let word = if pair.len() == 2 {
+            u16::from_be_bytes([pair[0], pair[1]])
+        } else {
+            u16::from(pair[0]) << 8
+        };
+        sum += u32::from(word);
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !u16::try_from((sum & 0xffff) + (sum >> 16)).expect("folded checksum fits u16")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replies_to_arp_for_peer_address() {
+        let mut frame = vec![0_u8; 42];
+        frame[6..12].copy_from_slice(&GUEST_MAC);
+        frame[12..14].copy_from_slice(&0x0806_u16.to_be_bytes());
+        frame[14..20].copy_from_slice(&[0, 1, 8, 0, 6, 4]);
+        frame[20..22].copy_from_slice(&1_u16.to_be_bytes());
+        frame[22..28].copy_from_slice(&GUEST_MAC);
+        frame[28..32].copy_from_slice(&[192, 0, 2, 2]);
+        frame[38..42].copy_from_slice(&PEER_IP);
+        let reply = arp_reply(&frame).unwrap();
+        assert_eq!(&reply[0..6], &GUEST_MAC);
+        assert_eq!(&reply[22..28], &PEER_MAC);
+        assert_eq!(&reply[20..22], &[0, 2]);
+    }
+
+    #[test]
+    fn internet_checksum_matches_known_header() {
+        let header = [
+            0x45, 0, 0, 0x54, 0x12, 0x34, 0, 0, 0x40, 1, 0, 0, 192, 0, 2, 2, 192, 0, 2, 1,
+        ];
+        assert_eq!(checksum(&header), 0xe471);
+    }
+}

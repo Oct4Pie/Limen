@@ -20,6 +20,28 @@ file /usr/bin/FEX /opt/asterion/x86-rootfs/usr/lib/wine/wine64 2>/dev/null || tr
 /usr/bin/FEXGetConfig --current-rootfs || true
 /usr/bin/FEXGetConfig --tso-emulation-info || true
 
+if grep -qw asterion.device_smoke=1 /proc/cmdline; then
+    if /opt/asterion/input-smoke &&
+       ip link set dev eth0 up &&
+       ip address add 192.0.2.2/24 dev eth0 &&
+       /bin/busybox ping -c 1 -W 2 192.0.2.1 &&
+       dd if=/dev/zero bs=1920 count=10 2>/dev/null |
+           aplay -q -D hw:0,0 -t raw -f S16_LE -c 2 -r 48000; then
+        echo ASTERION_NETWORK_OK
+        echo ASTERION_AUDIO_OK
+        echo ASTERION_DEVICE_SMOKE_OK
+        sync
+        echo ASTERION_RUNTIME_COMPLETE
+        /bin/busybox poweroff -f
+        exit 0
+    else
+        status=$?
+    fi
+    echo "ASTERION_DEVICE_SMOKE_FAILED:$status"
+    /bin/busybox poweroff -f
+    exit "$status"
+fi
+
 export HOME=/root
 export WINEPREFIX=/var/lib/asterion/wineprefix
 export WINEDEBUG=-all

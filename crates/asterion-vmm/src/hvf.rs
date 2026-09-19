@@ -27,10 +27,15 @@ use crate::{
         self, DTB_START, DeviceTree, GICD_START, GICR_START, INITRD_START, RAM_START, UART_SIZE,
         UART_START, VIRTIO_BLOCK_SIZE, VIRTIO_BLOCK_SPI_OFFSET, VIRTIO_BLOCK_START,
         VIRTIO_CONSOLE_SIZE, VIRTIO_CONSOLE_SPI_OFFSET, VIRTIO_CONSOLE_START, VIRTIO_GPU_SIZE,
-        VIRTIO_GPU_SPI_OFFSET, VIRTIO_GPU_START,
+        VIRTIO_GPU_SPI_OFFSET, VIRTIO_GPU_START, VIRTIO_INPUT_SIZE, VIRTIO_INPUT_SPI_OFFSETS,
+        VIRTIO_INPUT_STARTS, VIRTIO_NET_SIZE, VIRTIO_NET_SPI_OFFSET, VIRTIO_NET_START,
+        VIRTIO_SOUND_SIZE, VIRTIO_SOUND_SPI_OFFSET, VIRTIO_SOUND_START,
     },
     presentation::MetalWindowSink,
-    virtio::{BlockDevice, ConsoleDevice, GpuDevice, GuestAddressSpace},
+    virtio::{
+        BlockDevice, ConsoleDevice, GpuDevice, GuestAddressSpace, InputDevice, InputKind,
+        NetDevice, SoundDevice,
+    },
 };
 
 const GUEST_RAM_BASE: u64 = RAM_START;
@@ -48,6 +53,7 @@ const HV_SYS_REG_ACTLR_EL1: u16 = 0xc081;
 const PSTATE_EL1H_DAIF_MASKED: u64 = 0x3c5;
 const ESR_EC_HVC_AARCH64: u64 = 0x16;
 const CONTROL_READY_MARKER: &[u8] = b"ASTERION_CONTROL_READY";
+const INPUT_READY_MARKER: &[u8] = b"ASTERION_INPUT_READY";
 
 #[link(name = "Hypervisor", kind = "framework")]
 unsafe extern "C" {
@@ -130,6 +136,7 @@ pub(super) fn probe(memory_bytes: usize) -> Result<ProbeReport> {
     Ok(report)
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     let memory_bytes: usize = request
         .memory_bytes
@@ -165,6 +172,9 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         has_block_device: request.disk.is_some(),
         has_console_device: request.control != ControlMode::Disabled,
         has_gpu_device: request.gpu,
+        has_input_devices: request.input,
+        has_network_device: request.network,
+        has_sound_device: request.audio,
     })?;
     validate_boot_layout(
         memory_bytes,
@@ -186,6 +196,15 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     } else {
         None
     };
+    let mut inputs = request.input.then(|| {
+        [
+            InputDevice::new(InputKind::Keyboard),
+            InputDevice::new(InputKind::RelativePointer),
+            InputDevice::new(InputKind::Gamepad),
+        ]
+    });
+    let mut network = request.network.then(NetDevice::deterministic);
+    let mut sound = request.audio.then(SoundDevice::deterministic);
     let mut control = DirectControl::new(request.control);
 
     eprintln!(
@@ -201,6 +220,9 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         &mut block,
         &mut console,
         &mut gpu,
+        &mut inputs,
+        &mut network,
+        &mut sound,
         &mut control,
         &mut serial,
         request.display,
@@ -213,6 +235,9 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
 
     if let Some(gpu) = gpu.as_mut() {
         gpu.shutdown(&mut memory)?;
+    }
+    if let Some(sound) = sound.as_mut() {
+        sound.shutdown()?;
     }
     drop(gpu);
     memory.destroy()?;
@@ -619,6 +644,9 @@ fn run_vcpus(
     block: &mut Option<BlockDevice>,
     console: &mut Option<ConsoleDevice>,
     gpu: &mut Option<GpuDevice>,
+    inputs: &mut Option<[InputDevice; 3]>,
+    network: &mut Option<NetDevice>,
+    sound: &mut Option<SoundDevice>,
     control: &mut Option<DirectControl>,
     serial: &mut SerialOutput,
     display: bool,
@@ -692,6 +720,7 @@ fn run_vcpus(
             let mut states = vec![CpuPowerState::Off; cpu_count];
             states[0] = CpuPowerState::On;
             let mut completion = None;
+            let mut inputs_injected = false;
 
             while completion.is_none() {
                 let event = if display {
@@ -753,6 +782,9 @@ fn run_vcpus(
                             block,
                             console,
                             gpu,
+                            inputs,
+                            network,
+                            sound,
                             serial,
                         )?;
                         let register = mmio_target_register(exception.syndrome)?;
@@ -774,11 +806,31 @@ fn run_vcpus(
                 {
                     completion = Some("control protocol capability probe completed");
                 }
+                if !inputs_injected
+                    && serial.contains(INPUT_READY_MARKER)
+                    && let Some(inputs) = inputs.as_mut()
+                {
+                    for input in inputs {
+                        input.inject_scripted_events(memory)?;
+                    }
+                    inputs_injected = true;
+                }
                 if let Some(console) = console.as_ref() {
                     set_console_irq(console.interrupt_asserted())?;
                 }
                 if let Some(gpu) = gpu.as_ref() {
                     set_gpu_irq(gpu.interrupt_asserted())?;
+                }
+                if let Some(inputs) = inputs.as_ref() {
+                    for (index, input) in inputs.iter().enumerate() {
+                        set_input_irq(index, input.interrupt_asserted())?;
+                    }
+                }
+                if let Some(network) = network.as_ref() {
+                    set_net_irq(network.interrupt_asserted())?;
+                }
+                if let Some(sound) = sound.as_ref() {
+                    set_sound_irq(sound.interrupt_asserted())?;
                 }
             }
 
@@ -1141,6 +1193,7 @@ struct MmioResult {
     marker_seen: bool,
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn handle_mmio_access(
     exception: &VcpuExitException,
     write_value: Option<u64>,
@@ -1148,6 +1201,9 @@ fn handle_mmio_access(
     block: &mut Option<BlockDevice>,
     console: &mut Option<ConsoleDevice>,
     gpu: &mut Option<GpuDevice>,
+    inputs: &mut Option<[InputDevice; 3]>,
+    network: &mut Option<NetDevice>,
+    sound: &mut Option<SoundDevice>,
     serial: &mut SerialOutput,
 ) -> Result<MmioResult> {
     let syndrome = exception.syndrome;
@@ -1163,7 +1219,21 @@ fn handle_mmio_access(
         && console.is_some();
     let is_gpu =
         (VIRTIO_GPU_START..VIRTIO_GPU_START + VIRTIO_GPU_SIZE).contains(&address) && gpu.is_some();
-    if !is_uart && !is_block && !is_console && !is_gpu {
+    let input_index = VIRTIO_INPUT_STARTS.iter().position(|start| {
+        (*start..*start + VIRTIO_INPUT_SIZE).contains(&address) && inputs.is_some()
+    });
+    let is_network = (VIRTIO_NET_START..VIRTIO_NET_START + VIRTIO_NET_SIZE).contains(&address)
+        && network.is_some();
+    let is_sound = (VIRTIO_SOUND_START..VIRTIO_SOUND_START + VIRTIO_SOUND_SIZE).contains(&address)
+        && sound.is_some();
+    if !is_uart
+        && !is_block
+        && !is_console
+        && !is_gpu
+        && input_index.is_none()
+        && !is_network
+        && !is_sound
+    {
         bail!("unhandled MMIO at {address:#x}, esr={syndrome:#x}");
     }
 
@@ -1222,7 +1292,7 @@ fn handle_mmio_access(
             read_value = Some(console.read(offset, size)?);
         }
         set_console_irq(console.interrupt_asserted())?;
-    } else {
+    } else if is_gpu {
         let gpu = gpu.as_mut().expect("GPU address requires a GPU device");
         let offset = address - VIRTIO_GPU_START;
         if is_write {
@@ -1236,6 +1306,52 @@ fn handle_mmio_access(
             read_value = Some(gpu.read(offset, size)?);
         }
         set_gpu_irq(gpu.interrupt_asserted())?;
+    } else if let Some(index) = input_index {
+        let input = &mut inputs.as_mut().expect("input address requires devices")[index];
+        let offset = address - VIRTIO_INPUT_STARTS[index];
+        if is_write {
+            input.write(
+                offset,
+                size,
+                write_value.expect("validated MMIO write value"),
+                memory,
+            )?;
+        } else {
+            read_value = Some(input.read(offset, size)?);
+        }
+        set_input_irq(index, input.interrupt_asserted())?;
+    } else if is_network {
+        let network = network
+            .as_mut()
+            .expect("network address requires a network device");
+        let offset = address - VIRTIO_NET_START;
+        if is_write {
+            network.write(
+                offset,
+                size,
+                write_value.expect("validated MMIO write value"),
+                memory,
+            )?;
+        } else {
+            read_value = Some(network.read(offset, size)?);
+        }
+        set_net_irq(network.interrupt_asserted())?;
+    } else {
+        let sound = sound
+            .as_mut()
+            .expect("sound address requires a sound device");
+        let offset = address - VIRTIO_SOUND_START;
+        if is_write {
+            sound.write(
+                offset,
+                size,
+                write_value.expect("validated MMIO write value"),
+                memory,
+            )?;
+        } else {
+            read_value = Some(sound.read(offset, size)?);
+        }
+        set_sound_irq(sound.interrupt_asserted())?;
     }
     Ok(MmioResult {
         read_value,
@@ -1316,6 +1432,36 @@ fn set_gpu_irq(asserted: bool) -> Result<()> {
     let intid = GIC_SPI_BASE + VIRTIO_GPU_SPI_OFFSET;
     // SAFETY: The native GIC is active and `intid` matches the generated FDT.
     check("hv_gic_set_spi", unsafe { hv_gic_set_spi(intid, asserted) })
+}
+
+fn set_input_irq(index: usize, asserted: bool) -> Result<()> {
+    const GIC_SPI_BASE: u32 = 32;
+    let offset = *VIRTIO_INPUT_SPI_OFFSETS
+        .get(index)
+        .context("virtio-input IRQ index is out of range")?;
+    // SAFETY: The native GIC is active and this SPI matches the indexed input
+    // node in the generated FDT.
+    check("hv_gic_set_spi", unsafe {
+        hv_gic_set_spi(GIC_SPI_BASE + offset, asserted)
+    })
+}
+
+fn set_net_irq(asserted: bool) -> Result<()> {
+    const GIC_SPI_BASE: u32 = 32;
+    // SAFETY: The native GIC is active and this SPI matches the virtio-net
+    // node in the generated FDT.
+    check("hv_gic_set_spi", unsafe {
+        hv_gic_set_spi(GIC_SPI_BASE + VIRTIO_NET_SPI_OFFSET, asserted)
+    })
+}
+
+fn set_sound_irq(asserted: bool) -> Result<()> {
+    const GIC_SPI_BASE: u32 = 32;
+    // SAFETY: The native GIC is active and this SPI matches the virtio-snd
+    // node in the generated FDT.
+    check("hv_gic_set_spi", unsafe {
+        hv_gic_set_spi(GIC_SPI_BASE + VIRTIO_SOUND_SPI_OFFSET, asserted)
+    })
 }
 
 fn read_gpr(vcpu: &VirtualCpu, register: u32) -> Result<u64> {

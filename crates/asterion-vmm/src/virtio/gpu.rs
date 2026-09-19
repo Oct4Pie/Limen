@@ -90,7 +90,9 @@ const FEATURE_VIRGL: u64 = 1;
 const FEATURE_RESOURCE_BLOB: u64 = 1 << 3;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const FEATURE_CONTEXT_INIT: u64 = 1 << 4;
+#[cfg(any(test, all(target_os = "macos", feature = "venus")))]
 const CAPSET_VENUS: u32 = 4;
+#[cfg(all(target_os = "macos", feature = "venus"))]
 const CAPSET_NEPTUNE: u32 = 7;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const BLOB_MEMORY_GUEST: u32 = 1;

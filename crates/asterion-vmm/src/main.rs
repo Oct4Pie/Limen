@@ -124,6 +124,18 @@ enum Command {
         #[arg(long, requires = "gpu")]
         display: bool,
 
+        /// Attach keyboard, relative-pointer, and gamepad virtio-input devices.
+        #[arg(long)]
+        input: bool,
+
+        /// Attach a virtio-net device backed by Asterion's deterministic test peer.
+        #[arg(long)]
+        network: bool,
+
+        /// Attach a stereo virtio-snd playback device.
+        #[arg(long)]
+        audio: bool,
+
         /// Ask the guest to power off after reporting capabilities.
         #[arg(long, requires = "control")]
         shutdown_after_probe: bool,
@@ -247,6 +259,9 @@ fn main() -> Result<()> {
             gpu,
             graphics,
             display,
+            input,
+            network,
+            audio,
             shutdown_after_probe,
             command_line,
             memory_mib,
@@ -282,6 +297,9 @@ fn main() -> Result<()> {
                 gpu,
                 graphics,
                 display,
+                input,
+                network,
+                audio,
                 command_line,
                 memory_bytes,
                 cpus,
@@ -316,6 +334,7 @@ fn run_hvf_probe(memory_bytes: usize) -> Result<()> {
 }
 
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)]
 struct DirectBootRequest {
     kernel: PathBuf,
     initrd: PathBuf,
@@ -324,6 +343,9 @@ struct DirectBootRequest {
     gpu: bool,
     graphics: bool,
     display: bool,
+    input: bool,
+    network: bool,
+    audio: bool,
     command_line: String,
     memory_bytes: u64,
     cpus: usize,
@@ -351,6 +373,9 @@ fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
         boot.gpu,
         boot.graphics,
         boot.display,
+        boot.input,
+        boot.network,
+        boot.audio,
         &boot.command_line,
         boot.memory_bytes,
         boot.cpus,

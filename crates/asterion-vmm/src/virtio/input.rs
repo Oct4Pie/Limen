@@ -1,0 +1,391 @@
+use std::collections::VecDeque;
+
+use anyhow::{Context, Result, bail};
+
+use super::{DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
+
+const DEVICE_ID: u32 = 18;
+const EVENT_QUEUE: u16 = 0;
+const STATUS_QUEUE: u16 = 1;
+const QUEUE_SIZE: u16 = 64;
+const CONFIG_SIZE: usize = 136;
+
+const CFG_ID_NAME: u8 = 0x01;
+const CFG_ID_SERIAL: u8 = 0x02;
+const CFG_ID_DEVIDS: u8 = 0x03;
+const CFG_EV_BITS: u8 = 0x11;
+const CFG_ABS_INFO: u8 = 0x12;
+
+const EV_SYN: u16 = 0;
+const EV_KEY: u16 = 1;
+const EV_REL: u16 = 2;
+const EV_ABS: u16 = 3;
+const SYN_REPORT: u16 = 0;
+const KEY_A: u16 = 30;
+const BTN_LEFT: u16 = 0x110;
+const BTN_RIGHT: u16 = 0x111;
+const BTN_SOUTH: u16 = 0x130;
+const BTN_EAST: u16 = 0x131;
+const REL_X: u16 = 0;
+const REL_Y: u16 = 1;
+const REL_WHEEL: u16 = 8;
+const ABS_X: u16 = 0;
+const ABS_Y: u16 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputKind {
+    Keyboard,
+    RelativePointer,
+    Gamepad,
+}
+
+impl InputKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Keyboard => "Asterion Keyboard",
+            Self::RelativePointer => "Asterion Relative Pointer",
+            Self::Gamepad => "Asterion Gamepad",
+        }
+    }
+
+    fn product(self) -> u16 {
+        match self {
+            Self::Keyboard => 1,
+            Self::RelativePointer => 2,
+            Self::Gamepad => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InputEvent {
+    event_type: u16,
+    code: u16,
+    value: i32,
+}
+
+impl InputEvent {
+    pub(crate) const fn new(event_type: u16, code: u16, value: i32) -> Self {
+        Self {
+            event_type,
+            code,
+            value,
+        }
+    }
+
+    fn bytes(self) -> [u8; 8] {
+        let mut bytes = [0_u8; 8];
+        bytes[0..2].copy_from_slice(&self.event_type.to_le_bytes());
+        bytes[2..4].copy_from_slice(&self.code.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.value.to_le_bytes());
+        bytes
+    }
+}
+
+pub(crate) trait InputSource {
+    fn drain(&mut self, output: &mut VecDeque<InputEvent>);
+}
+
+#[derive(Default)]
+struct QueuedInputSource {
+    events: VecDeque<InputEvent>,
+}
+
+impl QueuedInputSource {
+    fn push(&mut self, event: InputEvent) {
+        self.events.push_back(event);
+    }
+}
+
+impl InputSource for QueuedInputSource {
+    fn drain(&mut self, output: &mut VecDeque<InputEvent>) {
+        output.append(&mut self.events);
+    }
+}
+
+pub(crate) struct InputDevice {
+    kind: InputKind,
+    transport: MmioTransport,
+    config_select: u8,
+    config_subsel: u8,
+    source: QueuedInputSource,
+    pending: VecDeque<InputEvent>,
+    scripted: bool,
+}
+
+impl InputDevice {
+    pub(crate) fn new(kind: InputKind) -> Self {
+        Self {
+            kind,
+            transport: MmioTransport::new(DEVICE_ID, 0, &[QUEUE_SIZE, QUEUE_SIZE]),
+            config_select: 0,
+            config_subsel: 0,
+            source: QueuedInputSource::default(),
+            pending: VecDeque::new(),
+            scripted: false,
+        }
+    }
+
+    pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u64> {
+        if offset < 0x100 {
+            return Ok(u64::from(self.transport.read(offset, size)?));
+        }
+        read_config(&self.config(), offset - 0x100, size)
+    }
+
+    pub(crate) fn write(
+        &mut self,
+        offset: u64,
+        size: usize,
+        value: u64,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        if offset >= 0x100 {
+            return self.write_config(offset - 0x100, size, value);
+        }
+        let value: u32 = value
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("virtio-input MMIO write does not fit u32"))?;
+        match self.transport.write(offset, size, value)? {
+            MmioAction::None => {}
+            MmioAction::Reset => {
+                self.pending.clear();
+                self.scripted = false;
+            }
+            MmioAction::Notify(EVENT_QUEUE) => self.flush_events(memory)?,
+            MmioAction::Notify(STATUS_QUEUE) => self.consume_status(memory)?,
+            MmioAction::Notify(queue) => bail!("unknown virtio-input queue {queue}"),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn interrupt_asserted(&self) -> bool {
+        self.transport.interrupt_asserted()
+    }
+
+    pub(crate) fn queue_event(&mut self, event: InputEvent) {
+        self.source.push(event);
+    }
+
+    pub(crate) fn inject_scripted_events(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        if self.scripted {
+            return Ok(());
+        }
+        self.scripted = true;
+        for event in scripted_events(self.kind) {
+            self.queue_event(event);
+        }
+        self.flush_events(memory)
+    }
+
+    fn config(&self) -> [u8; CONFIG_SIZE] {
+        let mut config = [0_u8; CONFIG_SIZE];
+        config[0] = self.config_select;
+        config[1] = self.config_subsel;
+        let payload = &mut config[8..];
+        let size = match self.config_select {
+            CFG_ID_NAME => copy_config(payload, self.kind.name().as_bytes()),
+            CFG_ID_SERIAL => copy_config(payload, b"asterion-virtio-input"),
+            CFG_ID_DEVIDS => {
+                payload[0..2].copy_from_slice(&0x06_u16.to_le_bytes());
+                payload[2..4].copy_from_slice(&0x1af4_u16.to_le_bytes());
+                payload[4..6].copy_from_slice(&self.kind.product().to_le_bytes());
+                payload[6..8].copy_from_slice(&1_u16.to_le_bytes());
+                8
+            }
+            CFG_EV_BITS => event_bitmap(self.kind, self.config_subsel, payload),
+            CFG_ABS_INFO => abs_info(self.kind, self.config_subsel, payload),
+            _ => 0,
+        };
+        config[2] = u8::try_from(size).expect("virtio-input config payload fits u8");
+        config
+    }
+
+    fn write_config(&mut self, offset: u64, size: usize, value: u64) -> Result<()> {
+        if size != 1 || !matches!(offset, 0 | 1) {
+            bail!("virtio-input only permits byte writes to select and subsel");
+        }
+        let value = u8::try_from(value).context("virtio-input config byte does not fit u8")?;
+        if offset == 0 {
+            self.config_select = value;
+        } else {
+            self.config_subsel = value;
+        }
+        Ok(())
+    }
+
+    fn flush_events(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        self.source.drain(&mut self.pending);
+        while let Some(event) = self.pending.front().copied() {
+            let chain = self
+                .transport
+                .queue_mut(EVENT_QUEUE)?
+                .pop_available(memory)?;
+            let Some(chain) = chain else {
+                break;
+            };
+            write_event(memory, &chain, event)?;
+            self.pending.pop_front();
+            let notify = self
+                .transport
+                .queue_mut(EVENT_QUEUE)?
+                .add_used(memory, chain.head, 8)?;
+            if notify {
+                self.transport.raise_used_interrupt();
+            }
+        }
+        Ok(())
+    }
+
+    fn consume_status(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        loop {
+            let chain = self
+                .transport
+                .queue_mut(STATUS_QUEUE)?
+                .pop_available(memory)?;
+            let Some(chain) = chain else {
+                break;
+            };
+            let notify = self
+                .transport
+                .queue_mut(STATUS_QUEUE)?
+                .add_used(memory, chain.head, 0)?;
+            if notify {
+                self.transport.raise_used_interrupt();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn copy_config(target: &mut [u8], bytes: &[u8]) -> usize {
+    let count = target.len().min(bytes.len());
+    target[..count].copy_from_slice(&bytes[..count]);
+    count
+}
+
+fn event_bitmap(kind: InputKind, event_type: u8, target: &mut [u8]) -> usize {
+    let codes: &[u16] = match (kind, u16::from(event_type)) {
+        (_, EV_SYN) => &[SYN_REPORT],
+        (InputKind::Keyboard, EV_KEY) => &[KEY_A],
+        (InputKind::RelativePointer, EV_KEY) => &[BTN_LEFT, BTN_RIGHT],
+        (InputKind::RelativePointer, EV_REL) => &[REL_X, REL_Y, REL_WHEEL],
+        (InputKind::Gamepad, EV_KEY) => &[BTN_SOUTH, BTN_EAST],
+        (InputKind::Gamepad, EV_ABS) => &[ABS_X, ABS_Y],
+        _ => &[],
+    };
+    for code in codes {
+        let byte = usize::from(*code / 8);
+        if let Some(value) = target.get_mut(byte) {
+            *value |= 1 << (*code % 8);
+        }
+    }
+    codes
+        .iter()
+        .map(|code| usize::from(*code / 8) + 1)
+        .max()
+        .unwrap_or(0)
+}
+
+fn abs_info(kind: InputKind, axis: u8, target: &mut [u8]) -> usize {
+    if kind != InputKind::Gamepad || !matches!(u16::from(axis), ABS_X | ABS_Y) {
+        return 0;
+    }
+    target[0..4].copy_from_slice(&(-32_768_i32).to_le_bytes());
+    target[4..8].copy_from_slice(&32_767_i32.to_le_bytes());
+    target[8..12].copy_from_slice(&0_i32.to_le_bytes());
+    target[12..16].copy_from_slice(&128_i32.to_le_bytes());
+    target[16..20].copy_from_slice(&1_i32.to_le_bytes());
+    20
+}
+
+fn read_config(config: &[u8], offset: u64, size: usize) -> Result<u64> {
+    if !matches!(size, 1 | 2 | 4) || !offset.is_multiple_of(size as u64) {
+        bail!("invalid virtio-input config read: offset={offset:#x}, size={size}");
+    }
+    let start: usize = offset.try_into().context("input config offset overflow")?;
+    let end = start
+        .checked_add(size)
+        .context("input config range overflow")?;
+    let bytes = config
+        .get(start..end)
+        .context("virtio-input config read exceeds structure")?;
+    let mut value = [0_u8; 8];
+    value[..size].copy_from_slice(bytes);
+    Ok(u64::from_le_bytes(value))
+}
+
+fn write_event(
+    memory: &mut impl GuestAddressSpace,
+    chain: &DescriptorChain,
+    event: InputEvent,
+) -> Result<()> {
+    let descriptor = chain
+        .descriptors
+        .iter()
+        .find(|descriptor| descriptor.writable && descriptor.length >= 8)
+        .context("virtio-input event chain has no eight-byte writable descriptor")?;
+    memory.write(descriptor.address, &event.bytes())
+}
+
+fn scripted_events(kind: InputKind) -> Vec<InputEvent> {
+    let mut events = match kind {
+        InputKind::Keyboard => vec![
+            InputEvent::new(EV_KEY, KEY_A, 1),
+            InputEvent::new(EV_SYN, SYN_REPORT, 0),
+            InputEvent::new(EV_KEY, KEY_A, 0),
+        ],
+        InputKind::RelativePointer => vec![
+            InputEvent::new(EV_REL, REL_X, 17),
+            InputEvent::new(EV_REL, REL_Y, -9),
+            InputEvent::new(EV_KEY, BTN_LEFT, 1),
+            InputEvent::new(EV_SYN, SYN_REPORT, 0),
+            InputEvent::new(EV_KEY, BTN_LEFT, 0),
+        ],
+        InputKind::Gamepad => vec![
+            InputEvent::new(EV_ABS, ABS_X, 1234),
+            InputEvent::new(EV_ABS, ABS_Y, -2345),
+            InputEvent::new(EV_KEY, BTN_SOUTH, 1),
+            InputEvent::new(EV_SYN, SYN_REPORT, 0),
+            InputEvent::new(EV_KEY, BTN_SOUTH, 0),
+        ],
+    };
+    events.push(InputEvent::new(EV_SYN, SYN_REPORT, 0));
+    events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advertises_relative_pointer_capabilities() {
+        let mut device = InputDevice::new(InputKind::RelativePointer);
+        device.config_select = CFG_EV_BITS;
+        device.config_subsel = u8::try_from(EV_REL).unwrap();
+        let config = device.config();
+        assert_eq!(config[2], 2);
+        assert_eq!(config[8] & 0b11, 0b11);
+        assert_eq!(config[9] & 1, 1);
+    }
+
+    #[test]
+    fn gamepad_axes_have_signed_ranges() {
+        let mut device = InputDevice::new(InputKind::Gamepad);
+        device.config_select = CFG_ABS_INFO;
+        device.config_subsel = u8::try_from(ABS_X).unwrap();
+        let config = device.config();
+        assert_eq!(config[2], 20);
+        assert_eq!(
+            i32::from_le_bytes(config[8..12].try_into().unwrap()),
+            -32_768
+        );
+        assert_eq!(
+            i32::from_le_bytes(config[12..16].try_into().unwrap()),
+            32_767
+        );
+    }
+}

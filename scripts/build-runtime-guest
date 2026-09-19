@@ -24,6 +24,7 @@ test -x "$e2fs_prefix/sbin/mke2fs" || {
 "$project_dir/scripts/build-fex-guest"
 "$project_dir/scripts/build-neptune-guest"
 "$project_dir/scripts/build-neptune-smoke"
+"$project_dir/scripts/build-device-smoke"
 
 docker build --platform linux/arm64 \
     --tag "$arm_image" \
@@ -89,6 +90,8 @@ install -m 0755 "$project_dir/build/runtime/neptune-guest/nptunix.so" \
     "$stage/opt/asterion/x86-rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/nptunix.so"
 install -m 0755 "$project_dir/build/runtime/neptune-smoke/neptune-smoke.exe" \
     "$stage/opt/asterion/x86-rootfs/opt/asterion/neptune/neptune-smoke.exe"
+install -m 0755 "$project_dir/build/runtime/device-smoke/input-smoke" \
+    "$stage/opt/asterion/input-smoke"
 
 docker run --rm --platform linux/arm64 "$arm_image" \
     dpkg-query -W '-f=${Package}\t${Version}\n' \
@@ -114,6 +117,7 @@ mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
         "$project_dir/build/runtime/neptune-guest/nptunix.dll" \
         "$project_dir/build/runtime/neptune-guest/nptunix.so" \
         "$project_dir/build/runtime/neptune-smoke/neptune-smoke.exe"
+    shasum -a 256 "$project_dir/build/runtime/device-smoke/input-smoke"
 } >"$runtime_dir/artifacts.lock"
 
 shasum -a 256 "$guest_dir/runtime-root.ext4"
