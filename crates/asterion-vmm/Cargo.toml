@@ -41,7 +41,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSURL",
   "std",
 ] }
-objc2-metal = "0.3"
+objc2-io-surface = "0.3"
+objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-quartz-core = "0.3"
 objc2-virtualization = { version = "0.3", default-features = false, features = [
   "VZBootLoader",
@@ -60,6 +61,10 @@ objc2-virtualization = { version = "0.3", default-features = false, features = [
   "block2",
   "std",
 ] }
+
+[build-dependencies]
+cc = "1.2"
+pkg-config = "0.3"
 
 # This crate is Asterion's only Objective-C FFI boundary. All other workspace
 # crates continue to inherit `unsafe_code = "forbid"`.

@@ -12,21 +12,29 @@ const FEATURE_MAC: u64 = 1 << 5;
 // Modern virtio-net uses the 12-byte v1 header whenever VIRTIO_F_VERSION_1 is
 // negotiated, even when merged receive buffers are not offered.
 const NET_HEADER_SIZE: usize = 12;
-const MAX_PACKET_SIZE: usize = 65_535;
+pub(super) const MAX_PACKET_SIZE: usize = 65_535;
+// A NAT backend can produce frames faster than a busy guest drains its receive
+// ring. Real hardware drops the excess rather than growing without bound, so
+// the host-side backlog is capped the same way.
+const MAX_PENDING_RX_FRAMES: usize = 512;
 
 pub(crate) const GUEST_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 1];
 const PEER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 2];
 const PEER_IP: [u8; 4] = [192, 0, 2, 1];
 
 pub(crate) trait NetworkBackend {
-    fn transmit(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>>;
+    fn transmit(&mut self, frame: &[u8], pending_rx: &mut VecDeque<Vec<u8>>) -> Result<()>;
+
+    fn poll(&mut self, _pending_rx: &mut VecDeque<Vec<u8>>) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct DeterministicNetworkBackend;
 
 impl NetworkBackend for DeterministicNetworkBackend {
-    fn transmit(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+    fn transmit(&mut self, frame: &[u8], pending_rx: &mut VecDeque<Vec<u8>>) -> Result<()> {
         if frame.len() < 14 {
             bail!("Ethernet frame is shorter than its header");
         }
@@ -35,7 +43,10 @@ impl NetworkBackend for DeterministicNetworkBackend {
             0x0800 => icmp_reply(frame),
             _ => None,
         };
-        Ok(reply)
+        if let Some(reply) = reply {
+            pending_rx.push_back(reply);
+        }
+        Ok(())
     }
 }
 
@@ -43,6 +54,7 @@ pub(crate) struct NetDevice {
     transport: MmioTransport,
     backend: Box<dyn NetworkBackend>,
     pending_rx: VecDeque<Vec<u8>>,
+    dropped_rx: u64,
 }
 
 impl NetDevice {
@@ -50,11 +62,19 @@ impl NetDevice {
         Self::new(Box::<DeterministicNetworkBackend>::default())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn internet() -> Result<Self> {
+        Ok(Self::new(Box::new(
+            super::slirp::SlirpNetworkBackend::new()?
+        )))
+    }
+
     pub(crate) fn new(backend: Box<dyn NetworkBackend>) -> Self {
         Self {
             transport: MmioTransport::new(DEVICE_ID, FEATURE_MAC, &[QUEUE_SIZE, QUEUE_SIZE]),
             backend,
             pending_rx: VecDeque::new(),
+            dropped_rx: 0,
         }
     }
 
@@ -102,12 +122,9 @@ impl NetDevice {
             if packet.len() < NET_HEADER_SIZE {
                 bail!("virtio-net transmit buffer omits the device header");
             }
-            if let Some(reply) = self.backend.transmit(&packet[NET_HEADER_SIZE..])? {
-                if reply.len() > MAX_PACKET_SIZE {
-                    bail!("network backend returned an oversized packet");
-                }
-                self.pending_rx.push_back(reply);
-            }
+            self.backend
+                .transmit(&packet[NET_HEADER_SIZE..], &mut self.pending_rx)?;
+            self.trim_pending_rx();
             let notify = self
                 .transport
                 .queue_mut(TX_QUEUE)?
@@ -119,8 +136,33 @@ impl NetDevice {
         self.flush_rx(memory)
     }
 
+    pub(crate) fn pump_backend(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        self.backend.poll(&mut self.pending_rx)?;
+        self.trim_pending_rx();
+        self.flush_rx(memory)
+    }
+
+    fn trim_pending_rx(&mut self) {
+        while self.pending_rx.len() > MAX_PENDING_RX_FRAMES {
+            self.pending_rx.pop_front();
+            self.dropped_rx = self.dropped_rx.saturating_add(1);
+            if self.dropped_rx.is_power_of_two() {
+                eprintln!(
+                    "virtio-net dropped {} received frames: the guest is not draining its receive ring",
+                    self.dropped_rx
+                );
+            }
+        }
+    }
+
     fn flush_rx(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        if !self.transport.queue_ready(RX_QUEUE)? {
+            return Ok(());
+        }
         while let Some(frame) = self.pending_rx.front() {
+            if frame.len() > MAX_PACKET_SIZE {
+                bail!("network backend returned an oversized packet");
+            }
             let chain = self.transport.queue_mut(RX_QUEUE)?.pop_available(memory)?;
             let Some(chain) = chain else {
                 break;

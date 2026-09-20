@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -8,11 +9,17 @@ use flate2::read::GzDecoder;
 use tempfile::NamedTempFile;
 
 #[cfg(target_os = "macos")]
+mod angle_copy;
+#[cfg(target_os = "macos")]
 mod hvf;
+#[cfg(target_os = "macos")]
+mod iosurface;
 #[cfg(target_os = "macos")]
 mod machine;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod png;
 #[cfg(target_os = "macos")]
 mod presentation;
 mod renderer;
@@ -129,8 +136,12 @@ enum Command {
         input: bool,
 
         /// Attach a virtio-net device backed by Asterion's deterministic test peer.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "internet")]
         network: bool,
+
+        /// Attach a rootless libslirp NAT-backed virtio-net device with Internet access.
+        #[arg(long, conflicts_with = "network")]
+        internet: bool,
 
         /// Attach a stereo virtio-snd playback device.
         #[arg(long)]
@@ -265,6 +276,7 @@ fn main() -> Result<()> {
             display,
             input,
             network,
+            internet,
             audio,
             shutdown_after_probe,
             command_line,
@@ -288,6 +300,7 @@ fn main() -> Result<()> {
             let memory_bytes = memory_mib
                 .checked_mul(1024 * 1024)
                 .context("--memory-mib is too large")?;
+            let command_line = with_host_epoch(command_line)?;
             run_hvf_boot(&DirectBootRequest {
                 kernel,
                 initrd,
@@ -304,6 +317,7 @@ fn main() -> Result<()> {
                 display,
                 input,
                 network,
+                internet,
                 audio,
                 command_line,
                 memory_bytes,
@@ -339,6 +353,20 @@ fn run_hvf_probe(memory_bytes: usize) -> Result<()> {
     Ok(())
 }
 
+fn with_host_epoch(command_line: String) -> Result<String> {
+    if command_line
+        .split_ascii_whitespace()
+        .any(|argument| argument.starts_with("asterion.host_epoch="))
+    {
+        return Ok(command_line);
+    }
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("host clock is before the Unix epoch")?
+        .as_secs();
+    Ok(format!("{command_line} asterion.host_epoch={epoch}"))
+}
+
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)]
 struct DirectBootRequest {
@@ -351,6 +379,7 @@ struct DirectBootRequest {
     display: bool,
     input: bool,
     network: bool,
+    internet: bool,
     audio: bool,
     command_line: String,
     memory_bytes: u64,

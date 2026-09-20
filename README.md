@@ -99,6 +99,8 @@ scripts/run-direct-presentation-smoke
 scripts/run-direct-venus-scanout-smoke
 scripts/run-direct-neptune-smoke
 scripts/run-direct-input-smoke
+scripts/run-internet-smoke
+scripts/run-linux-shell-smoke
 scripts/run-bootstrap-guest --shutdown-after-probe
 ```
 

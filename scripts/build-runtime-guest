@@ -93,8 +93,6 @@ install -m 0644 "$project_dir/guest/runtime/vulkan-probe.py" \
 install -d "$stage/etc/X11/xorg.conf.d"
 install -m 0644 "$project_dir/guest/runtime/20-asterion-gpu.conf" \
     "$stage/etc/X11/xorg.conf.d/20-asterion-gpu.conf"
-install -m 0644 "$project_dir/guest/runtime/20-asterion-gpu-software.conf" \
-    "$stage/etc/X11/xorg.conf.d/20-asterion-gpu-software.conf"
 install -m 0755 "$project_dir/guest/runtime/proton-run" \
     "$stage/usr/local/bin/proton-run"
 

@@ -398,13 +398,6 @@ struct RendererResourceInfoExt {
 
 const RESOURCE_INFO_EXT_VERSION: i32 = 1;
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct RendererNativeTexture {
-    pub(crate) handle: *mut c_void,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
-
 #[repr(C)]
 struct RendererBox {
     x: u32,
@@ -862,35 +855,44 @@ impl VirglRenderer {
         self.transfer_3d(context_id, resource_id, transfer, true)
     }
 
-    pub(crate) fn native_texture(&self, resource_id: u32) -> Result<RendererNativeTexture> {
+    pub(crate) fn create_classic_scanout_handle(
+        &self,
+        resource_id: u32,
+    ) -> Result<(MetalScanoutHandle, u32, u32)> {
         let renderer_resource_id: i32 = resource_id
             .try_into()
             .context("classic 3D resource ID exceeds i32")?;
-        // SAFETY: The C ABI structure is plain data and zero is a valid
-        // initialization for every field before setting the required version.
+        // SAFETY: The ABI structure is plain data and zero is a valid
+        // initialization before setting the required structure version.
         let mut info: RendererResourceInfoExt = unsafe { std::mem::zeroed() };
         info.version = RESOURCE_INFO_EXT_VERSION;
         // SAFETY: info is valid writable storage and the resource remains
         // owned by virglrenderer for the duration of this synchronous query.
         let status =
             unsafe { virgl_renderer_resource_get_info_ext(renderer_resource_id, &raw mut info) };
-        renderer_status("query classic 3D native texture", status)?;
-        if info.native_type != NATIVE_HANDLE_METAL_TEXTURE {
-            bail!(
-                "classic 3D resource {resource_id} has native handle type {}, expected Metal texture",
-                info.native_type
-            );
+        renderer_status("query classic 3D scanout layout", status)?;
+
+        if info.base.width == 0 || info.base.height == 0 {
+            bail!("classic 3D resource {resource_id} returned an invalid scanout size");
         }
-        // SAFETY: native_type above identifies this union member.
-        let handle = unsafe { info.handle.native_handle };
-        if handle.is_null() || info.base.width == 0 || info.base.height == 0 {
-            bail!("classic 3D resource {resource_id} returned an invalid Metal texture");
-        }
-        Ok(RendererNativeTexture {
-            handle,
-            width: info.base.width,
-            height: info.base.height,
-        })
+        let stride = if info.base.stride == 0 {
+            info.base
+                .width
+                .checked_mul(4)
+                .context("classic 3D scanout stride overflow")?
+        } else {
+            info.base.stride
+        };
+        let handle = self.create_scanout_handle(
+            resource_id,
+            info.base.width,
+            info.base.height,
+            info.base.virgl_format,
+            0,
+            stride,
+            0,
+        )?;
+        Ok((handle, info.base.width, info.base.height))
     }
 
     #[allow(clippy::too_many_arguments)]

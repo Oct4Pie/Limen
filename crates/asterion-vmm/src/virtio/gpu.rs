@@ -155,6 +155,13 @@ pub(crate) enum PresentationPath {
     GuestBlob,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum MetalFramePath {
+    Direct,
+    ClassicVirgl,
+}
+
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)]
 pub(crate) struct MetalFrame {
@@ -163,6 +170,12 @@ pub(crate) struct MetalFrame {
     pub(crate) height: u32,
     pub(crate) source: PresentationRectangle,
     pub(crate) flush_received_at: Instant,
+    pub(crate) path: MetalFramePath,
+    /// Identifies the retained scanout handle behind `texture`. Handles are
+    /// released and reallocated as the guest reconfigures its scanout, so a
+    /// recycled address alone cannot tell a presentation cache that the
+    /// underlying texture is still the same one.
+    pub(crate) source_generation: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -297,6 +310,8 @@ pub(crate) struct GpuDevice {
     frame_sink: Box<dyn FrameSink>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     blob_scanout: Option<BlobScanout>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    classic_scanout_generation: u64,
     graphics: Option<GraphicsState>,
 }
 
@@ -332,6 +347,8 @@ struct BlobResource {
 struct ClassicResource {
     width: u32,
     height: u32,
+    scanout_handle: Option<MetalScanoutHandle>,
+    scanout_generation: u64,
     backing: Vec<MemoryEntry>,
 }
 
@@ -394,6 +411,8 @@ impl GpuDevice {
             frame_sink,
             #[cfg(all(target_os = "macos", feature = "venus"))]
             blob_scanout: None,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            classic_scanout_generation: 0,
             graphics: None,
         }
     }
@@ -904,6 +923,8 @@ impl GpuDevice {
             ClassicResource {
                 width,
                 height,
+                scanout_handle: None,
+                scanout_generation: 0,
                 backing: Vec::new(),
             },
         );
@@ -1345,6 +1366,8 @@ impl GpuDevice {
                     height: scanout.height,
                     source: scanout.rectangle.into(),
                     flush_received_at: started,
+                    path: MetalFramePath::Direct,
+                    source_generation: 0,
                 })
             }
         };
@@ -1789,6 +1812,67 @@ impl GpuDevice {
         RESP_OK_NODATA
     }
 
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn clear_classic_scanout_handles(&mut self) {
+        if let Some(graphics) = self.graphics.as_mut() {
+            for resource in graphics.classic_resources.values_mut() {
+                resource.scanout_handle = None;
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn select_classic_scanout(&mut self, rectangle: Rectangle, resource_id: u32) -> Option<u32> {
+        let graphics = self.graphics.as_ref()?;
+        let resource = graphics.classic_resources.get(&resource_id)?;
+        if !resource.rectangle_is_valid(rectangle) {
+            return Some(RESP_ERR_INVALID_PARAMETER);
+        }
+
+        let (handle, native_width, native_height) = match graphics
+            .renderer
+            .create_classic_scanout_handle(resource_id)
+        {
+            Ok(scanout) => scanout,
+            Err(error) => {
+                eprintln!(
+                    "virtio-gpu could not create classic 3D scanout handle for resource {resource_id}: {error:#}"
+                );
+                return Some(RESP_ERR_UNSPEC);
+            }
+        };
+
+        let generation = self.classic_scanout_generation.saturating_add(1);
+        self.classic_scanout_generation = generation;
+        let graphics = self.graphics.as_mut().expect("validated graphics state");
+        for resource in graphics.classic_resources.values_mut() {
+            resource.scanout_handle = None;
+        }
+        let resource = graphics
+            .classic_resources
+            .get_mut(&resource_id)
+            .expect("validated classic resource");
+        if resource.width != native_width || resource.height != native_height {
+            eprintln!(
+                "virtio-gpu classic scanout size mismatch: resource={resource_id}, guest={}x{}, renderer={}x{}",
+                resource.width, resource.height, native_width, native_height
+            );
+            return Some(RESP_ERR_UNSPEC);
+        }
+        resource.scanout_handle = Some(handle);
+        resource.scanout_generation = generation;
+
+        self.scanout = Some(Scanout {
+            resource_id,
+            rectangle,
+        });
+        self.blob_scanout = None;
+        eprintln!(
+            "virtio-gpu selected classic 3D scanout: resource={resource_id}, {}x{}+{},{}",
+            rectangle.width, rectangle.height, rectangle.x, rectangle.y
+        );
+        Some(RESP_OK_NODATA)
+    }
     fn set_scanout(&mut self, request: &[u8]) -> u32 {
         let (Some(rectangle), Some(scanout_id), Some(resource_id)) = (
             parse_rectangle(request, 24),
@@ -1805,6 +1889,7 @@ impl GpuDevice {
             #[cfg(all(target_os = "macos", feature = "venus"))]
             {
                 self.blob_scanout = None;
+                self.clear_classic_scanout_handles();
             }
             if let Err(error) = self.frame_sink.clear() {
                 eprintln!("virtio-gpu could not clear scanout: {error:#}");
@@ -1814,24 +1899,8 @@ impl GpuDevice {
             return RESP_OK_NODATA;
         }
         #[cfg(all(target_os = "macos", feature = "venus"))]
-        if let Some(resource) = self
-            .graphics
-            .as_ref()
-            .and_then(|graphics| graphics.classic_resources.get(&resource_id))
-        {
-            if !resource.rectangle_is_valid(rectangle) {
-                return RESP_ERR_INVALID_PARAMETER;
-            }
-            self.scanout = Some(Scanout {
-                resource_id,
-                rectangle,
-            });
-            self.blob_scanout = None;
-            eprintln!(
-                "virtio-gpu selected classic 3D scanout: resource={resource_id}, {}x{}+{},{}",
-                rectangle.width, rectangle.height, rectangle.x, rectangle.y
-            );
-            return RESP_OK_NODATA;
+        if let Some(response) = self.select_classic_scanout(rectangle, resource_id) {
+            return response;
         }
 
         let Some(resource) = self.resources.get(&resource_id) else {
@@ -1847,6 +1916,7 @@ impl GpuDevice {
         #[cfg(all(target_os = "macos", feature = "venus"))]
         {
             self.blob_scanout = None;
+            self.clear_classic_scanout_handles();
         }
         RESP_OK_NODATA
     }
@@ -1862,7 +1932,7 @@ impl GpuDevice {
             return RESP_OK_NODATA;
         };
 
-        let texture = {
+        let (texture, texture_width, texture_height, source_generation) = {
             let Some(graphics) = self.graphics.as_ref() else {
                 return RESP_ERR_INVALID_RESOURCE_ID;
             };
@@ -1872,26 +1942,29 @@ impl GpuDevice {
             if !resource.rectangle_is_valid(rectangle) {
                 return RESP_ERR_INVALID_PARAMETER;
             }
-            match graphics.renderer.native_texture(resource_id) {
-                Ok(texture) => texture,
-                Err(error) => {
-                    eprintln!(
-                        "virtio-gpu could not acquire classic 3D Metal scanout resource={resource_id}: {error:#}"
-                    );
-                    return RESP_ERR_UNSPEC;
-                }
-            }
+            let Some(handle) = resource.scanout_handle.as_ref() else {
+                eprintln!(
+                    "virtio-gpu classic 3D resource {resource_id} is active without a retained scanout handle"
+                );
+                return RESP_ERR_UNSPEC;
+            };
+            (
+                handle.as_ptr(),
+                resource.width,
+                resource.height,
+                resource.scanout_generation,
+            )
         };
 
         let source_right = scanout.rectangle.x.checked_add(scanout.rectangle.width);
         let source_bottom = scanout.rectangle.y.checked_add(scanout.rectangle.height);
-        if source_right.is_none_or(|right| right > texture.width)
-            || source_bottom.is_none_or(|bottom| bottom > texture.height)
+        if source_right.is_none_or(|right| right > texture_width)
+            || source_bottom.is_none_or(|bottom| bottom > texture_height)
         {
             eprintln!(
                 "virtio-gpu classic scanout exceeds native texture: resource={resource_id}, texture={}x{}, source={}x{}+{},{}",
-                texture.width,
-                texture.height,
+                texture_width,
+                texture_height,
                 scanout.rectangle.width,
                 scanout.rectangle.height,
                 scanout.rectangle.x,
@@ -1903,11 +1976,13 @@ impl GpuDevice {
         let started = Instant::now();
         self.last_frame_checksum = None;
         match self.frame_sink.present_metal(MetalFrame {
-            texture: texture.handle,
-            width: texture.width,
-            height: texture.height,
+            texture,
+            width: texture_width,
+            height: texture_height,
             source: scanout.rectangle.into(),
             flush_received_at: started,
+            path: MetalFramePath::ClassicVirgl,
+            source_generation,
         }) {
             Ok(receipt) => {
                 self.flush_count = self.flush_count.saturating_add(1);
@@ -1915,8 +1990,8 @@ impl GpuDevice {
                     eprintln!(
                         "virtio-gpu presented classic 3D frame {}: resource={resource_id}, texture={}x{}, enqueue_us={}, sink_clock_us={}",
                         receipt.frame_number,
-                        texture.width,
-                        texture.height,
+                        texture_width,
+                        texture_height,
                         started.elapsed().as_micros(),
                         receipt.enqueued_after.as_micros()
                     );

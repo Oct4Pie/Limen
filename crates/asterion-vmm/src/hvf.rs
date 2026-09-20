@@ -173,7 +173,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         has_console_device: request.control != ControlMode::Disabled,
         has_gpu_device: request.gpu,
         has_input_devices: request.input,
-        has_network_device: request.network,
+        has_network_device: request.network || request.internet,
         has_sound_device: request.audio,
     })?;
     validate_boot_layout(
@@ -203,7 +203,11 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
             InputDevice::new(InputKind::Gamepad),
         ]
     });
-    let mut network = request.network.then(NetDevice::deterministic);
+    let mut network = if request.internet {
+        Some(NetDevice::internet()?)
+    } else {
+        request.network.then(NetDevice::deterministic)
+    };
     let mut sound = request.audio.then(SoundDevice::deterministic);
     let mut control = DirectControl::new(request.control);
 
@@ -730,7 +734,7 @@ fn run_vcpus(
             let mut host_input = VecDeque::<HostInputEvent>::new();
 
             while completion.is_none() {
-                let event = if display {
+                let event = if display || network.is_some() {
                     match event_receiver.recv_timeout(Duration::from_millis(8)) {
                         Ok(event) => Some(event),
                         Err(RecvTimeoutError::Timeout) => None,
@@ -759,6 +763,10 @@ fn run_vcpus(
                     }
                 } else {
                     host_input.clear();
+                }
+                if let Some(network) = network.as_mut() {
+                    network.pump_backend(memory)?;
+                    set_net_irq(network.interrupt_asserted())?;
                 }
                 let Some(event) = event else {
                     continue;

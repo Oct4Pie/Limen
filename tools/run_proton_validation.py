@@ -22,6 +22,18 @@ def checked(command: list[str], **kwargs) -> str:
     return subprocess.check_output(command, text=True, timeout=30, **kwargs).strip()
 
 
+def ensure_vmm_signed(path: Path) -> None:
+    subprocess.run([
+        "codesign",
+        "--force",
+        "--sign",
+        "-",
+        "--entitlements",
+        str(ROOT / "config/asterion-vmm.entitlements"),
+        str(path),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -81,6 +93,7 @@ def run_one(arguments, result_dir: Path, disk: Path, cache: str, bundle_id: str)
     process_path = result_dir / f"{cache}-processes.tsv"
     vmm = ROOT / "target/release/asterion-vmm"
     renderer = ROOT / "build/upstream/virglrenderer/build-asterion"
+    ensure_vmm_signed(vmm)
     mode = arguments.mode
     command_line = (
         "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw "
@@ -127,6 +140,9 @@ def run_one(arguments, result_dir: Path, disk: Path, cache: str, bundle_id: str)
             str(ROOT / "build/runtime/epoxy-angle/lib"),
             str(ROOT / "build/runtime/moltenvk"),
             str(renderer / "src"),
+            "/opt/homebrew/opt/libslirp/lib",
+            "/opt/homebrew/opt/glib/lib",
+            "/opt/homebrew/opt/gettext/lib",
             "/opt/homebrew/lib",
         ]
     )

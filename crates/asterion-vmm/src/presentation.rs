@@ -3,6 +3,7 @@
 use std::{
     collections::VecDeque,
     ffi::c_void,
+    path::PathBuf,
     ptr::NonNull,
     sync::{Arc, Mutex, OnceLock},
     time::Instant,
@@ -18,16 +19,121 @@ use objc2_app_kit::{
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLOrigin, MTLPixelFormat, MTLRegion,
-    MTLSize, MTLTexture, MTLTextureDescriptor,
+    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLOrigin,
+    MTLPixelFormat, MTLRegion, MTLSize, MTLTexture, MTLTextureDescriptor,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
-use crate::virtio::{
-    CpuFrame, FrameSink, HostInputEvent, MetalFrame, PresentationPath, PresentationReceipt,
-    PresentationRectangle,
+use crate::{
+    angle_copy::AngleCopy,
+    iosurface::ScopedIOSurface,
+    png,
+    virtio::{
+        CpuFrame, FrameSink, HostInputEvent, MetalFrame, MetalFramePath, PresentationPath,
+        PresentationReceipt, PresentationRectangle,
+    },
 };
+
+struct VirglPresentationSurface {
+    surface: ScopedIOSurface,
+    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    /// The blit that last read this surface into a drawable. It has to finish
+    /// before the renderer may overwrite the surface again.
+    reader: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+}
+
+impl VirglPresentationSurface {
+    /// Returns true if the caller had to block on the outstanding blit.
+    fn wait_for_reader(&mut self) -> bool {
+        let Some(reader) = self.reader.take() else {
+            return false;
+        };
+        let blocked = reader.status() != MTLCommandBufferStatus::Completed;
+        reader.waitUntilCompleted();
+        blocked
+    }
+}
+
+/// Writes converted scanout frames to disk so presentation correctness can be
+/// inspected and regression-tested instead of only eyeballed in the window.
+struct FrameCapture {
+    directory: PathBuf,
+    remaining: u32,
+    captured: u32,
+}
+
+impl FrameCapture {
+    fn from_environment() -> Option<Self> {
+        let directory = PathBuf::from(std::env::var_os("ASTERION_PRESENTATION_CAPTURE_DIR")?);
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            eprintln!("presentation capture disabled: {error}");
+            return None;
+        }
+        let remaining = std::env::var("ASTERION_PRESENTATION_CAPTURE_FRAMES")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(8);
+        Some(Self {
+            directory,
+            remaining,
+            captured: 0,
+        })
+    }
+
+    fn capture(&mut self, surface: &ScopedIOSurface, frame_number: u64) {
+        if self.remaining == 0 {
+            return;
+        }
+        let Some(pixels) = surface.read_bgra() else {
+            eprintln!("presentation capture could not map the scanout IOSurface");
+            self.remaining = 0;
+            return;
+        };
+        let image = match png::encode_bgra_as_rgb(surface.width(), surface.height(), &pixels) {
+            Ok(image) => image,
+            Err(error) => {
+                eprintln!("presentation capture could not encode a frame: {error:#}");
+                self.remaining = 0;
+                return;
+            }
+        };
+        let path = self.directory.join(format!("frame-{frame_number:04}.png"));
+        if let Err(error) = std::fs::write(&path, image) {
+            eprintln!(
+                "presentation capture could not write {}: {error}",
+                path.display()
+            );
+            self.remaining = 0;
+            return;
+        }
+        self.remaining -= 1;
+        self.captured += 1;
+        eprintln!(
+            "presentation captured: frame={frame_number}, {}x{}, path={}, distinct_colors={}",
+            surface.width(),
+            surface.height(),
+            path.display(),
+            distinct_colors(&pixels),
+        );
+    }
+}
+
+/// Counts up to 64 distinct pixel values, which is enough to tell a real
+/// desktop image apart from a uniform white or black frame.
+fn distinct_colors(pixels: &[u8]) -> usize {
+    let mut seen: Vec<u32> = Vec::with_capacity(64);
+    for pixel in pixels.as_chunks::<4>().0 {
+        let value = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], 0]);
+        if !seen.contains(&value) {
+            seen.push(value);
+            if seen.len() == 64 {
+                break;
+            }
+        }
+    }
+    seen.len()
+}
 
 pub(crate) struct MetalWindowSink {
     application: Retained<NSApplication>,
@@ -35,6 +141,13 @@ pub(crate) struct MetalWindowSink {
     layer: Retained<CAMetalLayer>,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    angle_copy: AngleCopy,
+    virgl_surfaces: Vec<VirglPresentationSurface>,
+    virgl_next_surface: usize,
+    virgl_surface_waits: u64,
+    reported_surface_waits: u64,
+    presentation_depth: usize,
+    capture: Option<FrameCapture>,
     epoch: Instant,
     frame_count: u64,
     presented: Arc<Mutex<VecDeque<PresentedTiming>>>,
@@ -103,12 +216,22 @@ impl MetalWindowSink {
         window.makeKeyAndOrderFront(None);
         application.activate();
 
+        let angle_copy =
+            AngleCopy::new().context("ANGLE could not create the VirGL scanout copy session")?;
+
         Ok(Box::new(Self {
             application,
             window,
             layer,
             device,
             queue,
+            angle_copy,
+            virgl_surfaces: Vec::new(),
+            virgl_next_surface: 0,
+            virgl_surface_waits: 0,
+            reported_surface_waits: 0,
+            presentation_depth: maximum_drawable_count,
+            capture: FrameCapture::from_environment(),
             epoch: Instant::now(),
             frame_count: 0,
             presented: Arc::new(Mutex::new(VecDeque::new())),
@@ -121,7 +244,10 @@ impl MetalWindowSink {
         source: PresentationRectangle,
         flush_received_at: Instant,
         path: &'static str,
-    ) -> Result<PresentationReceipt> {
+    ) -> Result<(
+        PresentationReceipt,
+        Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+    )> {
         if source.width == 0 || source.height == 0 {
             bail!("cannot present an empty Metal region");
         }
@@ -190,10 +316,13 @@ impl MetalWindowSink {
         command_buffer.presentDrawable(metal_drawable);
         command_buffer.commit();
         self.frame_count = frame_number;
-        Ok(PresentationReceipt {
-            frame_number: self.frame_count,
-            enqueued_after: self.epoch.elapsed(),
-        })
+        Ok((
+            PresentationReceipt {
+                frame_number: self.frame_count,
+                enqueued_after: self.epoch.elapsed(),
+            },
+            command_buffer,
+        ))
     }
 
     fn configure_drawable(&self, width: u32, height: u32, pixel_format: MTLPixelFormat) {
@@ -204,6 +333,105 @@ impl MetalWindowSink {
         if self.layer.drawableSize() != size {
             self.layer.setDrawableSize(size);
         }
+    }
+
+    /// Presenting from a single `IOSurface` is a use-after-write race: the blit
+    /// that reads it into a drawable is still queued when the renderer starts
+    /// converting the next frame into the same memory, which tears the two
+    /// frames together in GPU-tile-sized blocks. The surface is therefore
+    /// rotated across as many buffers as the layer has drawables.
+    fn ensure_virgl_surfaces(&mut self, width: u32, height: u32) -> Result<()> {
+        if self.virgl_surfaces.first().is_some_and(|backing| {
+            backing.surface.width() == width && backing.surface.height() == height
+        }) {
+            return Ok(());
+        }
+
+        for backing in &mut self.virgl_surfaces {
+            backing.wait_for_reader();
+        }
+        self.virgl_surfaces.clear();
+        self.virgl_next_surface = 0;
+
+        for _ in 0..self.presentation_depth {
+            let surface = ScopedIOSurface::new_bgra(width, height)
+                .context("could not allocate VirGL IOSurface")?;
+            // SAFETY: The descriptor dimensions match the retained IOSurface.
+            let descriptor = unsafe {
+                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    MTLPixelFormat::BGRA8Unorm,
+                    width as usize,
+                    height as usize,
+                    false,
+                )
+            };
+            let texture = self
+                .device
+                .newTextureWithDescriptor_iosurface_plane(&descriptor, surface.as_objc_ref(), 0)
+                .context("Metal could not wrap the VirGL IOSurface")?;
+            self.virgl_surfaces.push(VirglPresentationSurface {
+                surface,
+                texture,
+                reader: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn present_classic_virgl(&mut self, frame: MetalFrame) -> Result<PresentationReceipt> {
+        self.ensure_virgl_surfaces(frame.source.width, frame.source.height)?;
+        let index = self.virgl_next_surface;
+        self.virgl_next_surface = (index + 1) % self.virgl_surfaces.len();
+
+        let backing = self
+            .virgl_surfaces
+            .get_mut(index)
+            .context("VirGL IOSurface disappeared after allocation")?;
+        if backing.wait_for_reader() {
+            self.virgl_surface_waits = self.virgl_surface_waits.saturating_add(1);
+        }
+        let backing = &self.virgl_surfaces[index];
+        let surface_ptr = backing.surface.as_ptr();
+        let texture = backing.texture.clone();
+
+        if !self.angle_copy.copy_native_texture_to_iosurface(
+            frame.texture,
+            frame.source_generation,
+            (frame.width, frame.height),
+            surface_ptr,
+            (
+                frame.source.x,
+                frame.source.y,
+                frame.source.width,
+                frame.source.height,
+            ),
+        ) {
+            bail!("ANGLE could not synchronize/copy the VirGL Metal scanout into IOSurface");
+        }
+
+        if let Some(capture) = self.capture.as_mut() {
+            let backing = &self.virgl_surfaces[index];
+            capture.capture(&backing.surface, self.frame_count.saturating_add(1));
+        }
+
+        self.configure_drawable(
+            frame.source.width,
+            frame.source.height,
+            MTLPixelFormat::BGRA8Unorm,
+        );
+        let (receipt, reader) = self.draw_texture(
+            &texture,
+            PresentationRectangle {
+                x: 0,
+                y: 0,
+                width: frame.source.width,
+                height: frame.source.height,
+            },
+            frame.flush_received_at,
+            "virgl-angle-iosurface",
+        )?;
+        self.virgl_surfaces[index].reader = Some(reader);
+        Ok(receipt)
     }
 }
 
@@ -249,12 +477,17 @@ impl FrameSink for MetalWindowSink {
             PresentationPath::GuestBlob => "guest-blob",
         };
         self.draw_texture(&texture, frame.source, frame.flush_received_at, path)
+            .map(|(receipt, _)| receipt)
     }
 
     fn present_metal(&mut self, frame: MetalFrame) -> Result<PresentationReceipt> {
         if frame.texture.is_null() {
             bail!("renderer returned a null Metal scanout texture");
         }
+        if frame.path == MetalFramePath::ClassicVirgl {
+            return self.present_classic_virgl(frame);
+        }
+
         // SAFETY: virglrenderer guarantees a live retained id<MTLTexture> for
         // the lifetime of the enclosing scanout handle.
         let texture = unsafe { &*frame.texture.cast::<ProtocolObject<dyn MTLTexture>>() };
@@ -266,6 +499,7 @@ impl FrameSink for MetalWindowSink {
             frame.flush_received_at,
             "native-metal",
         )
+        .map(|(receipt, _)| receipt)
     }
 
     fn clear(&mut self) -> Result<()> {
@@ -298,6 +532,13 @@ impl FrameSink for MetalWindowSink {
         }
         let trace_presentation = *TRACE_PRESENTATION
             .get_or_init(|| std::env::var_os("ASTERION_PRESENTATION_TRACE").is_some());
+        if trace_presentation && self.virgl_surface_waits != self.reported_surface_waits {
+            self.reported_surface_waits = self.virgl_surface_waits;
+            eprintln!(
+                "presentation surface pool: depth={}, frames blocked on an in-flight blit={}",
+                self.presentation_depth, self.virgl_surface_waits,
+            );
+        }
         if let Ok(mut timings) = self.presented.lock() {
             while let Some(timing) = timings.pop_front() {
                 if trace_presentation || timing.frame_number == 1 {
@@ -350,8 +591,10 @@ fn translate_input_event(event: &NSEvent, output: &mut VecDeque<HostInputEvent>)
             | NSEventType::OtherMouseDragged
     ) {
         let dx = quantize_relative(event.deltaX());
-        // AppKit window coordinates grow upward; Linux REL_Y grows downward.
-        let dy = quantize_relative(-event.deltaY());
+        // `deltaY` on a mouse-moved event is the driver's motion delta, which
+        // already grows downward like Linux REL_Y. Only NSEvent *locations*
+        // use AppKit's y-up window coordinates, so this must not be negated.
+        let dy = quantize_relative(event.deltaY());
         if dx != 0 || dy != 0 {
             output.push_back(HostInputEvent::PointerMotion { dx, dy });
         }

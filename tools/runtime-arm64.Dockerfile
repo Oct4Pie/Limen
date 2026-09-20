@@ -9,8 +9,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     alsa-utils=1.2.14-1 \
     busybox-static=1:1.37.0-6+b9 \
     ca-certificates=20250419 \
+    curl=8.14.1-2+deb13u5 \
+    dbus=1.16.2-2 \
+    dbus-x11=1.16.2-2 \
     file=1:5.46-5 \
+    firefox-esr=140.16.0esr-1~deb13u1 \
     iproute2=6.15.0-1 \
+    iputils-ping=3:20240905-3 \
     kmod=34.2-2 \
     libasound2t64=1.2.14-1+deb13u1 \
     libdrm2=2.4.124-2 \
@@ -38,10 +43,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libusb-1.0-0=2:1.0.28-1 \
     libvulkan1=1.4.309.0-1 \
     mesa-vulkan-drivers=26.1.2-1~bpo13+1 \
+    openbox=3.6.1-12+b2 \
     libxcursor1=1:1.2.3-1 \
     libxi6=2:1.8.2-1 \
     libxcomposite1=1:0.4.6-1 \
     libxinerama1=2:1.1.4-3+b4 \
+    wget=1.25.0-2 \
+    xdg-utils=1.2.1-2 \
     xvfb=2:21.1.16-1.3+deb13u4 \
     x11-utils=7.7+7 \
     xserver-xorg-core=2:21.1.16-1.3+deb13u4 \

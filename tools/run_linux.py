@@ -49,6 +49,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--disk-size-gb", type=int, default=64)
     parser.add_argument("--drawable-count", type=int, choices=(2, 3), default=3)
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="do not automatically launch Firefox in the Linux session",
+    )
     return parser.parse_args()
 
 
@@ -60,6 +65,18 @@ def debugfs_quote(value: str) -> str:
     if "\n" in value or "\x00" in value:
         fail(f"unsupported path: {value!r}")
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def ensure_vmm_signed(path: Path) -> None:
+    subprocess.run([
+        "codesign",
+        "--force",
+        "--sign",
+        "-",
+        "--entitlements",
+        str(ROOT / "config/asterion-vmm.entitlements"),
+        str(path),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def ensure_artifacts() -> None:
@@ -171,6 +188,7 @@ def copy_files(path: Path, files: list[Path]) -> None:
 
 
 def boot(path: Path, args: argparse.Namespace) -> int:
+    ensure_vmm_signed(VMM)
     env = dict(os.environ)
     env["VIRGL_VULKAN_LIBRARY"] = str(MOLTENVK)
     env["RENDER_SERVER_EXEC_PATH"] = str(RENDER_SERVER)
@@ -180,10 +198,21 @@ def boot(path: Path, args: argparse.Namespace) -> int:
             str(EPOXY_LIB),
             str(CACHE / "runtime/moltenvk"),
             str(VIRGL_LIB),
+            "/opt/homebrew/opt/libslirp/lib",
+            "/opt/homebrew/opt/glib/lib",
+            "/opt/homebrew/opt/gettext/lib",
             "/opt/homebrew/lib",
         ]
     )
     env["ASTERION_MAX_DRAWABLES"] = str(args.drawable_count)
+
+    command_line = (
+        "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw "
+        "init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme "
+        "asterion.linux_shell=1 asterion.internet=1"
+    )
+    if not args.no_browser:
+        command_line += " asterion.linux_browser=1"
 
     command = [
         str(VMM),
@@ -198,16 +227,13 @@ def boot(path: Path, args: argparse.Namespace) -> int:
         "--graphics",
         "--display",
         "--input",
+        "--internet",
         "--cpus",
         str(args.cpus),
         "--memory-mib",
         str(args.memory_mib),
         "--command-line",
-        (
-            "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw "
-            "init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme "
-            "asterion.linux_shell=1"
-        ),
+        command_line,
         "--success-marker",
         "ASTERION_RUNTIME_COMPLETE",
         "--wait-for-poweroff",
@@ -217,7 +243,8 @@ def boot(path: Path, args: argparse.Namespace) -> int:
     print("Close the xterm window or run 'exit' to shut the guest down cleanly.", flush=True)
     print("Host-copied files are under /root/Shared.", flush=True)
     print("Windows programs can be started with: proton-run /root/Shared/foo.exe", flush=True)
-    print("Current limitation: this guest does not yet have real internet/NAT.", flush=True)
+    print("Internet/NAT: libslirp (guest 10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3)", flush=True)
+    print("Browser: firefox-esr", flush=True)
     return subprocess.run(command, env=env, check=False).returncode
 
 

@@ -29,6 +29,8 @@ for artifact in \
     }
 done
 
+codesign --force --sign - --entitlements "$project_dir/config/asterion-vmm.entitlements" "$binary" >/dev/null
+
 rm -rf "$log_dir"
 mkdir -p "$log_dir"
 disk="$log_dir/runtime.ext4"
@@ -36,10 +38,11 @@ cp -c "$source_disk" "$disk" 2>/dev/null || cp "$source_disk" "$disk"
 
 VIRGL_VULKAN_LIBRARY="$project_dir/build/runtime/moltenvk/libMoltenVK.dylib" \
 RENDER_SERVER_EXEC_PATH="$server" \
-DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runtime/epoxy-angle/lib:$project_dir/build/runtime/moltenvk:$lib_dir:/opt/homebrew/lib" \
+DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runtime/epoxy-angle/lib:$project_dir/build/runtime/moltenvk:$lib_dir:/opt/homebrew/opt/libslirp/lib:/opt/homebrew/opt/glib/lib:/opt/homebrew/opt/gettext/lib:/opt/homebrew/lib" \
     python3 "$project_dir/tools/run_bounded.py" \
         --timeout 60 \
         --log "$log_dir/run.log" \
+        --stderr-log "$log_dir/host.log" \
         -- "$binary" hvf-boot \
             --kernel "$kernel" \
             --initrd "$initrd" \
@@ -53,7 +56,7 @@ DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runti
 grep -q '^ASTERION_VULKAN_WINDOW_X11_READY' "$log_dir/run.log"
 grep -q '^ASTERION_VULKAN_WINDOW_OK' "$log_dir/run.log"
 grep -q '^ASTERION_RUNTIME_COMPLETE' "$log_dir/run.log"
-if grep -q 'gpu command end: command=0x104.*success=false' "$log_dir/run.log"; then
+if grep -q 'gpu command end: command=0x104.*success=false' "$log_dir/host.log"; then
     printf '%s\n' 'native Vulkan WSI emitted a failed RESOURCE_FLUSH' >&2
     exit 1
 fi

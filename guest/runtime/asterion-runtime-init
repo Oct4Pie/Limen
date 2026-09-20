@@ -14,6 +14,12 @@ mountpoint -q /dev/pts || mount -t devpts devpts /dev/pts
 mountpoint -q /run || mount -t tmpfs tmpfs /run
 mountpoint -q /tmp || mount -t tmpfs -o mode=1777,size=64m tmpfs /tmp
 
+# The ext4 image is assembled from Docker exports on macOS, where extracted
+# files inherit the invoking host UID. Linux desktop applications such as
+# Firefox require root's home to actually belong to uid/gid 0.
+chown 0:0 /root
+chmod 0700 /root
+
 echo "ASTERION_RUNTIME_ARCH:$(uname -m)"
 echo "ASTERION_RUNTIME_KERNEL:$(uname -r)"
 test -e /dev/ntsync && echo ASTERION_NTSYNC_OK || echo ASTERION_NTSYNC_MISSING
@@ -35,7 +41,89 @@ prepare_xorg_input() {
     fi
 }
 
+prepare_desktop_services() {
+    mkdir -p /run/dbus
+    if test ! -S /run/dbus/system_bus_socket; then
+        dbus-daemon --system --fork || {
+            echo ASTERION_DBUS_SYSTEM_FAILED
+            return 1
+        }
+    fi
+    echo ASTERION_DBUS_SYSTEM_OK
+}
 
+prepare_clock() {
+    host_epoch=
+    for argument in $(cat /proc/cmdline); do
+        case "$argument" in
+            asterion.host_epoch=*) host_epoch=${argument#asterion.host_epoch=} ;;
+        esac
+    done
+    test -n "$host_epoch" || return 0
+
+    python3 - "$host_epoch" <<'PY'
+import sys
+import time
+
+epoch = float(sys.argv[1])
+time.clock_settime(time.CLOCK_REALTIME, epoch)
+print(f"ASTERION_CLOCK_READY:{int(time.time())}")
+PY
+}
+prepare_internet() {
+    grep -qw asterion.internet=1 /proc/cmdline || return 0
+
+    netdev=
+    for _attempt in $(seq 1 50); do
+        for path in /sys/class/net/*; do
+            test -e "$path/address" || continue
+            if test "$(cat "$path/address" 2>/dev/null)" = "02:00:00:00:00:01"; then
+                netdev=${path##*/}
+                break
+            fi
+        done
+        test -n "$netdev" && break
+        sleep 0.1
+    done
+
+    if test -z "$netdev"; then
+        echo ASTERION_INTERNET_FAILED:no-interface
+        return 1
+    fi
+
+    ip link set "$netdev" up
+    ip address replace 10.0.2.15/24 dev "$netdev"
+    ip route replace default via 10.0.2.2 dev "$netdev"
+    rm -f /etc/resolv.conf
+    printf '%s\n' 'nameserver 10.0.2.3' > /etc/resolv.conf
+    echo "ASTERION_INTERNET_READY:$netdev:10.0.2.15"
+}
+
+
+prepare_clock
+
+if grep -qw asterion.internet_smoke=1 /proc/cmdline; then
+    prepare_internet || {
+        sync
+        /bin/busybox poweroff -f
+        exit 1
+    }
+    echo ASTERION_INTERNET_SMOKE_BEGIN
+    if python3 -c 'import pathlib, socket, urllib.request; print("ASTERION_DNS_OK:" + socket.gethostbyname("example.com")); r = urllib.request.urlopen("https://example.com", timeout=15); data = r.read(); print("ASTERION_HTTPS_STATUS:%d" % r.status); assert r.status == 200; path = pathlib.Path("/var/lib/asterion/internet-smoke.html"); path.write_bytes(data); print("ASTERION_DOWNLOAD_OK:%d:%s" % (len(data), path))'; then
+        echo ASTERION_INTERNET_HTTPS_OK
+        sync
+        if mount -o remount,ro /; then
+            echo ASTERION_RUNTIME_ROOT_READONLY
+            echo ASTERION_RUNTIME_COMPLETE
+        fi
+        /bin/busybox poweroff -f
+        exit 0
+    fi
+    echo ASTERION_INTERNET_SMOKE_FAILED
+    sync
+    /bin/busybox poweroff -f
+    exit 1
+fi
 if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     export DISPLAY=:99
     export HOME=/root
@@ -46,7 +134,9 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     chmod 1777 /tmp/.X11-unix
 
     prepare_xorg_input
-    Xorg :99 -config /etc/X11/xorg.conf.d/20-asterion-gpu-software.conf \
+    prepare_desktop_services || true
+    prepare_internet || true
+    Xorg :99 -config /etc/X11/xorg.conf.d/20-asterion-gpu.conf \
         -ac -nolisten tcp -noreset -novtswitch > /var/log/asterion/xorg.log 2>&1 &
     display_pid=$!
 
@@ -66,20 +156,39 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         exit 1
     fi
 
+    openbox > /var/log/asterion/openbox.log 2>&1 &
+    openbox_pid=$!
+
     echo ASTERION_LINUX_SHELL_READY
-    echo "Interactive Linux shell is open in the Asterion window."
+    echo "Interactive Linux userspace is open in the Asterion window."
     echo "Files copied by scripts/run-linux appear under /root/Shared."
     echo "Run Windows programs with: proton-run /root/Shared/program.exe"
+    echo "Web browser: firefox-esr &"
 
     status=0
+    browser_pid=
     if grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
         xterm -geometry 100x30 -title "Asterion Linux Test" \
             -e /bin/sh -c 'sleep 1' || status=$?
         test "$status" = 0 && echo ASTERION_LINUX_XTERM_OK
     else
-        xterm -geometry 120x40 -title "Asterion Linux" -e /bin/bash || status=$?
+        xterm -geometry 120x40 -title "Asterion Linux" -e /bin/bash &
+        shell_pid=$!
+        sleep 0.4
+        if grep -qw asterion.linux_browser=1 /proc/cmdline; then
+            dbus-launch --exit-with-session firefox-esr --no-remote https://example.com \
+                > /var/log/asterion/firefox.log 2>&1 &
+            browser_pid=$!
+        fi
+        wait "$shell_pid" || status=$?
     fi
 
+    if test -n "$browser_pid"; then
+        kill "$browser_pid" 2>/dev/null || true
+        wait "$browser_pid" 2>/dev/null || true
+    fi
+    kill "$openbox_pid" 2>/dev/null || true
+    wait "$openbox_pid" 2>/dev/null || true
     kill "$display_pid" 2>/dev/null || true
     wait "$display_pid" 2>/dev/null || true
     sync
@@ -186,6 +295,13 @@ if grep -Eqw 'asterion\.proton_(smoke|benchmark|window|game)=1' /proc/cmdline; t
         success_marker=ASTERION_PROTON_D3D11_OK
         failure_marker=ASTERION_PROTON_D3D11_FAILED
     fi
+    if ! prepare_internet; then
+        echo "$failure_marker:network-unavailable"
+        sync
+        /bin/busybox poweroff -f
+        exit 1
+    fi
+
     export STEAM_COMPAT_DATA_PATH=/var/lib/asterion/proton-prefix
     export STEAM_COMPAT_CLIENT_INSTALL_PATH=/opt/asterion/steam-stub
     mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" /root
