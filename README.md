@@ -16,10 +16,11 @@ graphics paths, but Asterion starts with independent interfaces and tests.
 
 ## What works today
 
-The first vertical slice is deliberately below the VM layer:
+The implemented foundations include:
 
 - versioned, validated per-game profiles;
-- capability-based selection between Neptune/DXMT and Venus/MoltenVK;
+- a capability-based policy selector for Neptune/DXMT and Venus/MoltenVK,
+  connected to the explicit game-launcher presets with isolated state;
 - an inspectable explanation when a backend is rejected;
 - a Linux guest probe for Vulkan, NTSync, FEX, and installed artifact hashes;
 - a bounded, versioned host/guest protocol and Linux control agent;
@@ -47,23 +48,50 @@ The first vertical slice is deliberately below the VM layer:
   lifecycle;
 - a native ARM64 Venus path with contexts, resource blobs, a host-visible
   shared-memory window, command submission, and context-ring fences;
-- a reproducible 16 KiB-page Linux kernel and Alpine Mesa Venus guest that
-  creates `Virtio-GPU Venus (Apple M5 Max)` and verifies a deterministic
-  4,096-pixel shader readback through MoltenVK;
-- a reproducible 4 KiB-page ARM64 Linux runtime with NTSync, native ARM64 FEX
-  2609, x86-64 Wine, and the pinned Neptune guest driver;
-- native ARM64 DXMT behind Neptune, with a deterministic Windows D3D11 clear
-  and staging readback that verifies all 4,096 pixels through Metal.
+- a historical 16 KiB-page diagnostic Venus guest that creates `Virtio-GPU
+  Venus (Apple M5 Max)` and verifies a deterministic 4,096-pixel shader
+  readback through MoltenVK; the selected Proton runtime instead uses 4 KiB
+  guest pages, with HVF IPA granule selection tracked separately;
+- a current native AArch64 Proton/Wine + ARM64EC Neptune/DXMT lane: the
+  isolated visible 600-frame benchmark and 180-frame input/resize self-test
+  pass in cold and warm runs, with the host log confirming `libdxmt-native.dylib`;
 - Linux-validated virtio-input keyboard, relative-pointer, and gamepad
   devices, plus replaceable virtio-net and virtio-snd backend interfaces;
 
-The bootstrap backend proves our boot inputs, persistent disk, control channel,
-and guest lifecycle independently of the eventual graphics device model. The
-custom Hypervisor.framework and renderer integrations come next. Keeping policy
-out of those layers means we can compare implementations without rewriting game
-knowledge or measurements.
+The current game launcher runs pinned ARM64 Proton with ARM64EC DXVK through
+Venus and a patched UTM MoltenVK fork. Corrected clear-only D3D11 presentation,
+color changes, resizing and a 600-frame visible synthetic run pass. Earlier
+approximately 120 Hz measurements missed a black client area and are not a
+valid correct-rendering performance baseline.
+
+Real-game compatibility remains unqualified: KSl Beta rendered its Unity
+configuration and splash before a host MoltenVK worker crash. The native
+Neptune/DXMT lane now has a game-launcher-ready synthetic path, but no real game
+has been qualified with it yet. KosmicKrisp and the additional presets below are
+planned. Keyboard/mouse and internet NAT exist; audio output and host gamepad
+forwarding remain incomplete.
+
+The bootstrap backend remains a guest-artifact reference independent of the
+implemented direct Hypervisor.framework and graphics paths. Keeping policy
+outside the VMM lets us compare them without embedding game rules in devices.
 
 ## Try it
+
+For prepared runtime artifacts, the existing experimental game command is:
+
+```sh
+scripts/run-proton-game "/path/to/Game/Game.exe"
+```
+
+See [Proton runtime](docs/PROTON_RUNTIME.md) for build prerequisites,
+state-preserving updates, and `scripts/run-proton-game --list-backends`. The
+current experimental choices are DXVK/Venus/MoltenVK,
+DXVK/Venus/KosmicKrisp, and Neptune/DXMT; WineD3D/VirGL/ANGLE is diagnostic.
+Advanced runs can instead choose an approved component stack, such as
+`--api-path dxvk --transport venus --host-target moltenvk`. Explicit choices
+use a configuration-hashed state clone and reject missing or mismatched
+artifacts; they never fall back to DXVK. The commands below exercise existing
+foundations separately.
 
 ```sh
 scripts/setup-host
@@ -97,7 +125,6 @@ scripts/run-venus-host-smoke
 scripts/run-direct-venus-smoke
 scripts/run-direct-presentation-smoke
 scripts/run-direct-venus-scanout-smoke
-scripts/run-direct-neptune-smoke
 scripts/run-direct-input-smoke
 scripts/run-internet-smoke
 scripts/run-linux-shell-smoke
@@ -131,7 +158,7 @@ The pinned native virglrenderer/MoltenVK bring-up is documented in
 The native FEX/Wine/Neptune/DXMT bring-up is documented in
 [Native Neptune runtime](docs/NEPTUNE_RUNTIME.md).
 The guest-memory and zero-copy Venus display proofs are documented in
-[Virtio-gpu implementation](docs/VIRTIO_GPU.md#native-presentation).
+[Virtio-gpu implementation](docs/VIRTIO_GPU.md#native-presentation-paths).
 The exact host and container setup is documented in
 [Build environment](docs/BUILD_ENVIRONMENT.md).
 
@@ -149,12 +176,20 @@ Release bundles will run the same check before signing.
 
 ## Direction
 
-The initial product target is D3D11 and older games, with two first-class paths:
+The initial product target is D3D11 and older games. We have selected three
+principal GPU targets, with no universal winner assumed:
 
 ```text
 Linux/Proton/FEX -> Neptune -> DXMT -> Metal
 Linux/Proton/FEX -> DXVK/Vulkan -> Venus -> MoltenVK -> Metal
+Linux/Proton/FEX -> DXVK/Vulkan -> Venus -> KosmicKrisp -> Metal (planned)
 ```
 
-Neither path is globally preferred.
+Retain VirGL/ANGLE for desktop/OpenGL; add WineD3D/OpenGL and guest Zink over
+both Vulkan drivers as alternatives, and LLVMpipe/Lavapipe for diagnosis.
+D3D12 uses experimental VKD3D-Proton presets only after guest capability
+checks. gfxstream is a later transport experiment, not another Vulkan driver.
+
+Per-game selection must combine observed capabilities with verified gameplay,
+stable frame times and state-safe comparisons.
 
