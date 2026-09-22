@@ -5,6 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+build = "build.rs"
+
 [[bin]]
 name = "asterion-probe"
 path = "src/main.rs"
@@ -17,6 +19,12 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+
+[build-dependencies]
+asterion-core = { path = "../asterion-core" }
+
+[dev-dependencies]
+ed25519-dalek.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,746 @@
+//! Translation from resolved app policy to the VMM's typed launch contract.
+//!
+//! This intentionally starts no process. The future controller owns disk
+//! locking, lifecycle transitions, and asynchronous process supervision.
+
+use crate::{
+    bundle_resources::{BundleResources, GraphicsLaunchArtifacts},
+    disk_store::{DiskStore, PreparedDisk},
+};
+use anyhow::{Context, Result, bail};
+use asterion_core::{
+    ApiTranslator, AppPreferences, GraphicsCatalogue, GraphicsOptionValue, GraphicsStack,
+    ResizePolicy, RetinaScale, resolve_graphics_preferences,
+};
+use asterion_vmm::{ControlMode, DirectBootRequest};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, process::Command};
+
+/// Immutable app-owned runtime locations for one VM start.
+#[derive(Debug, Clone)]
+pub struct RuntimeArtifacts {
+    pub kernel: PathBuf,
+    pub initrd: PathBuf,
+    pub disk: PathBuf,
+}
+
+/// One fully validated launch preparation, before a controller starts a VM.
+#[derive(Debug)]
+pub struct PreparedDirectBoot {
+    pub disk: PreparedDisk,
+    pub request: DirectBootRequest,
+    pub launch: VmLaunchPlan,
+}
+
+/// The exact child-process contract for one direct VMM launch.
+///
+/// Preferences never contribute executable paths or environment keys. This
+/// plan is constructed only from a validated request, a known catalogue stack,
+/// and immutable resources inside the app bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmLaunchPlan {
+    pub executable: PathBuf,
+    pub arguments: Vec<OsString>,
+    pub environment: BTreeMap<OsString, OsString>,
+}
+
+impl VmLaunchPlan {
+    /// Construct the child command without spawning it.
+    #[must_use]
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.executable);
+        command.args(&self.arguments).envs(&self.environment);
+        command
+    }
+}
+
+/// Combine immutable app resources and app-owned mutable storage into one
+/// validated direct-HVF request. This creates a first user-disk clone when
+/// necessary but starts no process and mounts no disk.
+///
+/// # Errors
+///
+/// Returns an error if bundle resources, disk preparation, preferences, or the
+/// resulting VMM request are invalid. An existing user disk is never replaced.
+pub fn prepare_default_direct_boot(
+    resources: &BundleResources,
+    disks: &DiskStore,
+    preferences: &AppPreferences,
+    stack: &GraphicsStack,
+) -> Result<PreparedDirectBoot> {
+    prepare_direct_boot(resources, disks, preferences, stack, false)
+}
+
+/// Prepare an app-owned session that opens the native Steam client after the
+/// unprivileged desktop is ready.  The caller has already resolved and checked
+/// the title's stack; this function deliberately accepts no raw title ID or
+/// Steam configuration path.
+///
+/// # Errors
+///
+/// Returns the same disk, preference, or launch validation errors as the
+/// ordinary desktop preparation.
+pub fn prepare_steam_direct_boot(
+    resources: &BundleResources,
+    disks: &DiskStore,
+    preferences: &AppPreferences,
+    stack: &GraphicsStack,
+) -> Result<PreparedDirectBoot> {
+    prepare_direct_boot(resources, disks, preferences, stack, true)
+}
+
+fn prepare_direct_boot(
+    resources: &BundleResources,
+    disks: &DiskStore,
+    preferences: &AppPreferences,
+    stack: &GraphicsStack,
+    launch_steam: bool,
+) -> Result<PreparedDirectBoot> {
+    let disk = disks.prepare_default_disk(&resources.guest_seed())?;
+    let disk_path = match &disk {
+        PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path.clone(),
+    };
+    let request = build_direct_boot_request_with_steam(
+        preferences,
+        stack,
+        RuntimeArtifacts {
+            kernel: resources.kernel(),
+            initrd: resources.initrd(),
+            disk: disk_path,
+        },
+        launch_steam,
+    )?;
+    let launch = build_bundle_launch_plan(resources, preferences, stack, &request)?;
+    Ok(PreparedDirectBoot {
+        disk,
+        request,
+        launch,
+    })
+}
+
+/// Bind one selected named graphics stack to its bundle-owned VMM command.
+///
+/// The `VIRGL_VULKAN_LIBRARY` and render-server paths are child environment
+/// values because virglrenderer consumes them during the VMM process startup.
+/// They are not set in the controller process, avoiding process-global state
+/// leaks between launches.
+///
+/// # Errors
+///
+/// Returns an error for an incomplete bundle, an unsupported lane, or an
+/// invalid direct-VMM request before a child process exists.
+pub fn build_bundle_launch_plan(
+    resources: &BundleResources,
+    preferences: &AppPreferences,
+    stack: &GraphicsStack,
+    request: &DirectBootRequest,
+) -> Result<VmLaunchPlan> {
+    request.validate()?;
+    let catalogue_source =
+        std::fs::read_to_string(resources.graphics_catalogue()).with_context(|| {
+            format!(
+                "could not read bundled graphics catalogue {}",
+                resources.graphics_catalogue().display()
+            )
+        })?;
+    let catalogue = GraphicsCatalogue::from_toml(&catalogue_source)?;
+    let resolved = resolve_graphics_preferences(&catalogue, preferences, None)?;
+    if resolved.stack != stack.id {
+        bail!(
+            "resolved graphics stack {} does not match launch stack {}",
+            resolved.stack,
+            stack.id
+        );
+    }
+    let artifacts = resources.graphics_launch_artifacts(&stack.host_vulkan_lane)?;
+    let mut environment = graphics_environment(stack, &resolved.option_values, &artifacts);
+    environment.insert(
+        OsString::from("RENDER_SERVER_EXEC_PATH"),
+        artifacts.virgl_render_server.into_os_string(),
+    );
+    environment.insert(
+        OsString::from("VIRGL_VULKAN_LIBRARY"),
+        artifacts.vulkan_driver.into_os_string(),
+    );
+    if let Some(manifest) = artifacts.vulkan_driver_files {
+        environment.insert(OsString::from("VK_DRIVER_FILES"), manifest.into_os_string());
+    }
+    Ok(VmLaunchPlan {
+        executable: resources.vmm(),
+        arguments: direct_vmm_arguments(request),
+        environment,
+    })
+}
+
+fn graphics_environment(
+    stack: &GraphicsStack,
+    option_values: &std::collections::BTreeMap<String, GraphicsOptionValue>,
+    artifacts: &GraphicsLaunchArtifacts,
+) -> BTreeMap<OsString, OsString> {
+    let mut environment = BTreeMap::new();
+    if let Some(GraphicsOptionValue::Integer(drawable_count)) = option_values.get("drawable-count")
+    {
+        environment.insert(
+            OsString::from("ASTERION_MAX_DRAWABLES"),
+            OsString::from(drawable_count.to_string()),
+        );
+    }
+    if stack.translator == ApiTranslator::Dxmt {
+        environment.insert(OsString::from("NPT_BACKEND"), OsString::from("dxmt"));
+        environment.insert(
+            OsString::from("NPT_D3D11_LIBRARY_PATH"),
+            artifacts.dxmt_library.clone().into_os_string(),
+        );
+        environment.insert(
+            OsString::from("NPT_DXGI_LIBRARY_PATH"),
+            artifacts.dxmt_library.clone().into_os_string(),
+        );
+    }
+    if matches!(
+        option_values.get("graphics-debug"),
+        Some(GraphicsOptionValue::Boolean(true))
+    ) {
+        environment.insert(
+            OsString::from("VK_LOADER_DEBUG"),
+            OsString::from("error,warn"),
+        );
+        environment.insert(OsString::from("DXVK_LOG_LEVEL"), OsString::from("debug"));
+        environment.insert(OsString::from("ASTERION_VIRGL_TRACE"), OsString::from("1"));
+    }
+    environment
+}
+
+fn direct_vmm_arguments(request: &DirectBootRequest) -> Vec<OsString> {
+    let mut arguments = vec![OsString::from("hvf-boot")];
+    push_path_argument(&mut arguments, "--kernel", &request.kernel);
+    push_path_argument(&mut arguments, "--initrd", &request.initrd);
+    if let Some(disk) = &request.disk {
+        push_path_argument(&mut arguments, "--disk", disk);
+    }
+    if request.control != ControlMode::Disabled {
+        arguments.push(OsString::from("--control"));
+    }
+    if matches!(request.control, ControlMode::Enabled) {
+        arguments.push(OsString::from("--keep-control-session"));
+    }
+    if matches!(request.control, ControlMode::ProbeAndShutdown) {
+        arguments.push(OsString::from("--shutdown-after-probe"));
+    }
+    if request.gpu {
+        arguments.push(OsString::from("--gpu"));
+    }
+    if request.graphics {
+        arguments.push(OsString::from("--graphics"));
+    }
+    if let Some(display) = &request.display {
+        arguments.push(OsString::from("--display"));
+        push_argument(&mut arguments, "--display-width", display.width.to_string());
+        push_argument(
+            &mut arguments,
+            "--display-height",
+            display.height.to_string(),
+        );
+        push_argument(
+            &mut arguments,
+            "--display-retina",
+            match display.retina_scale {
+                RetinaScale::Standard => "standard",
+                RetinaScale::Retina => "retina",
+            },
+        );
+        if display.fullscreen {
+            arguments.push(OsString::from("--display-fullscreen"));
+        }
+        push_argument(
+            &mut arguments,
+            "--display-refresh-hz",
+            display.refresh_hz.to_string(),
+        );
+        push_argument(
+            &mut arguments,
+            "--display-resize-policy",
+            match display.resize_policy {
+                ResizePolicy::Fixed => "fixed",
+                ResizePolicy::FollowWindow => "follow-window",
+            },
+        );
+    }
+    if request.input {
+        arguments.push(OsString::from("--input"));
+    }
+    if request.network {
+        arguments.push(OsString::from("--network"));
+    }
+    if request.internet {
+        arguments.push(OsString::from("--internet"));
+    }
+    if request.audio {
+        arguments.push(OsString::from("--audio"));
+    }
+    push_argument(&mut arguments, "--command-line", &request.command_line);
+    push_argument(
+        &mut arguments,
+        "--memory-mib",
+        (request.memory_bytes / (1024 * 1024)).to_string(),
+    );
+    push_argument(&mut arguments, "--cpus", request.cpus.to_string());
+    push_argument(&mut arguments, "--success-marker", &request.success_marker);
+    if request.wait_for_poweroff {
+        arguments.push(OsString::from("--wait-for-poweroff"));
+    }
+    arguments
+}
+
+fn push_path_argument(arguments: &mut Vec<OsString>, name: &str, value: &std::path::Path) {
+    arguments.push(OsString::from(name));
+    arguments.push(value.as_os_str().to_owned());
+}
+
+fn push_argument(arguments: &mut Vec<OsString>, name: &str, value: impl Into<OsString>) {
+    arguments.push(OsString::from(name));
+    arguments.push(value.into());
+}
+
+/// Build the exact direct-HVF request from saved app preferences and one
+/// resolved catalogue stack. No raw backend name or version string is accepted.
+///
+/// # Errors
+///
+/// Returns an error when preferences, artifacts, or the resulting VMM request
+/// fail their shared validation rules.
+pub fn build_direct_boot_request(
+    preferences: &AppPreferences,
+    stack: &GraphicsStack,
+    artifacts: RuntimeArtifacts,
+) -> Result<DirectBootRequest> {
+    build_direct_boot_request_with_steam(preferences, stack, artifacts, false)
+}
+
+/// Build a direct-HVF request and, when requested by the Library title path,
+/// ask the guest to open its native Steam client after the desktop starts.
+/// This is a boolean launch intent, not a user-controlled kernel fragment.
+///
+/// # Errors
+///
+/// Returns an error when preferences, artifacts, or the resulting VMM request
+/// fail their shared validation rules.
+pub fn build_direct_boot_request_with_steam(
+    preferences: &AppPreferences,
+    stack: &GraphicsStack,
+    artifacts: RuntimeArtifacts,
+    launch_steam: bool,
+) -> Result<DirectBootRequest> {
+    preferences.validate()?;
+    let memory_bytes = u64::from(preferences.vm.memory_mib)
+        .checked_mul(1024 * 1024)
+        .context("configured VM memory is too large")?;
+    let mut command_line = format!(
+        "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw \
+init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme \
+asterion.linux_shell=1 asterion.internet={} \
+asterion.graphics_profile={} asterion.vulkan_lane={} \
+asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} asterion.control=1",
+        u8::from(preferences.vm.networking),
+        stack.graphics_profile,
+        stack.host_vulkan_lane,
+        preferences.vm.fex_cache_policy.kernel_value(),
+        boot_local_cache_key(preferences, stack)?,
+    );
+    if launch_steam {
+        command_line.push_str(" asterion.launch_steam=1");
+    }
+    let request = DirectBootRequest {
+        kernel: artifacts.kernel,
+        initrd: artifacts.initrd,
+        disk: Some(artifacts.disk),
+        // The native controller owns an interactive VM, not a one-shot smoke.
+        // Keep the guest-control channel available so its Stop action can ask
+        // the unprivileged guest to shut down cleanly.
+        control: ControlMode::Enabled,
+        gpu: true,
+        graphics: true,
+        display: Some(preferences.display.clone()),
+        input: preferences.vm.input,
+        network: false,
+        internet: preferences.vm.networking,
+        audio: preferences.vm.audio,
+        command_line,
+        memory_bytes,
+        cpus: usize::from(preferences.vm.cpus),
+        success_marker: "ASTERION_RUNTIME_COMPLETE".to_owned(),
+        wait_for_poweroff: true,
+    };
+    request.validate()?;
+    Ok(request)
+}
+
+/// Return a stable, non-secret namespace for the guest's boot-local FEX
+/// diagnostic cache. It includes all saved launch settings and the complete
+/// selected stack, so two incompatible requested launches never share a tmpfs
+/// cache inside a boot. The guest discards that namespace at shutdown.
+fn boot_local_cache_key(preferences: &AppPreferences, stack: &GraphicsStack) -> Result<String> {
+    let preferences = toml::to_string(preferences).context("could not serialize cache identity")?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"asterion-fex-cache-v1\0");
+    hasher.update(stack.id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(preferences.as_bytes());
+    Ok(format!("sha256-{:x}", hasher.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asterion_core::GraphicsCatalogue;
+    use tempfile::tempdir;
+
+    #[test]
+    fn app_preferences_become_one_validated_direct_vmm_request() {
+        let directory = tempdir().unwrap();
+        let artifacts = RuntimeArtifacts {
+            kernel: directory.path().join("Image"),
+            initrd: directory.path().join("initrd"),
+            disk: directory.path().join("runtime.ext4"),
+        };
+        std::fs::write(&artifacts.kernel, b"kernel").unwrap();
+        std::fs::write(&artifacts.initrd, b"initrd").unwrap();
+        std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue.stacks.first().unwrap();
+        let request =
+            build_direct_boot_request(&AppPreferences::default(), stack, artifacts).unwrap();
+        assert_eq!(request.display, Some(AppPreferences::default().display));
+        assert!(
+            request
+                .command_line
+                .contains("asterion.graphics_profile=dxvk-moltenvk")
+        );
+        assert!(request.command_line.contains("asterion.fex_cache=disabled"));
+        assert!(request.command_line.contains("asterion.cache_key=sha256-"));
+        assert!(request.command_line.contains("asterion.control=1"));
+        assert_eq!(request.control, ControlMode::Enabled);
+        let arguments = direct_vmm_arguments(&request);
+        assert!(arguments.contains(&OsString::from("--control")));
+        assert!(arguments.contains(&OsString::from("--keep-control-session")));
+    }
+
+    #[test]
+    fn title_session_requests_steam_without_accepting_a_raw_guest_command() {
+        let directory = tempdir().unwrap();
+        let artifacts = RuntimeArtifacts {
+            kernel: directory.path().join("Image"),
+            initrd: directory.path().join("initrd"),
+            disk: directory.path().join("runtime.ext4"),
+        };
+        std::fs::write(&artifacts.kernel, b"kernel").unwrap();
+        std::fs::write(&artifacts.initrd, b"initrd").unwrap();
+        std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let request = build_direct_boot_request_with_steam(
+            &AppPreferences::default(),
+            catalogue.stacks.first().unwrap(),
+            artifacts,
+            true,
+        )
+        .unwrap();
+        assert!(request.command_line.contains("asterion.launch_steam=1"));
+    }
+
+    #[test]
+    fn bounded_fex_cache_gets_a_stable_isolated_launch_namespace() {
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue.stacks.first().unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.vm.fex_cache_policy = asterion_core::FexCachePolicy::EphemeralBounded;
+        let first = boot_local_cache_key(&preferences, stack).unwrap();
+        let second = boot_local_cache_key(&preferences, stack).unwrap();
+        preferences.display.width = 1920;
+        let changed_display = boot_local_cache_key(&preferences, stack).unwrap();
+        assert_eq!(first, second);
+        assert_ne!(first, changed_display);
+        assert!(first.starts_with("sha256-"));
+    }
+
+    #[test]
+    fn fex_cache_policy_is_consumed_by_launch_and_identity() {
+        let directory = tempdir().unwrap();
+        let artifacts = RuntimeArtifacts {
+            kernel: directory.path().join("Image"),
+            initrd: directory.path().join("initrd"),
+            disk: directory.path().join("runtime.ext4"),
+        };
+        std::fs::write(&artifacts.kernel, b"kernel").unwrap();
+        std::fs::write(&artifacts.initrd, b"initrd").unwrap();
+        std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue.stacks.first().unwrap();
+        let disabled = AppPreferences::default();
+        let mut bounded = disabled.clone();
+        bounded.vm.fex_cache_policy = asterion_core::FexCachePolicy::EphemeralBounded;
+
+        let disabled_request =
+            build_direct_boot_request(&disabled, stack, artifacts.clone()).unwrap();
+        let bounded_request = build_direct_boot_request(&bounded, stack, artifacts).unwrap();
+        assert!(
+            disabled_request
+                .command_line
+                .contains("asterion.fex_cache=disabled")
+        );
+        assert!(
+            bounded_request
+                .command_line
+                .contains("asterion.fex_cache=ephemeral-bounded")
+        );
+        assert_ne!(
+            boot_local_cache_key(&disabled, stack).unwrap(),
+            boot_local_cache_key(&bounded, stack).unwrap()
+        );
+    }
+
+    #[test]
+    fn bundle_resources_and_disk_store_produce_one_safe_launch_request() {
+        let directory = tempdir().unwrap();
+        let executable = directory
+            .path()
+            .join("Asterion.app/Contents/MacOS/Asterion");
+        let contents = executable.parent().unwrap().parent().unwrap();
+        for (path, bytes) in [
+            (
+                contents.join("Resources/config/graphics-catalogue.toml"),
+                include_str!("../../../config/graphics-catalogue.toml").as_bytes(),
+            ),
+            (
+                contents.join("Resources/runtime/kernel/Image"),
+                b"kernel".as_slice(),
+            ),
+            (
+                contents.join("Resources/runtime/initrd/initramfs-asterion"),
+                b"initrd".as_slice(),
+            ),
+            (
+                contents.join("Resources/runtime/guest-seed/runtime-root.ext4"),
+                vec![0_u8; 512].as_slice(),
+            ),
+            (contents.join("MacOS/asterion-vmm"), b"vmm".as_slice()),
+            (
+                contents
+                    .join("XPCServices/AsterionVMMService.xpc/Contents/MacOS/asterion-vmm-service"),
+                b"xpc-service".as_slice(),
+            ),
+            (
+                contents.join("MacOS/virgl_render_server"),
+                b"render-server".as_slice(),
+            ),
+            (
+                contents.join("Frameworks/libMoltenVK.dylib"),
+                b"moltenvk".as_slice(),
+            ),
+            (
+                contents.join("Frameworks/libvulkan_kosmickrisp.dylib"),
+                b"kosmickrisp".as_slice(),
+            ),
+            (
+                contents.join("Frameworks/libvulkan.1.dylib"),
+                b"vulkan-loader".as_slice(),
+            ),
+            (
+                contents.join("Resources/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json"),
+                b"{\"ICD\":{\"library_path\":\"../../../Frameworks/libvulkan_kosmickrisp.dylib\"}}"
+                    .as_slice(),
+            ),
+            (
+                contents.join("Frameworks/libdxmt-native.dylib"),
+                b"dxmt".as_slice(),
+            ),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let resources = BundleResources::from_executable(&executable).unwrap();
+        let disks = DiskStore::new(directory.path().join("Application Support")).unwrap();
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let prepared = prepare_default_direct_boot(
+            &resources,
+            &disks,
+            &AppPreferences::default(),
+            catalogue.stacks.first().unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(prepared.disk, PreparedDisk::Created(_)));
+        assert_eq!(prepared.request.disk, Some(disks.default_disk_path()));
+        assert_eq!(prepared.request.initrd, resources.initrd());
+        assert_eq!(prepared.launch.executable, resources.vmm());
+        assert_eq!(
+            prepared
+                .launch
+                .environment
+                .get(&OsString::from("VIRGL_VULKAN_LIBRARY")),
+            Some(&resources.moltenvk_library().into_os_string())
+        );
+    }
+
+    #[test]
+    fn kosmickrisp_stack_isolated_to_its_child_vmm_environment() {
+        let directory = tempdir().unwrap();
+        let executable = directory
+            .path()
+            .join("Asterion.app/Contents/MacOS/Asterion");
+        let resources = complete_bundle_resources(&executable);
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|candidate| candidate.id == "dxvk-kosmickrisp")
+            .unwrap();
+        let request = valid_request(directory.path());
+
+        let mut preferences = AppPreferences::default();
+        preferences.graphics.stack = Some(stack.id.clone());
+        let plan = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
+
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("VIRGL_VULKAN_LIBRARY")),
+            Some(&resources.kosmickrisp_loader().into_os_string())
+        );
+        assert_eq!(
+            plan.environment.get(&OsString::from("VK_DRIVER_FILES")),
+            Some(&resources.kosmickrisp_icd_manifest().into_os_string())
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("RENDER_SERVER_EXEC_PATH")),
+            Some(&resources.virgl_render_server().into_os_string())
+        );
+        assert!(
+            !plan
+                .environment
+                .contains_key(&OsString::from("NPT_BACKEND"))
+        );
+        assert!(
+            plan.arguments
+                .contains(&OsString::from("--wait-for-poweroff"))
+        );
+    }
+
+    #[test]
+    fn dxmt_stack_gets_only_its_catalogue_owned_component_paths() {
+        let directory = tempdir().unwrap();
+        let executable = directory
+            .path()
+            .join("Asterion.app/Contents/MacOS/Asterion");
+        let resources = complete_bundle_resources(&executable);
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|candidate| candidate.id == "dxmt")
+            .unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.graphics.stack = Some(stack.id.clone());
+        preferences
+            .graphics
+            .option_values
+            .insert("drawable-count".to_owned(), GraphicsOptionValue::Integer(2));
+        preferences.graphics.option_values.insert(
+            "graphics-debug".to_owned(),
+            GraphicsOptionValue::Boolean(true),
+        );
+
+        let plan = build_bundle_launch_plan(
+            &resources,
+            &preferences,
+            stack,
+            &valid_request(directory.path()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            plan.environment.get(&OsString::from("NPT_BACKEND")),
+            Some(&OsString::from("dxmt"))
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("ASTERION_MAX_DRAWABLES")),
+            Some(&OsString::from("2"))
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("NPT_D3D11_LIBRARY_PATH")),
+            Some(&resources.dxmt_library().into_os_string())
+        );
+        assert_eq!(
+            plan.environment.get(&OsString::from("VK_LOADER_DEBUG")),
+            Some(&OsString::from("error,warn"))
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("ASTERION_VIRGL_TRACE")),
+            Some(&OsString::from("1"))
+        );
+    }
+
+    fn complete_bundle_resources(executable: &std::path::Path) -> BundleResources {
+        let contents = executable.parent().unwrap().parent().unwrap();
+        for path in [
+            contents.join("Resources/config/graphics-catalogue.toml"),
+            contents.join("Resources/runtime/kernel/Image"),
+            contents.join("Resources/runtime/initrd/initramfs-asterion"),
+            contents.join("Resources/runtime/guest-seed/runtime-root.ext4"),
+            contents.join("MacOS/asterion-vmm"),
+            contents.join("XPCServices/AsterionVMMService.xpc/Contents/MacOS/asterion-vmm-service"),
+            contents.join("MacOS/virgl_render_server"),
+            contents.join("Frameworks/libMoltenVK.dylib"),
+            contents.join("Frameworks/libvulkan_kosmickrisp.dylib"),
+            contents.join("Frameworks/libvulkan.1.dylib"),
+            contents.join("Resources/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json"),
+            contents.join("Frameworks/libdxmt-native.dylib"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let contents = if path
+                .file_name()
+                .is_some_and(|name| name == "graphics-catalogue.toml")
+            {
+                include_str!("../../../config/graphics-catalogue.toml").as_bytes()
+            } else {
+                b"resource"
+            };
+            std::fs::write(path, contents).unwrap();
+        }
+        BundleResources::from_executable(executable).unwrap()
+    }
+
+    fn valid_request(directory: &std::path::Path) -> DirectBootRequest {
+        let artifacts = RuntimeArtifacts {
+            kernel: directory.join("kernel"),
+            initrd: directory.join("initrd"),
+            disk: directory.join("disk"),
+        };
+        std::fs::write(&artifacts.kernel, b"kernel").unwrap();
+        std::fs::write(&artifacts.initrd, b"initrd").unwrap();
+        std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        build_direct_boot_request(
+            &AppPreferences::default(),
+            catalogue.stacks.first().unwrap(),
+            artifacts,
+        )
+        .unwrap()
+    }
+}

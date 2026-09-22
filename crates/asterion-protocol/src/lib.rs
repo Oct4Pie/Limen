@@ -4,7 +4,7 @@
 //! stdio, and the VM implementation will attach the same stream to
 //! virtio-console.
 
-use asterion_core::RuntimeCapabilities;
+use asterion_core::{RuntimeCapabilities, SteamLibraryReport};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use thiserror::Error;
@@ -39,10 +39,21 @@ pub enum RequestCommand {
         maximum_protocol: u16,
     },
     GetCapabilities,
+    GetSteamLibrary,
     Shutdown,
     Ping {
         nonce: u64,
     },
+}
+
+/// Optional commands supported by a guest agent after the base protocol hello.
+///
+/// A host must not send an optional command unless the connected agent listed
+/// it. This allows a newer VMM to keep booting an older bundled guest safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentFeature {
+    SteamLibrary,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,9 +76,14 @@ pub enum ResponsePayload {
     Hello {
         agent_version: String,
         protocol_version: u16,
+        #[serde(default)]
+        features: Vec<AgentFeature>,
     },
     Capabilities {
         capabilities: Box<RuntimeCapabilities>,
+    },
+    SteamLibrary {
+        library: Box<SteamLibraryReport>,
     },
     ShutdownAccepted,
     Pong {
@@ -265,6 +281,7 @@ fn payload_length(header: &[u8]) -> Result<usize, ProtocolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use asterion_core::SteamLibraryReport;
     use std::io::Cursor;
 
     fn ping() -> Message {
@@ -272,6 +289,23 @@ mod tests {
             id: 42,
             command: RequestCommand::Ping { nonce: 7 },
         })
+    }
+
+    #[test]
+    fn round_trips_the_optional_steam_library_response() {
+        let message = Message::Response(Response {
+            id: 3,
+            body: ResponseBody::Success {
+                payload: ResponsePayload::SteamLibrary {
+                    library: Box::new(SteamLibraryReport::unavailable()),
+                },
+            },
+        });
+        let encoded = encode_message(&message).unwrap();
+        assert_eq!(
+            read_message(&mut Cursor::new(encoded)).unwrap(),
+            Some(message)
+        );
     }
 
     #[test]

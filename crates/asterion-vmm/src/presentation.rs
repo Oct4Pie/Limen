@@ -10,30 +10,55 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use asterion_core::{DisplayPreferences, ResizePolicy};
 use block2::RcBlock;
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, rc::Retained, runtime::ProtocolObject};
-use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSView, NSWindow, NSWindowStyleMask,
+use objc2::{
+    ClassType, MainThreadMarker, MainThreadOnly,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
 };
-use objc2_core_foundation::CGSize;
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSCursor, NSEvent,
+    NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindow, NSWindowStyleMask,
+};
+use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    CGBitmapInfo, CGColor, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
+    CGImageAlphaInfo, CGImageByteOrderInfo,
+};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
     MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLOrigin,
     MTLPixelFormat, MTLRegion, MTLSize, MTLTexture, MTLTextureDescriptor,
 };
-use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use objc2_quartz_core::{
+    CALayer, CAMetalDrawable, CAMetalLayer, CATextLayer, CATransaction, kCAFilterNearest,
+};
 
 use crate::{
     angle_copy::AngleCopy,
     iosurface::ScopedIOSurface,
     png,
     virtio::{
-        CpuFrame, FrameSink, HostInputEvent, MetalFrame, MetalFramePath, PresentationPath,
-        PresentationReceipt, PresentationRectangle,
+        CpuFrame, CursorFrame, CursorPosition, FrameSink, HostInputEvent, MetalFrame,
+        MetalFramePath, PresentationPath, PresentationReceipt, PresentationRectangle,
     },
 };
+
+// Relative-pointer capture. While the pointer is captured, macOS stops moving
+// the on-screen cursor but keeps delivering motion deltas, so guest pointer
+// motion is unbounded instead of stopping at the window edge. Capture never
+// warps the macOS cursor: a VM must not reposition the player's pointer
+// merely because its window gained or lost focus.
+//
+// `CGAssociateMouseAndMouseCursorPosition` is process-wide state, so every exit
+// from capture — the hotkey, losing key-window status, and teardown — has to
+// restore it.
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGAssociateMouseAndMouseCursorPosition(connected: i32) -> i32;
+}
 
 struct VirglPresentationSurface {
     surface: ScopedIOSurface,
@@ -59,8 +84,10 @@ impl VirglPresentationSurface {
 /// inspected and regression-tested instead of only eyeballed in the window.
 struct FrameCapture {
     directory: PathBuf,
-    remaining: u32,
-    captured: u32,
+    depth: usize,
+    expected_rgb: Option<[u8; 3]>,
+    written: VecDeque<PathBuf>,
+    failed: bool,
 }
 
 impl FrameCapture {
@@ -70,45 +97,63 @@ impl FrameCapture {
             eprintln!("presentation capture disabled: {error}");
             return None;
         }
-        let remaining = std::env::var("ASTERION_PRESENTATION_CAPTURE_FRAMES")
+        let depth = std::env::var("ASTERION_PRESENTATION_CAPTURE_FRAMES")
             .ok()
-            .and_then(|value| value.parse::<u32>().ok())
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|depth| *depth > 0)
             .unwrap_or(8);
+        let expected_rgb = std::env::var("ASTERION_PRESENTATION_EXPECT_RGB")
+            .ok()
+            .and_then(|value| match parse_rgb(&value) {
+                Ok(rgb) => Some(rgb),
+                Err(error) => {
+                    eprintln!("presentation expected colour ignored: {error}");
+                    None
+                }
+            });
         Some(Self {
             directory,
-            remaining,
-            captured: 0,
+            depth,
+            expected_rgb,
+            written: VecDeque::new(),
+            failed: false,
         })
     }
 
+    /// Keeps a rolling window of the most recent frames, so an interactive
+    /// reproduction always leaves the frames leading up to it on disk.
     fn capture(&mut self, surface: &ScopedIOSurface, frame_number: u64) {
-        if self.remaining == 0 {
+        if self.failed {
             return;
         }
         let Some(pixels) = surface.read_bgra() else {
             eprintln!("presentation capture could not map the scanout IOSurface");
-            self.remaining = 0;
+            self.failed = true;
             return;
         };
         let image = match png::encode_bgra_as_rgb(surface.width(), surface.height(), &pixels) {
             Ok(image) => image,
             Err(error) => {
                 eprintln!("presentation capture could not encode a frame: {error:#}");
-                self.remaining = 0;
+                self.failed = true;
                 return;
             }
         };
-        let path = self.directory.join(format!("frame-{frame_number:04}.png"));
+        let path = self.directory.join(format!("frame-{frame_number:05}.png"));
         if let Err(error) = std::fs::write(&path, image) {
             eprintln!(
                 "presentation capture could not write {}: {error}",
                 path.display()
             );
-            self.remaining = 0;
+            self.failed = true;
             return;
         }
-        self.remaining -= 1;
-        self.captured += 1;
+        self.written.push_back(path.clone());
+        while self.written.len() > self.depth {
+            if let Some(stale) = self.written.pop_front() {
+                let _ = std::fs::remove_file(stale);
+            }
+        }
         eprintln!(
             "presentation captured: frame={frame_number}, {}x{}, path={}, distinct_colors={}",
             surface.width(),
@@ -116,7 +161,39 @@ impl FrameCapture {
             path.display(),
             distinct_colors(&pixels),
         );
+        if self.expected_rgb.is_some_and(|rgb| has_rgb(&pixels, rgb)) {
+            let [red, green, blue] = self.expected_rgb.expect("checked above");
+            eprintln!(
+                "presentation expected colour matched: frame={frame_number}, rgb={red},{green},{blue}"
+            );
+        }
     }
+}
+
+fn parse_rgb(value: &str) -> Result<[u8; 3], &'static str> {
+    let mut components = value.split(',').map(str::trim);
+    let mut parse_component = || {
+        components
+            .next()
+            .ok_or("expected red,green,blue")?
+            .parse::<u8>()
+            .map_err(|_| "RGB components must be decimal bytes")
+    };
+    let red = parse_component()?;
+    let green = parse_component()?;
+    let blue = parse_component()?;
+    if components.next().is_some() {
+        return Err("expected exactly red,green,blue");
+    }
+    Ok([red, green, blue])
+}
+
+fn has_rgb(pixels: &[u8], rgb: [u8; 3]) -> bool {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|pixel| [pixel[2], pixel[1], pixel[0]] == rgb)
 }
 
 /// Counts up to 64 distinct pixel values, which is enough to tell a real
@@ -135,22 +212,173 @@ fn distinct_colors(pixels: &[u8]) -> usize {
     seen.len()
 }
 
+fn make_cursor_image(frame: &CursorFrame<'_>) -> Result<CFRetained<CGImage>> {
+    // Cursor resources are raw 32-bit ARGB pixels in the virtio cursor
+    // protocol. Linux normally declares them as B8G8R8A8 (1), but older
+    // modesetting stacks allocate the dumb buffer as B8G8R8X8 (2) and still
+    // put the cursor alpha in the high byte. QEMU likewise copies all four
+    // bytes verbatim for both formats, so match that established behaviour.
+    if !matches!(frame.format, 1 | 2) {
+        bail!(
+            "virtio-gpu cursor format {} is not a supported BGRA8 layout",
+            frame.format
+        );
+    }
+    let stride = usize::try_from(frame.width)
+        .ok()
+        .and_then(|width| width.checked_mul(4))
+        .context("cursor stride overflows")?;
+    let byte_len = stride
+        .checked_mul(frame.height as usize)
+        .context("cursor byte length overflows")?;
+    if frame.pixels.len() < byte_len {
+        bail!("virtio-gpu cursor pixel buffer is too short");
+    }
+
+    let data = CFData::from_bytes(&frame.pixels[..byte_len]);
+    let provider = CGDataProvider::with_cf_data(Some(&data))
+        .context("CoreGraphics could not create a cursor data provider")?;
+    let color_space = CGColorSpace::new_device_rgb()
+        .context("CoreGraphics could not create a cursor color space")?;
+    let bitmap_info = CGBitmapInfo(
+        CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0,
+    );
+    // SAFETY: The retained data provider covers every row described here;
+    // decode is null as required for the default component mapping.
+    unsafe {
+        CGImage::new(
+            frame.width as usize,
+            frame.height as usize,
+            8,
+            32,
+            stride,
+            Some(&color_space),
+            bitmap_info,
+            Some(&provider),
+            std::ptr::null(),
+            false,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
+    .context("CoreGraphics could not create the cursor image")
+}
+
 pub(crate) struct MetalWindowSink {
     application: Retained<NSApplication>,
     window: Retained<NSWindow>,
     layer: Retained<CAMetalLayer>,
+    cursor_layer: Retained<CALayer>,
+    cursor_image: Option<CFRetained<CGImage>>,
+    cursor_announced: bool,
+    cursor_position: CursorPosition,
+    cursor_width: u32,
+    cursor_height: u32,
+    scanout_width: u32,
+    scanout_height: u32,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-    angle_copy: AngleCopy,
+    /// Created only when a classic `VirGL` scanout needs the ANGLE/IOSurface
+    /// bridge.  CPU and native-Metal presentation must remain usable without
+    /// loading an accelerated renderer at all.
+    angle_copy: Option<AngleCopy>,
     virgl_surfaces: Vec<VirglPresentationSurface>,
     virgl_next_surface: usize,
     virgl_surface_waits: u64,
     reported_surface_waits: u64,
     presentation_depth: usize,
     capture: Option<FrameCapture>,
+    pointer_captured: bool,
     epoch: Instant,
     frame_count: u64,
     presented: Arc<Mutex<VecDeque<PresentedTiming>>>,
+    stats_layer: Retained<CATextLayer>,
+    stats: StatsOverlay,
+}
+
+/// On-screen presentation metrics, toggled with Command+Shift+P.
+///
+/// The numbers come from the same `PresentedTiming` records the trace log
+/// prints, so the overlay cannot drift from the measurements: it is a live view
+/// of them, not a second source. It reports what the presentation path did, and
+/// says nothing about work inside the guest.
+#[derive(Default)]
+struct StatsOverlay {
+    visible: bool,
+    window_started: Option<Instant>,
+    frames_in_window: u32,
+    latency_us_total: u128,
+    latency_us_max: u32,
+    path: &'static str,
+    last_refresh: Option<Instant>,
+    fps: f64,
+    latency_avg_us: u32,
+    latency_peak_us: u32,
+}
+
+impl StatsOverlay {
+    fn record(&mut self, timing: &PresentedTiming) {
+        self.window_started.get_or_insert_with(Instant::now);
+        self.frames_in_window = self.frames_in_window.saturating_add(1);
+        self.latency_us_total = self
+            .latency_us_total
+            .saturating_add(timing.flush_to_present_callback_us);
+        let latency = u32::try_from(timing.flush_to_present_callback_us).unwrap_or(u32::MAX);
+        self.latency_us_max = self.latency_us_max.max(latency);
+        self.path = timing.path;
+    }
+
+    /// Fold the current sampling window into the reported figures.
+    ///
+    /// Returns false until a window has actually elapsed, so the overlay shows
+    /// a measured rate rather than a rate extrapolated from a few frames.
+    fn refresh(&mut self, now: Instant) -> bool {
+        let Some(started) = self.window_started else {
+            return false;
+        };
+        let elapsed = now.duration_since(started).as_secs_f64();
+        if elapsed < 0.5 {
+            return false;
+        }
+        self.fps = f64::from(self.frames_in_window) / elapsed;
+        self.latency_avg_us = if self.frames_in_window == 0 {
+            0
+        } else {
+            u32::try_from(self.latency_us_total / u128::from(self.frames_in_window))
+                .unwrap_or(u32::MAX)
+        };
+        self.latency_peak_us = self.latency_us_max;
+        self.window_started = Some(now);
+        self.frames_in_window = 0;
+        self.latency_us_total = 0;
+        self.latency_us_max = 0;
+        true
+    }
+
+    fn text(
+        &self,
+        width: u32,
+        height: u32,
+        depth: usize,
+        total_frames: u64,
+        surface_waits: u64,
+    ) -> String {
+        let frame_ms = if self.fps > 0.0 {
+            1000.0 / self.fps
+        } else {
+            0.0
+        };
+        format!(
+            "Asterion  {width}x{height}\n\
+             {:.1} fps   {frame_ms:.1} ms/frame\n\
+             present  avg {:.2} ms   peak {:.2} ms\n\
+             path {}   drawables {depth}\n\
+             frames {total_frames}   blit waits {surface_waits}",
+            self.fps,
+            f64::from(self.latency_avg_us) / 1000.0,
+            f64::from(self.latency_peak_us) / 1000.0,
+            if self.path.is_empty() { "-" } else { self.path },
+        )
+    }
 }
 
 static TRACE_PRESENTATION: OnceLock<bool> = OnceLock::new();
@@ -165,18 +393,26 @@ struct PresentedTiming {
 }
 
 impl MetalWindowSink {
-    pub(crate) fn create() -> Result<Box<dyn FrameSink>> {
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn create(configuration: &DisplayPreferences) -> Result<Box<dyn FrameSink>> {
+        configuration.validate()?;
         let main_thread =
             MainThreadMarker::new().context("display must be created on the main thread")?;
         let application = NSApplication::sharedApplication(main_thread);
         application.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         application.finishLaunching();
 
-        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, 720.0));
-        let style = NSWindowStyleMask::Titled
+        let content_size = configuration.initial_content_size_points();
+        let rect = NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(content_size.width, content_size.height),
+        );
+        let mut style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
-            | NSWindowStyleMask::Miniaturizable
-            | NSWindowStyleMask::Resizable;
+            | NSWindowStyleMask::Miniaturizable;
+        if configuration.resize_policy == ResizePolicy::FollowWindow {
+            style |= NSWindowStyleMask::Resizable;
+        }
         // SAFETY: The window is initialized on AppKit's main thread with a
         // finite content rectangle and standard style/backing values.
         let window = unsafe {
@@ -201,7 +437,9 @@ impl MetalWindowSink {
             .context("Metal could not create a command queue")?;
         layer.setDevice(Some(&device));
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        layer.setFramebufferOnly(true);
+        // Scanout reaches the drawable through a blit, which Metal forbids
+        // for framebuffer-only textures (even when ordinary runs accept it).
+        layer.setFramebufferOnly(false);
         let maximum_drawable_count = std::env::var("ASTERION_MAX_DRAWABLES")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
@@ -209,32 +447,101 @@ impl MetalWindowSink {
             .unwrap_or(3);
         layer.setMaximumDrawableCount(maximum_drawable_count);
         eprintln!("Metal presentation drawable count: {maximum_drawable_count}");
-        layer.setDrawableSize(CGSize::new(1280.0, 720.0));
+        layer.setContentsScale(match configuration.retina_scale {
+            asterion_core::RetinaScale::Standard => 1.0,
+            asterion_core::RetinaScale::Retina => 2.0,
+        });
+        layer.setDrawableSize(CGSize::new(
+            f64::from(configuration.width),
+            f64::from(configuration.height),
+        ));
         layer.setFrame(rect);
+        let cursor_layer = CALayer::new();
+        cursor_layer.setHidden(true);
+        cursor_layer.setAnchorPoint(CGPoint::new(0.0, 1.0));
+        cursor_layer.setZPosition(1.0);
+        // SAFETY: QuartzCore exposes this process-lifetime filter name as an
+        // immutable extern static.
+        unsafe {
+            cursor_layer.setMinificationFilter(kCAFilterNearest);
+            cursor_layer.setMagnificationFilter(kCAFilterNearest);
+        }
+        layer.addSublayer(&cursor_layer);
+        // Unattended runs (benchmark capture, regression frames) need the
+        // overlay without a keypress, so allow starting with it shown.
+        let stats_visible = std::env::var_os("ASTERION_STATS_OVERLAY").is_some();
+        let stats_layer = CATextLayer::new();
+        stats_layer.setHidden(!stats_visible);
+        stats_layer.setAnchorPoint(CGPoint::new(0.0, 1.0));
+        // Above the guest cursor, so the overlay stays readable while the
+        // pointer moves across it.
+        stats_layer.setZPosition(2.0);
+        stats_layer.setFontSize(12.0);
+        stats_layer.setWrapped(false);
+        stats_layer.setForegroundColor(Some(&CGColor::new_srgb(0.84, 0.86, 0.90, 1.0)));
+        stats_layer.setBackgroundColor(Some(&CGColor::new_srgb(0.05, 0.06, 0.08, 0.82)));
+        stats_layer.setContentsScale(layer.contentsScale());
+        layer.addSublayer(&stats_layer);
         view.setLayer(Some(layer.as_super()));
         window.setContentView(Some(&view));
         window.makeKeyAndOrderFront(None);
         application.activate();
+        if configuration.fullscreen {
+            window.toggleFullScreen(None);
+        }
 
-        let angle_copy =
-            AngleCopy::new().context("ANGLE could not create the VirGL scanout copy session")?;
+        eprintln!(
+            "Metal presentation: guest={}x{} points={:.1}x{:.1} retina={:?} refresh={}Hz resize={:?}",
+            configuration.width,
+            configuration.height,
+            content_size.width,
+            content_size.height,
+            configuration.retina_scale,
+            configuration.refresh_hz,
+            configuration.resize_policy,
+        );
+
+        eprintln!(
+            "pointer: click in the window to confine the cursor to the guest, \
+             Control+Option (or Cmd+Escape) to release"
+        );
+        eprintln!("overlay: Cmd+Shift+P toggles presentation metrics on screen");
 
         Ok(Box::new(Self {
             application,
             window,
             layer,
+            cursor_layer,
+            cursor_image: None,
+            cursor_announced: false,
+            cursor_position: CursorPosition {
+                x: 0,
+                y: 0,
+                hot_x: 0,
+                hot_y: 0,
+            },
+            cursor_width: 0,
+            cursor_height: 0,
+            scanout_width: u32::from(configuration.width),
+            scanout_height: u32::from(configuration.height),
             device,
             queue,
-            angle_copy,
+            angle_copy: None,
             virgl_surfaces: Vec::new(),
             virgl_next_surface: 0,
             virgl_surface_waits: 0,
             reported_surface_waits: 0,
             presentation_depth: maximum_drawable_count,
             capture: FrameCapture::from_environment(),
+            pointer_captured: false,
             epoch: Instant::now(),
             frame_count: 0,
             presented: Arc::new(Mutex::new(VecDeque::new())),
+            stats_layer,
+            stats: StatsOverlay {
+                visible: stats_visible,
+                ..StatsOverlay::default()
+            },
         }))
     }
 
@@ -325,13 +632,78 @@ impl MetalWindowSink {
         ))
     }
 
-    fn configure_drawable(&self, width: u32, height: u32, pixel_format: MTLPixelFormat) {
+    fn capture_pointer(&mut self) {
+        if self.pointer_captured {
+            return;
+        }
+        // Disconnect and hide the host cursor without moving it. The guest
+        // receives relative motion while the player retains their macOS
+        // cursor position for an unsurprising release/focus change. SAFETY:
+        // Both calls are process-wide pointer settings with no memory
+        // preconditions, and `release_pointer` restores them.
+        unsafe {
+            CGAssociateMouseAndMouseCursorPosition(0);
+        }
+        NSCursor::hide();
+        self.pointer_captured = true;
+        eprintln!(
+            "pointer captured: the cursor is confined to the guest; press Control+Option to release"
+        );
+    }
+
+    fn release_pointer(&mut self) {
+        if !self.pointer_captured {
+            return;
+        }
+        self.pointer_captured = false;
+        NSCursor::unhide();
+        // SAFETY: Balances the association disabled by `capture_pointer`.
+        unsafe {
+            CGAssociateMouseAndMouseCursorPosition(1);
+        }
+        eprintln!("pointer released: click in the window to capture it again");
+    }
+
+    fn update_cursor_geometry(&self) {
+        if self.cursor_image.is_none() || self.scanout_width == 0 || self.scanout_height == 0 {
+            self.cursor_layer.setHidden(true);
+            return;
+        }
+        let parent = self.layer.bounds();
+        let scale_x = parent.size.width / f64::from(self.scanout_width);
+        let scale_y = parent.size.height / f64::from(self.scanout_height);
+        let left = f64::from(self.cursor_position.x) - f64::from(self.cursor_position.hot_x);
+        let top = f64::from(self.cursor_position.y) - f64::from(self.cursor_position.hot_y);
+
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.cursor_layer.setBounds(CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(
+                f64::from(self.cursor_width) * scale_x,
+                f64::from(self.cursor_height) * scale_y,
+            ),
+        ));
+        self.cursor_layer.setPosition(CGPoint::new(
+            left * scale_x,
+            parent.size.height - top * scale_y,
+        ));
+        self.cursor_layer.setHidden(false);
+        CATransaction::commit();
+    }
+
+    fn configure_drawable(&mut self, width: u32, height: u32, pixel_format: MTLPixelFormat) {
         let size = CGSize::new(f64::from(width), f64::from(height));
         if self.layer.pixelFormat() != pixel_format {
             self.layer.setPixelFormat(pixel_format);
         }
         if self.layer.drawableSize() != size {
             self.layer.setDrawableSize(size);
+        }
+        if self.scanout_width != width || self.scanout_height != height {
+            self.scanout_width = width;
+            self.scanout_height = height;
+            self.update_cursor_geometry();
         }
     }
 
@@ -394,7 +766,10 @@ impl MetalWindowSink {
         let surface_ptr = backing.surface.as_ptr();
         let texture = backing.texture.clone();
 
-        if !self.angle_copy.copy_native_texture_to_iosurface(
+        let angle_copy = self.angle_copy.get_or_insert(
+            AngleCopy::new().context("ANGLE could not create the VirGL scanout copy session")?,
+        );
+        if !angle_copy.copy_native_texture_to_iosurface(
             frame.texture,
             frame.source_generation,
             (frame.width, frame.height),
@@ -502,6 +877,54 @@ impl FrameSink for MetalWindowSink {
         .map(|(receipt, _)| receipt)
     }
 
+    fn update_cursor(&mut self, frame: CursorFrame<'_>) -> Result<()> {
+        let image = make_cursor_image(&frame)?;
+        let image_ref: &CGImage = &image;
+        // SAFETY: CGImageRef is toll-free bridged for CALayer's `contents`
+        // property, and `cursor_image` retains it for as long as it is set.
+        let contents = unsafe { &*std::ptr::from_ref(image_ref).cast::<AnyObject>() };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        unsafe { self.cursor_layer.setContents(Some(contents)) };
+        CATransaction::commit();
+
+        self.cursor_image = Some(image);
+        if !self.cursor_announced {
+            eprintln!(
+                "virtio-gpu cursor overlay enabled: {}x{}, format={}, hotspot={},{}",
+                frame.width, frame.height, frame.format, frame.hot_x, frame.hot_y
+            );
+            self.cursor_announced = true;
+        }
+        self.cursor_width = frame.width;
+        self.cursor_height = frame.height;
+        self.cursor_position = CursorPosition {
+            x: frame.x,
+            y: frame.y,
+            hot_x: frame.hot_x,
+            hot_y: frame.hot_y,
+        };
+        self.update_cursor_geometry();
+        Ok(())
+    }
+
+    fn move_cursor(&mut self, position: CursorPosition) -> Result<()> {
+        self.cursor_position = position;
+        self.update_cursor_geometry();
+        Ok(())
+    }
+
+    fn clear_cursor(&mut self) -> Result<()> {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.cursor_layer.setHidden(true);
+        // SAFETY: nil is always valid for CALayer contents.
+        unsafe { self.cursor_layer.setContents(None) };
+        CATransaction::commit();
+        self.cursor_image = None;
+        Ok(())
+    }
+
     fn clear(&mut self) -> Result<()> {
         self.layer.as_super().setHidden(true);
         Ok(())
@@ -522,13 +945,57 @@ impl FrameSink for MetalWindowSink {
             )
         {
             if event.windowNumber() == self.window.windowNumber() {
-                translate_input_event(&event, input);
+                if is_stats_toggle(&event) {
+                    self.toggle_stats_overlay();
+                    continue;
+                }
+                match self.classify_pointer_event(&event) {
+                    PointerCaptureAction::Release {
+                        clear_host_modifiers,
+                    } => {
+                        self.release_pointer();
+                        if clear_host_modifiers {
+                            for code in HOST_CHORD_LINUX_MODIFIERS {
+                                input.push_back(HostInputEvent::Key { code, value: 0 });
+                            }
+                        }
+                        continue;
+                    }
+                    PointerCaptureAction::Capture => self.capture_pointer(),
+                    PointerCaptureAction::None => {}
+                }
+                // Relative-pointer motion has no meaningful uncaptured mode:
+                // forwarding it while the macOS cursor is still free lets
+                // incidental hover movement control the guest.  More
+                // importantly, it leaves a feedback path between AppKit's
+                // cursor tracking and the guest cursor overlay.  A primary
+                // click captures first, so that click and every subsequent
+                // pointer event still reach the guest.
+                if should_forward_input(&event, self.pointer_captured) {
+                    translate_input_event(&event, input);
+                }
+                // Keyboard events delivered to the guest must not also be
+                // dispatched to AppKit. With no native text responder,
+                // AppKit turns each forwarded key-down into the system
+                // "unhandled key" beep while the guest still receives it.
+                if is_keyboard_event(&event) {
+                    continue;
+                }
             }
             self.application.sendEvent(&event);
         }
         self.application.updateWindows();
+        // Never leave the pointer captured by a window the player has left,
+        // or they have no way to reach the rest of the desktop.
+        if self.pointer_captured && !self.window.isKeyWindow() {
+            self.release_pointer();
+        }
         if let Some(content_view) = self.window.contentView() {
-            self.layer.setFrame(content_view.bounds());
+            let bounds = content_view.bounds();
+            if self.layer.frame() != bounds {
+                self.layer.setFrame(bounds);
+                self.update_cursor_geometry();
+            }
         }
         let trace_presentation = *TRACE_PRESENTATION
             .get_or_init(|| std::env::var_os("ASTERION_PRESENTATION_TRACE").is_some());
@@ -541,6 +1008,7 @@ impl FrameSink for MetalWindowSink {
         }
         if let Ok(mut timings) = self.presented.lock() {
             while let Some(timing) = timings.pop_front() {
+                self.stats.record(&timing);
                 if trace_presentation || timing.frame_number == 1 {
                     eprintln!(
                         "presentation completed: path={}, frame={}, drawable={}, flush_to_present_callback_us={}, drawable_presented_time_seconds={:.9}",
@@ -553,8 +1021,159 @@ impl FrameSink for MetalWindowSink {
                 }
             }
         }
+        self.update_stats_overlay();
         Ok(self.window.isVisible())
     }
+}
+
+enum PointerCaptureAction {
+    None,
+    Capture,
+    /// `clear_host_modifiers` is set when the chord itself is modifier-only.
+    /// The guest already saw those modifiers go down, so they have to be
+    /// released explicitly or they stay stuck inside the guest.
+    Release {
+        clear_host_modifiers: bool,
+    },
+}
+
+impl MetalWindowSink {
+    fn classify_pointer_event(&self, event: &NSEvent) -> PointerCaptureAction {
+        let event_type = event.r#type();
+        let flags = event.modifierFlags();
+        // UTM and Parallels both release on Control+Option, so use the chord
+        // people already have in their fingers. Being modifier-only, it does
+        // not collide with a shortcut the guest wants to handle itself.
+        if event_type == NSEventType::FlagsChanged
+            && flags.contains(NSEventModifierFlags::Control)
+            && flags.contains(NSEventModifierFlags::Option)
+        {
+            return PointerCaptureAction::Release {
+                clear_host_modifiers: true,
+            };
+        }
+        if event_type == NSEventType::KeyDown
+            && event.keyCode() == ESCAPE_KEY_CODE
+            && flags.contains(NSEventModifierFlags::Command)
+        {
+            return PointerCaptureAction::Release {
+                clear_host_modifiers: false,
+            };
+        }
+        if !self.pointer_captured && event_type == NSEventType::LeftMouseDown {
+            return PointerCaptureAction::Capture;
+        }
+        PointerCaptureAction::None
+    }
+
+    fn update_stats_overlay(&mut self) {
+        if !self.stats.visible {
+            return;
+        }
+        let now = Instant::now();
+        if !self.stats.refresh(now) {
+            return;
+        }
+        self.stats.last_refresh = Some(now);
+        let text = self.stats.text(
+            self.scanout_width,
+            self.scanout_height,
+            self.presentation_depth,
+            self.frame_count,
+            self.virgl_surface_waits,
+        );
+        if *TRACE_PRESENTATION
+            .get_or_init(|| std::env::var_os("ASTERION_PRESENTATION_TRACE").is_some())
+        {
+            // The overlay draws into the host window, which never appears in
+            // captured scanout frames. Logging the same figures keeps the
+            // feature checkable from an unattended run.
+            eprintln!("presentation overlay: {}", text.replace('\n', " | "));
+        }
+        let string = NSString::from_str(&text);
+        // Layer geometry must not animate, or the overlay slides on every
+        // refresh instead of updating in place.
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        // SAFETY: `setString:` accepts an NSString, which is what is passed.
+        unsafe { self.stats_layer.setString(Some(&string)) };
+        self.stats_layer
+            .setContentsScale(self.layer.contentsScale());
+        let line_count = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
+        let height = f64::from(line_count) * 15.0 + 10.0;
+        self.stats_layer.setBounds(CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(260.0, height),
+        ));
+        // A sublayer's position is expressed in the parent's bounds, not its
+        // frame. With the anchor at the top-left, the y axis still runs upward,
+        // so the top edge sits a fixed inset below the parent's height.
+        let parent = self.layer.bounds();
+        self.stats_layer
+            .setPosition(CGPoint::new(12.0, parent.size.height - 12.0));
+        CATransaction::commit();
+    }
+
+    fn toggle_stats_overlay(&mut self) {
+        self.stats.visible = !self.stats.visible;
+        self.stats_layer.setHidden(!self.stats.visible);
+        if self.stats.visible {
+            // Start a fresh sampling window so the first reading describes the
+            // period the overlay was actually on screen.
+            self.stats.window_started = Some(Instant::now());
+            self.stats.frames_in_window = 0;
+            self.stats.latency_us_total = 0;
+            self.stats.latency_us_max = 0;
+            self.stats.last_refresh = None;
+        }
+    }
+}
+
+const ESCAPE_KEY_CODE: u16 = 53;
+const P_KEY_CODE: u16 = 35;
+
+/// Linux key codes for both Control and Option pairs, released together when
+/// the host claims the modifier-only capture chord.
+const HOST_CHORD_LINUX_MODIFIERS: [u16; 4] = [29, 97, 56, 100];
+
+fn is_stats_toggle(event: &NSEvent) -> bool {
+    let flags = event.modifierFlags();
+    event.r#type() == NSEventType::KeyDown
+        && event.keyCode() == P_KEY_CODE
+        && flags.contains(NSEventModifierFlags::Command)
+        && flags.contains(NSEventModifierFlags::Shift)
+}
+
+fn is_keyboard_event(event: &NSEvent) -> bool {
+    matches!(
+        event.r#type(),
+        NSEventType::KeyDown | NSEventType::KeyUp | NSEventType::FlagsChanged
+    )
+}
+
+fn is_pointer_event_type(event_type: NSEventType) -> bool {
+    matches!(
+        event_type,
+        NSEventType::MouseMoved
+            | NSEventType::LeftMouseDragged
+            | NSEventType::RightMouseDragged
+            | NSEventType::OtherMouseDragged
+            | NSEventType::LeftMouseDown
+            | NSEventType::LeftMouseUp
+            | NSEventType::RightMouseDown
+            | NSEventType::RightMouseUp
+            | NSEventType::OtherMouseDown
+            | NSEventType::OtherMouseUp
+            | NSEventType::ScrollWheel
+    )
+}
+
+fn should_forward_input(event: &NSEvent, pointer_captured: bool) -> bool {
+    should_forward_event_type(event.r#type(), pointer_captured)
+}
+
+fn should_forward_event_type(event_type: NSEventType, pointer_captured: bool) -> bool {
+    !is_pointer_event_type(event_type) || pointer_captured
 }
 
 fn translate_input_event(event: &NSEvent, output: &mut VecDeque<HostInputEvent>) {
@@ -623,6 +1242,12 @@ fn translate_input_event(event: &NSEvent, output: &mut VecDeque<HostInputEvent>)
         if value != 0 {
             output.push_back(HostInputEvent::PointerWheel { value });
         }
+    }
+}
+
+impl Drop for MetalWindowSink {
+    fn drop(&mut self) {
+        self.release_pointer();
     }
 }
 
@@ -757,5 +1382,101 @@ fn metal_pixel_format(format: u32) -> Result<MTLPixelFormat> {
         1..=4 => Ok(MTLPixelFormat::BGRA8Unorm),
         67 | 68 | 121 | 134 => Ok(MTLPixelFormat::RGBA8Unorm),
         _ => bail!("virtio-gpu format {format} has no Metal presentation mapping"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PresentedTiming, StatsOverlay, has_rgb, parse_rgb, should_forward_event_type};
+    use objc2_app_kit::NSEventType;
+    use std::time::{Duration, Instant};
+
+    fn earlier(delta: Duration) -> Instant {
+        Instant::now()
+            .checked_sub(delta)
+            .expect("test clock predates the process start")
+    }
+
+    fn timing(frame_number: u64, latency_us: u128) -> PresentedTiming {
+        PresentedTiming {
+            frame_number,
+            flush_to_present_callback_us: latency_us,
+            drawable_presented_time_seconds: 0.0,
+            drawable_id: 0,
+            path: "2d",
+        }
+    }
+
+    #[test]
+    fn reports_no_rate_before_a_sampling_window_elapses() {
+        let mut stats = StatsOverlay::default();
+        stats.record(&timing(1, 1_000));
+        // Refusing to refresh keeps the overlay from extrapolating a frame rate
+        // from a couple of frames, which would read wildly wrong at startup.
+        assert!(!stats.refresh(Instant::now()));
+        assert!(stats.fps < f64::EPSILON);
+    }
+
+    #[test]
+    fn averages_and_peaks_come_from_the_recorded_window() {
+        let mut stats = StatsOverlay::default();
+        let start = earlier(Duration::from_secs(1));
+        stats.window_started = Some(start);
+        for (frame, latency) in [(1, 1_000), (2, 3_000), (3, 2_000)] {
+            stats.record(&timing(frame, latency));
+        }
+        assert!(stats.refresh(start + Duration::from_secs(1)));
+        assert!((stats.fps - 3.0).abs() < 0.001, "fps was {}", stats.fps);
+        assert_eq!(stats.latency_avg_us, 2_000);
+        assert_eq!(stats.latency_peak_us, 3_000);
+    }
+
+    #[test]
+    fn a_new_window_does_not_inherit_the_previous_one() {
+        let mut stats = StatsOverlay::default();
+        let start = earlier(Duration::from_secs(2));
+        stats.window_started = Some(start);
+        stats.record(&timing(1, 9_000));
+        assert!(stats.refresh(start + Duration::from_secs(1)));
+        assert_eq!(stats.latency_peak_us, 9_000);
+
+        // A later quiet window must not keep reporting the old peak.
+        stats.record(&timing(2, 500));
+        assert!(stats.refresh(start + Duration::from_secs(2)));
+        assert_eq!(stats.latency_peak_us, 500);
+    }
+
+    #[test]
+    fn text_reports_the_presentation_path_and_geometry() {
+        let mut stats = StatsOverlay::default();
+        let start = earlier(Duration::from_secs(1));
+        stats.window_started = Some(start);
+        stats.record(&timing(1, 2_000));
+        assert!(stats.refresh(start + Duration::from_secs(1)));
+        let text = stats.text(1280, 720, 3, 42, 7);
+        assert!(text.contains("1280x720"), "{text}");
+        assert!(text.contains("path 2d"), "{text}");
+        assert!(text.contains("drawables 3"), "{text}");
+        assert!(text.contains("frames 42"), "{text}");
+        assert!(text.contains("blit waits 7"), "{text}");
+    }
+
+    #[test]
+    fn expected_capture_colour_uses_bgra_channel_order() {
+        let pixels = [29, 23, 20, 0, 0, 0, 0, 0];
+        assert_eq!(parse_rgb("20,23,29"), Ok([20, 23, 29]));
+        assert!(has_rgb(&pixels, [20, 23, 29]));
+        assert!(!has_rgb(&pixels, [29, 23, 20]));
+        assert!(parse_rgb("20,23").is_err());
+        assert!(parse_rgb("20,23,29,1").is_err());
+    }
+
+    #[test]
+    fn pointer_events_require_explicit_capture() {
+        assert!(!should_forward_event_type(NSEventType::MouseMoved, false));
+        assert!(!should_forward_event_type(NSEventType::ScrollWheel, false));
+        assert!(should_forward_event_type(NSEventType::LeftMouseDown, true));
+        assert!(should_forward_event_type(NSEventType::MouseMoved, true));
+        assert!(should_forward_event_type(NSEventType::KeyDown, false));
     }
 }

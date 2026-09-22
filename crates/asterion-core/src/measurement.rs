@@ -1,4 +1,4 @@
-use crate::GraphicsBackend;
+use crate::{ApiTranslator, GraphicsBackend};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -15,9 +15,18 @@ pub enum CacheState {
 pub struct MeasurementRun {
     pub schema_version: u32,
     pub run_id: String,
+    /// Canonical resolved launch configuration. Cold and warm measurements may
+    /// share it because cache state is a measured condition, not a graphics
+    /// configuration change. Older results predate this identity.
+    #[serde(default)]
+    pub configuration_id: Option<String>,
     pub profile_id: String,
     pub runtime_bundle: String,
     pub backend: GraphicsBackend,
+    /// The translator actually requested for this measurement, when the
+    /// launcher/runtime can report it. Older results remain valid without it.
+    #[serde(default)]
+    pub translator: Option<ApiTranslator>,
     pub cache_state: CacheState,
     pub frame_times_ms: Vec<f64>,
     #[serde(default)]
@@ -104,6 +113,12 @@ pub enum MeasurementError {
         index: usize,
         value: f64,
     },
+    #[error("{field} sample at index {index} must be finite and non-negative; observed {value}")]
+    InvalidNonnegativeSample {
+        field: &'static str,
+        index: usize,
+        value: f64,
+    },
     #[error("resource sample {index} contains invalid {field} value {value}")]
     InvalidResourceSample {
         index: usize,
@@ -182,7 +197,7 @@ fn validate_measurement_run(run: &MeasurementRun) -> Result<u32, MeasurementErro
         });
     }
     validate_positive_samples("presentation latency", &run.presentation_latencies_ms)?;
-    validate_positive_samples("present call time", &run.present_call_times_ms)?;
+    validate_nonnegative_samples("present call time", &run.present_call_times_ms)?;
     if !run.present_call_times_ms.is_empty()
         && run.present_call_times_ms.len() != run.frame_times_ms.len()
     {
@@ -271,6 +286,22 @@ fn validate_positive_samples(field: &'static str, samples: &[f64]) -> Result<(),
     Ok(())
 }
 
+fn validate_nonnegative_samples(
+    field: &'static str,
+    samples: &[f64],
+) -> Result<(), MeasurementError> {
+    for (index, value) in samples.iter().copied().enumerate() {
+        if !value.is_finite() || value < 0.0 {
+            return Err(MeasurementError::InvalidNonnegativeSample {
+                field,
+                index,
+                value,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn validate_nonnegative(
     index: usize,
     field: &'static str,
@@ -312,9 +343,11 @@ mod tests {
         let run = MeasurementRun {
             schema_version: 1,
             run_id: "run-1".to_owned(),
+            configuration_id: Some("sha256-test".to_owned()),
             profile_id: "game".to_owned(),
             runtime_bundle: "bundle".to_owned(),
             backend: GraphicsBackend::NeptuneDxmt,
+            translator: Some(ApiTranslator::Dxmt),
             cache_state: CacheState::Warm,
             frame_times_ms: frames,
             render_times_ms: vec![4.0; 100],
@@ -346,5 +379,24 @@ mod tests {
         assert_eq!(summary.peak_resident_memory_bytes, Some(1_000));
         assert_eq!(summary.average_package_power_watts, Some(20.0));
         assert_eq!(summary.long_frames_over_50_ms, 1);
+    }
+
+    #[test]
+    fn old_measurements_without_a_translator_still_deserialize() {
+        let source = r#"
+            {
+              "schema_version": 1,
+              "run_id": "old-run",
+              "profile_id": "old-profile",
+              "runtime_bundle": "old-bundle",
+              "backend": "venus-molten-vk",
+              "cache_state": "cold",
+              "frame_times_ms": [16.0]
+            }
+        "#;
+        let run: MeasurementRun = serde_json::from_str(source).unwrap();
+        assert_eq!(run.translator, None);
+        assert_eq!(run.configuration_id, None);
+        assert_eq!(run.backend, GraphicsBackend::VenusMoltenVk);
     }
 }

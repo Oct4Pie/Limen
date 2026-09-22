@@ -1,4 +1,4 @@
-use crate::GraphicsBackend;
+use crate::{ApiTranslator, GraphicsBackend};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{collections::BTreeMap, fmt, str::FromStr};
 use thiserror::Error;
@@ -25,6 +25,50 @@ impl RuntimeCapabilities {
     pub fn from_toml(source: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(source)
     }
+
+    /// Return the bounded subset needed to decide whether a named graphics
+    /// stack is selectable in the native application.
+    ///
+    /// The control-log bridge must not turn a complete Vulkan extension and
+    /// limit dump into one oversized UI event. Detailed capability inspection
+    /// remains an explicit diagnostics operation; this projection preserves
+    /// the runtime bundle, guest ABI/FEX state, and every backend's
+    /// availability/translator relation used by the shared catalogue.
+    #[must_use]
+    pub fn selection_projection(&self) -> Self {
+        Self {
+            schema_version: self.schema_version,
+            runtime_bundle: self.runtime_bundle.clone(),
+            guest: self.guest.as_ref().map(|guest| GuestCapabilities {
+                architecture: guest.architecture.clone(),
+                kernel_release: guest.kernel_release.clone(),
+                ntsync_available: guest.ntsync_available,
+                fex: guest.fex.as_ref().map(|fex| FexCapabilities {
+                    version: fex.version.clone(),
+                    gpr_tso_strategy: fex.gpr_tso_strategy.clone(),
+                    diagnostics: Vec::new(),
+                }),
+                diagnostics: Vec::new(),
+            }),
+            backends: self
+                .backends
+                .iter()
+                .map(|(backend, capabilities)| {
+                    (
+                        *backend,
+                        BackendCapabilities {
+                            available: capabilities.available,
+                            implementation_version: capabilities.implementation_version.clone(),
+                            translators: capabilities.translators.clone(),
+                            vulkan: None,
+                            features: Vec::new(),
+                            diagnostics: Vec::new(),
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +77,10 @@ pub struct BackendCapabilities {
     pub available: bool,
     #[serde(default)]
     pub implementation_version: Option<String>,
+    /// API translators that the exact probed runtime verified for this path.
+    /// A missing/empty list is not permission to assume a translator works.
+    #[serde(default)]
+    pub translators: Vec<ApiTranslator>,
     #[serde(default)]
     pub vulkan: Option<VulkanCapabilities>,
     #[serde(default)]
@@ -79,6 +127,14 @@ pub struct VulkanCapabilities {
     pub features: Vec<String>,
     #[serde(default)]
     pub extensions: Vec<String>,
+    /// Numeric device limits reported by the guest's Vulkan implementation.
+    ///
+    /// The keys use the Vulkan Profiles spelling (for example,
+    /// `maxPerStageDescriptorSamplers`).  We deliberately retain only numeric
+    /// limits here: profile requirements compare lower bounds, while boolean,
+    /// bitmask, and array properties remain feature or workload checks.
+    #[serde(default)]
+    pub limits: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -166,5 +222,39 @@ mod tests {
         let newer: VulkanVersion = "1.4".parse().unwrap();
         assert!(newer > older);
         assert_eq!(newer.to_string(), "1.4.0");
+    }
+
+    #[test]
+    fn example_marks_unintegrated_lanes_unavailable() {
+        let capabilities =
+            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
+                .unwrap();
+        for backend in [
+            GraphicsBackend::VenusKosmicKrisp,
+            GraphicsBackend::VirglAngle,
+            GraphicsBackend::ZinkVenusMoltenVk,
+            GraphicsBackend::ZinkVenusKosmicKrisp,
+            GraphicsBackend::LlvmPipe,
+            GraphicsBackend::Lavapipe,
+        ] {
+            assert!(!capabilities.backends.get(&backend).unwrap().available);
+        }
+    }
+
+    #[test]
+    fn selection_projection_retains_catalogue_eligibility_without_full_vulkan_dump() {
+        let capabilities =
+            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
+                .unwrap();
+        let projection = capabilities.selection_projection();
+        assert_eq!(projection.runtime_bundle, capabilities.runtime_bundle);
+        for (backend, original) in &capabilities.backends {
+            let selected = &projection.backends[backend];
+            assert_eq!(selected.available, original.available);
+            assert_eq!(selected.translators, original.translators);
+            assert!(selected.vulkan.is_none());
+            assert!(selected.features.is_empty());
+            assert!(selected.diagnostics.is_empty());
+        }
     }
 }

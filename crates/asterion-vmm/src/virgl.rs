@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::c_void,
     ptr,
     sync::{Mutex, OnceLock},
@@ -27,8 +27,29 @@ const VIRGL_RENDERER_RENDER_SERVER: i32 = 1 << 9;
 const VIRGL_RENDERER_NATIVE_SHARE_TEXTURE: i32 = 1 << 12;
 const VIRGL_RENDERER_NEPTUNE: i32 = 1 << 15;
 const MAX_CAPSET_BYTES: u32 = 64 * 1024;
+const VIRGL_RENDERER_FENCE_FLAGS_ORDERED: u32 = 0;
 const FENCE_TIMEOUT: Duration = Duration::from_secs(5);
 const NATIVE_HANDLE_METAL_TEXTURE: i32 = 2;
+
+fn trace_context_fence(
+    event: &str,
+    context_id: u32,
+    ring_index: u32,
+    fence_id: u64,
+    detail: usize,
+) {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    if !*TRACE.get_or_init(|| std::env::var_os("ASTERION_FENCE_TRACE").is_some()) {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    eprintln!(
+        "ASTERION_FENCE_TRACE time_ns={now} event={event} context={context_id} ring={ring_index} fence={fence_id} detail={detail}"
+    );
+}
 
 type GlContext = *mut c_void;
 
@@ -436,10 +457,37 @@ pub(crate) struct RendererTransfer3d {
     pub(crate) offset: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RendererFenceTarget {
+    Legacy {
+        fence_id: u32,
+    },
+    Context {
+        context_id: u32,
+        ring_index: u32,
+        fence_id: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RendererFence {
+    target: RendererFenceTarget,
+}
+
 #[derive(Default)]
 struct CallbackState {
     legacy_fences: Mutex<Vec<u32>>,
-    context_fences: Mutex<Vec<(u32, u32, u64)>>,
+    context_fences: Mutex<ContextFenceState>,
+}
+
+#[derive(Default)]
+struct ContextFenceState {
+    /// Fences are ordered by renderer submission, not by their guest-provided
+    /// numeric IDs. A merged callback for a later fence retires every earlier
+    /// fence on the same context ring, but must never retire a lower-ID fence
+    /// that the guest submits afterwards.
+    pending: BTreeMap<(u32, u32), VecDeque<u64>>,
+    completed: BTreeSet<(u32, u32, u64)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -506,6 +554,7 @@ unsafe extern "C" {
         iovecs: *mut *mut RendererIovec,
         iovec_count: *mut i32,
     );
+    fn virgl_renderer_force_ctx_0();
     fn virgl_renderer_transfer_write_iov(
         resource_id: u32,
         context_id: u32,
@@ -544,6 +593,7 @@ unsafe extern "C" {
     ) -> i32;
     fn virgl_renderer_poll();
     fn virgl_renderer_reset();
+    fn virgl_renderer_is_render_server_alive() -> bool;
     fn virgl_renderer_create_handle_for_scanout(
         resource_id: u32,
         width: u32,
@@ -575,8 +625,9 @@ extern "C" fn write_context_fence(cookie: *mut c_void, context: u32, ring: u32, 
     }
     // SAFETY: See `write_fence`; both callbacks use the same live cookie.
     let state = unsafe { &*cookie.cast::<CallbackState>() };
+    trace_context_fence("callback", context, ring, fence, 0);
     if let Ok(mut fences) = state.context_fences.lock() {
-        fences.push((context, ring, fence));
+        retire_context_fences(&mut fences, context, ring, fence);
     }
 }
 
@@ -655,6 +706,7 @@ impl VirglRenderer {
         context_flags: u32,
         name: &[u8],
     ) -> Result<()> {
+        clear_context_fences(&self.callback_state.context_fences, context_id)?;
         let name_length: u32 = name.len().try_into().context("context name is too long")?;
         // SAFETY: `name` remains readable for `name_length` bytes during this
         // synchronous call, and the renderer copies the name.
@@ -673,6 +725,19 @@ impl VirglRenderer {
         // SAFETY: The public renderer API accepts any context ID and ignores
         // destruction of renderer-owned state after the call returns.
         unsafe { virgl_renderer_context_destroy(context_id) };
+        if let Err(error) = clear_context_fences(&self.callback_state.context_fences, context_id) {
+            eprintln!("could not clear renderer fence state for context {context_id}: {error:#}");
+        }
+    }
+
+    /// Make virglrenderer's host context current before a virtio-gpu control
+    /// command. Resource creation allocates GL objects synchronously; upstream
+    /// QEMU performs this transition for every virgl control command instead
+    /// of relying on the context used by the previous guest submission.
+    pub(crate) fn force_context_0(&self) {
+        // SAFETY: The renderer is initialized and remains owned by this
+        // instance. The VMM serializes virtio-gpu control commands.
+        unsafe { virgl_renderer_force_ctx_0() };
     }
 
     pub(crate) fn submit(&self, context_id: u32, bytes: &[u8]) -> Result<()> {
@@ -1009,43 +1074,100 @@ impl VirglRenderer {
         Ok(MetalScanoutHandle { handle })
     }
 
+    pub(crate) fn create_fence(
+        &self,
+        context_id: u32,
+        ring_index: u8,
+        fence_id: u64,
+        has_explicit_ring: bool,
+    ) -> Result<RendererFence> {
+        let target = renderer_fence_target(context_id, ring_index, fence_id, has_explicit_ring)?;
+        match target {
+            RendererFenceTarget::Legacy { fence_id } => {
+                let legacy_id: i32 = fence_id
+                    .try_into()
+                    .context("legacy fence ID exceeds 31 bits")?;
+                // SAFETY: Context zero is virglrenderer's legacy timeline and
+                // callback completion is tracked through our live cookie.
+                let status = unsafe { virgl_renderer_create_fence(legacy_id, 0) };
+                renderer_status("create legacy fence", status)?;
+            }
+            RendererFenceTarget::Context {
+                context_id,
+                ring_index,
+                fence_id,
+            } => {
+                register_context_fence(
+                    &self.callback_state.context_fences,
+                    context_id,
+                    ring_index,
+                    fence_id,
+                )?;
+                // Keep the client request ordered. Venus and the external
+                // render server may still merge timeline fences internally,
+                // so register every fence before submission and retire
+                // callbacks by creation order. Requesting mergeability here
+                // changes proxy scheduling and previously stalled DXVK device
+                // creation before the first frame.
+                // SAFETY: The context is validated by the virtio-gpu device,
+                // the ring is normalized below, and callbacks report
+                // completion through our live cookie.
+                let status = unsafe {
+                    virgl_renderer_context_create_fence(
+                        context_id,
+                        VIRGL_RENDERER_FENCE_FLAGS_ORDERED,
+                        ring_index,
+                        fence_id,
+                    )
+                };
+                if let Err(error) = renderer_status("create context fence", status) {
+                    unregister_context_fence(
+                        &self.callback_state.context_fences,
+                        context_id,
+                        ring_index,
+                        fence_id,
+                    )?;
+                    return Err(error);
+                }
+            }
+        }
+
+        Ok(RendererFence { target })
+    }
+
+    pub(crate) fn poll_fences(&self) {
+        // SAFETY: Poll is serialized by the VMM coordinator thread.
+        unsafe { virgl_renderer_poll() };
+    }
+
+    pub(crate) fn fence_completed(&self, fence: RendererFence) -> Result<bool> {
+        match fence.target {
+            RendererFenceTarget::Legacy { fence_id } => {
+                remove_legacy_fence(&self.callback_state.legacy_fences, fence_id)
+            }
+            RendererFenceTarget::Context {
+                context_id,
+                ring_index,
+                fence_id,
+            } => take_context_fence_completion(
+                &self.callback_state.context_fences,
+                (context_id, ring_index, fence_id),
+            ),
+        }
+    }
+
     pub(crate) fn finish_fence(
         &self,
         context_id: u32,
         ring_index: u8,
         fence_id: u64,
-        use_context_ring: bool,
+        has_explicit_ring: bool,
     ) -> Result<()> {
-        if use_context_ring {
-            // SAFETY: The context and ring come from a validated live guest
-            // context; callbacks report completion through our live cookie.
-            let status = unsafe {
-                virgl_renderer_context_create_fence(context_id, 1, u32::from(ring_index), fence_id)
-            };
-            renderer_status("create context fence", status)?;
-        } else {
-            let legacy_id: i32 = fence_id
-                .try_into()
-                .context("legacy fence ID exceeds 31 bits")?;
-            // SAFETY: Callback completion is tracked through our live cookie.
-            let status = unsafe { virgl_renderer_create_fence(legacy_id, context_id) };
-            renderer_status("create legacy fence", status)?;
-        }
-
+        let fence = self.create_fence(context_id, ring_index, fence_id, has_explicit_ring)?;
         let deadline = Instant::now() + FENCE_TIMEOUT;
         loop {
-            // SAFETY: Poll is serialized by the VMM coordinator thread.
-            unsafe { virgl_renderer_poll() };
-            let completed = if use_context_ring {
-                remove_context_fence(
-                    &self.callback_state.context_fences,
-                    (context_id, u32::from(ring_index), fence_id),
-                )?
-            } else {
-                let id: u32 = fence_id.try_into().context("legacy fence ID exceeds u32")?;
-                remove_legacy_fence(&self.callback_state.legacy_fences, id)?
-            };
-            if completed {
+            self.poll_fences();
+            if self.fence_completed(fence)? {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -1063,6 +1185,16 @@ impl VirglRenderer {
         // resetting the one initialized renderer instance.
         unsafe { virgl_renderer_reset() };
     }
+
+    pub(crate) fn check_worker_health(&self) -> Result<()> {
+        // SAFETY: The native renderer instance remains initialized for the
+        // lifetime of this wrapper. The probe only checks the proxy socket;
+        // it does not submit work or mutate renderer state.
+        if !unsafe { virgl_renderer_is_render_server_alive() } {
+            bail!("virglrenderer process render server disconnected after a worker failure");
+        }
+        Ok(())
+    }
 }
 
 impl Drop for MetalScanoutHandle {
@@ -1075,6 +1207,31 @@ impl Drop for MetalScanoutHandle {
     }
 }
 
+fn renderer_fence_target(
+    context_id: u32,
+    ring_index: u8,
+    fence_id: u64,
+    has_explicit_ring: bool,
+) -> Result<RendererFenceTarget> {
+    if context_id == 0 {
+        if has_explicit_ring {
+            bail!("legacy context-zero fence cannot name a context ring");
+        }
+        let fence_id: u32 = fence_id.try_into().context("legacy fence ID exceeds u32")?;
+        return Ok(RendererFenceTarget::Legacy { fence_id });
+    }
+
+    Ok(RendererFenceTarget::Context {
+        context_id,
+        ring_index: if has_explicit_ring {
+            u32::from(ring_index)
+        } else {
+            0
+        },
+        fence_id,
+    })
+}
+
 fn renderer_status(operation: &str, status: i32) -> Result<()> {
     if status == 0 {
         Ok(())
@@ -1083,18 +1240,135 @@ fn renderer_status(operation: &str, status: i32) -> Result<()> {
     }
 }
 
-fn remove_context_fence(
-    fences: &Mutex<Vec<(u32, u32, u64)>>,
+fn register_context_fence(
+    fences: &Mutex<ContextFenceState>,
+    context_id: u32,
+    ring_index: u32,
+    fence_id: u64,
+) -> Result<()> {
+    let mut fences = fences
+        .lock()
+        .map_err(|_| anyhow::anyhow!("renderer context-fence state is poisoned"))?;
+    let target = (context_id, ring_index, fence_id);
+    if fences.completed.contains(&target)
+        || fences
+            .pending
+            .get(&(context_id, ring_index))
+            .is_some_and(|pending| pending.contains(&fence_id))
+    {
+        bail!(
+            "renderer context fence {fence_id} is already pending or completed on context {context_id} ring {ring_index}"
+        );
+    }
+    fences
+        .pending
+        .entry((context_id, ring_index))
+        .or_default()
+        .push_back(fence_id);
+    let pending_count = fences
+        .pending
+        .get(&(context_id, ring_index))
+        .map_or(0, VecDeque::len);
+    trace_context_fence("register", context_id, ring_index, fence_id, pending_count);
+    Ok(())
+}
+
+fn unregister_context_fence(
+    fences: &Mutex<ContextFenceState>,
+    context_id: u32,
+    ring_index: u32,
+    fence_id: u64,
+) -> Result<()> {
+    let mut fences = fences
+        .lock()
+        .map_err(|_| anyhow::anyhow!("renderer context-fence state is poisoned"))?;
+    let key = (context_id, ring_index);
+    let remove_queue = if let Some(pending) = fences.pending.get_mut(&key) {
+        if let Some(position) = pending.iter().position(|value| *value == fence_id) {
+            pending.remove(position);
+        }
+        pending.is_empty()
+    } else {
+        false
+    };
+    if remove_queue {
+        fences.pending.remove(&key);
+    }
+    fences.completed.remove(&(context_id, ring_index, fence_id));
+    Ok(())
+}
+
+fn retire_context_fences(
+    fences: &mut ContextFenceState,
+    context_id: u32,
+    ring_index: u32,
+    callback_fence_id: u64,
+) {
+    let key = (context_id, ring_index);
+    let mut retired = Vec::new();
+    let remove_queue = if let Some(pending) = fences.pending.get_mut(&key) {
+        let Some(position) = pending.iter().position(|value| *value == callback_fence_id) else {
+            return;
+        };
+        for _ in 0..=position {
+            if let Some(fence_id) = pending.pop_front() {
+                retired.push(fence_id);
+            }
+        }
+        pending.is_empty()
+    } else {
+        return;
+    };
+    if remove_queue {
+        fences.pending.remove(&key);
+    }
+    let retired_count = retired.len();
+    fences.completed.extend(
+        retired
+            .into_iter()
+            .map(|fence_id| (context_id, ring_index, fence_id)),
+    );
+    trace_context_fence(
+        "retire",
+        context_id,
+        ring_index,
+        callback_fence_id,
+        retired_count,
+    );
+}
+
+fn take_context_fence_completion(
+    fences: &Mutex<ContextFenceState>,
     expected: (u32, u32, u64),
 ) -> Result<bool> {
     let mut fences = fences
         .lock()
         .map_err(|_| anyhow::anyhow!("renderer context-fence state is poisoned"))?;
-    Ok(fences
+    let completed = fences.completed.remove(&expected);
+    if completed {
+        trace_context_fence("consume", expected.0, expected.1, expected.2, 0);
+    }
+    Ok(completed)
+}
+
+fn clear_context_fences(fences: &Mutex<ContextFenceState>, context_id: u32) -> Result<()> {
+    let mut fences = fences
+        .lock()
+        .map_err(|_| anyhow::anyhow!("renderer context-fence state is poisoned"))?;
+    if fences
+        .pending
         .iter()
-        .position(|value| *value == expected)
-        .map(|index| fences.swap_remove(index))
-        .is_some())
+        .any(|(&(context, _), pending)| context == context_id && !pending.is_empty())
+    {
+        bail!("renderer context {context_id} still has pending fences");
+    }
+    fences
+        .pending
+        .retain(|&(context, _), _| context != context_id);
+    fences
+        .completed
+        .retain(|&(context, _, _)| context != context_id);
+    Ok(())
 }
 
 fn remove_legacy_fence(fences: &Mutex<Vec<u32>>, expected: u32) -> Result<bool> {
@@ -1132,8 +1406,90 @@ pub(super) fn host_smoke() -> Result<()> {
         println!("{name} capset bytes: {}", capset.len());
         println!("{name} capset sha256: {digest:x}");
     }
+    // Inspecting the Venus capset does not necessarily start a Vulkan worker.
+    // Create a real Venus context so a host-lane smoke proves that the selected
+    // loader/ICD can initialize, rather than merely showing renderer startup.
+    renderer.create_context(1, CAPSET_VENUS, b"asterion-venus-host-smoke")?;
+    renderer.destroy_context(1);
+    println!("Venus render worker context lifecycle passed");
     renderer.create_context(1, CAPSET_NEPTUNE, b"asterion-neptune-host-smoke")?;
     renderer.destroy_context(1);
     println!("Neptune render worker context lifecycle passed");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_fence_without_ring_flag_uses_context_ring_zero() {
+        assert_eq!(
+            renderer_fence_target(7, 19, 42, false).unwrap(),
+            RendererFenceTarget::Context {
+                context_id: 7,
+                ring_index: 0,
+                fence_id: 42,
+            }
+        );
+    }
+
+    #[test]
+    fn context_fence_with_ring_flag_preserves_ring() {
+        assert_eq!(
+            renderer_fence_target(7, 19, 42, true).unwrap(),
+            RendererFenceTarget::Context {
+                context_id: 7,
+                ring_index: 19,
+                fence_id: 42,
+            }
+        );
+    }
+
+    #[test]
+    fn context_zero_selects_legacy_timeline() {
+        assert_eq!(
+            renderer_fence_target(0, 0, 42, false).unwrap(),
+            RendererFenceTarget::Legacy { fence_id: 42 }
+        );
+        assert!(renderer_fence_target(0, 1, 42, true).is_err());
+    }
+
+    #[test]
+    fn merged_context_callback_retires_prior_fences_in_creation_order() {
+        let fences = Mutex::new(ContextFenceState::default());
+        register_context_fence(&fences, 7, 3, 90).unwrap();
+        register_context_fence(&fences, 7, 3, 10).unwrap();
+        register_context_fence(&fences, 7, 3, 80).unwrap();
+
+        retire_context_fences(&mut fences.lock().unwrap(), 7, 3, 80);
+
+        assert!(take_context_fence_completion(&fences, (7, 3, 90)).unwrap());
+        assert!(take_context_fence_completion(&fences, (7, 3, 10)).unwrap());
+        assert!(take_context_fence_completion(&fences, (7, 3, 80)).unwrap());
+    }
+
+    #[test]
+    fn completed_callback_does_not_retire_a_future_lower_id_fence() {
+        let fences = Mutex::new(ContextFenceState::default());
+        register_context_fence(&fences, 5, 0, 500).unwrap();
+        retire_context_fences(&mut fences.lock().unwrap(), 5, 0, 500);
+        assert!(take_context_fence_completion(&fences, (5, 0, 500)).unwrap());
+
+        register_context_fence(&fences, 5, 0, 1).unwrap();
+        assert!(!take_context_fence_completion(&fences, (5, 0, 1)).unwrap());
+        retire_context_fences(&mut fences.lock().unwrap(), 5, 0, 1);
+        assert!(take_context_fence_completion(&fences, (5, 0, 1)).unwrap());
+    }
+
+    #[test]
+    fn context_fence_retirement_is_isolated_by_ring() {
+        let fences = Mutex::new(ContextFenceState::default());
+        register_context_fence(&fences, 9, 0, 1).unwrap();
+        register_context_fence(&fences, 9, 1, 2).unwrap();
+        retire_context_fences(&mut fences.lock().unwrap(), 9, 1, 2);
+
+        assert!(!take_context_fence_completion(&fences, (9, 0, 1)).unwrap());
+        assert!(take_context_fence_completion(&fences, (9, 1, 2)).unwrap());
+    }
 }

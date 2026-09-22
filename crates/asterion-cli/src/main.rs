@@ -1,5 +1,8 @@
 use anyhow::{Context, Result, bail};
-use asterion_core::{GameProfile, MeasurementRun, RuntimeCapabilities, select_backend};
+use asterion_core::{
+    AppPreferences, GameProfile, GraphicsCatalogue, MeasurementRun, RuntimeCapabilities,
+    TitlePreferences, resolve_graphics_preferences, select_backend,
+};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use std::{
@@ -34,6 +37,16 @@ enum TopLevel {
     Profile {
         #[command(subcommand)]
         command: ProfileCommand,
+    },
+    /// List named graphics stacks and explain their current eligibility.
+    Graphics {
+        #[command(subcommand)]
+        command: GraphicsCommand,
+    },
+    /// Validate and resolve the app's global and per-title preferences.
+    Preferences {
+        #[command(subcommand)]
+        command: PreferencesCommand,
     },
     /// Summarize captured performance measurements.
     Metrics {
@@ -77,6 +90,34 @@ enum ProfileCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum GraphicsCommand {
+    /// Read the shared stack catalogue against one guest capability report.
+    Catalogue {
+        catalogue: PathBuf,
+        #[arg(long)]
+        capabilities: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PreferencesCommand {
+    /// Validate global application defaults without changing user state.
+    Validate { preferences: PathBuf },
+    /// Merge app defaults and an optional title override against the shared catalogue.
+    Resolve {
+        preferences: PathBuf,
+        #[arg(long)]
+        catalogue: PathBuf,
+        #[arg(long)]
+        title: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum MetricsCommand {
     /// Summarize a JSON frame-time capture.
     Summarize {
@@ -101,6 +142,8 @@ fn main() -> Result<()> {
         TopLevel::Doctor(args) => doctor(&args),
         TopLevel::Host { command } => host(command),
         TopLevel::Profile { command } => profile(command),
+        TopLevel::Graphics { command } => graphics(command),
+        TopLevel::Preferences { command } => preferences(command),
         TopLevel::Metrics { command } => metrics(command),
     }
 }
@@ -253,6 +296,91 @@ fn profile(command: ProfileCommand) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn graphics(command: GraphicsCommand) -> Result<()> {
+    match command {
+        GraphicsCommand::Catalogue {
+            catalogue,
+            capabilities,
+            json,
+        } => {
+            let source = fs::read_to_string(&catalogue)
+                .with_context(|| format!("failed to read {}", catalogue.display()))?;
+            let catalogue = GraphicsCatalogue::from_toml(&source)
+                .with_context(|| format!("failed to parse {}", catalogue.display()))?;
+            let source = fs::read_to_string(&capabilities)
+                .with_context(|| format!("failed to read {}", capabilities.display()))?;
+            let capabilities = RuntimeCapabilities::from_toml(&source)
+                .with_context(|| format!("failed to parse {}", capabilities.display()))?;
+            let report = catalogue.availability(&capabilities);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("default: {}", report.default_stack);
+                for stack in report.stacks {
+                    let state = if stack.selectable { "select" } else { "reject" };
+                    println!("{state}: {} — {}", stack.id, stack.reasons.join("; "));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn preferences(command: PreferencesCommand) -> Result<()> {
+    match command {
+        PreferencesCommand::Validate { preferences } => {
+            let preferences = load_app_preferences(&preferences)?;
+            println!(
+                "valid: {} vCPU(s), {} MiB, {}x{} {:?}",
+                preferences.vm.cpus,
+                preferences.vm.memory_mib,
+                preferences.display.width,
+                preferences.display.height,
+                preferences.display.retina_scale
+            );
+            Ok(())
+        }
+        PreferencesCommand::Resolve {
+            preferences,
+            catalogue,
+            title,
+            json,
+        } => {
+            let preferences = load_app_preferences(&preferences)?;
+            let source = fs::read_to_string(&catalogue)
+                .with_context(|| format!("failed to read {}", catalogue.display()))?;
+            let catalogue = GraphicsCatalogue::from_toml(&source)
+                .with_context(|| format!("failed to parse {}", catalogue.display()))?;
+            let title = title.as_deref().map(load_title_preferences).transpose()?;
+            let resolved = resolve_graphics_preferences(&catalogue, &preferences, title.as_ref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&resolved)?);
+            } else {
+                println!("stack: {}", resolved.stack);
+                println!("objective: {:?}", resolved.objective);
+                for (name, value) in resolved.option_values {
+                    println!("option {name}: {}", serde_json::to_string(&value)?);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn load_app_preferences(path: &Path) -> Result<AppPreferences> {
+    let source =
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+    AppPreferences::from_toml(&source)
+        .with_context(|| format!("failed to parse {}", path.display()))
+}
+
+fn load_title_preferences(path: &Path) -> Result<TitlePreferences> {
+    let source =
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+    TitlePreferences::from_toml(&source)
+        .with_context(|| format!("failed to parse {}", path.display()))
 }
 
 fn metrics(command: MetricsCommand) -> Result<()> {

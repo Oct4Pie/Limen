@@ -12,8 +12,8 @@ mod sound;
 pub(crate) use block::BlockDevice;
 pub(crate) use console::ConsoleDevice;
 pub(crate) use gpu::{
-    CpuFrame, FrameSink, GpuDevice, MetalFrame, MetalFramePath, PresentationPath,
-    PresentationReceipt, PresentationRectangle,
+    CpuFrame, CursorFrame, CursorPosition, FrameSink, GpuDevice, MetalFrame, MetalFramePath,
+    PresentationPath, PresentationReceipt, PresentationRectangle,
 };
 pub(crate) use input::{HostInputEvent, InputDevice, InputKind};
 pub(crate) use mmio::{MmioAction, MmioTransport};

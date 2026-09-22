@@ -1,0 +1,191 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+source_dir="$project_dir/build/upstream/mesa-kosmickrisp"
+output_dir="$project_dir/build/runtime/kosmickrisp"
+mesa_revision=ffa422e53d59a4938b38abd5c3fc319555da31dd
+patch="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
+patch_name=0001-mtlbuffer-import-export.patch
+patch_sha256=1505560e63d72f2e68c0c0620e6cd564663a1957e591e3b5c5923f3a55a6f178
+expected_changed_files='src/kosmickrisp/vulkan/kk_bo.c
+src/kosmickrisp/vulkan/kk_buffer.c
+src/kosmickrisp/vulkan/kk_buffer.h
+src/kosmickrisp/vulkan/kk_buffer_view.c
+src/kosmickrisp/vulkan/kk_cmd_buffer.h
+src/kosmickrisp/vulkan/kk_cmd_copy.c
+src/kosmickrisp/vulkan/kk_cmd_dispatch.c
+src/kosmickrisp/vulkan/kk_cmd_draw.c
+src/kosmickrisp/vulkan/kk_device.c
+src/kosmickrisp/vulkan/kk_device_memory.c
+src/kosmickrisp/vulkan/kk_device_memory.h
+src/kosmickrisp/vulkan/kk_image.c
+src/kosmickrisp/vulkan/kk_physical_device.c
+src/kosmickrisp/vulkan/kk_physical_device.h'
+toolchain_dir="$project_dir/build/toolchains/kosmickrisp-test"
+llvm_prefix=/opt/homebrew/opt/llvm
+spirv_tools_prefix=/opt/homebrew/opt/spirv-tools
+jobs=${ASTERION_BUILD_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
+
+test "$(uname -m)" = arm64 || { printf '%s\n' 'KosmicKrisp requires an ARM64 macOS host' >&2; exit 1; }
+command -v git >/dev/null 2>&1 || { printf '%s\n' 'missing required command: git' >&2; exit 1; }
+
+checkout() {
+    directory=$1
+    repository=$2
+    revision=$3
+    if test ! -d "$directory/.git"; then
+        mkdir -p "$directory"
+        git -C "$directory" init -q
+        git -C "$directory" remote add origin "$repository"
+        git -C "$directory" fetch --depth 1 origin "$revision"
+        git -C "$directory" -c advice.detachedHead=false checkout --detach FETCH_HEAD
+    fi
+    test "$(git -C "$directory" rev-parse HEAD)" = "$revision" || { printf '%s\n' "unexpected revision in $directory; refusing to reset it" >&2; exit 1; }
+    if test -n "$(git -C "$directory" status --porcelain --untracked-files=no)"; then
+        source_patch_sha256=$(git -C "$directory" diff --binary | shasum -a 256 | awk '{print $1}')
+        test "$source_patch_sha256" = "$patch_sha256" || {
+            printf '%s\n' "modified dependency source: $directory" >&2
+            exit 1
+        }
+    fi
+}
+
+"$project_dir/scripts/build-vulkan-loader-host"
+checkout "$source_dir" https://gitlab.freedesktop.org/mesa/mesa.git "$mesa_revision"
+test -f "$patch" || { printf '%s\n' "missing KosmicKrisp patch: $patch" >&2; exit 1; }
+actual_patch_sha256=$(shasum -a 256 "$patch" | awk '{print $1}')
+test "$actual_patch_sha256" = "$patch_sha256" || {
+    printf '%s\n' "KosmicKrisp patch checksum mismatch: $actual_patch_sha256" >&2
+    exit 1
+}
+
+# The development toolchain is pinned below so the build does not inherit an
+# accidental Meson/Python/pkg-config mix from the caller's shell.  These tools
+# are build-only inputs; the staged driver remains relocatable and app-local.
+test -x "$toolchain_dir/python/bin/python3" || { printf '%s\n' "missing pinned Python: $toolchain_dir/python/bin/python3" >&2; exit 1; }
+test -x "$toolchain_dir/python/bin/meson" || { printf '%s\n' "missing pinned Meson: $toolchain_dir/python/bin/meson" >&2; exit 1; }
+test -x "$toolchain_dir/ninja/bin/ninja" || { printf '%s\n' "missing pinned Ninja: $toolchain_dir/ninja/bin/ninja" >&2; exit 1; }
+test -x "$llvm_prefix/bin/llvm-config" || { printf '%s\n' "missing pinned LLVM: $llvm_prefix/bin/llvm-config" >&2; exit 1; }
+test -x "$spirv_tools_prefix/bin/spirv-as" || { printf '%s\n' "missing pinned SPIR-V Tools: $spirv_tools_prefix/bin/spirv-as" >&2; exit 1; }
+export PATH="$toolchain_dir/python/bin:$toolchain_dir/ninja/bin:$toolchain_dir/spirv-llvm-translator/bin:$llvm_prefix/bin:$spirv_tools_prefix/bin:$PATH"
+export PKG_CONFIG_PATH="$output_dir/loader/lib/pkgconfig:$toolchain_dir/libclc/lib/pkgconfig:$toolchain_dir/libclc-mesa/lib/pkgconfig:$toolchain_dir/spirv-llvm-translator/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
+build_source_dir=$(mktemp -d "$project_dir/build/upstream/kosmickrisp-build-source.XXXXXX")
+build_dir=$(mktemp -d "$project_dir/build/upstream/kosmickrisp-build.XXXXXX")
+stage_dir=$(mktemp -d "$project_dir/build/runtime/kosmickrisp-stage.XXXXXX")
+cleanup() {
+    git -C "$source_dir" worktree remove --force "$build_source_dir" >/dev/null 2>&1 || true
+    rm -rf "$build_dir" "$stage_dir"
+}
+trap cleanup EXIT HUP INT TERM
+git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
+git -C "$build_source_dir" apply --check "$patch"
+git -C "$build_source_dir" apply "$patch"
+git -C "$build_source_dir" diff --check
+test "$(git -C "$build_source_dir" diff --name-only)" = "$expected_changed_files" || {
+    printf '%s\n' 'KosmicKrisp patch changed an unexpected Mesa file' >&2
+    exit 1
+}
+
+missing=''
+for command in cmake pkg-config python3; do
+    command -v "$command" >/dev/null 2>&1 || missing="$missing $command"
+done
+command -v meson >/dev/null 2>&1 || missing="$missing meson>=1.9.1"
+command -v ninja >/dev/null 2>&1 || missing="$missing ninja"
+command -v llvm-config >/dev/null 2>&1 || missing="$missing llvm-config>=20.1.8"
+command -v spirv-as >/dev/null 2>&1 || missing="$missing spirv-tools"
+pkg-config --exists libclc 2>/dev/null || missing="$missing libclc"
+pkg-config --exists LLVMSPIRVLib 2>/dev/null || missing="$missing spirv-llvm-translator"
+for module in mako packaging yaml; do
+    python3 -c "import $module" >/dev/null 2>&1 || missing="$missing python:$module"
+done
+if test -n "$missing"; then
+    printf '%s\n' 'KosmicKrisp build is intentionally fail-closed: missing pinned build prerequisites:' >&2
+    printf '  %s\n' "$missing" >&2
+    printf '%s\n' 'Mesa requires libclc, LLVM and spirv-llvm-translator for this driver; Asterion does not install Homebrew packages or use system Vulkan state.' >&2
+    exit 1
+fi
+
+mkdir -p "$output_dir"
+meson setup "$build_dir" "$build_source_dir" \
+    --buildtype=release -Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
+    -Dgallium-drivers= -Dopengl=false -Dzstd=disabled --prefer-static \
+    --prefix "$stage_dir"
+meson compile -C "$build_dir" -j "$jobs"
+meson install -C "$build_dir"
+
+manifest=$(find "$stage_dir" -type f -name '*kosmickrisp*.json' -print | head -n 1)
+test -n "$manifest" || { printf '%s\n' 'KosmicKrisp build did not install an ICD manifest' >&2; exit 1; }
+driver=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ICD"]["library_path"])' "$manifest")
+case "$driver" in *MoltenVK*|*moltenvk*) printf '%s\n' 'refusing a KosmicKrisp build whose ICD points at MoltenVK' >&2; exit 1;; esac
+manifest_dir=$(dirname "$manifest")
+case "$driver" in /*) driver_path=$driver;; *) driver_path="$manifest_dir/$driver";; esac
+test -f "$driver_path" || { printf '%s\n' "KosmicKrisp ICD library is missing: $driver_path" >&2; exit 1; }
+test "$(lipo -archs "$driver_path")" = arm64 || { printf '%s\n' 'KosmicKrisp ICD is not ARM64-only' >&2; exit 1; }
+
+spirv_tools_dependency=$(otool -L "$driver_path" | awk '$1 ~ /\/libSPIRV-Tools\.dylib$/ { print $1; exit }')
+test -n "$spirv_tools_dependency" || { printf '%s\n' 'KosmicKrisp ICD does not declare the expected SPIR-V Tools dependency' >&2; exit 1; }
+test -f "$spirv_tools_dependency" || { printf '%s\n' "SPIR-V Tools dependency is missing: $spirv_tools_dependency" >&2; exit 1; }
+test "$(lipo -archs "$spirv_tools_dependency")" = arm64 || { printf '%s\n' 'SPIR-V Tools dependency is not ARM64-only' >&2; exit 1; }
+
+final_lib_dir="$output_dir/lib"
+final_manifest="$output_dir/icd.d/kosmickrisp_mesa_icd.aarch64.json"
+final_driver="$final_lib_dir/$(basename "$driver_path")"
+final_spirv_tools="$final_lib_dir/libSPIRV-Tools.dylib"
+rm -rf "$final_lib_dir" "$output_dir/icd.d"
+rm -f "$output_dir/$(basename "$driver_path")"
+mkdir -p "$final_lib_dir" "$output_dir/icd.d"
+install -m 0755 "$driver_path" "$final_driver"
+install -m 0755 "$spirv_tools_dependency" "$final_spirv_tools"
+
+install_name_tool -id '@rpath/libSPIRV-Tools.dylib' "$final_spirv_tools"
+install_name_tool -id '@rpath/libvulkan_kosmickrisp.dylib' "$final_driver"
+install_name_tool -change "$spirv_tools_dependency" '@loader_path/libSPIRV-Tools.dylib' "$final_driver"
+codesign --force --sign - "$final_spirv_tools" >/dev/null
+codesign --force --sign - "$final_driver" >/dev/null
+
+python3 - "$manifest" "$final_manifest" "../lib/$(basename "$driver_path")" <<'PY'
+import json
+import sys
+source, destination, relative_driver = sys.argv[1:]
+data = json.load(open(source, encoding="utf-8"))
+data["ICD"]["library_path"] = relative_driver
+with open(destination, "w", encoding="utf-8") as stream:
+    json.dump(data, stream, indent=4, sort_keys=True)
+    stream.write("\n")
+PY
+
+case "$(cat "$final_manifest")" in *MoltenVK*|*moltenvk*|*kosmickrisp-stage*) printf '%s\n' 'refusing a non-relocatable or fallback KosmicKrisp manifest' >&2; exit 1;; esac
+if otool -L "$final_driver" | grep -E '/opt/homebrew|kosmickrisp-stage' >/dev/null; then
+    printf '%s\n' 'KosmicKrisp ICD retains a build-machine dependency' >&2
+    otool -L "$final_driver" >&2
+    exit 1
+fi
+codesign --verify --strict "$final_spirv_tools"
+codesign --verify --strict "$final_driver"
+
+{
+    printf 'mesa_revision=%s\n' "$mesa_revision"
+    printf 'kosmickrisp_patch_set=%s\n' "$patch_name"
+    printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch_sha256"
+    printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
+    printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
+    printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a
+    printf 'meson_version=%s\n' "$(meson --version)"
+    printf 'ninja_version=%s\n' "$(ninja --version)"
+    printf 'llvm_version=%s\n' "$(llvm-config --version)"
+    printf 'python_version=%s\n' "$(python3 --version)"
+    printf 'xcode_version=%s\n' "$(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')"
+    printf 'macos_sdk_version=%s\n' "$(xcrun --sdk macosx --show-sdk-version)"
+    printf 'architecture=arm64\nminimum_macos=26.0\n'
+    printf 'driver_layout=app-local-relative-manifest\n'
+    printf 'spirv_tools_dependency=app-local\n'
+} > "$output_dir/build.lock"
+(cd "$output_dir" && shasum -a 256 \
+    icd.d/kosmickrisp_mesa_icd.aarch64.json \
+    lib/libvulkan_kosmickrisp.dylib \
+    lib/libSPIRV-Tools.dylib > artifacts.sha256)
+printf '%s\n' 'KosmicKrisp ARM64 host driver built, relocated, and staged'

@@ -1,0 +1,58 @@
+[package]
+name = "asterion-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "Asterion"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+asterion-core = { path = "../asterion-core" }
+asterion-vmm = { path = "../asterion-vmm" }
+asterion-xpc = { path = "../asterion-xpc" }
+tempfile.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+  "NSApplication",
+  "NSButton",
+  "NSColor",
+  "NSControl",
+  "NSFont",
+  "NSMenu",
+  "NSMenuItem",
+  "NSPopUpButton",
+  "NSResponder",
+  "NSTextField",
+  "NSView",
+  "NSWindow",
+] }
+objc2-foundation = { version = "0.3", features = [
+  "NSBundle",
+  "NSNotification",
+  "NSObject",
+  "NSString",
+  "std",
+] }
+objc2-core-foundation = "0.3"
+objc2-metal = "0.3"
+objc2-quartz-core = "0.3"
+
+# Objective-C message declarations are isolated in macos_settings.rs.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

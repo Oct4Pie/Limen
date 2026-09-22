@@ -1,0 +1,165 @@
+//! Presentation-ready Library text with no `AppKit` ownership.
+//!
+//! Keeping this mapping separate makes the native window a consumer of the
+//! shared Library model, rather than a second source of graphics policy.
+
+use crate::library_model::{LibraryGraphicsStack, LibrarySnapshot, LibraryTitle};
+use asterion_core::SteamClientEvidence;
+
+/// The complete text needed by the small native Library window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryPresentation {
+    pub summary: String,
+    pub graphics_stacks: Vec<String>,
+    pub titles: Vec<String>,
+}
+
+impl LibraryPresentation {
+    /// Format a model snapshot without hiding unavailability or substituting a
+    /// different graphics stack.
+    #[must_use]
+    pub fn from_snapshot(snapshot: &LibrarySnapshot) -> Self {
+        match snapshot {
+            LibrarySnapshot::NotReported => Self {
+                summary: "Start Asterion, wait for the desktop, then choose Refresh Library."
+                    .to_owned(),
+                graphics_stacks: Vec::new(),
+                titles: Vec::new(),
+            },
+            LibrarySnapshot::Reported(report) => Self {
+                summary: library_summary(
+                    &report.client,
+                    report.titles.len(),
+                    report.installed_bytes,
+                ),
+                graphics_stacks: report
+                    .graphics_stacks
+                    .iter()
+                    .map(graphics_stack_line)
+                    .collect(),
+                titles: report.titles.iter().map(title_line).collect(),
+            },
+        }
+    }
+}
+
+fn library_summary(
+    client: &SteamClientEvidence,
+    title_count: usize,
+    installed_bytes: u64,
+) -> String {
+    match client {
+        SteamClientEvidence::NotInstalled => {
+            "The guest did not find the native Steam client.".to_owned()
+        }
+        SteamClientEvidence::Staged => {
+            "Native ARM64 Steam is staged. Open Steam in the guest and sign in as asterion to initialize it."
+                .to_owned()
+        }
+        SteamClientEvidence::Installed {
+            recorded_account_count,
+        } => format!(
+            "{title_count} installed title(s), {} · {recorded_account_count} local account record(s).",
+            byte_count_label(installed_bytes),
+        ),
+    }
+}
+
+fn graphics_stack_line(stack: &LibraryGraphicsStack) -> String {
+    let state = if stack.selectable {
+        "Ready"
+    } else {
+        "Unavailable"
+    };
+    let reason = if stack.reasons.is_empty() {
+        String::new()
+    } else {
+        format!(" — {}", stack.reasons.join("; "))
+    };
+    format!("{state}: {} ({:?}){reason}", stack.label, stack.status)
+}
+
+fn title_line(title: &LibraryTitle) -> String {
+    let source = if title.uses_title_override {
+        "title choice"
+    } else {
+        "app default"
+    };
+    format!(
+        "{} · {} · {} · {}",
+        title.display_name,
+        byte_count_label(title.installed_bytes),
+        title.graphics.stack,
+        source,
+    )
+}
+
+fn byte_count_label(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+    if bytes >= GIB {
+        format!("{} GiB", one_decimal_unit(bytes, GIB))
+    } else if bytes >= MIB {
+        format!("{} MiB", one_decimal_unit(bytes, MIB))
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+fn one_decimal_unit(bytes: u64, unit: u64) -> String {
+    let whole = bytes / unit;
+    let tenth = bytes % unit * 10 / unit;
+    format!("{whole}.{tenth}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library_model::{LibraryGraphicsStack, LibraryReport, LibraryTitle};
+    use asterion_core::{
+        GraphicsStackStatus, ResolvedGraphicsPreferences, SelectionObjective, SteamClientEvidence,
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn reports_guest_readiness_instead_of_claiming_an_unreported_library_is_empty() {
+        assert_eq!(
+            LibraryPresentation::from_snapshot(&LibrarySnapshot::NotReported).summary,
+            "Start Asterion, wait for the desktop, then choose Refresh Library."
+        );
+    }
+
+    #[test]
+    fn preserves_unavailable_stack_reason_and_explicit_title_choice() {
+        let snapshot = LibrarySnapshot::Reported(LibraryReport {
+            client: SteamClientEvidence::Installed {
+                recorded_account_count: 1,
+            },
+            installed_bytes: 2 * 1024 * 1024,
+            graphics_stacks: vec![LibraryGraphicsStack {
+                id: "dxvk-kosmickrisp".to_owned(),
+                label: "DXVK / Venus / KosmicKrisp".to_owned(),
+                status: GraphicsStackStatus::Experimental,
+                selectable: false,
+                reasons: vec!["KosmicKrisp feature missing".to_owned()],
+            }],
+            titles: vec![LibraryTitle {
+                title_id: "steam-480".to_owned(),
+                display_name: "Spacewar".to_owned(),
+                installed_bytes: 100,
+                graphics: ResolvedGraphicsPreferences {
+                    stack: "neptune-dxmt".to_owned(),
+                    objective: SelectionObjective::Compatibility,
+                    option_values: BTreeMap::default(),
+                },
+                uses_title_override: true,
+            }],
+        });
+
+        let presentation = LibraryPresentation::from_snapshot(&snapshot);
+        assert!(presentation.graphics_stacks[0].contains("Unavailable"));
+        assert!(presentation.graphics_stacks[0].contains("KosmicKrisp feature missing"));
+        assert!(presentation.titles[0].contains("neptune-dxmt"));
+        assert!(presentation.titles[0].contains("title choice"));
+    }
+}

@@ -4,29 +4,17 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use asterion_core::{DisplayPreferences, ResizePolicy, RetinaScale};
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use asterion_vmm::venus_host_smoke;
+use asterion_vmm::{ControlMode, DirectBootRequest, boot_direct, probe_direct};
 use clap::{Parser, Subcommand};
 use flate2::read::GzDecoder;
 use tempfile::NamedTempFile;
 
 #[cfg(target_os = "macos")]
-mod angle_copy;
-#[cfg(target_os = "macos")]
-mod hvf;
-#[cfg(target_os = "macos")]
-mod iosurface;
-#[cfg(target_os = "macos")]
-mod machine;
-#[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "macos")]
-mod png;
-#[cfg(target_os = "macos")]
-mod presentation;
 mod renderer;
-#[cfg(all(target_os = "macos", feature = "venus"))]
-mod virgl;
-#[cfg(target_os = "macos")]
-mod virtio;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -63,8 +51,12 @@ enum Command {
         control: bool,
 
         /// Ask the guest to power off after reporting capabilities.
-        #[arg(long, requires = "control")]
+        #[arg(long, requires = "control", conflicts_with = "keep_control_session")]
         shutdown_after_probe: bool,
+
+        /// Keep the negotiated guest-control channel alive for an app-owned VM.
+        #[arg(long, requires = "control")]
+        keep_control_session: bool,
 
         /// Kernel command line.
         #[arg(long, default_value = "console=hvc0 rdinit=/bin/sh")]
@@ -101,6 +93,10 @@ enum Command {
         memory_mib: u64,
     },
 
+    /// Exercise the live 4 KiB HVF external-mapping lifecycle without booting a guest.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    HvfMappingProbe,
+
     /// Boot a raw ARM64 Linux kernel through Asterion's direct HVF backend.
     HvfBoot {
         /// Raw ARM64 Linux Image.
@@ -131,6 +127,30 @@ enum Command {
         #[arg(long, requires = "gpu")]
         display: bool,
 
+        /// Initial guest display width in pixels. Applies only with --display.
+        #[arg(long, default_value_t = 1280, requires = "display")]
+        display_width: u16,
+
+        /// Initial guest display height in pixels. Applies only with --display.
+        #[arg(long, default_value_t = 720, requires = "display")]
+        display_height: u16,
+
+        /// Map guest pixels to standard or Retina `AppKit` points. Applies only with --display.
+        #[arg(long, default_value = "retina", value_parser = ["standard", "retina"], requires = "display")]
+        display_retina: String,
+
+        /// Start the native presentation window in macOS full screen.
+        #[arg(long, requires = "display")]
+        display_fullscreen: bool,
+
+        /// Guest presentation refresh target recorded for the launch. Applies only with --display.
+        #[arg(long, default_value_t = 60, requires = "display")]
+        display_refresh_hz: u16,
+
+        /// Keep a fixed window or scale the guest display as its window is resized.
+        #[arg(long, default_value = "follow-window", value_parser = ["fixed", "follow-window"], requires = "display")]
+        display_resize_policy: String,
+
         /// Attach keyboard, relative-pointer, and gamepad virtio-input devices.
         #[arg(long)]
         input: bool,
@@ -148,8 +168,12 @@ enum Command {
         audio: bool,
 
         /// Ask the guest to power off after reporting capabilities.
-        #[arg(long, requires = "control")]
+        #[arg(long, requires = "control", conflicts_with = "keep_control_session")]
         shutdown_after_probe: bool,
+
+        /// Keep the negotiated guest-control channel alive for an app-owned VM.
+        #[arg(long, requires = "control")]
+        keep_control_session: bool,
 
         /// Kernel command line.
         #[arg(
@@ -171,7 +195,8 @@ enum Command {
         success_marker: String,
 
         /// Keep servicing devices after the marker until the guest reaches PSCI `SYSTEM_OFF`.
-        #[arg(long, conflicts_with = "control")]
+        /// This is required for an app-owned long-running control session.
+        #[arg(long)]
         wait_for_poweroff: bool,
     },
 
@@ -203,6 +228,7 @@ fn main() -> Result<()> {
             disk_read_only,
             control,
             shutdown_after_probe,
+            keep_control_session,
             command_line,
             cpus,
             memory_mib,
@@ -229,6 +255,8 @@ fn main() -> Result<()> {
             });
             let control = if shutdown_after_probe {
                 ControlMode::ProbeAndShutdown
+            } else if keep_control_session {
+                ControlMode::Enabled
             } else if control {
                 ControlMode::Probe
             } else {
@@ -266,6 +294,12 @@ fn main() -> Result<()> {
                     .context("guest memory does not fit the host address space")?,
             )
         }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        Command::HvfMappingProbe => {
+            asterion_vmm::mapping_probe()?;
+            println!("direct Hypervisor.framework 4 KiB mapping lifecycle passed");
+            Ok(())
+        }
         Command::HvfBoot {
             kernel,
             initrd,
@@ -274,11 +308,18 @@ fn main() -> Result<()> {
             gpu,
             graphics,
             display,
+            display_width,
+            display_height,
+            display_retina,
+            display_fullscreen,
+            display_refresh_hz,
+            display_resize_policy,
             input,
             network,
             internet,
             audio,
             shutdown_after_probe,
+            keep_control_session,
             command_line,
             memory_mib,
             cpus,
@@ -301,12 +342,26 @@ fn main() -> Result<()> {
                 .checked_mul(1024 * 1024)
                 .context("--memory-mib is too large")?;
             let command_line = with_host_epoch(command_line)?;
+            let display = display.then(|| DisplayPreferences {
+                fullscreen: display_fullscreen,
+                width: display_width,
+                height: display_height,
+                retina_scale: parse_retina_scale(&display_retina),
+                refresh_hz: display_refresh_hz,
+                resize_policy: parse_resize_policy(&display_resize_policy),
+                display_id: None,
+            });
+            if let Some(configuration) = &display {
+                configuration.validate()?;
+            }
             run_hvf_boot(&DirectBootRequest {
                 kernel,
                 initrd,
                 disk,
                 control: if shutdown_after_probe {
                     ControlMode::ProbeAndShutdown
+                } else if keep_control_session {
+                    ControlMode::Enabled
                 } else if control {
                     ControlMode::Probe
                 } else {
@@ -334,15 +389,33 @@ fn main() -> Result<()> {
             renderer::smoke(&renderer, verify_crash_isolation)
         }
         #[cfg(all(target_os = "macos", feature = "venus"))]
-        Command::VenusHostSmoke => virgl::host_smoke(),
+        Command::VenusHostSmoke => venus_host_smoke(),
     }
 }
 
-#[cfg(target_os = "macos")]
+fn parse_retina_scale(value: &str) -> RetinaScale {
+    match value {
+        "standard" => RetinaScale::Standard,
+        "retina" => RetinaScale::Retina,
+        // clap validates this adapter-only field before this point.
+        _ => unreachable!("clap accepted an unsupported Retina scale"),
+    }
+}
+
+fn parse_resize_policy(value: &str) -> ResizePolicy {
+    match value {
+        "fixed" => ResizePolicy::Fixed,
+        "follow-window" => ResizePolicy::FollowWindow,
+        // clap validates this adapter-only field before this point.
+        _ => unreachable!("clap accepted an unsupported resize policy"),
+    }
+}
+
 fn run_hvf_probe(memory_bytes: usize) -> Result<()> {
-    let report = hvf::probe(memory_bytes)?;
+    let report = probe_direct(memory_bytes)?;
     println!("direct Hypervisor.framework probe passed");
     println!("maximum vCPUs: {}", report.maximum_vcpus);
+    println!("HVF IPA granule: {} KiB", report.ipa_granule_bytes / 1024);
     println!("created vCPU: {}", report.vcpu_id);
     println!(
         "guest memory: {} MiB at {:#x}",
@@ -367,64 +440,14 @@ fn with_host_epoch(command_line: String) -> Result<String> {
     Ok(format!("{command_line} asterion.host_epoch={epoch}"))
 }
 
-#[derive(Debug)]
-#[allow(clippy::struct_excessive_bools)]
-struct DirectBootRequest {
-    kernel: PathBuf,
-    initrd: PathBuf,
-    disk: Option<PathBuf>,
-    control: ControlMode,
-    gpu: bool,
-    graphics: bool,
-    display: bool,
-    input: bool,
-    network: bool,
-    internet: bool,
-    audio: bool,
-    command_line: String,
-    memory_bytes: u64,
-    cpus: usize,
-    success_marker: String,
-    wait_for_poweroff: bool,
-}
-
-#[cfg(target_os = "macos")]
 fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
-    let report = hvf::boot(boot)?;
+    let report = boot_direct(boot)?;
     println!();
     println!("direct ARM64 Linux boot passed");
     println!("vCPU: {}", report.vcpu_id);
     println!("completion: {}", report.completion);
     println!("serial bytes observed: {}", report.serial_bytes);
     Ok(())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn run_hvf_boot(boot: &DirectBootRequest) -> Result<()> {
-    let _ = (
-        &boot.kernel,
-        &boot.initrd,
-        &boot.disk,
-        boot.control,
-        boot.gpu,
-        boot.graphics,
-        boot.display,
-        boot.input,
-        boot.network,
-        boot.audio,
-        &boot.command_line,
-        boot.memory_bytes,
-        boot.cpus,
-        &boot.success_marker,
-        boot.wait_for_poweroff,
-    );
-    bail!("the direct Hypervisor.framework backend only runs on macOS")
-}
-
-#[cfg(not(target_os = "macos"))]
-fn run_hvf_probe(memory_bytes: usize) -> Result<()> {
-    let _ = memory_bytes;
-    bail!("the direct Hypervisor.framework backend only runs on macOS")
 }
 
 #[derive(Debug)]
@@ -443,13 +466,6 @@ struct BootRequest {
 struct DiskRequest {
     path: PathBuf,
     read_only: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ControlMode {
-    Disabled,
-    Probe,
-    ProbeAndShutdown,
 }
 
 fn validate_disk(path: &Path) -> Result<()> {

@@ -1,0 +1,916 @@
+//! Native Settings state backed solely by `asterion-core` preferences.
+
+use crate::bundle_resources::BundleResources;
+use anyhow::{Context, Result, bail};
+use asterion_core::{
+    AppPreferences, FexCachePolicy, GraphicsCatalogue, GraphicsOption, GraphicsOptionValue,
+    PreferencesStore, ResizePolicy, RetinaScale, resolve_graphics_preferences,
+};
+use std::path::{Path, PathBuf};
+
+const DISPLAY_PRESETS: &[(u16, u16)] = &[(1280, 720), (1920, 1080), (2560, 1440)];
+const REFRESH_PRESETS: &[u16] = &[60, 120, 144];
+const VM_RESOURCE_PRESETS: &[(u8, u32)] = &[(2, 4096), (4, 8192), (8, 16_384)];
+
+/// A catalogue option in the form the native Settings view needs to render it.
+///
+/// The option remains typed all the way through `select_graphics_option`; the
+/// strings here are labels only, never raw environment-variable values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsOptionSetting {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub values: Vec<String>,
+    pub selected_index: usize,
+    pub supported: bool,
+    pub restart_required: bool,
+}
+
+/// Controller-facing Settings data. It has no `AppKit`, VMM, or disk ownership.
+/// The window merely edits this state and saves it through `PreferencesStore`.
+pub struct SettingsModel {
+    store: PreferencesStore,
+    catalogue: GraphicsCatalogue,
+    preferences: AppPreferences,
+}
+
+impl SettingsModel {
+    /// Open global preferences below an absolute Application Support directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unreadable/invalid catalogue or preferences data,
+    /// or for a relative application-support root.
+    pub fn open(application_support: PathBuf, catalogue_path: &Path) -> Result<Self> {
+        let store = PreferencesStore::new(application_support)?;
+        let catalogue_source = std::fs::read_to_string(catalogue_path).with_context(|| {
+            format!(
+                "could not read graphics catalogue {}",
+                catalogue_path.display()
+            )
+        })?;
+        let catalogue = GraphicsCatalogue::from_toml(&catalogue_source)?;
+        let preferences = store.load_app()?;
+        resolve_graphics_preferences(&catalogue, &preferences, None)?;
+        Ok(Self {
+            store,
+            catalogue,
+            preferences,
+        })
+    }
+
+    #[must_use]
+    pub fn display_summary(&self) -> String {
+        let display = &self.preferences.display;
+        let scale = match display.retina_scale {
+            RetinaScale::Standard => "Standard",
+            RetinaScale::Retina => "Retina",
+        };
+        let resize = match display.resize_policy {
+            ResizePolicy::Fixed => "Fixed size",
+            ResizePolicy::FollowWindow => "Follow window",
+        };
+        format!(
+            "{} × {} guest pixels · {scale} · {resize} · {} Hz target{}",
+            display.width,
+            display.height,
+            display.refresh_hz,
+            if display.fullscreen {
+                " · Full screen"
+            } else {
+                ""
+            },
+        )
+    }
+
+    #[must_use]
+    pub fn vm_summary(&self) -> String {
+        let vm = &self.preferences.vm;
+        format!(
+            "{} vCPU · {} MiB RAM · network {} · audio {} · input {} · FEX cache {}",
+            vm.cpus,
+            vm.memory_mib,
+            if vm.networking { "on" } else { "off" },
+            if vm.audio { "on" } else { "off" },
+            if vm.input { "on" } else { "off" },
+            vm.fex_cache_policy.kernel_value(),
+        )
+    }
+
+    /// Describe the selected named stack without offering component versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if saved settings cannot resolve to the catalogue.
+    pub fn graphics_summary(&self) -> Result<String> {
+        let stack = self.selected_graphics_stack()?;
+        Ok(format!(
+            "{} · {:?} · {} / {} / {}",
+            stack.label,
+            stack.status,
+            stack.translator_label,
+            stack.transport_label,
+            stack.host_driver,
+        ))
+    }
+
+    /// Borrow the currently saved global preferences for a one-time VM start.
+    #[must_use]
+    pub fn preferences(&self) -> &AppPreferences {
+        &self.preferences
+    }
+
+    /// Resolve the complete named graphics stack selected for the next start.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the persisted choice does not resolve against the
+    /// shared catalogue. It never accepts an arbitrary component combination.
+    pub fn selected_graphics_stack(&self) -> Result<&asterion_core::GraphicsStack> {
+        let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        self.catalogue
+            .stacks
+            .iter()
+            .find(|candidate| candidate.id == resolved.stack)
+            .context("resolved graphics stack disappeared from catalogue")
+    }
+
+    /// Labels for the native stack picker, in the catalogue's stable order.
+    /// These are complete paths, not separately selectable component versions.
+    #[must_use]
+    pub fn graphics_stack_labels(&self) -> Vec<String> {
+        self.catalogue
+            .stacks
+            .iter()
+            .map(|stack| format!("{} ({:?})", stack.label, stack.status))
+            .collect()
+    }
+
+    /// Return every option declared by the shared catalogue, in stable
+    /// catalogue order. Options not supported by the selected stack remain in
+    /// the list but are marked unavailable so a stack change cannot make the
+    /// Settings layout jump or silently discard a control.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the saved graphics selection cannot be resolved
+    /// against the bundled catalogue.
+    pub fn graphics_option_settings(&self) -> Result<Vec<GraphicsOptionSetting>> {
+        let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        let stack = self
+            .catalogue
+            .stacks
+            .iter()
+            .find(|candidate| candidate.id == resolved.stack)
+            .context("resolved graphics stack disappeared from catalogue")?;
+
+        self.catalogue
+            .options
+            .iter()
+            .map(|(id, option)| {
+                let supported = stack.options.iter().any(|candidate| candidate == id);
+                let values = option_values(option);
+                let selected = resolved
+                    .option_values
+                    .get(id)
+                    .and_then(|value| option_value_index(option, value))
+                    .unwrap_or_else(|| default_option_index(option));
+                Ok(GraphicsOptionSetting {
+                    id: id.clone(),
+                    label: option_label(option).to_owned(),
+                    description: option_description(option).to_owned(),
+                    values,
+                    selected_index: selected,
+                    supported,
+                    restart_required: option_restart_required(option),
+                })
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn resolution_labels() -> Vec<String> {
+        DISPLAY_PRESETS
+            .iter()
+            .map(|(width, height)| format!("{width} × {height}"))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn retina_scale_labels() -> [&'static str; 2] {
+        ["Standard (1×)", "Retina (2×)"]
+    }
+
+    #[must_use]
+    pub fn fullscreen_labels() -> [&'static str; 2] {
+        ["Windowed", "Full Screen"]
+    }
+
+    #[must_use]
+    pub fn resize_policy_labels() -> [&'static str; 2] {
+        ["Follow window", "Fixed size"]
+    }
+
+    #[must_use]
+    pub fn refresh_target_labels() -> Vec<String> {
+        REFRESH_PRESETS
+            .iter()
+            .map(|refresh| format!("{refresh} Hz target"))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn vm_resource_labels() -> Vec<String> {
+        VM_RESOURCE_PRESETS
+            .iter()
+            .map(|(cpus, memory_mib)| format!("{cpus} vCPU · {memory_mib} MiB RAM"))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn enabled_labels() -> [&'static str; 2] {
+        ["Off", "On"]
+    }
+
+    #[must_use]
+    pub fn fex_cache_policy_labels() -> [&'static str; 2] {
+        [
+            "Disabled (reproducible default)",
+            "256 MiB boot-local diagnostic cache",
+        ]
+    }
+
+    #[must_use]
+    pub fn selected_resolution_index(&self) -> usize {
+        DISPLAY_PRESETS
+            .iter()
+            .position(|candidate| {
+                *candidate
+                    == (
+                        self.preferences.display.width,
+                        self.preferences.display.height,
+                    )
+            })
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn selected_retina_scale_index(&self) -> usize {
+        usize::from(matches!(
+            self.preferences.display.retina_scale,
+            RetinaScale::Retina
+        ))
+    }
+
+    #[must_use]
+    pub fn selected_fullscreen_index(&self) -> usize {
+        usize::from(self.preferences.display.fullscreen)
+    }
+
+    #[must_use]
+    pub fn selected_resize_policy_index(&self) -> usize {
+        usize::from(matches!(
+            self.preferences.display.resize_policy,
+            ResizePolicy::Fixed
+        ))
+    }
+
+    #[must_use]
+    pub fn selected_refresh_target_index(&self) -> usize {
+        REFRESH_PRESETS
+            .iter()
+            .position(|candidate| *candidate == self.preferences.display.refresh_hz)
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn selected_vm_resource_index(&self) -> usize {
+        VM_RESOURCE_PRESETS
+            .iter()
+            .position(|candidate| {
+                *candidate == (self.preferences.vm.cpus, self.preferences.vm.memory_mib)
+            })
+            .unwrap_or(1)
+    }
+
+    #[must_use]
+    pub fn selected_networking_index(&self) -> usize {
+        usize::from(self.preferences.vm.networking)
+    }
+
+    #[must_use]
+    pub fn selected_audio_index(&self) -> usize {
+        usize::from(self.preferences.vm.audio)
+    }
+
+    #[must_use]
+    pub fn selected_input_index(&self) -> usize {
+        usize::from(self.preferences.vm.input)
+    }
+
+    #[must_use]
+    pub fn selected_fex_cache_policy_index(&self) -> usize {
+        usize::from(matches!(
+            self.preferences.vm.fex_cache_policy,
+            FexCachePolicy::EphemeralBounded
+        ))
+    }
+
+    /// Current drawable-depth picker index, if the selected stack supports it.
+    /// The picker is intentionally absent for a stack without this typed option.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the stack has no drawable-depth option or its
+    /// persisted value cannot be resolved.
+    pub fn selected_drawable_depth_index(&self) -> Result<usize> {
+        let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        match resolved.option_values.get("drawable-count") {
+            Some(GraphicsOptionValue::Integer(2)) => Ok(0),
+            Some(GraphicsOptionValue::Integer(3)) => Ok(1),
+            Some(GraphicsOptionValue::Integer(value)) => {
+                bail!("unsupported selected drawable depth {value}")
+            }
+            _ => bail!("selected stack has no typed drawable-depth option"),
+        }
+    }
+
+    #[must_use]
+    pub fn drawable_depth_labels() -> [&'static str; 2] {
+        ["2 drawables", "3 drawables"]
+    }
+
+    #[must_use]
+    pub fn selected_graphics_diagnostics_index(&self) -> usize {
+        usize::from(matches!(
+            self.preferences
+                .graphics
+                .option_values
+                .get("graphics-debug"),
+            Some(GraphicsOptionValue::Boolean(true))
+        ))
+    }
+
+    /// Select an explicit display preset rather than cycling a hidden order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_resolution(&mut self, index: usize) -> Result<()> {
+        let (width, height) = *DISPLAY_PRESETS
+            .get(index)
+            .context("selected display resolution is no longer available")?;
+        (
+            self.preferences.display.width,
+            self.preferences.display.height,
+        ) = (width, height);
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_retina_scale(&mut self, index: usize) -> Result<()> {
+        self.preferences.display.retina_scale = match index {
+            0 => RetinaScale::Standard,
+            1 => RetinaScale::Retina,
+            _ => bail!("selected display scale is no longer available"),
+        };
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_fullscreen(&mut self, index: usize) -> Result<()> {
+        self.preferences.display.fullscreen = match index {
+            0 => false,
+            1 => true,
+            _ => bail!("selected window mode is no longer available"),
+        };
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_resize_policy(&mut self, index: usize) -> Result<()> {
+        self.preferences.display.resize_policy = match index {
+            0 => ResizePolicy::FollowWindow,
+            1 => ResizePolicy::Fixed,
+            _ => bail!("selected resize policy is no longer available"),
+        };
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_refresh_target(&mut self, index: usize) -> Result<()> {
+        self.preferences.display.refresh_hz = *REFRESH_PRESETS
+            .get(index)
+            .context("selected refresh target is no longer available")?;
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_vm_resources(&mut self, index: usize) -> Result<()> {
+        let (cpus, memory_mib) = *VM_RESOURCE_PRESETS
+            .get(index)
+            .context("selected VM resource preset is no longer available")?;
+        (self.preferences.vm.cpus, self.preferences.vm.memory_mib) = (cpus, memory_mib);
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_networking(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.networking = enabled_from_index(index, "networking")?;
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_audio(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.audio = enabled_from_index(index, "audio")?;
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_input(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.input = enabled_from_index(index, "input")?;
+        Ok(())
+    }
+
+    /// Select the only two cache policies the guest implements. The bounded
+    /// mode is diagnostic and disappears at guest shutdown.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_fex_cache_policy(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.fex_cache_policy = match index {
+            0 => FexCachePolicy::Disabled,
+            1 => FexCachePolicy::EphemeralBounded,
+            _ => bail!("selected FEX cache policy is no longer available"),
+        };
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index or a stack without a
+    /// drawable-depth option.
+    pub fn select_drawable_depth(&mut self, index: usize) -> Result<()> {
+        let value = match index {
+            0 => 2,
+            1 => 3,
+            _ => bail!("selected drawable depth is no longer available"),
+        };
+        let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        if !resolved.option_values.contains_key("drawable-count") {
+            bail!("selected stack has no typed drawable-depth option");
+        }
+        self.preferences.graphics.option_values.insert(
+            "drawable-count".to_owned(),
+            GraphicsOptionValue::Integer(value),
+        );
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_graphics_diagnostics(&mut self, index: usize) -> Result<()> {
+        self.select_graphics_option("graphics-debug", index)
+    }
+
+    /// Apply one catalogue option selected by its stable ID.
+    ///
+    /// The selected stack must declare the option. Integer options use the
+    /// catalogue's exact value list and booleans use Off/On, so future options
+    /// can be added to the manifest-backed catalogue without another Settings
+    /// implementation branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the selected stack does not support the option,
+    /// the option is absent from the catalogue, or the picker index is invalid.
+    pub fn select_graphics_option(&mut self, option_id: &str, index: usize) -> Result<()> {
+        let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        let stack = self
+            .catalogue
+            .stacks
+            .iter()
+            .find(|candidate| candidate.id == resolved.stack)
+            .context("resolved graphics stack disappeared from catalogue")?;
+        if !stack.options.iter().any(|candidate| candidate == option_id) {
+            bail!("selected stack does not support graphics option {option_id:?}");
+        }
+        let option =
+            self.catalogue.options.get(option_id).with_context(|| {
+                format!("graphics option {option_id:?} is not in the catalogue")
+            })?;
+        let value = option_value_at(option, index).with_context(|| {
+            format!("selected value for graphics option {option_id:?} is unavailable")
+        })?;
+        self.preferences
+            .graphics
+            .option_values
+            .insert(option_id.to_owned(), value);
+        // Keep the model transactional: an invalid catalogue edit cannot be
+        // persisted just because it was selected through the UI.
+        resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        Ok(())
+    }
+
+    /// Index of the resolved stack in [`Self::graphics_stack_labels`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when persisted preferences no longer resolve against
+    /// the shared catalogue.
+    pub fn selected_graphics_stack_index(&self) -> Result<usize> {
+        let current = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?.stack;
+        self.catalogue
+            .stacks
+            .iter()
+            .position(|candidate| candidate.id == current)
+            .context("resolved graphics stack disappeared from catalogue")
+    }
+
+    /// Select one complete stack from the native picker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an out-of-range picker value rather than treating
+    /// it as a backend name or silently keeping the old stack.
+    pub fn select_graphics_stack(&mut self, index: usize) -> Result<()> {
+        let stack = self
+            .catalogue
+            .stacks
+            .get(index)
+            .context("selected graphics stack is no longer in the catalogue")?;
+        self.preferences.graphics.stack = Some(stack.id.clone());
+        self.preferences.graphics.option_values.clear();
+        Ok(())
+    }
+
+    /// Move to the next supported initial guest resolution.
+    pub fn cycle_resolution(&mut self) {
+        let display = &mut self.preferences.display;
+        let current = (display.width, display.height);
+        let next = DISPLAY_PRESETS
+            .iter()
+            .position(|candidate| *candidate == current)
+            .map_or(0, |index| (index + 1) % DISPLAY_PRESETS.len());
+        (display.width, display.height) = DISPLAY_PRESETS[next];
+    }
+
+    pub fn toggle_retina_scale(&mut self) {
+        self.preferences.display.retina_scale = match self.preferences.display.retina_scale {
+            RetinaScale::Standard => RetinaScale::Retina,
+            RetinaScale::Retina => RetinaScale::Standard,
+        };
+    }
+
+    pub fn toggle_fullscreen(&mut self) {
+        self.preferences.display.fullscreen = !self.preferences.display.fullscreen;
+    }
+
+    pub fn toggle_resize_policy(&mut self) {
+        self.preferences.display.resize_policy = match self.preferences.display.resize_policy {
+            ResizePolicy::Fixed => ResizePolicy::FollowWindow,
+            ResizePolicy::FollowWindow => ResizePolicy::Fixed,
+        };
+    }
+
+    /// Move to the next requested presentation target. This records a launch
+    /// target; it does not claim to switch the physical macOS display mode.
+    pub fn cycle_refresh_target(&mut self) {
+        let display = &mut self.preferences.display;
+        let next = REFRESH_PRESETS
+            .iter()
+            .position(|candidate| *candidate == display.refresh_hz)
+            .map_or(0, |index| (index + 1) % REFRESH_PRESETS.len());
+        display.refresh_hz = REFRESH_PRESETS[next];
+    }
+
+    /// Move through complete manifest-backed stacks, never component versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the current saved stack cannot resolve.
+    pub fn cycle_graphics_stack(&mut self) -> Result<()> {
+        let next = (self.selected_graphics_stack_index()? + 1) % self.catalogue.stacks.len();
+        self.select_graphics_stack(next)
+    }
+
+    /// Toggle the selected stack's supported Metal drawable depth.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the stack does not expose a typed drawable-depth
+    /// option or its current resolved values are invalid.
+    pub fn cycle_drawable_depth(&mut self) -> Result<()> {
+        let current = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        let current_depth = match current.option_values.get("drawable-count") {
+            Some(GraphicsOptionValue::Integer(value)) => *value,
+            _ => bail!("selected stack has no typed drawable-depth option"),
+        };
+        let next = if current_depth == 2 { 3 } else { 2 };
+        self.preferences.graphics.option_values.insert(
+            "drawable-count".to_owned(),
+            GraphicsOptionValue::Integer(next),
+        );
+        Ok(())
+    }
+
+    pub fn toggle_graphics_diagnostics(&mut self) {
+        let enabled = matches!(
+            self.preferences
+                .graphics
+                .option_values
+                .get("graphics-debug"),
+            Some(GraphicsOptionValue::Boolean(true))
+        );
+        self.preferences.graphics.option_values.insert(
+            "graphics-debug".to_owned(),
+            GraphicsOptionValue::Boolean(!enabled),
+        );
+    }
+
+    pub fn cycle_vm_resources(&mut self) {
+        let vm = &mut self.preferences.vm;
+        (vm.cpus, vm.memory_mib) = match (vm.cpus, vm.memory_mib) {
+            (2, 4096) => (4, 8192),
+            (4, 8192) => (8, 16_384),
+            _ => (2, 4096),
+        };
+    }
+
+    pub fn toggle_networking(&mut self) {
+        self.preferences.vm.networking = !self.preferences.vm.networking;
+    }
+
+    pub fn toggle_audio(&mut self) {
+        self.preferences.vm.audio = !self.preferences.vm.audio;
+    }
+
+    pub fn toggle_input(&mut self) {
+        self.preferences.vm.input = !self.preferences.vm.input;
+    }
+
+    /// Save atomically after checking the same typed resolver a launch uses.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid settings, catalogue mismatch, or a failed
+    /// atomic preference write.
+    pub fn save(&self) -> Result<()> {
+        self.preferences.validate()?;
+        resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        self.store.save_app(&self.preferences)?;
+        Ok(())
+    }
+}
+
+fn option_label(option: &GraphicsOption) -> &str {
+    match option {
+        GraphicsOption::Integer { label, .. } | GraphicsOption::Boolean { label, .. } => label,
+    }
+}
+
+fn option_description(option: &GraphicsOption) -> &str {
+    match option {
+        GraphicsOption::Integer { description, .. }
+        | GraphicsOption::Boolean { description, .. } => description,
+    }
+}
+
+fn option_restart_required(option: &GraphicsOption) -> bool {
+    match option {
+        GraphicsOption::Integer {
+            restart_required, ..
+        }
+        | GraphicsOption::Boolean {
+            restart_required, ..
+        } => *restart_required,
+    }
+}
+
+fn option_values(option: &GraphicsOption) -> Vec<String> {
+    match option {
+        GraphicsOption::Integer { values, .. } => values.iter().map(ToString::to_string).collect(),
+        GraphicsOption::Boolean { .. } => vec!["Off".to_owned(), "On".to_owned()],
+    }
+}
+
+fn default_option_index(option: &GraphicsOption) -> usize {
+    match option {
+        GraphicsOption::Integer {
+            values, default, ..
+        } => values
+            .iter()
+            .position(|value| value == default)
+            .unwrap_or(0),
+        GraphicsOption::Boolean { default, .. } => usize::from(*default),
+    }
+}
+
+fn option_value_index(option: &GraphicsOption, value: &GraphicsOptionValue) -> Option<usize> {
+    match (option, value) {
+        (GraphicsOption::Integer { values, .. }, GraphicsOptionValue::Integer(value)) => {
+            values.iter().position(|candidate| candidate == value)
+        }
+        (GraphicsOption::Boolean { .. }, GraphicsOptionValue::Boolean(value)) => {
+            Some(usize::from(*value))
+        }
+        _ => None,
+    }
+}
+
+fn option_value_at(option: &GraphicsOption, index: usize) -> Option<GraphicsOptionValue> {
+    match option {
+        GraphicsOption::Integer { values, .. } => {
+            values.get(index).copied().map(GraphicsOptionValue::Integer)
+        }
+        GraphicsOption::Boolean { .. } => match index {
+            0 => Some(GraphicsOptionValue::Boolean(false)),
+            1 => Some(GraphicsOptionValue::Boolean(true)),
+            _ => None,
+        },
+    }
+}
+
+fn enabled_from_index(index: usize, setting: &str) -> Result<bool> {
+    match index {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => bail!("selected {setting} value is no longer available"),
+    }
+}
+
+#[must_use]
+pub fn default_application_support(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/Asterion")
+}
+
+/// Locate the bundle resource catalogue, falling back to the development tree.
+///
+/// # Errors
+///
+/// Returns an error if neither the executable's bundle resource nor the
+/// checked-out development catalogue exists.
+pub fn default_catalogue_path() -> Result<PathBuf> {
+    if let Ok(executable) = std::env::current_exe()
+        && let Ok(resources) = BundleResources::from_executable(&executable)
+    {
+        return Ok(resources.graphics_catalogue());
+    }
+    let development_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/graphics-catalogue.toml");
+    if development_path.is_file() {
+        return Ok(development_path);
+    }
+    bail!(
+        "graphics catalogue is missing from the app bundle and development tree: {}",
+        development_path.display()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn model() -> (SettingsModel, PathBuf) {
+        let directory = tempdir().unwrap();
+        let root = directory.keep();
+        let model = SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
+        (model, root)
+    }
+
+    #[test]
+    fn changes_are_typed_and_saved_through_the_shared_store() {
+        let (mut model, root) = model();
+        let initial = model.display_summary();
+        model.cycle_resolution();
+        model.toggle_retina_scale();
+        model.toggle_fullscreen();
+        model.toggle_resize_policy();
+        model.cycle_refresh_target();
+        model.cycle_graphics_stack().unwrap();
+        model.cycle_drawable_depth().unwrap();
+        model.toggle_graphics_diagnostics();
+        model.cycle_vm_resources();
+        model.toggle_networking();
+        model.toggle_audio();
+        model.toggle_input();
+        model.save().unwrap();
+        assert_ne!(model.display_summary(), initial);
+        assert!(model.graphics_summary().unwrap().contains('/'));
+        let saved = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
+        let restored = AppPreferences::from_toml(&saved).unwrap();
+        assert!(restored.display.fullscreen);
+        assert_eq!(restored.display.refresh_hz, 120);
+        assert_ne!(restored.vm.cpus, 4);
+        assert!(!restored.vm.audio);
+        assert!(!restored.vm.input);
+    }
+
+    #[test]
+    fn picker_selects_only_catalogue_stacks() {
+        let (mut model, _root) = model();
+        assert_eq!(model.graphics_stack_labels().len(), 6);
+        model.select_graphics_stack(2).unwrap();
+        assert_eq!(model.selected_graphics_stack().unwrap().id, "dxmt");
+        model.select_graphics_stack(4).unwrap();
+        assert_eq!(
+            model.selected_graphics_stack().unwrap().id,
+            "wined3d-llvmpipe"
+        );
+        assert!(model.selected_drawable_depth_index().is_err());
+        assert!(model.select_graphics_stack(6).is_err());
+    }
+
+    #[test]
+    fn graphics_controls_follow_the_catalogue_and_apply_by_id() {
+        let (mut model, _root) = model();
+        let options = model.graphics_option_settings().unwrap();
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["drawable-count", "graphics-debug"]
+        );
+        assert!(options.iter().all(|option| option.supported));
+        assert_eq!(options[0].values, ["2", "3"]);
+        assert_eq!(options[0].selected_index, 1);
+        model.select_graphics_option("drawable-count", 0).unwrap();
+        model.select_graphics_option("graphics-debug", 1).unwrap();
+        let selected = model.graphics_option_settings().unwrap();
+        assert_eq!(selected[0].selected_index, 0);
+        assert_eq!(selected[1].selected_index, 1);
+        assert!(model.select_graphics_option("missing", 0).is_err());
+    }
+
+    #[test]
+    fn explicit_preference_pickers_save_exact_visible_values() {
+        let (mut model, root) = model();
+        model.select_vm_resources(2).unwrap();
+        model.select_networking(0).unwrap();
+        model.select_audio(0).unwrap();
+        model.select_input(1).unwrap();
+        model.select_fex_cache_policy(1).unwrap();
+        model.select_resolution(2).unwrap();
+        model.select_retina_scale(0).unwrap();
+        model.select_fullscreen(1).unwrap();
+        model.select_resize_policy(1).unwrap();
+        model.select_refresh_target(2).unwrap();
+        model.select_graphics_stack(1).unwrap();
+        model.select_drawable_depth(0).unwrap();
+        model.select_graphics_diagnostics(1).unwrap();
+        model.save().unwrap();
+
+        assert_eq!(model.selected_vm_resource_index(), 2);
+        assert_eq!(model.selected_resolution_index(), 2);
+        assert_eq!(model.selected_retina_scale_index(), 0);
+        assert_eq!(model.selected_fullscreen_index(), 1);
+        assert_eq!(model.selected_resize_policy_index(), 1);
+        assert_eq!(model.selected_refresh_target_index(), 2);
+        assert_eq!(model.selected_drawable_depth_index().unwrap(), 0);
+        assert_eq!(model.selected_fex_cache_policy_index(), 1);
+        let saved = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
+        let restored = AppPreferences::from_toml(&saved).unwrap();
+        assert_eq!((restored.vm.cpus, restored.vm.memory_mib), (8, 16_384));
+        assert_eq!(
+            (restored.display.width, restored.display.height),
+            (2560, 1440)
+        );
+        assert!(restored.display.fullscreen);
+        assert_eq!(restored.display.refresh_hz, 144);
+        assert_eq!(
+            restored.vm.fex_cache_policy,
+            FexCachePolicy::EphemeralBounded
+        );
+    }
+}

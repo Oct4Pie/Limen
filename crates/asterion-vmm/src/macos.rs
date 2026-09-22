@@ -218,6 +218,7 @@ fn run_control_session(
             ResponsePayload::Hello {
                 agent_version,
                 protocol_version,
+                ..
             },
     } = response.body
     else {

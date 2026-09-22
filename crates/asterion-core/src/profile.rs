@@ -8,6 +8,16 @@ use thiserror::Error;
 pub enum GraphicsBackend {
     NeptuneDxmt,
     VenusMoltenVk,
+    #[serde(rename = "venus-kosmickrisp")]
+    VenusKosmicKrisp,
+    VirglAngle,
+    ZinkVenusMoltenVk,
+    #[serde(rename = "zink-venus-kosmickrisp")]
+    ZinkVenusKosmicKrisp,
+    #[serde(rename = "llvmpipe")]
+    LlvmPipe,
+    #[serde(rename = "lavapipe")]
+    Lavapipe,
 }
 
 impl std::fmt::Display for GraphicsBackend {
@@ -15,6 +25,45 @@ impl std::fmt::Display for GraphicsBackend {
         match self {
             Self::NeptuneDxmt => formatter.write_str("neptune-dxmt"),
             Self::VenusMoltenVk => formatter.write_str("venus-molten-vk"),
+            Self::VenusKosmicKrisp => formatter.write_str("venus-kosmickrisp"),
+            Self::VirglAngle => formatter.write_str("virgl-angle"),
+            Self::ZinkVenusMoltenVk => formatter.write_str("zink-venus-molten-vk"),
+            Self::ZinkVenusKosmicKrisp => formatter.write_str("zink-venus-kosmickrisp"),
+            Self::LlvmPipe => formatter.write_str("llvmpipe"),
+            Self::Lavapipe => formatter.write_str("lavapipe"),
+        }
+    }
+}
+
+/// The application-facing API implementation layered over a backend path.
+///
+/// It is separate from [`GraphicsBackend`] because the same transport/host
+/// path can be measured with DXVK, VKD3D-Proton, `WineD3D`, native Vulkan, or a
+/// native OpenGL workload. `None` preserves older profiles which did not yet
+/// record the translator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApiTranslator {
+    Dxmt,
+    Dxvk,
+    #[serde(rename = "vkd3d-proton")]
+    Vkd3dProton,
+    #[serde(rename = "wined3d")]
+    WineD3d,
+    NativeVulkan,
+    #[serde(rename = "native-opengl")]
+    NativeOpenGl,
+}
+
+impl std::fmt::Display for ApiTranslator {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dxmt => formatter.write_str("dxmt"),
+            Self::Dxvk => formatter.write_str("dxvk"),
+            Self::Vkd3dProton => formatter.write_str("vkd3d-proton"),
+            Self::WineD3d => formatter.write_str("wined3d"),
+            Self::NativeVulkan => formatter.write_str("native-vulkan"),
+            Self::NativeOpenGl => formatter.write_str("native-opengl"),
         }
     }
 }
@@ -102,6 +151,9 @@ pub struct RuntimeConfiguration {
 pub struct BackendCandidate {
     pub backend: GraphicsBackend,
     pub status: CandidateStatus,
+    /// The API implementation expected to use this backend, when known.
+    #[serde(default)]
+    pub translator: Option<ApiTranslator>,
     #[serde(default)]
     pub requirements: BackendRequirements,
 }
@@ -123,6 +175,11 @@ pub struct BackendRequirements {
     pub vulkan_features: Vec<String>,
     #[serde(default)]
     pub vulkan_extensions: Vec<String>,
+    /// Minimum guest-visible numeric Vulkan limits, using Vulkan Profiles
+    /// names. A candidate is rejected when a required limit is absent or is
+    /// lower than the title's declared requirement.
+    #[serde(default)]
+    pub minimum_vulkan_limits: BTreeMap<String, u64>,
     #[serde(default)]
     pub backend_features: Vec<String>,
 }
@@ -161,4 +218,147 @@ pub enum ProfileError {
     EmptyValidationScenario,
     #[error("validation duration must be greater than zero")]
     ZeroValidationDuration,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_two_backend_profile_still_deserializes() {
+        let source = r#"
+            schema_version = 1
+            id = "old-profile"
+
+            [game]
+            name = "Old Game"
+            store = "test"
+            executable = "game.exe"
+
+            [runtime]
+            bundle = "old-bundle"
+            proton = "old-proton"
+            fex = "old-fex"
+
+            [[graphics]]
+            backend = "neptune-dxmt"
+            status = "testing"
+
+            [[graphics]]
+            backend = "venus-molten-vk"
+            status = "supported"
+
+            [validation]
+            scenario = "menu"
+            duration_seconds = 60
+            resolution = "1280x720"
+            settings = "default"
+        "#;
+
+        let profile = GameProfile::from_toml(source).unwrap();
+        assert_eq!(profile.graphics.len(), 2);
+        assert_eq!(profile.graphics[0].translator, None);
+        assert_eq!(profile.graphics[1].backend, GraphicsBackend::VenusMoltenVk);
+    }
+
+    #[test]
+    fn planned_lanes_and_translator_have_stable_toml_names() {
+        let source = r#"
+            schema_version = 1
+            id = "planned-profile"
+
+            [game]
+            name = "Future Game"
+            store = "test"
+            executable = "game.exe"
+
+            [runtime]
+            bundle = "future-bundle"
+            proton = "future-proton"
+            fex = "future-fex"
+
+            [[graphics]]
+            backend = "venus-kosmickrisp"
+            translator = "dxvk"
+            status = "experimental"
+
+            [[graphics]]
+            backend = "zink-venus-kosmickrisp"
+            translator = "native-opengl"
+            status = "experimental"
+
+            [[graphics]]
+            backend = "llvmpipe"
+            translator = "wined3d"
+            status = "testing"
+
+            [[graphics]]
+            backend = "lavapipe"
+            translator = "native-vulkan"
+            status = "testing"
+
+            [validation]
+            scenario = "menu"
+            duration_seconds = 60
+            resolution = "1280x720"
+            settings = "default"
+        "#;
+
+        let profile = GameProfile::from_toml(source).unwrap();
+        assert_eq!(
+            profile.graphics[0].backend,
+            GraphicsBackend::VenusKosmicKrisp
+        );
+        assert_eq!(
+            profile.graphics[1].backend,
+            GraphicsBackend::ZinkVenusKosmicKrisp
+        );
+        assert_eq!(profile.graphics[2].translator, Some(ApiTranslator::WineD3d));
+        assert_eq!(
+            profile.graphics[3].translator,
+            Some(ApiTranslator::NativeVulkan)
+        );
+    }
+
+    #[test]
+    fn profile_accepts_named_numeric_vulkan_limit_requirements() {
+        let source = r#"
+            schema_version = 1
+            id = "limit-profile"
+
+            [game]
+            name = "Limit Game"
+            store = "test"
+            executable = "game.exe"
+
+            [runtime]
+            bundle = "test-bundle"
+            proton = "test-proton"
+            fex = "test-fex"
+
+            [[graphics]]
+            backend = "venus-molten-vk"
+            translator = "vkd3d-proton"
+            status = "experimental"
+
+            [graphics.requirements.minimum_vulkan_limits]
+            maxPerStageDescriptorSamplers = 128
+            maxDescriptorSetStorageBuffers = 32
+
+            [validation]
+            scenario = "device creation"
+            duration_seconds = 1
+            resolution = "1280x720"
+            settings = "default"
+        "#;
+
+        let profile = GameProfile::from_toml(source).unwrap();
+        assert_eq!(
+            profile.graphics[0]
+                .requirements
+                .minimum_vulkan_limits
+                .get("maxPerStageDescriptorSamplers"),
+            Some(&128)
+        );
+    }
 }

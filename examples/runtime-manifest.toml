@@ -21,6 +21,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
 [backends.neptune-dxmt]
 implementation_version = "example"
+translators = ["dxmt"]
 features = ["d3d11"]
 
 [[backends.neptune-dxmt.artifacts]]
@@ -37,6 +38,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
 [backends.venus-molten-vk]
 implementation_version = "example"
+translators = ["dxvk", "native-vulkan"]
 features = ["vulkan"]
 
 [[backends.venus-molten-vk.artifacts]]

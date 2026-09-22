@@ -16,6 +16,12 @@ use std::{ffi::c_void, ptr};
 
 pub type IOSurfaceRef = *mut c_void;
 
+#[link(name = "System")]
+unsafe extern "C" {
+    static mach_task_self_: libc::mach_port_t;
+    fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::c_int;
+}
+
 const IOSURFACE_PIXEL_FORMAT_BGRA: i32 = 0x4247_5241; // 'BGRA'
 
 fn cf_i32(value: i32) -> Option<CFRetained<CFNumber>> {
@@ -70,6 +76,43 @@ pub struct ScopedIOSurface {
     height: u32,
 }
 
+/// An owning send right for an `IOSurface` capability.
+///
+/// The numeric name is meaningful only in this task. A production bridge
+/// transfers the right itself in a Mach/XPC message; it must never publish the
+/// number and ask another process to perform a global `IOSurface` lookup.
+pub struct IOSurfaceMachPort {
+    port: libc::mach_port_t,
+}
+
+impl IOSurfaceMachPort {
+    fn from_surface(surface: &ScopedIOSurface) -> Option<Self> {
+        let port = surface.as_objc_ref().create_mach_port();
+        (port != libc::MACH_PORT_NULL as libc::mach_port_t).then_some(Self { port })
+    }
+
+    fn lookup(&self, width: u32, height: u32) -> Option<ScopedIOSurface> {
+        let surface = ObjcIOSurfaceRef::lookup_from_mach_port(self.port)?;
+        Some(ScopedIOSurface {
+            surface,
+            width,
+            height,
+            id: 0,
+        })
+    }
+}
+
+impl Drop for IOSurfaceMachPort {
+    fn drop(&mut self) {
+        // SAFETY: `port` is the owning send right returned by
+        // IOSurfaceCreateMachPort. Releasing it in this task balances that
+        // create rule; a received right will get its own wrapper and drop.
+        unsafe {
+            let _ = mach_port_deallocate(mach_task_self_, self.port);
+        }
+    }
+}
+
 impl ScopedIOSurface {
     pub fn lookup(id: u32, width: u32, height: u32) -> Option<Self> {
         let surface = ObjcIOSurfaceRef::lookup(id)?;
@@ -110,6 +153,11 @@ impl ScopedIOSurface {
 
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    /// Create a transferable Mach capability for this `IOSurface`.
+    pub fn mach_port(&self) -> Option<IOSurfaceMachPort> {
+        IOSurfaceMachPort::from_surface(self)
     }
 
     pub fn width(&self) -> u32 {
@@ -160,5 +208,19 @@ impl ScopedIOSurface {
         }
 
         (pixels.len() == total_bytes).then_some(pixels)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mach_capability_reimports_an_iosurface_without_global_lookup() {
+        let source = ScopedIOSurface::new_bgra(64, 32).expect("source surface");
+        let capability = source.mach_port().expect("IOSurface Mach capability");
+        let imported = capability.lookup(64, 32).expect("import from capability");
+        assert_eq!(imported.width(), 64);
+        assert_eq!(imported.height(), 32);
     }
 }

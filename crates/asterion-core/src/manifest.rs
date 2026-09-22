@@ -1,4 +1,4 @@
-use crate::GraphicsBackend;
+use crate::{ApiTranslator, GraphicsBackend};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 use thiserror::Error;
@@ -52,6 +52,7 @@ impl RuntimeManifest {
             if component.artifacts.is_empty() {
                 return Err(ManifestError::NoComponentArtifacts(name.clone()));
             }
+            validate_patches(&component.patches)?;
             validate_artifacts(&component.artifacts)?;
         }
         for (backend, install) in &self.backends {
@@ -73,13 +74,27 @@ pub struct RuntimeComponent {
     pub version: String,
     pub source_repository: String,
     pub source_revision: String,
+    /// Ordered local patches applied to this component's pinned source.
+    #[serde(default)]
+    pub patches: Vec<RuntimePatch>,
     pub artifacts: Vec<RuntimeArtifact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimePatch {
+    pub id: String,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendInstall {
     pub implementation_version: String,
+    /// API implementations whose installed artifacts have been verified for
+    /// this backend. An empty list makes no translator claim.
+    #[serde(default)]
+    pub translators: Vec<ApiTranslator>,
     #[serde(default)]
     pub features: Vec<String>,
     pub artifacts: Vec<RuntimeArtifact>,
@@ -101,6 +116,18 @@ fn validate_artifacts(artifacts: &[RuntimeArtifact]) -> Result<(), ManifestError
             || !artifact.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             return Err(ManifestError::InvalidArtifactHash(artifact.path.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_patches(patches: &[RuntimePatch]) -> Result<(), ManifestError> {
+    for patch in patches {
+        if patch.id.trim().is_empty() {
+            return Err(ManifestError::InvalidPatchId);
+        }
+        if patch.sha256.len() != 64 || !patch.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ManifestError::InvalidPatchHash(patch.id.clone()));
         }
     }
     Ok(())
@@ -128,6 +155,10 @@ pub enum ManifestError {
     RelativeArtifactPath(PathBuf),
     #[error("runtime artifact must have a 64-character hexadecimal SHA-256: {0}")]
     InvalidArtifactHash(PathBuf),
+    #[error("runtime patch ID cannot be empty")]
+    InvalidPatchId,
+    #[error("runtime patch {0:?} must have a 64-character hexadecimal SHA-256")]
+    InvalidPatchHash(String),
 }
 
 #[cfg(test)]
@@ -159,5 +190,62 @@ mod tests {
         "#;
         let manifest = RuntimeManifest::from_toml(source).unwrap();
         assert_eq!(manifest.id, "test-runtime");
+    }
+
+    #[test]
+    fn planned_backend_and_translator_deserialize_without_changing_schema() {
+        let source = r#"
+            schema_version = 1
+            id = "future-runtime"
+
+            [backends.venus-kosmickrisp]
+            implementation_version = "not-installed-here"
+            translators = ["dxvk", "native-vulkan"]
+
+            [[backends.venus-kosmickrisp.artifacts]]
+            path = "/opt/asterion/guest-vulkan-driver"
+            sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+        "#;
+        let manifest = RuntimeManifest::from_toml(source).unwrap();
+        let install = manifest
+            .backends
+            .get(&GraphicsBackend::VenusKosmicKrisp)
+            .unwrap();
+        assert_eq!(
+            install.translators,
+            [ApiTranslator::Dxvk, ApiTranslator::NativeVulkan]
+        );
+    }
+
+    #[test]
+    fn validates_recorded_patch_hashes() {
+        let source = r#"
+            schema_version = 1
+            id = "patched-runtime"
+
+            [components.proton]
+            version = "test"
+            source_repository = "https://example.invalid/proton"
+            source_revision = "abc"
+
+            [[components.proton.patches]]
+            id = "0001-test.patch"
+            sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+            [[components.proton.artifacts]]
+            path = "/opt/proton"
+            sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+        "#;
+        assert_eq!(
+            RuntimeManifest::from_toml(source).unwrap().components["proton"]
+                .patches
+                .len(),
+            1
+        );
+        let invalid = source.replace("id = \"0001-test.patch\"", "id = \"\"");
+        assert!(matches!(
+            RuntimeManifest::from_toml(&invalid),
+            Err(ManifestError::InvalidPatchId)
+        ));
     }
 }

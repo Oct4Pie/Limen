@@ -26,6 +26,11 @@ pub(crate) trait GuestAddressSpace {
     fn unmap_external(&mut self, _address: u64, _length: usize) -> Result<()> {
         bail!("guest address space does not support external mappings")
     }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn protect_external(&mut self, _address: u64, _length: usize, _flags: u64) -> Result<()> {
+        bail!("guest address space does not support external mapping protection changes")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

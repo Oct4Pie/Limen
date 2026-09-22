@@ -1,8 +1,8 @@
 #![allow(unsafe_code)]
 
 use std::{
-    collections::{BTreeMap, VecDeque},
-    ffi::c_void,
+    collections::VecDeque,
+    ffi::{c_char, c_void},
     fs,
     io::{self, Write},
     ptr,
@@ -12,13 +12,17 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+#[cfg(feature = "venus")]
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result, bail};
+use asterion_core::DisplayPreferences;
 use asterion_protocol::{
-    FrameDecoder, Message, PROTOCOL_VERSION, Request, RequestCommand, Response, ResponseBody,
-    ResponsePayload, encode_message,
+    AgentFeature, FrameDecoder, Message, PROTOCOL_VERSION, Request, RequestCommand, Response,
+    ResponseBody, ResponsePayload, encode_message,
 };
 
 use crate::{
@@ -40,9 +44,19 @@ use crate::{
 
 const GUEST_RAM_BASE: u64 = RAM_START;
 const HV_SUCCESS: i32 = 0;
+const HV_IPA_GRANULE_4KB: u32 = 0;
+const HVF_IPA_GRANULE_BYTES: usize = 4 * 1024;
 const HV_MEMORY_READ: u64 = 1 << 0;
 const HV_MEMORY_WRITE: u64 = 1 << 1;
 const HV_MEMORY_EXEC: u64 = 1 << 2;
+#[cfg(feature = "venus")]
+const PROT_READ: i32 = 0x1;
+#[cfg(feature = "venus")]
+const PROT_WRITE: i32 = 0x2;
+#[cfg(feature = "venus")]
+const MAP_PRIVATE: i32 = 0x2;
+#[cfg(feature = "venus")]
+const MAP_ANON: i32 = 0x1000;
 const HV_EXIT_REASON_CANCELED: u32 = 0;
 const HV_EXIT_REASON_EXCEPTION: u32 = 1;
 const HV_EXIT_REASON_VTIMER_ACTIVATED: u32 = 2;
@@ -54,9 +68,24 @@ const PSTATE_EL1H_DAIF_MASKED: u64 = 0x3c5;
 const ESR_EC_HVC_AARCH64: u64 = 0x16;
 const CONTROL_READY_MARKER: &[u8] = b"ASTERION_CONTROL_READY";
 const INPUT_READY_MARKER: &[u8] = b"ASTERION_INPUT_READY";
+const GRAPHICS_FAILURE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_PRESENTATION_STALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const SIGTERM: i32 = 15;
+const SIGNAL_ERROR: usize = usize::MAX;
+
+// SIGTERM is the native controller's request for a clean guest shutdown. The
+// handler does only the async-signal-safe atomic store; the coordinator later
+// serializes the normal guest-agent request on its own thread.
+static GRACEFUL_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_graceful_stop(_signal: i32) {
+    GRACEFUL_STOP_REQUESTED.store(true, Ordering::Release);
+}
 
 #[link(name = "Hypervisor", kind = "framework")]
 unsafe extern "C" {
+    fn signal(signal: i32, handler: usize) -> usize;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn hv_vm_get_max_vcpu_count(max_vcpu_count: *mut u32) -> i32;
     fn hv_vm_create(config: *mut c_void) -> i32;
     fn hv_vm_destroy() -> i32;
@@ -64,6 +93,8 @@ unsafe extern "C" {
     fn hv_vm_deallocate(address: *mut c_void, size: usize) -> i32;
     fn hv_vm_map(address: *mut c_void, ipa: u64, size: usize, flags: u64) -> i32;
     fn hv_vm_unmap(ipa: u64, size: usize) -> i32;
+    #[cfg(feature = "venus")]
+    fn hv_vm_protect(ipa: u64, size: usize, flags: u64) -> i32;
     fn hv_gic_get_distributor_size(size: *mut usize) -> i32;
     fn hv_gic_get_distributor_base_alignment(alignment: *mut usize) -> i32;
     fn hv_gic_get_redistributor_size(size: *mut usize) -> i32;
@@ -85,6 +116,34 @@ unsafe extern "C" {
     fn hv_vcpus_exit(vcpus: *mut u64, vcpu_count: u32) -> i32;
 }
 
+fn install_graceful_stop_signal_handler() -> Result<()> {
+    GRACEFUL_STOP_REQUESTED.store(false, Ordering::Release);
+    // SAFETY: This direct-VMM process installs one minimal handler before it
+    // starts vCPU threads. The handler only stores to an atomic flag.
+    let previous = unsafe { signal(SIGTERM, request_graceful_stop as *const () as usize) };
+    if previous == SIGNAL_ERROR {
+        bail!(
+            "could not install the graceful shutdown signal handler: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "venus")]
+#[link(name = "System")]
+unsafe extern "C" {
+    fn mmap(
+        address: *mut c_void,
+        length: usize,
+        protection: i32,
+        flags: i32,
+        file_descriptor: i32,
+        offset: i64,
+    ) -> *mut c_void;
+    fn munmap(address: *mut c_void, length: usize) -> i32;
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct VcpuExitException {
@@ -101,22 +160,23 @@ struct VcpuExit {
 }
 
 #[derive(Debug)]
-pub(super) struct ProbeReport {
-    pub(super) maximum_vcpus: u32,
-    pub(super) memory_bytes: usize,
-    pub(super) guest_ram_base: u64,
-    pub(super) vcpu_id: u64,
-    pub(super) exit_state_available: bool,
+pub(crate) struct ProbeReport {
+    pub(crate) maximum_vcpus: u32,
+    pub(crate) ipa_granule_bytes: usize,
+    pub(crate) memory_bytes: usize,
+    pub(crate) guest_ram_base: u64,
+    pub(crate) vcpu_id: u64,
+    pub(crate) exit_state_available: bool,
 }
 
 #[derive(Debug)]
-pub(super) struct BootReport {
-    pub(super) vcpu_id: u64,
-    pub(super) completion: &'static str,
-    pub(super) serial_bytes: usize,
+pub(crate) struct BootReport {
+    pub(crate) vcpu_id: u64,
+    pub(crate) completion: &'static str,
+    pub(crate) serial_bytes: usize,
 }
 
-pub(super) fn probe(memory_bytes: usize) -> Result<ProbeReport> {
+pub(crate) fn probe(memory_bytes: usize) -> Result<ProbeReport> {
     let mut vm = VirtualMachine::create()?;
     let maximum_vcpus = vm.maximum_vcpus()?;
     let mut memory = GuestMemory::allocate(memory_bytes, GUEST_RAM_BASE)?;
@@ -124,6 +184,7 @@ pub(super) fn probe(memory_bytes: usize) -> Result<ProbeReport> {
 
     let report = ProbeReport {
         maximum_vcpus,
+        ipa_granule_bytes: vm.ipa_granule_bytes(),
         memory_bytes,
         guest_ram_base: GUEST_RAM_BASE,
         vcpu_id: vcpu.id,
@@ -136,8 +197,45 @@ pub(super) fn probe(memory_bytes: usize) -> Result<ProbeReport> {
     Ok(report)
 }
 
+/// Exercise the exact 4 KiB external-mapping lifecycle that Venus uses.
+///
+/// This creates no vCPU, guest disk, or renderer process. It checks the live
+/// Hypervisor.framework calls for an offset mapping, adjacent mapping,
+/// permission transition, explicit unmap/remap, and destruction of a still
+/// live neighbour mapping.
+#[cfg(feature = "venus")]
+pub(crate) fn mapping_probe() -> Result<()> {
+    const EXTERNAL_IPA: u64 = 0xe_0000_1000;
+    let page = HVF_IPA_GRANULE_BYTES;
+    let mut vm = VirtualMachine::create()?;
+    // Host allocation granularity is separate from the 4 KiB IPA granule.
+    // Hypervisor.framework may require this backing allocation to be 16 KiB.
+    let mut guest_memory = GuestMemory::allocate(16 * 1024, GUEST_RAM_BASE)?;
+    let host_memory = HostMapping::allocate(page * 2)?;
+
+    let result: Result<()> = (|| {
+        guest_memory.map_external(EXTERNAL_IPA, host_memory.address as usize, page)?;
+        guest_memory.map_external(
+            EXTERNAL_IPA + page as u64,
+            host_memory.address as usize + page,
+            page,
+        )?;
+        guest_memory.protect_external(EXTERNAL_IPA, page, HV_MEMORY_READ)?;
+        guest_memory.protect_external(EXTERNAL_IPA, page, HV_MEMORY_READ | HV_MEMORY_WRITE)?;
+        guest_memory.unmap_external(EXTERNAL_IPA, page)?;
+        guest_memory.map_external(EXTERNAL_IPA, host_memory.address as usize, page)?;
+        guest_memory.unmap_external(EXTERNAL_IPA, page)?;
+        // Leave the adjacent page installed: `destroy` must tear it down.
+        Ok(())
+    })();
+    let cleanup = guest_memory.destroy().and_then(|()| vm.destroy());
+    result?;
+    cleanup?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
-pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
+pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     let memory_bytes: usize = request
         .memory_bytes
         .try_into()
@@ -192,7 +290,7 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     let mut block = request.disk.as_deref().map(BlockDevice::open).transpose()?;
     let mut console = (request.control != ControlMode::Disabled).then(ConsoleDevice::new);
     let mut gpu = if request.gpu {
-        Some(create_gpu(request.graphics, request.display)?)
+        Some(create_gpu(request.graphics, request.display.as_ref())?)
     } else {
         None
     };
@@ -210,14 +308,26 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     };
     let mut sound = request.audio.then(SoundDevice::deterministic);
     let mut control = DirectControl::new(request.control);
+    if request.control == ControlMode::Enabled {
+        install_graceful_stop_signal_handler()?;
+    }
 
     eprintln!(
-        "starting direct guest: {} vCPUs, {} MiB; kernel={kernel_start:#x}, initrd={INITRD_START:#x}, dtb={DTB_START:#x}",
+        "starting direct guest: {} vCPUs, {} MiB, {} KiB HVF IPA; kernel={kernel_start:#x}, initrd={INITRD_START:#x}, dtb={DTB_START:#x}",
         request.cpus,
         memory_bytes / (1024 * 1024),
+        vm.ipa_granule_bytes() / 1024,
     );
     let mut serial = SerialOutput::new(&request.success_marker);
-    let (boot_vcpu_id, completion) = run_vcpus(
+    // Scripted input is a device-level smoke fixture, never a convenience
+    // input source for the normal desktop or a game.  Feeding even one
+    // relative-pointer event into a live desktop makes the guest cursor move
+    // without a user action and can look like a host/guest cursor feedback
+    // loop.
+    let inject_scripted_input =
+        command_line_has_flag(&request.command_line, "asterion.device_smoke=1");
+    let presentation_stall_timeout = parse_presentation_stall_timeout(&request.command_line)?;
+    let run_result = run_vcpus(
         request.cpus,
         kernel_start,
         &mut memory,
@@ -229,42 +339,100 @@ pub(super) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         &mut sound,
         &mut control,
         &mut serial,
-        request.display,
+        request.display.is_some(),
         request.wait_for_poweroff,
-    )?;
+        inject_scripted_input,
+        presentation_stall_timeout,
+    );
+    let mut cleanup_result = Ok(());
+    if let Some(gpu) = gpu.as_mut()
+        && let Err(error) = gpu.shutdown(&mut memory)
+        && cleanup_result.is_ok()
+    {
+        cleanup_result = Err(error);
+    }
+    if let Some(sound) = sound.as_mut()
+        && let Err(error) = sound.shutdown()
+        && cleanup_result.is_ok()
+    {
+        cleanup_result = Err(error);
+    }
+    drop(gpu);
+    if let Err(error) = memory.destroy()
+        && cleanup_result.is_ok()
+    {
+        cleanup_result = Err(error);
+    }
+    if let Err(error) = vm.destroy()
+        && cleanup_result.is_ok()
+    {
+        cleanup_result = Err(error);
+    }
+    let (boot_vcpu_id, completion) = run_result?;
+    cleanup_result?;
     let report = BootReport {
         vcpu_id: boot_vcpu_id,
         completion,
         serial_bytes: serial.bytes.len(),
     };
-
-    if let Some(gpu) = gpu.as_mut() {
-        gpu.shutdown(&mut memory)?;
-    }
-    if let Some(sound) = sound.as_mut() {
-        sound.shutdown()?;
-    }
-    drop(gpu);
-    memory.destroy()?;
-    vm.destroy()?;
     Ok(report)
 }
 
-fn create_gpu(graphics: bool, display: bool) -> Result<GpuDevice> {
-    let frame_sink = display.then(MetalWindowSink::create).transpose()?;
-    if graphics {
+fn create_gpu(graphics: bool, display: Option<&DisplayPreferences>) -> Result<GpuDevice> {
+    let frame_sink = display.map(MetalWindowSink::create).transpose()?;
+    let mut gpu = if graphics {
         #[cfg(feature = "venus")]
         {
-            return if let Some(frame_sink) = frame_sink {
+            if let Some(frame_sink) = frame_sink {
                 GpuDevice::new_graphics_with_frame_sink(frame_sink)
             } else {
                 GpuDevice::new_graphics()
-            };
+            }
         }
         #[cfg(not(feature = "venus"))]
         bail!("--graphics requires building asterion-vmm with the venus feature");
+    } else {
+        Ok::<GpuDevice, anyhow::Error>(
+            frame_sink.map_or_else(GpuDevice::new, GpuDevice::new_with_frame_sink),
+        )
+    }?;
+    if let Some(display) = display {
+        gpu.set_initial_display_mode(u32::from(display.width), u32::from(display.height));
     }
-    Ok(frame_sink.map_or_else(GpuDevice::new, GpuDevice::new_with_frame_sink))
+    Ok(gpu)
+}
+
+fn command_line_has_flag(command_line: &str, flag: &str) -> bool {
+    command_line
+        .split_ascii_whitespace()
+        .any(|argument| argument == flag)
+}
+
+/// Parse the opt-in game-validation watchdog. A normal interactive desktop is
+/// allowed to be visually idle, so this is never inferred from the presence of
+/// a graphics device. The timer begins only after the first host-presented
+/// frame; long initial loading therefore remains a separate condition.
+fn parse_presentation_stall_timeout(command_line: &str) -> Result<Option<Duration>> {
+    const PREFIX: &str = "asterion.presentation_stall_seconds=";
+    let mut values = command_line
+        .split_ascii_whitespace()
+        .filter_map(|argument| argument.strip_prefix(PREFIX));
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        bail!("presentation stall timeout was specified more than once");
+    }
+    let seconds = value
+        .parse::<u64>()
+        .with_context(|| format!("invalid presentation stall timeout {value:?}"))?;
+    if seconds == 0 || seconds > MAX_PRESENTATION_STALL_TIMEOUT.as_secs() {
+        bail!(
+            "presentation stall timeout must be between 1 and {} seconds",
+            MAX_PRESENTATION_STALL_TIMEOUT.as_secs()
+        );
+    }
+    Ok(Some(Duration::from_secs(seconds)))
 }
 
 fn checked_end(start: u64, len: usize, label: &str) -> Result<u64> {
@@ -423,23 +591,53 @@ enum ControlStage {
     WaitingForPort,
     AwaitHello,
     AwaitCapabilities,
+    AwaitSteamLibrary,
     AwaitShutdown,
     WaitingForPoweroff,
     Complete,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlPolicy {
+    Probe,
+    ProbeAndShutdown,
+    KeepRunning,
+}
+
+impl ControlPolicy {
+    const fn from_mode(mode: ControlMode) -> Self {
+        match mode {
+            ControlMode::Disabled | ControlMode::Probe => Self::Probe,
+            ControlMode::ProbeAndShutdown => Self::ProbeAndShutdown,
+            ControlMode::Enabled => Self::KeepRunning,
+        }
+    }
+
+    const fn keeps_running(self) -> bool {
+        matches!(self, Self::KeepRunning)
+    }
+
+    const fn shuts_down_after_probe(self) -> bool {
+        matches!(self, Self::ProbeAndShutdown)
+    }
+}
+
 struct DirectControl {
-    shutdown_after_probe: bool,
+    policy: ControlPolicy,
     stage: ControlStage,
     decoder: FrameDecoder,
+    library_requested: bool,
+    supports_steam_library: bool,
 }
 
 impl DirectControl {
     fn new(mode: ControlMode) -> Option<Self> {
         (mode != ControlMode::Disabled).then_some(Self {
-            shutdown_after_probe: mode == ControlMode::ProbeAndShutdown,
+            policy: ControlPolicy::from_mode(mode),
             stage: ControlStage::WaitingForPort,
             decoder: FrameDecoder::new(),
+            library_requested: false,
+            supports_steam_library: false,
         })
     }
 
@@ -476,7 +674,7 @@ impl DirectControl {
             let Message::Response(response) = message else {
                 bail!("guest control agent sent a request to the host");
             };
-            self.handle_response(console, memory, response)?;
+            self.handle_response(console, memory, &response)?;
         }
         Ok(self.stage == ControlStage::Complete)
     }
@@ -485,12 +683,19 @@ impl DirectControl {
         &mut self,
         console: &mut ConsoleDevice,
         memory: &mut impl GuestAddressSpace,
-        response: Response,
+        response: &Response,
     ) -> Result<()> {
         let expected_id = match self.stage {
             ControlStage::AwaitHello => 1,
             ControlStage::AwaitCapabilities => 2,
-            ControlStage::AwaitShutdown => 3,
+            ControlStage::AwaitSteamLibrary => 3,
+            ControlStage::AwaitShutdown => {
+                if self.library_requested {
+                    4
+                } else {
+                    3
+                }
+            }
             stage => bail!("guest sent a control response while host was in {stage:?}"),
         };
         if response.id != expected_id {
@@ -500,7 +705,7 @@ impl DirectControl {
             );
         }
 
-        match (self.stage, response.body) {
+        match (self.stage, &response.body) {
             (
                 ControlStage::AwaitHello,
                 ResponseBody::Success {
@@ -508,63 +713,22 @@ impl DirectControl {
                         ResponsePayload::Hello {
                             agent_version,
                             protocol_version,
+                            features,
                         },
                 },
-            ) => {
-                if protocol_version != PROTOCOL_VERSION {
-                    bail!(
-                        "agent selected protocol {protocol_version}, expected {PROTOCOL_VERSION}"
-                    );
-                }
-                eprintln!(
-                    "direct control connected: protocol {protocol_version}, agent {agent_version}"
-                );
-                queue_message(
-                    console,
-                    memory,
-                    &Message::Request(Request {
-                        id: 2,
-                        command: RequestCommand::GetCapabilities,
-                    }),
-                )?;
-                self.stage = ControlStage::AwaitCapabilities;
-            }
+            ) => self.handle_hello(console, memory, agent_version, *protocol_version, features)?,
             (
                 ControlStage::AwaitCapabilities,
                 ResponseBody::Success {
                     payload: ResponsePayload::Capabilities { capabilities },
                 },
-            ) => {
-                let guest = capabilities
-                    .guest
-                    .as_ref()
-                    .context("capability response omitted guest information")?;
-                eprintln!(
-                    "direct guest capabilities: runtime={}, arch={}, kernel={}, ntsync={}, fex={}, backends={}",
-                    capabilities
-                        .runtime_bundle
-                        .as_deref()
-                        .unwrap_or("unverified"),
-                    guest.architecture,
-                    guest.kernel_release,
-                    guest.ntsync_available,
-                    guest.fex.is_some(),
-                    capabilities.backends.len()
-                );
-                if self.shutdown_after_probe {
-                    queue_message(
-                        console,
-                        memory,
-                        &Message::Request(Request {
-                            id: 3,
-                            command: RequestCommand::Shutdown,
-                        }),
-                    )?;
-                    self.stage = ControlStage::AwaitShutdown;
-                } else {
-                    self.stage = ControlStage::Complete;
-                }
-            }
+            ) => self.handle_capabilities(console, memory, capabilities)?,
+            (
+                ControlStage::AwaitSteamLibrary,
+                ResponseBody::Success {
+                    payload: ResponsePayload::SteamLibrary { library },
+                },
+            ) => self.handle_steam_library(console, memory, library)?,
             (
                 ControlStage::AwaitShutdown,
                 ResponseBody::Success {
@@ -582,8 +746,172 @@ impl DirectControl {
         Ok(())
     }
 
+    fn handle_hello(
+        &mut self,
+        console: &mut ConsoleDevice,
+        memory: &mut impl GuestAddressSpace,
+        agent_version: &str,
+        protocol_version: u16,
+        features: &[AgentFeature],
+    ) -> Result<()> {
+        if protocol_version != PROTOCOL_VERSION {
+            bail!("agent selected protocol {protocol_version}, expected {PROTOCOL_VERSION}");
+        }
+        eprintln!("direct control connected: protocol {protocol_version}, agent {agent_version}");
+        self.supports_steam_library = features.contains(&AgentFeature::SteamLibrary);
+        queue_message(
+            console,
+            memory,
+            &Message::Request(Request {
+                id: 2,
+                command: RequestCommand::GetCapabilities,
+            }),
+        )?;
+        self.stage = ControlStage::AwaitCapabilities;
+        Ok(())
+    }
+
+    fn handle_capabilities(
+        &mut self,
+        console: &mut ConsoleDevice,
+        memory: &mut impl GuestAddressSpace,
+        capabilities: &asterion_core::RuntimeCapabilities,
+    ) -> Result<()> {
+        let report = serde_json::to_string(&capabilities.selection_projection())
+            .context("could not serialize bounded guest capability report")?;
+        eprintln!("ASTERION_CAPABILITIES_REPORT:{report}");
+        for (backend, capability) in &capabilities.backends {
+            if !capability.available {
+                eprintln!(
+                    "direct guest backend unavailable: {backend}: {}",
+                    bounded_backend_diagnostics(&capability.diagnostics)
+                );
+            }
+        }
+        let guest = capabilities
+            .guest
+            .as_ref()
+            .context("capability response omitted guest information")?;
+        eprintln!(
+            "direct guest capabilities: runtime={}, arch={}, kernel={}, ntsync={}, fex={}, backends={}",
+            capabilities
+                .runtime_bundle
+                .as_deref()
+                .unwrap_or("unverified"),
+            guest.architecture,
+            guest.kernel_release,
+            guest.ntsync_available,
+            guest.fex.is_some(),
+            capabilities.backends.len()
+        );
+        if self.policy.keeps_running() && self.supports_steam_library {
+            queue_message(
+                console,
+                memory,
+                &Message::Request(Request {
+                    id: 3,
+                    command: RequestCommand::GetSteamLibrary,
+                }),
+            )?;
+            self.library_requested = true;
+            self.stage = ControlStage::AwaitSteamLibrary;
+        } else if self.policy.shuts_down_after_probe() {
+            self.queue_shutdown(console, memory, 3)?;
+        } else {
+            self.stage = ControlStage::Complete;
+        }
+        Ok(())
+    }
+
+    fn handle_steam_library(
+        &mut self,
+        console: &mut ConsoleDevice,
+        memory: &mut impl GuestAddressSpace,
+        library: &asterion_core::SteamLibraryReport,
+    ) -> Result<()> {
+        let report = serde_json::to_string(&library)
+            .context("could not serialize guest Steam library report")?;
+        eprintln!("ASTERION_STEAM_LIBRARY_REPORT:{report}");
+        if self.policy.shuts_down_after_probe() {
+            self.queue_shutdown(console, memory, 4)?;
+        } else {
+            self.stage = ControlStage::Complete;
+        }
+        Ok(())
+    }
+
+    fn queue_shutdown(
+        &mut self,
+        console: &mut ConsoleDevice,
+        memory: &mut impl GuestAddressSpace,
+        request_id: u64,
+    ) -> Result<()> {
+        queue_message(
+            console,
+            memory,
+            &Message::Request(Request {
+                id: request_id,
+                command: RequestCommand::Shutdown,
+            }),
+        )?;
+        self.stage = ControlStage::AwaitShutdown;
+        Ok(())
+    }
+
     fn shutdown_accepted(&self) -> bool {
         self.stage == ControlStage::WaitingForPoweroff
+    }
+
+    fn completes_boot_after_probe(&self) -> bool {
+        self.stage == ControlStage::Complete && !self.policy.keeps_running()
+    }
+
+    fn request_shutdown(
+        &mut self,
+        console: &mut ConsoleDevice,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<bool> {
+        if self.stage != ControlStage::Complete {
+            return Ok(false);
+        }
+        queue_message(
+            console,
+            memory,
+            &Message::Request(Request {
+                id: if self.library_requested { 4 } else { 3 },
+                command: RequestCommand::Shutdown,
+            }),
+        )?;
+        self.stage = ControlStage::AwaitShutdown;
+        eprintln!("direct host requested graceful guest shutdown");
+        Ok(true)
+    }
+}
+
+/// Keep detailed probe failures in the host log without letting a failed guest
+/// command turn the control channel into an unbounded log transport.
+fn bounded_backend_diagnostics(diagnostics: &[String]) -> String {
+    const MAX_DIAGNOSTICS: usize = 3;
+    const MAX_CHARS_PER_DIAGNOSTIC: usize = 320;
+
+    let details = diagnostics
+        .iter()
+        .take(MAX_DIAGNOSTICS)
+        .map(|diagnostic| {
+            let mut value = diagnostic
+                .chars()
+                .take(MAX_CHARS_PER_DIAGNOSTIC)
+                .collect::<String>();
+            if diagnostic.chars().count() > MAX_CHARS_PER_DIAGNOSTIC {
+                value.push('…');
+            }
+            value
+        })
+        .collect::<Vec<_>>();
+    if details.is_empty() {
+        "no diagnostic supplied".to_owned()
+    } else {
+        details.join("; ")
     }
 }
 
@@ -660,6 +988,8 @@ fn run_vcpus(
     serial: &mut SerialOutput,
     display: bool,
     wait_for_poweroff: bool,
+    inject_scripted_input: bool,
+    presentation_stall_timeout: Option<Duration>,
 ) -> Result<(u64, &'static str)> {
     let stopping = Arc::new(AtomicBool::new(false));
     let live_ids = Arc::new(Mutex::new(Vec::with_capacity(cpu_count)));
@@ -732,9 +1062,17 @@ fn run_vcpus(
             let mut completion = None;
             let mut inputs_injected = false;
             let mut host_input = VecDeque::<HostInputEvent>::new();
+            let mut guest_shutdown_requested = false;
+            // A dead renderer must still leave the guest a chance to flush and
+            // power off. Keep the original graphics failure as the terminal
+            // outcome, but do not tear down its virtual block device beneath
+            // a live prefix the instant the worker reports it.
+            let mut graphics_failure = None::<String>;
+            let mut graphics_shutdown_deadline = None::<Instant>;
 
             while completion.is_none() {
-                let event = if display || network.is_some() {
+                guest_shutdown_requested |= GRACEFUL_STOP_REQUESTED.swap(false, Ordering::AcqRel);
+                let event = if display || network.is_some() || gpu.is_some() {
                     match event_receiver.recv_timeout(Duration::from_millis(8)) {
                         Ok(event) => Some(event),
                         Err(RecvTimeoutError::Timeout) => None,
@@ -745,12 +1083,50 @@ fn run_vcpus(
                 } else {
                     Some(event_receiver.recv().context("all vCPU workers stopped")?)
                 };
-                if let Some(gpu) = gpu.as_mut()
-                    && display
-                    && !gpu.pump_host_events(&mut host_input)?
-                {
-                    completion = Some("display window closed");
-                    continue;
+                if let Some(gpu) = gpu.as_mut() {
+                    if display && !gpu.pump_host_events(&mut host_input)? {
+                        completion = Some("display window closed");
+                        continue;
+                    }
+                    if graphics_failure.is_none()
+                        && let Err(error) = gpu.check_graphics_health()
+                    {
+                        if control.is_none() || console.is_none() {
+                            return Err(error).context("accelerated graphics session failed");
+                        }
+                        let error = format!("{error:#}");
+                        eprintln!(
+                            "accelerated graphics session failed; requesting controlled guest shutdown: {error}"
+                        );
+                        graphics_failure = Some(error);
+                        graphics_shutdown_deadline =
+                            Some(Instant::now() + GRAPHICS_FAILURE_SHUTDOWN_TIMEOUT);
+                    }
+                    if graphics_failure.is_none()
+                        && let Some(timeout) = presentation_stall_timeout
+                        && let Some(idle) = gpu.presentation_idle_for(Instant::now())
+                        && idle >= timeout
+                    {
+                        let error = format!(
+                            "guest presentation stalled for {} seconds after a successful frame",
+                            idle.as_secs()
+                        );
+                        eprintln!(
+                            "graphics session failed; requesting controlled guest shutdown: {error}"
+                        );
+                        graphics_failure = Some(error);
+                        graphics_shutdown_deadline =
+                            Some(Instant::now() + GRAPHICS_FAILURE_SHUTDOWN_TIMEOUT);
+                    }
+                }
+                if graphics_shutdown_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    bail!(
+                        "graphics session failed and the guest did not power off within {} seconds: {}",
+                        GRAPHICS_FAILURE_SHUTDOWN_TIMEOUT.as_secs(),
+                        graphics_failure
+                            .as_deref()
+                            .unwrap_or("unknown renderer failure"),
+                    );
                 }
                 if let Some(inputs) = inputs.as_mut() {
                     while let Some(host_event) = host_input.pop_front() {
@@ -767,6 +1143,25 @@ fn run_vcpus(
                 if let Some(network) = network.as_mut() {
                     network.pump_backend(memory)?;
                     set_net_irq(network.interrupt_asserted())?;
+                }
+                if completion.is_none()
+                    && let (Some(control), Some(console)) = (control.as_mut(), console.as_mut())
+                {
+                    let probe_completed =
+                        control.poll(console, memory, serial.contains(CONTROL_READY_MARKER))?;
+                    if (guest_shutdown_requested || graphics_failure.is_some())
+                        && control.request_shutdown(console, memory)?
+                    {
+                        guest_shutdown_requested = false;
+                        if graphics_failure.is_some() {
+                            eprintln!(
+                                "graphics session failure shutdown request accepted by guest control channel"
+                            );
+                        }
+                    }
+                    if probe_completed && control.completes_boot_after_probe() {
+                        completion = Some("control protocol capability probe completed");
+                    }
                 }
                 let Some(event) = event else {
                     continue;
@@ -835,13 +1230,8 @@ fn run_vcpus(
                     }
                 }
 
-                if completion.is_none()
-                    && let (Some(control), Some(console)) = (control.as_mut(), console.as_mut())
-                    && control.poll(console, memory, serial.contains(CONTROL_READY_MARKER))?
-                {
-                    completion = Some("control protocol capability probe completed");
-                }
-                if !inputs_injected
+                if inject_scripted_input
+                    && !inputs_injected
                     && serial.contains(INPUT_READY_MARKER)
                     && let Some(inputs) = inputs.as_mut()
                 {
@@ -873,6 +1263,9 @@ fn run_vcpus(
                 .into_iter()
                 .map(|id| id.expect("all vCPU IDs were collected"))
                 .collect::<Vec<_>>();
+            if let Some(error) = graphics_failure {
+                bail!("graphics session failed after controlled guest shutdown: {error}");
+            }
             Ok((
                 ids,
                 completion.expect("loop exits only with a completion reason"),
@@ -1529,16 +1922,131 @@ fn write_gpr(vcpu: &VirtualCpu, register: u32, value: u64) -> Result<()> {
     }
 }
 
+type HvVmConfigCreate = unsafe extern "C" fn() -> *mut c_void;
+type HvVmConfigSetIpaGranule = unsafe extern "C" fn(*mut c_void, u32) -> i32;
+type HvVmConfigGetIpaGranule = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
+
+/// Hypervisor.framework added explicit IPA-granule configuration in macOS 26.
+/// Resolve those symbols at runtime so older supported hosts receive a useful
+/// error instead of failing while the dynamic loader starts Asterion.
+struct VmConfigApi {
+    create: HvVmConfigCreate,
+    set_ipa_granule: HvVmConfigSetIpaGranule,
+    get_ipa_granule: HvVmConfigGetIpaGranule,
+}
+
+impl VmConfigApi {
+    fn load() -> Result<Self> {
+        // Darwin defines RTLD_DEFAULT as the reserved handle `((void *)-2)`.
+        // Hypervisor.framework is already strongly linked for the direct HVF
+        // backend, so this only asks whether this host exports the macOS 26
+        // configuration entry points.
+        let handle = (-2_isize) as *mut c_void;
+        let create = load_hvf_symbol(handle, b"hv_vm_config_create\0")?;
+        let set_ipa_granule = load_hvf_symbol(handle, b"hv_vm_config_set_ipa_granule\0")?;
+        let get_ipa_granule = load_hvf_symbol(handle, b"hv_vm_config_get_ipa_granule\0")?;
+        // SAFETY: Each symbol name above has the exact signature declared in
+        // Apple's hv_vm_config.h. `dlsym` returned a non-null function address.
+        Ok(Self {
+            create: unsafe { std::mem::transmute::<*mut c_void, HvVmConfigCreate>(create) },
+            set_ipa_granule: unsafe {
+                std::mem::transmute::<*mut c_void, HvVmConfigSetIpaGranule>(set_ipa_granule)
+            },
+            get_ipa_granule: unsafe {
+                std::mem::transmute::<*mut c_void, HvVmConfigGetIpaGranule>(get_ipa_granule)
+            },
+        })
+    }
+}
+
+fn load_hvf_symbol(handle: *mut c_void, symbol: &'static [u8]) -> Result<*mut c_void> {
+    debug_assert_eq!(symbol.last(), Some(&0));
+    // SAFETY: `handle` is Darwin's documented RTLD_DEFAULT pseudo-handle and
+    // `symbol` is a static, NUL-terminated C string.
+    let address = unsafe { dlsym(handle, symbol.as_ptr().cast()) };
+    if address.is_null() {
+        let symbol = std::str::from_utf8(&symbol[..symbol.len() - 1])?;
+        bail!(
+            "{symbol} is unavailable; explicit 4 KiB IPA configuration requires macOS 26.0 or later"
+        );
+    }
+    Ok(address)
+}
+
+struct VmConfig {
+    object: *mut c_void,
+    ipa_granule_bytes: usize,
+}
+
+impl VmConfig {
+    fn create_4k_ipa() -> Result<Self> {
+        let api = VmConfigApi::load()?;
+        // SAFETY: The resolved Hypervisor.framework constructor takes no
+        // inputs and returns one retained configuration object on success.
+        let object = unsafe { (api.create)() };
+        if object.is_null() {
+            bail!("hv_vm_config_create returned null")
+        }
+        let mut config = Self {
+            object,
+            ipa_granule_bytes: 0,
+        };
+
+        // SAFETY: `object` is a live VM configuration and 4 KiB is one of
+        // the two values in Apple's `hv_ipa_granule_t` enum.
+        check("hv_vm_config_set_ipa_granule(4 KiB)", unsafe {
+            (api.set_ipa_granule)(config.object, HV_IPA_GRANULE_4KB)
+        })?;
+        let mut granule = u32::MAX;
+        // SAFETY: `object` remains live and `granule` is writable output
+        // storage for this synchronous framework call.
+        check("hv_vm_config_get_ipa_granule", unsafe {
+            (api.get_ipa_granule)(config.object, &raw mut granule)
+        })?;
+        validate_ipa_granule(granule)?;
+
+        config.ipa_granule_bytes = HVF_IPA_GRANULE_BYTES;
+        Ok(config)
+    }
+}
+
+impl Drop for VmConfig {
+    fn drop(&mut self) {
+        // SAFETY: `object` is the single retained reference returned by
+        // `hv_vm_config_create` and is released exactly once here.
+        unsafe { os_release(self.object) };
+    }
+}
+
+fn validate_ipa_granule(granule: u32) -> Result<()> {
+    if granule == HV_IPA_GRANULE_4KB {
+        return Ok(());
+    }
+    let requested_kib = HVF_IPA_GRANULE_BYTES / 1024;
+    bail!(
+        "Hypervisor.framework accepted the {requested_kib} KiB IPA request but reported granule value {granule}; refusing to map a guest with an unknown IPA granule"
+    )
+}
+
 struct VirtualMachine {
     active: bool,
+    ipa_granule_bytes: usize,
 }
 
 impl VirtualMachine {
     fn create() -> Result<Self> {
-        // SAFETY: A null configuration requests Apple's documented default VM
-        // configuration. This process owns the single VM until `destroy`.
-        check("hv_vm_create", unsafe { hv_vm_create(ptr::null_mut()) })?;
-        Ok(Self { active: true })
+        let config = VmConfig::create_4k_ipa()?;
+        // SAFETY: `config` was checked to contain the explicit 4 KiB IPA
+        // setting. This process owns the single VM until `destroy`.
+        check("hv_vm_create", unsafe { hv_vm_create(config.object) })?;
+        Ok(Self {
+            active: true,
+            ipa_granule_bytes: config.ipa_granule_bytes,
+        })
+    }
+
+    fn ipa_granule_bytes(&self) -> usize {
+        self.ipa_granule_bytes
     }
 
     fn maximum_vcpus(&self) -> Result<u32> {
@@ -1622,7 +2130,130 @@ struct GuestMemory {
     guest_address: u64,
     mapped: bool,
     allocated: bool,
-    external_mappings: BTreeMap<u64, usize>,
+    #[cfg(feature = "venus")]
+    external_mappings: ExternalMappings,
+}
+
+#[cfg(feature = "venus")]
+struct HostMapping {
+    address: *mut c_void,
+    length: usize,
+}
+
+#[cfg(feature = "venus")]
+impl HostMapping {
+    fn allocate(length: usize) -> Result<Self> {
+        // SAFETY: Anonymous private mappings return a page-aligned, owned
+        // region or `MAP_FAILED`; it remains live until this value drops.
+        let address = unsafe {
+            mmap(
+                ptr::null_mut(),
+                length,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        if address == (-1_isize) as *mut c_void {
+            bail!("mmap could not allocate {length} bytes for the HVF mapping probe");
+        }
+        Ok(Self { address, length })
+    }
+}
+
+#[cfg(feature = "venus")]
+impl Drop for HostMapping {
+    fn drop(&mut self) {
+        // SAFETY: This is the exact anonymous region returned by `mmap`.
+        let _ = unsafe { munmap(self.address, self.length) };
+    }
+}
+
+#[cfg(feature = "venus")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExternalMapping {
+    length: usize,
+    flags: u64,
+}
+
+#[cfg(feature = "venus")]
+/// Tracks mappings which are owned by a renderer rather than guest RAM.
+///
+/// This deliberately records exact IPA ranges rather than rounded allocation
+/// tails. That makes teardown and a later remap unambiguous at the selected
+/// 4 KiB IPA granule.
+#[cfg(feature = "venus")]
+#[derive(Default)]
+struct ExternalMappings(BTreeMap<u64, ExternalMapping>);
+
+#[cfg(feature = "venus")]
+impl ExternalMappings {
+    fn insert(&mut self, address: u64, length: usize, flags: u64) -> Result<()> {
+        validate_external_range(address, length)?;
+        let end = checked_end(address, length, "external guest mapping")?;
+        if self.0.iter().any(|(&start, mapping)| {
+            let mapped_end = start + mapping.length as u64;
+            address < mapped_end && start < end
+        }) {
+            bail!("external guest mapping overlaps an existing mapping");
+        }
+        self.0.insert(address, ExternalMapping { length, flags });
+        Ok(())
+    }
+
+    fn get(&self, address: u64, length: usize) -> Result<ExternalMapping> {
+        let Some(mapping) = self.0.get(&address).copied() else {
+            bail!("external guest mapping at {address:#x} does not exist");
+        };
+        if mapping.length != length {
+            bail!("external guest mapping length does not match its mapping");
+        }
+        Ok(mapping)
+    }
+
+    fn remove(&mut self, address: u64, length: usize) -> Result<ExternalMapping> {
+        self.get(address, length)?;
+        // `get` above establishes the exact key is live, so this cannot fail.
+        Ok(self
+            .0
+            .remove(&address)
+            .expect("checked external mapping exists"))
+    }
+
+    fn protect(&mut self, address: u64, length: usize, flags: u64) -> Result<()> {
+        validate_memory_flags(flags)?;
+        let mapping = self.get(address, length)?;
+        self.0.insert(address, ExternalMapping { flags, ..mapping });
+        Ok(())
+    }
+
+    fn take_all(&mut self) -> BTreeMap<u64, ExternalMapping> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+#[cfg(feature = "venus")]
+fn validate_external_range(address: u64, length: usize) -> Result<()> {
+    if length == 0
+        || !address.is_multiple_of(HVF_IPA_GRANULE_BYTES as u64)
+        || !length.is_multiple_of(HVF_IPA_GRANULE_BYTES)
+    {
+        bail!(
+            "external HVF mapping requires 4 KiB-aligned address and length: guest={address:#x}, length={length:#x}"
+        );
+    }
+    checked_end(address, length, "external guest mapping")?;
+    Ok(())
+}
+
+#[cfg(feature = "venus")]
+fn validate_memory_flags(flags: u64) -> Result<()> {
+    let allowed = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
+    if flags == 0 || flags & !allowed != 0 {
+        bail!("external HVF mapping permissions must be a non-empty READ/WRITE/EXEC set");
+    }
+    Ok(())
 }
 
 impl GuestMemory {
@@ -1656,17 +2287,18 @@ impl GuestMemory {
             guest_address,
             mapped: true,
             allocated: true,
-            external_mappings: BTreeMap::new(),
+            #[cfg(feature = "venus")]
+            external_mappings: ExternalMappings::default(),
         })
     }
 
     fn destroy(&mut self) -> Result<()> {
-        let mappings = std::mem::take(&mut self.external_mappings);
-        for (guest_address, length) in mappings {
+        #[cfg(feature = "venus")]
+        for (guest_address, mapping) in self.external_mappings.take_all() {
             // SAFETY: Each exact range was successfully installed by
             // `map_external` and has not otherwise been removed.
             check("hv_vm_unmap external mapping", unsafe {
-                hv_vm_unmap(guest_address, length)
+                hv_vm_unmap(guest_address, mapping.length)
             })?;
         }
         if self.mapped {
@@ -1753,68 +2385,66 @@ impl GuestAddressSpace for GuestMemory {
 
     #[cfg(feature = "venus")]
     fn map_external(&mut self, address: u64, host_address: usize, length: usize) -> Result<()> {
-        const HVF_MAPPING_GRANULE: usize = 16 * 1024;
-        if length == 0
-            || !address.is_multiple_of(HVF_MAPPING_GRANULE as u64)
-            || !host_address.is_multiple_of(HVF_MAPPING_GRANULE)
-            || !length.is_multiple_of(HVF_MAPPING_GRANULE)
-        {
+        if !host_address.is_multiple_of(HVF_IPA_GRANULE_BYTES) {
             bail!(
-                "external HVF mapping requires 16 KiB-aligned addresses and length: guest={address:#x}, host={host_address:#x}, length={length:#x}"
+                "external HVF mapping requires a 4 KiB-aligned host address: host={host_address:#x}"
             );
         }
-        let end = address
-            .checked_add(length as u64)
-            .context("external guest mapping overflows")?;
-        if self
-            .external_mappings
-            .iter()
-            .any(|(&start, &mapped_length)| {
-                let mapped_end = start + mapped_length as u64;
-                address < mapped_end && start < end
-            })
-        {
-            bail!("external guest mapping overlaps an existing mapping");
-        }
+        self.external_mappings
+            .insert(address, length, HV_MEMORY_READ | HV_MEMORY_WRITE)?;
         // SAFETY: The renderer returned a page-aligned live host mapping and
         // the checked guest range does not overlap another external mapping.
-        check("hv_vm_map external mapping", unsafe {
+        let map_result = check("hv_vm_map external mapping", unsafe {
             hv_vm_map(
                 host_address as *mut c_void,
                 address,
                 length,
                 HV_MEMORY_READ | HV_MEMORY_WRITE,
             )
-        })?;
-        self.external_mappings.insert(address, length);
+        });
+        if let Err(error) = map_result {
+            // The framework did not receive ownership, so leave no stale
+            // record that would make a safe retry or teardown impossible.
+            let _ = self.external_mappings.remove(address, length);
+            return Err(error);
+        }
         Ok(())
     }
 
     #[cfg(feature = "venus")]
     fn unmap_external(&mut self, address: u64, length: usize) -> Result<()> {
-        let Some(mapped_length) = self.external_mappings.get(&address).copied() else {
-            bail!("external guest mapping at {address:#x} does not exist");
-        };
-        if mapped_length != length {
-            bail!("external guest unmap length does not match its mapping");
-        }
+        self.external_mappings.get(address, length)?;
         // SAFETY: This exact range was successfully installed by
         // `map_external` and remains mapped.
         check("hv_vm_unmap external mapping", unsafe {
             hv_vm_unmap(address, length)
         })?;
-        self.external_mappings.remove(&address);
+        self.external_mappings.remove(address, length)?;
         Ok(())
+    }
+
+    #[cfg(feature = "venus")]
+    fn protect_external(&mut self, address: u64, length: usize, flags: u64) -> Result<()> {
+        self.external_mappings.get(address, length)?;
+        validate_memory_flags(flags)?;
+        // SAFETY: The exact live external mapping is page aligned and the
+        // checked range is the one Hypervisor.framework currently owns.
+        check("hv_vm_protect external mapping", unsafe {
+            hv_vm_protect(address, length, flags)
+        })?;
+        self.external_mappings.protect(address, length, flags)
     }
 }
 
 impl Drop for GuestMemory {
     fn drop(&mut self) {
-        for (&guest_address, &length) in &self.external_mappings {
+        #[cfg(feature = "venus")]
+        for (&guest_address, mapping) in &self.external_mappings.0 {
             // SAFETY: Best-effort cleanup for exact live external mappings.
-            let _ = unsafe { hv_vm_unmap(guest_address, length) };
+            let _ = unsafe { hv_vm_unmap(guest_address, mapping.length) };
         }
-        self.external_mappings.clear();
+        #[cfg(feature = "venus")]
+        self.external_mappings.0.clear();
         if self.mapped {
             // SAFETY: Best-effort cleanup of the mapping owned by this value.
             if unsafe { hv_vm_unmap(self.guest_address, self.size) } == HV_SUCCESS {
@@ -1936,6 +2566,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scripted_input_requires_the_explicit_device_smoke_flag() {
+        assert!(command_line_has_flag(
+            "console=ttyAMA0 asterion.device_smoke=1 asterion.linux_shell=1",
+            "asterion.device_smoke=1"
+        ));
+        assert!(!command_line_has_flag(
+            "console=ttyAMA0 asterion.linux_shell=1 asterion.linux_shell_test=1",
+            "asterion.device_smoke=1"
+        ));
+        assert!(!command_line_has_flag(
+            "asterion.device_smoke=10",
+            "asterion.device_smoke=1"
+        ));
+    }
+
+    #[test]
+    fn presentation_stall_watchdog_is_explicit_and_bounded() {
+        assert_eq!(
+            parse_presentation_stall_timeout("console=ttyAMA0").unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_presentation_stall_timeout(
+                "asterion.proton_game=1 asterion.presentation_stall_seconds=45"
+            )
+            .unwrap(),
+            Some(Duration::from_secs(45))
+        );
+        assert!(parse_presentation_stall_timeout("asterion.presentation_stall_seconds=0").is_err());
+        assert!(
+            parse_presentation_stall_timeout("asterion.presentation_stall_seconds=invalid")
+                .is_err()
+        );
+        assert!(
+            parse_presentation_stall_timeout(
+                "asterion.presentation_stall_seconds=30 asterion.presentation_stall_seconds=60"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn workload_poweroff_requires_success_and_never_accepts_reset() {
         assert!(accepts_workload_poweroff(0x8400_0008, true, true));
         assert!(!accepts_workload_poweroff(0x8400_0008, true, false));
@@ -1945,7 +2617,101 @@ mod tests {
 
     #[test]
     fn guest_ram_base_is_page_aligned() {
-        assert_eq!(GUEST_RAM_BASE % 16_384, 0);
+        assert_eq!(GUEST_RAM_BASE % HVF_IPA_GRANULE_BYTES as u64, 0);
+    }
+
+    #[test]
+    fn only_accepts_the_requested_4k_ipa_granule() {
+        assert!(validate_ipa_granule(HV_IPA_GRANULE_4KB).is_ok());
+        let error = validate_ipa_granule(1).unwrap_err();
+        assert!(error.to_string().contains("reported granule value 1"));
+    }
+
+    #[cfg(feature = "venus")]
+    #[test]
+    fn external_mapping_registry_accepts_4k_offsets_and_neighbours() {
+        let page = HVF_IPA_GRANULE_BYTES;
+        let mut mappings = ExternalMappings::default();
+        mappings
+            .insert(0xe_0000_1000, page, HV_MEMORY_READ | HV_MEMORY_WRITE)
+            .unwrap();
+        mappings
+            .insert(0xe_0000_2000, page, HV_MEMORY_READ | HV_MEMORY_WRITE)
+            .unwrap();
+
+        assert_eq!(mappings.0.len(), 2);
+        assert!(
+            mappings
+                .insert(0xe_0000_1800, page, HV_MEMORY_READ)
+                .unwrap_err()
+                .to_string()
+                .contains("4 KiB-aligned")
+        );
+        assert!(
+            mappings
+                .insert(0xe_0000_1000, page, HV_MEMORY_READ)
+                .unwrap_err()
+                .to_string()
+                .contains("overlaps")
+        );
+    }
+
+    #[cfg(feature = "venus")]
+    #[test]
+    fn external_mapping_registry_tracks_protection_unmap_and_remap() {
+        let page = HVF_IPA_GRANULE_BYTES;
+        let address = 0xe_0000_3000;
+        let mut mappings = ExternalMappings::default();
+        mappings
+            .insert(address, page, HV_MEMORY_READ | HV_MEMORY_WRITE)
+            .unwrap();
+        mappings.protect(address, page, HV_MEMORY_READ).unwrap();
+        assert_eq!(mappings.get(address, page).unwrap().flags, HV_MEMORY_READ);
+        assert!(
+            mappings
+                .remove(address, page * 2)
+                .unwrap_err()
+                .to_string()
+                .contains("length does not match")
+        );
+        assert_eq!(mappings.remove(address, page).unwrap().length, page);
+        mappings.insert(address, page, HV_MEMORY_READ).unwrap();
+        assert_eq!(mappings.take_all().len(), 1);
+        assert!(mappings.0.is_empty());
+    }
+
+    #[cfg(feature = "venus")]
+    #[test]
+    fn external_mapping_registry_rejects_overflow_and_invalid_permissions() {
+        let page = HVF_IPA_GRANULE_BYTES;
+        let mut mappings = ExternalMappings::default();
+        let last_page = u64::MAX - (page as u64 - 1);
+        assert!(
+            mappings
+                .insert(last_page, page, HV_MEMORY_READ)
+                .unwrap_err()
+                .to_string()
+                .contains("overflows")
+        );
+        mappings
+            .insert(0xe_0000_4000, page, HV_MEMORY_READ)
+            .unwrap();
+        assert!(
+            mappings
+                .protect(0xe_0000_4000, page, 0)
+                .unwrap_err()
+                .to_string()
+                .contains("non-empty")
+        );
+    }
+
+    #[test]
+    fn configures_4k_ipa_without_creating_a_vm() {
+        match VmConfig::create_4k_ipa() {
+            Ok(_config) => {}
+            Err(error) if error.to_string().contains("requires macOS 26.0 or later") => {}
+            Err(error) => panic!("4 KiB IPA configuration failed: {error:#}"),
+        }
     }
 
     #[test]

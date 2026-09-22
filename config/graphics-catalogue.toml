@@ -1,0 +1,122 @@
+schema_version = 1
+default_stack = "dxvk-moltenvk"
+
+# This is the single user-facing graphics catalogue.  It describes named,
+# complete paths rather than individual component versions.  The runtime
+# manifest records the exact pinned artifacts behind each entry.
+
+[options.drawable-count]
+label = "Drawable depth"
+description = "Number of Metal drawables held for presentation; two reduces queueing and three is the current default."
+kind = "integer"
+values = [2, 3]
+default = 3
+restart_required = true
+
+[options.graphics-debug]
+label = "Graphics diagnostics"
+description = "Record verbose Vulkan, Wine, and DXVK diagnostics for this run."
+kind = "boolean"
+default = false
+restart_required = true
+
+[[stacks]]
+id = "dxvk-moltenvk"
+label = "DXVK / Venus / MoltenVK"
+description = "Proton ARM64 + ARM64EC DXVK -> Venus -> patched MoltenVK -> Metal"
+status = "experimental"
+backend = "venus-molten-vk"
+translator = "dxvk"
+translator_label = "Proton ARM64 / ARM64EC DXVK"
+transport = "venus"
+transport_label = "Venus"
+host_target = "moltenvk"
+host_driver = "patched MoltenVK"
+graphics_profile = "dxvk-moltenvk"
+host_vulkan_lane = "moltenvk"
+options = ["drawable-count", "graphics-debug"]
+
+[[stacks]]
+id = "dxvk-kosmickrisp"
+label = "DXVK / Venus / KosmicKrisp"
+description = "Proton ARM64 + ARM64EC DXVK -> Venus -> KosmicKrisp -> Metal"
+status = "experimental"
+backend = "venus-kosmickrisp"
+translator = "dxvk"
+translator_label = "Proton ARM64 / ARM64EC DXVK"
+transport = "venus"
+transport_label = "Venus"
+host_target = "kosmickrisp"
+host_driver = "KosmicKrisp"
+graphics_profile = "dxvk-kosmickrisp"
+host_vulkan_lane = "kosmickrisp"
+options = ["drawable-count", "graphics-debug"]
+
+[[stacks]]
+id = "dxmt"
+label = "Neptune / DXMT"
+description = "Proton ARM64 + ARM64EC Neptune/DXMT -> Metal"
+status = "experimental"
+backend = "neptune-dxmt"
+translator = "dxmt"
+translator_label = "ARM64EC Neptune D3D10/11"
+transport = "neptune"
+transport_label = "Neptune"
+host_target = "dxmt"
+host_driver = "native ARM64 DXMT"
+graphics_profile = "dxmt"
+# The host Vulkan bundle is still recorded as a runtime artifact for the
+# shared host process.  DXMT itself is not presented as a Vulkan host choice.
+host_vulkan_lane = "moltenvk"
+options = ["drawable-count", "graphics-debug"]
+
+[[stacks]]
+id = "wined3d-gl"
+label = "WineD3D / VirGL / ANGLE"
+description = "Proton ARM64 + WineD3D -> VirGL -> ANGLE -> Metal"
+status = "diagnostic"
+backend = "virgl-angle"
+translator = "wined3d"
+translator_label = "WineD3D OpenGL"
+transport = "virgl"
+transport_label = "VirGL"
+host_target = "angle"
+host_driver = "ANGLE Metal"
+graphics_profile = "wined3d-gl"
+host_vulkan_lane = "moltenvk"
+options = ["drawable-count", "graphics-debug"]
+
+[[stacks]]
+id = "wined3d-llvmpipe"
+label = "WineD3D / LLVMpipe"
+description = "Proton ARM64 + WineD3D -> LLVMpipe CPU diagnostic renderer -> basic scanout"
+status = "diagnostic"
+backend = "llvmpipe"
+translator = "wined3d"
+translator_label = "WineD3D OpenGL"
+transport = "mesa-software"
+transport_label = "LLVMpipe CPU renderer"
+host_target = "cpu-diagnostic"
+host_driver = "2D presentation only"
+graphics_profile = "wined3d-llvmpipe"
+# The VMM still owns the normal macOS presentation process. This lane is not
+# used by guest LLVMpipe; it only prevents a second host process model.
+host_vulkan_lane = "moltenvk"
+options = ["graphics-debug"]
+
+[[stacks]]
+id = "dxvk-lavapipe"
+label = "DXVK / Lavapipe"
+description = "Proton ARM64 + ARM64EC DXVK -> Lavapipe CPU diagnostic Vulkan renderer"
+status = "diagnostic"
+backend = "lavapipe"
+translator = "dxvk"
+translator_label = "Proton ARM64 / ARM64EC DXVK"
+transport = "mesa-software"
+transport_label = "Lavapipe CPU Vulkan"
+host_target = "cpu-diagnostic"
+host_driver = "2D presentation only"
+graphics_profile = "vulkan-software"
+# See the corresponding note on WineD3D / LLVMpipe above.
+host_vulkan_lane = "moltenvk"
+options = ["graphics-debug"]

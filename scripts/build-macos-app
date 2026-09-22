@@ -1,0 +1,223 @@
+#!/bin/sh
+# Build a self-contained, ARM64-only Asterion.app from pinned local artifacts.
+# The generated bundle uses an immutable guest seed. It never reads, copies, or
+# replaces a user's live game disk.
+set -eu
+
+project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+destination=${1:-"$project_dir/build/bundles/Asterion.app"}
+identity=${ASTERION_CODESIGN_IDENTITY:--}
+test_application_support_root=${ASTERION_TEST_APPLICATION_SUPPORT_ROOT:-}
+virgl_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
+kernel="$project_dir/build/boot/linux-6.18.52-4k/Image"
+initrd="$project_dir/build/boot/alpine-3.24.2/initramfs-asterion"
+seed="$project_dir/build/guest/runtime-root.ext4"
+
+for command in cargo codesign cp ditto file find install_name_tool lipo mkdir mktemp mv otool rm sed sort awk; do
+    command -v "$command" >/dev/null 2>&1 || {
+        printf '%s\n' "missing required build command: $command" >&2
+        exit 1
+    }
+done
+test ! -e "$destination" || {
+    printf '%s\n' "refusing to overwrite existing app bundle: $destination" >&2
+    exit 1
+}
+if test -n "$test_application_support_root" && test "${test_application_support_root#/}" = "$test_application_support_root"; then
+    printf '%s\n' 'ASTERION_TEST_APPLICATION_SUPPORT_ROOT must be an absolute path' >&2
+    exit 1
+fi
+
+for artifact in \
+    "$project_dir/config/macos/Asterion-Info.plist" \
+    "$project_dir/config/macos/AsterionVMMService-Info.plist" \
+    "$project_dir/config/graphics-catalogue.toml" \
+    "$project_dir/config/asterion-vmm.entitlements" \
+    "$virgl_dir/server/virgl_render_server" \
+    "$virgl_dir/src/libvirglrenderer.1.dylib" \
+    "$project_dir/build/runtime/epoxy-angle/lib/libepoxy.0.dylib" \
+    "$project_dir/build/runtime/angle/lib/EGL.framework/Versions/A/EGL" \
+    "$project_dir/build/runtime/angle/lib/GLESv2.framework/Versions/A/GLESv2" \
+    "$project_dir/build/runtime/moltenvk/libMoltenVK.dylib" \
+    "$project_dir/build/runtime/dxmt/lib/libdxmt-native.dylib" \
+    "$project_dir/build/runtime/kosmickrisp/lib/libvulkan_kosmickrisp.dylib" \
+    "$project_dir/build/runtime/kosmickrisp/lib/libSPIRV-Tools.dylib" \
+    "$project_dir/build/runtime/kosmickrisp/loader/lib/libvulkan.1.dylib" \
+    "$project_dir/build/runtime/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
+    "$kernel" "$initrd" "$seed"; do
+    test -s "$artifact" || {
+        printf '%s\n' "missing pinned bundle artifact: $artifact" >&2
+        exit 1
+    }
+done
+
+ASTERION_VIRGL_LIB_DIR="$virgl_dir/src" \
+    cargo build --release -p asterion-app -p asterion-vmm -p asterion-xpc --features asterion-vmm/venus
+
+app_binary="$project_dir/target/release/Asterion"
+vmm_binary="$project_dir/target/release/asterion-vmm"
+vmm_service_binary="$project_dir/target/release/asterion-vmm-service"
+test -x "$app_binary" && test -x "$vmm_binary" && test -x "$vmm_service_binary" || {
+    printf '%s\n' 'release build did not produce Asterion, asterion-vmm, and the VMM XPC service' >&2
+    exit 1
+}
+
+mkdir -p "$(dirname -- "$destination")"
+temporary=$(mktemp -d "$(dirname -- "$destination")/.asterion-app.XXXXXX")
+cleanup() { rm -rf "$temporary"; }
+trap cleanup EXIT HUP INT TERM
+bundle="$temporary/Asterion.app"
+contents="$bundle/Contents"
+macos="$contents/MacOS"
+frameworks="$contents/Frameworks"
+resources="$contents/Resources"
+runtime="$resources/runtime"
+xpc_services="$contents/XPCServices"
+vmm_service_bundle="$xpc_services/AsterionVMMService.xpc"
+mkdir -p "$macos" "$frameworks" "$runtime/kernel" "$runtime/initrd" "$runtime/guest-seed" "$resources/config" \
+    "$resources/kosmickrisp/icd.d" \
+    "$vmm_service_bundle/Contents/MacOS"
+
+cp "$project_dir/config/macos/Asterion-Info.plist" "$contents/Info.plist"
+if test -n "$test_application_support_root"; then
+    /usr/libexec/PlistBuddy -c "Add :AsterionTestApplicationSupportRoot string $test_application_support_root" "$contents/Info.plist"
+fi
+cp "$app_binary" "$macos/Asterion"
+cp "$vmm_binary" "$macos/asterion-vmm"
+cp "$virgl_dir/server/virgl_render_server" "$macos/virgl_render_server"
+cp "$project_dir/config/macos/AsterionVMMService-Info.plist" "$vmm_service_bundle/Contents/Info.plist"
+cp "$vmm_service_binary" "$vmm_service_bundle/Contents/MacOS/asterion-vmm-service"
+ditto "$project_dir/build/runtime/angle/lib/EGL.framework" "$frameworks/EGL.framework"
+ditto "$project_dir/build/runtime/angle/lib/GLESv2.framework" "$frameworks/GLESv2.framework"
+ln -s 'EGL.framework/Versions/Current/EGL' "$frameworks/libEGL.dylib"
+ln -s 'GLESv2.framework/Versions/Current/GLESv2' "$frameworks/libGLESv2.dylib"
+cp "$project_dir/config/graphics-catalogue.toml" "$resources/config/graphics-catalogue.toml"
+cp "$project_dir/build/runtime/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
+    "$resources/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json"
+# The staged manifest names its neighboring build-tree library. In a signed
+# bundle it must name the relocated Frameworks copy, without an absolute path
+# or an opportunity to fall back to MoltenVK.
+sed -i '' 's|"../lib/libvulkan_kosmickrisp.dylib"|"../../../Frameworks/libvulkan_kosmickrisp.dylib"|' \
+    "$resources/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json"
+grep -Fq '"../../../Frameworks/libvulkan_kosmickrisp.dylib"' \
+    "$resources/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json" || {
+    printf '%s\n' 'KosmicKrisp ICD manifest was not relocated for the bundle' >&2
+    exit 1
+}
+cp "$kernel" "$runtime/kernel/Image"
+cp "$initrd" "$runtime/initrd/initramfs-asterion"
+cp -c "$seed" "$runtime/guest-seed/runtime-root.ext4" 2>/dev/null || cp "$seed" "$runtime/guest-seed/runtime-root.ext4"
+
+# Each line maps every observed install name to its one bundle-relative name.
+# The closure is restricted to explicit project artifacts and Homebrew paths;
+# any other non-system absolute dependency is a packaging error.
+aliases="$temporary/dependency-aliases"
+copied="$temporary/copied-libraries"
+: > "$aliases"
+: > "$copied"
+copy_library() {
+    source=$1
+    test -f "$source" || { printf '%s\n' "missing dynamic library: $source" >&2; exit 1; }
+    name=$(basename -- "$source")
+    target="$frameworks/$name"
+    test -e "$target" && return
+    cp -L "$source" "$target"
+    printf '%s\n' "$target" >> "$copied"
+    printf '%s|@rpath/%s\n' "$source" "$name" >> "$aliases"
+    install_id=$(/usr/bin/otool -D "$source" 2>/dev/null | /usr/bin/sed -n '2p' || true)
+    if test -n "$install_id"; then
+        printf '%s|@rpath/%s\n' "$install_id" "$name" >> "$aliases"
+        install_name_tool -id "@rpath/$name" "$target"
+    fi
+}
+for source in \
+    "$virgl_dir/src/libvirglrenderer.1.dylib" \
+    "$project_dir/build/runtime/epoxy-angle/lib/libepoxy.0.dylib" \
+    "$project_dir/build/runtime/moltenvk/libMoltenVK.dylib" \
+    "$project_dir/build/runtime/dxmt/lib/libdxmt-native.dylib" \
+    "$project_dir/build/runtime/kosmickrisp/lib/libvulkan_kosmickrisp.dylib" \
+    "$project_dir/build/runtime/kosmickrisp/lib/libSPIRV-Tools.dylib" \
+    "$project_dir/build/runtime/kosmickrisp/loader/lib/libvulkan.1.dylib"; do
+    copy_library "$source"
+done
+
+changed=1
+while test "$changed" = 1; do
+    changed=0
+    for inspected in "$macos/Asterion" "$macos/asterion-vmm" "$macos/virgl_render_server" "$frameworks"/*.dylib; do
+        test -f "$inspected" || continue
+        dependencies=$(/usr/bin/otool -L "$inspected" | /usr/bin/sed '1d' | /usr/bin/awk '{print $1}')
+        for dependency in $dependencies; do
+            case "$dependency" in
+                /opt/homebrew/*)
+                    name=$(basename -- "$dependency")
+                    if test ! -e "$frameworks/$name"; then
+                        copy_library "$dependency"
+                        changed=1
+                    fi
+                    ;;
+                /usr/local/*|/Library/*|"$project_dir"/*)
+                    printf '%s\n' "unrelocatable host dependency in $inspected: $dependency" >&2
+                    exit 1
+                    ;;
+            esac
+        done
+    done
+done
+
+find -L "$contents" -type f -print | while IFS= read -r artifact; do
+    /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
+    while IFS='|' read -r old new; do
+        test -n "$old" || continue
+        if /usr/bin/otool -L "$artifact" | /usr/bin/awk '{print $1}' | /usr/bin/grep -Fx "$old" >/dev/null 2>&1; then
+            install_name_tool -change "$old" "$new" "$artifact"
+        fi
+    done < "$aliases"
+done
+
+add_rpath() {
+    artifact=$1
+    rpath=$2
+    if ! /usr/bin/otool -l "$artifact" | /usr/bin/awk '
+        /LC_RPATH/ { seen=1; next }
+        seen && /path / { if ($2 == target) found=1; seen=0 }
+        END { exit(found ? 0 : 1) }
+    ' target="$rpath"; then
+        install_name_tool -add_rpath "$rpath" "$artifact"
+    fi
+}
+for artifact in "$macos/Asterion" "$macos/asterion-vmm" "$macos/virgl_render_server"; do
+    add_rpath "$artifact" '@executable_path/../Frameworks'
+done
+for artifact in "$frameworks"/*.dylib; do
+    test -f "$artifact" || continue
+    add_rpath "$artifact" '@loader_path'
+done
+
+# A checkout rpath would make a seemingly valid bundle depend on its build
+# machine. Delete it after adding the stable bundle rpath.
+for artifact in "$macos/Asterion" "$macos/asterion-vmm"; do
+    /usr/bin/otool -l "$artifact" | /usr/bin/awk '
+        /LC_RPATH/ { seen=1; next }
+        seen && /path / { print $2; seen=0 }
+    ' | while IFS= read -r rpath; do
+        case "$rpath" in "$project_dir"/*) install_name_tool -delete_rpath "$rpath" "$artifact" ;; esac
+    done
+done
+
+cargo run --release -p asterion-cli -- host audit "$contents"
+find -L "$contents" -type f -print | while IFS= read -r artifact; do
+    /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
+    if test "$artifact" = "$macos/asterion-vmm"; then
+        codesign --force --sign "$identity" --entitlements "$project_dir/config/asterion-vmm.entitlements" "$artifact" >/dev/null
+    else
+        codesign --force --sign "$identity" "$artifact" >/dev/null
+    fi
+done
+codesign --force --sign "$identity" "$vmm_service_bundle" >/dev/null
+codesign --force --sign "$identity" "$bundle" >/dev/null
+codesign --verify --strict --verbose=2 "$bundle"
+mv "$bundle" "$destination"
+trap - EXIT HUP INT TERM
+rm -rf "$temporary"
+printf '%s\n' "created ARM64-only app bundle: $destination"

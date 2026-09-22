@@ -98,10 +98,20 @@ fn evaluate(candidate: &BackendCandidate, capabilities: &RuntimeCapabilities) ->
         return rejected(candidate, "backend is installed but unavailable");
     }
 
+    if let Some(translator) = candidate.translator
+        && !observed.translators.contains(&translator)
+    {
+        return rejected(
+            candidate,
+            &format!("backend does not report API translator {translator}"),
+        );
+    }
+
     let requirements = &candidate.requirements;
     let needs_vulkan = requirements.minimum_vulkan_api.is_some()
         || !requirements.vulkan_features.is_empty()
-        || !requirements.vulkan_extensions.is_empty();
+        || !requirements.vulkan_extensions.is_empty()
+        || !requirements.minimum_vulkan_limits.is_empty();
     if needs_vulkan && observed.vulkan.is_none() {
         return rejected(
             candidate,
@@ -128,6 +138,10 @@ fn evaluate(candidate: &BackendCandidate, capabilities: &RuntimeCapabilities) ->
             "Vulkan extension",
             &requirements.vulkan_extensions,
             &vulkan.extensions,
+        ));
+        reasons.extend(missing_or_insufficient_limits(
+            &requirements.minimum_vulkan_limits,
+            &vulkan.limits,
         ));
     }
     reasons.extend(missing(
@@ -164,11 +178,29 @@ fn missing(kind: &str, required: &[String], observed: &[String]) -> Vec<String> 
         .collect()
 }
 
+fn missing_or_insufficient_limits(
+    required: &std::collections::BTreeMap<String, u64>,
+    observed: &std::collections::BTreeMap<String, u64>,
+) -> Vec<String> {
+    required
+        .iter()
+        .filter_map(|(name, minimum)| match observed.get(name) {
+            Some(observed) if observed >= minimum => None,
+            Some(observed) => Some(format!(
+                "Vulkan limit {name} requires at least {minimum}; observed {observed}"
+            )),
+            None => Some(format!(
+                "missing Vulkan limit {name} (requires at least {minimum})"
+            )),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        BackendCapabilities, BackendRequirements, GameIdentity, LaunchConfiguration,
+        ApiTranslator, BackendCapabilities, BackendRequirements, GameIdentity, LaunchConfiguration,
         RuntimeConfiguration, ValidationPlan, VulkanCapabilities, VulkanVersion,
     };
     use std::collections::BTreeMap;
@@ -193,6 +225,7 @@ mod tests {
                 BackendCandidate {
                     backend: GraphicsBackend::NeptuneDxmt,
                     status: CandidateStatus::Testing,
+                    translator: Some(ApiTranslator::Dxmt),
                     requirements: BackendRequirements {
                         backend_features: vec!["d3d11".to_owned()],
                         ..BackendRequirements::default()
@@ -201,6 +234,7 @@ mod tests {
                 BackendCandidate {
                     backend: GraphicsBackend::VenusMoltenVk,
                     status: CandidateStatus::Supported,
+                    translator: Some(ApiTranslator::Dxvk),
                     requirements: BackendRequirements {
                         minimum_vulkan_api: Some(VulkanVersion::new(1, 3, 0)),
                         vulkan_features: vec!["timelineSemaphore".to_owned()],
@@ -229,6 +263,7 @@ mod tests {
                     BackendCapabilities {
                         available: true,
                         implementation_version: None,
+                        translators: vec![ApiTranslator::Dxmt],
                         vulkan: None,
                         features: vec!["d3d11".to_owned()],
                         diagnostics: Vec::new(),
@@ -239,6 +274,7 @@ mod tests {
                     BackendCapabilities {
                         available: true,
                         implementation_version: None,
+                        translators: vec![ApiTranslator::Dxvk],
                         vulkan: Some(VulkanCapabilities {
                             api_version: VulkanVersion::new(1, 3, 0),
                             device_name: None,
@@ -247,6 +283,10 @@ mod tests {
                             driver_info: None,
                             features: vec!["timelineSemaphore".to_owned()],
                             extensions: Vec::new(),
+                            limits: BTreeMap::from([(
+                                "maxPerStageDescriptorSamplers".to_owned(),
+                                16,
+                            )]),
                         }),
                         features: Vec::new(),
                         diagnostics: Vec::new(),
@@ -287,5 +327,119 @@ mod tests {
         let report = select_backend(&profile(), &capabilities);
         assert_eq!(report.selected, None);
         assert!(report.decisions[0].reasons[0].contains("runtime bundle"));
+    }
+
+    #[test]
+    fn refuses_an_unreported_planned_backend() {
+        let mut profile = profile();
+        profile.graphics = vec![BackendCandidate {
+            backend: GraphicsBackend::VenusKosmicKrisp,
+            status: CandidateStatus::Experimental,
+            translator: Some(ApiTranslator::Dxvk),
+            requirements: BackendRequirements::default(),
+        }];
+
+        let report = select_backend(&profile, &capabilities());
+        assert_eq!(report.selected, None);
+        assert_eq!(
+            report.decisions[0].reasons,
+            ["backend was not reported by the capability probe"]
+        );
+    }
+
+    #[test]
+    fn refuses_an_unavailable_planned_backend_before_selecting_a_fallback() {
+        let mut profile = profile();
+        profile.graphics = vec![BackendCandidate {
+            backend: GraphicsBackend::VenusKosmicKrisp,
+            status: CandidateStatus::Experimental,
+            translator: Some(ApiTranslator::Dxvk),
+            requirements: BackendRequirements::default(),
+        }];
+        let mut capabilities = capabilities();
+        capabilities.backends.insert(
+            GraphicsBackend::VenusKosmicKrisp,
+            BackendCapabilities {
+                available: false,
+                implementation_version: Some("not-installed".to_owned()),
+                translators: vec![ApiTranslator::Dxvk],
+                vulkan: None,
+                features: Vec::new(),
+                diagnostics: vec!["KosmicKrisp is not installed".to_owned()],
+            },
+        );
+
+        let report = select_backend(&profile, &capabilities);
+        assert_eq!(report.selected, None);
+        assert_eq!(
+            report.decisions[0].reasons,
+            ["backend is installed but unavailable"]
+        );
+    }
+
+    #[test]
+    fn refuses_a_translator_not_verified_for_the_backend() {
+        let mut profile = profile();
+        profile.graphics = vec![BackendCandidate {
+            backend: GraphicsBackend::VenusMoltenVk,
+            status: CandidateStatus::Testing,
+            translator: Some(ApiTranslator::Vkd3dProton),
+            requirements: BackendRequirements::default(),
+        }];
+
+        let report = select_backend(&profile, &capabilities());
+        assert_eq!(report.selected, None);
+        assert_eq!(
+            report.decisions[0].reasons,
+            ["backend does not report API translator vkd3d-proton"]
+        );
+    }
+
+    #[test]
+    fn rejects_a_vulkan_lane_below_a_title_limit() {
+        let mut profile = profile();
+        profile.graphics = vec![BackendCandidate {
+            backend: GraphicsBackend::VenusMoltenVk,
+            status: CandidateStatus::Testing,
+            translator: Some(ApiTranslator::Dxvk),
+            requirements: BackendRequirements {
+                minimum_vulkan_limits: BTreeMap::from([(
+                    "maxPerStageDescriptorSamplers".to_owned(),
+                    17,
+                )]),
+                ..BackendRequirements::default()
+            },
+        }];
+
+        let report = select_backend(&profile, &capabilities());
+        assert_eq!(report.selected, None);
+        assert_eq!(
+            report.decisions[0].reasons,
+            ["Vulkan limit maxPerStageDescriptorSamplers requires at least 17; observed 16"]
+        );
+    }
+
+    #[test]
+    fn rejects_a_vulkan_lane_when_a_declared_limit_was_not_probed() {
+        let mut profile = profile();
+        profile.graphics = vec![BackendCandidate {
+            backend: GraphicsBackend::VenusMoltenVk,
+            status: CandidateStatus::Testing,
+            translator: Some(ApiTranslator::Dxvk),
+            requirements: BackendRequirements {
+                minimum_vulkan_limits: BTreeMap::from([(
+                    "maxDescriptorSetStorageBuffers".to_owned(),
+                    1,
+                )]),
+                ..BackendRequirements::default()
+            },
+        }];
+
+        let report = select_backend(&profile, &capabilities());
+        assert_eq!(report.selected, None);
+        assert_eq!(
+            report.decisions[0].reasons,
+            ["missing Vulkan limit maxDescriptorSetStorageBuffers (requires at least 1)"]
+        );
     }
 }

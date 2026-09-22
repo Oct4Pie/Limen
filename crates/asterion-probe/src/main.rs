@@ -1,18 +1,30 @@
 use anyhow::{Context, Result, bail};
 use asterion_core::{
     BackendCapabilities, BackendInstall, FexCapabilities, GraphicsBackend, GuestCapabilities,
-    RuntimeArtifact, RuntimeCapabilities, RuntimeManifest, VulkanCapabilities, VulkanVersion,
+    RuntimeArtifact, RuntimeCapabilities, RuntimeManifest, RuntimeManifestSignature,
+    VulkanCapabilities, VulkanVersion, decode_manifest_public_key,
 };
 use clap::{Parser, ValueEnum};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read},
     path::Path,
     process::Command,
 };
+
+// Capability reporting runs before the desktop or a Proton launcher has
+// selected a driver. Pin the normal probe to the same Venus ICD that each
+// Vulkan-backed graphics profile selects at launch; relying on inherited
+// service environment made the settings UI report a working path unavailable.
+const VENUS_ICD: &str = "/usr/share/vulkan/icd.d/virtio_icd.json";
+const LAVAPIPE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
+
+mod runtime_manifest_trust {
+    include!(concat!(env!("OUT_DIR"), "/runtime_manifest_trust.rs"));
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -27,6 +39,10 @@ struct Cli {
         default_value = "/usr/local/share/asterion/runtime-manifest.toml"
     )]
     manifest: std::path::PathBuf,
+    /// Detached signature over the exact runtime-manifest bytes. Defaults to
+    /// the manifest path with `.sig` appended to its extension.
+    #[arg(long)]
+    manifest_signature: Option<std::path::PathBuf>,
     /// Output encoding.
     #[arg(long, value_enum, default_value_t = OutputFormat::Toml)]
     format: OutputFormat,
@@ -44,9 +60,16 @@ fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
-    let source = fs::read_to_string(&cli.manifest)
+    let source = fs::read(&cli.manifest)
         .with_context(|| format!("failed to read {}", cli.manifest.display()))?;
-    let manifest = RuntimeManifest::from_toml(&source)
+    let signature_path = cli
+        .manifest_signature
+        .unwrap_or_else(|| cli.manifest.with_extension("toml.sig"));
+    let signature_source = fs::read_to_string(&signature_path)
+        .with_context(|| format!("failed to read {}", signature_path.display()))?;
+    verify_runtime_manifest_signature(&source, &signature_source)?;
+    let source = std::str::from_utf8(&source).context("runtime manifest is not valid UTF-8")?;
+    let manifest = RuntimeManifest::from_toml(source)
         .with_context(|| format!("invalid runtime manifest {}", cli.manifest.display()))?;
     let capabilities = probe(&manifest);
 
@@ -55,6 +78,34 @@ fn main() -> Result<()> {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&capabilities)?),
     }
     Ok(())
+}
+
+/// Reject a missing, malformed, wrong-key, or changed manifest before TOML
+/// parsing or artifact probing. The public key is compiled into this binary;
+/// a mutable guest filesystem cannot replace the trust anchor by changing a
+/// sibling key file.
+fn verify_runtime_manifest_signature(manifest: &[u8], signature_source: &str) -> Result<()> {
+    verify_runtime_manifest_signature_with_trust(
+        manifest,
+        signature_source,
+        runtime_manifest_trust::RUNTIME_MANIFEST_KEY_ID,
+        runtime_manifest_trust::RUNTIME_MANIFEST_PUBLIC_KEY,
+    )
+}
+
+fn verify_runtime_manifest_signature_with_trust(
+    manifest: &[u8],
+    signature_source: &str,
+    key_id: &str,
+    public_key_source: &str,
+) -> Result<()> {
+    let signature = RuntimeManifestSignature::from_toml(signature_source)
+        .context("invalid runtime-manifest signature")?;
+    let key = decode_manifest_public_key(public_key_source)
+        .context("invalid embedded runtime-manifest public key")?;
+    signature
+        .verify(manifest, key_id, &key)
+        .context("runtime-manifest signature verification failed")
 }
 
 fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
@@ -92,27 +143,56 @@ fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
         diagnostics: diagnostics.clone(),
     };
 
-    let vulkan = probe_vulkan();
+    // The normal probe reports the guest's Venus route. Lavapipe is a separate
+    // CPU diagnostic device and must be probed with its own ICD; treating a
+    // healthy Venus result as evidence for Lavapipe would make the diagnostic
+    // selection lie about what will actually load.
+    let vulkan = probe_vulkan(Path::new(VENUS_ICD));
+    let lavapipe_vulkan = manifest
+        .backends
+        .contains_key(&GraphicsBackend::Lavapipe)
+        .then(|| probe_vulkan(Path::new(LAVAPIPE_ICD)));
     let backends = manifest
         .backends
         .iter()
         .map(|(backend, install)| {
-            let capabilities = match backend {
-                GraphicsBackend::NeptuneDxmt => probe_installed_backend(install, None),
-                GraphicsBackend::VenusMoltenVk => {
-                    let hardware_device = vulkan.as_ref().is_ok_and(|capabilities| {
-                        capabilities.device_type.as_deref() != Some("VK_PHYSICAL_DEVICE_TYPE_CPU")
-                    });
-                    let mut probed = probe_installed_backend(install, vulkan.clone().ok());
-                    if hardware_device {
-                        probed.features.push("hardware-device".to_owned());
-                    }
-                    if let Err(diagnostic) = &vulkan {
-                        probed.available = false;
-                        probed.diagnostics.push(diagnostic.clone());
-                    }
-                    probed
+            let capabilities = if backend_uses_vulkan(*backend) {
+                let selected_vulkan = if *backend == GraphicsBackend::Lavapipe {
+                    lavapipe_vulkan
+                        .as_ref()
+                        .expect("Lavapipe probe exists when its backend is declared")
+                } else {
+                    &vulkan
+                };
+                let hardware_device = selected_vulkan.as_ref().is_ok_and(|capabilities| {
+                    capabilities.device_type.as_deref() != Some("VK_PHYSICAL_DEVICE_TYPE_CPU")
+                });
+                let mut probed = probe_installed_backend(install, selected_vulkan.clone().ok());
+                if hardware_device {
+                    probed.features.push("hardware-device".to_owned());
                 }
+                if *backend == GraphicsBackend::Lavapipe
+                    && selected_vulkan
+                        .as_ref()
+                        .is_ok_and(|capabilities| !is_cpu_vulkan_device(capabilities))
+                {
+                    probed.available = false;
+                    probed.diagnostics.push(format!(
+                        "Lavapipe probe selected a non-CPU Vulkan device: {}",
+                        selected_vulkan
+                            .as_ref()
+                            .ok()
+                            .and_then(|capabilities| capabilities.device_type.as_deref())
+                            .unwrap_or("unknown")
+                    ));
+                }
+                if let Err(diagnostic) = selected_vulkan {
+                    probed.available = false;
+                    probed.diagnostics.push(diagnostic.clone());
+                }
+                probed
+            } else {
+                probe_installed_backend(install, None)
             };
             (*backend, capabilities)
         })
@@ -134,10 +214,29 @@ fn probe_installed_backend(
     BackendCapabilities {
         available: diagnostics.is_empty(),
         implementation_version: Some(install.implementation_version.clone()),
+        translators: install.translators.clone(),
         vulkan,
         features: install.features.clone(),
         diagnostics,
     }
+}
+
+/// These lanes need a guest-visible Vulkan feature/extension probe. The probe
+/// still does not infer that a host ICD was selected: that comes from the
+/// launch record and the backend's verified artifacts.
+fn backend_uses_vulkan(backend: GraphicsBackend) -> bool {
+    matches!(
+        backend,
+        GraphicsBackend::VenusMoltenVk
+            | GraphicsBackend::VenusKosmicKrisp
+            | GraphicsBackend::ZinkVenusMoltenVk
+            | GraphicsBackend::ZinkVenusKosmicKrisp
+            | GraphicsBackend::Lavapipe
+    )
+}
+
+fn is_cpu_vulkan_device(capabilities: &VulkanCapabilities) -> bool {
+    capabilities.device_type.as_deref() == Some("VK_PHYSICAL_DEVICE_TYPE_CPU")
 }
 
 fn verify_artifacts(artifacts: &[RuntimeArtifact]) -> Vec<String> {
@@ -187,14 +286,18 @@ fn probe_fex() -> Option<FexCapabilities> {
     })
 }
 
-fn probe_vulkan() -> Result<VulkanCapabilities, String> {
+fn probe_vulkan(driver_files: &Path) -> Result<VulkanCapabilities, String> {
     let directory =
         tempfile::tempdir().map_err(|error| format!("cannot create probe directory: {error}"))?;
     let output_path = directory.path().join("vulkan-profile.json");
-    let output = Command::new("vulkaninfo")
-        .arg("--json=0")
-        .arg("--output")
-        .arg(&output_path)
+    let mut command = Command::new("vulkaninfo");
+    // `--json` selects the first device and writes a Vulkan Profiles document.
+    // Do not use the GPU-index form here: the guest has one expected device,
+    // and the current Vulkan-Tools build emitted malformed JSON for `--json=0`
+    // on that path even though the Venus device itself initialized correctly.
+    command.arg("--json").arg("--output").arg(&output_path);
+    command.env("VK_DRIVER_FILES", driver_files);
+    let output = command
         .output()
         .map_err(|error| format!("cannot execute vulkaninfo: {error}"))?;
     if !output.status.success() {
@@ -209,8 +312,16 @@ fn probe_vulkan() -> Result<VulkanCapabilities, String> {
 }
 
 fn parse_vulkan_profile(source: &str) -> Result<VulkanCapabilities, String> {
-    let document: Value = serde_json::from_str(source)
-        .map_err(|error| format!("invalid Vulkan Profiles JSON: {error}"))?;
+    let document: Value = match serde_json::from_str(source) {
+        Ok(document) => document,
+        Err(error) => {
+            let Some(repaired) = remove_malformed_layered_api_field(source) else {
+                return Err(vulkan_json_parse_diagnostic(source, error));
+            };
+            serde_json::from_str(&repaired)
+                .map_err(|_| vulkan_json_parse_diagnostic(source, error))?
+        }
+    };
     let device = document
         .pointer("/capabilities/device")
         .ok_or_else(|| "Vulkan profile has no capabilities.device object".to_owned())?;
@@ -232,6 +343,10 @@ fn parse_vulkan_profile(source: &str) -> Result<VulkanCapabilities, String> {
         .get("extensions")
         .and_then(Value::as_object)
         .map_or_else(Vec::new, |extensions| extensions.keys().cloned().collect());
+    let limits = properties
+        .get("limits")
+        .and_then(Value::as_object)
+        .map_or_else(BTreeMap::new, numeric_limits);
 
     let driver = device.pointer("/properties/VkPhysicalDeviceDriverProperties");
     Ok(VulkanCapabilities {
@@ -242,7 +357,86 @@ fn parse_vulkan_profile(source: &str) -> Result<VulkanCapabilities, String> {
         driver_info: driver.and_then(|value| string_property(value, "driverInfo")),
         features: features.into_iter().collect(),
         extensions,
+        limits,
     })
+}
+
+/// Work around the current Vulkan-Tools profile generator emitting
+/// `pLayeredApis` as `[ "0": { ... } ]` instead of a valid JSON array. The
+/// field is optional, and Asterion neither selects nor qualifies a backend
+/// from it. This runs only after strict parsing has failed and removes exactly
+/// that one balanced array; all other malformed profile data remains rejected.
+fn remove_malformed_layered_api_field(source: &str) -> Option<String> {
+    const FIELD_PREFIX: &str = "\"pLayeredApis\": [";
+
+    let field_start = source.find(FIELD_PREFIX)?;
+    let array_start = field_start + FIELD_PREFIX.len() - 1;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut array_end = None;
+
+    for (offset, byte) in source.as_bytes()[array_start..].iter().copied().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' => depth += 1,
+            b']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    array_end = Some(array_start + offset + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let array_end = array_end?;
+    let mut repaired = source.to_owned();
+    repaired.replace_range(field_start..array_end, "\"pLayeredApis\": []");
+    Some(repaired)
+}
+
+fn vulkan_json_parse_diagnostic(source: &str, error: serde_json::Error) -> String {
+    let line_number = error.line();
+    let excerpt = source
+        .lines()
+        .skip(line_number.saturating_sub(3))
+        .take(5)
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let excerpt = if excerpt.is_empty() {
+        "<line unavailable>".to_owned()
+    } else {
+        excerpt.chars().take(180).collect()
+    };
+    format!(
+        "invalid Vulkan Profiles JSON at line {} column {}: {excerpt}",
+        line_number,
+        error.column()
+    )
+}
+
+/// Retain only scalar, non-negative limits. Vulkan Profiles also contains
+/// booleans, masks, floats and fixed-size arrays under `limits`; those do not
+/// have a sound generic lower-bound comparison and must instead be checked by
+/// their API-specific feature/workload gate.
+fn numeric_limits(limits: &serde_json::Map<String, Value>) -> BTreeMap<String, u64> {
+    limits
+        .iter()
+        .filter_map(|(name, value)| value.as_u64().map(|value| (name.clone(), value)))
+        .collect()
 }
 
 fn collect_true_features(value: &Value, features: &mut BTreeSet<String>) {
@@ -311,6 +505,8 @@ fn read_trimmed(path: impl AsRef<Path>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use asterion_core::encode_manifest_public_key;
+    use ed25519_dalek::SigningKey;
 
     #[test]
     fn parses_vulkan_profiles_json() {
@@ -324,10 +520,15 @@ mod tests {
               }
             },
             "properties": {
-              "VkPhysicalDeviceProperties": {
-                "apiVersion": 4206592,
-                "deviceName": "Virtio GPU",
-                "deviceType": "VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU"
+                "VkPhysicalDeviceProperties": {
+                    "apiVersion": 4206592,
+                    "deviceName": "Virtio GPU",
+                    "deviceType": "VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU",
+                    "limits": {
+                      "maxPerStageDescriptorSamplers": 32,
+                      "maxSamplerLodBias": 16.0,
+                      "maxComputeWorkGroupSize": [256, 256, 64]
+                    }
               },
               "VkPhysicalDeviceDriverProperties": {
                 "driverName": "venus",
@@ -340,7 +541,39 @@ mod tests {
         assert_eq!(capabilities.api_version, VulkanVersion::new(1, 3, 0));
         assert_eq!(capabilities.features, ["timelineSemaphore"]);
         assert_eq!(capabilities.extensions, ["VK_EXT_robustness2"]);
+        assert_eq!(
+            capabilities.limits.get("maxPerStageDescriptorSamplers"),
+            Some(&32)
+        );
+        assert!(!capabilities.limits.contains_key("maxSamplerLodBias"));
+        assert!(!capabilities.limits.contains_key("maxComputeWorkGroupSize"));
         assert_eq!(capabilities.driver_name.as_deref(), Some("venus"));
+        assert!(!is_cpu_vulkan_device(&capabilities));
+
+        let cpu_capabilities = VulkanCapabilities {
+            device_type: Some("VK_PHYSICAL_DEVICE_TYPE_CPU".to_owned()),
+            ..capabilities
+        };
+        assert!(is_cpu_vulkan_device(&cpu_capabilities));
+    }
+
+    #[test]
+    fn repairs_only_the_known_malformed_layered_api_array() {
+        let source = r#"{
+          "kept": true,
+          "pLayeredApis": [
+            "0": {"vendorID": 4203}
+          ],
+          "also_kept": 7
+        }"#;
+        assert!(serde_json::from_str::<Value>(source).is_err());
+
+        let repaired = remove_malformed_layered_api_field(source).unwrap();
+        let document: Value = serde_json::from_str(&repaired).unwrap();
+        assert_eq!(document["kept"], Value::Bool(true));
+        assert_eq!(document["pLayeredApis"], serde_json::json!([]));
+        assert_eq!(document["also_kept"], Value::from(7));
+        assert!(remove_malformed_layered_api_field("{} ").is_none());
     }
 
     #[test]
@@ -370,5 +603,40 @@ mod tests {
             sha256: "b53fd2a5e757a97ced3d59c11e56f30f793b725e36a30f478d575ff41f340c0d".to_owned(),
         };
         assert!(verify_artifacts(&[artifact]).is_empty());
+    }
+
+    #[test]
+    fn knows_which_planned_paths_need_a_vulkan_probe() {
+        assert!(backend_uses_vulkan(GraphicsBackend::VenusKosmicKrisp));
+        assert!(backend_uses_vulkan(GraphicsBackend::ZinkVenusMoltenVk));
+        assert!(backend_uses_vulkan(GraphicsBackend::Lavapipe));
+        assert!(!backend_uses_vulkan(GraphicsBackend::VirglAngle));
+        assert!(!backend_uses_vulkan(GraphicsBackend::LlvmPipe));
+        assert!(!backend_uses_vulkan(GraphicsBackend::NeptuneDxmt));
+    }
+
+    #[test]
+    fn refuses_unsigned_or_modified_manifests_before_probe() {
+        let key = SigningKey::from_bytes(&[3; 32]);
+        let manifest = b"schema_version = 1\nid = \"test\"\n";
+        let signature = RuntimeManifestSignature::sign(manifest, "test", &key)
+            .to_toml()
+            .unwrap();
+        let public_key = encode_manifest_public_key(&key.verifying_key());
+        verify_runtime_manifest_signature_with_trust(manifest, &signature, "test", &public_key)
+            .unwrap();
+        assert!(
+            verify_runtime_manifest_signature_with_trust(
+                b"schema_version = 1\nid = \"changed\"\n",
+                &signature,
+                "test",
+                &public_key,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_runtime_manifest_signature_with_trust(manifest, "", "test", &public_key)
+                .is_err()
+        );
     }
 }
