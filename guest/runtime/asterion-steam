@@ -1,0 +1,94 @@
+#!/bin/sh
+# Start only Steam's native ARM64 client. An x86 Steam client under FEX cannot
+# use Asterion's ARM64 Proton build, so failing loudly here is safer than
+# offering a compatibility selector that cannot launch the chosen runtime.
+set -eu
+
+user_home=${HOME:?HOME must name the desktop user home}
+data_home=${XDG_DATA_HOME:-$user_home/.local/share}
+steam_root="$data_home/Steam"
+native_steam="$steam_root/steamrtarm64/steam"
+steam_seed=/opt/asterion/steam-client
+proton_source=/opt/asterion/proton
+proton_target="$steam_root/compatibilitytools.d/asterion-proton-11.0-2c"
+fex_source=/opt/asterion/fex-steam
+fex_target="$steam_root/compatibilitytools.d/asterion-fex-2609"
+
+# The image carries a checked native seed, but deliberately does not put it
+# directly in mutable Steam state.  Copy it only on first use; existing client
+# updates, credentials, libraries and a partially repaired installation are
+# never silently replaced.
+if ! test -e "$native_steam"; then
+    if test -e "$steam_root"; then
+        echo "ASTERION_STEAM_NATIVE_CLIENT_REJECTED:incomplete user-managed $steam_root" >&2
+        exit 1
+    fi
+    if ! test -f "$steam_seed/artifacts.sha256" \
+        || ! (cd "$steam_seed" && sha256sum -c artifacts.sha256 >/dev/null); then
+        echo "ASTERION_STEAM_NATIVE_SEED_REJECTED:$steam_seed" >&2
+        exit 1
+    fi
+    mkdir -p "$data_home"
+    temporary=$(mktemp -d "$data_home/.Steam.XXXXXX")
+    cleanup_seed() {
+        rm -rf "$temporary"
+    }
+    trap cleanup_seed EXIT HUP INT TERM
+    cp -a "$steam_seed/steamrtarm64" "$temporary/steamrtarm64"
+    test -x "$temporary/steamrtarm64/steam" || {
+        echo "ASTERION_STEAM_NATIVE_SEED_REJECTED:missing executable" >&2
+        exit 1
+    }
+    mv "$temporary" "$steam_root"
+    trap - EXIT HUP INT TERM
+fi
+
+if ! test -x "$native_steam"; then
+    echo "ASTERION_STEAM_NATIVE_CLIENT_MISSING:$native_steam" >&2
+    exit 1
+fi
+
+client_type=$(file -b "$native_steam")
+case "$client_type" in
+    *ELF*64-bit*AArch64*|*ELF*64-bit*ARM*aarch64*) ;;
+    *)
+        echo "ASTERION_STEAM_NATIVE_CLIENT_REJECTED:$client_type" >&2
+        exit 1
+        ;;
+esac
+
+# Valve's ARM64 client is distributed through the Steam Deck public-beta
+# channel. Keep that channel explicit in the persistent client state so a
+# later client self-update cannot silently switch to a different stream.
+# Refuse an existing different choice rather than changing user state behind
+# the player's back.
+channel_file="$steam_root/package/beta"
+mkdir -p "$steam_root/package" "$steam_root/compatibilitytools.d"
+if test -e "$channel_file" && test ! -f "$channel_file"; then
+    echo "ASTERION_STEAM_CHANNEL_REJECTED:$channel_file is not a regular file" >&2
+    exit 1
+fi
+if test -f "$channel_file"; then
+    channel=$(tr -d '\r\n' < "$channel_file")
+fi
+if test -f "$channel_file" && test "$channel" != publicbeta; then
+    echo "ASTERION_STEAM_CHANNEL_REJECTED:expected publicbeta in $channel_file" >&2
+    exit 1
+fi
+if test ! -f "$channel_file"; then
+    printf '%s\n' publicbeta >"$channel_file"
+fi
+
+if test -e "$proton_target" && test ! -L "$proton_target"; then
+    echo "Asterion will not replace a user-managed Proton directory: $proton_target" >&2
+    exit 1
+fi
+ln -sfn "$proton_source" "$proton_target"
+if test -e "$fex_target" && test ! -L "$fex_target"; then
+    echo "Asterion will not replace a user-managed FEX directory: $fex_target" >&2
+    exit 1
+fi
+ln -sfn "$fex_source" "$fex_target"
+
+export STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam_root"
+exec "$native_steam" "$@"

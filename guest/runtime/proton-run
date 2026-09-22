@@ -20,17 +20,44 @@ test -f "$program" || {
     exit 1
 }
 
-export HOME=/root
-export STEAM_COMPAT_DATA_PATH=/var/lib/asterion/proton-prefix
-export STEAM_COMPAT_CLIENT_INSTALL_PATH=/opt/asterion/steam-stub
+# The measurement harness runs as root and therefore retains its historical
+# location.  A desktop or Steam launch arrives with HOME=/home/limen; do
+# not replace it, or prefixes, Steam discovery and shader caches become
+# root-owned halfway through an otherwise unprivileged session.
+export HOME="${HOME:-/root}"
+# Desktop launches set a per-game prefix so one game's installer cannot
+# corrupt another's. An unset value keeps the original shared prefix, which
+# the host measurement harness still relies on.
+export STEAM_COMPAT_DATA_PATH="${STEAM_COMPAT_DATA_PATH:-/var/lib/asterion/proton-prefix}"
+# Steam supplies its own client directory for library launches. Preserve it:
+# replacing it with the historical empty stub breaks Steam's compatibility-tool
+# contract. Standalone portable executables retain the stub as a deliberately
+# offline client directory until the real Steam workflow owns the prefix.
+if test -z "${STEAM_COMPAT_CLIENT_INSTALL_PATH:-}"; then
+    if test -d "$HOME/.local/share/Steam"; then
+        export STEAM_COMPAT_CLIENT_INSTALL_PATH="$HOME/.local/share/Steam"
+    else
+        export STEAM_COMPAT_CLIENT_INSTALL_PATH=/opt/asterion/steam-stub
+    fi
+fi
 export SteamAppId="${SteamAppId:-480}"
 export SteamGameId="$SteamAppId"
 export PROTON_USE_ARM64=1
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
 export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
-export XDG_CACHE_HOME=/var/cache/asterion
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+# The base image leaves FEX's unbounded persistent cache off. Keep that
+# policy for desktop/Steam launches even if this helper is invoked outside
+# the normal init path. The root-owned validator may opt into a bounded tmpfs
+# namespace before calling Proton.
+export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
+export ASTERION_GRAPHICS_PROFILE="${ASTERION_GRAPHICS_PROFILE:-dxvk-moltenvk}"
+export ASTERION_VULKAN_LANE="${ASTERION_VULKAN_LANE:-moltenvk}"
+export ASTERION_VULKAN_LANE_QUALIFIED="${ASTERION_VULKAN_LANE_QUALIFIED:-0}"
+. /usr/local/lib/asterion/graphics-profile-env
 mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CACHE_HOME"
 
 python3 "$proton/proton" prepareprefix
+asterion_install_dxmt_prefix
 cd "$(dirname "$program")"
 exec python3 "$proton/proton" runinprefix "$program" "$@"

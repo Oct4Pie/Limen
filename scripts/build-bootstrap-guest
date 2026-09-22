@@ -51,14 +51,20 @@ fetch() {
 fetch "$release_url/$rootfs_name" "$rootfs_sha256" "$boot_dir/$rootfs_name"
 fetch "$release_url/netboot-3.24.2/modloop-virt" "$modloop_sha256" "$boot_dir/modloop-virt"
 
-if ! rustup target list --installed | grep -qx aarch64-unknown-linux-musl; then
-    rustup target add aarch64-unknown-linux-musl
+"$project_dir/scripts/build-guest-control"
+key_settings=$("$project_dir/scripts/runtime-manifest-key")
+IFS='|' read -r signing_key manifest_public_key manifest_key_id <<EOF
+$key_settings
+EOF
+test -r "$manifest_public_key" || {
+    printf '%s\n' "runtime-manifest public key is unreadable: $manifest_public_key" >&2
+    exit 1
+}
+if test "$signing_key" != environment; then
+    runtime_manifest_signing_key=$(cat "$signing_key")
+else
+    runtime_manifest_signing_key=${ASTERION_RUNTIME_MANIFEST_SIGNING_KEY:?missing release runtime-manifest signing key}
 fi
-linker="$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
-CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$linker" \
-    cargo build --quiet --manifest-path "$project_dir/Cargo.toml" \
-    -p asterion-agent -p asterion-probe --release \
-    --target aarch64-unknown-linux-musl
 
 root_stage=$(mktemp -d /tmp/asterion-root.XXXXXX)
 init_stage=$(mktemp -d /tmp/asterion-initramfs.XXXXXX)
@@ -232,10 +238,38 @@ printf '%s\n' \
     '::ctrlaltdel:/sbin/reboot' \
     '::shutdown:/bin/umount -a -r' \
     >"$root_stage/etc/inittab"
+bootstrap_manifest="$root_stage/usr/local/share/asterion/runtime-manifest.toml"
+bootstrap_signature="$bootstrap_manifest.sig"
+project_revision=$(git -C "$project_dir" rev-parse HEAD)
+agent_sha256=$(shasum -a 256 "$root_stage/usr/local/bin/asterion-agent" | awk '{print $1}')
+probe_sha256=$(shasum -a 256 "$root_stage/usr/local/bin/asterion-probe" | awk '{print $1}')
+service_sha256=$(shasum -a 256 "$root_stage/usr/local/sbin/asterion-agent-service" | awk '{print $1}')
 printf '%s\n' \
     'schema_version = 1' \
     'id = "bootstrap-alpine-3.24.2"' \
-    >"$root_stage/usr/local/share/asterion/runtime-manifest.toml"
+    '' \
+    '[components.guest-control]' \
+    'version = "0.1.0"' \
+    'source_repository = "https://github.com/example/asterion"' \
+    "source_revision = \"$project_revision\"" \
+    '' \
+    '[[components.guest-control.artifacts]]' \
+    'path = "/usr/local/bin/asterion-agent"' \
+    "sha256 = \"$agent_sha256\"" \
+    '' \
+    '[[components.guest-control.artifacts]]' \
+    'path = "/usr/local/bin/asterion-probe"' \
+    "sha256 = \"$probe_sha256\"" \
+    '' \
+    '[[components.guest-control.artifacts]]' \
+    'path = "/usr/local/sbin/asterion-agent-service"' \
+    "sha256 = \"$service_sha256\"" \
+    >"$bootstrap_manifest"
+ASTERION_RUNTIME_MANIFEST_SIGNING_KEY="$runtime_manifest_signing_key" \
+    cargo run --quiet --manifest-path "$project_dir/Cargo.toml" \
+    -p asterion-core --bin asterion-manifest-tool -- \
+    sign --manifest "$bootstrap_manifest" --signature "$bootstrap_signature" \
+    --key-id "$manifest_key_id"
 
 "$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L asterion-root \
     -U 8d476ec0-5f2d-4b3f-b31e-c9aab8215934 \

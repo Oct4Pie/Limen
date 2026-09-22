@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Steam
+Comment=Sign in, download games, and select Asterion Proton
+Exec=asterion-steam
+Icon=steam
+Terminal=false
+Type=Application
+Categories=Game;Network;
+StartupNotify=true

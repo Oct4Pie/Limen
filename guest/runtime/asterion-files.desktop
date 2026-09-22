@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Files
+Comment=Browse files and downloaded games
+Exec=pcmanfm
+Icon=system-file-manager-symbolic
+Terminal=false
+Categories=System;FileTools;FileManager;

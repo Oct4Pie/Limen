@@ -1,0 +1,13 @@
+[Default Applications]
+application/x-msdownload=asterion-exe.desktop
+application/vnd.microsoft.portable-executable=asterion-exe.desktop
+application/x-dosexec=asterion-exe.desktop
+application/x-ms-dos-executable=asterion-exe.desktop
+application/x-ms-ne-executable=asterion-exe.desktop
+
+[Added Associations]
+application/x-msdownload=asterion-exe.desktop;
+application/vnd.microsoft.portable-executable=asterion-exe.desktop;
+application/x-dosexec=asterion-exe.desktop;
+application/x-ms-dos-executable=asterion-exe.desktop;
+application/x-ms-ne-executable=asterion-exe.desktop;

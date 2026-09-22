@@ -1,0 +1,74 @@
+#!/bin/sh
+# The interactive desktop has one owner: this script. Benchmark/game sessions
+# start only the window manager they need and never inherit this dock/compositor.
+set -eu
+
+export HOME=${HOME:-/home/limen}
+export USER=${USER:-asterion}
+export XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
+export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$HOME/.cache}
+export XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+export GTK_THEME=${GTK_THEME:-Adwaita:dark}
+
+# `su` deliberately sanitizes parts of its inherited environment.
+. /usr/local/lib/asterion/graphics-profile-env
+
+log_dir="$XDG_CACHE_HOME/asterion/log"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$HOME/Downloads" "$HOME/Shared" "$log_dir"
+
+install_defaults() {
+    test -e "$XDG_CONFIG_HOME/picom/picom.conf" || {
+        mkdir -p "$XDG_CONFIG_HOME/picom"
+        cp /etc/skel/.config/picom/picom.conf "$XDG_CONFIG_HOME/picom/picom.conf"
+    }
+    if test ! -d "$XDG_CONFIG_HOME/plank/dock1/launchers"; then
+        mkdir -p "$XDG_CONFIG_HOME/plank/dock1"
+        cp -a /etc/skel/.config/plank/dock1/launchers "$XDG_CONFIG_HOME/plank/dock1/"
+    fi
+    if test ! -f "$XDG_CONFIG_HOME/openbox/rc.xml"; then
+        mkdir -p "$XDG_CONFIG_HOME/openbox"
+        cp /etc/xdg/openbox/rc.xml "$XDG_CONFIG_HOME/openbox/rc.xml"
+        sed -i '0,/<name>/s#<name>.*</name>#<name>Asterion</name>#' \
+            "$XDG_CONFIG_HOME/openbox/rc.xml"
+        sed -i '0,/<titleLayout>/s#<titleLayout>.*</titleLayout>#<titleLayout>LIMC</titleLayout>#' \
+            "$XDG_CONFIG_HOME/openbox/rc.xml"
+        cp /etc/xdg/openbox/asterion-menu.xml "$XDG_CONFIG_HOME/openbox/menu.xml"
+    fi
+}
+
+install_defaults
+openbox > "$log_dir/openbox.log" 2>&1 &
+openbox_pid=$!
+tint2 -c /etc/xdg/tint2/asterion.tint2rc > "$log_dir/tint2.log" 2>&1 &
+tint2_pid=$!
+picom_pid=
+plank_pid=
+# Software is a diagnostic control, not a less-pretty accelerated mode. Keep
+# Openbox, tint2, files and a terminal, but do not start desktop effects which
+# may create their own GL/Vulkan context and invalidate the comparison.
+if test "${ASTERION_GRAPHICS_PROFILE:-opengl-virgl}" != opengl-software &&
+   test "${ASTERION_GRAPHICS_PROFILE:-opengl-virgl}" != wined3d-llvmpipe; then
+    picom --config "$XDG_CONFIG_HOME/picom/picom.conf" > "$log_dir/picom.log" 2>&1 &
+    picom_pid=$!
+    plank > "$log_dir/plank.log" 2>&1 &
+    plank_pid=$!
+fi
+pcmanfm --desktop --profile asterion > "$log_dir/pcmanfm.log" 2>&1 &
+desktop_pid=$!
+
+cleanup() {
+    for process_id in "$desktop_pid" "$plank_pid" "$tint2_pid" "$picom_pid"; do
+        test -n "$process_id" || continue
+        kill "$process_id" 2>/dev/null || true
+        wait "$process_id" 2>/dev/null || true
+    done
+}
+trap cleanup EXIT HUP INT TERM
+
+if test "${ASTERION_GRAPHICS_PROFILE:-opengl-virgl}" = opengl-software ||
+   test "${ASTERION_GRAPHICS_PROFILE:-opengl-virgl}" = wined3d-llvmpipe; then
+    echo ASTERION_DESKTOP_READY:openbox,tint2,pcmanfm,software-no-compositor
+else
+    echo ASTERION_DESKTOP_READY:openbox,picom-xrender,tint2,plank,pcmanfm
+fi
+wait "$openbox_pid"

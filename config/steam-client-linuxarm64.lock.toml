@@ -1,0 +1,20 @@
+# Exact snapshot of Valve's official `steamdeck_publicbeta` linuxarm64 manifest.
+# Normal builds do not follow the moving endpoint; change this file only after
+# reviewing a new official manifest and its native package.
+schema_version = 1
+
+[manifest]
+channel = "steamdeck_publicbeta"
+url = "https://client-update.steamstatic.com/steam_client_publicbeta_linuxarm64"
+version = "1789781627"
+size = 12582
+sha256 = "97770dd68ae702a4a24a39ab7f2a2d0d4c57f0e60c66a3bfb7ca1033689a1891"
+
+[archive]
+# The manifest's `steam_linuxarm64` package is still the x86 bootstrapper.
+# This is the native `steamrtarm64/steam` package; it was checked as ELF64
+# AArch64 before this lock was accepted.
+key = "bins_linuxarm64_linuxarm64"
+file = "bins_linuxarm64_linuxarm64.zip.e324c8728b027cc2d441f19c90fcea1abe8b5daa"
+size = 110229898
+sha256 = "56a23920f86059dc63dd8be3ccaa78cfbf1eb343972f81a66c9272ee4a79a1b5"

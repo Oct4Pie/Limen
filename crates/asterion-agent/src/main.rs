@@ -1,8 +1,11 @@
 use anyhow::{Context, Result, bail};
-use asterion_core::RuntimeCapabilities;
+use asterion_core::{
+    RuntimeCapabilities, STEAM_LIBRARY_REPORT_SCHEMA_VERSION, SteamClientEvidence,
+    SteamInstalledTitle, SteamLibraryReport,
+};
 use asterion_protocol::{
-    Message, PROTOCOL_VERSION, RemoteError, Request, RequestCommand, Response, ResponseBody,
-    ResponsePayload, read_message, write_message,
+    AgentFeature, Message, PROTOCOL_VERSION, RemoteError, Request, RequestCommand, Response,
+    ResponseBody, ResponsePayload, read_message, write_message,
 };
 use clap::Parser;
 use std::{
@@ -27,15 +30,218 @@ struct Cli {
         default_value = "/usr/local/share/asterion/runtime-manifest.toml"
     )]
     manifest: PathBuf,
+    /// Steam root owned by the unprivileged desktop account.
+    #[arg(long, default_value = "/home/limen/.local/share/Steam")]
+    steam_root: PathBuf,
 }
 
 trait CapabilitySource {
     fn load(&mut self) -> Result<RuntimeCapabilities, String>;
 }
 
+trait SteamLibrarySource {
+    fn load(&mut self) -> Result<SteamLibraryReport, String>;
+}
+
 struct CommandCapabilitySource {
     probe: PathBuf,
     manifest: PathBuf,
+}
+
+struct FilesystemSteamLibrarySource {
+    steam: PathBuf,
+    home: PathBuf,
+    staged_client: PathBuf,
+}
+
+impl FilesystemSteamLibrarySource {
+    const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+    const MAX_TITLES: usize = 512;
+
+    fn staged_client_present(&self) -> bool {
+        self.staged_client.join("steamrtarm64/steam").is_file()
+    }
+
+    fn steamapps_directories(&self) -> Result<Vec<PathBuf>, String> {
+        let home = std::fs::canonicalize(&self.home)
+            .map_err(|error| format!("could not resolve guest home: {error}"))?;
+        let primary = self.steam.join("steamapps");
+        let mut directories = Vec::new();
+        add_steamapps_directory(&mut directories, &primary, &home);
+        let library_folders = primary.join("libraryfolders.vdf");
+        let source = match std::fs::read_to_string(&library_folders) {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(directories),
+            Err(error) => return Err(format!("could not read Steam library folders: {error}")),
+        };
+        for path in vdf_values(&source, "path") {
+            let candidate = PathBuf::from(path).join("steamapps");
+            add_steamapps_directory(&mut directories, &candidate, &home);
+        }
+        Ok(directories)
+    }
+}
+
+impl SteamLibrarySource for FilesystemSteamLibrarySource {
+    fn load(&mut self) -> Result<SteamLibraryReport, String> {
+        let client = self.steam.join("steamrtarm64/steam");
+        if !client.is_file() {
+            return Ok(SteamLibraryReport {
+                schema_version: STEAM_LIBRARY_REPORT_SCHEMA_VERSION,
+                client: if self.staged_client_present() {
+                    SteamClientEvidence::Staged
+                } else {
+                    SteamClientEvidence::NotInstalled
+                },
+                titles: Vec::new(),
+                installed_bytes: 0,
+            });
+        }
+        let recorded_account_count =
+            match std::fs::read_to_string(self.steam.join("config/loginusers.vdf")) {
+                Ok(source) => {
+                    u16::try_from(vdf_values(&source, "AccountName").len()).unwrap_or(u16::MAX)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(error) => {
+                    return Err(format!("could not read Steam account evidence: {error}"));
+                }
+            };
+        let mut titles: Vec<SteamInstalledTitle> = Vec::new();
+        for steamapps in self.steamapps_directories()? {
+            let entries = std::fs::read_dir(&steamapps)
+                .map_err(|error| format!("could not inspect Steam library: {error}"))?;
+            for entry in entries {
+                if titles.len() == Self::MAX_TITLES {
+                    return Err(format!(
+                        "Steam library has more than {} titles",
+                        Self::MAX_TITLES
+                    ));
+                }
+                let entry =
+                    entry.map_err(|error| format!("could not inspect Steam manifest: {error}"))?;
+                let file_name = entry.file_name();
+                let Some(file_name) = file_name.to_str() else {
+                    continue;
+                };
+                if !file_name.starts_with("appmanifest_")
+                    || !Path::new(file_name)
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("acf"))
+                {
+                    continue;
+                }
+                let metadata = std::fs::symlink_metadata(entry.path()).map_err(|error| {
+                    format!("could not inspect Steam manifest metadata: {error}")
+                })?;
+                if !metadata.is_file() || metadata.len() > Self::MAX_MANIFEST_BYTES {
+                    continue;
+                }
+                let source = std::fs::read_to_string(entry.path())
+                    .map_err(|error| format!("could not read Steam manifest: {error}"))?;
+                if let Some(title) = parse_installed_title(&source)
+                    && !titles
+                        .iter()
+                        .any(|existing| existing.title_id == title.title_id)
+                {
+                    titles.push(title);
+                }
+            }
+        }
+        titles.sort_by(|left, right| left.title_id.cmp(&right.title_id));
+        let installed_bytes = titles
+            .iter()
+            .try_fold(0_u64, |total, title| {
+                total.checked_add(title.installed_bytes)
+            })
+            .ok_or_else(|| "Steam installed size overflowed u64".to_owned())?;
+        Ok(SteamLibraryReport {
+            schema_version: STEAM_LIBRARY_REPORT_SCHEMA_VERSION,
+            client: SteamClientEvidence::Installed {
+                recorded_account_count,
+            },
+            titles,
+            installed_bytes,
+        })
+    }
+}
+
+fn add_steamapps_directory(directories: &mut Vec<PathBuf>, path: &Path, home: &Path) {
+    let Ok(path) = std::fs::canonicalize(path) else {
+        return;
+    };
+    if path.starts_with(home) && !directories.contains(&path) {
+        directories.push(path);
+    }
+}
+
+fn parse_installed_title(source: &str) -> Option<SteamInstalledTitle> {
+    let app_id = vdf_values(source, "appid").into_iter().next()?;
+    if app_id.is_empty() || !app_id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let display_name = vdf_values(source, "name").into_iter().next().map_or_else(
+        || format!("Steam app {app_id}"),
+        |name| truncate_text(&name, 256),
+    );
+    let installed_bytes = vdf_values(source, "SizeOnDisk")
+        .into_iter()
+        .next()
+        .and_then(|size| size.parse().ok())
+        .unwrap_or(0);
+    Some(SteamInstalledTitle {
+        title_id: format!("steam-{app_id}"),
+        display_name,
+        installed_bytes,
+    })
+}
+
+fn vdf_values(source: &str, wanted_key: &str) -> Vec<String> {
+    source
+        .lines()
+        .filter_map(|line| {
+            let values = quoted_fields(line);
+            (values.first().is_some_and(|key| key == wanted_key))
+                .then(|| values.get(1).cloned())
+                .flatten()
+        })
+        .collect()
+}
+
+fn quoted_fields(line: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut value = String::new();
+    let mut in_quote = false;
+    let mut escaped = false;
+    for character in line.chars() {
+        if !in_quote {
+            if character == '"' {
+                in_quote = true;
+                value.clear();
+            }
+            continue;
+        }
+        if escaped {
+            value.push(character);
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if character == '"' {
+            values.push(value.clone());
+            in_quote = false;
+        } else {
+            value.push(character);
+        }
+    }
+    values
+}
+
+fn truncate_text(value: &str, maximum_bytes: usize) -> String {
+    value
+        .char_indices()
+        .take_while(|(index, character)| *index + character.len_utf8() <= maximum_bytes)
+        .map(|(_, character)| character)
+        .collect()
 }
 
 impl CapabilitySource for CommandCapabilitySource {
@@ -67,7 +273,12 @@ struct AgentSession {
 }
 
 impl AgentSession {
-    fn handle(&mut self, request: &Request, source: &mut impl CapabilitySource) -> Response {
+    fn handle(
+        &mut self,
+        request: &Request,
+        source: &mut impl CapabilitySource,
+        libraries: &mut impl SteamLibrarySource,
+    ) -> Response {
         let id = request.id;
         let body = match &request.command {
             RequestCommand::Hello {
@@ -90,6 +301,7 @@ impl AgentSession {
                     success(ResponsePayload::Hello {
                         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
                         protocol_version: PROTOCOL_VERSION,
+                        features: vec![AgentFeature::SteamLibrary],
                     })
                 }
             }
@@ -112,6 +324,17 @@ impl AgentSession {
                     Err(message) => error("probe-failed", message, true),
                 }
             }
+            RequestCommand::GetSteamLibrary if !self.handshake_complete => error(
+                "handshake-required",
+                "send hello before requesting Steam library state".to_owned(),
+                false,
+            ),
+            RequestCommand::GetSteamLibrary => match libraries.load() {
+                Ok(library) => success(ResponsePayload::SteamLibrary {
+                    library: Box::new(library),
+                }),
+                Err(message) => error("steam-library-failed", message, true),
+            },
             RequestCommand::Shutdown if !self.handshake_complete => error(
                 "handshake-required",
                 "send hello before requesting guest shutdown".to_owned(),
@@ -135,27 +358,87 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     ensure_absolute(&cli.probe, "probe")?;
     ensure_absolute(&cli.manifest, "manifest")?;
+    ensure_absolute(&cli.steam_root, "steam root")?;
 
     let mut source = CommandCapabilitySource {
         probe: cli.probe,
         manifest: cli.manifest,
     };
     let mut session = AgentSession::default();
+    let mut libraries = FilesystemSteamLibrarySource {
+        steam: cli.steam_root,
+        home: PathBuf::from("/home/limen"),
+        staged_client: PathBuf::from("/opt/asterion/steam-client"),
+    };
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = BufWriter::new(stdout.lock());
 
-    serve(&mut reader, &mut writer, &mut session, &mut source)?;
+    serve(
+        &mut reader,
+        &mut writer,
+        &mut session,
+        &mut source,
+        &mut libraries,
+    )?;
     if session.shutdown_requested {
-        let status = Command::new("/sbin/poweroff")
+        if runtime_init_owns_shutdown(&std::fs::read_to_string("/proc/cmdline")?) {
+            // PID 1 owns the desktop process group and the only safe root
+            // remount sequence. Ask it to end the session; it will flush and
+            // power off after Openbox/Xorg have actually stopped.
+            std::fs::create_dir_all("/run/asterion")
+                .context("failed to create runtime control directory")?;
+            let status = Command::new("/bin/touch")
+                .arg("/run/asterion/control.shutdown")
+                .status()
+                .context("failed to record guest shutdown request for runtime init")?;
+            if !status.success() {
+                bail!("runtime-init shutdown request exited with {status}");
+            }
+            return Ok(());
+        }
+        // The production Debian guest deliberately has no init supervisor or
+        // `/sbin/poweroff`; its runtime entrypoint already uses BusyBox for
+        // the final, guest-local PSCI poweroff. The bootstrap Alpine image
+        // carries the same BusyBox applet, so this is the one portable guest
+        // shutdown contract rather than a distro-specific fallback. Remount
+        // root read-only before PSCI poweroff: a successful process exit is
+        // not enough if it leaves the player's Steam disk needing recovery.
+        let sync_status = Command::new("/bin/busybox")
+            .arg("sync")
             .status()
-            .context("failed to execute /sbin/poweroff")?;
+            .context("failed to sync guest state before poweroff")?;
+        if !sync_status.success() {
+            bail!("guest sync exited with {sync_status}");
+        }
+        // Debian's util-linux mount helper preserves the existing root mount
+        // source correctly here. BusyBox resolves it as `/dev/vda` and rejects
+        // the live root as busy, despite accepting the same command syntax.
+        let remount_status = Command::new("/bin/mount")
+            .args(["-o", "remount,ro", "/"])
+            .status()
+            .context("failed to remount guest root read-only before poweroff")?;
+        if !remount_status.success() {
+            bail!("guest root remount exited with {remount_status}");
+        }
+        let status = Command::new("/bin/busybox")
+            .args(["poweroff", "-f"])
+            .status()
+            .context("failed to execute BusyBox guest poweroff")?;
         if !status.success() {
-            bail!("/sbin/poweroff exited with {status}");
+            bail!("BusyBox guest poweroff exited with {status}");
         }
     }
     Ok(())
+}
+
+/// Whether runtime PID 1 owns the live processes and the durable root teardown.
+/// The control agent must never remount a root filesystem beneath an active
+/// desktop or Proton process tree.
+fn runtime_init_owns_shutdown(command_line: &str) -> bool {
+    command_line.contains("asterion.linux_shell=1")
+        || command_line.contains("asterion.runtime_control=1")
 }
 
 fn serve(
@@ -163,12 +446,13 @@ fn serve(
     writer: &mut impl Write,
     session: &mut AgentSession,
     source: &mut impl CapabilitySource,
+    libraries: &mut impl SteamLibrarySource,
 ) -> Result<()> {
     while let Some(message) = read_message(reader).context("failed to read host request")? {
         let Message::Request(request) = message else {
             bail!("guest agent received a response from the host");
         };
-        let response = Message::Response(session.handle(&request, source));
+        let response = Message::Response(session.handle(&request, source, libraries));
         write_message(writer, &response).context("failed to write guest response")?;
         if session.shutdown_requested {
             break;
@@ -202,6 +486,7 @@ fn error(code: &str, message: String, retryable: bool) -> ResponseBody {
 mod tests {
     use super::*;
     use std::{collections::BTreeMap, io::Cursor};
+    use tempfile::tempdir;
 
     struct FakeSource {
         calls: usize,
@@ -219,15 +504,156 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeLibrarySource {
+        calls: usize,
+    }
+
+    impl SteamLibrarySource for FakeLibrarySource {
+        fn load(&mut self) -> Result<SteamLibraryReport, String> {
+            self.calls += 1;
+            Ok(SteamLibraryReport::unavailable())
+        }
+    }
+
     fn request(id: u64, command: RequestCommand) -> Request {
         Request { id, command }
+    }
+
+    fn write_manifest(path: &Path, app_id: &str, name: &str, size: &str) {
+        std::fs::write(
+            path,
+            format!(
+                "\"AppState\"\n{{\n  \"appid\" \"{app_id}\"\n  \"name\" \"{name}\"\n  \"SizeOnDisk\" \"{size}\"\n}}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn reports_only_bounded_guest_observed_library_data() {
+        let temporary = tempdir().unwrap();
+        let home = temporary.path().join("home");
+        let steam = home.join(".local/share/Steam");
+        let primary = steam.join("steamapps");
+        let second_library = home.join("Games/SteamLibrary");
+        std::fs::create_dir_all(steam.join("steamrtarm64")).unwrap();
+        std::fs::create_dir_all(steam.join("config")).unwrap();
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::create_dir_all(second_library.join("steamapps")).unwrap();
+        std::fs::write(steam.join("steamrtarm64/steam"), "client").unwrap();
+        std::fs::write(
+            steam.join("config/loginusers.vdf"),
+            "\"AccountName\" \"first\"\n\"AccountName\" \"second\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            primary.join("libraryfolders.vdf"),
+            format!("\"path\" \"{}\"\n", second_library.display()),
+        )
+        .unwrap();
+        write_manifest(
+            &primary.join("appmanifest_480.acf"),
+            "480",
+            "Spacewar",
+            "100",
+        );
+        write_manifest(
+            &second_library.join("steamapps/appmanifest_570.acf"),
+            "570",
+            "Dota 2",
+            "200",
+        );
+        let mut source = FilesystemSteamLibrarySource {
+            steam,
+            home,
+            staged_client: temporary.path().join("no-staged-client"),
+        };
+
+        assert_eq!(
+            source.load().unwrap(),
+            SteamLibraryReport {
+                schema_version: STEAM_LIBRARY_REPORT_SCHEMA_VERSION,
+                client: SteamClientEvidence::Installed {
+                    recorded_account_count: 2,
+                },
+                titles: vec![
+                    SteamInstalledTitle {
+                        title_id: "steam-480".to_owned(),
+                        display_name: "Spacewar".to_owned(),
+                        installed_bytes: 100,
+                    },
+                    SteamInstalledTitle {
+                        title_id: "steam-570".to_owned(),
+                        display_name: "Dota 2".to_owned(),
+                        installed_bytes: 200,
+                    },
+                ],
+                installed_bytes: 300,
+            }
+        );
+    }
+
+    #[test]
+    fn missing_client_is_not_reported_as_a_signed_in_empty_library() {
+        let temporary = tempdir().unwrap();
+        let home = temporary.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut source = FilesystemSteamLibrarySource {
+            steam: home.join(".local/share/Steam"),
+            home,
+            staged_client: temporary.path().join("no-staged-client"),
+        };
+        assert_eq!(source.load().unwrap(), SteamLibraryReport::unavailable());
+    }
+
+    #[test]
+    fn staged_client_is_distinct_from_an_absent_client() {
+        let temporary = tempdir().unwrap();
+        let home = temporary.path().join("home");
+        let staged = temporary.path().join("steam-client");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(staged.join("steamrtarm64")).unwrap();
+        std::fs::write(staged.join("steamrtarm64/steam"), "client").unwrap();
+        let mut source = FilesystemSteamLibrarySource {
+            steam: home.join(".local/share/Steam"),
+            home,
+            staged_client: staged,
+        };
+        assert_eq!(
+            source.load().unwrap(),
+            SteamLibraryReport {
+                schema_version: STEAM_LIBRARY_REPORT_SCHEMA_VERSION,
+                client: SteamClientEvidence::Staged,
+                titles: Vec::new(),
+                installed_bytes: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn runtime_entrypoint_owns_shutdown_for_desktop_and_game_sessions() {
+        assert!(runtime_init_owns_shutdown(
+            "console=ttyAMA0 asterion.linux_shell=1 asterion.control=1"
+        ));
+        assert!(runtime_init_owns_shutdown(
+            "console=ttyAMA0 asterion.proton_game=1 asterion.runtime_control=1"
+        ));
+        assert!(!runtime_init_owns_shutdown(
+            "console=ttyAMA0 asterion.control=1"
+        ));
     }
 
     #[test]
     fn requires_handshake_before_probe() {
         let mut session = AgentSession::default();
         let mut source = FakeSource { calls: 0 };
-        let response = session.handle(&request(1, RequestCommand::GetCapabilities), &mut source);
+        let mut libraries = FakeLibrarySource::default();
+        let response = session.handle(
+            &request(1, RequestCommand::GetCapabilities),
+            &mut source,
+            &mut libraries,
+        );
         let ResponseBody::Error { error } = response.body else {
             panic!("expected an error response");
         };
@@ -239,17 +665,21 @@ mod tests {
     fn negotiates_and_caches_capabilities() {
         let mut session = AgentSession::default();
         let mut source = FakeSource { calls: 0 };
+        let mut libraries = FakeLibrarySource::default();
         let hello = RequestCommand::Hello {
             host_version: "test-host".to_owned(),
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
         };
-        let response = session.handle(&request(1, hello), &mut source);
+        let response = session.handle(&request(1, hello), &mut source, &mut libraries);
         assert!(matches!(response.body, ResponseBody::Success { .. }));
 
         for id in [2, 3] {
-            let response =
-                session.handle(&request(id, RequestCommand::GetCapabilities), &mut source);
+            let response = session.handle(
+                &request(id, RequestCommand::GetCapabilities),
+                &mut source,
+                &mut libraries,
+            );
             assert!(matches!(response.body, ResponseBody::Success { .. }));
         }
         assert_eq!(source.calls, 1);
@@ -259,6 +689,7 @@ mod tests {
     fn rejects_incompatible_protocol_ranges() {
         let mut session = AgentSession::default();
         let mut source = FakeSource { calls: 0 };
+        let mut libraries = FakeLibrarySource::default();
         let response = session.handle(
             &request(
                 1,
@@ -269,6 +700,7 @@ mod tests {
                 },
             ),
             &mut source,
+            &mut libraries,
         );
         let ResponseBody::Error { error } = response.body else {
             panic!("expected an error response");
@@ -280,7 +712,12 @@ mod tests {
     fn ping_does_not_require_a_handshake() {
         let mut session = AgentSession::default();
         let mut source = FakeSource { calls: 0 };
-        let response = session.handle(&request(7, RequestCommand::Ping { nonce: 99 }), &mut source);
+        let mut libraries = FakeLibrarySource::default();
+        let response = session.handle(
+            &request(7, RequestCommand::Ping { nonce: 99 }),
+            &mut source,
+            &mut libraries,
+        );
         assert!(matches!(
             response.body,
             ResponseBody::Success {
@@ -293,7 +730,12 @@ mod tests {
     fn shutdown_requires_handshake_and_sets_session_state() {
         let mut session = AgentSession::default();
         let mut source = FakeSource { calls: 0 };
-        let response = session.handle(&request(1, RequestCommand::Shutdown), &mut source);
+        let mut libraries = FakeLibrarySource::default();
+        let response = session.handle(
+            &request(1, RequestCommand::Shutdown),
+            &mut source,
+            &mut libraries,
+        );
         assert!(matches!(response.body, ResponseBody::Error { .. }));
         assert!(!session.shutdown_requested);
 
@@ -302,8 +744,12 @@ mod tests {
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
         };
-        session.handle(&request(2, hello), &mut source);
-        let response = session.handle(&request(3, RequestCommand::Shutdown), &mut source);
+        session.handle(&request(2, hello), &mut source, &mut libraries);
+        let response = session.handle(
+            &request(3, RequestCommand::Shutdown),
+            &mut source,
+            &mut libraries,
+        );
         assert!(matches!(
             response.body,
             ResponseBody::Success {
@@ -334,11 +780,13 @@ mod tests {
         let mut output = Vec::new();
         let mut session = AgentSession::default();
         let mut source = FakeSource { calls: 0 };
+        let mut libraries = FakeLibrarySource::default();
         serve(
             &mut Cursor::new(input),
             &mut output,
             &mut session,
             &mut source,
+            &mut libraries,
         )
         .unwrap();
 

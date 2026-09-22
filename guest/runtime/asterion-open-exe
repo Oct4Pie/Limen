@@ -1,0 +1,68 @@
+#!/bin/sh
+# Launch a Windows program picked from the desktop or file manager.
+#
+# A file manager reports nothing when a program fails to start, so a bad
+# launch would be indistinguishable from a game that closed itself. This
+# wrapper keeps every run's log and holds a terminal open when the run fails,
+# which keeps a renderer or Proton failure visible and separate from a normal
+# game exit.
+set -u
+
+target=${1:-}
+if test -z "$target"; then
+    echo "usage: asterion-open-exe <program.exe> [arguments...]" >&2
+    exit 2
+fi
+shift || true
+
+case "$target" in
+    /*) ;;
+    *) target="$(pwd)/$target" ;;
+esac
+
+if ! test -f "$target"; then
+    echo "program not found: $target" >&2
+    exit 1
+fi
+
+name=$(basename "$target" | sed 's/\.[Ee][Xx][Ee]$//')
+slug=$(printf '%s' "$name" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-*//;s/-*$//')
+test -n "$slug" || slug=program
+
+# Key the prefix to the directory holding the program. A game's installer and
+# the program it installs then share one prefix, while a different game keeps
+# its own saves, registry and shader cache.  This is deliberately in the
+# logged-in user's data directory, never in a root-owned global tree.
+prefix_key=$(printf '%s' "$(dirname "$target")" | md5sum | cut -c1-12)
+user_home=${HOME:-/home/limen}
+user_data_root=${XDG_DATA_HOME:-"$user_home/.local/share"}/asterion
+user_cache_root=${XDG_CACHE_HOME:-"$user_home/.cache"}/asterion
+prefix="$user_data_root/proton-prefixes/$slug-$prefix_key"
+
+log_dir="$user_cache_root/games"
+mkdir -p "$log_dir" "$prefix"
+log="$log_dir/$slug.log"
+
+{
+    echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') ==="
+    echo "program: $target"
+    echo "prefix:  $prefix"
+    echo
+} >>"$log"
+
+STEAM_COMPAT_DATA_PATH="$prefix" \
+    proton-run "$target" "$@" >>"$log" 2>&1
+status=$?
+
+if test "$status" != 0; then
+    echo "launch failed (exit $status); see $log" >&2
+    if test -n "${DISPLAY:-}"; then
+        xterm -geometry 120x34 -title "Asterion - $name failed" \
+            -fa "DejaVu Sans Mono" -fs 10 -bg '#14171d' -fg '#d7dce5' \
+            -cr '#38bdf8' -bd '#303744' -bw 0 \
+            -e /bin/sh -c "echo 'Exit status $status. Last 200 log lines:'; echo; tail -n 200 '$log'; echo; echo 'Full log: $log'; echo 'Press Enter to close.'; read _ignored" \
+            >/dev/null 2>&1 || true
+    fi
+fi
+
+exit "$status"

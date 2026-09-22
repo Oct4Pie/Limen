@@ -2,6 +2,7 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/ensure-pinned-container-image"
 source_dir="$project_dir/build/upstream/proton"
 build_dir="$project_dir/build/build/proton-arm64"
 output_dir="$project_dir/build/runtime/proton-arm64"
@@ -18,6 +19,7 @@ wine_mono_archive="wine-mono-$wine_mono_version-x86.tar.xz"
 wine_mono_url="https://github.com/madewokherd/wine-mono/releases/download/wine-mono-$wine_mono_version/$wine_mono_archive"
 offline_patch="$project_dir/patches/proton/0001-add-offline-prefix-verb.patch"
 offline_patch_sha256=$(shasum -a 256 "$offline_patch" | awk '{print $1}')
+dxvk_clear_patch="$project_dir/patches/proton/0002-dxvk-flush-shared-deferred-clears.patch"
 
 for command in curl docker git gmake patch rsync file shasum tar; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -53,23 +55,33 @@ if test ! -d "$source_dir/.git"; then
     mkdir -p "$project_dir/build/upstream"
     git clone --filter=blob:none https://github.com/ValveSoftware/Proton.git "$source_dir"
 fi
-git -C "$source_dir" fetch --no-tags origin "$revision"
+if ! git -C "$source_dir" cat-file -e "$revision^{commit}" 2>/dev/null; then
+    git -C "$source_dir" fetch --no-tags origin "$revision"
+fi
 git -C "$source_dir" checkout --detach "$revision"
 git -C "$source_dir" submodule sync --recursive
-git -C "$source_dir" submodule update --init --recursive --depth 1
+if git -C "$source_dir" submodule status --recursive | \
+    awk 'substr($0, 1, 1) != " " { exit 1 }'; then
+    : # The exact recorded submodules are already available locally.
+else
+    git -C "$source_dir" submodule update --init --recursive --depth 1
+fi
 # Proton's ARM64 makefile embeds FEX's `git describe` output. A shallow FEX
 # checkout has the right source commit but not the tag objects required to
 # produce that version string. Fetch only FEX's history/tags and explicitly
 # suppress recursive fetching: some of FEX's test submodules have tag names
 # that collide by case on macOS filesystems.
-if test "$(git -C "$source_dir/FEX" rev-parse --is-shallow-repository)" = true; then
-    git -C "$source_dir/FEX" -c fetch.recurseSubmodules=false \
-        fetch --unshallow --tags --force origin
-else
-    git -C "$source_dir/FEX" -c fetch.recurseSubmodules=false \
-        fetch --tags --force origin
-fi
 fex_description=$(git -C "$source_dir/FEX" describe --abbrev=7)
+if test "$fex_description" != "$fex_expected_description"; then
+    if test "$(git -C "$source_dir/FEX" rev-parse --is-shallow-repository)" = true; then
+        git -C "$source_dir/FEX" -c fetch.recurseSubmodules=false \
+            fetch --unshallow --tags --force origin
+    else
+        git -C "$source_dir/FEX" -c fetch.recurseSubmodules=false \
+            fetch --tags --force origin
+    fi
+    fex_description=$(git -C "$source_dir/FEX" describe --abbrev=7)
+fi
 test "$fex_description" = "$fex_expected_description" || {
     printf '%s\n' \
         "FEX description changed to $fex_description; expected $fex_expected_description" >&2
@@ -90,12 +102,7 @@ test -z "$bad_submodules" || {
     exit 1
 }
 
-docker pull "$sdk_image"
-resolved_sdk=$(docker image inspect --format '{{index .RepoDigests 0}}' "$sdk_image")
-test "$resolved_sdk" = "$sdk_image" || {
-    printf '%s\n' "Proton SDK resolved to $resolved_sdk; expected $sdk_image" >&2
-    exit 1
-}
+ensure_pinned_container_image "$sdk_image"
 
 expected_inputs=$(mktemp /tmp/asterion-proton-inputs.XXXXXX)
 cleanup() {
@@ -198,6 +205,22 @@ printf '%s %s\n' "$source_date_epoch" "$proton_description" \
 rsync --delete -a "$build_dir/redist/" "$output_dir/"
 patch --directory "$output_dir" --strip 1 <"$offline_patch"
 
+# Patch only Proton's generated DXVK source, leaving the pinned checkout
+# untouched. Rebuild the native ARM64EC D3D11 DLL used by the guest.
+dxvk_source="$build_dir/src-dxvk"
+if patch --batch --forward --dry-run -d "$dxvk_source" -p1 < "$dxvk_clear_patch" >/dev/null 2>&1; then
+    patch --batch --forward -d "$dxvk_source" -p1 < "$dxvk_clear_patch"
+else
+    patch --batch --reverse --dry-run -d "$dxvk_source" -p1 < "$dxvk_clear_patch" >/dev/null
+fi
+docker run --rm --platform linux/arm64 \
+    --volume "$project_dir:$project_dir" \
+    --workdir "$build_dir/obj-dxvk-arm64ec" \
+    "$sdk_image" sh -ec '
+        ninja -j "$1" src/d3d11/d3d11.dll
+        llvm-objcopy --strip-debug src/d3d11/d3d11.dll "$2"
+    ' sh "$jobs" "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll"
+
 wine_description=$(file -b "$output_dir/files/bin-arm64/wine")
 wineserver_description=$(file -b "$output_dir/files/bin-arm64/wineserver")
 dxvk_description=$(file -b "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll")
@@ -237,6 +260,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'fex_description=%s\n' "$fex_description"
     printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
     printf 'offline_patch_sha256=%s\n' "$offline_patch_sha256"
+    printf 'dxvk_shared_clear_patch_sha256=%s\n' "$(shasum -a 256 "$dxvk_clear_patch" | awk '{print $1}')"
     printf 'wine=%s\n' "$wine_description"
     printf 'wineserver=%s\n' "$wineserver_description"
     printf 'dxvk_d3d11=%s\n' "$dxvk_description"

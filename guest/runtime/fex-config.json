@@ -4,7 +4,6 @@
     "TSOEnabled": "1",
     "VectorTSOEnabled": "1",
     "MemcpySetTSOEnabled": "1",
-    "DiskCache": "1",
-    "DiskCachePath": "/var/cache/asterion/fex"
+    "DiskCache": "0"
   }
 }

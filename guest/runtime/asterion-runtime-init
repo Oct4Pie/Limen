@@ -2,15 +2,37 @@
 set -eu
 
 # The bootstrap initramfs mounts the ext4 root read-only before switch_root.
-# Runtime state (the Wine prefix and FEX cache) must live on that root, so make
-# the requested `rw` command-line policy explicit here as well.
+# Persistent runtime state, including the Wine prefix and graphics caches,
+# belongs on that root. FEX's cache is instead disabled by default or mounted
+# below `/run` for the explicitly bounded diagnostic mode.
 mount -o remount,rw /
 mountpoint -q /proc || mount -t proc proc /proc
 mountpoint -q /sys || mount -t sysfs sysfs /sys
 mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
 exec > /dev/ttyAMA0 2>&1
-mkdir -p /dev/pts /run /tmp /var/cache/asterion/fex /var/lib/asterion
-mountpoint -q /dev/pts || mount -t devpts devpts /dev/pts
+mkdir -p /dev/pts /run /tmp /var/cache/asterion /var/lib/asterion
+# The desktop account must be able to allocate terminals.  Alpine's bare
+# devpts default can leave /dev/ptmx root-only, which works for a root smoke
+# but makes xterm and Steam helpers fail for `asterion`.
+mountpoint -q /dev/pts || \
+    mount -t devpts -o gid=5,mode=0620,ptmxmode=0666 devpts /dev/pts
+test -e /dev/ptmx || ln -s pts/ptmx /dev/ptmx
+chmod 0666 /dev/ptmx
+# The base image is assembled on macOS, whose numeric file owners have no
+# guest meaning.  devtmpfs provides the devices at boot, but make the standard
+# null sink explicitly usable before starting an unprivileged desktop.
+chmod 0666 /dev/null
+# xterm probes /dev/tty before allocating its own devpts endpoint. The
+# bootstrapped image can retain a root-only static node beneath devtmpfs; make
+# the standard guest tty endpoint usable by the desktop account.
+test ! -e /dev/tty || chmod 0666 /dev/tty
+# `su` retains init's serial controlling terminal. Let the logged-in desktop
+# group use that guest-local console so xterm can detach from it and allocate
+# its own devpts terminal. This affects no host device or shared path.
+if test -e /dev/ttyAMA0; then
+    chown 0:1000 /dev/ttyAMA0
+    chmod 0620 /dev/ttyAMA0
+fi
 mountpoint -q /run || mount -t tmpfs tmpfs /run
 mountpoint -q /tmp || mount -t tmpfs -o mode=1777,size=64m tmpfs /tmp
 
@@ -23,10 +45,22 @@ chmod 0700 /root
 echo "ASTERION_RUNTIME_ARCH:$(uname -m)"
 echo "ASTERION_RUNTIME_KERNEL:$(uname -r)"
 test -e /dev/ntsync && echo ASTERION_NTSYNC_OK || echo ASTERION_NTSYNC_MISSING
-file /usr/bin/FEX /opt/asterion/x86-rootfs/usr/lib/wine/wine64 2>/dev/null || true
+file /usr/bin/FEX 2>/dev/null || true
 /usr/bin/FEXGetConfig --version || true
 /usr/bin/FEXGetConfig --current-rootfs || true
-/usr/bin/FEXGetConfig --tso-emulation-info || true
+fex_tso_info=$(/usr/bin/FEXGetConfig --tso-emulation-info 2>&1 || true)
+printf '%s\n' "$fex_tso_info"
+case "$fex_tso_info" in
+    *"GPR memory model emulation:"*"Hardware TSO"*)
+        echo ASTERION_FEX_GPR_TSO:hardware
+        ;;
+    *"GPR memory model emulation:"*)
+        echo ASTERION_FEX_GPR_TSO:software
+        ;;
+    *)
+        echo ASTERION_FEX_GPR_TSO:unknown
+        ;;
+esac
 
 prepare_xorg_input() {
     # libinput resolves evdev capabilities through udev metadata even when Xorg
@@ -99,8 +133,92 @@ prepare_internet() {
     echo "ASTERION_INTERNET_READY:$netdev:10.0.2.15"
 }
 
+kernel_parameter() {
+    parameter_name=$1
+    for parameter in $(cat /proc/cmdline); do
+        case "$parameter" in
+            "$parameter_name"=*)
+                printf '%s\n' "${parameter#*=}"
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+capture_controlled_game_shutdown_diagnostics() {
+    # A presentation watchdog can only prove that frames stopped. Capture the
+    # live X11 tree and a deliberately small process view before it tears down
+    # the game, so a later replay can distinguish a missing game window from a
+    # stalled-but-mapped client. Do not print arguments: a user may have passed
+    # credentials or private paths to a game launcher.
+    echo ASTERION_PROTON_STALL_DIAGNOSTICS_BEGIN
+    echo ASTERION_PROTON_STALL_X11_TREE_BEGIN
+    timeout -k 1 3 xwininfo -display "$DISPLAY" -root -tree 2>&1 | sed -n '1,160p' || true
+    echo ASTERION_PROTON_STALL_X11_TREE_END
+    echo ASTERION_PROTON_STALL_PROCESSES_BEGIN
+    ps -eo pid=,ppid=,stat=,etimes=,comm= 2>/dev/null \
+        | grep -E '([Ff][Ee][Xx]|[Ww][Ii][Nn][Ee]|[Pp][Rr][Oo][Tt][Oo][Nn]|[Kk][Ss][Ll])' \
+        | sed -n '1,80p' || true
+    echo ASTERION_PROTON_STALL_PROCESSES_END
+    echo ASTERION_PROTON_STALL_DIAGNOSTICS_END
+}
+
+configure_fex_cache() {
+    # FEX's disk cache has no upstream size limit. Keep it off unless a
+    # measurement explicitly asks for the bounded, boot-local diagnostic mode.
+    # This applies before the desktop or Proton starts, so ARM64EC FEX modules
+    # inherit the same policy as regular x86/x64 guest programs.
+    fex_cache_mode=$(kernel_parameter asterion.fex_cache || true)
+    : "${fex_cache_mode:=disabled}"
+    case "$fex_cache_mode" in
+        disabled)
+            export FEX_DISKCACHE=0
+            unset FEX_DISKCACHEPATH
+            echo ASTERION_FEX_CACHE:disabled
+            ;;
+        ephemeral-bounded)
+            fex_cache_key=$(kernel_parameter asterion.cache_key || true)
+            case "$fex_cache_key" in
+                ''|*[!A-Za-z0-9._-]*)
+                    echo ASTERION_FEX_CACHE_FAILED:invalid-key
+                    return 1
+                    ;;
+            esac
+            fex_cache_path="/run/asterion/fex-cache/$fex_cache_key"
+            mkdir -p "$fex_cache_path"
+            if ! mount -t tmpfs -o mode=0700,size=256m tmpfs "$fex_cache_path"; then
+                echo ASTERION_FEX_CACHE_FAILED:mount
+                return 1
+            fi
+            export FEX_DISKCACHE=1
+            export FEX_DISKCACHEPATH="$fex_cache_path"
+            echo "ASTERION_FEX_CACHE:ephemeral-bounded:size_mib=256:key=$fex_cache_key"
+            ;;
+        *)
+            echo "ASTERION_FEX_CACHE_FAILED:unsupported-mode=$fex_cache_mode"
+            return 1
+            ;;
+    esac
+}
+
+if ! configure_fex_cache; then
+    sync
+    /bin/busybox poweroff -f
+    exit 1
+fi
+
 
 prepare_clock
+
+# The desktop keeps running until its user chooses Shut Down.  When the native
+# app owns this boot, give its dedicated virtio-console agent a chance to
+# negotiate in parallel with regular desktop startup.  It is inert without the
+# explicit kernel flag and never runs as the desktop account.
+if grep -qw asterion.control=1 /proc/cmdline; then
+    rm -f /run/asterion/control.shutdown
+    /usr/local/sbin/asterion-agent-service &
+fi
 
 if grep -qw asterion.internet_smoke=1 /proc/cmdline; then
     prepare_internet || {
@@ -126,17 +244,31 @@ if grep -qw asterion.internet_smoke=1 /proc/cmdline; then
 fi
 if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     export DISPLAY=:99
-    export HOME=/root
     export TERM=xterm-256color
-    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
-    export XDG_CACHE_HOME=/var/cache/asterion
-    mkdir -p /tmp/.X11-unix /var/log/asterion /root/Shared "$XDG_CACHE_HOME"
+    graphics_profile=$(kernel_parameter asterion.graphics_profile || true)
+    : "${graphics_profile:=opengl-virgl}"
+    export ASTERION_GRAPHICS_PROFILE="$graphics_profile"
+    export ASTERION_VULKAN_LANE="$(kernel_parameter asterion.vulkan_lane || printf '%s' moltenvk)"
+    export ASTERION_VULKAN_LANE_QUALIFIED="$(kernel_parameter asterion.vulkan_lane_qualified || printf '%s' 0)"
+    if ! . /usr/local/lib/asterion/graphics-profile-env; then
+        echo ASTERION_LINUX_SHELL_FAILED:graphics-profile-rejected
+        /bin/busybox poweroff -f
+        exit 1
+    fi
+    desktop_user=asterion
+    desktop_home=/home/$desktop_user
+    mkdir -p /tmp/.X11-unix /var/log/asterion
     chmod 1777 /tmp/.X11-unix
+    test -d "$desktop_home" || {
+        echo ASTERION_LINUX_SHELL_FAILED:desktop-user-missing
+        /bin/busybox poweroff -f
+        exit 1
+    }
 
     prepare_xorg_input
     prepare_desktop_services || true
     prepare_internet || true
-    Xorg :99 -config /etc/X11/xorg.conf.d/20-asterion-gpu.conf \
+    Xorg :99 -config "$ASTERION_XORG_CONFIG" \
         -ac -nolisten tcp -noreset -novtswitch > /var/log/asterion/xorg.log 2>&1 &
     display_pid=$!
 
@@ -156,39 +288,136 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         exit 1
     fi
 
-    openbox > /var/log/asterion/openbox.log 2>&1 &
-    openbox_pid=$!
+    # Root owns mounts, Xorg and shutdown. The actual desktop never runs as
+    # root: Steam and user-facing state belong to the persistent asterion user.
+    /bin/busybox setsid su -s /bin/sh "$desktop_user" -c '
+        export DISPLAY=:99
+        export TERM=xterm-256color
+        export HOME=/home/limen
+        export USER=asterion
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        exec /usr/local/bin/asterion-desktop-session
+    ' </dev/null &
+    desktop_session_pid=$!
+    controlled_shutdown=0
+    control_shutdown_request=/run/asterion/control.shutdown
 
     echo ASTERION_LINUX_SHELL_READY
     echo "Interactive Linux userspace is open in the Asterion window."
-    echo "Files copied by scripts/run-linux appear under /root/Shared."
-    echo "Run Windows programs with: proton-run /root/Shared/program.exe"
-    echo "Web browser: firefox-esr &"
 
     status=0
     browser_pid=
+    steam_pid=
     if grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
-        xterm -geometry 100x30 -title "Asterion Linux Test" \
-            -e /bin/sh -c 'sleep 1' || status=$?
-        test "$status" = 0 && echo ASTERION_LINUX_XTERM_OK
+        display_mode=$(xdpyinfo -display "$DISPLAY" 2>/dev/null \
+            | awk '/dimensions:/{print $2; exit}')
+        case "$display_mode" in
+            *x*) echo "ASTERION_LINUX_DISPLAY_MODE:$display_mode" ;;
+            *)
+                echo ASTERION_LINUX_SHELL_FAILED:display-mode-unavailable
+                status=1
+                ;;
+        esac
+        # A successful xterm process is not proof that the player saw a usable
+        # window. Keep it open long enough to be mapped, then query the X tree
+        # for its title before the smoke tears the desktop down.
+        xterm_ready=/tmp/asterion-xterm-ready
+        xterm_log=/var/log/asterion/xterm-smoke.log
+        rm -f "$xterm_ready"
+        /bin/busybox setsid su -s /bin/sh "$desktop_user" -c \
+            "DISPLAY=:99 HOME=/home/limen USER=asterion ASTERION_XTERM_READY=$xterm_ready \
+            exec /usr/local/bin/asterion-desktop-smoke" \
+            </dev/null > "$xterm_log" 2>&1 &
+        xterm_pid=$!
+        xterm_visible=0
+        for _attempt in $(seq 1 30); do
+            if test -e "$xterm_ready" \
+                && xwininfo -display "$DISPLAY" -root -tree 2>/dev/null \
+                    | grep -F 'Asterion Linux Test' >/dev/null; then
+                xterm_visible=1
+                break
+            fi
+            sleep 0.1
+        done
+        if test "$xterm_visible" = 1 && kill -0 "$xterm_pid" 2>/dev/null; then
+            echo ASTERION_LINUX_XTERM_OK
+            # Keep the mapped client on screen long enough for the host
+            # presentation capture to contain it. Without this, a successful
+            # X-tree query races the immediate teardown and only tests that
+            # the terminal existed for one instant.
+            sleep 2
+        else
+            echo ASTERION_LINUX_SHELL_FAILED:xterm-not-visible
+            cat "$xterm_log" 2>/dev/null || true
+            xwininfo -display "$DISPLAY" -root -tree 2>/dev/null || true
+            status=1
+        fi
+        kill "$xterm_pid" 2>/dev/null || true
+        wait "$xterm_pid" 2>/dev/null || true
+        if kill -0 "$desktop_session_pid" 2>/dev/null; then
+            echo ASTERION_LINUX_THEME_OK
+        else
+            cat "$desktop_home/build/asterion/log/"*.log 2>/dev/null || true
+            status=1
+        fi
     else
-        xterm -geometry 120x40 -title "Asterion Linux" -e /bin/bash &
-        shell_pid=$!
         sleep 0.4
+        # A title-specific session selects its complete graphics stack before
+        # Xorg and the desktop start. Open only the native ARM64 Steam client
+        # after that session is ready; do not rewrite Steam's per-title
+        # compatibility mapping or inject a backend into an already-running
+        # game. The player still owns Steam sign-in and the Play action.
+        if grep -qw asterion.launch_steam=1 /proc/cmdline; then
+            echo ASTERION_STEAM_LAUNCH_REQUESTED
+            /bin/busybox setsid su -s /bin/sh "$desktop_user" -c '
+                export DISPLAY=:99
+                export HOME=/home/limen
+                export USER=asterion
+                exec dbus-launch --exit-with-session /usr/local/bin/asterion-steam
+            ' </dev/null > "$desktop_home/build/asterion/steam-launch.log" 2>&1 &
+            steam_pid=$!
+        fi
         if grep -qw asterion.linux_browser=1 /proc/cmdline; then
-            dbus-launch --exit-with-session firefox-esr --no-remote https://example.com \
-                > /var/log/asterion/firefox.log 2>&1 &
+            /bin/busybox setsid su -s /bin/sh "$desktop_user" -c '
+                export DISPLAY=:99
+                export HOME=/home/limen
+                export USER=asterion
+                exec dbus-launch --exit-with-session firefox-esr --no-remote https://example.com
+            ' </dev/null > "$desktop_home/build/asterion/firefox.log" 2>&1 &
             browser_pid=$!
         fi
-        wait "$shell_pid" || status=$?
+        # The session lives as long as the unprivileged desktop. Shutting down
+        # from its Openbox menu ends it, then this root-owned init flushes the
+        # disk and powers off cleanly.
+        # Poll a guest-local, tmpfs-backed control request rather than relying
+        # on shell signal delivery while wait(1) is blocked. PID 1 alone owns
+        # stopping the desktop and the durable root remount.
+        while kill -0 "$desktop_session_pid" 2>/dev/null; do
+            if test -e "$control_shutdown_request"; then
+                controlled_shutdown=1
+                echo ASTERION_CONTROL_SHUTDOWN_REQUESTED
+                kill "$desktop_session_pid" 2>/dev/null || true
+                break
+            fi
+            sleep 0.2
+        done
+        wait "$desktop_session_pid" || status=$?
+    fi
+
+    if test "$controlled_shutdown" = 1; then
+        status=0
     fi
 
     if test -n "$browser_pid"; then
         kill "$browser_pid" 2>/dev/null || true
         wait "$browser_pid" 2>/dev/null || true
     fi
-    kill "$openbox_pid" 2>/dev/null || true
-    wait "$openbox_pid" 2>/dev/null || true
+    if test -n "$steam_pid"; then
+        kill "$steam_pid" 2>/dev/null || true
+        wait "$steam_pid" 2>/dev/null || true
+    fi
+    kill "$desktop_session_pid" 2>/dev/null || true
+    wait "$desktop_session_pid" 2>/dev/null || true
     kill "$display_pid" 2>/dev/null || true
     wait "$display_pid" 2>/dev/null || true
     sync
@@ -209,7 +438,7 @@ if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
     mkdir -p /tmp/.X11-unix /var/log/asterion
     chmod 1777 /tmp/.X11-unix
     prepare_xorg_input
-    Xorg :99 -config /etc/X11/xorg.conf.d/20-asterion-gpu.conf \
+    Xorg :99 -config /etc/asterion/xorg/gpu.conf \
         -ac -nolisten tcp -noreset -novtswitch > /var/log/asterion/xorg.log 2>&1 &
     display_pid=$!
     display_ready=0
@@ -246,19 +475,21 @@ if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
     /bin/busybox poweroff -f
     exit "$status"
 fi
-if grep -Eqw 'asterion\.proton_(smoke|benchmark|window|game)=1' /proc/cmdline; then
+if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|benchmark|window|ordering|game)=1' /proc/cmdline; then
     proton=/opt/asterion/proton
     workload_dir=/opt/asterion/workloads
-    dxvk_dll="$proton/files/lib/wine/dxvk/aarch64-windows/d3d11.dll"
+    d3d11_driver="$proton/files/lib/wine/dxvk/aarch64-windows/d3d11.dll"
     if grep -qw asterion.dxvk_compat=1 /proc/cmdline; then
         workload_dir=/opt/asterion/dxvk-compat
         (cd "$workload_dir" && sha256sum -c artifacts.sha256)
-        dxvk_dll="$workload_dir/d3d11.dll"
+        d3d11_driver="$workload_dir/d3d11.dll"
         echo ASTERION_DXVK_VARIANT:2.6.2-experimental-depth-clip-fallback
     else
-        echo ASTERION_DXVK_VARIANT:proton-bundled
+        echo ASTERION_DXVK_VARIANT:proton-bundled-shared-clear-fix
     fi
     set --
+    workload_abi=x86_64
+    workload_api=d3d11
     if grep -qw asterion.proton_game=1 /proc/cmdline; then
         game_config=/opt/asterion/game/launch.sh
         if ! test -r "$game_config"; then
@@ -277,6 +508,17 @@ if grep -Eqw 'asterion\.proton_(smoke|benchmark|window|game)=1' /proc/cmdline; t
             /bin/busybox poweroff -f
             exit 1
         }
+    elif grep -qw asterion.proton_d3d9smoke=1 /proc/cmdline; then
+        workload="$workload_dir/d3d9-smoke-i386.exe"
+        success_marker=ASTERION_PROTON_D3D9_I386_OK
+        failure_marker=ASTERION_PROTON_D3D9_I386_FAILED
+        workload_abi=i386
+        workload_api=d3d9
+    elif grep -qw asterion.proton_smoke32=1 /proc/cmdline; then
+        workload="$workload_dir/d3d11-smoke-i386.exe"
+        success_marker=ASTERION_PROTON_D3D11_I386_OK
+        failure_marker=ASTERION_PROTON_D3D11_I386_FAILED
+        workload_abi=i386
     elif grep -qw asterion.proton_window=1 /proc/cmdline; then
         workload="$workload_dir/d3d11-window.exe"
         success_marker=ASTERION_PROTON_WINDOW_OK
@@ -286,6 +528,10 @@ if grep -Eqw 'asterion\.proton_(smoke|benchmark|window|game)=1' /proc/cmdline; t
         else
             set -- --self-test
         fi
+    elif grep -qw asterion.proton_ordering=1 /proc/cmdline; then
+        workload="$workload_dir/ordering-smoke.exe"
+        success_marker=ASTERION_FEX_ORDERING_OK
+        failure_marker=ASTERION_FEX_ORDERING_FAILED
     elif grep -qw asterion.proton_benchmark=1 /proc/cmdline; then
         workload="$workload_dir/d3d11-loop.exe"
         success_marker=ASTERION_PROTON_BENCHMARK_OK
@@ -294,6 +540,7 @@ if grep -Eqw 'asterion\.proton_(smoke|benchmark|window|game)=1' /proc/cmdline; t
         workload="$workload_dir/d3d11-smoke.exe"
         success_marker=ASTERION_PROTON_D3D11_OK
         failure_marker=ASTERION_PROTON_D3D11_FAILED
+        workload_abi=x86_64
     fi
     if ! prepare_internet; then
         echo "$failure_marker:network-unavailable"
@@ -312,7 +559,11 @@ if grep -Eqw 'asterion\.proton_(smoke|benchmark|window|game)=1' /proc/cmdline; t
     export PROTON_LOG=1
     export PROTON_LOG_DIR=/var/log/asterion
     export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
-    export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
+    if test "$workload_api" = d3d9; then
+        export WINEDLLOVERRIDES='d3d9=n;d3d11=n;dxgi=n'
+    else
+        export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
+    fi
     export XDG_CACHE_HOME=/var/cache/asterion
     mkdir -p "$PROTON_LOG_DIR"
     if grep -qw asterion.graphics_debug=1 /proc/cmdline; then
@@ -322,6 +573,50 @@ if grep -Eqw 'asterion\.proton_(smoke|benchmark|window|game)=1' /proc/cmdline; t
         echo ASTERION_NATIVE_VULKAN_PROBE_BEGIN
         timeout -k 3 20 python3 /opt/asterion/vulkan-probe.py ||
             echo "ASTERION_NATIVE_VULKAN_PROBE_FAILED:$?"
+    fi
+    graphics_profile=$(kernel_parameter asterion.graphics_profile || true)
+    : "${graphics_profile:=dxvk-moltenvk}"
+    export ASTERION_GRAPHICS_PROFILE="$graphics_profile"
+    export ASTERION_VULKAN_LANE="$(kernel_parameter asterion.vulkan_lane || printf '%s' moltenvk)"
+    export ASTERION_VULKAN_LANE_QUALIFIED="$(kernel_parameter asterion.vulkan_lane_qualified || printf '%s' 0)"
+    if ! . /usr/local/lib/asterion/graphics-profile-env; then
+        echo "$failure_marker:graphics-profile-rejected"
+        sync
+        /bin/busybox poweroff -f
+        exit 1
+    fi
+    if test "$graphics_profile" = wined3d-gl || test "$graphics_profile" = wined3d-llvmpipe; then
+        d3d11_driver="$proton/files/lib/wine/aarch64-windows/d3d11.dll"
+    fi
+    if test "$workload_abi" = i386; then
+        if grep -qw asterion.dxvk_compat=1 /proc/cmdline; then
+            echo "$failure_marker:i386-dxvk-compat-unavailable"
+            sync
+            /bin/busybox poweroff -f
+            exit 1
+        fi
+        case "$graphics_profile" in
+            dxvk-moltenvk|dxvk-kosmickrisp|vulkan-software)
+                if test "$workload_api" = d3d9; then
+                    d3d9_driver="$proton/files/lib/wine/dxvk/i386-windows/d3d9.dll"
+                else
+                    d3d11_driver="$proton/files/lib/wine/dxvk/i386-windows/d3d11.dll"
+                fi
+                ;;
+            wined3d-gl|wined3d-llvmpipe)
+                if test "$workload_api" = d3d9; then
+                    d3d9_driver="$proton/files/lib/wine/i386-windows/d3d9.dll"
+                else
+                    d3d11_driver="$proton/files/lib/wine/i386-windows/d3d11.dll"
+                fi
+                ;;
+            *)
+                echo "$failure_marker:i386-profile-unavailable"
+                sync
+                /bin/busybox poweroff -f
+                exit 1
+                ;;
+        esac
     fi
 
     # Offscreen tests only need an X11 discovery session. The windowed test
@@ -333,7 +628,7 @@ if grep -Eqw 'asterion\.proton_(smoke|benchmark|window|game)=1' /proc/cmdline; t
     if grep -Eqw 'asterion\.proton_(window|game)=1' /proc/cmdline; then
         display_log="$PROTON_LOG_DIR/xorg.log"
         prepare_xorg_input
-        Xorg :99 -config /etc/X11/xorg.conf.d/20-asterion-gpu.conf \
+        Xorg :99 -config "$ASTERION_XORG_CONFIG" \
             -ac -nolisten tcp -noreset -novtswitch > "$display_log" 2>&1 &
     else
         display_log="$PROTON_LOG_DIR/xvfb.log"
@@ -357,23 +652,170 @@ if grep -Eqw 'asterion\.proton_(smoke|benchmark|window|game)=1' /proc/cmdline; t
     fi
     echo ASTERION_X11_READY:1
 
+    case "$graphics_profile" in
+        wined3d-gl|wined3d-llvmpipe|opengl-virgl|opengl-software|opengl-zink-moltenvk|opengl-zink-kosmickrisp)
+            case "$graphics_profile" in
+                opengl-zink-*)
+                    if ! timeout -k 3 20 python3 /opt/asterion/graphics-preflight.py \
+                        --profile "$graphics_profile" --check-gl \
+                        --qualified-vulkan-lane "$ASTERION_VULKAN_LANE"; then
+                        echo "$failure_marker:graphics-preflight"
+                        sync
+                        /bin/busybox poweroff -f
+                        exit 1
+                    fi
+                    ;;
+                *)
+                    if ! timeout -k 3 20 python3 /opt/asterion/graphics-preflight.py \
+                        --profile "$graphics_profile" --check-gl; then
+                        echo "$failure_marker:graphics-preflight"
+                        sync
+                        /bin/busybox poweroff -f
+                        exit 1
+                    fi
+                    ;;
+            esac
+            ;;
+        vulkan-software)
+            if ! timeout -k 3 20 python3 /opt/asterion/graphics-preflight.py \
+                --profile "$graphics_profile"; then
+                echo "$failure_marker:graphics-preflight"
+                sync
+                /bin/busybox poweroff -f
+                exit 1
+            fi
+            ;;
+    esac
+
+    # Manage Wine's top-level windows with the lightweight themed window
+    # manager. No compositor is needed for DXVK presentation.
+    game_wm_pid=
+    if grep -qw asterion.proton_game=1 /proc/cmdline; then
+        mkdir -p /root/.config/openbox
+        cp /etc/xdg/openbox/rc.xml /root/.config/openbox/rc.xml
+        sed -i '0,/<name>.*<\/name>/s//<name>Asterion<\/name>/' \
+            /root/.config/openbox/rc.xml
+        sed -i '0,/<titleLayout>.*<\/titleLayout>/s//<titleLayout>LIMC<\/titleLayout>/' \
+            /root/.config/openbox/rc.xml
+        openbox > "$PROTON_LOG_DIR/openbox.log" 2>&1 &
+        game_wm_pid=$!
+        game_wm_ready=0
+        for _attempt in $(seq 1 20); do
+            if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null |
+               grep -q 'window id'; then
+                game_wm_ready=1
+                break
+            fi
+            sleep 0.05
+        done
+        if test "$game_wm_ready" != 1; then
+            cat "$PROTON_LOG_DIR/openbox.log"
+            echo "$failure_marker:window-manager-unavailable"
+            sync
+            /bin/busybox poweroff -f
+            exit 1
+        fi
+        echo ASTERION_GAME_WINDOW_MANAGER_READY:openbox
+    fi
+
     echo "ASTERION_PROTON_UNIX_WINE:$(file -b "$proton/files/bin-arm64/wine")"
     echo "ASTERION_PROTON_WINDOWS_NTDLL:$(file -b "$proton/files/lib/wine/aarch64-windows/ntdll.dll")"
-    echo "ASTERION_PROTON_DXVK_D3D11:$(file -b "$dxvk_dll")"
-    echo "ASTERION_PROTON_DXVK_SHA256:$(sha256sum "$dxvk_dll" | cut -d' ' -f1)"
-    echo ASTERION_PROTON_DXVK_ABI:arm64ec-chpe
+    case "$graphics_profile" in
+        dxmt)
+            d3d11_driver=/opt/asterion/neptune/aarch64-windows/d3d11.dll
+            echo "ASTERION_PROTON_DXMT_D3D11:$(file -b "$d3d11_driver")"
+            echo "ASTERION_PROTON_DXMT_SHA256:$(sha256sum "$d3d11_driver" | cut -d' ' -f1)"
+            echo ASTERION_PROTON_DXMT_ABI:arm64ec-chpe
+            ;;
+        dxvk-moltenvk|dxvk-kosmickrisp|vulkan-software)
+            if test "$workload_api" = d3d9; then
+                echo "ASTERION_PROTON_DXVK_D3D9:$(file -b "$d3d9_driver")"
+                echo "ASTERION_PROTON_DXVK_D3D9_SHA256:$(sha256sum "$d3d9_driver" | cut -d' ' -f1)"
+                echo ASTERION_PROTON_DXVK_D3D9_I386_ABI:i386-pe
+            else
+                echo "ASTERION_PROTON_DXVK_D3D11:$(file -b "$d3d11_driver")"
+                echo "ASTERION_PROTON_DXVK_SHA256:$(sha256sum "$d3d11_driver" | cut -d' ' -f1)"
+                if test "$workload_abi" = i386; then
+                    echo ASTERION_PROTON_DXVK_I386_ABI:i386-pe
+                else
+                    echo ASTERION_PROTON_DXVK_ABI:arm64ec-chpe
+                fi
+            fi
+            ;;
+        wined3d-gl|wined3d-llvmpipe)
+            wined3d_driver="$proton/files/lib/wine/aarch64-windows/wined3d.dll"
+            echo "ASTERION_PROTON_WINED3D_D3D11:$(file -b "$d3d11_driver")"
+            echo "ASTERION_PROTON_WINED3D_D3D11_SHA256:$(sha256sum "$d3d11_driver" | cut -d' ' -f1)"
+            echo "ASTERION_PROTON_WINED3D_CORE:$(file -b "$wined3d_driver")"
+            echo "ASTERION_PROTON_WINED3D_CORE_SHA256:$(sha256sum "$wined3d_driver" | cut -d' ' -f1)"
+            echo ASTERION_PROTON_WINED3D_ABI:aarch64-wine-builtin
+            ;;
+    esac
     echo "ASTERION_PROTON_WORKLOAD:$(file -b "$workload")"
-    echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk
+    echo "ASTERION_PROTON_WORKLOAD_ABI:$workload_abi"
+    case "$graphics_profile" in
+        dxmt)
+            echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-neptune-dxmt
+            ;;
+        dxvk-moltenvk|dxvk-kosmickrisp)
+            if test "$workload_abi" = i386; then
+                echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-dxvk
+            else
+                echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk
+            fi
+            ;;
+        vulkan-software)
+            echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk-lavapipe
+            ;;
+        wined3d-gl)
+            echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wined3d-virgl-angle
+            ;;
+        wined3d-llvmpipe)
+            echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wined3d-llvmpipe
+            ;;
+    esac
 
     echo "ASTERION_PROTON_LAUNCH:$workload"
     status=0
+    controlled_shutdown=0
+    control_shutdown_request=/run/asterion/control.shutdown
     if timeout -k 5 60 /usr/bin/python3 "$proton/proton" prepareprefix; then
-        if grep -qw asterion.proton_game=1 /proc/cmdline; then
+        if ! asterion_install_dxmt_prefix; then
+            status=125
+        elif grep -qw asterion.proton_game=1 /proc/cmdline; then
+            if grep -qw asterion.graphics_debug=1 /proc/cmdline; then
+                (
+                    sleep 1
+                    echo ASTERION_X11_TREE_BEGIN
+                    xwininfo -root -tree
+                    echo ASTERION_X11_TREE_END
+                ) &
+            fi
             game_workdir=$(dirname "$workload")
+            # Do not apply the validation timeout here; the VMM's
+            # wait-for-poweroff lifecycle is the boundary for this
+            # branch.
             (
                 cd "$game_workdir"
-                /usr/bin/python3 "$proton/proton" runinprefix "$workload" "$@"
-            ) || status=$?
+                exec /usr/bin/python3 "$proton/proton" runinprefix "$workload" "$@"
+            ) &
+            game_pid=$!
+            while kill -0 "$game_pid" 2>/dev/null; do
+                if test -e "$control_shutdown_request"; then
+                    controlled_shutdown=1
+                    echo ASTERION_PROTON_GAME_CONTROLLED_SHUTDOWN
+                    capture_controlled_game_shutdown_diagnostics
+                    kill "$game_pid" 2>/dev/null || true
+                    break
+                fi
+                sleep 0.2
+            done
+            wait "$game_pid" || status=$?
+            if test "$controlled_shutdown" = 1; then
+                # The host retains the renderer failure as the session result.
+                # This value only selects the guest's clean teardown path.
+                status=125
+            fi
         else
             timeout -k 5 60 /usr/bin/python3 "$proton/proton" runinprefix "$workload" "$@" || status=$?
         fi
@@ -382,37 +824,81 @@ if grep -Eqw 'asterion\.proton_(smoke|benchmark|window|game)=1' /proc/cmdline; t
     fi
 
     proton_log="$PROTON_LOG_DIR/steam-$SteamAppId.log"
+    wine_sync_mode=unknown
+    if test -f "$proton_log"; then
+        if grep -Fq 'ntsync: up and running.' "$proton_log"; then
+            wine_sync_mode=ntsync
+        elif grep -Fq 'wineserver: using server-side synchronization.' "$proton_log"; then
+            wine_sync_mode=server
+        fi
+    fi
+    echo "ASTERION_WINE_SYNC_MODE:$wine_sync_mode"
+    if grep -qw asterion.require_ntsync=1 /proc/cmdline && test "$wine_sync_mode" != ntsync; then
+        echo "ASTERION_WINE_NTSYNC_FAILED:$wine_sync_mode"
+        status=125
+    fi
+    if test "$status" = 0 && test "$graphics_profile" = dxmt &&
+       grep -Eqw 'asterion\.proton_(window|game)=1' /proc/cmdline; then
+        dxmt_pixmaps=0
+        if test -f "$proton_log"; then
+            dxmt_pixmaps=$(grep -c 'neptune unixlib wsi: pixmap .* for image ' "$proton_log" || true)
+        fi
+        if test "$dxmt_pixmaps" -lt 3 ||
+           ! grep -q 'neptune unixlib wsi: initialized for window ' "$proton_log" ||
+           ! grep -q 'neptune unixlib wsi: first present retired' "$proton_log" ||
+           grep -Eq 'neptune unixlib wsi: (DRI3 not available|Present not available|already initialized|failed to connect|failed to register|failed to flush|invalid image|dup image|xcb fd dup|DRI3 PixmapFromBuffer failed|DRI3 ImportSyncobj failed|PresentPixmap(Synced)? failed|sync_file -> syncobj failed|wait fence failed)|WSI init failed|npt: dispatch error' "$proton_log"; then
+            echo "ASTERION_DXMT_WSI_FAILED:pixmaps=$dxmt_pixmaps"
+            status=125
+        else
+            echo "ASTERION_DXMT_WSI_READY:pixmaps=$dxmt_pixmaps"
+            echo ASTERION_DXMT_WSI_PRESENTED:1
+        fi
+    fi
+    if test "$status" = 0 && { test "$graphics_profile" = wined3d-gl || test "$graphics_profile" = wined3d-llvmpipe; }; then
+        if test -f "$proton_log" && grep -Eiq 'wined3d(\.dll|\.so)?' "$proton_log"; then
+            echo ASTERION_WINED3D_LOADED
+        else
+            echo ASTERION_WINED3D_NOT_OBSERVED
+            status=125
+        fi
+    fi
     if test "$status" = 0; then
         if ! grep -qw asterion.proton_game=1 /proc/cmdline; then
             # PROTON_LOG redirects validation stdout; forward measurements explicitly.
-            grep -E '^(d3d11-smoke |ASTERION_FRAME |ASTERION_D3D11_LOOP_|ASTERION_WINDOW_)' \
+            grep -E '^(d3d(9|11)-smoke |ASTERION_FRAME |ASTERION_D3D11_LOOP_|ASTERION_WINDOW_|ASTERION_FEX_ORDERING_)' \
                 "$proton_log" || true
         else
             echo ASTERION_PROTON_GAME_EXITED:0
         fi
-        WINEPREFIX="$STEAM_COMPAT_DATA_PATH/pfx" timeout -k 2 5 "$proton/files/bin-arm64/wineserver" -k || true
-        WINEPREFIX="$STEAM_COMPAT_DATA_PATH/pfx" timeout -k 2 5 "$proton/files/bin-arm64/wineserver" -w || true
-        kill "$display_pid" 2>/dev/null || true
-        wait "$display_pid" 2>/dev/null || true
         echo "$success_marker"
-        sync
-        if mount -o remount,ro /; then
-            echo ASTERION_RUNTIME_ROOT_READONLY
-            echo ASTERION_RUNTIME_COMPLETE
-        else
-            echo "$failure_marker:root-remount-failed"
-        fi
-        /bin/busybox poweroff -f
-        exit 0
-    fi
-
-    if test -f "$proton_log"; then
+    elif test -f "$proton_log"; then
         echo ASTERION_PROTON_LOG_BEGIN
         tail -n 200 "$proton_log"
         echo ASTERION_PROTON_LOG_END
     fi
-    echo "$failure_marker:$status"
+    if test "$status" != 0; then
+        echo "$failure_marker:$status"
+    fi
+    # Stop the live process tree before touching the root mount on both the
+    # normal and error paths. A renderer failure can arrive mid-game.
+    WINEPREFIX="$STEAM_COMPAT_DATA_PATH/pfx" timeout -k 2 5 "$proton/files/bin-arm64/wineserver" -k || true
+    WINEPREFIX="$STEAM_COMPAT_DATA_PATH/pfx" timeout -k 2 5 "$proton/files/bin-arm64/wineserver" -w || true
+    if test -n "$game_wm_pid"; then
+        kill "$game_wm_pid" 2>/dev/null || true
+        wait "$game_wm_pid" 2>/dev/null || true
+    fi
+    kill "$display_pid" 2>/dev/null || true
+    wait "$display_pid" 2>/dev/null || true
     sync
+    if mount -o remount,ro /; then
+        echo ASTERION_RUNTIME_ROOT_READONLY
+        if test "$status" = 0; then
+            echo ASTERION_RUNTIME_COMPLETE
+        fi
+    else
+        echo "$failure_marker:root-remount-failed"
+        test "$status" != 0 || status=125
+    fi
     /bin/busybox poweroff -f
     exit "$status"
 fi
@@ -428,7 +914,14 @@ if grep -qw asterion.device_smoke=1 /proc/cmdline; then
         echo ASTERION_AUDIO_OK
         echo ASTERION_DEVICE_SMOKE_OK
         sync
-        echo ASTERION_RUNTIME_COMPLETE
+        if mount -o remount,ro /; then
+            echo ASTERION_RUNTIME_ROOT_READONLY
+            echo ASTERION_RUNTIME_COMPLETE
+        else
+            echo ASTERION_DEVICE_SMOKE_FAILED:root-remount-failed
+            /bin/busybox poweroff -f
+            exit 1
+        fi
         /bin/busybox poweroff -f
         exit 0
     else
@@ -440,24 +933,6 @@ if grep -qw asterion.device_smoke=1 /proc/cmdline; then
     exit "$status"
 fi
 
-export HOME=/root
-export WINEPREFIX=/var/lib/asterion/wineprefix
-export WINEDEBUG=-all
-export WINEDLLPATH=/opt/asterion/x86-rootfs/usr/lib/x86_64-linux-gnu/wine:/usr/lib/x86_64-linux-gnu/wine
-export WINEDLLOVERRIDES='d3d11,dxgi=n,b;nptunix=b;d3d12,d3d12core=;nvapi,nvapi64='
-export FEX_APP_CACHE_LOCATION=/var/cache/asterion/fex
-
-if /usr/bin/FEX /usr/lib/wine/wine64 \
-    /opt/asterion/x86-rootfs/opt/asterion/neptune/neptune-smoke.exe; then
-    echo ASTERION_NEPTUNE_D3D11_OK
-else
-    status=$?
-    echo "ASTERION_NEPTUNE_D3D11_FAILED:$status"
-    sync
-    /bin/busybox poweroff -f
-    exit "$status"
-fi
-
+echo ASTERION_RUNTIME_IDLE
 sync
-echo ASTERION_RUNTIME_COMPLETE
 /bin/busybox poweroff -f

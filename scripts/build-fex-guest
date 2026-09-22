@@ -45,6 +45,7 @@ docker run --rm --platform linux/arm64 --cpus 2 --memory 3g \
             -DCMAKE_INSTALL_PREFIX=/usr \
             -DCMAKE_INSTALL_LIBDIR=lib/aarch64-linux-gnu \
             -DBUILD_FEXCONFIG=OFF \
+            -DBUILD_STEAM_SUPPORT=ON \
             -DBUILD_FEX_LINUX_TESTS=OFF \
             -DBUILD_TESTING=OFF \
             -DBUILD_THUNKS=ON \
@@ -62,6 +63,8 @@ docker run --rm --platform linux/arm64 --cpus 2 --memory 3g \
 
 test -x "$output_dir/root/usr/bin/FEXBash"
 test -x "$output_dir/root/usr/bin/FEX"
+test -x "$output_dir/root/FEXCompatTool"
+test -x "$output_dir/root/usr/bin/FEXServerManager"
 file "$output_dir/root/usr/bin/FEXBash" "$output_dir/root/usr/bin/FEX"
 shasum -a 256 "$output_dir/root/usr/bin/FEXBash" "$output_dir/root/usr/bin/FEX"
 printf '%s\n' "FEX revision: $revision"

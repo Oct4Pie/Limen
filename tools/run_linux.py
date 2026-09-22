@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Boot Asterion's ARM64 Linux runtime into an interactive Xorg/xterm session."""
+"""Boot Asterion's ARM64 Linux runtime into its interactive desktop."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -21,6 +22,7 @@ E2FSCK = E2FS / "e2fsck"
 SOURCE_DISK = CACHE / "guest/runtime-root.ext4"
 STATE_DIR = CACHE / "linux-shell"
 DEFAULT_DISK = STATE_DIR / "runtime.ext4"
+DISK_METADATA = STATE_DIR / "state.json"
 KERNEL = CACHE / "boot/linux-6.18.52-4k/Image"
 INITRD = CACHE / "boot/alpine-3.24.2/initramfs-asterion"
 VMM = ROOT / "target/release/asterion-vmm"
@@ -34,7 +36,7 @@ EPOXY_LIB = CACHE / "runtime/epoxy-angle/lib"
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Boot the persistent Asterion ARM64 Linux runtime into Xorg + xterm."
+        description="Boot the persistent Asterion ARM64 Linux runtime into its desktop."
     )
     parser.add_argument("--fresh", action="store_true", help="recreate the persistent Linux disk")
     parser.add_argument(
@@ -43,7 +45,7 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=[],
         metavar="FILE",
-        help="copy a host file into /root/Shared before boot (repeatable)",
+        help="copy a host file into /home/limen/Shared before boot (repeatable)",
     )
     parser.add_argument("--memory-mib", type=int, default=8192)
     parser.add_argument("--cpus", type=int, default=4)
@@ -129,6 +131,42 @@ def ensure_artifacts() -> None:
         )
 
 
+def base_runtime_identity() -> dict[str, int | str]:
+    stat = SOURCE_DISK.stat()
+    return {"path": str(SOURCE_DISK), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def record_base_runtime() -> None:
+    DISK_METADATA.write_text(
+        json.dumps({"base_runtime": base_runtime_identity()}, indent=2, sort_keys=True)
+        + "\n"
+    )
+
+
+def warn_if_stale() -> None:
+    """Say so when the machine predates the runtime that was built for it.
+
+    Without this the launcher booted the old userspace and looked like the
+    rebuild had changed nothing.
+    """
+
+    if not DISK_METADATA.exists():
+        recorded = None
+    else:
+        recorded = json.loads(DISK_METADATA.read_text()).get("base_runtime")
+    if recorded == base_runtime_identity():
+        return
+    print(
+        "Note: the Asterion runtime was rebuilt since this Linux disk was "
+        "created, so this session runs the older userspace.\n"
+        "      Keep it to preserve everything installed inside, or run "
+        "`scripts/run-linux --fresh` to rebuild the disk from the current "
+        "runtime. --fresh discards everything on it.",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def create_disk(path: Path, size_gb: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -157,12 +195,12 @@ def copy_files(path: Path, files: list[Path]) -> None:
         return
     with tempfile.NamedTemporaryFile("w", delete=False, prefix="asterion-linux-", suffix=".cmd") as out:
         command_file = Path(out.name)
-        out.write("mkdir /root/Shared\n")
+        out.write("mkdir /home/limen/Shared\n")
         for source_arg in files:
             source = source_arg.expanduser().resolve()
             if not source.is_file():
                 fail(f"--copy currently accepts regular files only: {source}")
-            destination = f"/root/Shared/{source.name}"
+            destination = f"/home/limen/Shared/{source.name}"
             out.write(f"rm {debugfs_quote(destination)}\n")
             out.write(
                 f"write {debugfs_quote(str(source))} {debugfs_quote(destination)}\n"
@@ -240,9 +278,9 @@ def boot(path: Path, args: argparse.Namespace) -> int:
     ]
 
     print(f"Booting persistent Asterion Linux disk: {path}", flush=True)
-    print("Close the xterm window or run 'exit' to shut the guest down cleanly.", flush=True)
-    print("Host-copied files are under /root/Shared.", flush=True)
-    print("Windows programs can be started with: proton-run /root/Shared/foo.exe", flush=True)
+    print("Use the desktop power menu to shut the guest down cleanly.", flush=True)
+    print("Host-copied files are under /home/limen/Shared.", flush=True)
+    print("Windows programs can be started with: proton-run /home/limen/Shared/foo.exe", flush=True)
     print("Internet/NAT: libslirp (guest 10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3)", flush=True)
     print("Browser: firefox-esr", flush=True)
     return subprocess.run(command, env=env, check=False).returncode
@@ -266,6 +304,9 @@ def main() -> int:
             flush=True,
         )
         create_disk(DEFAULT_DISK, args.disk_size_gb)
+        record_base_runtime()
+    else:
+        warn_if_stale()
 
     copy_files(DEFAULT_DISK, args.copy)
     return boot(DEFAULT_DISK, args)

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu xmlns="http://openbox.org/3.4/menu">
+  <menu id="root-menu" label="Asterion">
+    <item label="Steam">
+      <action name="Execute">
+        <execute>asterion-steam</execute>
+      </action>
+    </item>
+    <item label="Web Browser">
+      <action name="Execute">
+        <execute>firefox-esr</execute>
+      </action>
+    </item>
+    <item label="Files">
+      <action name="Execute">
+        <execute>pcmanfm</execute>
+      </action>
+    </item>
+    <item label="Downloads">
+      <action name="Execute">
+        <execute>pcmanfm /root/Downloads</execute>
+      </action>
+    </item>
+    <item label="Terminal">
+      <action name="Execute">
+        <execute>xterm -geometry 120x40 -title "Asterion Linux" -fa "DejaVu Sans Mono" -fs 10 -bg #14171d -fg #d7dce5 -cr #38bdf8 -bd #303744 -bw 0 +sb -e /bin/bash</execute>
+      </action>
+    </item>
+    <separator />
+    <item label="Reconfigure Desktop">
+      <action name="Reconfigure" />
+    </item>
+    <separator />
+    <!-- Exit ends the Openbox session, which lets the runtime flush the disk
+         and power off cleanly instead of cutting power under a mounted root. -->
+    <item label="Shut Down">
+      <action name="Exit" />
+    </item>
+  </menu>
+</openbox_menu>

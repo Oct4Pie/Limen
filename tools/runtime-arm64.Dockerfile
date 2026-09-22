@@ -1,4 +1,7 @@
-FROM debian@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
+# Stage `user` is what someone plays games on. Stage `dev` adds the
+# diagnostics the measurement harness needs. Building dev FROM user keeps
+# the game machine free of tooling without maintaining two package lists.
+FROM debian@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a AS user
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -44,20 +47,33 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libvulkan1=1.4.309.0-1 \
     mesa-vulkan-drivers=26.1.2-1~bpo13+1 \
     openbox=3.6.1-12+b2 \
+    pcmanfm=1.4.0-1 \
+    picom=12.5-1 \
+    plank=0.11.89-6+b1 \
+    desktop-file-utils=0.28-1 \
+    shared-mime-info=2.4-5+b2 \
     libxcursor1=1:1.2.3-1 \
     libxi6=2:1.8.2-1 \
     libxcomposite1=1:0.4.6-1 \
     libxinerama1=2:1.1.4-3+b4 \
     wget=1.25.0-2 \
     xdg-utils=1.2.1-2 \
-    xvfb=2:21.1.16-1.3+deb13u4 \
     x11-utils=7.7+7 \
     xserver-xorg-core=2:21.1.16-1.3+deb13u4 \
     xserver-xorg-input-libinput=1.5.0-1 \
     xterm=398-1 \
     vulkan-tools=1.4.304.0+dfsg1-1 \
-    strace=6.13+ds-1 \
+    tint2=17.0.1-1.2 \
     procps=2:4.0.4-9 \
     python3=3.13.5-1 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 --shell /bin/bash asterion
+
+FROM user AS dev
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    strace=6.13+ds-1 \
+    xvfb=2:21.1.16-1.3+deb13u4 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*

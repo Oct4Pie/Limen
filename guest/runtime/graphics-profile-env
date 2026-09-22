@@ -1,0 +1,146 @@
+#!/bin/sh
+# Source this after setting ASTERION_GRAPHICS_PROFILE. It makes a graphics
+# choice explicit; it never substitutes another renderer when a requested
+# lane is unavailable.
+
+: "${ASTERION_GRAPHICS_PROFILE:=dxvk-moltenvk}"
+: "${ASTERION_VULKAN_LANE:=moltenvk}"
+: "${ASTERION_VULKAN_LANE_QUALIFIED:=0}"
+
+ASTERION_XORG_CONFIG=/etc/asterion/xorg/gpu.conf
+
+asterion_install_dxmt_prefix() {
+    test "$ASTERION_GRAPHICS_PROFILE" = dxmt || return 0
+    : "${STEAM_COMPAT_DATA_PATH:?DXMT prefix requires STEAM_COMPAT_DATA_PATH}"
+
+    neptune_root=/opt/asterion/neptune
+    prefix_system32="$STEAM_COMPAT_DATA_PATH/pfx/drive_c/windows/system32"
+    test -d "$prefix_system32" || {
+        echo 'ASTERION_DXMT_PREFIX_REJECTED:missing-system32' >&2
+        return 1
+    }
+    (
+        cd "$neptune_root"
+        sha256sum -c artifacts.sha256
+    ) || {
+        echo 'ASTERION_DXMT_PREFIX_REJECTED:artifact-hash' >&2
+        return 1
+    }
+    python3 - "$neptune_root/aarch64-windows/nptunix.dll" <<'PY'
+import pathlib
+import sys
+
+payload = pathlib.Path(sys.argv[1]).read_bytes()
+if payload[0x40:0x50] != b"Wine builtin DLL":
+    raise SystemExit("staged nptunix.dll has no Wine builtin marker")
+PY
+    # The PE marker is required in the prefix as well as in the staged
+    # runtime.  Wine only consults WINEDLLPATH for the matching builtin
+    # image after it has found the requested DLL name in the normal prefix
+    # search, so omitting nptunix.dll makes its Unixlib invisible even though
+    # aarch64-unix/nptunix.so is present.
+    for dll in d3d11.dll dxgi.dll nptunix.dll; do
+        cp "$neptune_root/aarch64-windows/$dll" "$prefix_system32/$dll"
+        cmp "$neptune_root/aarch64-windows/$dll" "$prefix_system32/$dll"
+    done
+
+    # `prepareprefix` deliberately used builtin overrides to prevent Proton
+    # from installing DXVK. From this point the just-checked prefix copies
+    # are the only requested D3D11/DXGI implementation.
+    export WINEDLLOVERRIDES='d3d11,dxgi=n;nptunix=b'
+    echo ASTERION_DXMT_PREFIX_READY:arm64ec-neptune
+}
+
+case "$ASTERION_GRAPHICS_PROFILE" in
+    dxmt)
+        # Prepare the prefix without Proton copying DXVK. The caller then
+        # installs the separately staged ARM64EC Neptune PE DLLs into this
+        # backend's own prefix and switches to native overrides before the
+        # application is started. WINEDLLPATH keeps the matching Wine builtin
+        # nptunix pair discoverable; it is not an x86 Wine path.
+        # Wine appends its architecture suffixes (`aarch64-windows` and
+        # `aarch64-unix`) below each WINEDLLPATH root, so this must name the
+        # parent that contains the paired directories.
+        export WINEDLLPATH="/opt/asterion/neptune${WINEDLLPATH:+:$WINEDLLPATH}"
+        export WINEDLLOVERRIDES='d3d11,dxgi=b;nptunix=b'
+        export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
+        ;;
+    dxvk-moltenvk)
+        if test "$ASTERION_VULKAN_LANE" != moltenvk; then
+            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:dxvk-moltenvk:vulkan-lane-mismatch' >&2
+            return 2
+        fi
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
+        ;;
+    dxvk-kosmickrisp)
+        if test "$ASTERION_VULKAN_LANE" != kosmickrisp ||
+           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:dxvk-kosmickrisp:vulkan-lane-unqualified' >&2
+            return 2
+        fi
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
+        ;;
+    wined3d-gl)
+        # Proton honours this before it populates the prefix. The builtin
+        # overrides keep an existing DXVK prefix from being silently reused.
+        export PROTON_USE_WINED3D=1
+        export WINEDLLOVERRIDES='d3d11,dxgi=b'
+        export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
+        export GALLIUM_DRIVER=virgl
+        export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
+        ;;
+    wined3d-llvmpipe)
+        # This is a complete CPU diagnostic stack, not a generic LLVMpipe
+        # desktop profile. Keep WineD3D builtin so a DXVK prefix cannot pass
+        # while the UI reports WineD3D/LLVMpipe.
+        export PROTON_USE_WINED3D=1
+        export WINEDLLOVERRIDES='d3d11,dxgi=b'
+        export LIBGL_ALWAYS_SOFTWARE=true
+        export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+        export GALLIUM_DRIVER=llvmpipe
+        ASTERION_XORG_CONFIG=/etc/asterion/xorg/software.conf
+        export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
+        ;;
+    opengl-virgl)
+        export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
+        export GALLIUM_DRIVER=virgl
+        ;;
+    opengl-software)
+        export LIBGL_ALWAYS_SOFTWARE=true
+        export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+        export GALLIUM_DRIVER=llvmpipe
+        ASTERION_XORG_CONFIG=/etc/asterion/xorg/software.conf
+        ;;
+    vulkan-software)
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+        ;;
+    opengl-zink-moltenvk)
+        if test "$ASTERION_VULKAN_LANE" != moltenvk ||
+           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:opengl-zink-moltenvk:vulkan-lane-unqualified' >&2
+            return 2
+        fi
+        export MESA_LOADER_DRIVER_OVERRIDE=zink
+        export GALLIUM_DRIVER=zink
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        ;;
+    opengl-zink-kosmickrisp)
+        if test "$ASTERION_VULKAN_LANE" != kosmickrisp ||
+           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:opengl-zink-kosmickrisp:vulkan-lane-unqualified' >&2
+            return 2
+        fi
+        export MESA_LOADER_DRIVER_OVERRIDE=zink
+        export GALLIUM_DRIVER=zink
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        ;;
+    *)
+        echo "ASTERION_GRAPHICS_PROFILE_REJECTED:$ASTERION_GRAPHICS_PROFILE:unknown-profile" >&2
+        return 2
+        ;;
+esac
+export ASTERION_XORG_CONFIG
+echo "ASTERION_GRAPHICS_PROFILE:$ASTERION_GRAPHICS_PROFILE"
+echo "ASTERION_GRAPHICS_XORG_CONFIG:$ASTERION_XORG_CONFIG"

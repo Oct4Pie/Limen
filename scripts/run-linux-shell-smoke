@@ -1,17 +1,53 @@
 #!/bin/sh
-# Validate the accelerated Linux userspace: Xorg on VirGL/glamor presented
-# through the ANGLE/IOSurface conversion path, plus D-Bus, Openbox and NAT.
+# Validate the shipped Linux desktop. Accelerated runs require VirGL/glamor and
+# ANGLE/IOSurface conversion; CPU diagnostic runs require 2D presentation with
+# no accidental accelerated scanout.
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+graphics_profile=${1:-opengl-virgl}
+case "$graphics_profile" in
+    opengl-virgl|opengl-software|wined3d-llvmpipe) ;;
+    *)
+        printf '%s\n' "usage: $0 [opengl-virgl|opengl-software|wined3d-llvmpipe]" >&2
+        exit 2
+        ;;
+esac
+display_width=${ASTERION_LINUX_SHELL_DISPLAY_WIDTH:-1280}
+display_height=${ASTERION_LINUX_SHELL_DISPLAY_HEIGHT:-720}
+case "$display_width:$display_height" in
+    *[!0-9:]*|:*|*:)
+        printf '%s\n' 'ASTERION_LINUX_SHELL_DISPLAY_WIDTH and _HEIGHT must be decimal pixels' >&2
+        exit 2
+        ;;
+esac
+test "$display_width" -ge 320 && test "$display_width" -le 7680 || {
+    printf '%s\n' 'ASTERION_LINUX_SHELL_DISPLAY_WIDTH must be 320 through 7680' >&2
+    exit 2
+}
+test "$display_height" -ge 240 && test "$display_height" -le 4320 || {
+    printf '%s\n' 'ASTERION_LINUX_SHELL_DISPLAY_HEIGHT must be 240 through 4320' >&2
+    exit 2
+}
 kernel="$project_dir/build/boot/linux-6.18.52-4k/Image"
 initrd="$project_dir/build/boot/alpine-3.24.2/initramfs-asterion"
-source_disk="$project_dir/build/guest/runtime-root.ext4"
+# Deliberately the persistent disk: this smoke test exists to prove the
+# desktop people actually get still boots. Running it on the dev disk would
+# validate an image no user ever sees.
+source_disk=${ASTERION_LINUX_SHELL_SOURCE_DISK:-"$project_dir/build/guest/runtime-root.ext4"}
 binary="$project_dir/target/release/asterion-vmm"
 renderer_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
 server="$renderer_dir/server/virgl_render_server"
 lib_dir="$renderer_dir/src"
-log_dir="$project_dir/build/results/linux-shell-smoke"
+# Keep each run's disposable disk, logs and captures separate.
+log_dir=${ASTERION_LINUX_SHELL_RESULT_DIR:-"$project_dir/build/results/linux-shell-smoke-$graphics_profile"}
+case "$log_dir" in
+    "$project_dir"/build/results/*) ;;
+    *)
+        printf '%s\n' "ASTERION_LINUX_SHELL_RESULT_DIR must be below $project_dir/build/results" >&2
+        exit 2
+        ;;
+esac
 
 for artifact in \
     "$kernel" \
@@ -39,6 +75,7 @@ cp -c "$source_disk" "$disk" 2>/dev/null || cp "$source_disk" "$disk"
 
 ASTERION_PRESENTATION_TRACE=1 \
 ASTERION_PRESENTATION_CAPTURE_DIR="$log_dir/frames" \
+ASTERION_PRESENTATION_EXPECT_RGB=20,23,29 \
 VIRGL_VULKAN_LIBRARY="$project_dir/build/runtime/moltenvk/libMoltenVK.dylib" \
 RENDER_SERVER_EXEC_PATH="$server" \
 DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runtime/epoxy-angle/lib:$project_dir/build/runtime/moltenvk:$lib_dir:/opt/homebrew/opt/libslirp/lib:/opt/homebrew/opt/glib/lib:/opt/homebrew/opt/gettext/lib:/opt/homebrew/lib" \
@@ -51,49 +88,102 @@ DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runti
             --initrd "$initrd" \
             --disk "$disk" \
             --gpu --graphics --display --input --internet \
+            --display-width "$display_width" --display-height "$display_height" \
             --cpus 4 --memory-mib 4096 \
-            --command-line 'console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.linux_shell=1 asterion.linux_shell_test=1 asterion.internet=1' \
+            --command-line "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.linux_shell=1 asterion.linux_shell_test=1 asterion.internet=1 asterion.graphics_profile=$graphics_profile" \
             --success-marker ASTERION_RUNTIME_COMPLETE \
             --wait-for-poweroff
 
+# UART serial lines carry CRLF. Preserve the raw log as evidence and normalize
+# only the assertion copy so an exact display-mode check is meaningful.
+normalized_run_log="$log_dir/run-normalized.log"
+tr -d '\r' < "$log_dir/run.log" > "$normalized_run_log"
 for marker in \
     '^ASTERION_DBUS_SYSTEM_OK' \
     '^ASTERION_INTERNET_READY:' \
     '^ASTERION_LINUX_SHELL_READY' \
+    "^ASTERION_LINUX_DISPLAY_MODE:${display_width}x${display_height}$" \
     '^ASTERION_LINUX_XTERM_OK' \
+    '^ASTERION_LINUX_THEME_OK' \
     '^ASTERION_RUNTIME_COMPLETE'; do
-    grep -q "$marker" "$log_dir/run.log" || {
+    grep -q "$marker" "$normalized_run_log" || {
         printf '%s\n' "interactive Linux smoke is missing $marker" >&2
         exit 1
     }
 done
 
-grep -q 'virtio-gpu selected classic 3D scanout' "$log_dir/host.log" || {
-    printf '%s\n' 'Xorg never reached the accelerated VirGL scanout path' >&2
-    exit 1
-}
-grep -q 'path=virgl-angle-iosurface' "$log_dir/host.log" || {
-    printf '%s\n' 'no frame was presented through the ANGLE/IOSurface conversion' >&2
-    exit 1
-}
+case "$graphics_profile" in
+    opengl-virgl)
+        grep -q 'virtio-gpu selected classic 3D scanout' "$log_dir/host.log" || {
+            printf '%s\n' 'Xorg never reached the accelerated VirGL scanout path' >&2
+            exit 1
+        }
+        grep -q 'path=virgl-angle-iosurface' "$log_dir/host.log" || {
+            printf '%s\n' 'no frame was presented through the ANGLE/IOSurface conversion' >&2
+            exit 1
+        }
+        grep -q 'virtio-gpu cursor overlay enabled:' "$log_dir/host.log" || {
+            printf '%s\n' 'Xorg did not use the virtio-gpu cursor overlay' >&2
+            exit 1
+        }
+        if grep -q 'virtio-gpu could not .* cursor' "$log_dir/host.log"; then
+            printf '%s\n' 'virtio-gpu cursor presentation failed' >&2
+            exit 1
+        fi
+        frames=$(grep -c 'path=virgl-angle-iosurface' "$log_dir/host.log")
+        ;;
+    opengl-software|wined3d-llvmpipe)
+        if grep -q 'virtio-gpu selected classic 3D scanout\|path=virgl-angle-iosurface' "$log_dir/host.log"; then
+            printf '%s\n' 'software desktop unexpectedly used the accelerated VirGL path' >&2
+            exit 1
+        fi
+        grep -q '^ASTERION_GRAPHICS_XORG_CONFIG:/etc/asterion/xorg/software.conf' "$log_dir/run.log" || {
+            printf '%s\n' 'software desktop did not select the software Xorg profile' >&2
+            exit 1
+        }
+        frames=$(grep -c 'presentation completed: path=2d' "$log_dir/host.log" || true)
+        test "$frames" -gt 0 || {
+            printf '%s\n' 'software desktop never presented a 2D frame' >&2
+            exit 1
+        }
+        if test "$graphics_profile" = wined3d-llvmpipe; then
+            grep -q '^ASTERION_DESKTOP_READY:.*software-no-compositor' "$log_dir/run.log" || {
+                printf '%s\n' 'WineD3D/LLVMpipe desktop unexpectedly started a compositor' >&2
+                exit 1
+            }
+        fi
+        ;;
+esac
 if grep -q 'gpu command end: command=0x104.*success=false' "$log_dir/host.log"; then
     printf '%s\n' 'accelerated Xorg emitted a failed RESOURCE_FLUSH' >&2
     exit 1
 fi
 
-capture=$(grep -c '^presentation captured:' "$log_dir/host.log" || true)
-test "$capture" -gt 0 || {
-    printf '%s\n' 'no converted scanout frame was captured for inspection' >&2
-    exit 1
-}
-# An empty root window legitimately presents as one flat colour, so require
-# that at least one converted frame carries real desktop content.
-if ! grep '^presentation captured:' "$log_dir/host.log" \
-    | grep -qv 'distinct_colors=1$'; then
-    printf '%s\n' 'every converted scanout frame was a single flat colour' >&2
-    exit 1
-fi
-
-frames=$(grep -c 'path=virgl-angle-iosurface' "$log_dir/host.log")
-printf 'accelerated Xorg/VirGL Linux session smoke passed: %s presented frames, %s captured to %s\n' \
-    "$frames" "$capture" "$log_dir/frames"
+case "$graphics_profile" in
+    opengl-virgl)
+        capture=$(grep -c '^presentation captured:' "$log_dir/host.log" || true)
+        test "$capture" -gt 0 || {
+            printf '%s\n' 'no converted scanout frame was captured for inspection' >&2
+            exit 1
+        }
+        # An empty root window legitimately presents as one flat colour, so require
+        # that at least one converted frame carries real desktop content.
+        if ! grep '^presentation captured:' "$log_dir/host.log" \
+            | grep -qv 'distinct_colors=1$'; then
+            printf '%s\n' 'every converted scanout frame was a single flat colour' >&2
+            exit 1
+        fi
+        grep -q 'presentation expected colour matched:.*rgb=20,23,29' "$log_dir/host.log" || {
+            printf '%s\n' 'the mapped terminal background never reached accelerated presentation' >&2
+            exit 1
+        }
+        printf '%s Linux session smoke passed: %s accelerated frames, %s captured to %s\n' \
+            "$graphics_profile" "$frames" "$capture" "$log_dir/frames"
+        ;;
+    opengl-software|wined3d-llvmpipe)
+        # A virtio capability query is not renderer use. The invariant here is
+        # 2D presentation only: no classic-3D scanout and no ANGLE conversion.
+        printf '%s Linux session smoke passed: %s 2D frames, no VirGL scanout\n' \
+            "$graphics_profile" "$frames"
+        ;;
+esac
