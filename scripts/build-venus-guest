@@ -1,0 +1,232 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+variant=${ASTERION_VENUS_VARIANT:-baseline}
+case "$variant" in
+    baseline)
+        source_dir="$project_dir/build/upstream/mesa-venus-guest"
+        build_root="$project_dir/build/build/mesa-venus-guest"
+        output_dir="$project_dir/build/runtime/venus-guest"
+        mesa_revision=b3d356db66d92ff99ad5b3274569761290232899
+        patches="\
+$project_dir/patches/mesa/0001-venus-disable-unreliable-x11-present-wait.patch \
+$project_dir/patches/mesa/0002-venus-wsi-throttle-fence-status.patch"
+        expected_changed_files="src/virtio/vulkan/vn_physical_device.c
+src/virtio/vulkan/vn_queue.c"
+        wsi_fence_strategy=renderer-status-fallback
+        ;;
+    mesa-26.2.3)
+        source_dir="$project_dir/build/upstream/mesa-venus-guest-26.2.3"
+        build_root="$project_dir/build/build/mesa-venus-guest-26.2.3"
+        output_dir="$project_dir/build/runtime/venus-guest-26.2.3"
+        mesa_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
+        patches="$project_dir/patches/mesa/0003-venus-26.2.3-disable-unreliable-x11-present-wait.patch"
+        expected_changed_files="src/virtio/vulkan/vn_physical_device.c"
+        # Mesa 26.2.3 waits through renderer-backed sync objects; the old
+        # feedback-cache fence workaround is intentionally not carried over.
+        wsi_fence_strategy=upstream-renderer-sync
+        ;;
+    *)
+        printf '%s\n' "unsupported ASTERION_VENUS_VARIANT: $variant" >&2
+        printf '%s\n' 'supported values: baseline, mesa-26.2.3' >&2
+        exit 2
+        ;;
+esac
+patched_source_dir="$build_root/source"
+meson_build_dir="$build_root/meson"
+lock_dir="$build_root.lock"
+base_digest=sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
+builder_image=asterion-venus-builder:debian-trixie-arm64
+builder_dockerfile="$project_dir/tools/venus-guest-builder.Dockerfile"
+jobs=${ASTERION_BUILD_JOBS:-2}
+
+for command in docker git shasum file python3 cmp; do
+    command -v "$command" >/dev/null 2>&1 || {
+        printf '%s\n' "missing required command: $command" >&2
+        exit 1
+    }
+done
+case "$jobs" in
+    ''|*[!0-9]*|0)
+        printf '%s\n' 'ASTERION_BUILD_JOBS must be a positive integer' >&2
+        exit 2
+        ;;
+esac
+
+mkdir -p "$project_dir/build/upstream" "$project_dir/build/build" "$project_dir/build/runtime"
+mkdir "$lock_dir" 2>/dev/null || {
+    printf '%s\n' "Venus guest build already active: $lock_dir" >&2
+    exit 1
+}
+expected_inputs=
+patch_index=
+cleanup() {
+    test -z "$expected_inputs" || rm -f "$expected_inputs"
+    test -z "$patch_index" || rm -f "$patch_index"
+    rmdir "$lock_dir" 2>/dev/null || true
+}
+trap cleanup EXIT HUP INT TERM
+
+if test ! -d "$source_dir/.git"; then
+    mkdir -p "$source_dir"
+    git -C "$source_dir" init -q
+    git -C "$source_dir" remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+    git -C "$source_dir" fetch --depth 1 origin "$mesa_revision"
+    git -C "$source_dir" -c advice.detachedHead=false checkout --detach FETCH_HEAD
+fi
+actual_revision=$(git -C "$source_dir" rev-parse HEAD)
+test "$actual_revision" = "$mesa_revision" || {
+    printf '%s\n' "Mesa Venus source is at $actual_revision, expected $mesa_revision" >&2
+    exit 1
+}
+test -z "$(git -C "$source_dir" status --short)" || {
+    printf '%s\n' "modified Mesa Venus source: $source_dir" >&2
+    exit 1
+}
+for patch in $patches; do
+    test -f "$patch" || {
+        printf '%s\n' "missing Venus patch: $patch" >&2
+        exit 1
+    }
+done
+patch_index=$(mktemp /tmp/asterion-venus-index.XXXXXX)
+rm -f "$patch_index"
+GIT_INDEX_FILE="$patch_index" git -C "$source_dir" read-tree HEAD
+for patch in $patches; do
+    GIT_INDEX_FILE="$patch_index" git -C "$source_dir" apply --cached "$patch"
+done
+rm -f "$patch_index"
+patch_index=
+
+docker build --platform linux/arm64 \
+    --tag "$builder_image" \
+    --file "$builder_dockerfile" \
+    "$project_dir/tools" >/dev/null
+builder_id=$(docker image inspect --format '{{.Id}}' "$builder_image")
+
+expected_inputs=$(mktemp /tmp/asterion-venus-inputs.XXXXXX)
+{
+    printf 'schema=2\n'
+    printf 'variant=%s\n' "$variant"
+    printf 'mesa_revision=%s\n' "$mesa_revision"
+    printf 'base_image=%s\n' "$base_digest"
+    printf 'builder_image_id=%s\n' "$builder_id"
+    printf '%s\n' \
+        'buildtype=release' \
+        'vulkan-drivers=virtio' \
+        'platforms=x11' \
+        'gallium-drivers=' \
+        'opengl=false' \
+        'present_wait=disabled-fail-closed' \
+        "wsi_throttle_fence=$wsi_fence_strategy"
+    shasum -a 256 "$0" "$builder_dockerfile" $patches
+} >"$expected_inputs"
+
+if test -d "$build_root" && {
+    test ! -f "$build_root/.asterion-inputs" ||
+    ! cmp -s "$expected_inputs" "$build_root/.asterion-inputs"
+}; then
+    if test -e "$patched_source_dir/.git"; then
+        git -C "$source_dir" worktree remove --force "$patched_source_dir" || \
+            find "$patched_source_dir" -depth -delete
+    fi
+    find "$build_root" -depth -delete
+fi
+mkdir -p "$build_root" "$output_dir"
+cp "$expected_inputs" "$build_root/.asterion-inputs"
+if test ! -e "$patched_source_dir/.git"; then
+    git -C "$source_dir" worktree add --detach "$patched_source_dir" "$mesa_revision" >/dev/null
+    for patch in $patches; do
+        git -C "$patched_source_dir" apply "$patch"
+    done
+fi
+git -C "$patched_source_dir" diff --check
+test "$(git -C "$patched_source_dir" diff --name-only)" = "$expected_changed_files" || {
+    printf '%s\n' 'patched Venus source contains undeclared changes' >&2
+    git -C "$patched_source_dir" status --short >&2
+    exit 1
+}
+for patch in $patches; do
+    git -C "$patched_source_dir" apply --reverse --check "$patch"
+done
+
+mkdir -p "$output_dir/lib" "$output_dir/icd.d"
+docker run --rm --platform linux/arm64 \
+    --volume "$patched_source_dir:/src:ro" \
+    --volume "$meson_build_dir:/build" \
+    --volume "$output_dir:/out" \
+    "$builder_image" sh -ec '
+        if test -f /build/build.ninja; then
+            meson setup --reconfigure /build /src \
+                --buildtype=release --prefix=/usr \
+                -Dvulkan-drivers=virtio -Dgallium-drivers= -Dplatforms=x11 \
+                -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled \
+                -Dshared-glapi=disabled -Dopengl=false \
+                -Dgles1=disabled -Dgles2=disabled -Dvideo-codecs= \
+                -Dbuild-tests=false -Db_lto=false
+        else
+            meson setup /build /src \
+                --buildtype=release --prefix=/usr \
+                -Dvulkan-drivers=virtio -Dgallium-drivers= -Dplatforms=x11 \
+                -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled \
+                -Dshared-glapi=disabled -Dopengl=false \
+                -Dgles1=disabled -Dgles2=disabled -Dvideo-codecs= \
+                -Dbuild-tests=false -Db_lto=false
+        fi
+        meson compile -C /build -j "$1"
+        install -m 0755 /build/src/virtio/vulkan/libvulkan_virtio.so \
+            /out/lib/libvulkan_virtio.so
+        strip --strip-unneeded /out/lib/libvulkan_virtio.so
+        python3 - /build/src/virtio/vulkan/virtio_icd.aarch64.json \
+            /out/icd.d/virtio_icd.json <<"PY"
+import json
+import sys
+source, destination = sys.argv[1:]
+data = json.load(open(source, encoding="utf-8"))
+data["ICD"]["library_path"] = "libvulkan_virtio.so"
+with open(destination, "w", encoding="utf-8") as stream:
+    json.dump(data, stream, indent=4, sort_keys=True)
+    stream.write("\n")
+PY
+        readelf -d /out/lib/libvulkan_virtio.so |
+            awk "/NEEDED/ { gsub(/[][]/, \"\", \$5); print \$5 }" |
+            LC_ALL=C sort > /out/needed.lock
+        dpkg-query -W -f="\${Package}\t\${Version}\n" |
+            LC_ALL=C sort > /out/builder-packages.lock
+    ' sh "$jobs"
+
+artifact="$output_dir/lib/libvulkan_virtio.so"
+manifest="$output_dir/icd.d/virtio_icd.json"
+test -s "$artifact" || { printf '%s\n' "missing Venus guest artifact: $artifact" >&2; exit 1; }
+description=$(file -b "$artifact")
+case "$description" in
+    *ELF*64-bit*ARM*aarch64*|*ELF*64-bit*AArch64*) ;;
+    *) printf '%s\n' "Venus guest ICD is not AArch64 ELF: $description" >&2; exit 1;;
+esac
+python3 - "$manifest" <<'PY'
+import json
+import sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+path = manifest.get("ICD", {}).get("library_path")
+if path != "libvulkan_virtio.so":
+    raise SystemExit(f"unexpected Venus ICD library_path: {path!r}")
+PY
+
+{
+    printf 'schema=2\n'
+    printf 'variant=%s\n' "$variant"
+    printf 'mesa_revision=%s\n' "$actual_revision"
+    printf 'builder_image_id=%s\n' "$builder_id"
+    printf 'architecture=aarch64-linux-gnu\n'
+    printf 'present_wait=disabled-fail-closed\n'
+    printf 'wsi_throttle_fence=%s\n' "$wsi_fence_strategy"
+    printf 'driver=%s\n' "$description"
+} >"$output_dir/build.lock"
+(
+    cd "$output_dir"
+    shasum -a 256 lib/libvulkan_virtio.so icd.d/virtio_icd.json > artifacts.sha256
+)
+
+cat "$output_dir/build.lock"
+cat "$output_dir/artifacts.sha256"

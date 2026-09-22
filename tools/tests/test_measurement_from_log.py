@@ -20,6 +20,13 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(samples[1]["render_ms"], 2.0)
         self.assertEqual(samples[1]["present_call_ms"], 15.0)
 
+    def test_zero_present_call_is_measured(self):
+        samples, errors = MODULE.parse_frames(
+            "ASTERION_FRAME index=0 frame_ns=16000000 render_ns=1000000 present_ns=0\n"
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(samples[0]["present_call_ms"], 0.0)
+
     def test_duplicate_or_missing_index_is_failure(self):
         for second in (0, 2):
             with self.subTest(second=second):
@@ -55,11 +62,12 @@ class MeasurementTests(unittest.TestCase):
             lines += [f"ASTERION_FRAME index={i} frame_ns=16666667 render_ns=1000000" for i in range(600)]
             lines += ["ASTERION_D3D11_LOOP_END hash=1", "ASTERION_PROTON_BENCHMARK_OK", "ASTERION_RUNTIME_COMPLETE"]
             log.write_bytes(("\r\n".join(lines) + "\r\n").encode())
-            command = [sys.executable, str(MODULE_PATH), "--log", str(log), "--host-log", str(host_log), "--output", str(output), "--run-id", "test", "--runtime-bundle", "test-bundle", "--profile-id", "compat-test", "--cache-state", "cold", "--exit-status"]
+            command = [sys.executable, str(MODULE_PATH), "--log", str(log), "--host-log", str(host_log), "--output", str(output), "--run-id", "test", "--configuration-id", "sha256-config", "--runtime-bundle", "test-bundle", "--profile-id", "compat-test", "--cache-state", "cold", "--exit-status"]
             result = subprocess.run([*command, "0"], capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             value = json.loads(output.read_text())
             self.assertEqual(value["profile_id"], "compat-test")
+            self.assertEqual(value["configuration_id"], "sha256-config")
             self.assertEqual(len(value["frame_times_ms"]), 600)
             self.assertEqual(value["execution_architectures"], {})
             self.assertTrue(any("2.6.2" in note for note in value["notes"]))
@@ -68,6 +76,79 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             failures = json.loads(output.read_text())["failures"]
             self.assertTrue(any("VMM exited with status 124" in failure["message"] for failure in failures))
+
+    def test_wined3d_measurement_records_virgl_backend_and_builtin_abi(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            log = directory / "run.log"
+            output = directory / "run.json"
+            lines = [
+                "ASTERION_PROTON_WINED3D_ABI:aarch64-wine-builtin",
+                "ASTERION_PROTON_WINED3D_D3D11_SHA256:d3d11-hash",
+                "ASTERION_PROTON_WINED3D_CORE_SHA256:wined3d-hash",
+                "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wined3d-virgl-angle",
+                "ASTERION_D3D11_LOOP_BEGIN frames=600 width=640 height=360 target_fps=60 feature_level=0xb000",
+            ]
+            lines += [
+                f"ASTERION_FRAME index={index} frame_ns=16666667 render_ns=1000000"
+                for index in range(600)
+            ]
+            lines += [
+                "ASTERION_D3D11_LOOP_END hash=1",
+                "ASTERION_PROTON_BENCHMARK_OK",
+                "ASTERION_RUNTIME_COMPLETE",
+            ]
+            log.write_text("\n".join(lines) + "\n")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(MODULE_PATH),
+                    "--log",
+                    str(log),
+                    "--output",
+                    str(output),
+                    "--run-id",
+                    "wined3d-test",
+                    "--runtime-bundle",
+                    "test-bundle",
+                    "--profile-id",
+                    "wined3d-test",
+                    "--cache-state",
+                    "cold",
+                    "--backend",
+                    "virgl-angle",
+                    "--translator",
+                    "wined3d",
+                    "--exit-status",
+                    "0",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            value = json.loads(output.read_text())
+            self.assertEqual(value["backend"], "virgl-angle")
+            self.assertEqual(value["translator"], "wined3d")
+            self.assertEqual(
+                value["execution_architectures"]["wined3d"],
+                "aarch64-wine-builtin",
+            )
+            self.assertTrue(
+                any("WineD3D core SHA256: wined3d-hash" in note for note in value["notes"])
+            )
+            self.assertFalse(any("DXVK variant" in note for note in value["notes"]))
+
+    def test_backend_defaults_preserve_translator_identity(self):
+        expected = {
+            "neptune-dxmt": "dxmt",
+            "venus-molten-vk": "dxvk",
+            "venus-kosmickrisp": "dxvk",
+            "virgl-angle": "wined3d",
+        }
+        for backend, translator in expected.items():
+            with self.subTest(backend=backend):
+                self.assertEqual(MODULE.default_translator(backend), translator)
 
 
 if __name__ == "__main__":

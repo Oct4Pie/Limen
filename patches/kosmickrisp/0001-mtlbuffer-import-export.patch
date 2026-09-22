@@ -1,0 +1,600 @@
+diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+index eb9b507..68b7ba2 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.c
++++ b/src/kosmickrisp/vulkan/kk_bo.c
+@@ -66,8 +66,10 @@ fail_heap:
+ void
+ kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
+ {
+-   kk_device_remove_heap_from_residency_set(dev, bo->mtl_handle);
++   if (bo->mtl_handle)
++      kk_device_remove_heap_from_residency_set(dev, bo->mtl_handle);
+    mtl_release(bo->map);
+-   mtl_release(bo->mtl_handle);
++   if (bo->mtl_handle)
++      mtl_release(bo->mtl_handle);
+    FREE(bo);
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
+index 75c10ab..1b72a97 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_buffer.c
+@@ -128,6 +128,10 @@ kk_GetPhysicalDeviceExternalBufferProperties(
+       pExternalBufferProperties->externalMemoryProperties =
+          kk_mtlheap_mem_props;
+       return;
++   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT:
++      pExternalBufferProperties->externalMemoryProperties =
++         kk_mtlbuffer_mem_props;
++      return;
+    default:
+       goto unsupported;
+    }
+@@ -150,9 +154,23 @@ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
+    VK_FROM_HANDLE(kk_device_memory, mem, info->memory);
+    VK_FROM_HANDLE(kk_buffer, buffer, info->buffer);
+ 
+-   buffer->mtl_handle = mtl_new_buffer_with_length(
+-      mem->bo->mtl_handle, buffer->vk.size, info->memoryOffset);
+-   buffer->vk.device_address = mtl_buffer_get_gpu_address(buffer->mtl_handle);
++   if (info->memoryOffset > mem->bo->size_B ||
++       buffer->vk.size > mem->bo->size_B - info->memoryOffset)
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++
++   if (mem->bo->mtl_handle) {
++      buffer->mtl_handle = mtl_new_buffer_with_length(
++         mem->bo->mtl_handle, buffer->vk.size, info->memoryOffset);
++      buffer->mtl_offset = 0;
++   } else {
++      buffer->mtl_handle = mtl_retain(mem->bo->map);
++      buffer->mtl_offset = info->memoryOffset;
++   }
++   if (!buffer->mtl_handle)
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++
++   buffer->vk.device_address =
++      mtl_buffer_get_gpu_address(buffer->mtl_handle) + buffer->mtl_offset;
+    /* We need Metal to give us a CPU mapping so it correctly captures the
+     * data in the GPU debugger... */
+    mtl_get_contents(buffer->mtl_handle);
+diff --git a/src/kosmickrisp/vulkan/kk_buffer.h b/src/kosmickrisp/vulkan/kk_buffer.h
+index 1d97446..78e6c5c 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_buffer.h
+@@ -18,8 +18,15 @@
+ struct kk_buffer {
+    struct vk_buffer vk;
+    mtl_buffer *mtl_handle;
++   uint64_t mtl_offset;
+ };
+ 
++static inline uint64_t
++kk_buffer_mtl_offset(const struct kk_buffer *buffer, uint64_t offset)
++{
++   return buffer->mtl_offset + offset;
++}
++
+ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_buffer, vk.base, VkBuffer,
+                                VK_OBJECT_TYPE_BUFFER)
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
+index dffb9aa..02809b9 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer_view.c
++++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
+@@ -99,7 +99,8 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
+    struct kk_buffer *buffer =
+       container_of(view->vk.buffer, struct kk_buffer, vk);
+    view->mtl_texel_buffer_handle = mtl_new_texture_with_descriptor_linear(
+-      buffer->mtl_handle, &layout, view->vk.offset);
++      buffer->mtl_handle, &layout,
++      kk_buffer_mtl_offset(buffer, view->vk.offset));
+    if (!view->mtl_texel_buffer_handle) {
+       vk_buffer_view_destroy(&dev->vk, pAllocator, &view->vk);
+       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 0e44ed0..26ffa22 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -128,8 +128,8 @@ struct kk_graphics_state {
+    /* Index buffer */
+    struct {
+       mtl_buffer *handle;
+-      uint32_t size;
+-      uint32_t offset;
++      uint64_t range_B;
++      uint64_t offset;
+       uint32_t restart;
+       uint8_t bytes_per_index;
+    } index;
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
+index 8c51d5d..65f8b50 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
+@@ -30,9 +30,10 @@ kk_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+    mtl_blit_encoder *blit = kk_blit_encoder(cmd);
+    for (uint32_t i = 0; i < pCopyBufferInfo->regionCount; i++) {
+       const VkBufferCopy2 *region = &pCopyBufferInfo->pRegions[i];
+-      mtl_copy_from_buffer_to_buffer(blit, src->mtl_handle, region->srcOffset,
+-                                     dst->mtl_handle, region->dstOffset,
+-                                     region->size);
++      mtl_copy_from_buffer_to_buffer(
++         blit, src->mtl_handle,
++         kk_buffer_mtl_offset(src, region->srcOffset), dst->mtl_handle,
++         kk_buffer_mtl_offset(dst, region->dstOffset), region->size);
+    }
+ }
+ 
+@@ -108,7 +109,8 @@ kk_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+          vk_buffer_image_copy_to_mtl_buffer_image_copy(region, plane);
+       info.mtl_data.buffer = buffer->mtl_handle;
+       info.mtl_data.image = plane->mtl_handle;
+-      size_t buffer_offset = region->bufferOffset;
++      size_t buffer_offset =
++         kk_buffer_mtl_offset(buffer, region->bufferOffset);
+ 
+       kk_foreach_slice(slice, image, imageSubresource)
+       {
+@@ -138,7 +140,8 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+          vk_buffer_image_copy_to_mtl_buffer_image_copy(region, plane);
+       info.mtl_data.buffer = buffer->mtl_handle;
+       info.mtl_data.image = plane->mtl_handle;
+-      size_t buffer_offset = region->bufferOffset;
++      size_t buffer_offset =
++         kk_buffer_mtl_offset(buffer, region->bufferOffset);
+ 
+       kk_foreach_slice(slice, image, imageSubresource)
+       {
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
+index 6554540..3474a6d 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
+@@ -99,5 +99,6 @@ kk_CmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+    struct kk_shader *cs = cmd->state.shaders[MESA_SHADER_COMPUTE];
+    mtl_compute_encoder *enc = kk_compute_encoder(cmd);
+    mtl_dispatch_threadgroups_with_indirect_buffer(
+-      enc, buffer->mtl_handle, offset, cs->info.cs.local_size);
++      enc, buffer->mtl_handle, kk_buffer_mtl_offset(buffer, offset),
++      cs->info.cs.local_size);
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index d06484f..b4f85fb 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -523,8 +523,9 @@ kk_CmdBindIndexBuffer2KHR(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+    VK_FROM_HANDLE(kk_buffer, buffer, _buffer);
+ 
+    cmd->state.gfx.index.handle = buffer->mtl_handle;
+-   cmd->state.gfx.index.size = size;
+-   cmd->state.gfx.index.offset = offset;
++   cmd->state.gfx.index.range_B =
++      size == VK_WHOLE_SIZE ? buffer->vk.size - offset : size;
++   cmd->state.gfx.index.offset = kk_buffer_mtl_offset(buffer, offset);
+    cmd->state.gfx.index.bytes_per_index = vk_index_type_to_bytes(indexType);
+    cmd->state.gfx.index.restart = vk_index_to_restart(indexType);
+ }
+@@ -1066,8 +1067,7 @@ kk_CmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount,
+       .count[1] = instanceCount,
+       .index_buffer = cmd->state.gfx.index.handle,
+       .index_buffer_offset = cmd->state.gfx.index.offset,
+-      .index_buffer_range_B =
+-         cmd->state.gfx.index.size - cmd->state.gfx.index.offset,
++      .index_buffer_range_B = cmd->state.gfx.index.range_B,
+       .first_index = firstIndex,
+       .first_vertex = vertexOffset,
+       .first_instance = firstInstance,
+@@ -1100,7 +1100,7 @@ kk_CmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+ 
+       struct kk_draw_data data = {
+          .indirect_buffer = buffer->mtl_handle,
+-         .indirect_buffer_offset = offset,
++         .indirect_buffer_offset = kk_buffer_mtl_offset(buffer, offset),
+          .prim = vk_topology_to_mesa(dyn->ia.primitive_topology),
+          .indirect = true,
+       };
+@@ -1135,10 +1135,9 @@ kk_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+       struct kk_draw_data data = {
+          .indirect_buffer = buffer->mtl_handle,
+          .index_buffer = cmd->state.gfx.index.handle,
+-         .indirect_buffer_offset = offset,
++         .indirect_buffer_offset = kk_buffer_mtl_offset(buffer, offset),
+          .index_buffer_offset = cmd->state.gfx.index.offset,
+-         .index_buffer_range_B =
+-            cmd->state.gfx.index.size - cmd->state.gfx.index.offset,
++         .index_buffer_range_B = cmd->state.gfx.index.range_B,
+          .prim = vk_topology_to_mesa(dyn->ia.primitive_topology),
+          .index_size = cmd->state.gfx.index.bytes_per_index,
+          .indirect = true,
+@@ -1241,8 +1240,7 @@ kk_CmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+          .index_buffer = cmd->state.gfx.index.handle,
+          .indirect_buffer_offset = out_stride * i,
+          .index_buffer_offset = cmd->state.gfx.index.offset,
+-         .index_buffer_range_B =
+-            cmd->state.gfx.index.size - cmd->state.gfx.index.offset,
++         .index_buffer_range_B = cmd->state.gfx.index.range_B,
+          .prim = vk_topology_to_mesa(dyn->ia.primitive_topology),
+          .index_size = cmd->state.gfx.index.bytes_per_index,
+          .indirect = true,
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index c81f92a..a52a484 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -8,7 +8,11 @@
+ #include "kk_device.h"
+ 
+ #include "kk_cmd_buffer.h"
++#include "kk_buffer_view.h"
+ #include "kk_entrypoints.h"
++#include "kk_device_memory.h"
++#include "kk_image.h"
++#include "kk_image_view.h"
+ #include "kk_instance.h"
+ #include "kk_physical_device.h"
+ #include "kk_shader.h"
+@@ -172,6 +176,93 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
+    return VK_SUCCESS;
+ }
+ 
++static uint8_t
++kk_metal_texture_plane(VkImageAspectFlagBits aspect)
++{
++   switch (aspect) {
++   case VK_IMAGE_ASPECT_PLANE_1_BIT:
++      return 1;
++   case VK_IMAGE_ASPECT_PLANE_2_BIT:
++      return 2;
++   default:
++      return 0;
++   }
++}
++
++VKAPI_ATTR void VKAPI_CALL
++kk_ExportMetalObjectsEXT(VkDevice device,
++                         VkExportMetalObjectsInfoEXT *pMetalObjectsInfo)
++{
++   VK_FROM_HANDLE(kk_device, dev, device);
++
++   vk_foreach_struct(ext, (void *)pMetalObjectsInfo->pNext) {
++      switch (ext->sType) {
++      case VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT: {
++         VkExportMetalDeviceInfoEXT *info =
++            (VkExportMetalDeviceInfoEXT *)ext;
++         info->mtlDevice = (MTLDevice_id)dev->mtl_handle;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_EXPORT_METAL_COMMAND_QUEUE_INFO_EXT: {
++         VkExportMetalCommandQueueInfoEXT *info =
++            (VkExportMetalCommandQueueInfoEXT *)ext;
++         VK_FROM_HANDLE(vk_queue, vk_queue, info->queue);
++         struct kk_queue *queue =
++            vk_queue ? container_of(vk_queue, struct kk_queue, vk) : NULL;
++         info->mtlCommandQueue =
++            queue ? (MTLCommandQueue_id)queue->main.mtl_handle : NULL;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_EXPORT_METAL_BUFFER_INFO_EXT: {
++         VkExportMetalBufferInfoEXT *info =
++            (VkExportMetalBufferInfoEXT *)ext;
++         VK_FROM_HANDLE(kk_device_memory, mem, info->memory);
++         info->mtlBuffer =
++            mem && mem->bo ? (MTLBuffer_id)mem->bo->map : NULL;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT: {
++         VkExportMetalTextureInfoEXT *info =
++            (VkExportMetalTextureInfoEXT *)ext;
++         const uint8_t plane = kk_metal_texture_plane(info->plane);
++         info->mtlTexture = NULL;
++
++         if (info->image != VK_NULL_HANDLE) {
++            VK_FROM_HANDLE(kk_image, image, info->image);
++            if (image && plane < image->plane_count)
++               info->mtlTexture =
++                  (MTLTexture_id)image->planes[plane].mtl_handle;
++         } else if (info->imageView != VK_NULL_HANDLE) {
++            VK_FROM_HANDLE(kk_image_view, view, info->imageView);
++            if (view && plane < view->plane_count)
++               info->mtlTexture =
++                  (MTLTexture_id)view->planes[plane].mtl_handle_sampled;
++         } else if (info->bufferView != VK_NULL_HANDLE) {
++            VK_FROM_HANDLE(kk_buffer_view, view, info->bufferView);
++            if (view)
++               info->mtlTexture =
++                  (MTLTexture_id)view->mtl_texel_buffer_handle;
++         }
++         break;
++      }
++      case VK_STRUCTURE_TYPE_EXPORT_METAL_IO_SURFACE_INFO_EXT: {
++         VkExportMetalIOSurfaceInfoEXT *info =
++            (VkExportMetalIOSurfaceInfoEXT *)ext;
++         info->ioSurface = NULL;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_EXPORT_METAL_SHARED_EVENT_INFO_EXT: {
++         VkExportMetalSharedEventInfoEXT *info =
++            (VkExportMetalSharedEventInfoEXT *)ext;
++         info->mtlSharedEvent = NULL;
++         break;
++      }
++      default:
++         break;
++      }
++   }
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+                 const VkDeviceCreateInfo *pCreateInfo,
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
+index 13e1dcc..11a9ee5 100644
+--- a/src/kosmickrisp/vulkan/kk_device_memory.c
++++ b/src/kosmickrisp/vulkan/kk_device_memory.c
+@@ -30,6 +30,14 @@ const VkExternalMemoryProperties kk_mtlheap_mem_props = {
+    .compatibleHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT,
+ };
+ 
++const VkExternalMemoryProperties kk_mtlbuffer_mem_props = {
++   .externalMemoryFeatures = VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
++                             VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
++   .exportFromImportedHandleTypes =
++      VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT,
++   .compatibleHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT,
++};
++
+ #ifdef VK_USE_PLATFORM_METAL_EXT
+ VKAPI_ATTR VkResult VKAPI_CALL
+ kk_GetMemoryMetalHandlePropertiesEXT(
+@@ -38,18 +46,19 @@ kk_GetMemoryMetalHandlePropertiesEXT(
+    VkMemoryMetalHandlePropertiesEXT *pMemoryMetalHandleProperties)
+ {
+    VK_FROM_HANDLE(kk_device, dev, device);
+-   struct kk_physical_device *pdev = kk_device_physical(dev);
+ 
+-   /* We only support heaps since that's the backing for all our memory and
+-    * simplifies implementation */
+    switch (handleType) {
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT:
++      pMemoryMetalHandleProperties->memoryTypeBits =
++         BITFIELD_BIT(KK_MEMORY_TYPE_DEVICE_LOCAL);
++      break;
++   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT:
++      pMemoryMetalHandleProperties->memoryTypeBits =
++         BITFIELD_BIT(KK_MEMORY_TYPE_HOST_VISIBLE);
+       break;
+    default:
+       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+    }
+-   pMemoryMetalHandleProperties->memoryTypeBits =
+-      BITFIELD_MASK(pdev->mem_type_count);
+ 
+    return VK_SUCCESS;
+ }
+@@ -79,22 +88,54 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
+       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
+    if (metal_info && metal_info->handleType) {
+-      /* We only support heaps since that's the backing for all our memory and
+-       * simplifies implementation */
+-      assert(metal_info->handleType ==
+-             VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT);
+       mem->bo = CALLOC_STRUCT(kk_bo);
+       if (!mem->bo) {
+          result = vk_errorf(&dev->vk.base, VK_ERROR_OUT_OF_DEVICE_MEMORY, "%m");
+          goto fail_alloc;
+       }
+-      mem->bo->mtl_handle = mtl_retain(metal_info->handle);
+-      mem->bo->map =
+-         mtl_new_buffer_with_length(mem->bo->mtl_handle, mem->vk.size, 0u);
+-      mem->bo->gpu = mtl_buffer_get_gpu_address(mem->bo->map);
+-      mem->bo->cpu = mtl_get_contents(mem->bo->map);
+-      mem->bo->size_B = mtl_heap_get_size(mem->bo->mtl_handle);
+-      kk_device_add_heap_to_residency_set(dev, mem->bo->mtl_handle);
++
++      switch (metal_info->handleType) {
++      case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT:
++         if (pAllocateInfo->memoryTypeIndex != KK_MEMORY_TYPE_DEVICE_LOCAL) {
++            result = vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++            goto fail_bo;
++         }
++         mem->bo->mtl_handle = mtl_retain(metal_info->handle);
++         mem->bo->map =
++            mtl_new_buffer_with_length(mem->bo->mtl_handle, mem->vk.size, 0u);
++         if (!mem->bo->map) {
++            result = vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++            goto fail_bo;
++         }
++         mem->bo->gpu = mtl_buffer_get_gpu_address(mem->bo->map);
++         mem->bo->cpu = mtl_get_contents(mem->bo->map);
++         mem->bo->size_B = mtl_heap_get_size(mem->bo->mtl_handle);
++         kk_device_add_heap_to_residency_set(dev, mem->bo->mtl_handle);
++         break;
++
++      case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT:
++         if (pAllocateInfo->memoryTypeIndex != KK_MEMORY_TYPE_HOST_VISIBLE) {
++            result = vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++            goto fail_bo;
++         }
++         mem->bo->map = mtl_retain(metal_info->handle);
++         mem->bo->size_B = mtl_buffer_get_length(mem->bo->map);
++         if (mem->vk.size > mem->bo->size_B) {
++            result = vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++            goto fail_bo;
++         }
++         mem->bo->gpu = mtl_buffer_get_gpu_address(mem->bo->map);
++         mem->bo->cpu = mtl_get_contents(mem->bo->map);
++         if (!mem->bo->cpu) {
++            result = vk_error(dev, VK_ERROR_MEMORY_MAP_FAILED);
++            goto fail_bo;
++         }
++         break;
++
++      default:
++         result = vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++         goto fail_bo;
++      }
+    } else {
+       result =
+          kk_alloc_bo(dev, &dev->vk.base, aligned_size, alignment, &mem->bo);
+@@ -109,6 +150,14 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
+ 
+    return VK_SUCCESS;
+ 
++fail_bo:
++   if (mem->bo) {
++      if (mem->bo->map)
++         mtl_release(mem->bo->map);
++      if (mem->bo->mtl_handle)
++         mtl_release(mem->bo->mtl_handle);
++      FREE(mem->bo);
++   }
+ fail_alloc:
+    vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
+    return result;
+@@ -229,10 +278,7 @@ kk_GetMemoryMetalHandleEXT(
+    VkDevice device, const VkMemoryGetMetalHandleInfoEXT *pGetMetalHandleInfo,
+    void **pHandle)
+ {
+-   /* We only support heaps since that's the backing for all our memory and
+-    * simplifies implementation */
+-   assert(pGetMetalHandleInfo->handleType ==
+-          VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT);
++   VK_FROM_HANDLE(kk_device, dev, device);
+    VK_FROM_HANDLE(kk_device_memory, mem, pGetMetalHandleInfo->memory);
+ 
+    /* From the Vulkan spec of vkGetMemoryMetalHandleEXT:
+@@ -240,8 +286,18 @@ kk_GetMemoryMetalHandleEXT(
+     *    "Unless the app retains the handle object returned by the call,
+     *     the lifespan will be the same as the associated VkDeviceMemory"
+     */
+-   *pHandle = mem->bo->mtl_handle;
+-   return VK_SUCCESS;
++   switch (pGetMetalHandleInfo->handleType) {
++   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT:
++      if (!mem->bo->mtl_handle)
++         return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++      *pHandle = mem->bo->mtl_handle;
++      return VK_SUCCESS;
++   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT:
++      *pHandle = mem->bo->map;
++      return VK_SUCCESS;
++   default:
++      return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++   }
+ }
+ #endif /* VK_USE_PLATFORM_METAL_EXT */
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.h b/src/kosmickrisp/vulkan/kk_device_memory.h
+index 44ced28..7913861 100644
+--- a/src/kosmickrisp/vulkan/kk_device_memory.h
++++ b/src/kosmickrisp/vulkan/kk_device_memory.h
+@@ -26,5 +26,6 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_device_memory, vk.base, VkDeviceMemory,
+                                VK_OBJECT_TYPE_DEVICE_MEMORY)
+ 
+ extern const VkExternalMemoryProperties kk_mtlheap_mem_props;
++extern const VkExternalMemoryProperties kk_mtlbuffer_mem_props;
+ 
+ #endif // KK_MEMORY_H
+diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+index 8583fc3..c85caae 100644
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -402,6 +402,11 @@ kk_GetPhysicalDeviceImageFormatProperties2(
+       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT:
+          ext_mem_props = &kk_mtlheap_mem_props;
+          break;
++      case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLBUFFER_BIT_EXT:
++         if (pImageFormatInfo->tiling != VK_IMAGE_TILING_LINEAR)
++            return VK_ERROR_FORMAT_NOT_SUPPORTED;
++         ext_mem_props = &kk_mtlbuffer_mem_props;
++         break;
+       default:
+          /* From the Vulkan 1.3.256 spec:
+           *
+@@ -661,6 +666,13 @@ kk_get_image_memory_requirements(struct kk_device *dev, struct kk_image *image,
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+    uint32_t memory_types = (1 << pdev->mem_type_count) - 1;
+ 
++   bool has_optimized_plane = false;
++   for (uint8_t plane = 0; plane < image->plane_count; plane++)
++      has_optimized_plane |= image->planes[plane].layout.optimized_layout;
++   has_optimized_plane |= image->stencil_copy_temp.layout.optimized_layout;
++   if (has_optimized_plane)
++      memory_types = BITFIELD_BIT(KK_MEMORY_TYPE_DEVICE_LOCAL);
++
+    /* Remove non host visible heaps from the types for host image copy in case
+     * of potential issues. This should be removed when we get ReBAR.
+     */
+@@ -834,12 +846,17 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+    *offset_B = align64(*offset_B, plane_align_B);
+ 
+    /* Linear textures in Metal need to be allocated through a buffer... */
+-   if (plane->layout.optimized_layout)
++   if (plane->layout.optimized_layout) {
++      if (!mem->bo->mtl_handle)
++         return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+       plane->mtl_handle = mtl_new_texture_with_descriptor(
+          mem->bo->mtl_handle, &plane->layout, *offset_B);
+-   else
++   } else {
+       plane->mtl_handle = mtl_new_texture_with_descriptor_linear(
+          mem->bo->map, &plane->layout, *offset_B);
++   }
++   if (!plane->mtl_handle)
++      return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    plane->addr = mem->bo->gpu + *offset_B;
+ 
+    /* Create auxiliary 2D array texture for 3D images so we can use 2D views of
+@@ -854,6 +871,8 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+       array_layout.depth_px = 1u;
+       plane->mtl_handle_array = mtl_new_texture_with_descriptor(
+          mem->bo->mtl_handle, &array_layout, *offset_B);
++      if (!plane->mtl_handle_array)
++         return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    }
+ 
+    *offset_B += plane_size_B;
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index c47b5b7..9e630e2 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -136,6 +136,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
+ 
+       .EXT_calibrated_timestamps = true,
+       .EXT_external_memory_metal = true,
++      .EXT_metal_objects = true,
+       .EXT_image_2d_view_of_3d = true,
+       .EXT_load_store_op_none = true,
+       .EXT_mutable_descriptor_type = true,
+@@ -860,10 +861,15 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
+       .available = kk_get_sysmem_heap_available,
+    };
+ 
++   pdev->mem_types[pdev->mem_type_count++] = (VkMemoryType){
++      .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
++      .heapIndex = sysmem_heap_idx,
++   };
++
+    pdev->mem_types[pdev->mem_type_count++] = (VkMemoryType){
+       .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+-                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+-                       VK_MEMORY_PROPERTY_HOST_CACHED_BIT |
++                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++                        VK_MEMORY_PROPERTY_HOST_CACHED_BIT |
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+       .heapIndex = sysmem_heap_idx,
+    };
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.h b/src/kosmickrisp/vulkan/kk_physical_device.h
+index 9daf6df..7e7765d 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.h
++++ b/src/kosmickrisp/vulkan/kk_physical_device.h
+@@ -35,6 +35,11 @@ struct kk_memory_heap {
+    uint64_t (*available)(struct kk_physical_device *pdev);
+ };
+ 
++enum kk_memory_type {
++   KK_MEMORY_TYPE_DEVICE_LOCAL = 0,
++   KK_MEMORY_TYPE_HOST_VISIBLE = 1,
++};
++
+ struct kk_device_info {
+    uint32_t max_workgroup_count[3];
+    uint32_t max_workgroup_invocations;

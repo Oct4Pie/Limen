@@ -7,6 +7,8 @@ source_dir="$project_dir/build/upstream/WebKit-angle"
 angle_dir="$source_dir/Source/ThirdParty/ANGLE"
 output_dir="$project_dir/build/runtime/angle"
 revision=ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10
+stride_patch="$project_dir/patches/angle/0001-metal-vertex-layout-stride.patch"
+stride_upstream=59adc1910597788676022adb154728a01227dd8e
 jobs=${ASTERION_BUILD_JOBS:-2}
 case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
 
@@ -31,14 +33,20 @@ test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || {
     echo "unexpected ANGLE revision in $source_dir; refusing to reset it" >&2
     exit 1
 }
+# Recover only our known patch after an interrupted build, never unrelated edits.
+if git -C "$source_dir" apply --reverse --check "$stride_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$stride_patch"
+fi
 test -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)" || {
     echo "modified ANGLE source: $source_dir" >&2
     exit 1
 }
+stride_patch_sha256=$(shasum -a 256 "$stride_patch" | awk '{print $1}')
 
 inputs=$(
     {
         printf '%s\n' "$revision"
+        printf '%s\n' "$stride_upstream" "$stride_patch_sha256"
         xcodebuild -version
         xcrun --sdk macosx --show-sdk-version
         printf '%s\n' "arm64 Release deployment=26.0 jobs=$jobs"
@@ -53,6 +61,15 @@ if test -f "$output_dir/build.inputs" &&
     printf '%s\n' 'pinned ARM64 ANGLE is already built'
     exit 0
 fi
+
+git -C "$source_dir" apply --check "$stride_patch"
+git -C "$source_dir" apply "$stride_patch"
+cleanup_patch() {
+    git -C "$source_dir" apply --reverse "$stride_patch"
+}
+trap cleanup_patch EXIT
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
 
 rm -rf "$angle_dir/ANGLE.xcarchive"
 (
@@ -120,6 +137,7 @@ Cflags: -I\${includedir}
 EOF_PC
 {
     printf 'angle_revision=%s\n' "$revision"
+    printf 'vertex_stride_upstream=%s\nvertex_stride_patch_sha256=%s\n' "$stride_upstream" "$stride_patch_sha256"
     printf 'architecture=arm64\nconfiguration=Release\nminimum_macos=26.0\n'
     xcodebuild -version
     xcrun --sdk macosx --show-sdk-version

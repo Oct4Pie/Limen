@@ -9,6 +9,14 @@ wrapper_dir="$project_dir/build/tools/moltenvk-arm64"
 revision=ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384
 depth_clip_patch="$project_dir/patches/moltenvk/0001-depth-clip-enable.patch"
 depth_clip_upstream_pr=5620bb7410b83dc6f0cc8688d98e66cfe6684460
+geometry_patch="$project_dir/patches/moltenvk/0002-geometry-inline-shader-modules.patch"
+geometry_xfb_patch="$project_dir/patches/moltenvk/0003-geometry-transform-feedback-msl.patch"
+geometry_xfb_runtime_patch="$project_dir/patches/moltenvk/0004-transform-feedback-mesh-capture.patch"
+geometry_xfb_emit_patch="$project_dir/patches/moltenvk/0005-geometry-xfb-write-on-emit.patch"
+geometry_payload_layout_patch="$project_dir/patches/moltenvk/0006-geometry-payload-position-layout.patch"
+geometry_xfb_counter_patch="$project_dir/patches/moltenvk/0007-geometry-xfb-counter-buffers.patch"
+geometry_gl_in_payload_patch="$project_dir/patches/moltenvk/0008-geometry-gl-in-payload.patch"
+geometry_builtin_payload_layout_patch="$project_dir/patches/moltenvk/0009-geometry-builtin-payload-layout.patch"
 jobs=${ASTERION_BUILD_JOBS:-2}
 case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
 export ASTERION_BUILD_JOBS="$jobs"
@@ -37,25 +45,90 @@ checkout() {
 # A killed build may have left only Asterion's known patch applied. Remove it
 # before enforcing the clean pinned source boundary; any unrelated source edit
 # will still make checkout() fail closed.
-if test -d "$source_dir/.git" &&
-   git -C "$source_dir" apply --reverse --check "$depth_clip_patch" 2>/dev/null; then
-    git -C "$source_dir" apply --reverse "$depth_clip_patch"
+if test -d "$source_dir/.git"; then
+    if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_builtin_payload_layout_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_builtin_payload_layout_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_gl_in_payload_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_gl_in_payload_patch"
+    fi
+    # Remove only Asterion's known patches before enforcing the clean pinned
+    # source boundary. Any unrelated source edit still makes checkout() fail
+    # closed below.
+    if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_xfb_counter_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_xfb_counter_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_payload_layout_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_payload_layout_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_xfb_emit_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_xfb_emit_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_xfb_runtime_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_xfb_runtime_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_xfb_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_xfb_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --check "$geometry_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$geometry_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --check "$depth_clip_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$depth_clip_patch"
+    fi
 fi
 checkout "$source_dir" https://github.com/utmapp/MoltenVK.git "$revision"
+patches_applied=0
+cleanup_patches() {
+    if test "$patches_applied" -ge 9; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_builtin_payload_layout_patch" || true
+    fi
+    if test "$patches_applied" -ge 8; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_gl_in_payload_patch" || true
+    fi
+    if test "$patches_applied" -ge 7; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_xfb_counter_patch" || true
+    fi
+    if test "$patches_applied" -ge 6; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_payload_layout_patch" || true
+    fi
+    if test "$patches_applied" -ge 5; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_xfb_emit_patch" || true
+    fi
+    if test "$patches_applied" -ge 4; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_xfb_runtime_patch" || true
+    fi
+    if test "$patches_applied" -ge 3; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_xfb_patch" || true
+    fi
+    if test "$patches_applied" -ge 2; then
+        git -C "$source_dir" apply --reverse "$geometry_patch" || true
+    fi
+    if test "$patches_applied" -ge 1; then
+        git -C "$source_dir" apply --reverse "$depth_clip_patch" || true
+    fi
+    patches_applied=0
+}
+trap cleanup_patches EXIT HUP INT TERM
+
 git -C "$source_dir" apply --check "$depth_clip_patch"
 git -C "$source_dir" apply "$depth_clip_patch"
-patch_applied=1
-cleanup_patch() {
-    if test "$patch_applied" = 1; then
-        git -C "$source_dir" apply --reverse "$depth_clip_patch" || true
-        patch_applied=0
-    fi
-}
-trap cleanup_patch EXIT HUP INT TERM
+patches_applied=1
+git -C "$source_dir" apply --check "$geometry_patch"
+git -C "$source_dir" apply "$geometry_patch"
+patches_applied=2
 
 mkdir -p "$output_dir" "$wrapper_dir"
 depth_clip_patch_sha256=$(shasum -a 256 "$depth_clip_patch" | awk '{print $1}')
-inputs=$(printf '%s\n' "$revision" "$depth_clip_upstream_pr" "$depth_clip_patch_sha256" "$(xcodebuild -version)" "$(xcrun --sdk macosx --show-sdk-version)" 'arm64 Release deployment=26.0'; shasum -a 256 "$0")
+geometry_patch_sha256=$(shasum -a 256 "$geometry_patch" | awk '{print $1}')
+geometry_xfb_patch_sha256=$(shasum -a 256 "$geometry_xfb_patch" | awk '{print $1}')
+geometry_xfb_runtime_patch_sha256=$(shasum -a 256 "$geometry_xfb_runtime_patch" | awk '{print $1}')
+geometry_xfb_emit_patch_sha256=$(shasum -a 256 "$geometry_xfb_emit_patch" | awk '{print $1}')
+geometry_payload_layout_patch_sha256=$(shasum -a 256 "$geometry_payload_layout_patch" | awk '{print $1}')
+geometry_xfb_counter_patch_sha256=$(shasum -a 256 "$geometry_xfb_counter_patch" | awk '{print $1}')
+geometry_gl_in_payload_patch_sha256=$(shasum -a 256 "$geometry_gl_in_payload_patch" | awk '{print $1}')
+geometry_builtin_payload_layout_patch_sha256=$(shasum -a 256 "$geometry_builtin_payload_layout_patch" | awk '{print $1}')
+inputs=$(printf '%s\n' "$revision" "$depth_clip_upstream_pr" "$depth_clip_patch_sha256" "$geometry_patch_sha256" "$geometry_xfb_patch_sha256" "$geometry_xfb_runtime_patch_sha256" "$geometry_xfb_emit_patch_sha256" "$geometry_payload_layout_patch_sha256" "$geometry_xfb_counter_patch_sha256" "$geometry_gl_in_payload_patch_sha256" "$geometry_builtin_payload_layout_patch_sha256" "$(xcodebuild -version)" "$(xcrun --sdk macosx --show-sdk-version)" 'arm64 Release deployment=26.0'; shasum -a 256 "$0")
 if test -f "$output_dir/build.inputs" && test -f "$output_dir/libMoltenVK.dylib" &&
    test "$(cat "$output_dir/build.inputs")" = "$inputs" &&
    (cd "$output_dir" && shasum -a 256 -c artifacts.sha256 >/dev/null 2>&1); then
@@ -92,17 +165,55 @@ exec /usr/bin/xcodebuild -jobs "${ASTERION_BUILD_JOBS:-2}" "$@" \
     MACOSX_DEPLOYMENT_TARGET=26.0 COMPILER_INDEX_STORE_ENABLE=NO
 WRAPPER
 chmod 0755 "$wrapper_dir/xcodebuild"
+# fetchDependencies force-checks out its dependencies. Fetch first, then
+# patch and build explicitly; otherwise it silently removes the MSL fix.
+(
+    cd "$source_dir"
+    ./fetchDependencies --none --keep-cache
+) > "$output_dir/build.log" 2>&1
+git -C "$source_dir" apply --unidiff-zero --check "$geometry_xfb_patch"
+git -C "$source_dir" apply --unidiff-zero "$geometry_xfb_patch"
+patches_applied=3
+git -C "$source_dir" apply --unidiff-zero --check "$geometry_xfb_runtime_patch"
+git -C "$source_dir" apply --unidiff-zero "$geometry_xfb_runtime_patch"
+patches_applied=4
+git -C "$source_dir" apply --unidiff-zero --check "$geometry_xfb_emit_patch"
+git -C "$source_dir" apply --unidiff-zero "$geometry_xfb_emit_patch"
+patches_applied=5
+git -C "$source_dir" apply --unidiff-zero --check "$geometry_payload_layout_patch"
+git -C "$source_dir" apply --unidiff-zero "$geometry_payload_layout_patch"
+patches_applied=6
+git -C "$source_dir" apply --unidiff-zero --check "$geometry_xfb_counter_patch"
+git -C "$source_dir" apply --unidiff-zero "$geometry_xfb_counter_patch"
+patches_applied=7
+git -C "$source_dir" apply --unidiff-zero --check "$geometry_gl_in_payload_patch"
+git -C "$source_dir" apply --unidiff-zero "$geometry_gl_in_payload_patch"
+patches_applied=8
+git -C "$source_dir" apply --unidiff-zero --check "$geometry_builtin_payload_layout_patch"
+git -C "$source_dir" apply --unidiff-zero "$geometry_builtin_payload_layout_patch"
+patches_applied=9
+rg -q 'payload\.primitiveIndex = positionInGrid\.x' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
+rg -q 'spvPrimitiveIndex' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
+rg -q 'spvXfbVertexIndex = atomic_fetch_add_explicit' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
+rg -q 'xfb_counter_buffer_index' "$source_dir/External/SPIRV-Cross/spirv_msl.hpp"
+rg -q 'builtin_block_type_is_required = is_mesh_shader() || msl_options.for_mesh_pipeline' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
+rg -q '_asterion_per_vertex' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
+"$project_dir/scripts/check-moltenvk-geometry-patch" "$source_dir"
 (
     cd "$source_dir"
     export PATH="$wrapper_dir:$PATH"
-    ./fetchDependencies --macos --keep-cache --no-parallel-build
+    SKIP_PACKAGING=Y xcodebuild build -project ExternalDependencies.xcodeproj \
+        -scheme ExternalDependencies-macOS -destination 'generic/platform=macOS' \
+        -configuration Release -derivedDataPath External/build/Intermediates/macOS
+    PROJECT_DIR="$source_dir" CONFIGURATION=Release KEEP_CACHE=Y \
+        bash Scripts/create_ext_lib_xcframeworks.sh
+    PROJECT_DIR="$source_dir" CONFIGURATION=Release KEEP_CACHE=Y \
+        bash Scripts/package_ext_libs_finish.sh
+    "$project_dir/scripts/check-moltenvk-geometry-patch" "$source_dir"
     xcodebuild build -project MoltenVKPackaging.xcodeproj \
         -scheme 'MoltenVK Package (macOS only)' -configuration Release \
         -sdk macosx -arch arm64
-) > "$output_dir/build.log" 2>&1 || {
-    tail -n 70 "$output_dir/build.log" >&2
-    exit 1
-}
+) >> "$output_dir/build.log" 2>&1
 
 artifact="$source_dir/Package/Release/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
 test "$(lipo -archs "$artifact")" = arm64 || {
@@ -116,6 +227,14 @@ cp "$source_dir/LICENSE" "$output_dir/LICENSE"
 {
     printf 'moltenvk_revision=%s\n' "$revision"
     printf 'depth_clip_upstream_pr=%s\ndepth_clip_patch_sha256=%s\n' "$depth_clip_upstream_pr" "$depth_clip_patch_sha256"
+    printf 'geometry_patch_sha256=%s\n' "$geometry_patch_sha256"
+    printf 'geometry_xfb_patch_sha256=%s\n' "$geometry_xfb_patch_sha256"
+    printf 'geometry_xfb_runtime_patch_sha256=%s\n' "$geometry_xfb_runtime_patch_sha256"
+    printf 'geometry_xfb_emit_patch_sha256=%s\n' "$geometry_xfb_emit_patch_sha256"
+    printf 'geometry_payload_layout_patch_sha256=%s\n' "$geometry_payload_layout_patch_sha256"
+    printf 'geometry_xfb_counter_patch_sha256=%s\n' "$geometry_xfb_counter_patch_sha256"
+    printf 'geometry_gl_in_payload_patch_sha256=%s\n' "$geometry_gl_in_payload_patch_sha256"
+    printf 'geometry_builtin_payload_layout_patch_sha256=%s\n' "$geometry_builtin_payload_layout_patch_sha256"
     printf 'architecture=arm64\nconfiguration=Release\nminimum_macos=26.0\n'
     for pin in "$source_dir"/ExternalRevisions/*_repo_revision; do
         printf '%s=%s\n' "$(basename "$pin")" "$(cat "$pin")"

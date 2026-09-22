@@ -1,0 +1,33 @@
+From: Asterion contributors
+Subject: [PATCH] venus: do not advertise unreliable X11 present wait on 26.2.3
+
+Asterion presents Venus images through a virtual Xorg scanout. Under an
+uncapped FIFO stream, X Present COMPLETE_NOTIFY does not provide the
+finite-progress guarantee required by common WSI present wait. DXVK can then
+block its frame-latency thread indefinitely once the queue fills.
+
+Mesa 26.2.3 replaced the old feedback-fence implementation with renderer-backed
+sync objects, so the previous stale-feedback workaround must not be ported.
+This patch retains only the still-relevant fail-closed extension policy: keep
+present IDs but do not expose either optional present-wait contract.
+
+---
+diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -1148,8 +1148,13 @@ vn_physical_device_get_native_extensions(
+ #ifndef VK_USE_PLATFORM_WIN32_KHR
+    exts->KHR_present_id = true;
+    exts->KHR_present_id2 = true;
+-   exts->KHR_present_wait = true;
+-   exts->KHR_present_wait2 = true;
++   /* Asterion's virtual X11 Present path cannot guarantee that every
++    * COMPLETE_NOTIFY needed by common WSI present-wait arrives under a
++    * sustained FIFO stream. Advertising either wait extension can leave
++    * DXVK's frame-latency thread blocked forever after the queue fills.
++    * Keep present IDs, but fail closed on the optional wait contract. */
++   exts->KHR_present_wait = false;
++   exts->KHR_present_wait2 = false;
+ #endif /* VK_USE_PLATFORM_WIN32_KHR */
+ 
+    /* VK_EXT_pci_bus_info is required by common wsi to decide whether native

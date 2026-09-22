@@ -13,7 +13,7 @@ fi
 for artifact in \
     build/boot/linux-6.18.52-4k/Image \
     build/boot/alpine-3.24.2/initramfs-asterion \
-    build/guest/runtime-root.ext4; do
+    build/guest/runtime-dev.ext4; do
     test -s "$project_dir/$artifact" || {
         echo "missing prepared artifact: $artifact; run the documented builder explicitly" >&2
         exit 1

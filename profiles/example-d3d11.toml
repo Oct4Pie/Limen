@@ -16,6 +16,7 @@ fex = "fex-pinned-example"
 [[graphics]]
 backend = "neptune-dxmt"
 status = "testing"
+translator = "dxmt"
 
 [graphics.requirements]
 backend_features = ["d3d11"]
@@ -23,12 +24,16 @@ backend_features = ["d3d11"]
 [[graphics]]
 backend = "venus-molten-vk"
 status = "testing"
+translator = "dxvk"
 
 [graphics.requirements]
 minimum_vulkan_api = "1.3"
 vulkan_features = ["timelineSemaphore"]
 vulkan_extensions = ["VK_EXT_robustness2"]
 backend_features = ["hardware-device"]
+
+[graphics.requirements.minimum_vulkan_limits]
+maxPerStageDescriptorSamplers = 16
 
 [launch]
 arguments = ["--example"]

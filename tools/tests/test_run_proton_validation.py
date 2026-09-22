@@ -1,0 +1,185 @@
+import importlib.util
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+MODULE_PATH = Path(__file__).resolve().parents[1] / "run_proton_validation.py"
+SPEC = importlib.util.spec_from_file_location("run_proton_validation", MODULE_PATH)
+assert SPEC and SPEC.loader
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
+SPEC.loader.exec_module(MODULE)
+
+
+class ValidationLogTests(unittest.TestCase):
+    def test_candidate_runtime_paths_are_isolated_from_the_baseline(self):
+        baseline_disk, baseline_venus = MODULE.development_runtime_paths("baseline")
+        candidate_disk, candidate_venus = MODULE.development_runtime_paths("mesa-26.2.3")
+        self.assertNotEqual(baseline_disk, candidate_disk)
+        self.assertNotEqual(baseline_venus, candidate_venus)
+        self.assertIn("mesa-26.2.3", str(candidate_disk))
+        self.assertIn("26.2.3", str(candidate_venus))
+
+    def test_unknown_runtime_variant_is_rejected(self):
+        with self.assertRaises(ValueError):
+            MODULE.development_runtime_paths("not-a-runtime")
+
+    def test_bundle_layout_requires_every_immutable_launch_artifact(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = Path(temporary) / "Asterion.app"
+            with self.assertRaises(FileNotFoundError):
+                MODULE.bundled_host_artifacts(bundle)
+
+    def test_bundle_process_trace_requires_the_vmm_and_render_server(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            artifacts = MODULE.HostLaunchArtifacts(
+                label="application-bundle",
+                vmm=root / "Contents/MacOS/asterion-vmm",
+                renderer=root / "Contents/MacOS/virgl_render_server",
+                kernel=root / "kernel",
+                initrd=root / "initrd",
+                seed_disk=root / "seed",
+                frameworks=root / "Frameworks",
+                bundle=root,
+            )
+            trace = root / "processes.tsv"
+            trace.write_text(
+                f"101\t{artifacts.vmm}\tMach-O 64-bit executable arm64\n"
+            )
+            self.assertEqual(
+                MODULE.bundle_processes_seen(trace, artifacts),
+                [str(artifacts.renderer)],
+            )
+
+    def test_bundle_launch_audit_uses_the_desktop_not_a_developer_workload(self):
+        source = MODULE.Path(MODULE.__file__).read_text()
+        self.assertIn('" asterion.linux_shell=1 asterion.linux_shell_test=1"', source)
+        self.assertIn('if arguments.host_launch_audit', source)
+        self.assertIn('"ASTERION_LINUX_XTERM_OK"', source)
+
+    def test_host_failures_are_rejected(self):
+        text = "\n".join(
+            [
+                "virtio-gpu renderer fence 24 timed out after five seconds",
+                "npt: dispatch error ctx=6",
+                "MAP_BLOB failed for resource 7",
+                "fatal ring command stream error; terminating worker",
+            ]
+        )
+        self.assertEqual(
+            MODULE.host_failure_markers(text),
+            [
+                "host:renderer-fence-timeout",
+                "host:neptune-dispatch-error",
+                "host:map-blob-failure",
+                "host:fatal-renderer-worker",
+            ],
+        )
+
+    def test_clean_host_log_has_no_failures(self):
+        self.assertEqual(
+            MODULE.host_failure_markers(
+                "neptune unixlib wsi: initialized for window 0x20001\n"
+            ),
+            [],
+        )
+
+    def test_dxmt_wsi_accepts_swapchain_recreation(self):
+        self.assertEqual(
+            MODULE.dxmt_wsi_pixmap_count(
+                "ASTERION_DXMT_WSI_READY:pixmaps=6\n"
+                "ASTERION_DXMT_WSI_PRESENTED:1\n"
+            ),
+            6,
+        )
+
+    def test_dxmt_wsi_requires_ready_marker(self):
+        self.assertIsNone(MODULE.dxmt_wsi_pixmap_count("unrelated output\n"))
+
+    def test_backend_mapping_keeps_driver_and_translator_identity_separate(self):
+        moltenvk = MODULE.validation_backend("dxvk-moltenvk")
+        kosmickrisp = MODULE.validation_backend("dxvk-kosmickrisp")
+        self.assertEqual(moltenvk.translator, "dxvk")
+        self.assertEqual(kosmickrisp.translator, "dxvk")
+        self.assertEqual(moltenvk.host_vulkan_lane, "moltenvk")
+        self.assertEqual(kosmickrisp.host_vulkan_lane, "kosmickrisp")
+        self.assertNotEqual(
+            moltenvk.measurement_backend,
+            kosmickrisp.measurement_backend,
+        )
+
+    def test_wined3d_validation_is_window_only_and_records_virgl_angle(self):
+        backend = MODULE.validation_backend("wined3d-gl")
+        self.assertEqual(backend.supported_modes, ("window",))
+        self.assertEqual(backend.measurement_backend, "virgl-angle")
+        self.assertEqual(backend.translator, "wined3d")
+        self.assertIn("ASTERION_WINED3D_LOADED", backend.extra_markers)
+
+    def test_llvmpipe_wined3d_is_a_software_smoke_control(self):
+        backend = MODULE.validation_backend("wined3d-llvmpipe")
+        self.assertEqual(backend.supported_modes, ("smoke",))
+        self.assertEqual(backend.measurement_backend, "llvmpipe")
+        self.assertEqual(backend.graphics_profile, "wined3d-llvmpipe")
+        self.assertEqual(backend.fex_gpr_tso, "software")
+        self.assertIn("ASTERION_WINED3D_LOADED", backend.extra_markers)
+
+    def test_lavapipe_validation_is_smoke_only_and_cannot_be_ranked_as_hardware(self):
+        backend = MODULE.validation_backend("dxvk-lavapipe")
+        self.assertEqual(backend.supported_modes, ("smoke",))
+        self.assertEqual(backend.measurement_backend, "lavapipe")
+        self.assertEqual(backend.graphics_profile, "vulkan-software")
+        self.assertEqual(backend.fex_gpr_tso, "software")
+        self.assertIn("ASTERION_VULKAN_SOFTWARE_DEVICE:", backend.extra_markers)
+
+    def test_hardware_backends_can_run_the_non_graphical_fex_ordering_gate(self):
+        self.assertIn("ordering", MODULE.validation_backend("dxvk-moltenvk").supported_modes)
+        self.assertIn("ordering", MODULE.validation_backend("dxmt").supported_modes)
+        self.assertNotIn("ordering", MODULE.validation_backend("dxvk-lavapipe").supported_modes)
+
+    def test_ordering_gate_records_the_selected_fex_strategy_without_calling_it_hardware(self):
+        source = MODULE.Path(MODULE.__file__).read_text()
+        self.assertIn('if arguments.mode == "ordering"', source)
+        self.assertIn('"ASTERION_FEX_GPR_TSO:"', source)
+
+    def test_dxmt_keeps_neptune_specific_evidence(self):
+        backend = MODULE.validation_backend("dxmt")
+        self.assertTrue(backend.dxmt)
+        self.assertEqual(backend.measurement_backend, "neptune-dxmt")
+        self.assertIn(
+            "ASTERION_DXMT_PREFIX_READY:arm64ec-neptune",
+            backend.extra_markers,
+        )
+
+    def test_validation_sync_and_cache_markers_are_explicit(self):
+        # The VM-level validator checks these markers in every real workload.
+        # This small test catches a future refactor that would reduce the check
+        # to merely finding /dev/ntsync or trusting an unbounded FEX default.
+        source = MODULE.Path(MODULE.__file__).read_text()
+        self.assertIn('"ASTERION_WINE_SYNC_MODE:ntsync"', source)
+        self.assertIn('arguments.expect_fex_gpr_tso or backend.fex_gpr_tso', source)
+        self.assertIn('"--fex-cache-mode"', source)
+
+    def test_fex_strategy_override_is_an_expectation_not_a_runtime_switch(self):
+        source = MODULE.Path(MODULE.__file__).read_text()
+        self.assertIn('"--expect-fex-gpr-tso"', source)
+        self.assertIn('does not select a strategy or qualify hardware TSO', source)
+
+    def test_i386_validation_requires_its_own_workload_and_abi_markers(self):
+        source = MODULE.Path(MODULE.__file__).read_text()
+        self.assertIn('"--workload-abi"', source)
+        self.assertIn('asterion.proton_{boot_mode}=1', source)
+        self.assertIn('ASTERION_PROTON_DXVK_I386_ABI:i386-pe', source)
+        self.assertIn('ASTERION_PROTON_D3D11_I386_OK', source)
+
+    def test_legacy_d3d9_is_a_separate_i386_dxvk_probe(self):
+        source = MODULE.Path(MODULE.__file__).read_text()
+        self.assertIn('"--legacy-d3d9"', source)
+        self.assertIn('"d3d9smoke"', source)
+        self.assertIn('ASTERION_PROTON_DXVK_D3D9_I386_ABI:i386-pe', source)
+        self.assertIn('ASTERION_PROTON_D3D9_I386_OK', source)
+
+
+if __name__ == "__main__":
+    unittest.main()

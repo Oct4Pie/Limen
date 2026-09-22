@@ -1,4 +1,6 @@
 /* A real Win32 window/swapchain test. --self-test automates input and resize.
+ * Keep that path free of copies/readbacks, which can hide deferred-clear bugs.
+ * --copy-self-test, --wait-self-test, and --readback-self-test are diagnostics.
  * This is not a game benchmark and is not a substitute for physical input tests.
  */
 #define COBJMACROS
@@ -72,11 +74,17 @@ int main(int argc, char **argv)
     ID3D11DeviceContext *context = NULL;
     IDXGISwapChain *swapchain = NULL;
     ID3D11Texture2D *buffer = NULL;
+    ID3D11Texture2D *staging = NULL;
+    ID3D11Query *completion = NULL;
     ID3D11RenderTargetView *view = NULL;
     HWND window;
     unsigned frames = 0;
     int status = 1;
-    int automatic = argc == 2 && !strcmp(argv[1], "--self-test");
+    int readback = argc == 2 && !strcmp(argv[1], "--readback-self-test");
+    int copy_only = argc == 2 && !strcmp(argv[1], "--copy-self-test");
+    int wait_only = argc == 2 && !strcmp(argv[1], "--wait-self-test");
+    int automatic = readback || copy_only || wait_only ||
+                    (argc == 2 && !strcmp(argv[1], "--self-test"));
     int benchmark = argc == 2 && !strcmp(argv[1], "--benchmark");
     unsigned frame_limit = benchmark ? BENCHMARK_FRAMES : 180;
     unsigned start_keys;
@@ -117,6 +125,11 @@ int main(int argc, char **argv)
         goto out;
     start_keys = keys;
     start_resizes = resizes;
+    if (wait_only) {
+        D3D11_QUERY_DESC query_desc = {D3D11_QUERY_EVENT, 0};
+        if (!check("CreateQuery", ID3D11Device_CreateQuery(device, &query_desc, &completion)))
+            goto out;
+    }
     resize_pending = 1;
     while (running && (!(automatic || benchmark) || frames < frame_limit)) {
         MSG msg;
@@ -132,6 +145,7 @@ int main(int argc, char **argv)
             ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL);
             if (view) { ID3D11RenderTargetView_Release(view); view = NULL; }
             if (buffer) { ID3D11Texture2D_Release(buffer); buffer = NULL; }
+            if (staging) { ID3D11Texture2D_Release(staging); staging = NULL; }
             if (!check("ResizeBuffers", IDXGISwapChain_ResizeBuffers(swapchain, 2, width, height,
                                                                     DXGI_FORMAT_UNKNOWN, 0)))
                 goto out;
@@ -140,11 +154,60 @@ int main(int argc, char **argv)
             if (!check("CreateRenderTargetView", ID3D11Device_CreateRenderTargetView(device,
                 (ID3D11Resource *)buffer, NULL, &view)))
                 goto out;
+            if (readback || copy_only) {
+                D3D11_TEXTURE2D_DESC staging_desc;
+                ID3D11Texture2D_GetDesc(buffer, &staging_desc);
+                staging_desc.Usage = D3D11_USAGE_STAGING;
+                staging_desc.BindFlags = 0;
+                staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                staging_desc.MiscFlags = 0;
+                if (!check("CreateTexture2D(staging)", ID3D11Device_CreateTexture2D(
+                    device, &staging_desc, NULL, &staging)))
+                    goto out;
+            }
             resize_pending = 0;
         }
         if (benchmark)
             QueryPerformanceCounter(&frame_start);
         ID3D11DeviceContext_ClearRenderTargetView(context, view, color);
+        if (readback || copy_only) {
+            D3D11_MAPPED_SUBRESOURCE mapped;
+            const uint8_t *pixel;
+            ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)staging,
+                                              (ID3D11Resource *)buffer);
+            if (readback) {
+                if (!check("Map(swapchain readback)", ID3D11DeviceContext_Map(
+                    context, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &mapped)))
+                    goto out;
+                pixel = mapped.pData;
+                if (pixel[0] != (uint8_t)(color[0] * 255.0f) ||
+                    pixel[1] != (uint8_t)(color[1] * 255.0f) ||
+                    pixel[2] != (uint8_t)(color[2] * 255.0f) || pixel[3] != 255) {
+                    fprintf(stderr,
+                        "ASTERION_WINDOW_FAILED:readback:frame=%u rgba=%u,%u,%u,%u\n",
+                        frames, pixel[0], pixel[1], pixel[2], pixel[3]);
+                    ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)staging, 0);
+                    goto out;
+                }
+                ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)staging, 0);
+            }
+        }
+        if (wait_only) {
+            HRESULT query_result;
+            DWORD wait_start = GetTickCount();
+            ID3D11DeviceContext_End(context, (ID3D11Asynchronous *)completion);
+            ID3D11DeviceContext_Flush(context);
+            do {
+                query_result = ID3D11DeviceContext_GetData(context,
+                    (ID3D11Asynchronous *)completion, NULL, 0, 0);
+                if (GetTickCount() - wait_start > 5000) {
+                    fputs("ASTERION_WINDOW_FAILED:query-timeout\n", stderr);
+                    goto out;
+                }
+                if (query_result == S_FALSE) Sleep(1);
+            } while (query_result == S_FALSE);
+            if (!check("GetData(completion)", query_result)) goto out;
+        }
         if (benchmark) {
             ID3D11DeviceContext_Flush(context);
             QueryPerformanceCounter(&render_end);
@@ -198,6 +261,8 @@ int main(int argc, char **argv)
 out:
     if (context) ID3D11DeviceContext_ClearState(context);
     if (view) ID3D11RenderTargetView_Release(view);
+    if (staging) ID3D11Texture2D_Release(staging);
+    if (completion) ID3D11Query_Release(completion);
     if (buffer) ID3D11Texture2D_Release(buffer);
     if (swapchain) IDXGISwapChain_Release(swapchain);
     if (context) ID3D11DeviceContext_Release(context);

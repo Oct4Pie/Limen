@@ -17,6 +17,21 @@ FRAME_RE = re.compile(
 PRESENT_RE = re.compile(r"flush_to_present_callback_us=(\d+)")
 ARCH_RE = re.compile(r"^(ASTERION_[A-Z0-9_]+):(.*)$", re.MULTILINE)
 
+DEFAULT_TRANSLATORS = {
+    "neptune-dxmt": "dxmt",
+    "venus-molten-vk": "dxvk",
+    "venus-kosmickrisp": "dxvk",
+    "virgl-angle": "wined3d",
+    "zink-venus-molten-vk": "native-opengl",
+    "zink-venus-kosmickrisp": "native-opengl",
+    "llvmpipe": "native-opengl",
+    "lavapipe": "native-vulkan",
+}
+
+
+def default_translator(backend: str) -> str:
+    return DEFAULT_TRANSLATORS[backend]
+
 
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -25,7 +40,39 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--samples", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
+    parser.add_argument(
+        "--configuration-id",
+        help=(
+            "canonical resolved-configuration hash shared with the launch "
+            "metadata; cache state is deliberately not part of this identity"
+        ),
+    )
     parser.add_argument("--cache-state", choices=("cold", "warm"), required=True)
+    parser.add_argument(
+        "--backend",
+        choices=(
+            "neptune-dxmt",
+            "venus-molten-vk",
+            "venus-kosmickrisp",
+            "virgl-angle",
+            "zink-venus-molten-vk",
+            "zink-venus-kosmickrisp",
+            "llvmpipe",
+            "lavapipe",
+        ),
+        default="venus-molten-vk",
+    )
+    parser.add_argument(
+        "--translator",
+        choices=(
+            "dxmt",
+            "dxvk",
+            "vkd3d-proton",
+            "wined3d",
+            "native-vulkan",
+            "native-opengl",
+        ),
+    )
     parser.add_argument("--exit-status", type=int, required=True)
     parser.add_argument("--power-note")
     parser.add_argument("--profile-id", default="asterion-d3d11-loop")
@@ -84,7 +131,7 @@ def parse_frames(log: str) -> tuple[list[dict[str, float | int | None]], list[st
                 "frame_ms": int(frame_ns) / 1_000_000,
                 "render_ms": int(render_ns) / 1_000_000,
                 "present_call_ms": (
-                    None if not present_ns else int(present_ns) / 1_000_000
+                    None if present_ns == "" else int(present_ns) / 1_000_000
                 ),
             }
             for index, frame_ns, render_ns, present_ns in FRAME_RE.findall(log)
@@ -163,18 +210,39 @@ def main() -> int:
             architectures["wine_windows_system"] = value.strip()
         elif key == "ASTERION_PROTON_DXVK_ABI":
             architectures["dxvk"] = value.strip()
+        elif key == "ASTERION_PROTON_DXMT_ABI":
+            architectures["dxmt"] = value.strip()
+        elif key == "ASTERION_PROTON_WINED3D_ABI":
+            architectures["wined3d"] = value.strip()
         elif key == "ASTERION_EXECUTION_PATH":
             architectures["active_path"] = value.strip()
 
     markers = dict(ARCH_RE.findall(log))
+    translator = arguments.translator or default_translator(arguments.backend)
     notes = [
         "Host executable identities and artifact hashes are recorded in adjacent inputs.json and *-processes.tsv, not inferred from the guest.",
-        f"DXVK variant: {markers.get('ASTERION_DXVK_VARIANT', 'unknown').strip()}",
-        f"DXVK d3d11 SHA256: {markers.get('ASTERION_PROTON_DXVK_SHA256', 'unknown').strip()}",
         "Cold is guest-disk cache cold; host caches are not forcibly purged. RSS sums may double-count shared pages.",
         "Frame and render durations come from QueryPerformanceCounter inside the Windows workload.",
         "Host CPU can exceed 100 percent because macOS reports one hundred percent per logical core.",
     ]
+    if translator == "dxvk":
+        notes.extend(
+            [
+                f"DXVK variant: {markers.get('ASTERION_DXVK_VARIANT', 'unknown').strip()}",
+                f"DXVK d3d11 SHA256: {markers.get('ASTERION_PROTON_DXVK_SHA256', 'unknown').strip()}",
+            ]
+        )
+    elif translator == "dxmt":
+        notes.append(
+            f"DXMT/Neptune d3d11 SHA256: {markers.get('ASTERION_PROTON_DXMT_SHA256', 'unknown').strip()}"
+        )
+    elif translator == "wined3d":
+        notes.extend(
+            [
+                f"WineD3D d3d11 SHA256: {markers.get('ASTERION_PROTON_WINED3D_D3D11_SHA256', 'unknown').strip()}",
+                f"WineD3D core SHA256: {markers.get('ASTERION_PROTON_WINED3D_CORE_SHA256', 'unknown').strip()}",
+            ]
+        )
     if arguments.presented_window:
         notes.extend(
             [
@@ -196,9 +264,11 @@ def main() -> int:
     run = {
         "schema_version": 1,
         "run_id": arguments.run_id,
+        "configuration_id": arguments.configuration_id,
         "profile_id": arguments.profile_id,
         "runtime_bundle": arguments.runtime_bundle,
-        "backend": "venus-molten-vk",
+        "backend": arguments.backend,
+        "translator": translator,
         "cache_state": arguments.cache_state,
         "frame_times_ms": [float(frame["frame_ms"]) for frame in frames],
         "render_times_ms": [float(frame["render_ms"]) for frame in frames],
