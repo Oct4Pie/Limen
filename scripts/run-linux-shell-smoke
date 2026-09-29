@@ -5,6 +5,17 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/cargo-cache-env"
+desktop_backend=${ASTERION_LINUX_SHELL_DESKTOP:-x11}
+case "$desktop_backend" in
+    x11|labwc) ;;
+    *) printf '%s\n' 'ASTERION_LINUX_SHELL_DESKTOP must be x11 or labwc' >&2; exit 2 ;;
+esac
+desktop_scale=${ASTERION_LINUX_SHELL_SCALE:-1}
+case "$desktop_scale" in
+    1|2) ;;
+    *) printf '%s\n' 'ASTERION_LINUX_SHELL_SCALE must be 1 or 2' >&2; exit 2 ;;
+esac
 graphics_profile=${1:-opengl-virgl}
 case "$graphics_profile" in
     opengl-virgl|opengl-software|wined3d-llvmpipe) ;;
@@ -35,12 +46,17 @@ initrd="$project_dir/build/boot/alpine-3.24.2/initramfs-asterion"
 # desktop people actually get still boots. Running it on the dev disk would
 # validate an image no user ever sees.
 source_disk=${ASTERION_LINUX_SHELL_SOURCE_DISK:-"$project_dir/build/guest/runtime-root.ext4"}
-binary="$project_dir/target/release/asterion-vmm"
+binary="$CARGO_TARGET_DIR/release/asterion-vmm"
 renderer_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
 server="$renderer_dir/server/virgl_render_server"
 lib_dir="$renderer_dir/src"
 # Keep each run's disposable disk, logs and captures separate.
-log_dir=${ASTERION_LINUX_SHELL_RESULT_DIR:-"$project_dir/build/results/linux-shell-smoke-$graphics_profile"}
+if test "$desktop_backend" = x11; then
+    default_log_dir="$project_dir/build/results/linux-shell-smoke-$graphics_profile"
+else
+    default_log_dir="$project_dir/build/results/linux-shell-smoke-labwc-$graphics_profile"
+fi
+log_dir=${ASTERION_LINUX_SHELL_RESULT_DIR:-"$default_log_dir"}
 case "$log_dir" in
     "$project_dir"/build/results/*) ;;
     *)
@@ -72,10 +88,14 @@ rm -rf "$log_dir"
 mkdir -p "$log_dir"
 disk="$log_dir/runtime.ext4"
 cp -c "$source_disk" "$disk" 2>/dev/null || cp "$source_disk" "$disk"
+if test "$desktop_backend" = x11; then
+    export ASTERION_PRESENTATION_EXPECT_RGB=20,23,29
+else
+    unset ASTERION_PRESENTATION_EXPECT_RGB
+fi
 
 ASTERION_PRESENTATION_TRACE=1 \
 ASTERION_PRESENTATION_CAPTURE_DIR="$log_dir/frames" \
-ASTERION_PRESENTATION_EXPECT_RGB=20,23,29 \
 VIRGL_VULKAN_LIBRARY="$project_dir/build/runtime/moltenvk/libMoltenVK.dylib" \
 RENDER_SERVER_EXEC_PATH="$server" \
 DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runtime/epoxy-angle/lib:$project_dir/build/runtime/moltenvk:$lib_dir:/opt/homebrew/opt/libslirp/lib:/opt/homebrew/opt/glib/lib:/opt/homebrew/opt/gettext/lib:/opt/homebrew/lib" \
@@ -90,7 +110,7 @@ DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runti
             --gpu --graphics --display --input --internet \
             --display-width "$display_width" --display-height "$display_height" \
             --cpus 4 --memory-mib 4096 \
-            --command-line "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.linux_shell=1 asterion.linux_shell_test=1 asterion.internet=1 asterion.graphics_profile=$graphics_profile" \
+            --command-line "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.linux_shell=1 asterion.linux_shell_test=1 asterion.desktop=$desktop_backend asterion.desktop_scale=$desktop_scale asterion.internet=1 asterion.graphics_profile=$graphics_profile" \
             --success-marker ASTERION_RUNTIME_COMPLETE \
             --wait-for-poweroff
 
@@ -98,14 +118,19 @@ DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runti
 # only the assertion copy so an exact display-mode check is meaningful.
 normalized_run_log="$log_dir/run-normalized.log"
 tr -d '\r' < "$log_dir/run.log" > "$normalized_run_log"
-for marker in \
-    '^ASTERION_DBUS_SYSTEM_OK' \
-    '^ASTERION_INTERNET_READY:' \
-    '^ASTERION_LINUX_SHELL_READY' \
-    "^ASTERION_LINUX_DISPLAY_MODE:${display_width}x${display_height}$" \
-    '^ASTERION_LINUX_XTERM_OK' \
-    '^ASTERION_LINUX_THEME_OK' \
-    '^ASTERION_RUNTIME_COMPLETE'; do
+if test "$desktop_backend" = labwc; then
+    desktop_markers='^ASTERION_LINUX_WAYLAND_OUTPUT_OK|^ASTERION_LINUX_FOOT_STARTED'
+else
+    desktop_markers="^ASTERION_LINUX_DISPLAY_MODE:${display_width}x${display_height}$|^ASTERION_LINUX_XTERM_OK|^ASTERION_LINUX_THEME_OK"
+fi
+for marker in '^ASTERION_DBUS_SYSTEM_OK' '^ASTERION_INTERNET_READY:' \
+    '^ASTERION_LINUX_SHELL_READY' '^ASTERION_RUNTIME_COMPLETE'; do
+    grep -q "$marker" "$normalized_run_log" || {
+        printf '%s\n' "interactive Linux smoke is missing $marker" >&2
+        exit 1
+    }
+done
+printf '%s\n' "$desktop_markers" | tr '|' '\n' | while IFS= read -r marker; do
     grep -q "$marker" "$normalized_run_log" || {
         printf '%s\n' "interactive Linux smoke is missing $marker" >&2
         exit 1
@@ -115,17 +140,19 @@ done
 case "$graphics_profile" in
     opengl-virgl)
         grep -q 'virtio-gpu selected classic 3D scanout' "$log_dir/host.log" || {
-            printf '%s\n' 'Xorg never reached the accelerated VirGL scanout path' >&2
+            printf '%s\n' 'the desktop never reached the accelerated VirGL scanout path' >&2
             exit 1
         }
         grep -q 'path=virgl-angle-iosurface' "$log_dir/host.log" || {
             printf '%s\n' 'no frame was presented through the ANGLE/IOSurface conversion' >&2
             exit 1
         }
-        grep -q 'virtio-gpu cursor overlay enabled:' "$log_dir/host.log" || {
-            printf '%s\n' 'Xorg did not use the virtio-gpu cursor overlay' >&2
-            exit 1
-        }
+        if test "$desktop_backend" = x11; then
+            grep -q 'virtio-gpu cursor overlay enabled:' "$log_dir/host.log" || {
+                printf '%s\n' 'Xorg did not use the virtio-gpu cursor overlay' >&2
+                exit 1
+            }
+        fi
         if grep -q 'virtio-gpu could not .* cursor' "$log_dir/host.log"; then
             printf '%s\n' 'virtio-gpu cursor presentation failed' >&2
             exit 1
@@ -173,10 +200,12 @@ case "$graphics_profile" in
             printf '%s\n' 'every converted scanout frame was a single flat colour' >&2
             exit 1
         fi
-        grep -q 'presentation expected colour matched:.*rgb=20,23,29' "$log_dir/host.log" || {
-            printf '%s\n' 'the mapped terminal background never reached accelerated presentation' >&2
-            exit 1
-        }
+        if test "$desktop_backend" = x11; then
+            grep -q 'presentation expected colour matched:.*rgb=20,23,29' "$log_dir/host.log" || {
+                printf '%s\n' 'the mapped terminal background never reached accelerated presentation' >&2
+                exit 1
+            }
+        fi
         printf '%s Linux session smoke passed: %s accelerated frames, %s captured to %s\n' \
             "$graphics_profile" "$frames" "$capture" "$log_dir/frames"
         ;;
