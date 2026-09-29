@@ -17,6 +17,9 @@ export DESKTOP_SESSION=limen
 export GTK_THEME=Adwaita:dark
 export LIBSEAT_BACKEND=seatd
 export WLR_BACKENDS=drm,libinput
+# wlroots' hardware cursor path does not emit a virtio-gpu cursor image in
+# this pilot. Keep the pointer in the composited scanout until that path works.
+export WLR_NO_HARDWARE_CURSORS=1
 export LANG=C.UTF-8
 unset DISPLAY WAYLAND_DISPLAY
 
