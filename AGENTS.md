@@ -6,20 +6,25 @@
   Keep these documents consistent when behavior or status changes.
 - Do not extend an obsolete runtime when the accepted plans have already
   selected its replacement.
-- When current upstream behavior or ABI support is uncertain, check current
-  primary sources.
 
-## Talk to the person at the terminal
+## Check upstream before building
 
-- Explain what you learned, what it means for their game, and what remains
-  uncertain. Do not substitute file links or activity reports for conclusions.
-- Use ordinary language, first person, and checkable claims.
-- State important assumptions and tradeoffs before acting on them. Give the
-  player a chance to redirect a long task with concise findings as you
-  work.
-- Separate an observation, a suspected cause, and a verified fix. A crash stack
-  locates a failure; it does not by itself establish the triggering API misuse.
-- Finish with what now works, what failed, and what was actually tested.
+Limen's components change weekly upstream. Before starting a driver feature,
+translator fix, local patch, or design decision, check the current upstream
+state so you don't duplicate or contradict work already underway:
+
+- Search open and recently merged work in the owning project: Mesa MRs and
+  issues (KosmicKrisp `kk:`, Venus, Zink, `poly`), MoltenVK PRs,
+  virglrenderer MRs (including Neptune), DXVK, VKD3D-Proton, Wine and Wine
+  vkd3d, DXMT, Proton, and FEX. Use the GitLab API and `gh`, not memory.
+- Compare the upstream head with our pin. If upstream has merged or is
+  reviewing the change, adopt or rebase onto it rather than writing our own;
+  note the MR or PR in the patch header.
+- Record what you checked, with the date and links, in the relevant plan or
+  report, so the next person starts from it instead of repeating the search.
+- If a local patch duplicates something that later lands upstream, replace
+  the patch with the upstream version.
+- Follow each upstream's contribution rules.
 
 ## Architecture constraints
 
@@ -34,19 +39,23 @@
 - The production VMM is Rust/Hypervisor.framework. UTM and QEMU are references
   and optional development oracles, not shipping VMM dependencies.
 - Keep game policy, component selection, and measurement outside the VMM.
-- Distinguish API translator (DXVK, DXMT, VKD3D-Proton, WineD3D), transport
-  (Neptune, Venus, later gfxstream), host driver, and display/presentation path.
+- Distinguish API translator (DXVK, DXMT, VKD3D-Proton, Wine vkd3d, WineD3D,
+  Zink), transport (Venus, VirGL, Neptune, later gfxstream), host driver
+  (MoltenVK, KosmicKrisp, ANGLE, DXMT host), and display/presentation path.
 - A shorter path is not automatically faster or more compatible. No global
   winner without real-game measurements for the exact versions and machine.
 
 ## Current limits and implementation rules
 
-- `scripts/run-proton-game` currently uses Proton/DXVK/Venus/MoltenVK. The
-  Rust selector's backend choices are not yet wired into that launcher.
-- Neptune/DXMT has an old offscreen x86-64-Wine smoke proof; it is not a
-  supported runtime or a qualified windowed-game path. New Neptune work targets
-  ARM64EC PE components in the native AArch64 Proton runtime and an AArch64
-  `nptunix.so`. Do not retain or silently fall back to the old lane.
+- `scripts/run-proton-game` selects a graphics stack with `--backend`
+  (`--list-backends` shows presets and their status) or with
+  `--api-path`/`--transport`/`--host-target`. It defaults to DXVK/MoltenVK.
+  The launcher and the macOS app both read `config/graphics-catalogue.toml`,
+  but the app still starts one session-wide stack per VM. It does not yet
+  route graphics per app.
+- Neptune/DXMT means the native AArch64 Proton runtime with ARM64EC Neptune PE
+  components and an AArch64 `nptunix.so` (`--backend dxmt`). Do not extend it,
+  compare against it as if it were the current path, or fall back to it.
 - Use the backend plan's proposed names only as proposals until implemented;
   do not document flags or schema values that the current code rejects.
 - Pin sources, SDKs, ABI/protocol versions, and patch hashes. Put dependency
@@ -72,6 +81,11 @@
   experiment.
 - For a documentation-only request, do not launch VMs, rebuild runtimes, or
   change implementation code as an incidental cleanup.
+- For experiments, boot a disposable disk under `build/results/<name>/`, for
+  example one extracted from a runtime `guest-seed/runtime-root.ext4.tar.zst`.
+  In the guest image `/sbin` is a symlink to `/usr/sbin`, so edit files with
+  `debugfs` in their real directory. Run `e2fsck -fn` before booting an edited
+  image.
 
 ## Verification that matches the claim
 
