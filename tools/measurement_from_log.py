@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert one Asterion benchmark log and host sample stream into run JSON."""
+"""Convert one Limen benchmark log and host sample stream into run JSON."""
 
 from __future__ import annotations
 
@@ -162,7 +162,7 @@ def main() -> int:
         failures.append(
             {
                 "stage": "vmm",
-                "message": f"Asterion VMM exited with status {arguments.exit_status}",
+                "message": f"Limen VMM exited with status {arguments.exit_status}",
             }
         )
     if len(frames) != 600 or frame_errors:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot Asterion's ARM64 Linux runtime into its interactive desktop."""
+"""Boot Limen's ARM64 Linux runtime into its interactive desktop."""
 
 from __future__ import annotations
 
@@ -7,17 +7,30 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+TOOLS = Path(__file__).resolve().parent
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+from disk_lease import DiskLease, DiskLeaseError  # noqa: E402
+from ext4_image import (  # noqa: E402
+    DEFAULT_E2FSCK,
+    Ext4ImageError,
+    discard_fresh_state,
+    finish_vm_session,
+    repair_after_known_offline_mutation,
+    require_verified_clean,
+)
+from process_control import spawn_with_disk_lease, wait_for_interactive_shutdown  # noqa: E402
+from vmm_host import ensure_adhoc_signed  # noqa: E402
 CACHE = ROOT / "build"
 E2FS = Path("/opt/homebrew/opt/e2fsprogs/sbin")
 DEBUGFS = E2FS / "debugfs"
 RESIZE2FS = E2FS / "resize2fs"
-E2FSCK = E2FS / "e2fsck"
 
 SOURCE_DISK = CACHE / "guest/runtime-root.ext4"
 STATE_DIR = CACHE / "linux-shell"
@@ -36,7 +49,7 @@ EPOXY_LIB = CACHE / "runtime/epoxy-angle/lib"
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Boot the persistent Asterion ARM64 Linux runtime into its desktop."
+        description="Boot the persistent Limen ARM64 Linux runtime into its desktop."
     )
     parser.add_argument("--fresh", action="store_true", help="recreate the persistent Linux disk")
     parser.add_argument(
@@ -69,18 +82,6 @@ def debugfs_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def ensure_vmm_signed(path: Path) -> None:
-    subprocess.run([
-        "codesign",
-        "--force",
-        "--sign",
-        "-",
-        "--entitlements",
-        str(ROOT / "config/asterion-vmm.entitlements"),
-        str(path),
-    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
 def ensure_artifacts() -> None:
     required = [
         SOURCE_DISK,
@@ -95,12 +96,12 @@ def ensure_artifacts() -> None:
         EPOXY_LIB / "libepoxy.0.dylib",
         DEBUGFS,
         RESIZE2FS,
-        E2FSCK,
+        DEFAULT_E2FSCK,
     ]
     missing = [str(path) for path in required if not path.exists()]
     if missing:
         fail(
-            "Missing prepared Asterion artifacts:\n  "
+            "Missing prepared Limen artifacts:\n  "
             + "\n  ".join(missing)
             + "\nRun: scripts/prepare-proton-validation --build-runtime"
         )
@@ -157,7 +158,7 @@ def warn_if_stale() -> None:
     if recorded == base_runtime_identity():
         return
     print(
-        "Note: the Asterion runtime was rebuilt since this Linux disk was "
+        "Note: the Limen runtime was rebuilt since this Linux disk was "
         "created, so this session runs the older userspace.\n"
         "      Keep it to preserve everything installed inside, or run "
         "`scripts/run-linux --fresh` to rebuild the disk from the current "
@@ -167,7 +168,8 @@ def warn_if_stale() -> None:
     )
 
 
-def create_disk(path: Path, size_gb: int) -> None:
+def create_disk(path: Path, size_gb: int, disk_lease: DiskLease) -> None:
+    disk_lease.assert_owns(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         path.unlink()
@@ -182,17 +184,18 @@ def create_disk(path: Path, size_gb: int) -> None:
             check=True,
             stdout=subprocess.DEVNULL,
         )
-    subprocess.run(
-        [str(E2FSCK), "-fy", str(path)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    repair_after_known_offline_mutation(
+        path,
+        STATE_DIR / "recovery",
+        "disk-create-pre-repair",
+        lease=disk_lease,
     )
 
 
-def copy_files(path: Path, files: list[Path]) -> None:
+def copy_files(path: Path, files: list[Path], disk_lease: DiskLease) -> None:
     if not files:
         return
+    disk_lease.assert_owns(path)
     with tempfile.NamedTemporaryFile("w", delete=False, prefix="asterion-linux-", suffix=".cmd") as out:
         command_file = Path(out.name)
         out.write("mkdir /home/limen/Shared\n")
@@ -217,16 +220,16 @@ def copy_files(path: Path, files: list[Path]) -> None:
     finally:
         command_file.unlink(missing_ok=True)
 
-    subprocess.run(
-        [str(E2FSCK), "-fy", str(path)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    repair_after_known_offline_mutation(
+        path,
+        STATE_DIR / "recovery",
+        "host-copy-pre-repair",
+        lease=disk_lease,
     )
 
 
-def boot(path: Path, args: argparse.Namespace) -> int:
-    ensure_vmm_signed(VMM)
+def boot(path: Path, args: argparse.Namespace, disk_lease: DiskLease) -> int:
+    ensure_adhoc_signed(VMM, ROOT / "config/asterion-vmm.entitlements")
     env = dict(os.environ)
     env["VIRGL_VULKAN_LIBRARY"] = str(MOLTENVK)
     env["RENDER_SERVER_EXEC_PATH"] = str(RENDER_SERVER)
@@ -243,11 +246,11 @@ def boot(path: Path, args: argparse.Namespace) -> int:
         ]
     )
     env["ASTERION_MAX_DRAWABLES"] = str(args.drawable_count)
-
     command_line = (
         "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw "
         "init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme "
-        "asterion.linux_shell=1 asterion.internet=1"
+        "asterion.linux_shell=1 asterion.internet=1 "
+        "asterion.control=1 asterion.runtime_control=1"
     )
     if not args.no_browser:
         command_line += " asterion.linux_browser=1"
@@ -266,6 +269,8 @@ def boot(path: Path, args: argparse.Namespace) -> int:
         "--display",
         "--input",
         "--internet",
+        "--control",
+        "--keep-control-session",
         "--cpus",
         str(args.cpus),
         "--memory-mib",
@@ -277,13 +282,14 @@ def boot(path: Path, args: argparse.Namespace) -> int:
         "--wait-for-poweroff",
     ]
 
-    print(f"Booting persistent Asterion Linux disk: {path}", flush=True)
+    print(f"Booting persistent Limen Linux disk: {path}", flush=True)
     print("Use the desktop power menu to shut the guest down cleanly.", flush=True)
     print("Host-copied files are under /home/limen/Shared.", flush=True)
     print("Windows programs can be started with: proton-run /home/limen/Shared/foo.exe", flush=True)
     print("Internet/NAT: libslirp (guest 10.0.2.15, gateway 10.0.2.2, DNS 10.0.2.3)", flush=True)
     print("Browser: firefox-esr", flush=True)
-    return subprocess.run(command, env=env, check=False).returncode
+    process = spawn_with_disk_lease(command, disk_lease, env=env)
+    return wait_for_interactive_shutdown(process)
 
 
 def main() -> int:
@@ -296,20 +302,44 @@ def main() -> int:
         fail("--disk-size-gb must be at least 8")
 
     ensure_artifacts()
-    if args.fresh and STATE_DIR.exists():
-        shutil.rmtree(STATE_DIR)
-    if not DEFAULT_DISK.exists():
-        print(
-            f"Creating persistent {args.disk_size_gb} GiB sparse Linux disk...",
-            flush=True,
-        )
-        create_disk(DEFAULT_DISK, args.disk_size_gb)
-        record_base_runtime()
-    else:
-        warn_if_stale()
+    try:
+        with DiskLease(DEFAULT_DISK) as disk_lease:
+            if args.fresh:
+                discard_fresh_state(disk_lease, STATE_DIR)
+            else:
+                disk_lease.ensure_reusable()
 
-    copy_files(DEFAULT_DISK, args.copy)
-    return boot(DEFAULT_DISK, args)
+            if not DEFAULT_DISK.exists():
+                print(
+                    f"Creating persistent {args.disk_size_gb} GiB sparse Linux disk...",
+                    flush=True,
+                )
+                create_disk(DEFAULT_DISK, args.disk_size_gb, disk_lease)
+                record_base_runtime()
+            else:
+                require_verified_clean(
+                    DEFAULT_DISK,
+                    STATE_DIR / "preflight-fsck.log",
+                    description="Linux disk",
+                )
+                warn_if_stale()
+
+            copy_files(DEFAULT_DISK, args.copy, disk_lease)
+            require_verified_clean(
+                DEFAULT_DISK,
+                STATE_DIR / "prelaunch-fsck.log",
+                description="Linux disk",
+            )
+            disk_lease.begin_session("persistent Linux VM session active")
+            status = boot(DEFAULT_DISK, args, disk_lease)
+            return finish_vm_session(
+                disk_lease,
+                DEFAULT_DISK,
+                status,
+                STATE_DIR / "fsck.log",
+            )
+    except (DiskLeaseError, Ext4ImageError) as error:
+        fail(str(error))
 
 
 if __name__ == "__main__":

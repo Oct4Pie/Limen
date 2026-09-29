@@ -101,9 +101,9 @@ int main(void) {
     }
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "Asterion KosmicKrisp host smoke",
+        .pApplicationName = "Limen KosmicKrisp host smoke",
         .applicationVersion = 1,
-        .pEngineName = "Asterion",
+        .pEngineName = "Limen",
         .engineVersion = 1,
         .apiVersion = requested_api,
     };

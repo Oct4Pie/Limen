@@ -1,10 +1,13 @@
 /* Native Vulkan diagnostic: no guest, no game state. The geometry SPIR-V is
  * supplied by the caller; use the local KSl dump to reproduce its compiler bug.
- * --draw checks XFB records for a point list; --triangles switches that draw
- * and the matching SPIR-V to one triangle emitting three vertices. Neither
- * mode qualifies multi-stream transform feedback. --counter proves the one
- * supported counter-buffer resume path: capture resumes at byte 24 and End
- * records byte 96. */
+ * --draw checks three point-geometry invocations in exact primitive order;
+ * --triangles switches that draw and the matching SPIR-V to one triangle
+ * emitting three vertices. Neither
+ * mode qualifies multi-stream transform feedback. --counter proves capture
+ * resumes at byte 24 and End records byte 96. --separate-counters additionally
+ * requires independent Begin source and End destination buffers/offsets.
+ * --capacity resumes at byte 24 with only 48 bytes bound, proving that exactly
+ * one more 24-byte record is captured and that End records the bounded byte 48. */
 #include <vulkan/vulkan.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,18 +56,34 @@ static void *buffer(VkPhysicalDevice physical, VkDevice device, VkBufferUsageFla
 }
 
 int main(int argc, char **argv) {
-    if (argc < 3 || argc > 8) return 2;
+    if (argc < 4 || argc > 12) return 2;
     int draw = 0;
     int triangles = 0;
     int separate_inputs = 0;
     int geometry_only = 0;
     int counter = 0;
-    for (int argument = 3; argument < argc; ++argument) {
+    int separate_counters = 0;
+    int capacity = 0;
+    int indirect_byte_count = 0;
+    for (int argument = 4; argument < argc; ++argument) {
         if (!strcmp(argv[argument], "--draw")) draw = 1;
         else if (!strcmp(argv[argument], "--triangles")) triangles = 1;
         else if (!strcmp(argv[argument], "--separate-inputs")) separate_inputs = 1;
         else if (!strcmp(argv[argument], "--geometry-only")) geometry_only = 1;
         else if (!strcmp(argv[argument], "--counter")) counter = 1;
+        else if (!strcmp(argv[argument], "--separate-counters")) {
+            counter = 1;
+            separate_counters = 1;
+        }
+        else if (!strcmp(argv[argument], "--capacity")) {
+            counter = 1;
+            capacity = 1;
+        }
+        else if (!strcmp(argv[argument], "--indirect-byte-count")) {
+            draw = 1;
+            counter = 1;
+            indirect_byte_count = 1;
+        }
         else return 2;
     }
     if (triangles && !draw) return 2;
@@ -88,6 +107,14 @@ int main(int argc, char **argv) {
         .pNext = &v12 };
     vkGetPhysicalDeviceFeatures2(physical, &features);
     if (!features.features.geometryShader || !xfb.transformFeedback || !maintenance5.maintenance5) return 2;
+    VkPhysicalDeviceTransformFeedbackPropertiesEXT xfb_properties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT };
+    VkPhysicalDeviceProperties2 properties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &xfb_properties };
+    vkGetPhysicalDeviceProperties2(physical, &properties);
+    if (indirect_byte_count &&
+        (!features.features.vertexPipelineStoresAndAtomics || !xfb_properties.transformFeedbackDraw))
+        return 2;
     float priority = 1;
     VkDeviceQueueCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &priority };
@@ -100,9 +127,10 @@ int main(int argc, char **argv) {
     CHECK(vkCreateDevice(physical, &di, NULL, &device));
     VkQueue queue;
     vkGetDeviceQueue(device, 0, 0, &queue);
-    VkShaderModuleCreateInfo shaders[] = { load_shader(argv[1]), load_shader(argv[2]) };
-    VkShaderModule modules[2];
-    for (int i = 0; i < 2; ++i) CHECK(vkCreateShaderModule(device, &shaders[i], NULL, &modules[i]));
+    VkShaderModuleCreateInfo shaders[] = {
+        load_shader(argv[1]), load_shader(argv[2]), load_shader(argv[3]) };
+    VkShaderModule modules[3];
+    for (int i = 0; i < 3; ++i) CHECK(vkCreateShaderModule(device, &shaders[i], NULL, &modules[i]));
     VkPipelineShaderStageCreateInfo stages[] = {
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
           .module = modules[0], .pName = "main" },
@@ -161,8 +189,8 @@ int main(int argc, char **argv) {
     fflush(stdout);
     int status = 0;
     if (draw) {
-        VkBuffer input, normal_input, output, counter_buffer;
-        VkDeviceMemory input_mem, normal_input_mem, output_mem, counter_mem;
+        VkBuffer input, normal_input, output, counter_buffer, counter_end_buffer;
+        VkDeviceMemory input_mem, normal_input_mem, output_mem, counter_mem, counter_end_mem;
         float *src = buffer(physical, device, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &input, &input_mem);
         float *normal_src = separate_inputs
             ? buffer(physical, device, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &normal_input, &normal_input_mem)
@@ -170,6 +198,69 @@ int main(int argc, char **argv) {
         float *dst = buffer(physical, device, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT, &output, &output_mem);
         uint32_t *counter_dst = counter ? buffer(physical, device,
             VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT, &counter_buffer, &counter_mem) : NULL;
+        uint32_t *counter_end_dst = separate_counters ? buffer(physical, device,
+            VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT,
+            &counter_end_buffer, &counter_end_mem) : counter_dst;
+        VkBuffer seen_buffer = VK_NULL_HANDLE;
+        VkDeviceMemory seen_mem = VK_NULL_HANDLE;
+        uint32_t *seen_dst = NULL;
+        VkDescriptorSetLayout seen_set_layout = VK_NULL_HANDLE;
+        VkPipelineLayout seen_pipeline_layout = VK_NULL_HANDLE;
+        VkPipeline seen_pipeline = VK_NULL_HANDLE;
+        VkDescriptorPool seen_pool = VK_NULL_HANDLE;
+        VkDescriptorSet seen_set = VK_NULL_HANDLE;
+        if (indirect_byte_count) {
+            seen_dst = buffer(physical, device, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                &seen_buffer, &seen_mem);
+            *seen_dst = 0;
+
+            VkDescriptorSetLayoutBinding seen_binding = {
+                .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_VERTEX_BIT };
+            VkDescriptorSetLayoutCreateInfo seen_set_info = {
+                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                .bindingCount = 1, .pBindings = &seen_binding };
+            CHECK(vkCreateDescriptorSetLayout(device, &seen_set_info, NULL, &seen_set_layout));
+            VkPipelineLayoutCreateInfo seen_layout_info = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                .setLayoutCount = 1, .pSetLayouts = &seen_set_layout };
+            CHECK(vkCreatePipelineLayout(device, &seen_layout_info, NULL, &seen_pipeline_layout));
+
+            VkPipelineShaderStageCreateInfo seen_stage = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = modules[2], .pName = "main" };
+            VkPipelineVertexInputStateCreateInfo seen_vi = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+            VkPipelineRasterizationStateCreateInfo seen_rs = rs;
+            seen_rs.rasterizerDiscardEnable = VK_TRUE;
+            VkGraphicsPipelineCreateInfo seen_pi = pi;
+            seen_pi.stageCount = 1;
+            seen_pi.pStages = &seen_stage;
+            seen_pi.pVertexInputState = &seen_vi;
+            seen_pi.pRasterizationState = &seen_rs;
+            seen_pi.layout = seen_pipeline_layout;
+            CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &seen_pi, NULL, &seen_pipeline));
+
+            VkDescriptorPoolSize seen_pool_size = {
+                .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1 };
+            VkDescriptorPoolCreateInfo seen_pool_info = {
+                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &seen_pool_size };
+            CHECK(vkCreateDescriptorPool(device, &seen_pool_info, NULL, &seen_pool));
+            VkDescriptorSetAllocateInfo seen_alloc = {
+                .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                .descriptorPool = seen_pool, .descriptorSetCount = 1,
+                .pSetLayouts = &seen_set_layout };
+            CHECK(vkAllocateDescriptorSets(device, &seen_alloc, &seen_set));
+            VkDescriptorBufferInfo seen_buffer_info = {
+                .buffer = seen_buffer, .offset = 0, .range = sizeof(uint32_t) };
+            VkWriteDescriptorSet seen_write = {
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = seen_set,
+                .dstBinding = 0, .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .pBufferInfo = &seen_buffer_info };
+            vkUpdateDescriptorSets(device, 1, &seen_write, 0, NULL);
+        }
         const float expected[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9,
             10, 11, 12, 13, 14, 15, 16, 17, 18 };
         if (separate_inputs) {
@@ -181,7 +272,11 @@ int main(int argc, char **argv) {
             memcpy(src, expected, sizeof(expected));
         }
         memset(dst, 0xcd, 4096);
-        if (counter) *counter_dst = 24;
+        VkDeviceSize counter_begin_offset = separate_counters ? 16 : 0;
+        VkDeviceSize counter_end_offset = separate_counters ? 32 : 0;
+        if (counter) counter_dst[counter_begin_offset / sizeof(uint32_t)] = 24;
+        if (separate_counters)
+            counter_end_dst[counter_end_offset / sizeof(uint32_t)] = 0xdeadbeef;
         VkFramebufferCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
             .renderPass = pass, .width = 64, .height = 64, .layers = 1 };
         VkFramebuffer framebuffer;
@@ -199,7 +294,7 @@ int main(int argc, char **argv) {
             .renderPass = pass, .framebuffer = framebuffer, .renderArea = scissor };
         vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        VkDeviceSize offset = 0, size = 4096;
+        VkDeviceSize offset = 0, size = capacity ? 48 : 4096;
         if (separate_inputs) {
             VkBuffer inputs[] = { input, normal_input };
             VkDeviceSize input_offsets[] = { 0, 0 };
@@ -213,17 +308,42 @@ int main(int argc, char **argv) {
             vkGetDeviceProcAddr(device, "vkCmdBeginTransformFeedbackEXT");
         PFN_vkCmdEndTransformFeedbackEXT end_xfb = (PFN_vkCmdEndTransformFeedbackEXT)
             vkGetDeviceProcAddr(device, "vkCmdEndTransformFeedbackEXT");
-        if (!bind_xfb || !begin_xfb || !end_xfb) return 2;
+        PFN_vkCmdDrawIndirectByteCountEXT draw_indirect_byte_count =
+            (PFN_vkCmdDrawIndirectByteCountEXT)
+                vkGetDeviceProcAddr(device, "vkCmdDrawIndirectByteCountEXT");
+        if (!bind_xfb || !begin_xfb || !end_xfb ||
+            (indirect_byte_count && !draw_indirect_byte_count)) return 2;
         bind_xfb(cmd, 0, 1, &output, &offset, &size);
-        begin_xfb(cmd, 0, counter ? 1 : 0, counter ? &counter_buffer : NULL, counter ? &offset : NULL);
+        begin_xfb(cmd, 0, counter ? 1 : 0, counter ? &counter_buffer : NULL,
+            counter ? &counter_begin_offset : NULL);
         vkCmdDraw(cmd, 3, 1, 0, 0);
-        end_xfb(cmd, 0, counter ? 1 : 0, counter ? &counter_buffer : NULL, counter ? &offset : NULL);
+        VkBuffer *end_counter = separate_counters ? &counter_end_buffer : &counter_buffer;
+        end_xfb(cmd, 0, counter ? 1 : 0, counter ? end_counter : NULL,
+            counter ? &counter_end_offset : NULL);
         vkCmdEndRenderPass(cmd);
+        if (indirect_byte_count) {
+            VkMemoryBarrier counter_barrier = {
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT,
+                .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT };
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
+                VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &counter_barrier,
+                0, NULL, 0, NULL);
+            vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, seen_pipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                seen_pipeline_layout, 0, 1, &seen_set, 0, NULL);
+            draw_indirect_byte_count(cmd, 1, 0, *end_counter, counter_end_offset, 24, 24);
+            vkCmdEndRenderPass(cmd);
+        }
         VkMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT |
-                (counter ? VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT : 0),
+                (counter ? VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT : 0) |
+                (indirect_byte_count ? VK_ACCESS_SHADER_WRITE_BIT : 0),
             .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
+        VkPipelineStageFlags host_source_stage = VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT |
+            (indirect_byte_count ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : 0);
+        vkCmdPipelineBarrier(cmd, host_source_stage,
             VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
         CHECK(vkEndCommandBuffer(cmd));
         VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd };
@@ -236,18 +356,51 @@ int main(int argc, char **argv) {
             invalidate.memory = counter_mem;
             CHECK(vkInvalidateMappedMemoryRanges(device, 1, &invalidate));
         }
+        if (separate_counters) {
+            invalidate.memory = counter_end_mem;
+            CHECK(vkInvalidateMappedMemoryRanges(device, 1, &invalidate));
+        }
+        if (indirect_byte_count) {
+            invalidate.memory = seen_mem;
+            CHECK(vkInvalidateMappedMemoryRanges(device, 1, &invalidate));
+            if (*seen_dst != 3) {
+                fprintf(stderr, "XFB indirect byte-count consumer: expected 3 vertices, got %u\n",
+                    *seen_dst);
+                status = 1;
+            }
+        }
         const int xfb_start = counter ? 6 : 0;
-        for (int i = 0; i < 18; ++i) if (expected[i] != dst[xfb_start + i]) {
+        const int expected_values = capacity ? 6 : 18;
+        for (int i = 0; i < expected_values; ++i) if (expected[i] != dst[xfb_start + i]) {
             fprintf(stderr, "XFB[%d]: expected %g, got %g\n", xfb_start + i, expected[i], dst[xfb_start + i]);
             status = 1;
         }
-        if (counter && *counter_dst != 96) {
-            fprintf(stderr, "XFB counter: expected byte 96, got %u\n", *counter_dst);
+        if (capacity) {
+            uint32_t *bits = (uint32_t *)dst;
+            for (int i = xfb_start + expected_values; i < xfb_start + expected_values + 6; ++i) {
+                if (bits[i] != 0xcdcdcdcd) {
+                    fprintf(stderr, "XFB capacity overflow at float slot %d: got 0x%08x\n", i, bits[i]);
+                    status = 1;
+                }
+            }
+        }
+        const uint32_t expected_end_counter = capacity ? 48 : 96;
+        if (counter && counter_end_dst[counter_end_offset / sizeof(uint32_t)] != expected_end_counter) {
+            fprintf(stderr, "XFB End counter: expected byte %u, got %u\n", expected_end_counter,
+                counter_end_dst[counter_end_offset / sizeof(uint32_t)]);
             status = 1;
         }
-        if (!status) puts(triangles
-            ? (counter ? "triangle transform-feedback counter resume passed" : "triangle transform-feedback records passed")
-            : (counter ? "point transform-feedback counter resume passed" : "three distinct point transform-feedback records passed"));
+        if (separate_counters && counter_dst[counter_begin_offset / sizeof(uint32_t)] != 24) {
+            fprintf(stderr, "XFB Begin source mutated: expected byte 24, got %u\n",
+                counter_dst[counter_begin_offset / sizeof(uint32_t)]);
+            status = 1;
+        }
+        if (!status) puts(indirect_byte_count ? "transform-feedback saved byte-count consumer passed"
+            : capacity ? "transform-feedback capacity limit passed" : triangles
+            ? (separate_counters ? "triangle transform-feedback separate counters passed"
+                : counter ? "triangle transform-feedback counter resume passed" : "triangle transform-feedback records passed")
+            : (separate_counters ? "point transform-feedback separate counters passed"
+                : counter ? "point transform-feedback counter resume passed" : "point transform-feedback primitive order passed"));
         vkDestroyCommandPool(device, pool, NULL);
         vkDestroyFramebuffer(device, framebuffer, NULL);
         vkDestroyBuffer(device, input, NULL); vkDestroyBuffer(device, output, NULL);
@@ -256,15 +409,27 @@ int main(int argc, char **argv) {
             vkDestroyBuffer(device, counter_buffer, NULL);
             vkFreeMemory(device, counter_mem, NULL);
         }
+        if (separate_counters) {
+            vkDestroyBuffer(device, counter_end_buffer, NULL);
+            vkFreeMemory(device, counter_end_mem, NULL);
+        }
         if (separate_inputs) {
             vkDestroyBuffer(device, normal_input, NULL);
             vkFreeMemory(device, normal_input_mem, NULL);
+        }
+        if (indirect_byte_count) {
+            vkDestroyDescriptorPool(device, seen_pool, NULL);
+            vkDestroyPipeline(device, seen_pipeline, NULL);
+            vkDestroyPipelineLayout(device, seen_pipeline_layout, NULL);
+            vkDestroyDescriptorSetLayout(device, seen_set_layout, NULL);
+            vkDestroyBuffer(device, seen_buffer, NULL);
+            vkFreeMemory(device, seen_mem, NULL);
         }
     }
     vkDestroyPipeline(device, pipeline, NULL);
     vkDestroyRenderPass(device, pass, NULL);
     vkDestroyPipelineLayout(device, layout, NULL);
-    for (int i = 0; i < 2; ++i) { vkDestroyShaderModule(device, modules[i], NULL); free((void *)shaders[i].pCode); }
+    for (int i = 0; i < 3; ++i) { vkDestroyShaderModule(device, modules[i], NULL); free((void *)shaders[i].pCode); }
     vkDestroyDevice(device, NULL);
     vkDestroyInstance(instance, NULL);
     return status;

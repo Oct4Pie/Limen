@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Verify and stage Asterion's pinned native Linux ARM64 Steam seed.
+"""Verify and stage Limen's pinned native Linux ARM64 Steam client.
 
 Valve's public-beta endpoint is deliberately not consulted during a normal
-build: it moves.  The committed lock records one manifest snapshot and one
-native archive from it.  This tool only accepts that exact archive, then makes
-the extracted seed available for the guest-image builder.
+build: it moves. The committed lock mirrors one reviewed manifest and every
+package selected by that ARM64 manifest. Staging the complete client avoids a
+~650 MiB first-click updater download in a fresh Limen guest while keeping
+the build reproducible and independent of mutable Steam account state.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import hashlib
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -23,10 +25,20 @@ import zipfile
 
 EXPECTED_CHANNEL = "steamdeck_publicbeta"
 EXPECTED_TARGET = "steamrtarm64/steam"
+INSTALLED_MANIFEST = "package/steam_client_publicbeta_linuxarm64.installed"
+UPDATER_MANIFEST = "package/steam_client_publicbeta_linuxarm64.manifest"
 ELF_MAGIC = b"\x7fELF"
 ELFCLASS64 = 2
 ELFDATA2LSB = 1
 EM_AARCH64 = 183
+
+
+@dataclass(frozen=True)
+class SteamPackage:
+    key: str
+    file: str
+    size: int
+    sha256: str
 
 
 @dataclass(frozen=True)
@@ -35,10 +47,7 @@ class SteamSnapshot:
     manifest_version: str
     manifest_size: int
     manifest_sha256: str
-    archive_key: str
-    archive_file: str
-    archive_size: int
-    archive_sha256: str
+    packages: tuple[SteamPackage, ...]
 
 
 def fail(message: str) -> RuntimeError:
@@ -69,12 +78,12 @@ def require_sha256(table: dict[str, object], key: str) -> str:
 def load_snapshot(path: Path) -> SteamSnapshot:
     with path.open("rb") as stream:
         document = tomllib.load(stream)
-    if document.get("schema_version") != 1:
-        raise fail("schema_version must be 1")
+    if document.get("schema_version") != 2:
+        raise fail("schema_version must be 2")
     manifest = document.get("manifest")
-    archive = document.get("archive")
-    if not isinstance(manifest, dict) or not isinstance(archive, dict):
-        raise fail("manifest and archive must be tables")
+    packages = document.get("package")
+    if not isinstance(manifest, dict) or not isinstance(packages, list) or not packages:
+        raise fail("manifest and package tables are required")
     if require_string(manifest, "channel") != EXPECTED_CHANNEL:
         raise fail(f"channel must be {EXPECTED_CHANNEL}")
     snapshot = SteamSnapshot(
@@ -82,21 +91,32 @@ def load_snapshot(path: Path) -> SteamSnapshot:
         manifest_version=require_string(manifest, "version"),
         manifest_size=require_positive_int(manifest, "size"),
         manifest_sha256=require_sha256(manifest, "sha256"),
-        archive_key=require_string(archive, "key"),
-        archive_file=require_string(archive, "file"),
-        archive_size=require_positive_int(archive, "size"),
-        archive_sha256=require_sha256(archive, "sha256"),
+        packages=tuple(
+            SteamPackage(
+                key=require_string(package, "key"),
+                file=require_string(package, "file"),
+                size=require_positive_int(package, "size"),
+                sha256=require_sha256(package, "sha256"),
+            )
+            for package in packages
+            if isinstance(package, dict)
+        ),
     )
+    if len(snapshot.packages) != len(packages):
+        raise fail("every package entry must be a table")
     if "/" in snapshot.manifest_version or snapshot.manifest_version in {".", ".."}:
         raise fail("manifest version must be a single cache-directory name")
     if not snapshot.manifest_url.startswith("https://client-update.steamstatic.com/"):
         raise fail("manifest URL must use Valve's client-update host")
-    if "/" in snapshot.archive_file or snapshot.archive_file.startswith("."):
-        raise fail("archive file must be a single archive filename")
-    if snapshot.archive_key != "bins_linuxarm64_linuxarm64":
-        raise fail("archive key must name Valve's ARM64 native binary package")
-    if not snapshot.archive_file.startswith("bins_linuxarm64_linuxarm64.zip."):
-        raise fail("archive filename must name Valve's ARM64 native binary package")
+    keys = [package.key for package in snapshot.packages]
+    files = [package.file for package in snapshot.packages]
+    if len(keys) != len(set(keys)) or len(files) != len(set(files)):
+        raise fail("package keys and filenames must be unique")
+    for package in snapshot.packages:
+        if "/" in package.file or package.file.startswith(".") or ".zip." not in package.file:
+            raise fail(f"package filename is unsafe: {package.file}")
+    if "bins_linuxarm64_linuxarm64" not in keys:
+        raise fail("package set must contain Valve's native ARM64 binary package")
     return snapshot
 
 
@@ -108,20 +128,25 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def verify_archive(snapshot: SteamSnapshot, archive: Path) -> None:
+def verify_archive(package: SteamPackage, archive: Path) -> None:
     if not archive.is_file():
         raise RuntimeError(f"Steam archive is missing: {archive}")
     size = archive.stat().st_size
-    if size != snapshot.archive_size:
+    if size != package.size:
         raise RuntimeError(
-            f"Steam archive size mismatch: expected {snapshot.archive_size}, got {size}"
+            f"Steam archive size mismatch: expected {package.size}, got {size}"
         )
     actual_sha256 = sha256(archive)
-    if actual_sha256 != snapshot.archive_sha256:
+    if actual_sha256 != package.sha256:
         raise RuntimeError(
             "Steam archive SHA-256 mismatch: "
-            f"expected {snapshot.archive_sha256}, got {actual_sha256}"
+            f"expected {package.sha256}, got {actual_sha256}"
         )
+
+
+def verify_cache(snapshot: SteamSnapshot, cache_dir: Path) -> None:
+    for package in snapshot.packages:
+        verify_archive(package, cache_dir / package.file)
 
 
 def verify_manifest_snapshot(snapshot: SteamSnapshot, manifest: Path) -> None:
@@ -140,22 +165,20 @@ def verify_manifest_snapshot(snapshot: SteamSnapshot, manifest: Path) -> None:
     if not text.lstrip().startswith('"linuxarm64"'):
         raise RuntimeError("Steam manifest is not a linuxarm64 manifest")
     version = re.search(r'"version"\s+"([^"]+)"', text)
-    package = re.search(
-        rf'"{re.escape(snapshot.archive_key)}"\s*\{{(?P<body>.*?)\n\s*\}}',
-        text,
-        re.DOTALL,
-    )
     if version is None or version.group(1) != snapshot.manifest_version:
         raise RuntimeError("Steam manifest version does not match the committed snapshot")
-    if package is None:
-        raise RuntimeError("Steam manifest lacks the locked native package")
-    fields = dict(re.findall(r'"([^"]+)"\s+"([^"]+)"', package.group("body")))
-    if (
-        fields.get("file") != snapshot.archive_file
-        or fields.get("size") != str(snapshot.archive_size)
-        or fields.get("sha2") != snapshot.archive_sha256
-    ):
-        raise RuntimeError("Steam manifest native package differs from the committed snapshot")
+    manifest_packages: dict[str, tuple[str, int, str]] = {}
+    for match in re.finditer(r'\n\s*"([^"]+)"\s*\{(?P<body>.*?)\n\s*\}', text, re.DOTALL):
+        fields = dict(re.findall(r'"([^"]+)"\s+"([^"]+)"', match.group("body")))
+        if {"file", "size", "sha2"} <= fields.keys():
+            manifest_packages[match.group(1)] = (
+                fields["file"],
+                int(fields["size"]),
+                fields["sha2"],
+            )
+    locked = {package.key: (package.file, package.size, package.sha256) for package in snapshot.packages}
+    if manifest_packages != locked:
+        raise RuntimeError("Steam manifest package set differs from the committed snapshot")
 
 
 def normalized_member_path(name: str) -> PurePosixPath:
@@ -166,7 +189,7 @@ def normalized_member_path(name: str) -> PurePosixPath:
 
 
 def safe_link_target(member: PurePosixPath, value: bytes) -> str:
-    """Accept a relative link only when it resolves inside steamrtarm64."""
+    """Accept a relative link only when it resolves inside the staged root."""
 
     try:
         target = value.decode("utf-8")
@@ -180,15 +203,15 @@ def safe_link_target(member: PurePosixPath, value: bytes) -> str:
         if component in {"", "."}:
             continue
         if component == "..":
-            if len(parts) <= 1:
+            if not parts:
                 raise RuntimeError(
-                    f"Steam archive symlink escapes steamrtarm64: {member} -> {target!r}"
+                    f"Steam archive symlink escapes the client root: {member} -> {target!r}"
                 )
             parts.pop()
         else:
             parts.append(component)
-    if not parts or parts[0] != "steamrtarm64":
-        raise RuntimeError(f"Steam archive symlink escapes steamrtarm64: {member} -> {target!r}")
+    if not parts:
+        raise RuntimeError(f"Steam archive symlink resolves to the client root: {member} -> {target!r}")
     return target
 
 
@@ -203,51 +226,108 @@ def is_aarch64_elf(path: Path) -> bool:
     )
 
 
-def stage_archive(snapshot: SteamSnapshot, archive: Path, output: Path) -> None:
-    """Safely extract the locked native package, atomically on first stage."""
+def zip_timestamp(info: zipfile.ZipInfo) -> int:
+    """Match Steam's installed-manifest interpretation of ZIP DOS time."""
+
+    # Valve's Linux updater interprets package ZIP timestamps using a fixed
+    # UTC-8 package timezone. This is observable in its generated installed
+    # manifest and is independent of the Mac builder's local timezone.
+    return int(datetime(*info.date_time, tzinfo=timezone.utc).timestamp()) + 8 * 60 * 60
+
+
+def installed_manifest(snapshot: SteamSnapshot, cache_dir: Path) -> str:
+    """Reproduce Valve's deterministic installed-file ledger from package ZIPs."""
+
+    records: dict[str, tuple[int, int, int]] = {}
+    for package in snapshot.packages:
+        with zipfile.ZipFile(cache_dir / package.file) as archive:
+            for member in archive.infolist():
+                path = normalized_member_path(member.filename)
+                name = str(path)
+                mode = member.external_attr >> 16
+                if member.is_dir() or member.filename.endswith(("/", "\\")):
+                    name = name.rstrip("/") + "/"
+                    size = -1
+                    checksum = 0
+                elif stat.S_ISLNK(mode):
+                    size = -2
+                    checksum = member.CRC
+                else:
+                    size = member.file_size
+                    checksum = member.CRC
+                # Valve's package order is authoritative; a later explicit
+                # directory record replaces an earlier one.
+                records[name] = (size, zip_timestamp(member), checksum)
+    # Valve's installed ledger uses a case-insensitive dictionary order where
+    # underscore collates after letters (for example `left` before `l_click`).
+    # Reproducing that order makes the generated SHA1 byte-for-byte identical
+    # to the updater's own ledger for the same package snapshot.
+    order = lambda name: name.casefold().replace("_", "~")
+    lines = [
+        f"{name},{size};{mtime};{checksum}\n"
+        for name, (size, mtime, checksum) in sorted(records.items(), key=lambda item: order(item[0]))
+    ]
+    lines.extend(["OSVER=-184\n", "VERSION=3\n"])
+    digest = hashlib.sha1("".join(lines).encode(), usedforsecurity=False).hexdigest().upper()
+    lines.append(f"SHA1={digest}\n")
+    return "".join(lines)
+
+
+def stage_packages(
+    snapshot: SteamSnapshot,
+    cache_dir: Path,
+    manifest: Path,
+    output: Path,
+) -> None:
+    """Safely extract the complete locked client, atomically on first stage."""
 
     if output.exists():
-        verify_stage(snapshot, output)
+        verify_stage(snapshot, output, cache_dir, manifest)
         return
+    verify_manifest_snapshot(snapshot, manifest)
+    verify_cache(snapshot, cache_dir)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=f".{output.name}.", dir=output.parent))
     try:
-        with zipfile.ZipFile(archive) as package:
-            files: set[PurePosixPath] = set()
-            for member in package.infolist():
-                path = normalized_member_path(member.filename)
-                if path.parts[0] != "steamrtarm64":
-                    raise RuntimeError(
-                        "Steam native package contains a member outside steamrtarm64: "
-                        f"{member.filename!r}"
-                    )
-                mode = member.external_attr >> 16
-                destination = temporary.joinpath(*path.parts)
-                if member.is_dir() or member.filename.endswith(("/", "\\")):
-                    destination.mkdir(parents=True, exist_ok=True)
-                    continue
-                if path in files:
-                    raise RuntimeError(f"Steam archive duplicates member path: {path}")
-                files.add(path)
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                if stat.S_ISLNK(mode):
-                    destination.symlink_to(safe_link_target(path, package.read(member)))
-                    continue
-                with package.open(member) as source, destination.open("xb") as target:
-                    shutil.copyfileobj(source, target)
-                if is_aarch64_elf(destination) or destination.suffix == ".sh":
-                    destination.chmod(0o755)
-                else:
-                    destination.chmod(0o644)
+        files: set[PurePosixPath] = set()
+        for locked in snapshot.packages:
+            with zipfile.ZipFile(cache_dir / locked.file) as package:
+                for member in package.infolist():
+                    path = normalized_member_path(member.filename)
+                    mode = member.external_attr >> 16
+                    destination = temporary.joinpath(*path.parts)
+                    if member.is_dir() or member.filename.endswith(("/", "\\")):
+                        destination.mkdir(parents=True, exist_ok=True)
+                        continue
+                    if path in files:
+                        raise RuntimeError(f"Steam package set duplicates member path: {path}")
+                    files.add(path)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    if stat.S_ISLNK(mode):
+                        destination.symlink_to(safe_link_target(path, package.read(member)))
+                        continue
+                    with package.open(member) as source, destination.open("xb") as target:
+                        shutil.copyfileobj(source, target)
+                    executable = bool(mode & 0o111) or is_aarch64_elf(destination) or destination.suffix == ".sh"
+                    destination.chmod(0o755 if executable else 0o644)
+        package_dir = temporary / "package"
+        package_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(manifest, temporary / UPDATER_MANIFEST)
+        (temporary / INSTALLED_MANIFEST).write_text(installed_manifest(snapshot, cache_dir))
         write_stage_metadata(snapshot, temporary)
-        verify_stage(snapshot, temporary)
+        verify_stage(snapshot, temporary, cache_dir, manifest)
         temporary.rename(output)
     except BaseException:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
 
 
-def verify_stage(snapshot: SteamSnapshot, output: Path) -> None:
+def verify_stage(
+    snapshot: SteamSnapshot,
+    output: Path,
+    cache_dir: Path,
+    manifest: Path,
+) -> None:
     steam = output / EXPECTED_TARGET
     if not steam.is_file():
         raise RuntimeError(f"Steam stage lacks {EXPECTED_TARGET}")
@@ -255,22 +335,26 @@ def verify_stage(snapshot: SteamSnapshot, output: Path) -> None:
         raise RuntimeError(f"Steam stage executable is not ELF64 AArch64: {steam}")
     if not steam.stat().st_mode & stat.S_IXUSR:
         raise RuntimeError(f"Steam stage executable is not executable: {steam}")
+    verify_manifest_snapshot(snapshot, manifest)
+    expected_installed = installed_manifest(snapshot, cache_dir)
+    if (output / UPDATER_MANIFEST).read_bytes() != manifest.read_bytes():
+        raise RuntimeError("Steam staged updater manifest differs from the locked snapshot")
+    if (output / INSTALLED_MANIFEST).read_text() != expected_installed:
+        raise RuntimeError("Steam staged installed manifest differs from the locked package set")
     metadata = output / "asterion-steam-stage.lock"
-    expected = (
-        f"manifest_version={snapshot.manifest_version}\n"
-        f"archive_file={snapshot.archive_file}\n"
-        f"archive_sha256={snapshot.archive_sha256}\n"
-    )
+    expected = stage_metadata(snapshot)
     if not metadata.is_file() or metadata.read_text() != expected:
         raise RuntimeError(f"Steam stage metadata does not match the committed snapshot: {metadata}")
 
 
 def write_stage_metadata(snapshot: SteamSnapshot, output: Path) -> None:
-    (output / "asterion-steam-stage.lock").write_text(
-        f"manifest_version={snapshot.manifest_version}\n"
-        f"archive_file={snapshot.archive_file}\n"
-        f"archive_sha256={snapshot.archive_sha256}\n"
-    )
+    (output / "asterion-steam-stage.lock").write_text(stage_metadata(snapshot))
+
+
+def stage_metadata(snapshot: SteamSnapshot) -> str:
+    lines = [f"manifest_version={snapshot.manifest_version}\n"]
+    lines.extend(f"package={package.key}|{package.file}|{package.sha256}\n" for package in snapshot.packages)
+    return "".join(lines)
 
 
 def main() -> None:
@@ -280,10 +364,11 @@ def main() -> None:
     commands.add_parser("verify-lock")
     manifest_command = commands.add_parser("verify-manifest")
     manifest_command.add_argument("--manifest", type=Path, required=True)
-    archive_command = commands.add_parser("verify-archive")
-    archive_command.add_argument("--archive", type=Path, required=True)
+    cache_command = commands.add_parser("verify-cache")
+    cache_command.add_argument("--cache-dir", type=Path, required=True)
     stage_command = commands.add_parser("stage")
-    stage_command.add_argument("--archive", type=Path, required=True)
+    stage_command.add_argument("--cache-dir", type=Path, required=True)
+    stage_command.add_argument("--manifest", type=Path, required=True)
     stage_command.add_argument("--output", type=Path, required=True)
     stage_command.add_argument("--verify-only", action="store_true")
     arguments = parser.parse_args()
@@ -294,13 +379,13 @@ def main() -> None:
     if arguments.command == "verify-manifest":
         verify_manifest_snapshot(snapshot, arguments.manifest)
         return
-    verify_archive(snapshot, arguments.archive)
-    if arguments.command == "verify-archive":
+    if arguments.command == "verify-cache":
+        verify_cache(snapshot, arguments.cache_dir)
         return
     if arguments.verify_only:
-        verify_stage(snapshot, arguments.output)
+        verify_stage(snapshot, arguments.output, arguments.cache_dir, arguments.manifest)
     else:
-        stage_archive(snapshot, arguments.archive, arguments.output)
+        stage_packages(snapshot, arguments.cache_dir, arguments.manifest, arguments.output)
 
 
 if __name__ == "__main__":

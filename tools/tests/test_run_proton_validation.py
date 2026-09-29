@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "run_proton_validation.py"
 SPEC = importlib.util.spec_from_file_location("run_proton_validation", MODULE_PATH)
@@ -16,10 +17,14 @@ class ValidationLogTests(unittest.TestCase):
     def test_candidate_runtime_paths_are_isolated_from_the_baseline(self):
         baseline_disk, baseline_venus = MODULE.development_runtime_paths("baseline")
         candidate_disk, candidate_venus = MODULE.development_runtime_paths("mesa-26.2.3")
+        vkd3d_disk, vkd3d_venus = MODULE.development_runtime_paths("vkd3d-3.0.1")
         self.assertNotEqual(baseline_disk, candidate_disk)
+        self.assertNotEqual(baseline_disk, vkd3d_disk)
         self.assertNotEqual(baseline_venus, candidate_venus)
         self.assertIn("mesa-26.2.3", str(candidate_disk))
         self.assertIn("26.2.3", str(candidate_venus))
+        self.assertIn("vkd3d-3.0.1", str(vkd3d_disk))
+        self.assertEqual(vkd3d_venus, baseline_venus)
 
     def test_unknown_runtime_variant_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -27,7 +32,7 @@ class ValidationLogTests(unittest.TestCase):
 
     def test_bundle_layout_requires_every_immutable_launch_artifact(self):
         with tempfile.TemporaryDirectory() as temporary:
-            bundle = Path(temporary) / "Asterion.app"
+            bundle = Path(temporary) / "Limen.app"
             with self.assertRaises(FileNotFoundError):
                 MODULE.bundled_host_artifacts(bundle)
 
@@ -117,20 +122,40 @@ class ValidationLogTests(unittest.TestCase):
         self.assertEqual(backend.translator, "wined3d")
         self.assertIn("ASTERION_WINED3D_LOADED", backend.extra_markers)
 
+    def test_legacy_vm_lifecycle_uses_read_only_root_marker_not_render_success(self):
+        self.assertEqual(
+            MODULE.validation_vm_success_marker("d3d10"),
+            "ASTERION_RUNTIME_ROOT_READONLY",
+        )
+        self.assertEqual(
+            MODULE.validation_vm_success_marker(None),
+            "ASTERION_RUNTIME_COMPLETE",
+        )
+
     def test_llvmpipe_wined3d_is_a_software_smoke_control(self):
         backend = MODULE.validation_backend("wined3d-llvmpipe")
         self.assertEqual(backend.supported_modes, ("smoke",))
         self.assertEqual(backend.measurement_backend, "llvmpipe")
         self.assertEqual(backend.graphics_profile, "wined3d-llvmpipe")
-        self.assertEqual(backend.fex_gpr_tso, "software")
         self.assertIn("ASTERION_WINED3D_LOADED", backend.extra_markers)
+
+    def test_legacy_api_and_bitness_fail_closed_before_launch(self):
+        invalid_argv = (
+            ["run_proton_validation.py", "--mode", "window", "--backend", "wined3d-gl", "--legacy-api", "d3d7"],
+            ["run_proton_validation.py", "--mode", "window", "--backend", "wined3d-gl", "--legacy-api", "d3d9", "--workload-abi", "arm64"],
+            ["run_proton_validation.py", "--mode", "window", "--backend", "dxvk-moltenvk", "--legacy-api", "d3d9"],
+        )
+        for argv in invalid_argv:
+            with self.subTest(argv=argv), mock.patch.object(sys, "argv", argv):
+                with self.assertRaises(SystemExit) as raised:
+                    MODULE.main()
+                self.assertEqual(raised.exception.code, 2)
 
     def test_lavapipe_validation_is_smoke_only_and_cannot_be_ranked_as_hardware(self):
         backend = MODULE.validation_backend("dxvk-lavapipe")
         self.assertEqual(backend.supported_modes, ("smoke",))
         self.assertEqual(backend.measurement_backend, "lavapipe")
         self.assertEqual(backend.graphics_profile, "vulkan-software")
-        self.assertEqual(backend.fex_gpr_tso, "software")
         self.assertIn("ASTERION_VULKAN_SOFTWARE_DEVICE:", backend.extra_markers)
 
     def test_hardware_backends_can_run_the_non_graphical_fex_ordering_gate(self):
@@ -138,10 +163,14 @@ class ValidationLogTests(unittest.TestCase):
         self.assertIn("ordering", MODULE.validation_backend("dxmt").supported_modes)
         self.assertNotIn("ordering", MODULE.validation_backend("dxvk-lavapipe").supported_modes)
 
-    def test_ordering_gate_records_the_selected_fex_strategy_without_calling_it_hardware(self):
+    def test_ordering_gate_validates_integrated_fex_semantics_without_claiming_mode(self):
         source = MODULE.Path(MODULE.__file__).read_text()
         self.assertIn('if arguments.mode == "ordering"', source)
-        self.assertIn('"ASTERION_FEX_GPR_TSO:"', source)
+        self.assertIn('"ASTERION_PROTON_FEX_TSO_SEMANTICS:validated"', source)
+        self.assertIn('"mp_forbidden=0"', source)
+        self.assertIn('"fenced_sb_forbidden=0"', source)
+        self.assertIn('"ASTERION_PROTON_FEX_VERSION:"', source)
+        self.assertNotIn('"ASTERION_PROTON_FEX_VERSION:FEX-2607"', source)
 
     def test_dxmt_keeps_neptune_specific_evidence(self):
         backend = MODULE.validation_backend("dxmt")
@@ -158,13 +187,17 @@ class ValidationLogTests(unittest.TestCase):
         # to merely finding /dev/ntsync or trusting an unbounded FEX default.
         source = MODULE.Path(MODULE.__file__).read_text()
         self.assertIn('"ASTERION_WINE_SYNC_MODE:ntsync"', source)
-        self.assertIn('arguments.expect_fex_gpr_tso or backend.fex_gpr_tso', source)
+        self.assertIn('"ASTERION_PROTON_FEX_LOADED:1"', source)
+        self.assertIn('"ASTERION_PROTON_FEX_TSO_REQUEST:enabled"', source)
+        self.assertIn('"ASTERION_PROTON_FEX_GPR_TSO:"', source)
+        self.assertIn('"ASTERION_STANDALONE_FEX_GPR_TSO:"', source)
         self.assertIn('"--fex-cache-mode"', source)
 
-    def test_fex_strategy_override_is_an_expectation_not_a_runtime_switch(self):
+    def test_fex_strategy_override_is_explicitly_standalone_only(self):
         source = MODULE.Path(MODULE.__file__).read_text()
+        self.assertIn('"--expect-standalone-fex-gpr-tso"', source)
         self.assertIn('"--expect-fex-gpr-tso"', source)
-        self.assertIn('does not select a strategy or qualify hardware TSO', source)
+        self.assertIn('does not describe Proton-integrated FEX', source)
 
     def test_i386_validation_requires_its_own_workload_and_abi_markers(self):
         source = MODULE.Path(MODULE.__file__).read_text()
@@ -179,6 +212,45 @@ class ValidationLogTests(unittest.TestCase):
         self.assertIn('"d3d9smoke"', source)
         self.assertIn('ASTERION_PROTON_DXVK_D3D9_I386_ABI:i386-pe', source)
         self.assertIn('ASTERION_PROTON_D3D9_I386_OK', source)
+
+    def test_d3d12_candidate_is_isolated_and_not_a_product_backend(self):
+        source = MODULE.Path(MODULE.__file__).read_text()
+        self.assertNotIn("vkd3d-moltenvk-candidate", MODULE.VALIDATION_BACKENDS)
+        self.assertIn('"--d3d12-candidate"', source)
+        self.assertIn('"d3d12smoke"', source)
+        self.assertIn('"vkd3d-3.0.1"', source)
+        self.assertIn('"vkd3d-moltenvk-candidate"', source)
+        self.assertIn('"translator": "vkd3d-proton"', source)
+        self.assertIn("ASTERION_PROTON_VKD3D_ABI:arm64ec-chpe", source)
+        self.assertIn(
+            "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk",
+            source,
+        )
+        self.assertIn(
+            "ASTERION_VKD3D_CAPABILITY_GATE_OK:vkd3d-proton-3.0.1-3b10bd7a",
+            source,
+        )
+        self.assertIn("bytes=4096 hash=406208e429e24325", source)
+
+    def test_dxvk_311_candidate_has_an_exact_prelaunch_capability_gate(self):
+        source = MODULE.Path(MODULE.__file__).read_text()
+        guest_init = (
+            MODULE.Path(MODULE.__file__).resolve().parents[1]
+            / "guest/runtime/asterion-runtime-init"
+        ).read_text()
+        self.assertIn(
+            "ASTERION_DXVK_CAPABILITY_GATE_OK:dxvk-3.1.1-b1a1c99a",
+            source,
+        )
+        self.assertIn('"dxvk-3.1.1-b1a1c99a"', source)
+        self.assertIn(
+            'candidate_contract=dxvk-3.1.1-b1a1c99a',
+            guest_init,
+        )
+        self.assertIn(
+            '--backend venus-molten-vk',
+            guest_init,
+        )
 
 
 if __name__ == "__main__":

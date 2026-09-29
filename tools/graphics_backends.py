@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Pinned host Vulkan lane selection shared by Asterion launchers.
+"""Pinned host Vulkan lane selection shared by Limen launchers.
 
 A lane is explicit and fail-closed.  MoltenVK is loaded directly, while
-KosmicKrisp is selected through Asterion's app-local Vulkan loader and an exact
+KosmicKrisp is selected through Limen's app-local Vulkan loader and an exact
 ICD manifest.  No function in this module searches system Vulkan state or
 silently substitutes another driver.
 """
@@ -14,6 +14,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+
+try:
+    # Direct launcher/script execution puts tools/ on sys.path.
+    from graphics_catalogue import load_graphics_catalogue
+except ModuleNotFoundError:  # pragma: no cover - exercised by importlib-based tests
+    # Repository-root/module execution resolves tools as a namespace package.
+    from tools.graphics_catalogue import load_graphics_catalogue
 
 
 @dataclass(frozen=True)
@@ -27,45 +34,28 @@ class HostVulkanLane:
     driver_name: str
 
 
-HOST_VULKAN_LANES: dict[str, HostVulkanLane] = {
-    "moltenvk": HostVulkanLane(
-        name="moltenvk",
-        library="build/runtime/moltenvk/libMoltenVK.dylib",
-        library_directories=("build/runtime/moltenvk",),
-        manifest=None,
-        artifact_manifests=(("build/runtime/moltenvk", "artifacts.sha256"),),
-        identity_artifacts=(
-            "build/runtime/moltenvk/libMoltenVK.dylib",
-            "build/runtime/moltenvk/build.inputs",
-            "build/runtime/moltenvk/artifacts.sha256",
-        ),
-        driver_name="patched MoltenVK",
-    ),
-    "kosmickrisp": HostVulkanLane(
-        name="kosmickrisp",
-        library="build/runtime/kosmickrisp/loader/lib/libvulkan.1.dylib",
-        library_directories=(
-            "build/runtime/kosmickrisp/loader/lib",
-            "build/runtime/kosmickrisp/lib",
-        ),
-        manifest="build/runtime/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json",
-        artifact_manifests=(
-            ("build/runtime/kosmickrisp/loader", "artifacts.sha256"),
-            ("build/runtime/kosmickrisp", "artifacts.sha256"),
-        ),
-        identity_artifacts=(
-            "build/runtime/kosmickrisp/loader/lib/libvulkan.1.dylib",
-            "build/runtime/kosmickrisp/loader/build.lock",
-            "build/runtime/kosmickrisp/loader/artifacts.sha256",
-            "build/runtime/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json",
-            "build/runtime/kosmickrisp/lib/libvulkan_kosmickrisp.dylib",
-            "build/runtime/kosmickrisp/lib/libSPIRV-Tools.dylib",
-            "build/runtime/kosmickrisp/build.lock",
-            "build/runtime/kosmickrisp/artifacts.sha256",
-        ),
-        driver_name="KosmicKrisp",
-    ),
-}
+_CATALOGUE_PATH = Path(__file__).resolve().parents[1] / "config/graphics-catalogue.toml"
+
+
+def _load_host_vulkan_lanes() -> dict[str, HostVulkanLane]:
+    catalogue = load_graphics_catalogue(_CATALOGUE_PATH)
+    return {
+        name: HostVulkanLane(
+            name=name,
+            library=definition.library,
+            library_directories=definition.library_directories,
+            manifest=definition.manifest,
+            artifact_manifests=tuple(
+                (entry.base, entry.manifest) for entry in definition.artifact_manifests
+            ),
+            identity_artifacts=definition.identity_artifacts,
+            driver_name=definition.driver_name,
+        )
+        for name, definition in catalogue.host_vulkan_lanes.items()
+    }
+
+
+HOST_VULKAN_LANES = _load_host_vulkan_lanes()
 
 
 def host_vulkan_lane(name: str) -> HostVulkanLane:
@@ -122,8 +112,11 @@ def verify_host_vulkan_lane(root: Path, name: str) -> HostVulkanLane:
             raise RuntimeError(f"invalid ICD library_path in {manifest}")
         if "moltenvk" in driver_relative.casefold():
             raise RuntimeError(f"KosmicKrisp manifest points at MoltenVK: {manifest}")
+        definition = load_graphics_catalogue(_CATALOGUE_PATH).host_vulkan_lanes[name]
+        if definition.manifest_driver is None:
+            raise RuntimeError(f"host Vulkan lane {name} has a manifest but no manifest_driver")
         driver = (manifest.parent / driver_relative).resolve()
-        expected_driver = (root / "build/runtime/kosmickrisp/lib/libvulkan_kosmickrisp.dylib").resolve()
+        expected_driver = (root / definition.manifest_driver).resolve()
         if driver != expected_driver or not driver.is_file():
             raise RuntimeError(
                 f"KosmicKrisp manifest resolves to {driver}, expected {expected_driver}"
@@ -168,7 +161,7 @@ def configure_host_vulkan_environment(
     environment["VIRGL_VULKAN_LIBRARY"] = str((root / lane.library).resolve())
 
     # Prevent inherited user/system Vulkan selection from changing the resolved
-    # Asterion lane.  KosmicKrisp uses exactly one app-local manifest; MoltenVK
+    # Limen lane.  KosmicKrisp uses exactly one app-local manifest; MoltenVK
     # is opened directly and therefore needs no loader manifest at all.
     environment.pop("VK_ICD_FILENAMES", None)
     if lane.manifest is None:

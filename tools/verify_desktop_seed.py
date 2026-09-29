@@ -1,0 +1,116 @@
+"""Reject a freshly built host shell that accidentally packages old guest UX.
+
+This is a read-only developer build gate, not a user-disk migration. The app
+always copies its immutable seed before booting; no personal disk is read here.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+from pathlib import Path
+import subprocess
+
+
+ASSETS = {
+    "asterion-runtime-init": "/sbin/asterion-runtime-init",
+    "asterion-desktop-session": "/usr/local/bin/asterion-desktop-session",
+    "asterion-desktop-setup": "/usr/local/bin/asterion-desktop-setup",
+    "asterion-status": "/usr/local/bin/asterion-status",
+    "limen-quick-settings": "/usr/local/bin/limen-quick-settings",
+    "limen-display-dimmer": "/usr/local/bin/limen-display-dimmer",
+    "asterion-display-follow": "/usr/local/bin/asterion-display-follow",
+    "asterion-terminal": "/usr/local/bin/asterion-terminal",
+    "asterion-wallpaper.png": "/usr/share/backgrounds/asterion/asterion-wallpaper.png",
+    "asterion-steam": "/usr/local/bin/asterion-steam",
+    "asterion-open-exe": "/usr/local/bin/asterion-open-exe",
+    "tint2rc": "/etc/xdg/tint2/asterion.tint2rc",
+    "asound.conf": "/etc/asound.conf",
+    "openbox-menu.xml": "/etc/xdg/openbox/asterion-menu.xml",
+    "openbox-themerc": "/usr/share/themes/Limen/openbox-3/themerc",
+    "picom.conf": "/etc/skel/.config/picom/picom.conf",
+    "pcmanfm-desktop.conf": "/etc/skel/.config/pcmanfm/asterion/desktop-items-0.conf",
+    **{f"asterion-{app}.desktop": f"/usr/share/applications/asterion-{app}.desktop"
+       for app in ("steam", "browser", "files", "downloads", "terminal", "exe")},
+}
+
+# These are runtime dependencies rather than source-controlled desktop files,
+# so a byte-for-byte source comparison cannot catch a seed that was assembled
+# from an older container image.  Keep this list focused on product-critical
+# desktop/Steam closure that has previously caused a packaged app to look
+# healthy while failing only after the native Steam updater completed.
+REQUIRED_PATHS = (
+    "/home/limen",
+    "/usr/bin/amixer",
+    "/usr/bin/aplay",
+    "/usr/bin/lsof",
+    "/usr/bin/lspci",
+    "/usr/bin/plank",
+    "/usr/lib/aarch64-linux-gnu/libplank.so.1.0.0",
+    "/usr/share/doc/libplank1/limen-build/source.sha256",
+    "/usr/share/icons/Papirus/24x24/apps/preferences-system.svg",
+    "/usr/share/themes/Limen-Retina/openbox-3/themerc",
+    "/usr/share/themes/Limen-Retina/openbox-3/close.xbm",
+    "/usr/share/themes/Limen-Retina/openbox-3/max.xbm",
+    "/usr/share/themes/Limen-Retina/openbox-3/iconify.xbm",
+    "/usr/share/themes/Limen/openbox-3/close.xbm",
+    "/usr/share/themes/Limen/openbox-3/max.xbm",
+    "/usr/share/themes/Limen/openbox-3/iconify.xbm",
+    "/usr/lib/python3/dist-packages/gi/__init__.py",
+    "/usr/lib/aarch64-linux-gnu/girepository-1.0/Gtk-3.0.typelib",
+    "/usr/lib/aarch64-linux-gnu/libgtk-x11-2.0.so.0",
+    "/usr/lib/aarch64-linux-gnu/libibus-1.0.so.5",
+    "/usr/lib/aarch64-linux-gnu/libnm.so.0",
+    "/usr/lib/aarch64-linux-gnu/libnss3.so",
+    "/usr/lib/aarch64-linux-gnu/libopenal.so.1",
+    "/usr/lib/aarch64-linux-gnu/libpipewire-0.3.so.0",
+    "/usr/lib/aarch64-linux-gnu/libSDL2-2.0.so.0",
+    "/usr/lib/aarch64-linux-gnu/libva.so.2",
+)
+
+
+def verify(image: Path, source: Path, debugfs: Path) -> list[str]:
+    if not image.is_file() or not debugfs.is_file():
+        raise ValueError("the immutable guest seed and debugfs must exist")
+    mismatches = []
+    for filename, guest_path in ASSETS.items():
+        expected = (source / filename).read_bytes()
+        result = subprocess.run(
+            [str(debugfs), "-R", f"cat {guest_path}", str(image)],
+            capture_output=True, check=False, timeout=15,
+        )
+        # debugfs can return success after reporting a missing guest file.
+        # Comparing bytes also rejects that case, rather than trusting status.
+        if result.returncode or hashlib.sha256(result.stdout).digest() != hashlib.sha256(expected).digest():
+            mismatches.append(guest_path)
+    for guest_path in REQUIRED_PATHS:
+        result = subprocess.run(
+            [str(debugfs), "-R", f"stat {guest_path}", str(image)],
+            capture_output=True, check=False, timeout=15,
+        )
+        # debugfs often exits zero even when lookup failed, so require the
+        # canonical stat payload rather than trusting only the process status.
+        if result.returncode or b"Inode:" not in result.stdout:
+            mismatches.append(guest_path)
+    return mismatches
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path)
+    parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1] / "guest/runtime")
+    parser.add_argument("--debugfs", type=Path, default=Path("/opt/homebrew/opt/e2fsprogs/sbin/debugfs"))
+    args = parser.parse_args()
+    try:
+        mismatches = verify(args.image, args.source, args.debugfs)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        raise SystemExit(f"Cannot verify desktop seed: {exc}") from exc
+    if mismatches:
+        raise SystemExit("Guest desktop seed is stale or incomplete. Rebuild it before packaging:\n  " + "\n  ".join(mismatches))
+    print(
+        "Verified current guest desktop assets and runtime closure: "
+        f"{len(ASSETS)} files + {len(REQUIRED_PATHS)} required paths in {args.image}"
+    )
+
+
+if __name__ == "__main__":
+    main()

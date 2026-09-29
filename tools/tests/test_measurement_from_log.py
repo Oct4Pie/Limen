@@ -58,7 +58,7 @@ class MeasurementTests(unittest.TestCase):
             host_log.write_text(
                 "presentation completed: flush_to_present_callback_us=1234\n"
             )
-            lines = ["ASTERION_DXVK_VARIANT:2.6.2-experimental-depth-clip-fallback", "ASTERION_D3D11_LOOP_BEGIN frames=600 width=640 height=360 target_fps=60 feature_level=0xb000"]
+            lines = ["ASTERION_DXVK_VARIANT:3.1.1-experimental-shared-clear-fix", "ASTERION_D3D11_LOOP_BEGIN frames=600 width=640 height=360 target_fps=60 feature_level=0xb000"]
             lines += [f"ASTERION_FRAME index={i} frame_ns=16666667 render_ns=1000000" for i in range(600)]
             lines += ["ASTERION_D3D11_LOOP_END hash=1", "ASTERION_PROTON_BENCHMARK_OK", "ASTERION_RUNTIME_COMPLETE"]
             log.write_bytes(("\r\n".join(lines) + "\r\n").encode())
@@ -70,7 +70,7 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(value["configuration_id"], "sha256-config")
             self.assertEqual(len(value["frame_times_ms"]), 600)
             self.assertEqual(value["execution_architectures"], {})
-            self.assertTrue(any("2.6.2" in note for note in value["notes"]))
+            self.assertTrue(any("3.1.1" in note for note in value["notes"]))
             self.assertEqual(value["presentation_latencies_ms"], [1.234])
             result = subprocess.run([*command, "124"], capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 1)

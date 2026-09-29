@@ -14,6 +14,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,12 +22,27 @@ TOOLS = Path(__file__).resolve().parent
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
+from disk_lease import DiskLease, DiskLeaseError  # noqa: E402
+from ext4_image import Ext4ImageError, finish_vm_session, require_verified_clean  # noqa: E402
 from graphics_backends import (  # noqa: E402
     configure_host_vulkan_environment,
     host_vulkan_identity,
     required_host_vulkan_artifacts,
     verify_host_vulkan_lane,
 )
+from process_control import request_shutdown_then_kill, spawn_with_disk_lease  # noqa: E402
+from validation_interaction import (  # noqa: E402
+    InteractionExecutionError,
+    JsonlRecorder,
+    MacOSInteractionBackend,
+    execute_script,
+    parse_script,
+)
+from qualification_evidence import (  # noqa: E402
+    build_validation_evidence,
+    write_evidence,
+)
+from vmm_host import ensure_adhoc_signed  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -40,7 +56,6 @@ class ValidationBackend:
     execution_path: str
     supported_modes: tuple[str, ...] = ("smoke", "benchmark", "window", "ordering")
     extra_markers: tuple[str, ...] = ()
-    fex_gpr_tso: str = "hardware"
     dxmt: bool = False
     wined3d: bool = False
 
@@ -77,10 +92,6 @@ VALIDATION_BACKENDS = {
         # hardware comparison.
         supported_modes=("smoke",),
         extra_markers=("ASTERION_VULKAN_SOFTWARE_DEVICE:",),
-        # Lavapipe is an explicitly CPU-bound control.  FEX consequently
-        # reports software TSO on this path; requiring hardware TSO here
-        # would reject a correctly configured diagnostic run.
-        fex_gpr_tso="software",
     ),
     "dxmt": ValidationBackend(
         name="dxmt",
@@ -100,7 +111,7 @@ VALIDATION_BACKENDS = {
         measurement_backend="virgl-angle",
         translator="wined3d",
         abi_marker="ASTERION_PROTON_WINED3D_ABI:aarch64-wine-builtin",
-        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wined3d-virgl-angle",
+        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-virgl-angle",
         supported_modes=("window",),
         extra_markers=("ASTERION_WINED3D_LOADED",),
         wined3d=True,
@@ -112,15 +123,24 @@ VALIDATION_BACKENDS = {
         measurement_backend="llvmpipe",
         translator="wined3d",
         abi_marker="ASTERION_PROTON_WINED3D_ABI:aarch64-wine-builtin",
-        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wined3d-llvmpipe",
+        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-llvmpipe",
         # LLVMpipe is a CPU diagnostic control. It can establish that the
         # selected WineD3D path loads and draws, but never a hardware result.
         supported_modes=("smoke",),
         extra_markers=("ASTERION_WINED3D_LOADED",),
-        fex_gpr_tso="software",
         wined3d=True,
     ),
 }
+
+
+def validation_vm_success_marker(legacy_api: str | None) -> str:
+    """Return the VM lifecycle goal independently of workload correctness."""
+
+    return (
+        "ASTERION_RUNTIME_ROOT_READONLY"
+        if legacy_api
+        else "ASTERION_RUNTIME_COMPLETE"
+    )
 
 
 @dataclass(frozen=True)
@@ -128,7 +148,7 @@ class HostLaunchArtifacts:
     """Immutable artifacts used by one validation launch.
 
     A normal validation run uses the development build tree.  A bundle run
-    instead uses the exact files signed into ``Asterion.app``.  Keeping this
+    instead uses the exact files signed into ``Limen.app``.  Keeping this
     data together prevents a seemingly bundled test from accidentally taking
     its VMM, render server, or Vulkan driver from the checkout.
     """
@@ -174,6 +194,10 @@ def development_runtime_paths(runtime_variant: str) -> tuple[Path, Path]:
             ROOT / "build/guest/mesa-26.2.3/runtime-dev.ext4",
             ROOT / "build/runtime/venus-guest-26.2.3",
         ),
+        "vkd3d-3.0.1": (
+            ROOT / "build/guest/vkd3d-3.0.1/runtime-dev.ext4",
+            ROOT / "build/runtime/venus-guest",
+        ),
     }
     try:
         return variants[runtime_variant]
@@ -198,7 +222,7 @@ def development_host_artifacts(runtime_variant: str = "baseline") -> HostLaunchA
 
 
 def bundled_host_artifacts(bundle: Path) -> HostLaunchArtifacts:
-    """Resolve the fixed standard layout of a signed Asterion.app bundle."""
+    """Resolve the fixed standard layout of a signed Limen.app bundle."""
 
     bundle = bundle.resolve()
     contents = bundle / "Contents"
@@ -225,7 +249,7 @@ def bundled_host_artifacts(bundle: Path) -> HostLaunchArtifacts:
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
         raise FileNotFoundError(
-            "incomplete Asterion.app bundle (missing launch artifacts):\n  "
+            "incomplete Limen.app bundle (missing launch artifacts):\n  "
             + "\n  ".join(missing)
         )
     return artifacts
@@ -253,18 +277,6 @@ def dxmt_wsi_pixmap_count(text: str) -> int | None:
 
 def checked(command: list[str], **kwargs) -> str:
     return subprocess.check_output(command, text=True, timeout=30, **kwargs).strip()
-
-
-def ensure_vmm_signed(path: Path) -> None:
-    subprocess.run([
-        "codesign",
-        "--force",
-        "--sign",
-        "-",
-        "--entitlements",
-        str(ROOT / "config/asterion-vmm.entitlements"),
-        str(path),
-    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def verify_bundle_signature(bundle: Path) -> None:
@@ -354,6 +366,7 @@ def run_one(
     bundle_id: str,
     configuration_id: str,
     host: HostLaunchArtifacts,
+    disk_lease: DiskLease,
 ) -> int:
     log = result_dir / f"{cache}.log"
     host_log = result_dir / f"{cache}-host.log"
@@ -362,19 +375,31 @@ def run_one(
     process_path = result_dir / f"{cache}-processes.tsv"
     vmm = host.vmm
     if host.bundle is None:
-        ensure_vmm_signed(vmm)
+        ensure_adhoc_signed(vmm, ROOT / "config/asterion-vmm.entitlements")
     mode = arguments.mode
     boot_mode = (
-        "d3d9smoke"
+        "d3d12smoke"
+        if arguments.d3d12_candidate
+        else "d3d9smoke"
         if arguments.legacy_d3d9
+        else "legacy_window"
+        if arguments.legacy_api
+        else "window32"
+        if arguments.workload_abi == "i386" and mode == "window"
         else "smoke32"
         if arguments.workload_abi == "i386"
         else mode
     )
     backend = validation_backend(arguments.backend)
+    graphics_profile = (
+        "vkd3d-moltenvk-candidate"
+        if arguments.d3d12_candidate
+        else backend.graphics_profile
+    )
     command_line = (
         "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw "
-        "init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme"
+        "init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme "
+        "asterion.control=1 asterion.runtime_control=1"
     )
     # The immutable user seed deliberately excludes developer workloads. A
     # bundle launch audit therefore proves the bundled host process tree with
@@ -385,19 +410,34 @@ def run_one(
         else f" asterion.proton_{boot_mode}=1"
     )
     command_line += (
-        f" asterion.graphics_profile={backend.graphics_profile}"
+        f" asterion.graphics_profile={graphics_profile}"
         f" asterion.vulkan_lane={backend.host_vulkan_lane}"
         " asterion.vulkan_lane_qualified=1"
         " asterion.require_ntsync=1"
         f" asterion.fex_cache={arguments.fex_cache_mode}"
         f" asterion.cache_key={configuration_id.removeprefix('sha256-')}"
     )
+    if arguments.legacy_api:
+        command_line += (
+            f" asterion.legacy_api={arguments.legacy_api}"
+            f" asterion.legacy_abi={arguments.workload_abi}"
+        )
     if arguments.dxvk_compat:
         command_line += " asterion.dxvk_compat=1"
     if arguments.graphics_debug:
         command_line += " asterion.graphics_debug=1"
     if arguments.window_benchmark:
         command_line += " asterion.window_benchmark=1"
+    if backend.dxmt and arguments.workload_abi == "i386" and mode == "smoke":
+        # Qualification-only syscall evidence for the real PE32 virtgpu map.
+        # Keep this on the deterministic offscreen smoke: tracing the sustained
+        # window path delays swapchain readiness enough to race host input, while
+        # the smoke already proves the unchanged 0001-0005 Unixlib mapping path.
+        command_line += " asterion.neptune_pe32_map_trace=1"
+    # A legacy graphics failure can still be a clean VM lifecycle result. Let the
+    # VMM observe the read-only root boundary and wait for SYSTEM_OFF; the
+    # validator below independently decides whether the graphics workload passed.
+    vm_success_marker = validation_vm_success_marker(arguments.legacy_api)
     command = [
         str(vmm),
         "hvf-boot",
@@ -409,6 +449,8 @@ def run_one(
         str(disk),
         "--gpu",
         "--graphics",
+        "--control",
+        "--keep-control-session",
         "--cpus",
         "4",
         "--memory-mib",
@@ -416,7 +458,7 @@ def run_one(
         "--command-line",
         command_line,
         "--success-marker",
-        "ASTERION_RUNTIME_COMPLETE",
+        vm_success_marker,
         "--wait-for-poweroff",
     ]
     if mode == "window":
@@ -471,13 +513,19 @@ def run_one(
         env["ASTERION_PRESENTATION_TRACE"] = "1"
     else:
         env.pop("ASTERION_PRESENTATION_TRACE", None)
+    pe32_host_window = backend.dxmt and arguments.workload_abi == "i386" and mode == "window"
+    if pe32_host_window:
+        env["ASTERION_INPUT_TRACE"] = "1"
+    else:
+        env.pop("ASTERION_INPUT_TRACE", None)
     if arguments.drawable_count is not None:
         env["ASTERION_MAX_DRAWABLES"] = str(arguments.drawable_count)
     else:
         env.pop("ASTERION_MAX_DRAWABLES", None)
+    disk_lease.begin_session(f"validation {cache} VMM session active")
     started = time.monotonic()
     with sample_path.open("w") as samples, process_path.open("w") as processes:
-        wrapper = subprocess.Popen(
+        wrapper = spawn_with_disk_lease(
             [
                 sys.executable,
                 str(ROOT / "tools/run_bounded.py"),
@@ -492,8 +540,60 @@ def run_one(
                 "--",
                 *command,
             ],
+            disk_lease,
             env=env,
         )
+        interaction_thread = None
+        interaction_result: dict[str, object] = {}
+        if pe32_host_window:
+            interaction_script = parse_script(
+                {
+                    "schema_version": 1,
+                    "actions": [
+                        {"action": "wait-window", "timeout_ms": 20000},
+                        {"action": "focus-window"},
+                        {"action": "pointer-move", "x_milli": 250, "y_milli": 250},
+                        {"action": "pointer-click", "button": "left", "count": 1},
+                        {"action": "delay", "duration_ms": 500},
+                        {"action": "capture", "checkpoint": "pe32-before-input"},
+                        {"action": "key-press", "key": "space"},
+                        {"action": "key-release", "key": "space"},
+                        {"action": "wait-visual-transition", "checkpoint": "pe32-before-input", "timeout_ms": 5000, "min_changed_milli": 50, "qualification_role": "gameplay-input-response"},
+                        {"action": "key-press", "key": "r"},
+                        {"action": "key-release", "key": "r"},
+                        {"action": "delay", "duration_ms": 500},
+                        {"action": "key-press", "key": "r"},
+                        {"action": "key-release", "key": "r"},
+                        {"action": "delay", "duration_ms": 5000},
+                        {"action": "capture", "checkpoint": "pe32-after-resize"},
+                        {"action": "key-press", "key": "escape"},
+                        {"action": "key-release", "key": "escape"},
+                    ],
+                }
+            )
+            interaction_trace = result_dir / f"{cache}-interaction.jsonl"
+            interaction_captures = result_dir / f"{cache}-captures"
+
+            def run_pe32_host_interaction() -> None:
+                recorder = JsonlRecorder(interaction_trace)
+                deadline = time.monotonic() + 30.0
+                try:
+                    while time.monotonic() < deadline:
+                        if pidfile.is_file() and log.is_file() and "ASTERION_PROTON_LAUNCH:" in log.read_text(errors="replace"):
+                            break
+                        time.sleep(0.05)
+                    else:
+                        raise InteractionExecutionError("PE32 window launch marker timed out")
+                    interaction_result["summary"] = execute_script(
+                        interaction_script,
+                        MacOSInteractionBackend(int(pidfile.read_text().strip()), interaction_captures, host_log),
+                        recorder,
+                    )
+                except Exception as error:
+                    interaction_result["error"] = str(error)
+
+            interaction_thread = threading.Thread(target=run_pe32_host_interaction, daemon=True)
+            interaction_thread.start()
         try:
             next_sample = started
             seen: set[tuple[int, str]] = set()
@@ -510,10 +610,22 @@ def run_one(
                     next_sample = time.monotonic() + 1
                 time.sleep(0.05)
             status = wrapper.wait()
+            if interaction_thread is not None:
+                interaction_thread.join(timeout=2)
+                if interaction_thread.is_alive():
+                    interaction_result["error"] = "PE32 host interaction did not stop after guest exit"
+                if "error" in interaction_result:
+                    print(f"PE32 host interaction failed: {interaction_result['error']}", file=sys.stderr)
+                    status = status or 2
         finally:
             if wrapper.poll() is None:
-                wrapper.terminate()
-                wrapper.wait(timeout=10)
+                request_shutdown_then_kill(wrapper, grace_seconds=20)
+    status = finish_vm_session(
+        disk_lease,
+        disk,
+        status,
+        result_dir / f"{cache}-fsck.log",
+    )
     text = log.read_text(errors="replace")
     if arguments.host_launch_audit:
         # This is deliberately narrower than a graphics or game qualification.
@@ -540,12 +652,12 @@ def run_one(
                 f"{cache}: host launch audit missing: {missing}; see {log}",
                 file=sys.stderr,
             )
-            return 1
+            return status or 1
         print(
             f"{cache}: bundled ARM64 launch trace passed; "
             "this is not a graphics or game qualification"
         )
-        return 0
+        return status
     required = [
         "ASTERION_RUNTIME_ARCH:aarch64",
         "ASTERION_NTSYNC_OK",
@@ -553,27 +665,81 @@ def run_one(
         "ASTERION_X11_READY:1",
         "ASTERION_RUNTIME_ROOT_READONLY",
         "completion: workload completed and guest powered off",
-        f"ASTERION_GRAPHICS_PROFILE:{backend.graphics_profile}",
+        f"ASTERION_GRAPHICS_PROFILE:{graphics_profile}",
         (
-            "ASTERION_PROTON_DXVK_D3D9_I386_ABI:i386-pe"
+            "ASTERION_PROTON_VKD3D_ABI:arm64ec-chpe"
+            if arguments.d3d12_candidate
+            else "ASTERION_PROTON_WINED3D_ABI:i386-wine-builtin-wow64"
+            if arguments.legacy_api and arguments.workload_abi == "i386"
+            else backend.abi_marker
+            if arguments.legacy_api
+            else "ASTERION_PROTON_DXVK_D3D9_I386_ABI:i386-pe"
             if arguments.legacy_d3d9
+            else "ASTERION_PROTON_DXMT_ABI:i386-pe32-wow64"
+            if backend.dxmt and arguments.workload_abi == "i386"
             else "ASTERION_PROTON_DXVK_I386_ABI:i386-pe"
             if arguments.workload_abi == "i386"
             else backend.abi_marker
         ),
         (
-            "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-dxvk"
+            "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk"
+            if arguments.d3d12_candidate
+            else "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-virgl-angle"
+            if arguments.legacy_api and arguments.workload_abi == "i386"
+            else backend.execution_path
+            if arguments.legacy_api
+            else "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-neptune-dxmt"
+            if backend.dxmt and arguments.workload_abi == "i386"
+            else "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-dxvk"
             if arguments.workload_abi == "i386"
             else backend.execution_path
         ),
-        *backend.extra_markers,
+        *(
+            ("ASTERION_DXMT_PREFIX_READY:pe32-wow64-neptune",)
+            if backend.dxmt and arguments.workload_abi == "i386"
+            else backend.extra_markers
+        ),
     ]
-    # The ordering litmus establishes the guest-visible x86 memory rule under
-    # the strategy actually selected by FEX.
+    if arguments.d3d12_candidate:
+        required.extend(
+            [
+                "ASTERION_VKD3D_VARIANT:3.0.1-experimental-candidate",
+                "ASTERION_VKD3D_CAPABILITY_GATE_OK:vkd3d-proton-3.0.1-3b10bd7a",
+                "ASTERION_VKD3D_PREFIX_READY:3.0.1-arm64ec",
+                "ASTERION_VKD3D_CANDIDATE_LOADED:1",
+                "ASTERION_PROTON_VKD3D_D3D12_SHA256:",
+                "ASTERION_PROTON_VKD3D_D3D12CORE_SHA256:",
+            ]
+        )
+    if arguments.dxvk_compat:
+        required.append(
+            "ASTERION_DXVK_CAPABILITY_GATE_OK:dxvk-3.1.1-b1a1c99a"
+        )
+    # Standalone Linux FEX is useful environment telemetry, but it does not
+    # establish the mode used by Proton's integrated ARM64EC/WoW64 bridge.
+    # Keep the expectation separate and never rank graphics backends by it.
     required.append(
-        "ASTERION_FEX_GPR_TSO:"
-        if arguments.mode == "ordering"
-        else f"ASTERION_FEX_GPR_TSO:{arguments.expect_fex_gpr_tso or backend.fex_gpr_tso}"
+        f"ASTERION_STANDALONE_FEX_GPR_TSO:{arguments.expect_standalone_fex_gpr_tso}"
+        if arguments.expect_standalone_fex_gpr_tso
+        else "ASTERION_STANDALONE_FEX_GPR_TSO:"
+    )
+    required.extend(
+        [
+            # The signed runtime manifest/build.lock is the SSOT for the exact
+            # embedded FEX revision. Require the runtime to report its version
+            # rather than duplicating a release string in this validator.
+            "ASTERION_PROTON_FEX_VERSION:",
+            (
+                "ASTERION_PROTON_FEX_ABI:wow64"
+                if arguments.workload_abi == "i386"
+                else "ASTERION_PROTON_FEX_ABI:arm64ec"
+            ),
+            "ASTERION_PROTON_FEX_UNIX_SHA256:",
+            "ASTERION_PROTON_FEX_WINDOWS_SHA256:",
+            "ASTERION_PROTON_FEX_TSO_REQUEST:enabled",
+            "ASTERION_PROTON_FEX_LOADED:1",
+            "ASTERION_PROTON_FEX_GPR_TSO:",
+        ]
     )
     required.append(
         "ASTERION_FEX_CACHE:disabled"
@@ -583,8 +749,18 @@ def run_one(
     if backend.dxmt and arguments.mode == "window":
         required.append("ASTERION_DXMT_WSI_PRESENTED:1")
     if arguments.mode == "smoke":
-        required.append("pixels=4096 hash=08e6fc36af9ca325")
-        if arguments.workload_abi == "i386":
+        if arguments.d3d12_candidate:
+            required.extend(
+                [
+                    "d3d12-smoke feature-level=0x",
+                    "shader-model=0x",
+                    "bytes=4096 hash=406208e429e24325",
+                    "ASTERION_PROTON_D3D12_OK",
+                ]
+            )
+        else:
+            required.append("pixels=4096 hash=08e6fc36af9ca325")
+        if arguments.workload_abi == "i386" and not arguments.d3d12_candidate:
             required.extend(
                 [
                     "ASTERION_PROTON_WORKLOAD_ABI:i386",
@@ -595,19 +771,90 @@ def run_one(
                     ),
                 ]
             )
-        if not arguments.graphics_debug:
+        if not arguments.graphics_debug and not arguments.d3d12_candidate:
             if arguments.workload_abi != "i386":
                 required.append("ASTERION_PROTON_D3D11_OK")
     if arguments.mode == "ordering":
-        required.append("ASTERION_FEX_ORDERING_OK:iterations=")
-    if arguments.mode == "window":
-        required.append(
-            "ASTERION_WINDOW_BENCHMARK_OK:frames=600"
-            if arguments.window_benchmark
-            else "ASTERION_WINDOW_OK:frames=180"
+        required.extend(
+            [
+                "ASTERION_FEX_ORDERING_OK:iterations=",
+                "mp_forbidden=0",
+                "fenced_sb_forbidden=0",
+                "ASTERION_PROTON_FEX_TSO_SEMANTICS:validated",
+            ]
         )
-        if not arguments.graphics_debug:
-            required.append("ASTERION_PROTON_WINDOW_OK")
+    if arguments.mode == "window":
+        if arguments.legacy_api:
+            legacy_window_marker = (
+                "ASTERION_WINDOW_OK:frames=180"
+                if arguments.legacy_api == "d3d11"
+                else f"ASTERION_{arguments.legacy_api.upper()}_WINDOW_OK:frames=180"
+            )
+            required.extend(
+                [
+                    legacy_window_marker,
+                    "ASTERION_PROTON_LEGACY_OK",
+                    f"ASTERION_PROTON_WINED3D_API:{arguments.legacy_api}",
+                    "ASTERION_PROTON_WINED3D_API_DLL:",
+                    "ASTERION_PROTON_WINED3D_API_SHA256:",
+                    "ASTERION_PROTON_WINED3D_CORE:",
+                    "ASTERION_PROTON_WINED3D_CORE_SHA256:",
+                    f"ASTERION_WINED3D_LOADED:{arguments.legacy_api}",
+                    "ASTERION_WINED3D_COMPONENTS:",
+                    f"ASTERION_PROTON_WORKLOAD_ABI:{arguments.workload_abi}",
+                ]
+            )
+            if arguments.legacy_api in {"d3d8", "d3d9", "d3d10"}:
+                required.extend(
+                    [
+                        f"ASTERION_{arguments.legacy_api.upper()}_TEXTURE_READBACK_OK:",
+                        "ASTERION_RUNTIME_DLLS_OK:role=main",
+                        "ASTERION_SYSTEM_DLL:name=ntdll.dll path=",
+                        "ASTERION_SYSTEM_DLL:name=kernel32.dll path=",
+                        (
+                            "ASTERION_PROCESS_ARCH:role=main pointer_bits=32 process=x86"
+                            if arguments.workload_abi == "i386"
+                            else "ASTERION_PROCESS_ARCH:role=main pointer_bits=64 process=x86-64"
+                        ),
+                    ]
+                )
+            if arguments.legacy_api == "d3d9" and arguments.workload_abi == "x86_64":
+                required.extend(
+                    [
+                        "ASTERION_PROCESS_ARCH:role=helper pointer_bits=32 process=x86",
+                        "ASTERION_HELPER_WINDOW_OK:arch=x86",
+                        "ASTERION_LEGACY_HELPER_OK:arch=x86",
+                        "ASTERION_MIXED_BITNESS_OK:parent=x86-64 child=x86",
+                        "ASTERION_INSTALLER_PATTERN_OK:bootstrap=x86-64 helper=x86 child_window=1",
+                    ]
+                )
+        else:
+            required.append(
+                "ASTERION_WINDOW_BENCHMARK_OK:frames=600"
+                if arguments.window_benchmark
+                else "ASTERION_WINDOW_OK:frames="
+                if backend.dxmt and arguments.workload_abi == "i386"
+                else "ASTERION_WINDOW_OK:frames=180"
+            )
+            if not arguments.graphics_debug:
+                required.append("ASTERION_PROTON_WINDOW_OK")
+            if backend.dxmt and arguments.workload_abi == "i386":
+                required.append("ASTERION_WINDOW_HOST_INPUT_OK:frames=")
+    pe32_window_failure = None
+    if backend.dxmt and arguments.workload_abi == "i386" and arguments.mode == "window":
+        match = re.search(
+            r"ASTERION_WINDOW_HOST_INPUT_OK:frames=(\d+) keys=(\d+) host_resizes=(\d+) "
+            r"size1=(\d+)x(\d+) size2=(\d+)x(\d+)",
+            text,
+        )
+        if match is not None:
+            frames, keys, resizes, w1, h1, w2, h2 = map(int, match.groups())
+            if frames < 180:
+                pe32_window_failure = f"guest:PE32 window presented only {frames} frames"
+            elif keys < 1:
+                pe32_window_failure = "guest:PE32 host key input was not observed"
+            elif resizes < 2 or not all((w1, h1, w2, h2)) or (w1, h1) == (w2, h2):
+                pe32_window_failure = "guest:PE32 did not observe two distinct host-driven resizes"
     missing = [marker for marker in required if marker not in text]
     host_text = host_log.read_text(errors="replace")
     missing.extend(host_failure_markers(host_text))
@@ -624,6 +871,8 @@ def run_one(
             pixmaps = dxmt_wsi_pixmap_count(text)
             if pixmaps is None or pixmaps < 3:
                 missing.append("guest:DXMT imported fewer than three WSI pixmaps")
+    if pe32_window_failure is not None:
+        missing.append(pe32_window_failure)
     if missing or not process_path.stat().st_size:
         status = status or 1
         print(f"{cache}: validation missing: {missing}; see {log}", file=sys.stderr)
@@ -702,26 +951,25 @@ def run_one(
             if line.startswith(
                 (
                     "d3d11-smoke",
+                    "d3d12-smoke",
                     "ASTERION_WINDOW_",
                     "ASTERION_PROTON_D3D11",
+                    "ASTERION_PROTON_D3D12",
+                    "ASTERION_PROTON_VKD3D",
+                    "ASTERION_VKD3D_",
                     "ASTERION_PROTON_WINDOW",
+                    "ASTERION_PROTON_LEGACY",
+                    "ASTERION_D3D8_",
+                    "ASTERION_D3D9_",
+                    "ASTERION_D3D10_",
+                    "ASTERION_PROCESS_ARCH:",
+                    "ASTERION_MIXED_BITNESS_",
+                    "ASTERION_INSTALLER_PATTERN_",
                     "completion:",
                 )
             ):
                 print(line)
-    fsck = subprocess.run(
-        [
-            "/opt/homebrew/opt/e2fsprogs/sbin/e2fsck",
-            "-fn",
-            str(disk),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    (result_dir / f"{cache}-fsck.log").write_text(fsck.stdout + fsck.stderr)
-    return status or fsck.returncode
+    return status
 
 
 def main() -> int:
@@ -753,9 +1001,26 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--legacy-api",
+        choices=("d3d8", "d3d9", "d3d10", "d3d11"),
+        help=(
+            "run the deterministic legacy window fixture through WineD3D; "
+            "requires --backend wined3d-gl --mode window"
+        ),
+    )
+    parser.add_argument(
         "--dxvk-compat",
         action="store_true",
-        help="Explicitly use experimental ARM64EC DXVK 2.6.2 instead of the patched Proton-bundled DLLs",
+        help="Explicitly use the experimental ARM64EC DXVK 3.1.1 candidate instead of the patched Proton-bundled DLLs",
+    )
+    parser.add_argument(
+        "--d3d12-candidate",
+        action="store_true",
+        help=(
+            "run the isolated VKD3D-Proton 3.0.1 ARM64EC D3D12 smoke over "
+            "Venus/MoltenVK; this is a developer qualification lane, not a "
+            "user-selectable backend"
+        ),
     )
     parser.add_argument("--graphics-debug", action="store_true")
     parser.add_argument(
@@ -768,11 +1033,14 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--expect-standalone-fex-gpr-tso",
         "--expect-fex-gpr-tso",
+        dest="expect_standalone_fex_gpr_tso",
         choices=("hardware", "software"),
         help=(
-            "assert FEX's reported GPR TSO strategy for this validation; this "
-            "does not select a strategy or qualify hardware TSO"
+            "assert standalone Linux FEXGetConfig telemetry only; the legacy "
+            "--expect-fex-gpr-tso spelling is retained for compatibility and "
+            "does not describe Proton-integrated FEX"
         ),
     )
     parser.add_argument(
@@ -782,17 +1050,30 @@ def main() -> int:
     )
     parser.add_argument("--result-dir", type=Path)
     parser.add_argument(
+        "--qualification-title-id",
+        help="stable semantic title ID; defaults to a synthetic validation workload ID",
+    )
+    parser.add_argument(
+        "--qualification-game-build",
+        help="game/workload build identity; defaults to the selected workload artifact hash",
+    )
+    parser.add_argument(
+        "--no-qualification-write",
+        action="store_true",
+        help="run validation without persisting QualificationEvidence",
+    )
+    parser.add_argument(
         "--host-bundle",
         type=Path,
         metavar="ASTERION.APP",
         help=(
             "launch only the signed VMM, renderer, drivers, kernel, initrd, "
-            "and immutable seed inside this Asterion.app bundle"
+            "and immutable seed inside this Limen.app bundle"
         ),
     )
     parser.add_argument(
         "--runtime-variant",
-        choices=("baseline", "mesa-26.2.3"),
+        choices=("baseline", "mesa-26.2.3", "vkd3d-3.0.1"),
         default="baseline",
         help=(
             "sealed development guest runtime to validate; candidates stay "
@@ -814,6 +1095,10 @@ def main() -> int:
         help="CAMetalLayer drawable pool size for window-mode A/B measurements",
     )
     args = parser.parse_args()
+    if args.qualification_title_id is not None and not args.qualification_title_id.strip():
+        parser.error("--qualification-title-id must not be empty")
+    if args.qualification_game_build is not None and not args.qualification_game_build.strip():
+        parser.error("--qualification-game-build must not be empty")
     backend = validation_backend(args.backend)
     if args.host_launch_audit and args.host_bundle is None:
         parser.error("--host-launch-audit requires --host-bundle")
@@ -825,12 +1110,48 @@ def main() -> int:
         parser.error("--window-benchmark requires --mode window")
     if args.window_benchmark and args.dxvk_compat:
         parser.error("--window-benchmark currently validates the patched Proton-bundled DXVK path only")
+    if args.d3d12_candidate and args.mode != "smoke":
+        parser.error("--d3d12-candidate currently supports --mode smoke only")
+    if args.d3d12_candidate and args.backend != "dxvk-moltenvk":
+        parser.error("--d3d12-candidate currently uses the dxvk-moltenvk entry only as its Venus/MoltenVK host route")
+    if args.d3d12_candidate and args.workload_abi != "x86_64":
+        parser.error("--d3d12-candidate requires --workload-abi x86_64")
+    if args.d3d12_candidate and args.dxvk_compat:
+        parser.error("--d3d12-candidate cannot be combined with --dxvk-compat")
+    if args.d3d12_candidate and args.legacy_d3d9:
+        parser.error("--d3d12-candidate cannot be combined with --legacy-d3d9")
+    if args.d3d12_candidate and args.runtime_variant != "vkd3d-3.0.1":
+        parser.error("--d3d12-candidate requires --runtime-variant vkd3d-3.0.1")
+    if args.runtime_variant == "vkd3d-3.0.1" and not args.d3d12_candidate:
+        parser.error("--runtime-variant vkd3d-3.0.1 is reserved for --d3d12-candidate")
+    if args.d3d12_candidate and args.host_bundle is not None:
+        parser.error("--d3d12-candidate is development-only and cannot use --host-bundle")
+    if args.legacy_api:
+        if args.mode != "window":
+            parser.error("--legacy-api requires --mode window")
+        if args.backend != "wined3d-gl":
+            parser.error("--legacy-api requires --backend wined3d-gl")
+        if args.dxvk_compat:
+            parser.error("--legacy-api cannot be combined with --dxvk-compat")
+        if args.d3d12_candidate:
+            parser.error("--legacy-api cannot be combined with --d3d12-candidate")
+        if args.legacy_d3d9:
+            parser.error("--legacy-api cannot be combined with --legacy-d3d9")
+        if args.window_benchmark:
+            parser.error("--legacy-api is a correctness qualification, not a benchmark")
+        if args.host_bundle is not None:
+            parser.error("--legacy-api uses developer-only deterministic fixtures and cannot use --host-bundle")
     if args.dxvk_compat and args.backend != "dxvk-moltenvk":
         parser.error("--dxvk-compat is qualified only with --backend dxvk-moltenvk")
-    if args.workload_abi == "i386" and args.mode != "smoke":
-        parser.error("--workload-abi i386 currently supports --mode smoke only")
-    if args.workload_abi == "i386" and args.backend != "dxvk-moltenvk":
-        parser.error("--workload-abi i386 is currently qualified only with --backend dxvk-moltenvk")
+    if (
+        args.workload_abi == "i386"
+        and not args.legacy_api
+        and args.mode != "smoke"
+        and not (args.backend == "dxmt" and args.mode == "window")
+    ):
+        parser.error("--workload-abi i386 currently supports smoke, plus the qualified DXMT window lane")
+    if args.workload_abi == "i386" and not args.legacy_api and args.backend not in {"dxvk-moltenvk", "dxmt"}:
+        parser.error("--workload-abi i386 is currently available only with --backend dxvk-moltenvk or dxmt outside the legacy WineD3D lane")
     if args.workload_abi == "i386" and args.dxvk_compat:
         parser.error("--workload-abi i386 cannot use the x86-64-only --dxvk-compat overlay")
     if args.legacy_d3d9 and args.workload_abi != "i386":
@@ -884,10 +1205,85 @@ def main() -> int:
             venus_runtime / "build.lock",
             venus_runtime / "artifacts.sha256",
         ])
-        if args.workload_abi == "i386":
-            paths.append(ROOT / "build/runtime/d3d11-smoke/d3d11-smoke-i386.exe")
+        if args.legacy_api:
+            legacy_dir = ROOT / "build/runtime/legacy-compat"
+            selected_legacy = (
+                ROOT / "build/runtime/d3d11-smoke/d3d11-window.exe"
+                if args.legacy_api == "d3d11" and args.workload_abi == "x86_64"
+                else legacy_dir / f"{args.legacy_api}-window-{args.workload_abi}.exe"
+            )
+            paths.extend(
+                [
+                    selected_legacy,
+                    legacy_dir / "build.lock",
+                    legacy_dir / "artifacts.sha256",
+                ]
+            )
+            if args.legacy_api == "d3d9" and args.workload_abi == "x86_64":
+                paths.append(legacy_dir / "legacy-helper-i386.exe")
+            wine_arch = "i386-windows" if args.workload_abi == "i386" else "aarch64-windows"
+            wine_root = ROOT / "build/runtime/proton-arm64/files/lib/wine" / wine_arch
+            paths.extend(
+                [
+                    wine_root / f"{args.legacy_api}.dll",
+                    wine_root / "wined3d.dll",
+                    ROOT / "build/runtime/proton-arm64/files/bin-arm64/wine",
+                ]
+            )
+            if args.legacy_api == "d3d10":
+                paths.extend([wine_root / "d3d10core.dll", wine_root / "dxgi.dll"])
+            elif args.legacy_api == "d3d11":
+                paths.append(wine_root / "dxgi.dll")
+            if args.workload_abi == "i386":
+                paths.extend(
+                    [
+                        ROOT / "build/runtime/proton-arm64/files/lib/wine/aarch64-unix/libwow64fex.so",
+                        ROOT / "build/runtime/proton-arm64/files/lib/wine/aarch64-windows/libwow64fex.dll",
+                    ]
+                )
+            else:
+                paths.extend(
+                    [
+                        ROOT / "build/runtime/proton-arm64/files/lib/wine/aarch64-unix/libarm64ecfex.so",
+                        ROOT / "build/runtime/proton-arm64/files/lib/wine/aarch64-windows/libarm64ecfex.dll",
+                    ]
+                )
+        elif args.workload_abi == "i386":
+            if args.mode == "window" and backend.dxmt:
+                legacy_dir = ROOT / "build/runtime/legacy-compat"
+                paths.extend(
+                    [
+                        legacy_dir / "d3d11-window-i386.exe",
+                        legacy_dir / "build.lock",
+                        legacy_dir / "artifacts.sha256",
+                    ]
+                )
+            else:
+                paths.append(ROOT / "build/runtime/d3d11-smoke/d3d11-smoke-i386.exe")
+            paths.extend(
+                [
+                    ROOT / "build/runtime/proton-arm64/files/lib/wine/aarch64-unix/libwow64fex.so",
+                    ROOT / "build/runtime/proton-arm64/files/lib/wine/aarch64-windows/libwow64fex.dll",
+                ]
+            )
         if args.legacy_d3d9:
             paths.append(ROOT / "build/runtime/d3d11-smoke/d3d9-smoke-i386.exe")
+        if args.d3d12_candidate:
+            candidate = ROOT / "build/runtime/vkd3d-proton-3.0.1-arm64ec"
+            paths.extend(
+                [
+                    ROOT / "build/runtime/d3d12-smoke/d3d12-smoke.exe",
+                    ROOT / "build/runtime/d3d12-smoke/build.lock",
+                    ROOT / "build/runtime/d3d12-smoke/artifacts.sha256",
+                    candidate / "build.lock",
+                    candidate / "artifacts.sha256",
+                    candidate / "VP_D3D12_VKD3D_PROTON_profile.json",
+                    candidate / "lib/wine/vkd3d-proton/aarch64-windows/d3d12.dll",
+                    candidate / "lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll",
+                    ROOT / "guest/runtime/graphics-contract-preflight.py",
+                    ROOT / "config/graphics-catalogue.toml",
+                ]
+            )
         paths.extend(required_host_vulkan_artifacts(ROOT, backend.host_vulkan_lane))
     else:
         paths.extend([
@@ -897,17 +1293,28 @@ def main() -> int:
             host.vulkan_library(backend.host_vulkan_lane),
         ])
     if args.dxvk_compat:
-        paths.append(ROOT / "build/runtime/dxvk-compat/artifacts.sha256")
+        paths.extend(
+            [
+                ROOT / "build/runtime/dxvk-compat/artifacts.sha256",
+                ROOT / "guest/runtime/graphics-contract-preflight.py",
+                ROOT / "config/graphics-catalogue.toml",
+            ]
+        )
     if backend.dxmt:
         if host.bundle is None:
+            neptune_runtime = (
+                ROOT / "build/runtime/neptune-pe32"
+                if args.workload_abi == "i386"
+                else ROOT / "build/runtime/neptune-arm64ec"
+            )
             paths.extend([
                 ROOT / "build/runtime/dxmt/lib/libdxmt-native.dylib",
-                ROOT / "build/runtime/neptune-arm64ec/d3d11.dll",
-                ROOT / "build/runtime/neptune-arm64ec/dxgi.dll",
-                ROOT / "build/runtime/neptune-arm64ec/nptunix.dll",
-                ROOT / "build/runtime/neptune-arm64ec/nptunix.so",
-                ROOT / "build/runtime/neptune-arm64ec/build.lock",
-                ROOT / "build/runtime/neptune-arm64ec/artifacts.sha256",
+                neptune_runtime / "d3d11.dll",
+                neptune_runtime / "dxgi.dll",
+                neptune_runtime / "nptunix.dll",
+                neptune_runtime / "nptunix.so",
+                neptune_runtime / "build.lock",
+                neptune_runtime / "artifacts.sha256",
             ])
         else:
             paths.append(host.dxmt_library)
@@ -928,13 +1335,28 @@ def main() -> int:
         "configuration_schema_version": 1,
         "bundle": bundle,
         "artifacts": hashes,
-        "backend": args.backend,
+        "backend": "vkd3d-moltenvk-candidate" if args.d3d12_candidate else args.backend,
         "workload_abi": args.workload_abi,
-        "workload_api": "d3d9" if args.legacy_d3d9 else "d3d11",
+        "workload_api": (
+            args.legacy_api
+            if args.legacy_api
+            else "d3d12"
+            if args.d3d12_candidate
+            else "d3d9"
+            if args.legacy_d3d9
+            else "d3d11"
+        ),
+        "helper_bitness": ["x86"] if args.legacy_api == "d3d9" and args.workload_abi == "x86_64" else [],
+        "installer_bitness": ["x86"] if args.legacy_api == "d3d9" and args.workload_abi == "x86_64" else [],
+        "legacy_fixture": bool(args.legacy_api),
         "guest_runtime_variant": args.runtime_variant,
-        "graphics_profile": backend.graphics_profile,
+        "graphics_profile": (
+            "vkd3d-moltenvk-candidate"
+            if args.d3d12_candidate
+            else backend.graphics_profile
+        ),
         "measurement_backend": backend.measurement_backend,
-        "translator": backend.translator,
+        "translator": "vkd3d-proton" if args.d3d12_candidate else backend.translator,
         "host_vulkan_lane": (
             host_vulkan_identity(ROOT, backend.host_vulkan_lane)
             if host.bundle is None
@@ -957,10 +1379,21 @@ def main() -> int:
             "renderer": str(host.renderer),
         },
         "dxvk_variant": (
-            "2.6.2-compat"
+            None
+            if args.d3d12_candidate
+            else
+            "3.1.1-compat-shared-clear-fix"
             if args.dxvk_compat
             else "proton-bundled"
             if backend.translator == "dxvk"
+            else None
+        ),
+        "vkd3d_variant": "3.0.1-candidate" if args.d3d12_candidate else None,
+        "qualification_contract": (
+            "vkd3d-proton-3.0.1-3b10bd7a"
+            if args.d3d12_candidate
+            else "dxvk-3.1.1-b1a1c99a"
+            if args.dxvk_compat
             else None
         ),
         "macos": checked(["sw_vers"]),
@@ -972,9 +1405,13 @@ def main() -> int:
         "graphics_debug": args.graphics_debug,
         "mode": args.mode,
         "fex_cache_mode": args.fex_cache_mode,
-        "expected_fex_gpr_tso": args.expect_fex_gpr_tso or backend.fex_gpr_tso,
+        "expected_standalone_fex_gpr_tso": args.expect_standalone_fex_gpr_tso,
         "window_benchmark": args.window_benchmark,
         "drawable_count": args.drawable_count or 3,
+        "display_width": 1280,
+        "display_height": 720,
+        "display_scale_milli": 2000,
+        "fullscreen": False,
         "cpu_sampling": "ps pcpu sampled about once per second; OS-decayed percentage, not a per-interval energy measurement",
         "memory_sampling": "sum of VMM and descendant RSS; shared physical pages may be counted more than once",
         "sample_scope": "VM boot, workload, and clean shutdown; not workload-only CPU averages",
@@ -991,16 +1428,64 @@ def main() -> int:
         json.dumps(metadata, indent=2, sort_keys=True) + "\n"
     )
     disk = directory / "runtime.ext4"
-    subprocess.run(
-        ["cp", "-c", str(host.seed_disk), str(disk)],
-        check=True,
-        timeout=30,
-    )
-    for cache in ["cold", "warm"] if (args.mode == "benchmark" or args.window_benchmark) else ["cold"]:
-        status = run_one(args, directory, disk, cache, bundle, configuration_id, host)
-        if status:
-            print(f"validation failed: {directory}", file=sys.stderr)
-            return status
+    try:
+        with DiskLease(disk) as disk_lease:
+            disk_lease.ensure_reusable()
+            disk_lease.assert_owns(disk)
+            subprocess.run(
+                ["cp", "-c", str(host.seed_disk), str(disk)],
+                check=True,
+                timeout=30,
+            )
+            require_verified_clean(
+                disk,
+                directory / "preflight-fsck.log",
+                description="validation seed clone",
+            )
+            caches = (
+                ["cold", "warm"]
+                if (
+                    args.mode == "benchmark"
+                    or args.window_benchmark
+                    or args.legacy_api
+                    or (
+                        backend.dxmt
+                        and args.workload_abi == "i386"
+                        and args.mode == "window"
+                    )
+                )
+                else ["cold"]
+            )
+            for cache in caches:
+                status = run_one(
+                    args,
+                    directory,
+                    disk,
+                    cache,
+                    bundle,
+                    configuration_id,
+                    host,
+                    disk_lease,
+                )
+                if not args.no_qualification_write and not args.host_launch_audit:
+                    guest_text = (directory / f"{cache}.log").read_text(errors="replace")
+                    host_text = (directory / f"{cache}-host.log").read_text(errors="replace")
+                    evidence = build_validation_evidence(
+                        metadata=metadata,
+                        guest_text=guest_text,
+                        host_text=host_text,
+                        fsck_path=directory / f"{cache}-fsck.log",
+                        cache_label=cache,
+                        status=status,
+                        title_id=args.qualification_title_id,
+                        game_build=args.qualification_game_build,
+                    )
+                    write_evidence(evidence)
+                if status:
+                    print(f"validation failed: {directory}", file=sys.stderr)
+                    return status
+    except (DiskLeaseError, Ext4ImageError) as error:
+        parser.error(str(error))
     print(f"validated results: {directory}")
     return 0
 
