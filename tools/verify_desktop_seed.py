@@ -19,6 +19,7 @@ ASSETS = {
     "limen-quick-settings": "/usr/local/bin/limen-quick-settings",
     "limen-display-dimmer": "/usr/local/bin/limen-display-dimmer",
     "asterion-display-follow": "/usr/local/bin/asterion-display-follow",
+    "asterion-wayland-display-follow": "/usr/local/bin/asterion-wayland-display-follow",
     "asterion-terminal": "/usr/local/bin/asterion-terminal",
     "asterion-wallpaper.png": "/usr/share/backgrounds/asterion/asterion-wallpaper.png",
     "asterion-steam": "/usr/local/bin/asterion-steam",

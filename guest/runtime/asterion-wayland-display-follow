@@ -1,0 +1,146 @@
+#!/usr/bin/python3
+"""Follow the virtio DRM connector's requested mode in labwc.
+
+The host changes the virtio display info. Linux updates the connector's first
+mode and emits a DRM change event, but wlroots 0.19 keeps its old output mode.
+Only the connector supplies a target; this helper never guesses a resolution.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import subprocess
+import time
+
+SETTLE_SECONDS = 0.12
+MODE = re.compile(r"(\d+)x(\d+)")
+CONNECTOR = re.compile(r"card\d+-(.+)")
+CURRENT = re.compile(r"^\s*(\d+x\d+)\s+px,.*\bcurrent\b")
+
+
+def requested_modes(drm_root: Path = Path("/sys/class/drm")) -> dict[str, str]:
+    """Read the kernel's preferred mode for each connected DRM connector."""
+    requested = {}
+    for connector in sorted(drm_root.glob("card[0-9]*-*")):
+        name = CONNECTOR.fullmatch(connector.name)
+        if name is None:
+            continue
+        try:
+            if (connector / "status").read_text(encoding="ascii").strip() != "connected":
+                continue
+            mode = (connector / "modes").read_text(encoding="ascii").splitlines()[0]
+        except (OSError, IndexError):
+            continue
+        match = MODE.fullmatch(mode)
+        if match is None or not all(0 < int(value) <= 16384 for value in match.groups()):
+            continue
+        requested[name[1]] = mode
+    return requested
+
+
+def current_modes(query: str) -> dict[str, str]:
+    """Parse output names and active modes from wlr-randr's control view."""
+    current = {}
+    output = None
+    for line in query.splitlines():
+        if line and not line[0].isspace():
+            output = line.split(maxsplit=1)[0]
+            continue
+        match = CURRENT.search(line)
+        if output and match:
+            current[output] = match[1]
+    return current
+
+
+def query_current_modes() -> dict[str, str]:
+    result = subprocess.run(["wlr-randr"], capture_output=True, text=True,
+                            timeout=3, check=True)
+    return current_modes(result.stdout)
+
+
+def reconcile() -> bool:
+    targets = requested_modes()
+    if not targets:
+        print("LIMEN_WAYLAND_DISPLAY_MODE_FAILED:no connected DRM mode", flush=True)
+        return False
+    for attempt in range(3):
+        try:
+            current = query_current_modes()
+            pending = {name: mode for name, mode in targets.items()
+                       if name in current and current[name] != mode}
+            if not pending and all(name in current for name in targets):
+                return True
+            for name, mode in pending.items():
+                result = subprocess.run(
+                    ["wlr-randr", "--output", name, "--custom-mode", mode],
+                    capture_output=True, text=True, timeout=3, check=False,
+                )
+                if result.returncode:
+                    detail = result.stderr.strip().replace("\n", " ")[:300]
+                    print(f"LIMEN_WAYLAND_DISPLAY_MODE_RETRY:{attempt + 1}:{name}:{mode}:{detail}",
+                          flush=True)
+            after = query_current_modes()
+            if all(after.get(name) == mode for name, mode in targets.items()):
+                for name, mode in pending.items():
+                    print(f"LIMEN_WAYLAND_DISPLAY_MODE_CONFIRMED:{name}:{current[name]}->{mode}",
+                          flush=True)
+                return True
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"LIMEN_WAYLAND_DISPLAY_MODE_RETRY:{attempt + 1}:{error}", flush=True)
+        time.sleep(SETTLE_SECONDS)
+    print("LIMEN_WAYLAND_DISPLAY_MODE_FAILED:requested DRM mode not adopted", flush=True)
+    return False
+
+
+def watch() -> None:
+    # Kernel uevents work without a guest udev daemon. Subscribe before the
+    # startup pass so a mode change cannot fall between setup and monitoring.
+    events = subprocess.Popen(
+        ["stdbuf", "-oL", "udevadm", "monitor", "--kernel",
+         "--subsystem-match=drm", "--property"],
+        stdout=subprocess.PIPE, bufsize=0,
+    )
+    assert events.stdout is not None
+    stopping = False
+
+    def stop(_signal, _frame):
+        nonlocal stopping
+        stopping = True
+        events.terminate()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
+    selector = selectors.DefaultSelector()
+    selector.register(events.stdout, selectors.EVENT_READ)
+    due = time.monotonic() + SETTLE_SECONDS
+    try:
+        while not stopping:
+            timeout = None if due is None else max(0.0, due - time.monotonic())
+            ready = selector.select(timeout)
+            if ready:
+                chunk = os.read(events.stdout.fileno(), 65536)
+                if not chunk:
+                    if not stopping:
+                        raise RuntimeError("DRM event subscription exited")
+                    break
+                due = time.monotonic() + SETTLE_SECONDS
+            elif due is not None:
+                reconcile()
+                due = None
+    finally:
+        selector.close()
+        events.stdout.close()
+        if events.poll() is None:
+            events.terminate()
+        try:
+            events.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            events.kill()
+            events.wait()
+
+
+if __name__ == "__main__":
+    watch()

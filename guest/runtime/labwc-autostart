@@ -12,6 +12,9 @@ top_pid=$!
 waybar -c /etc/xdg/waybar/limen-dock.json -s /etc/xdg/waybar/limen.css \
     > "$log_dir/waybar-dock.log" 2>&1 &
 dock_pid=$!
+/usr/local/bin/asterion-wayland-display-follow \
+    > "$log_dir/display-follow-wayland.log" 2>&1 &
+display_follow_pid=$!
 
 if test "${ASTERION_DESKTOP_SCALE:-1}" = 2; then
     wlr-randr | awk '/^[^[:space:]]/ { print $1 }' | while IFS= read -r output; do
@@ -22,13 +25,13 @@ fi
 ready=0
 for _attempt in $(seq 1 50); do
     if wlr-randr 2>/dev/null | grep -q '^[^[:space:]]' &&
-       kill -0 "$background_pid" "$top_pid" "$dock_pid" 2>/dev/null; then
+       kill -0 "$background_pid" "$top_pid" "$dock_pid" "$display_follow_pid" 2>/dev/null; then
         ready=1
         break
     fi
     sleep 0.1
 done
-if test "$ready" != 1; then
+if test "$ready" != 1 || ! kill -0 "$display_follow_pid" 2>/dev/null; then
     echo ASTERION_DESKTOP_FAILED:labwc-components >&2
     labwc -e
     exit 1

@@ -561,6 +561,8 @@ install -m 0755 "$project_dir/guest/runtime/asterion-desktop-setup" \
     "$stage/usr/local/bin/asterion-desktop-setup"
 install -m 0755 "$project_dir/guest/runtime/asterion-display-follow" \
     "$stage/usr/local/bin/asterion-display-follow"
+install -m 0755 "$project_dir/guest/runtime/asterion-wayland-display-follow" \
+    "$stage/usr/local/bin/asterion-wayland-display-follow"
 install -m 0755 "$project_dir/guest/runtime/asterion-desktop-smoke" \
     "$stage/usr/local/bin/asterion-desktop-smoke"
 install -m 0755 "$project_dir/guest/runtime/asterion-steam" \
@@ -827,6 +829,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/tools/build-openbox-theme.py" \
         "$project_dir/guest/runtime/asound.conf" \
         "$project_dir/guest/runtime/asterion-display-follow" \
+        "$project_dir/guest/runtime/asterion-wayland-display-follow" \
         "$project_dir/tools/plank-limen-geometry.patch" \
         "$project_dir/tools/plank-window-position-refresh.patch" \
         "$project_dir/tools/plank-gio-theme-attributes.patch" \
