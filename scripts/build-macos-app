@@ -9,6 +9,7 @@ destination=${1:-"$project_dir/build/bundles/Limen.app"}
 identity=${LIMEN_CODESIGN_IDENTITY:-${ASTERION_CODESIGN_IDENTITY:--}}
 test_application_support_root=${LIMEN_TEST_APPLICATION_SUPPORT_ROOT:-${ASTERION_TEST_APPLICATION_SUPPORT_ROOT:-}}
 test_cache_root=${LIMEN_TEST_CACHE_ROOT:-${ASTERION_TEST_CACHE_ROOT:-}}
+test_desktop_backend=${LIMEN_TEST_DESKTOP_BACKEND:-}
 . "$project_dir/scripts/lib/cargo-cache-env"
 cargo_target_dir=$CARGO_TARGET_DIR
 virgl_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
@@ -44,6 +45,16 @@ fi
 if test -n "$test_cache_root" && test "${test_cache_root#/}" = "$test_cache_root"; then
     printf '%s\n' 'LIMEN_TEST_CACHE_ROOT must be an absolute path' >&2
     exit 1
+fi
+if test -n "$test_desktop_backend"; then
+    case "$test_desktop_backend" in
+        labwc|x11) ;;
+        *) printf '%s\n' 'LIMEN_TEST_DESKTOP_BACKEND must be labwc or x11' >&2; exit 2 ;;
+    esac
+    if test -z "$test_application_support_root"; then
+        printf '%s\n' 'LIMEN_TEST_DESKTOP_BACKEND requires an isolated test application support root' >&2
+        exit 2
+    fi
 fi
 # Host-only builds may consume just the reviewed runtime lock. They do not
 # require a Linux build tree or even the runtime package on this machine.
@@ -141,6 +152,9 @@ if test -n "$test_application_support_root"; then
 fi
 if test -n "$test_cache_root"; then
     /usr/libexec/PlistBuddy -c "Add :LimenTestCacheRoot string $test_cache_root" "$contents/Info.plist"
+fi
+if test -n "$test_desktop_backend"; then
+    /usr/libexec/PlistBuddy -c "Add :LimenTestDesktopBackend string $test_desktop_backend" "$contents/Info.plist"
 fi
 cp "$app_binary" "$macos/Limen"
 cp "$vmm_binary" "$macos/asterion-vmm"

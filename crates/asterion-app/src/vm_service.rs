@@ -13,6 +13,7 @@ use asterion_core::{
     ApiTranslator, AppPreferences, ControlMode, DirectBootRequest, GraphicsCatalogue,
     GraphicsOptionValue, GraphicsStack, ResizePolicy, RetinaScale, resolve_graphics_preferences,
 };
+use objc2_foundation::{NSBundle, NSString};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, process::Command};
 
@@ -355,6 +356,13 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         asterion_core::RetinaScale::Standard => " asterion.desktop_scale=1",
         asterion_core::RetinaScale::Retina => " asterion.desktop_scale=2",
     });
+    if let Some(desktop) = test_bundle_desktop_backend()? {
+        command_line.push_str(match desktop.as_str() {
+            "labwc" => " asterion.desktop=labwc",
+            "x11" => " asterion.desktop=x11",
+            _ => unreachable!("test bundle desktop backend was validated"),
+        });
+    }
     if launch_steam {
         command_line.push_str(" asterion.launch_steam=1");
     }
@@ -382,6 +390,24 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
     };
     request.validate()?;
     Ok(request)
+}
+
+// Test bundles may select a guest desktop without changing the production
+// default or mutating a personal disk. The signed Info.plist owns this choice
+// so LaunchServices launches use the same value as command-line launches.
+fn test_bundle_desktop_backend() -> Result<Option<String>> {
+    let key = NSString::from_str("LimenTestDesktopBackend");
+    let Some(value) = NSBundle::mainBundle().objectForInfoDictionaryKey(&key) else {
+        return Ok(None);
+    };
+    let desktop = value
+        .downcast_ref::<NSString>()
+        .context("LimenTestDesktopBackend must be a string")?
+        .to_string();
+    match desktop.as_str() {
+        "labwc" | "x11" => Ok(Some(desktop)),
+        _ => bail!("unsupported LimenTestDesktopBackend: {desktop}"),
+    }
 }
 
 /// Return a stable, non-secret namespace for the guest's boot-local FEX
