@@ -11,14 +11,77 @@ use clap::Parser;
 use std::{
     io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
+
+const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024;
+
+fn clipboard_command(output: bool) -> Command {
+    let mut command = Command::new("timeout");
+    command.args(["-k", "1", "2", "su", "-s", "/bin/sh", "limen", "-c"]);
+    command.arg(if output {
+        "DISPLAY=:99 xclip -selection clipboard -o -t UTF8_STRING"
+    } else {
+        "DISPLAY=:99 xclip -selection clipboard -i -t UTF8_STRING"
+    });
+    command.stderr(Stdio::null());
+    command
+}
+
+fn read_clipboard_text() -> Result<String, String> {
+    let mut child = clipboard_command(true)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not start guest clipboard reader: {error}"))?;
+    let mut bytes = Vec::new();
+    let result = child
+        .stdout
+        .take()
+        .expect("clipboard reader has piped stdout")
+        .take((MAX_CLIPBOARD_TEXT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes);
+    let status = child
+        .wait()
+        .map_err(|error| format!("could not finish guest clipboard read: {error}"))?;
+    result.map_err(|error| format!("could not read guest clipboard: {error}"))?;
+    if !status.success() {
+        return Err("guest clipboard is unavailable".to_owned());
+    }
+    if bytes.len() > MAX_CLIPBOARD_TEXT_BYTES {
+        return Err("guest clipboard text exceeds 64 KiB".to_owned());
+    }
+    String::from_utf8(bytes).map_err(|_| "guest clipboard is not UTF-8 text".to_owned())
+}
+
+fn write_clipboard_text(text: &str) -> Result<(), String> {
+    if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
+        return Err("Mac clipboard text exceeds 64 KiB".to_owned());
+    }
+    let mut child = clipboard_command(false)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("could not start guest clipboard writer: {error}"))?;
+    child
+        .stdin
+        .take()
+        .expect("clipboard writer has piped stdin")
+        .write_all(text.as_bytes())
+        .map_err(|error| format!("could not send guest clipboard text: {error}"))?;
+    let status = child
+        .wait()
+        .map_err(|error| format!("could not finish guest clipboard write: {error}"))?;
+    if !status.success() {
+        return Err("guest clipboard is unavailable".to_owned());
+    }
+    Ok(())
+}
 
 #[derive(Debug, Parser)]
 #[command(
     name = "asterion-agent",
     version,
-    about = "Asterion Linux guest control agent"
+    about = "Limen Linux guest control agent"
 )]
 struct Cli {
     /// Capability probe executable installed in the guest.
@@ -301,7 +364,7 @@ impl AgentSession {
                     success(ResponsePayload::Hello {
                         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
                         protocol_version: PROTOCOL_VERSION,
-                        features: vec![AgentFeature::SteamLibrary],
+                        features: vec![AgentFeature::SteamLibrary, AgentFeature::ClipboardText],
                     })
                 }
             }
@@ -334,6 +397,24 @@ impl AgentSession {
                     library: Box::new(library),
                 }),
                 Err(message) => error("steam-library-failed", message, true),
+            },
+            RequestCommand::GetClipboardText if !self.handshake_complete => error(
+                "handshake-required",
+                "send hello before requesting guest clipboard".to_owned(),
+                false,
+            ),
+            RequestCommand::GetClipboardText => match read_clipboard_text() {
+                Ok(text) => success(ResponsePayload::ClipboardText { text }),
+                Err(message) => error("clipboard-read-failed", message, true),
+            },
+            RequestCommand::SetClipboardText { .. } if !self.handshake_complete => error(
+                "handshake-required",
+                "send hello before setting guest clipboard".to_owned(),
+                false,
+            ),
+            RequestCommand::SetClipboardText { text } => match write_clipboard_text(text) {
+                Ok(()) => success(ResponsePayload::ClipboardTextSet),
+                Err(message) => error("clipboard-write-failed", message, true),
             },
             RequestCommand::Shutdown if !self.handshake_complete => error(
                 "handshake-required",
