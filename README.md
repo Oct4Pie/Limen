@@ -1,18 +1,18 @@
-# Asterion
+# Limen
 
-Asterion is an experimental Apple-silicon gaming runtime. It aims to make the
+Limen is an experimental Apple-silicon gaming runtime. It aims to make the
 Linux/Proton/FEX stack predictable on macOS by treating the graphics backend,
 runtime versions, game workarounds, and measurements as explicit data.
 
 The shipping host stack is ARM64-only. Rosetta and D3DMetal are deliberately
 outside the architecture; x86/x64 translation happens inside the ARM64 Linux
-guest through FEX. The production VMM is Asterion's Rust implementation on
+guest through FEX. The production VMM is Limen's Rust implementation on
 Hypervisor.framework. UTM and QEMU are reference implementations, not runtime
 dependencies.
 
 This is a clean project. It is not a Varmint fork. Varmint is useful prior art,
 especially for its working Hypervisor.framework VM and its Venus and Neptune
-graphics paths, but Asterion starts with independent interfaces and tests.
+graphics paths, but Limen starts with independent interfaces and tests.
 
 ## What works today
 
