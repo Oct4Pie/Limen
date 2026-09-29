@@ -1,8 +1,8 @@
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 38b91c68b3e4..8e8dd0a1d166 100644
+index b3f3077c..937fa0d4 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -213,6 +213,7 @@ kk_get_device_features(
+@@ -233,6 +233,7 @@ kk_get_device_features(
        .drawIndirectFirstInstance = true,
        .dualSrcBlend = true,
        .fragmentStoresAndAtomics = true,

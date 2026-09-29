@@ -1086,7 +1086,7 @@ index 000000000000..94969a5d3c5d
 +   return 0;
 +}
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index cf6047d46842..c8805a80bf42 100644
+index f82e80fd..35e6539a 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -88,6 +88,8 @@ kk_files = files(
@@ -1095,10 +1095,10 @@ index cf6047d46842..c8805a80bf42 100644
    'kk_instance.c',
 +  'kk_nir_polygon_point.h',
 +  'kk_nir_polygon_point.c',
+   'kk_nir_lower_custom_border.c',
    'kk_nir_lower_descriptors.c',
-   'kk_nir_lower_multiview.c',
-   'kk_nir_lower_null_images.c',
-@@ -139,6 +141,7 @@ kk_deps = [
+   'kk_nir_lower_image_view_min_lod.c',
+@@ -141,6 +143,7 @@ kk_deps = [
    idep_mtl_bridge,
    idep_libkk,
    idep_libkk_shaders_h,
@@ -1106,7 +1106,7 @@ index cf6047d46842..c8805a80bf42 100644
  ]
  
  libkk = static_library(
-@@ -153,9 +156,29 @@ libkk = static_library(
+@@ -155,9 +158,29 @@ libkk = static_library(
      inc_src,
    ],
    dependencies : [kk_deps],

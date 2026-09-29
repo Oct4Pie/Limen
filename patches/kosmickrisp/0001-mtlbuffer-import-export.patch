@@ -1,5 +1,5 @@
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
-index f119907d7fe..ad29a9d93e4 100644
+index 73fd1f5b..79a6cd9a 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer.c
 @@ -129,6 +129,10 @@ kk_GetPhysicalDeviceExternalBufferProperties(
@@ -14,25 +14,24 @@ index f119907d7fe..ad29a9d93e4 100644
     case VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT:
        pExternalBufferProperties->externalMemoryProperties = kk_host_mem_props;
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 216faeda1df..9547d9b7c6e 100644
+index 9950b192..77da6376 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -8,9 +8,14 @@
- #include "kk_device.h"
- 
+@@ -10,11 +10,13 @@
+ #include "kk_buffer.h"
+ #include "kk_buffer_view.h"
  #include "kk_cmd_buffer.h"
-+#include "kk_buffer_view.h"
- #include "kk_entrypoints.h"
 +#include "kk_device_memory.h"
-+#include "kk_image.h"
-+#include "kk_image_view.h"
+ #include "kk_entrypoints.h"
+ #include "kk_image.h"
+ #include "kk_image_view.h"
  #include "kk_instance.h"
  #include "kk_physical_device.h"
 +#include "kk_queue.h"
  #include "kk_shader.h"
  
  #include "kosmickrisp/bridge/mtl_bridge.h"
-@@ -262,6 +267,93 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
+@@ -253,6 +255,93 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
     return VK_SUCCESS;
  }
  
@@ -55,8 +54,8 @@ index 216faeda1df..9547d9b7c6e 100644
 +{
 +   VK_FROM_HANDLE(kk_device, dev, device);
 +
-+   vk_foreach_struct(ext, (void *)pMetalObjectsInfo->pNext) {
-+      switch (ext->sType) {
++   vk_foreach_struct(sType, ext, (void *)pMetalObjectsInfo->pNext) {
++      switch (sType) {
 +      case VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT: {
 +         VkExportMetalDeviceInfoEXT *info =
 +            (VkExportMetalDeviceInfoEXT *)ext;
@@ -127,7 +126,7 @@ index 216faeda1df..9547d9b7c6e 100644
  kk_CreateDevice(VkPhysicalDevice physicalDevice,
                  const VkDeviceCreateInfo *pCreateInfo,
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
-index 0e11cc2479b..4b645fae263 100644
+index e658bd7d..3b3ef69e 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.c
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.c
 @@ -30,6 +30,14 @@ const VkExternalMemoryProperties kk_mtlheap_mem_props = {
@@ -283,7 +282,7 @@ index 0e11cc2479b..4b645fae263 100644
  fail_alloc:
     vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
     return result;
-@@ -266,23 +321,28 @@ kk_GetMemoryMetalHandleEXT(
+@@ -289,23 +344,28 @@ kk_GetMemoryMetalHandleEXT(
     VkDevice device, const VkMemoryGetMetalHandleInfoEXT *pGetMetalHandleInfo,
     void **pHandle)
  {
@@ -323,7 +322,7 @@ index 0e11cc2479b..4b645fae263 100644
  #endif /* VK_USE_PLATFORM_METAL_EXT */
  
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.h b/src/kosmickrisp/vulkan/kk_device_memory.h
-index 6aff54bb5dc..e409a72710d 100644
+index fee1d212..65852101 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.h
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.h
 @@ -26,6 +26,7 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_device_memory, vk.base, VkDeviceMemory,
@@ -333,12 +332,12 @@ index 6aff54bb5dc..e409a72710d 100644
 +extern const VkExternalMemoryProperties kk_mtlbuffer_mem_props;
  extern const VkExternalMemoryProperties kk_host_mem_props;
  
- #endif // KK_MEMORY_H
+ void kk_device_memory_set_label(struct kk_device_memory *dev_mem,
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index 5f9b7877ddf..983a9c86cac 100644
+index de27a6d6..5ef545e2 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
-@@ -402,6 +402,13 @@ kk_GetPhysicalDeviceImageFormatProperties2(
+@@ -399,6 +399,13 @@ kk_GetPhysicalDeviceImageFormatProperties2(
        case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT:
           ext_mem_props = &kk_mtlheap_mem_props;
           break;
@@ -352,7 +351,7 @@ index 5f9b7877ddf..983a9c86cac 100644
        case VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT:
        case VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT: {
           if (pImageFormatInfo->tiling != VK_IMAGE_TILING_LINEAR) {
-@@ -680,6 +687,12 @@ kk_get_image_memory_requirements(struct kk_device *dev, struct kk_image *image,
+@@ -677,6 +684,12 @@ kk_get_image_memory_requirements(struct kk_device *dev, struct kk_image *image,
        }
     }
  
@@ -365,7 +364,7 @@ index 5f9b7877ddf..983a9c86cac 100644
     // TODO hope for the best?
  
     uint64_t size_B = 0;
-@@ -855,7 +868,8 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+@@ -852,7 +865,8 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
                                 &plane_align_B);
     *offset_B = align64(*offset_B, plane_align_B);
  
@@ -376,18 +375,18 @@ index 5f9b7877ddf..983a9c86cac 100644
     /* Linear textures in Metal need to be allocated through a buffer... */
     plane->mem = mem;
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 227273d1326..38b91c68b3e 100644
+index 2d5be6bd..b3f3077c 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -168,6 +168,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
+@@ -182,6 +182,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
        .EXT_extended_dynamic_state3 = true,
        .EXT_external_memory_metal = true,
        .EXT_external_memory_host = true,
 +      .EXT_metal_objects = true,
        .EXT_hdr_metadata = true,
        .EXT_image_2d_view_of_3d = true,
-       .EXT_load_store_op_none = true,
-@@ -1093,6 +1094,11 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
+       .EXT_image_view_min_lod = KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
+@@ -1192,6 +1193,11 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
        .used = kk_get_sysmem_heap_used,
     };
  
@@ -400,7 +399,7 @@ index 227273d1326..38b91c68b3e 100644
        .propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.h b/src/kosmickrisp/vulkan/kk_physical_device.h
-index aeca5fa731f..683828da745 100644
+index 283dc9fb..a5cb685d 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.h
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.h
 @@ -35,6 +35,11 @@ struct kk_memory_heap {

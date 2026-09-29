@@ -2,70 +2,62 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir=${ASTERION_KOSMICKRISP_SOURCE_DIR:-"$project_dir/build/upstream/mesa-kosmickrisp-26.2.1"}
+source_dir=${ASTERION_KOSMICKRISP_SOURCE_DIR:-"$project_dir/build/upstream/mesa-kosmickrisp-main"}
 output_dir=${ASTERION_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickrisp"}
 loader_dir="$project_dir/build/runtime/kosmickrisp/loader"
-mesa_revision=da14d65e4499e66468094be52bff9ea0915a695e
+mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
 patch1_name=0001-mtlbuffer-import-export.patch
-patch1_sha256=8d33852db657bb13d43c3973e91f078ca12d9d3490acdca41aac4167e3814c9b
+patch1_sha256=e588419ab496e5ab4ce527973054a14a9aa7aa6fa4fee190871bc1e464f370bb
 patch3="$project_dir/patches/kosmickrisp/0003-triangle-line-rasterization.patch"
 patch3_name=0003-triangle-line-rasterization.patch
-patch3_sha256=be5f2eeedf654f83ef0bc0261176a5bb6c4fce2318897b681464628035451764
+patch3_sha256=ea7e76e8c926bd3e932242ac17c7d89254bf21ba871578a98e5c84d26bc4a99c
 patch4="$project_dir/patches/kosmickrisp/0004-polygon-point-logical-nir.patch"
 patch4_name=0004-polygon-point-logical-nir.patch
-patch4_sha256=e09ba8cd5d74e7409797ce6abb165fcd579681e748568a3795b0b4735fa8db34
+patch4_sha256=d0c9cadeafb77c06ebe2093db216417a5cabbd13b22cdf69e82912900d0465cc
 patch5="$project_dir/patches/kosmickrisp/0005-polygon-point-bounded-production.patch"
 patch5_name=0005-polygon-point-bounded-production.patch
-patch5_sha256=14b1d291807c78d63a27458858f31ebe5236e9392938cd2e669b515d8fa8956f
+patch5_sha256=6f2fa72cbb1ff65d4faf932585178c0a28d8f7556fcd637bab849a5de327618b
 patch6="$project_dir/patches/kosmickrisp/0006-polygon-point-general-production.patch"
 patch6_name=0006-polygon-point-general-production.patch
-patch6_sha256=ec7e7bacebfefb710aab76d698a9cb7f307e73a12820201e74ec4fafc449ca67
+patch6_sha256=7a1cf773b11ff401949d05f9ea44cf91afbfdbef45f45d89124488518f3dc832
 patch7="$project_dir/patches/kosmickrisp/0007-fill-mode-nonsolid-advertisement.patch"
 patch7_name=0007-fill-mode-nonsolid-advertisement.patch
-patch7_sha256=1f6bed2772794ad81cf884ec15e3efec361219b22876b26b6f1de081714f19a0
+patch7_sha256=8b248520c3b780cd283e47ecea9ef9f8365d56c80bf35f6f0314d4d317f5f180
 patch8="$project_dir/patches/kosmickrisp/0008-msaa-sampled-view-residency.patch"
 patch8_name=0008-msaa-sampled-view-residency.patch
-patch8_sha256=bf3b2b43a36cbb3a480e22712d83368708cb11621894140c5d365214bd76426d
-patch9="$project_dir/patches/kosmickrisp/0009-custom-border-family.patch"
-patch9_name=0009-custom-border-family.patch
-patch9_sha256=894e497e3590c61bd16bca1e636812222086edaeba1f149e893cf2b1bcb2b4e2
-patch10="$project_dir/patches/kosmickrisp/0010-geometry-shader-software-stage.patch"
-patch10_name=0010-geometry-shader-software-stage.patch
-patch10_sha256=21a872eafb6015899039b2a49f4e9918e3a95a2742d3c157c377cad53efa2672
-patch11="$project_dir/patches/kosmickrisp/0011-geometry-shader-advertisement.patch"
-patch11_name=0011-geometry-shader-advertisement.patch
-patch11_sha256=e526f90591e1321cc9af61460ffaf96b9d61ab0ae23301da7118ee6a2b318405
+patch8_sha256=43c0370e3731e91294473c3749abb7b437812648e77ced383b7cc4c9e8092879
+patch10="$project_dir/patches/kosmickrisp/0010-upstream-mr-44786-geometry-shader.patch"
+patch10_name=0010-upstream-mr-44786-geometry-shader.patch
+patch10_sha256=a1c3772d7b1b3fd57561f30f2c847ddda4c8229a7271b674577bf7349daefbef
 expected_changed_files='src/kosmickrisp/bridge/mtl_compiler.m
 src/kosmickrisp/bridge/mtl_encoder.h
 src/kosmickrisp/bridge/mtl_encoder.m
 src/kosmickrisp/bridge/mtl_types.h
+src/kosmickrisp/bridge/stubs/mtl_encoder.c
 src/kosmickrisp/bridge/vk_to_mtl_map.c
 src/kosmickrisp/compiler/msl_iomap.c
+src/kosmickrisp/libkk/kk_draws.cl
 src/kosmickrisp/libkk/kk_geometry.cl
 src/kosmickrisp/vulkan/kk_buffer.c
 src/kosmickrisp/vulkan/kk_cmd_buffer.c
 src/kosmickrisp/vulkan/kk_cmd_buffer.h
 src/kosmickrisp/vulkan/kk_cmd_draw.c
-src/kosmickrisp/vulkan/kk_descriptor_set.c
-src/kosmickrisp/vulkan/kk_descriptor_types.h
 src/kosmickrisp/vulkan/kk_device.c
 src/kosmickrisp/vulkan/kk_device_memory.c
 src/kosmickrisp/vulkan/kk_device_memory.h
 src/kosmickrisp/vulkan/kk_image.c
 src/kosmickrisp/vulkan/kk_image_view.c
-src/kosmickrisp/vulkan/kk_nir_lower_custom_border.c
 src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
 src/kosmickrisp/vulkan/kk_nir_polygon_point.c
 src/kosmickrisp/vulkan/kk_nir_polygon_point.h
 src/kosmickrisp/vulkan/kk_nir_polygon_point_test.c
 src/kosmickrisp/vulkan/kk_physical_device.c
 src/kosmickrisp/vulkan/kk_physical_device.h
-src/kosmickrisp/vulkan/kk_sampler.c
-src/kosmickrisp/vulkan/kk_sampler.h
 src/kosmickrisp/vulkan/kk_shader.c
 src/kosmickrisp/vulkan/kk_shader.h
-src/kosmickrisp/vulkan/meson.build'
+src/kosmickrisp/vulkan/meson.build
+src/poly/nir/poly_nir_lower_gs.c'
 toolchain_dir="$project_dir/build/toolchains/kosmickrisp-test"
 llvm_prefix=/opt/homebrew/opt/llvm
 spirv_tools_prefix=/opt/homebrew/opt/spirv-tools
@@ -96,7 +88,7 @@ checkout() {
 "$project_dir/scripts/build-vulkan-loader-host"
 "$project_dir/scripts/build-kosmickrisp-toolchain"
 checkout "$source_dir" https://gitlab.freedesktop.org/mesa/mesa.git "$mesa_revision"
-for patch_record in "$patch1|$patch1_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch9|$patch9_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256"; do
+for patch_record in "$patch1|$patch1_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256"; do
     patch_path=${patch_record%%|*}
     expected_sha256=${patch_record#*|}
     test -f "$patch_path" || { printf '%s\n' "missing KosmicKrisp patch: $patch_path" >&2; exit 1; }
@@ -127,7 +119,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
-for patch_path in "$patch1" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch9" "$patch10" "$patch11"; do
+for patch_path in "$patch1" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10"; do
     git -C "$build_source_dir" apply --check "$patch_path"
     git -C "$build_source_dir" apply "$patch_path"
 done
@@ -222,7 +214,7 @@ codesign --verify --strict "$final_driver"
 
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
-    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch9_name" "$patch10_name" "$patch11_name"
+    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name"
     printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"
     printf 'kosmickrisp_triangle_line_patch_sha256=%s\n' "$patch3_sha256"
     printf 'kosmickrisp_polygon_point_patch_sha256=%s\n' "$patch4_sha256"
@@ -230,9 +222,7 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_polygon_point_general_patch_sha256=%s\n' "$patch6_sha256"
     printf 'kosmickrisp_fill_mode_nonsolid_advertisement_patch_sha256=%s\n' "$patch7_sha256"
     printf 'kosmickrisp_msaa_sampled_view_residency_patch_sha256=%s\n' "$patch8_sha256"
-    printf 'kosmickrisp_custom_border_family_patch_sha256=%s\n' "$patch9_sha256"
-    printf 'kosmickrisp_geometry_shader_software_stage_patch_sha256=%s\n' "$patch10_sha256"
-    printf 'kosmickrisp_geometry_shader_advertisement_patch_sha256=%s\n' "$patch11_sha256"
+    printf 'kosmickrisp_geometry_shader_upstream_mr_44786_patch_sha256=%s\n' "$patch10_sha256"
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
     printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a

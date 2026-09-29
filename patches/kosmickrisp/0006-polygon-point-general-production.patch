@@ -1,4 +1,17 @@
+diff --git a/src/kosmickrisp/compiler/msl_iomap.c b/src/kosmickrisp/compiler/msl_iomap.c
+index f0134a41..ce94f816 100644
+--- a/src/kosmickrisp/compiler/msl_iomap.c
++++ b/src/kosmickrisp/compiler/msl_iomap.c
+@@ -70,6 +70,7 @@ static const struct {
+     */
+    [VARYING_SLOT_PRIMITIVE_ID] = {"kk_primitive_id", .user = true},
+    [VARYING_SLOT_FACE] = {"kk_polygon_face", .user = true},
++   [VARYING_SLOT_PNTC] = {"kk_point_center", .user = true},
+    [VARYING_SLOT_LAYER] = {"render_target_array_index"},
+    [VARYING_SLOT_VIEWPORT] = {"viewport_array_index"},
+    [VARYING_SLOT_CLIP_DIST0] = {"clip_0", .user = true, .scalarized = true},
 diff --git a/src/kosmickrisp/libkk/kk_geometry.cl b/src/kosmickrisp/libkk/kk_geometry.cl
+index b240bf2f..8e979904 100644
 --- a/src/kosmickrisp/libkk/kk_geometry.cl
 +++ b/src/kosmickrisp/libkk/kk_geometry.cl
 @@ -10,6 +10,54 @@
@@ -56,32 +69,22 @@ diff --git a/src/kosmickrisp/libkk/kk_geometry.cl b/src/kosmickrisp/libkk/kk_geo
  KERNEL(1024)
  libkk_prefix_sum_tess(global struct poly_tess_params *p)
  {
-diff --git a/src/kosmickrisp/compiler/msl_iomap.c b/src/kosmickrisp/compiler/msl_iomap.c
---- a/src/kosmickrisp/compiler/msl_iomap.c
-+++ b/src/kosmickrisp/compiler/msl_iomap.c
-@@ -69,6 +69,7 @@
-     */
-    [VARYING_SLOT_PRIMITIVE_ID] = {"kk_primitive_id", .user = true},
-    [VARYING_SLOT_FACE] = {"kk_polygon_face", .user = true},
-+   [VARYING_SLOT_PNTC] = {"kk_point_center", .user = true},
-    [VARYING_SLOT_LAYER] = {"render_target_array_index"},
-    [VARYING_SLOT_VIEWPORT] = {"viewport_array_index"},
-    [VARYING_SLOT_CLIP_DIST0] = {"clip_0", .user = true, .scalarized = true},
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index f995d5c7..83fe85da 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -173,10 +173,6 @@
-       struct kk_tess_info info;
+@@ -184,10 +184,6 @@ struct kk_graphics_state {
        enum mesa_prim prim;
     } tess;
--
+ 
 -   struct {
 -      uint32_t source_slots;
 -   } polygon_point;
- 
+-
     /* Needed by vk_command_buffer::dynamic_graphics_state */
     struct vk_vertex_input_state _dynamic_vi;
-@@ -330,11 +326,6 @@
+    struct vk_sample_locations_state _dynamic_sl;
+@@ -342,11 +338,6 @@ kk_compile_depth_stencil_state(struct kk_device *device,
                                 const struct vk_depth_stencil_state *ds,
                                 bool has_depth, bool has_stencil);
  
@@ -94,9 +97,10 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_
                                 const VkRenderingInfo *pRenderingInfo);
  
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 76c41f15..7848cb4c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -718,10 +718,26 @@
+@@ -790,10 +790,19 @@ kk_flush_vp_state(struct kk_cmd_buffer *cmd)
     for (uint32_t i = 0; i < dyn->vp.viewport_count; i++) {
        const VkViewport *vp = &dyn->vp.viewports[i];
  
@@ -105,13 +109,6 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
 -      viewports[i].width = vp->width;
 -      viewports[i].height = -vp->height;
 +      if (polygon_point) {
-+         /*
-+          * Logical POINT lowering already applied the application viewport.
-+          * Rasterize the 1px triangle surrogate through a full render-area
-+          * meta viewport so the square is not re-clipped by a narrow or
-+          * negative-height application viewport.  viewport_array_index still
-+          * selects the corresponding scissor entry.
-+          */
 +         viewports[i].originX = cmd->state.gfx.render.area.offset.x;
 +         viewports[i].originY =
 +            cmd->state.gfx.render.area.offset.y +
@@ -125,9 +122,9 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
 +         viewports[i].height = -vp->height;
 +      }
  
-       /*
-        * Polygon POINT lowering has already performed the Vulkan viewport
-@@ -1133,14 +1149,16 @@
+       if (polygon_point) {
+          viewports[i].znear = 0.0f;
+@@ -1197,14 +1206,16 @@ kk_upload_polygon_point_params(struct kk_cmd_buffer *cmd,
     const struct poly_gs_info *gsi = &vs->info.vs.polygon_point_gs;
  
     assert(vs->info.vs.polygon_point);
@@ -148,7 +145,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
     params.poly.count_buffer_stride = gsi->count_words * sizeof(uint32_t);
  
     if (!gsi->prefix_sum && params.poly.count_buffer_stride) {
-@@ -1149,7 +1167,8 @@
+@@ -1213,7 +1224,8 @@ kk_upload_polygon_point_params(struct kk_cmd_buffer *cmd,
           return false;
        memset(counts.cpu, 0, 16);
        params.poly.count_buffer = counts.gpu;
@@ -158,7 +155,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
        size_t size =
           params.poly.input_primitives * params.poly.count_buffer_stride;
        struct kk_ptr counts = kk_pool_alloc(cmd, size, 4);
-@@ -1159,7 +1178,7 @@
+@@ -1223,7 +1235,7 @@ kk_upload_polygon_point_params(struct kk_cmd_buffer *cmd,
        params.poly.count_buffer = counts.gpu;
     }
  
@@ -167,7 +164,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
         params.poly.draw.index_count) {
        struct kk_ptr indices =
           kk_pool_alloc(cmd, params.poly.draw.index_count * sizeof(uint32_t), 4);
-@@ -1173,10 +1192,12 @@
+@@ -1237,10 +1249,12 @@ kk_upload_polygon_point_params(struct kk_cmd_buffer *cmd,
      * Include the padding slots in private metadata so the raster-copy VS uses
      * the same source-slot address space as calc_unrolled_index_id().
      */
@@ -184,7 +181,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
  
     if (source_slots) {
        struct kk_ptr meta = kk_pool_alloc(
-@@ -1188,6 +1209,13 @@
+@@ -1252,6 +1266,13 @@ kk_upload_polygon_point_params(struct kk_cmd_buffer *cmd,
        params.backend_meta = meta.gpu;
     }
  
@@ -198,7 +195,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
     for (uint32_t i = 0; i < dyn->vp.viewport_count; ++i) {
        const VkViewport *vp = &dyn->vp.viewports[i];
        params.viewports[i] = (struct kk_polygon_point_viewport){
-@@ -1200,6 +1228,11 @@
+@@ -1264,6 +1285,11 @@ kk_upload_polygon_point_params(struct kk_cmd_buffer *cmd,
        };
     }
  
@@ -210,7 +207,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
     params.cull_mode = dyn->rs.cull_mode;
     params.front_face = dyn->rs.front_face;
     params.depth_clip_enable =
-@@ -1355,7 +1388,7 @@
+@@ -1422,7 +1448,7 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
        }
     }
  
@@ -219,7 +216,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
        switch (dyn->rs.polygon_mode) {
        case VK_POLYGON_MODE_FILL:
           mtl_set_triangle_fill_mode(enc, MTL_TRIANGLE_FILL_MODE_FILL);
-@@ -1366,7 +1399,7 @@
+@@ -1433,7 +1459,7 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
        case VK_POLYGON_MODE_POINT:
           assert(polygon_point &&
                  "POINT is only reachable through internal software lowering");
@@ -228,7 +225,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
           break;
        default:
           UNREACHABLE("Unsupported polygon mode");
-@@ -1388,16 +1421,22 @@
+@@ -1456,16 +1482,22 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
     }
  
     if (IS_DIRTY(RS_FRONT_FACE) || IS_DIRTY(TS_DOMAIN_ORIGIN) ||
@@ -260,7 +257,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
     }
  
     if (IS_DIRTY(RS_DEPTH_BIAS_FACTORS) || IS_DIRTY(RS_DEPTH_BIAS_ENABLE) ||
-@@ -1939,34 +1978,72 @@
+@@ -2094,23 +2126,59 @@ static bool
  kk_launch_polygon_point(struct kk_cmd_buffer *cmd,
                          const struct kk_draw_data *draw)
  {
@@ -314,7 +311,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
 +         args.index_buffer_range_el =
 +            draw->index.gpu.range / draw->index.el_size_B;
 +      }
- 
++
 +      libkk_point_setup_indirect_struct(cmd, kk_grid_1d(1), true, args);
 +      grid_vs = kk_grid_indirect(dispatches);
 +      grid_gs = kk_grid_indirect(dispatches + 3 * sizeof(uint32_t));
@@ -327,13 +324,13 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
 +      if (!primitive_count || !draw->grid.size.y)
 +         return true;
 +   }
-+
+ 
     /*
      * Reuse Mesa's normal software-GS execution order.  POINT always has a
-     * dynamic output count, so gs_count is mandatory: besides libpoly counts it
+@@ -2118,10 +2186,12 @@ kk_launch_polygon_point(struct kk_cmd_buffer *cmd,
      * writes the private per-source metadata and FRONT/BACK execution ranges.
     */
-    mtl_compute_encoder *compute = cs_get_compute(cmd, true);
+    mtl_compute_encoder *compute = cs_get_compute(cmd);
 -   struct mtl_size wg64 = {64, 1, 1};
 +   const struct mtl_size wg =
 +      kk_grid_is_indirect(draw->grid) ? (struct mtl_size){1, 1, 1}
@@ -345,7 +342,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
     kk_point_compute_barrier(compute);
  
     /*
-@@ -1975,7 +2052,7 @@
+@@ -2130,7 +2200,7 @@ kk_launch_polygon_point(struct kk_cmd_buffer *cmd,
      * our per-source polygon metadata and FRONT/BACK execution ranges.
      */
     mtl_compute_set_pipeline_state(compute, vs->pipeline.gfx.point_count);
@@ -354,7 +351,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
     kk_point_compute_barrier(compute);
  
     /*
-@@ -1987,76 +2064,29 @@
+@@ -2142,76 +2212,29 @@ kk_launch_polygon_point(struct kk_cmd_buffer *cmd,
     assert(vs->pipeline.gfx.point_pre);
  
     /*
@@ -399,14 +396,13 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
 -
 -   const uint32_t front_ref = dyn->ds.stencil.front.reference;
 -   const uint32_t back_ref = dyn->ds.stencil.back.reference;
--   /*
+    /*
 -    * Bounded/direct draws have a CPU-known source-slot bound, so materialize
 -    * them directly on the parent encoder in source order.  baseInstance is a
 -    * private FRONT/BACK selector consumed only by the raster-copy VS; exactly
 -    * one pass survives for an uncullled polygon.  This keeps the matching
 -    * folded depth/stencil state and dynamic reference on the parent encoder
 -    * without CPU readback or cross-polygon face grouping.
-+   /*
 +    * Source facing is encoded by the surrogate triangle winding, so one public
 +    * Metal draw can use Vulkan's original front/back stencil state and distinct
 +    * references without grouping or shader stencil emulation.
@@ -445,18 +441,12 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
     return true;
  }
  
-@@ -2219,17 +2249,6 @@
+@@ -2372,11 +2395,6 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
        struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
        const bool polygon_point = vs && vs->info.vs.polygon_point;
  
--      /*
--       * The currently-qualified POINT contract is direct/bounded.  Do not
--       * silently route GPU-indirect source counts through this path; Agent 4's
--       * general indirect stencil solution is the prerequisite for that.
--       */
 -      if (polygon_point && draw_data.grid.mode != KK_GRID_DIRECT) {
--         vk_command_buffer_set_error(&cmd->vk,
--                                     VK_ERROR_FEATURE_NOT_PRESENT);
+-         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_FEATURE_NOT_PRESENT);
 -         return;
 -      }
 -
@@ -464,22 +454,18 @@ diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cm
            !kk_upload_per_draw_data(cmd, data->upload_mask, i, &draw_data))
           return;
 diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.c b/src/kosmickrisp/vulkan/kk_nir_polygon_point.c
+index adf40666..04072b60 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_polygon_point.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_polygon_point.c
-@@ -1086,20 +1086,63 @@
+@@ -1086,20 +1086,63 @@ kk_pp_strip_raster_side_effects(nir_builder *b, nir_intrinsic_instr *intr,
     return true;
  }
  
--static bool
--kk_pp_bound_raster_candidates(nir_builder *b, nir_intrinsic_instr *intr,
--                              void *data)
 +static void
 +kk_pp_raster_candidate_ids(nir_builder *b, nir_def *surrogate_vertex_id,
 +                           nir_def **raw_candidate, nir_def **slot,
 +                           nir_def **output_id)
- {
--   if (intr->intrinsic != nir_intrinsic_store_output ||
--       nir_intrinsic_io_semantics(intr).location != VARYING_SLOT_POS)
++{
 +   nir_def *candidate = nir_udiv_imm(b, surrogate_vertex_id, 6);
 +   nir_def *dense_source =
 +      nir_udiv_imm(b, candidate, KK_POLYGON_POINT_SLOT_STRIDE);
@@ -512,18 +498,18 @@ diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.c b/src/kosmickrisp/vul
 +               *output_id);
 +}
 +
-+static bool
+ static bool
+-kk_pp_bound_raster_candidates(nir_builder *b, nir_intrinsic_instr *intr,
+-                              void *data)
 +kk_pp_remap_surrogate_vertex_id(nir_builder *b, nir_intrinsic_instr *intr,
 +                                void *data)
-+{
+ {
+-   if (intr->intrinsic != nir_intrinsic_store_output ||
+-       nir_intrinsic_io_semantics(intr).location != VARYING_SLOT_POS)
 +   if (intr->intrinsic != nir_intrinsic_load_vertex_id)
        return false;
  
     b->cursor = nir_before_instr(&intr->instr);
--
--   nir_def *raw = nir_load_vertex_id(b);
--   nir_def *slot = nir_udiv_imm(b, raw, KK_POLYGON_POINT_SLOT_STRIDE);
--   nir_def *output_id = nir_umod_imm(b, raw, KK_POLYGON_POINT_SLOT_STRIDE);
 +   nir_def *surrogate_vertex_id = nir_load_vertex_id(b);
 +   nir_def *raw_candidate, *slot, *output_id;
 +   kk_pp_raster_candidate_ids(b, surrogate_vertex_id, &raw_candidate, &slot,
@@ -533,13 +519,17 @@ diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.c b/src/kosmickrisp/vul
 +   return true;
 +}
  
+-   nir_def *raw = nir_load_vertex_id(b);
+-   nir_def *slot = nir_udiv_imm(b, raw, KK_POLYGON_POINT_SLOT_STRIDE);
+-   nir_def *output_id = nir_umod_imm(b, raw, KK_POLYGON_POINT_SLOT_STRIDE);
+-
 +static nir_def *
 +kk_pp_raster_meta_u32(nir_builder *b, nir_def *slot, uint32_t field_offset)
 +{
     nir_def *params = nir_load_geometry_param_buffer_poly(b);
     nir_def *meta_base_addr =
        nir_iadd_imm(b, params,
-@@ -1109,28 +1152,115 @@
+@@ -1109,28 +1152,115 @@ kk_pp_bound_raster_candidates(nir_builder *b, nir_intrinsic_instr *intr,
     nir_def *meta_stride =
        nir_imul_imm(b, nir_u2u64(b, slot),
                     sizeof(struct kk_point_polygon_backend_meta));
@@ -564,7 +554,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.c b/src/kosmickrisp/vul
 +      nir_iadd_imm(b, nir_iadd(b, meta_base, meta_stride), field_offset);
 +   return nir_load_global_constant(b, 1, 32, addr, .align_mul = 4);
 +}
- 
++
 +static nir_def *
 +kk_pp_pick_corner_component(nir_builder *b, nir_def *corner,
 +                            const float values[6])
@@ -600,7 +590,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.c b/src/kosmickrisp/vul
 +      b, slot,
 +      offsetof(struct kk_point_polygon_backend_meta, source_front_facing));
 +   nir_def *live = nir_ult(b, output_id, point_count);
-+
+ 
     nir_def *value = intr->src[0].ssa;
 +   struct kk_pp_builder ctx = {.b = b};
 +   nir_def *center_x, *center_y;
@@ -674,17 +664,17 @@ diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.c b/src/kosmickrisp/vul
     return true;
  }
  
-@@ -1152,10 +1282,15 @@
+@@ -1152,10 +1282,15 @@ kk_nir_polygon_point_lower(nir_shader *gs,
            KK_POLYGON_POINT_SLOT_STRIDE);
  
     NIR_PASS(_, lowered->gs_copy, nir_shader_intrinsics_pass,
 -            kk_pp_strip_raster_side_effects, nir_metadata_control_flow, NULL);
 +             kk_pp_strip_raster_side_effects, nir_metadata_control_flow, NULL);
++   NIR_PASS(_, lowered->gs_copy, nir_shader_intrinsics_pass,
++             kk_pp_remap_surrogate_vertex_id, nir_metadata_control_flow, NULL);
     NIR_PASS(_, lowered->gs_copy, nir_shader_intrinsics_pass,
 -            kk_pp_bound_raster_candidates, nir_metadata_control_flow, NULL);
 -   nir_validate_shader(lowered->gs_copy, "bounded POINT raster copy");
-+             kk_pp_remap_surrogate_vertex_id, nir_metadata_control_flow, NULL);
-+   NIR_PASS(_, lowered->gs_copy, nir_shader_intrinsics_pass,
 +             kk_pp_materialize_surrogate_position, nir_metadata_control_flow,
 +             NULL);
 +   nir_shader_gather_info(lowered->gs_copy,
@@ -694,9 +684,10 @@ diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.c b/src/kosmickrisp/vul
     return true;
  }
 diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.h b/src/kosmickrisp/vulkan/kk_nir_polygon_point.h
+index 279df37b..cbd91cad 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_polygon_point.h
 +++ b/src/kosmickrisp/vulkan/kk_nir_polygon_point.h
-@@ -43,6 +43,12 @@
+@@ -43,6 +43,12 @@ struct kk_polygon_point_params {
  
     struct kk_polygon_point_viewport viewports[KK_POLYGON_POINT_MAX_VIEWPORTS];
  
@@ -709,7 +700,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.h b/src/kosmickrisp/vul
     uint32_t cull_mode;
     uint32_t front_face;
     uint32_t depth_clip_enable;
-@@ -58,6 +64,12 @@
+@@ -58,6 +64,12 @@ struct kk_polygon_point_params {
  
     /* One private backend record per software source slot. */
     uint64_t backend_meta;
@@ -723,15 +714,17 @@ diff --git a/src/kosmickrisp/vulkan/kk_nir_polygon_point.h b/src/kosmickrisp/vul
  
  struct kk_polygon_point_key {
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 6fcf9cb5..d7668538 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -57,8 +57,25 @@
+@@ -58,8 +58,25 @@ kk_pipeline_uses_internal_polygon_point(
  
  static bool
  kk_lower_point_fragment_sysvals(nir_builder *b, nir_intrinsic_instr *intr,
 -                                void *data)
+-{
 +                                 void *data)
- {
++{
 +   if (intr->intrinsic == nir_intrinsic_load_point_coord) {
 +      b->cursor = nir_instr_remove(&intr->instr);
 +      nir_def *center =
@@ -752,7 +745,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shad
     gl_varying_slot slot;
     bool boolean = false;
  
-@@ -109,7 +126,8 @@
+@@ -110,7 +127,8 @@ kk_point_strip_final_clip_cull_outputs(nir_builder *b,
  
     const unsigned loc = nir_intrinsic_io_semantics(intr).location;
     if (loc != VARYING_SLOT_CLIP_DIST0 && loc != VARYING_SLOT_CLIP_DIST1 &&
@@ -762,7 +755,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shad
        return false;
  
     nir_instr_remove(&intr->instr);
-@@ -748,10 +766,6 @@
+@@ -943,10 +961,6 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
           mtl_release(pipe->gfx.point_pre);
        if (pipe->gfx.point_main)
           mtl_release(pipe->gfx.point_main);
@@ -773,7 +766,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shad
        pipe->gfx.render = NULL;
        pipe->gfx.ds_handle = NULL;
  
-@@ -1202,8 +1216,7 @@
+@@ -1418,8 +1432,7 @@ kk_point_nir_to_msl(struct kk_device *dev, nir_shader *nir, bool raster,
        nir->info.clip_distance_array_size = 0;
        nir->info.cull_distance_array_size = 0;
  
@@ -783,12 +776,10 @@ diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shad
        /*
         * POINT logical lowering already materializes z to Metal's [0, 1]
         * viewport convention after Vulkan clipping/bias/clamp.  Do not run the
-@@ -1393,20 +1406,6 @@
-    mtl_release(descriptor);
- 
+@@ -1614,20 +1627,6 @@ kk_compile_ds_state(struct kk_device *device, struct kk_shader_info *info)
     return state;
--}
--
+ }
+ 
 -static mtl_depth_stencil_state *
 -kk_compile_folded_point_ds_state(struct kk_device *device,
 -                                 const struct kk_shader_info *info,
@@ -801,10 +792,12 @@ diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shad
 -   memcpy(&folded.vs.stencil_front, selected, sizeof(folded.vs.stencil_front));
 -   memcpy(&folded.vs.stencil_back, selected, sizeof(folded.vs.stencil_back));
 -   return kk_compile_ds_state(device, &folded);
- }
- 
+-}
+-
  static void
-@@ -1451,16 +1450,6 @@
+ kk_gather_ds_info(const struct vk_depth_stencil_state *ds, bool has_depth,
+                   bool has_stencil, struct kk_shader_info *info)
+@@ -1670,16 +1669,6 @@ kk_compile_depth_stencil_state(struct kk_device *device,
     return kk_compile_ds_state(device, &info);
  }
  
@@ -821,7 +814,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shad
  /* Copies all msl shader data to the vertex and gathers information for pipeline
   * compilation. */
  static void
-@@ -1560,7 +1549,7 @@
+@@ -1777,7 +1766,7 @@ gather_graphics_pipeline_create_info(
     info->vs.topology =
        vk_primitive_topology_to_mtl_primitive_topology_class(topology);
     if (info->vs.polygon_point)
@@ -830,7 +823,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shad
  }
  
  static VkResult
-@@ -1663,15 +1652,8 @@
+@@ -1878,15 +1867,8 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
              pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
     }
  
@@ -848,9 +841,10 @@ diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shad
     if (vs->info.vs.view_mask) {
        uint32_t max_amplification = util_bitcount(vs->info.vs.view_mask);
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index 490e80bc..b6fcab6d 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -120,8 +120,6 @@
+@@ -122,8 +122,6 @@ struct kk_pipeline_handles {
           mtl_compute_pipeline_state *point_count;
           mtl_compute_pipeline_state *point_pre;
           mtl_compute_pipeline_state *point_main;
