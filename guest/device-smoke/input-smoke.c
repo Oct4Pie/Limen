@@ -52,13 +52,13 @@ static int open_named(struct device_state *states, size_t count) {
 }
 
 static void observe(struct device_state *state, const struct input_event *event) {
-    if (strcmp(state->name, "Asterion Keyboard") == 0 &&
+    if (strcmp(state->name, "Limen Keyboard") == 0 &&
         event->type == EV_KEY && event->code == KEY_A && event->value == 1) {
         state->expected = true;
-    } else if (strcmp(state->name, "Asterion Relative Pointer") == 0 &&
+    } else if (strcmp(state->name, "Limen Relative Pointer") == 0 &&
                event->type == EV_REL && event->code == REL_X && event->value == 17) {
         state->expected = true;
-    } else if (strcmp(state->name, "Asterion Gamepad") == 0 &&
+    } else if (strcmp(state->name, "Limen Gamepad") == 0 &&
                event->type == EV_ABS && event->code == ABS_X && event->value == 1234) {
         state->expected = true;
     }
@@ -66,9 +66,9 @@ static void observe(struct device_state *state, const struct input_event *event)
 
 int main(void) {
     struct device_state states[] = {
-        {.name = "Asterion Keyboard", .fd = -1, .expected = false},
-        {.name = "Asterion Relative Pointer", .fd = -1, .expected = false},
-        {.name = "Asterion Gamepad", .fd = -1, .expected = false},
+        {.name = "Limen Keyboard", .fd = -1, .expected = false},
+        {.name = "Limen Relative Pointer", .fd = -1, .expected = false},
+        {.name = "Limen Gamepad", .fd = -1, .expected = false},
     };
     const size_t count = sizeof(states) / sizeof(states[0]);
     if (open_named(states, count) != 0) {

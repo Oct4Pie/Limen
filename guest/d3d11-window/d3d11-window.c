@@ -19,6 +19,14 @@ static unsigned width = 640;
 static unsigned height = 360;
 static int running = 1;
 static int resize_pending;
+static int host_test;
+static int host_validation_active;
+static unsigned host_resize_events;
+static unsigned host_size1_width;
+static unsigned host_size1_height;
+static unsigned host_size2_width;
+static unsigned host_size2_height;
+static unsigned host_resize_toggle;
 
 enum { BENCHMARK_FRAMES = 600 };
 static uint64_t frame_times_ns[BENCHMARK_FRAMES];
@@ -43,6 +51,12 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             running = 0;
         else if (wparam == VK_SPACE)
             ++keys;
+        else if (host_test && wparam == 'R') {
+            if ((host_resize_toggle++ & 1u) == 0)
+                SetWindowPos(window, NULL, 0, 0, 800, 500, SWP_NOMOVE | SWP_NOZORDER);
+            else
+                SetWindowPos(window, NULL, 0, 0, 960, 540, SWP_NOMOVE | SWP_NOZORDER);
+        }
         return 0;
     case WM_SIZE:
         if (LOWORD(lparam) && HIWORD(lparam)) {
@@ -50,6 +64,16 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             height = HIWORD(lparam);
             resize_pending = 1;
             ++resizes;
+            if (host_validation_active) {
+                if (host_resize_events == 0) {
+                    host_size1_width = width;
+                    host_size1_height = height;
+                } else if (width != host_size1_width || height != host_size1_height) {
+                    host_size2_width = width;
+                    host_size2_height = height;
+                }
+                ++host_resize_events;
+            }
         }
         return 0;
     default:
@@ -87,6 +111,7 @@ int main(int argc, char **argv)
                     (argc == 2 && !strcmp(argv[1], "--self-test"));
     int benchmark = argc == 2 && !strcmp(argv[1], "--benchmark");
     unsigned frame_limit = benchmark ? BENCHMARK_FRAMES : 180;
+    host_test = argc == 2 && !strcmp(argv[1], "--host-test");
     unsigned start_keys;
     unsigned start_resizes;
     LARGE_INTEGER frequency = {0};
@@ -97,11 +122,11 @@ int main(int argc, char **argv)
     }
     cls.lpfnWndProc = window_proc;
     cls.hInstance = GetModuleHandleA(NULL);
-    cls.lpszClassName = "AsterionD3D11Window";
+    cls.lpszClassName = "LimenD3D11Window";
     cls.hCursor = LoadCursor(NULL, IDC_ARROW);
     if (!RegisterClassA(&cls))
         return 1;
-    window = CreateWindowA(cls.lpszClassName, "Asterion D3D11: Space changes color, Esc exits",
+    window = CreateWindowA(cls.lpszClassName, "Limen D3D11: Space changes color, Esc exits",
                            WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 640, 360,
                            NULL, NULL, cls.hInstance, NULL);
     if (!window)
@@ -125,6 +150,7 @@ int main(int argc, char **argv)
         goto out;
     start_keys = keys;
     start_resizes = resizes;
+    host_validation_active = host_test;
     if (wait_only) {
         D3D11_QUERY_DESC query_desc = {D3D11_QUERY_EVENT, 0};
         if (!check("CreateQuery", ID3D11Device_CreateQuery(device, &query_desc, &completion)))
@@ -242,6 +268,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "ASTERION_WINDOW_FAILED:events:frames=%u keys=%u resizes=%u\n", frames, keys, resizes);
         goto out;
     }
+    if (host_test && (frames < 180 || keys <= start_keys || host_resize_events < 2 ||
+                      !host_size2_width || !host_size2_height ||
+                      (host_size1_width == host_size2_width && host_size1_height == host_size2_height))) {
+        fprintf(stderr,
+                "ASTERION_WINDOW_FAILED:host-events:frames=%u keys=%u resizes=%u host_resizes=%u size1=%ux%u size2=%ux%u\n",
+                frames, keys, resizes, host_resize_events, host_size1_width, host_size1_height,
+                host_size2_width, host_size2_height);
+        goto out;
+    }
     if (benchmark) {
         unsigned frame;
         printf("ASTERION_WINDOW_BENCHMARK_BEGIN frames=%u width=%u height=%u feature=0x%04x\n",
@@ -256,6 +291,10 @@ int main(int argc, char **argv)
     } else {
         printf("ASTERION_WINDOW_OK:frames=%u keys=%u resizes=%u feature=0x%04x\n",
                frames, keys, resizes, (unsigned)feature);
+        if (host_test)
+            printf("ASTERION_WINDOW_HOST_INPUT_OK:frames=%u keys=%u host_resizes=%u size1=%ux%u size2=%ux%u\n",
+                   frames, keys, host_resize_events, host_size1_width, host_size1_height,
+                   host_size2_width, host_size2_height);
     }
     status = 0;
 out:

@@ -37,7 +37,7 @@ int main(void)
     unsigned y;
     int status = 1;
 
-    window = CreateWindowExA(0, "STATIC", "Asterion D3D9 Smoke",
+    window = CreateWindowExA(0, "STATIC", "Limen D3D9 Smoke",
                              WS_OVERLAPPED, 0, 0, 1, 1, NULL, NULL,
                              GetModuleHandleA(NULL), NULL);
     if (!window) {
