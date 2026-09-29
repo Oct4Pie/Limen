@@ -15,6 +15,9 @@
   </theme>
   <placement><policy>automatic</policy></placement>
   <resize><drawContents>yes</drawContents></resize>
+  <keyboard>
+    <keybind key="W-a"><action name="Execute" command="/usr/local/bin/limen-apps" /></keybind>
+  </keyboard>
   <mouse>
     <default />
     <context name="Frame">

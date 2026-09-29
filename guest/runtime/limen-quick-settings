@@ -13,7 +13,8 @@ import sys
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
 
 
 def command(*args: str) -> subprocess.CompletedProcess[str]:
@@ -32,21 +33,44 @@ def mixer_level() -> int | None:
 
 
 class QuickSettings(Gtk.Window):
-    def __init__(self) -> None:
-        super().__init__(title="Quick settings")
+    def __init__(self, standalone: bool = False) -> None:
+        super().__init__(title="Settings" if standalone else "Quick settings")
+        self.standalone = standalone
         screen = Gdk.Screen.get_default()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+            self.set_app_paintable(True)
         monitor = screen.get_primary_monitor()
         self.bounds = screen.get_monitor_geometry(monitor if monitor >= 0 else 0)
         self.compact = self.bounds.height <= 500
         self.set_name("limen-quick-settings")
-        self.set_decorated(False)
-        self.set_resizable(False)
-        self.set_keep_above(True)
-        self.set_skip_taskbar_hint(True)
-        self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
-        self.set_default_size(min(340, self.bounds.width - 24), -1)
+        self.set_decorated(standalone)
+        self.set_resizable(standalone)
+        self.set_keep_above(not standalone)
+        self.set_skip_taskbar_hint(not standalone)
+        if standalone:
+            self.set_position(Gtk.WindowPosition.CENTER)
+        else:
+            self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        self.wayland = os.environ.get("XDG_SESSION_TYPE") == "wayland"
+        if self.wayland and not standalone:
+            GtkLayerShell.init_for_window(self)
+            GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+            GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
+            GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.RIGHT, True)
+            GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, 42)
+            GtkLayerShell.set_margin(self, GtkLayerShell.Edge.RIGHT, 12)
+            GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
+            GtkLayerShell.set_exclusive_zone(self, 0)
+        if standalone:
+            self.set_default_size(min(620, self.bounds.width - 40),
+                                  min(550, self.bounds.height - 80))
+        else:
+            self.set_default_size(min(360, self.bounds.width - 24), -1)
         self.connect("key-press-event", self.on_key)
-        self.connect("focus-out-event", self.on_focus_out)
+        if not standalone:
+            self.connect("focus-out-event", self.on_focus_out)
         self.connect("destroy", Gtk.main_quit)
         self.volume_timeout = 0
         self.brightness_timeout = 0
@@ -54,12 +78,22 @@ class QuickSettings(Gtk.Window):
 
         css = Gtk.CssProvider()
         css.load_from_data(b"""
-            #limen-quick-settings { background: #202733; border: 1px solid #465365;
-                                    border-radius: 12px; }
-            #limen-quick-settings label { color: #edf3fa; }
-            #limen-quick-settings .secondary { color: #acb9c8; }
-            #limen-quick-settings button { border-radius: 7px; }
+            #limen-quick-settings { background: #172234; border: 1px solid #405875;
+                                    border-radius: 14px; }
+            #limen-quick-settings label { color: #f0f4fa; }
+            #limen-quick-settings .title { font-size: 18px; font-weight: bold; }
+            #limen-quick-settings .section-title { font-size: 12px; font-weight: bold; }
+            #limen-quick-settings .secondary { color: #aebfd2; font-size: 11px; }
+            #limen-quick-settings button { background: #2b3d54; color: #edf3fb;
+                                            border: 0; border-radius: 8px; padding: 7px 11px; }
+            #limen-quick-settings button:hover { background: #385574; }
+            #limen-quick-settings button.destructive-action { background: #723d4b; }
+            #limen-quick-settings scale trough { background: #394a60;
+                                                   border-radius: 6px; min-height: 6px; }
+            #limen-quick-settings scale highlight { background: #55a9e9;
+                                                     border-radius: 6px; }
             #limen-quick-settings.compact button { padding: 3px 8px; }
+            #limen-quick-settings.standalone { border-radius: 0; }
         """)
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -67,13 +101,15 @@ class QuickSettings(Gtk.Window):
 
         if self.compact:
             self.get_style_context().add_class("compact")
+        if standalone:
+            self.get_style_context().add_class("standalone")
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
                         spacing=8 if self.compact else 12)
         outer.set_border_width(12 if self.compact else 18)
         self.add(outer)
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         outer.pack_start(header, False, False, 0)
-        heading = Gtk.Label(label="Quick settings", xalign=0)
+        heading = Gtk.Label(label="Settings" if standalone else "Quick settings", xalign=0)
         heading.get_style_context().add_class("title")
         header.pack_start(heading, True, True, 0)
         close = Gtk.Button(label="Close")
@@ -122,7 +158,9 @@ class QuickSettings(Gtk.Window):
         body.pack_start(self.network_info, False, False, 0)
 
         body.pack_start(Gtk.Separator(), False, False, 0)
-        body.pack_start(Gtk.Label(label="Sound", xalign=0), False, False, 0)
+        sound_title = Gtk.Label(label="Sound", xalign=0)
+        sound_title.get_style_context().add_class("section-title")
+        body.pack_start(sound_title, False, False, 0)
         sound = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         body.pack_start(sound, False, False, 0)
         self.volume_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
@@ -149,19 +187,21 @@ class QuickSettings(Gtk.Window):
             body.pack_start(missing, False, False, 0)
 
         body.pack_start(Gtk.Separator(), False, False, 0)
-        body.pack_start(Gtk.Label(label="Brightness", xalign=0), False, False, 0)
+        brightness_title = Gtk.Label(label="Brightness", xalign=0)
+        brightness_title.get_style_context().add_class("section-title")
+        body.pack_start(brightness_title, False, False, 0)
         self.brightness_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 20, 100, 1)
         self.brightness_scale.set_digits(0)
         self.brightness_scale.set_value_pos(Gtk.PositionType.RIGHT)
         body.pack_start(self.brightness_scale, False, False, 0)
         dimmer = command("/usr/local/bin/limen-display-dimmer", "--get")
-        available = dimmer.returncode == 0 and Gdk.Screen.get_default().is_composited()
+        available = dimmer.returncode == 0
         self.brightness_scale.set_sensitive(available)
         self.brightness_scale.set_value(int(dimmer.stdout.strip()) if available else 100)
         self.brightness_scale.connect("value-changed", self.brightness_changed)
 
         body.pack_start(Gtk.Separator(), False, False, 0)
-        power = Gtk.Button(label="Shut down Limen…")
+        power = Gtk.Button(label="Power off…")
         power.connect("clicked", self.confirm_shutdown)
         body.pack_start(power, False, False, 0)
         self.power_button = power
@@ -264,20 +304,23 @@ def main() -> None:
         dialog.run()
         dialog.destroy()
         return
-    if len(sys.argv) != 1:
-        raise SystemExit("usage: limen-quick-settings [--error|--info TITLE MESSAGE]")
+    if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] != "--window"):
+        raise SystemExit("usage: limen-quick-settings [--window|--error|--info TITLE MESSAGE]")
+    standalone = len(sys.argv) == 2
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/limen-{os.getuid()}"))
     runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (runtime / "limen-quick-settings.lock").open("w", encoding="ascii") as lock:
+    lock_name = "limen-settings-window.lock" if standalone else "limen-quick-settings.lock"
+    with (runtime / lock_name).open("w", encoding="ascii") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        window = QuickSettings()
+        window = QuickSettings(standalone=standalone)
         window.show_all()
         bounds = window.bounds
-        window.move(bounds.x + bounds.width - window.get_allocated_width() - 12,
-                    bounds.y + (30 if window.compact else 42))
+        if not window.wayland and not standalone:
+            window.move(bounds.x + bounds.width - window.get_allocated_width() - 12,
+                        bounds.y + (30 if window.compact else 42))
         window.present()
         Gtk.main()
 

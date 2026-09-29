@@ -3,7 +3,7 @@ Type=Application
 Version=1.0
 Name=Downloads
 Comment=Open downloaded games, installers, and archives
-Exec=/usr/bin/pcmanfm /home/limen/Downloads
+Exec=/usr/bin/pcmanfm-qt --profile=limen /home/limen/Downloads
 Icon=folder-download
 Terminal=false
 Categories=System;FileTools;FileManager;

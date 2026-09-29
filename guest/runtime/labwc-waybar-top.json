@@ -5,23 +5,33 @@
   "height": 34,
   "exclusive": false,
   "modules-left": ["custom/menu", "wlr/taskbar"],
-  "modules-right": ["custom/network", "custom/volume", "clock", "custom/settings"],
+  "modules-center": ["clock"],
+  "modules-right": ["image#network", "image#volume", "image#settings"],
   "custom/menu": {
-    "format": "Limen",
-    "on-click": "/usr/local/bin/limen-quick-settings"
+    "format": "Apps",
+    "on-click": "/usr/local/bin/limen-apps"
   },
-  "custom/network": {
-    "exec": "/usr/local/bin/asterion-status network | tail -1",
+  "image#network": {
+    "exec": "/usr/local/bin/asterion-status network | head -1",
+    "size": 18,
     "interval": 3,
-    "on-click": "/usr/local/bin/limen-quick-settings"
+    "on-click": "/usr/local/bin/limen-quick-settings",
+    "tooltip": false
   },
-  "custom/volume": {
-    "exec": "/usr/local/bin/asterion-status volume | tail -1",
+  "image#volume": {
+    "exec": "/usr/local/bin/asterion-status volume | head -1",
+    "size": 18,
     "interval": 2,
     "on-click": "/usr/local/bin/limen-quick-settings",
     "on-scroll-up": "/usr/local/bin/asterion-status volume-up",
-    "on-scroll-down": "/usr/local/bin/asterion-status volume-down"
+    "on-scroll-down": "/usr/local/bin/asterion-status volume-down",
+    "tooltip": false
   },
-  "clock": { "format": "{:%a %H:%M}" },
-  "custom/settings": { "format": "⚙", "on-click": "/usr/local/bin/limen-quick-settings" }
+  "clock": { "format": "{:%a %d %b  ·  %H:%M}" },
+  "image#settings": {
+    "path": "/usr/share/icons/Papirus/24x24/apps/preferences-system.svg",
+    "size": 19,
+    "on-click": "/usr/local/bin/limen-quick-settings",
+    "tooltip": false
+  }
 }

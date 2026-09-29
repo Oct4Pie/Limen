@@ -2,7 +2,7 @@
 Name=Steam
 Comment=Sign in, download games, and select Limen Proton
 Exec=/usr/local/bin/asterion-steam
-Icon=steam
+Icon=/usr/share/icons/Papirus/48x48/apps/steam.svg
 Terminal=false
 Type=Application
 Categories=Game;Network;

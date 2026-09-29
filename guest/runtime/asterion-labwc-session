@@ -29,7 +29,7 @@ if test -z "${DBUS_SESSION_BUS_ADDRESS:-}" && test "${ASTERION_DESKTOP_DBUS:-0}"
 fi
 
 . /usr/local/lib/asterion/graphics-profile-env
-mkdir -p "$XDG_CACHE_HOME/asterion/log" "$HOME/Downloads" "$HOME/Shared"
+mkdir -p "$XDG_CACHE_HOME/asterion/log" "$HOME/Desktop" "$HOME/Downloads" "$HOME/Shared"
 log="$XDG_CACHE_HOME/asterion/log/labwc.log"
 shutdown_request="$XDG_RUNTIME_DIR/limen-desktop.shutdown"
 rm -f "$shutdown_request" "$XDG_RUNTIME_DIR/asterion-desktop.ready"

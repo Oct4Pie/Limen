@@ -17,10 +17,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     dbus-x11=1.16.2-2 \
     file=1:5.46-5 \
     firefox-esr=140.16.0esr-1~deb13u1 \
+    gvfs=1.57.2-2+deb13u1 \
     iproute2=6.15.0-1 \
     iputils-ping=3:20240905-3 \
     kmod=34.2-2 \
     libasound2t64=1.2.14-1+deb13u1 \
+    libavcodec61=7:7.1.5-0+deb13u1 \
     libdrm2=2.4.124-2 \
     libegl1=1.7.0-1+b2 \
     libegl-mesa0=26.1.2-1~bpo13+1 \
@@ -66,6 +68,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openbox=3.6.1-12+b2 \
     papirus-icon-theme=20250501-1 \
     pcmanfm=1.4.0-1 \
+    pcmanfm-qt=2.1.0-2 \
+    qt6-wayland=6.8.2-4 \
     picom=12.5-1 \
     plank=0.11.89-6+b1 \
     desktop-file-utils=0.28-1 \
@@ -91,6 +95,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-cairo=1.27.0-2 \
     python3-gi-cairo=3.50.0-4+b1 \
     gir1.2-gtk-3.0=3.24.49-3 \
+    gir1.2-gtklayershell-0.1=0.9.0-2 \
     && sed -i 's/^# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen \
     && locale-gen \
     && apt-get clean \

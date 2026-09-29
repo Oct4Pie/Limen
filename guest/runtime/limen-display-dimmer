@@ -15,8 +15,9 @@ import gi
 
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
 gi.require_foreign("cairo")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
 
 
 MIN_LEVEL = 20
@@ -52,6 +53,15 @@ class Dimmer:
         self.window.set_focus_on_map(False)
         self.window.set_skip_taskbar_hint(True)
         self.window.set_keep_above(True)
+        self.wayland = os.environ.get("XDG_SESSION_TYPE") == "wayland"
+        if self.wayland:
+            GtkLayerShell.init_for_window(self.window)
+            GtkLayerShell.set_layer(self.window, GtkLayerShell.Layer.OVERLAY)
+            for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.RIGHT,
+                         GtkLayerShell.Edge.BOTTOM, GtkLayerShell.Edge.LEFT):
+                GtkLayerShell.set_anchor(self.window, edge, True)
+            GtkLayerShell.set_keyboard_mode(self.window, GtkLayerShell.KeyboardMode.NONE)
+            GtkLayerShell.set_exclusive_zone(self.window, 0)
         visual = self.screen.get_rgba_visual()
         if visual is None:
             raise OSError("The guest display cannot blend a brightness overlay")
@@ -90,6 +100,9 @@ class Dimmer:
         return True
 
     def on_screen_changed(self, *_args: object) -> None:
+        if self.wayland:
+            self.window.queue_draw()
+            return
         width, height = self.screen.get_width(), self.screen.get_height()
         self.window.move(0, 0)
         self.window.resize(width, height)
@@ -113,7 +126,9 @@ class Dimmer:
                     response = f"OK {self.level}\n"
                 elif message.startswith("SET "):
                     level = int(message[4:])
-                    if not MIN_LEVEL <= level <= MAX_LEVEL or not self.screen.is_composited():
+                    if not MIN_LEVEL <= level <= MAX_LEVEL or (
+                        not self.wayland and not self.screen.is_composited()
+                    ):
                         response = "ERR unavailable\n"
                     else:
                         self.level = level

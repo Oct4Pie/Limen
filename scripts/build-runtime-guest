@@ -464,6 +464,8 @@ write_runtime_manifest() {
         /usr/local/bin/asterion-desktop-setup \
         /usr/local/bin/asterion-status \
         /usr/local/bin/limen-quick-settings \
+        /usr/local/bin/limen-apps \
+        /etc/xdg/pcmanfm-qt/limen/settings.conf \
         /usr/local/bin/limen-shutdown \
         /usr/local/bin/limen-display-dimmer \
         /usr/local/bin/asterion-display-follow \
@@ -545,6 +547,8 @@ install -m 0755 "$project_dir/guest/runtime/asterion-status" \
     "$stage/usr/local/bin/asterion-status"
 install -m 0755 "$project_dir/guest/runtime/limen-quick-settings" \
     "$stage/usr/local/bin/limen-quick-settings"
+install -m 0755 "$project_dir/guest/runtime/limen-apps" \
+    "$stage/usr/local/bin/limen-apps"
 install -m 0755 "$project_dir/guest/runtime/limen-shutdown" \
     "$stage/usr/local/bin/limen-shutdown"
 install -m 0755 "$project_dir/guest/runtime/limen-display-dimmer" \
@@ -571,6 +575,9 @@ install -m 0755 "$project_dir/guest/runtime/asterion-terminal" \
     "$stage/usr/local/bin/asterion-terminal"
 install -m 0644 "$project_dir/guest/runtime/pcmanfm-desktop.conf" \
     "$stage/etc/skel/.config/pcmanfm/asterion/desktop-items-0.conf"
+install -d "$stage/etc/xdg/pcmanfm-qt/limen"
+install -m 0644 "$project_dir/guest/runtime/pcmanfm-qt-settings.conf" \
+    "$stage/etc/xdg/pcmanfm-qt/limen/settings.conf"
 install -d "$stage/etc/xdg/labwc" "$stage/etc/xdg/waybar"
 install -m 0644 "$project_dir/guest/runtime/labwc-rc.xml" \
     "$stage/etc/xdg/labwc/rc.xml"
@@ -599,6 +606,8 @@ install -m 0644 "$project_dir/guest/runtime/asterion-exe.desktop" \
     "$stage/usr/share/applications/asterion-exe.desktop"
 install -m 0644 "$project_dir/guest/runtime/asterion-terminal.desktop" \
     "$stage/usr/share/applications/asterion-terminal.desktop"
+install -m 0644 "$project_dir/guest/runtime/limen-settings.desktop" \
+    "$stage/usr/share/applications/limen-settings.desktop"
 # Debian's own pcmanfm.desktop names an icon Adwaita no longer ships as a
 # full-colour variant, so the panel drew a generic placeholder. Ship our own
 # entry naming the symbolic icon that exists.
@@ -823,6 +832,8 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/asterion-desktop-setup" \
         "$project_dir/guest/runtime/asterion-status" \
         "$project_dir/guest/runtime/limen-quick-settings" \
+        "$project_dir/guest/runtime/limen-apps" \
+        "$project_dir/guest/runtime/limen-settings.desktop" \
         "$project_dir/guest/runtime/limen-shutdown" \
         "$project_dir/guest/runtime/limen-display-dimmer" \
         "$project_dir/guest/runtime/openbox-themerc" \
@@ -836,6 +847,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/asterion-steam" \
         "$project_dir/guest/runtime/asterion-terminal" \
         "$project_dir/guest/runtime/pcmanfm-desktop.conf" \
+        "$project_dir/guest/runtime/pcmanfm-qt-settings.conf" \
         "$project_dir/guest/runtime/picom.conf" \
         "$project_dir/guest/runtime/tint2rc" \
         "$project_dir/guest/runtime/openbox-menu.xml"
