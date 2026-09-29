@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+    <autoEnableOutputs>yes</autoEnableOutputs>
+    <reuseOutputMode>yes</reuseOutputMode>
+    <xwaylandPersistence>yes</xwaylandPersistence>
+  </core>
+  <theme>
+    <name>Limen</name>
+    <titlebar>
+      <layout>icon:iconify,max,close</layout>
+      <showTitle>no</showTitle>
+    </titlebar>
+  </theme>
+  <placement><policy>automatic</policy></placement>
+  <resize><drawContents>yes</drawContents></resize>
+  <mouse>
+    <default />
+    <context name="Frame">
+      <mousebind button="A-Left" action="Drag"><action name="Move" /></mousebind>
+      <mousebind button="A-Right" action="Drag"><action name="Resize" /></mousebind>
+    </context>
+  </mouse>
+</labwc_config>

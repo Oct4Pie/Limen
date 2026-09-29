@@ -555,6 +555,8 @@ install -m 0755 "$project_dir/guest/runtime/proton-run" \
     "$stage/usr/local/bin/proton-run"
 install -m 0755 "$project_dir/guest/runtime/asterion-desktop-session" \
     "$stage/usr/local/bin/asterion-desktop-session"
+install -m 0755 "$project_dir/guest/runtime/asterion-labwc-session" \
+    "$stage/usr/local/bin/asterion-labwc-session"
 install -m 0755 "$project_dir/guest/runtime/asterion-desktop-setup" \
     "$stage/usr/local/bin/asterion-desktop-setup"
 install -m 0755 "$project_dir/guest/runtime/asterion-display-follow" \
@@ -567,6 +569,19 @@ install -m 0755 "$project_dir/guest/runtime/asterion-terminal" \
     "$stage/usr/local/bin/asterion-terminal"
 install -m 0644 "$project_dir/guest/runtime/pcmanfm-desktop.conf" \
     "$stage/etc/skel/.config/pcmanfm/asterion/desktop-items-0.conf"
+install -d "$stage/etc/xdg/labwc" "$stage/etc/xdg/waybar"
+install -m 0644 "$project_dir/guest/runtime/labwc-rc.xml" \
+    "$stage/etc/xdg/labwc/rc.xml"
+install -m 0644 "$project_dir/guest/runtime/labwc-menu.xml" \
+    "$stage/etc/xdg/labwc/menu.xml"
+install -m 0755 "$project_dir/guest/runtime/labwc-autostart" \
+    "$stage/etc/xdg/labwc/autostart"
+install -m 0644 "$project_dir/guest/runtime/labwc-waybar-top.json" \
+    "$stage/etc/xdg/waybar/limen-top.json"
+install -m 0644 "$project_dir/guest/runtime/labwc-waybar-dock.json" \
+    "$stage/etc/xdg/waybar/limen-dock.json"
+install -m 0644 "$project_dir/guest/runtime/labwc-waybar.css" \
+    "$stage/etc/xdg/waybar/limen.css"
 
 # Desktop launch path: an app menu, panel launchers, and the association that
 # makes a downloaded .exe open with Proton instead of doing nothing.
@@ -796,6 +811,13 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/asterion-runtime-init" \
         "$project_dir/guest/runtime/asterion-agent-service" \
         "$project_dir/guest/runtime/asterion-desktop-session" \
+        "$project_dir/guest/runtime/asterion-labwc-session" \
+        "$project_dir/guest/runtime/labwc-autostart" \
+        "$project_dir/guest/runtime/labwc-rc.xml" \
+        "$project_dir/guest/runtime/labwc-menu.xml" \
+        "$project_dir/guest/runtime/labwc-waybar-top.json" \
+        "$project_dir/guest/runtime/labwc-waybar-dock.json" \
+        "$project_dir/guest/runtime/labwc-waybar.css" \
         "$project_dir/guest/runtime/asterion-desktop-setup" \
         "$project_dir/guest/runtime/asterion-status" \
         "$project_dir/guest/runtime/limen-quick-settings" \

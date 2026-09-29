@@ -1,0 +1,27 @@
+{
+  "name": "limen-top",
+  "layer": "bottom",
+  "position": "top",
+  "height": 34,
+  "exclusive": false,
+  "modules-left": ["custom/menu", "wlr/taskbar"],
+  "modules-right": ["custom/network", "custom/volume", "clock", "custom/settings"],
+  "custom/menu": {
+    "format": "Limen",
+    "on-click": "/usr/local/bin/limen-quick-settings"
+  },
+  "custom/network": {
+    "exec": "/usr/local/bin/asterion-status network | tail -1",
+    "interval": 3,
+    "on-click": "/usr/local/bin/limen-quick-settings"
+  },
+  "custom/volume": {
+    "exec": "/usr/local/bin/asterion-status volume | tail -1",
+    "interval": 2,
+    "on-click": "/usr/local/bin/limen-quick-settings",
+    "on-scroll-up": "/usr/local/bin/asterion-status volume-up",
+    "on-scroll-down": "/usr/local/bin/asterion-status volume-down"
+  },
+  "clock": { "format": "{:%a %H:%M}" },
+  "custom/settings": { "format": "⚙", "on-click": "/usr/local/bin/limen-quick-settings" }
+}

@@ -19,7 +19,12 @@ const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024;
 fn clipboard_command(output: bool) -> Command {
     let mut command = Command::new("timeout");
     command.args(["-k", "1", "2", "su", "-s", "/bin/sh", "limen", "-c"]);
-    command.arg(if output {
+    let wayland = Path::new("/run/user/1000/wayland-0").exists();
+    command.arg(if wayland && output {
+        "XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 wl-paste --no-newline"
+    } else if wayland {
+        "XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 wl-copy"
+    } else if output {
         "DISPLAY=:99 xclip -selection clipboard -o -t UTF8_STRING"
     } else {
         "DISPLAY=:99 xclip -selection clipboard -i -t UTF8_STRING"

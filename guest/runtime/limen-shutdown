@@ -4,4 +4,7 @@ set -eu
 runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 test -d "$runtime_dir"
 touch "$runtime_dir/limen-desktop.shutdown"
+if test "${XDG_SESSION_TYPE:-}" = wayland; then
+    exec labwc -e
+fi
 exec openbox --exit

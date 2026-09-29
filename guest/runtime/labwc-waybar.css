@@ -1,0 +1,8 @@
+* { border: 0; border-radius: 0; font-family: "DejaVu Sans"; font-size: 12px; }
+window#waybar { background: rgba(26, 30, 38, 0.94); color: #e7edf4; }
+#custom-menu, #custom-settings, #clock, #custom-network, #custom-volume { padding: 0 11px; }
+#custom-menu { font-weight: bold; }
+#taskbar button { color: #e7edf4; padding: 0 8px; }
+#taskbar button.active { background: #35445a; }
+window#waybar.limen-dock { background: rgba(26, 30, 38, 0.88); }
+#custom-steam, #custom-browser, #custom-files, #custom-terminal { padding: 0 18px; }

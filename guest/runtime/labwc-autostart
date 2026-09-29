@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+
+log_dir="${XDG_CACHE_HOME:-$HOME/.cache}/asterion/log"
+mkdir -p "$log_dir"
+swaybg -i /usr/share/backgrounds/asterion/asterion-wallpaper.png -m fill \
+    > "$log_dir/swaybg.log" 2>&1 &
+background_pid=$!
+waybar -c /etc/xdg/waybar/limen-top.json -s /etc/xdg/waybar/limen.css \
+    > "$log_dir/waybar-top.log" 2>&1 &
+top_pid=$!
+waybar -c /etc/xdg/waybar/limen-dock.json -s /etc/xdg/waybar/limen.css \
+    > "$log_dir/waybar-dock.log" 2>&1 &
+dock_pid=$!
+
+if test "${ASTERION_DESKTOP_SCALE:-1}" = 2; then
+    wlr-randr | awk '/^[^[:space:]]/ { print $1 }' | while IFS= read -r output; do
+        wlr-randr --output "$output" --scale 2 || exit 1
+    done
+fi
+
+ready=0
+for _attempt in $(seq 1 50); do
+    if wlr-randr 2>/dev/null | grep -q '^[^[:space:]]' &&
+       kill -0 "$background_pid" "$top_pid" "$dock_pid" 2>/dev/null; then
+        ready=1
+        break
+    fi
+    sleep 0.1
+done
+if test "$ready" != 1; then
+    echo ASTERION_DESKTOP_FAILED:labwc-components >&2
+    labwc -e
+    exit 1
+fi
+printf '%s\n' ready > "$XDG_RUNTIME_DIR/asterion-desktop.ready"
+wlr-randr > "$log_dir/display-wayland.log" 2>&1
+printf 'ASTERION_DESKTOP_READY:labwc,xwayland,waybar,swaybg\n'
+
+if grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
+    foot --title='Limen Linux Test' /bin/sh -c '
+        count=0
+        while test "$count" -lt 50; do
+            printf "\rLimen Wayland test %02d" "$count"
+            count=$((count + 1))
+            sleep 0.1
+        done
+        sleep 2
+    ' \
+        > "$log_dir/foot-smoke.log" 2>&1 &
+fi
+if grep -qw asterion.launch_steam=1 /proc/cmdline; then
+    /usr/local/bin/asterion-steam > "$log_dir/steam-autostart.log" 2>&1 &
+fi
+if grep -qw asterion.linux_browser=1 /proc/cmdline; then
+    firefox-esr --no-remote https://example.com > "$log_dir/firefox-autostart.log" 2>&1 &
+fi

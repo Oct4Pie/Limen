@@ -55,6 +55,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libusb-1.0-0=2:1.0.28-1 \
     libvulkan1=1.4.309.0-1 \
     mesa-vulkan-drivers=26.1.2-1~bpo13+1 \
+    labwc=0.8.3-1 \
+    xwayland=2:24.1.6-1 \
+    seatd=0.9.1-1 \
+    waybar=0.12.0-1 \
+    wlr-randr=0.4.1-1 \
+    swaybg=1.2.1-1+b1 \
+    foot=1.21.0-2 \
+    wl-clipboard=2.2.1-2 \
     openbox=3.6.1-12+b2 \
     papirus-icon-theme=20250501-1 \
     pcmanfm=1.4.0-1 \

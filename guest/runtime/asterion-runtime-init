@@ -83,6 +83,7 @@ prepare_desktop_devices() {
         mkdir -p /run/udev
         /usr/lib/systemd/systemd-udevd --daemon || true
         /usr/bin/udevadm trigger --subsystem-match=input --action=add || true
+        /usr/bin/udevadm trigger --subsystem-match=drm --action=add || true
         /usr/bin/udevadm trigger --subsystem-match=sound --action=add || true
         /usr/bin/udevadm settle --timeout=3 || true
     fi
@@ -310,7 +311,12 @@ if grep -qw asterion.internet_smoke=1 /proc/cmdline; then
     exit 1
 fi
 if grep -qw asterion.linux_shell=1 /proc/cmdline; then
-    export DISPLAY=:99
+    desktop_backend=$(kernel_parameter asterion.desktop || printf '%s' x11)
+    case "$desktop_backend" in
+        x11|labwc) ;;
+        *) echo "ASTERION_LINUX_SHELL_FAILED:unsupported-desktop:$desktop_backend"; /bin/busybox poweroff -f; exit 1 ;;
+    esac
+    if test "$desktop_backend" = x11; then export DISPLAY=:99; else unset DISPLAY; fi
     export TERM=xterm-256color
     graphics_profile=$(kernel_parameter asterion.graphics_profile || true)
     : "${graphics_profile:=opengl-virgl}"
@@ -336,36 +342,56 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     prepare_desktop_devices
     prepare_desktop_services || true
     prepare_internet || true
-    Xorg :99 -config "$ASTERION_XORG_CONFIG" \
-        -ac -nolisten tcp -noreset -novtswitch > /var/log/asterion/xorg.log 2>&1 &
-    display_pid=$!
-
-    display_ready=0
-    for _attempt in $(seq 1 30); do
-        if timeout -k 1 1 xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
-            display_ready=1
-            break
+    display_pid=
+    seatd_pid=
+    if test "$desktop_backend" = x11; then
+        Xorg :99 -config "$ASTERION_XORG_CONFIG" \
+            -ac -nolisten tcp -noreset -novtswitch > /var/log/asterion/xorg.log 2>&1 &
+        display_pid=$!
+        display_ready=0
+        for _attempt in $(seq 1 30); do
+            if timeout -k 1 1 xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+                display_ready=1
+                break
+            fi
+            sleep 0.1
+        done
+        if test "$display_ready" != 1; then
+            cat /var/log/asterion/xorg.log
+            echo ASTERION_LINUX_SHELL_FAILED:display-unavailable
+            sync
+            /bin/busybox poweroff -f
+            exit 1
         fi
-        sleep 0.1
-    done
-    if test "$display_ready" != 1; then
-        cat /var/log/asterion/xorg.log
-        echo ASTERION_LINUX_SHELL_FAILED:display-unavailable
-        sync
-        /bin/busybox poweroff -f
-        exit 1
+    else
+        SEATD_VTBOUND=0 seatd -g video > /var/log/asterion/seatd.log 2>&1 &
+        seatd_pid=$!
+        for _attempt in $(seq 1 30); do
+            test -S /run/seatd.sock && break
+            kill -0 "$seatd_pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        if test ! -S /run/seatd.sock; then
+            cat /var/log/asterion/seatd.log
+            echo ASTERION_LINUX_SHELL_FAILED:seat-unavailable
+            /bin/busybox poweroff -f
+            exit 1
+        fi
     fi
 
     # Root owns mounts, Xorg and shutdown. The actual desktop never runs as
     # root: Steam and user-facing state belong to the persistent Limen user.
     install -d -m 0700 -o 1000 -g 1000 /run/user/1000
     /bin/busybox setsid su -s /bin/sh "$desktop_user" -c '
-        export DISPLAY=:99
         export TERM=xterm-256color
         export HOME=/home/limen
         export USER=limen
         export XDG_RUNTIME_DIR=/run/user/1000
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        if grep -qw asterion.desktop=labwc /proc/cmdline; then
+            exec /usr/local/bin/asterion-labwc-session
+        fi
+        export DISPLAY=:99
         exec /usr/local/bin/asterion-desktop-session
     ' </dev/null &
     desktop_session_pid=$!
@@ -385,9 +411,12 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     done
     if test "$desktop_ready" != 1; then
         echo ASTERION_LINUX_SHELL_FAILED:desktop-startup
-        kill "$desktop_session_pid" "$display_pid" 2>/dev/null || true
+        kill "$desktop_session_pid" 2>/dev/null || true
+        test -z "$display_pid" || kill "$display_pid" 2>/dev/null || true
+        test -z "$seatd_pid" || kill "$seatd_pid" 2>/dev/null || true
         wait "$desktop_session_pid" 2>/dev/null || true
-        wait "$display_pid" 2>/dev/null || true
+        test -z "$display_pid" || wait "$display_pid" 2>/dev/null || true
+        test -z "$seatd_pid" || wait "$seatd_pid" 2>/dev/null || true
         sync
         mount -o remount,ro / || true
         /bin/busybox poweroff -f
@@ -399,7 +428,35 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     status=0
     browser_pid=
     steam_pid=
-    if grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
+    if test "$desktop_backend" = labwc && grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
+        # The Wayland smoke is deliberately separate from X11's EWMH checks.
+        # A compositor answering wlr-randr is only a startup gate; the host
+        # still has to inspect a presented frame and exercise real input.
+        if /bin/busybox setsid su -s /bin/sh "$desktop_user" -c \
+            'XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 wlr-randr' \
+            </dev/null > /var/log/asterion/labwc-output.log 2>&1; then
+            echo ASTERION_LINUX_WAYLAND_OUTPUT_OK
+        else
+            cat /var/log/asterion/labwc-output.log
+            echo ASTERION_LINUX_SHELL_FAILED:wayland-output-unavailable
+            status=1
+        fi
+        foot_visible=0
+        for _attempt in $(seq 1 30); do
+            if pgrep -u "$desktop_user" -x foot >/dev/null 2>&1; then
+                foot_visible=1
+                break
+            fi
+            sleep 0.1
+        done
+        if test "$foot_visible" = 1; then
+            echo ASTERION_LINUX_FOOT_STARTED
+            sleep 5
+        else
+            echo ASTERION_LINUX_SHELL_FAILED:foot-not-started
+            status=1
+        fi
+    elif grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
         display_mode=$(xdpyinfo -display "$DISPLAY" 2>/dev/null \
             | awk '/dimensions:/{print $2; exit}')
         case "$display_mode" in
@@ -460,7 +517,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         # after that session is ready; do not rewrite Steam's per-title
         # compatibility mapping or inject a backend into an already-running
         # game. The player still owns Steam sign-in and the Play action.
-        if grep -qw asterion.launch_steam=1 /proc/cmdline; then
+        if test "$desktop_backend" = x11 && grep -qw asterion.launch_steam=1 /proc/cmdline; then
             echo ASTERION_STEAM_LAUNCH_REQUESTED
             /bin/busybox setsid su -s /bin/sh "$desktop_user" -c '
                 export DISPLAY=:99
@@ -470,7 +527,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
             ' </dev/null > "$desktop_home/build/asterion/steam-launch.log" 2>&1 &
             steam_pid=$!
         fi
-        if grep -qw asterion.linux_browser=1 /proc/cmdline; then
+        if test "$desktop_backend" = x11 && grep -qw asterion.linux_browser=1 /proc/cmdline; then
             /bin/busybox setsid su -s /bin/sh "$desktop_user" -c '
                 export DISPLAY=:99
                 export HOME=/home/limen
@@ -525,8 +582,10 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     fi
     stop_desktop_account
     wait "$desktop_session_pid" 2>/dev/null || true
-    kill "$display_pid" 2>/dev/null || true
-    wait "$display_pid" 2>/dev/null || true
+    test -z "$display_pid" || kill "$display_pid" 2>/dev/null || true
+    test -z "$display_pid" || wait "$display_pid" 2>/dev/null || true
+    test -z "$seatd_pid" || kill "$seatd_pid" 2>/dev/null || true
+    test -z "$seatd_pid" || wait "$seatd_pid" 2>/dev/null || true
     sync
     if test "$status" = 0 && mount -o remount,ro /; then
         echo ASTERION_RUNTIME_ROOT_READONLY
