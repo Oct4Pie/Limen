@@ -40,6 +40,8 @@ pub enum RequestCommand {
     },
     GetCapabilities,
     GetSteamLibrary,
+    GetClipboardText,
+    SetClipboardText { text: String },
     Shutdown,
     Ping {
         nonce: u64,
@@ -54,6 +56,7 @@ pub enum RequestCommand {
 #[serde(rename_all = "kebab-case")]
 pub enum AgentFeature {
     SteamLibrary,
+    ClipboardText,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +88,8 @@ pub enum ResponsePayload {
     SteamLibrary {
         library: Box<SteamLibraryReport>,
     },
+    ClipboardText { text: String },
+    ClipboardTextSet,
     ShutdownAccepted,
     Pong {
         nonce: u64,

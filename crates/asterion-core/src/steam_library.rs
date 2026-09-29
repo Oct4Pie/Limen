@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub const STEAM_LIBRARY_REPORT_SCHEMA_VERSION: u32 = 2;
 
 /// Read-only Steam inventory returned by the unprivileged guest's control
-/// agent. All title identifiers are safe Asterion title IDs (`steam-<appid>`).
+/// agent. All title identifiers are safe Limen title IDs (`steam-<appid>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SteamLibraryReport {

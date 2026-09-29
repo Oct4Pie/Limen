@@ -1,4 +1,4 @@
-//! Stable data and policy for the Asterion runtime.
+//! Stable data and policy for the Limen runtime.
 //!
 //! This crate intentionally has no VM, renderer, Steam, or macOS UI dependency.
 //! It is the contract between probes, per-game profiles, launchers, and reports.
@@ -9,8 +9,10 @@ mod catalogue;
 mod manifest;
 mod manifest_signature;
 mod measurement;
+mod launch;
 mod preferences;
 mod profile;
+mod qualification;
 mod selection;
 mod steam_library;
 
@@ -22,8 +24,9 @@ pub use capabilities::{
     VulkanCapabilities, VulkanVersion,
 };
 pub use catalogue::{
-    CatalogueError, GraphicsCatalogue, GraphicsCatalogueReport, GraphicsOption, GraphicsStack,
-    GraphicsStackAvailability, GraphicsStackStatus,
+    ArtifactManifestDefinition, CatalogueError, GraphicsCatalogue, GraphicsCatalogueReport,
+    GraphicsOption, GraphicsStack, GraphicsStackAvailability, GraphicsStackRequirements,
+    GraphicsStackStatus, HostVulkanLaneDefinition,
 };
 pub use manifest::{
     BackendInstall, ManifestError, RuntimeArtifact, RuntimeComponent, RuntimeManifest, RuntimePatch,
@@ -35,18 +38,32 @@ pub use manifest_signature::{
 pub use measurement::{
     CacheState, MeasurementError, MeasurementRun, MeasurementSummary, ResourceSample, RunFailure,
 };
+pub use launch::{ControlMode, DirectBootRequest};
 pub use preferences::{
-    AppPreferences, DisplayPointSize, DisplayPreferences, FexCachePolicy, GraphicsOptionValue,
-    GraphicsPreferences, PreferencesError, PreferencesStore, ResizePolicy,
+    AppPreferences, ClipboardSharing, DisplayPointSize, DisplayPreferences, FexCachePolicy, GraphicsOptionValue,
+    GraphicsPreferences, PreferencesError, PreferencesStore, ResizePolicy, ResolvedGraphicsPolicy,
     ResolvedGraphicsPreferences, RetinaScale, SelectionObjective, TitleGraphicsOverrides,
-    TitlePreferences, VmPreferences, resolve_graphics_preferences,
+    TitlePreferences, TitleSelectionPreferences, VmPreferences, resolve_graphics_policy_for_api,
+    resolve_graphics_preferences, resolve_graphics_preferences_for_api,
 };
 pub use profile::{
     ApiTranslator, BackendCandidate, BackendRequirements, CandidateStatus, GameIdentity,
     GameProfile, GraphicsBackend, LaunchConfiguration, ProfileError, RuntimeConfiguration,
     ValidationPlan,
 };
-pub use selection::{CandidateDecision, SelectionReport, select_backend};
+pub use qualification::{
+    BackendRuntimeIdentity, CompatibilityFacet, ConfigurationIdentityError, DiskHealthEvidence,
+    DisplayGeometry, EvidenceResult, GraphicsApiFamily, InputEvidence, InputStage,
+    LifecycleEvidence, MetricsComparability, PerformanceMetrics, ProcessBitness,
+    QualificationCacheState, QualificationEvidence, QualificationLevel, QualificationOutcome,
+    QualificationScope, QualificationStore, QualificationStoreError, ResizeEvidence,
+    ResolvedStackIdentity, RuntimeComponentIdentity, RuntimeExecutionEvidence, ShutdownEvidence,
+};
+pub use selection::{
+    CandidateDecision, GraphicsResolutionReport, GraphicsSelectionRequest, ResolvedGraphicsStack,
+    SelectionReport, StackSelectionDecision, resolve_graphics_stack,
+    resolve_graphics_stack_from_store, select_backend,
+};
 pub use steam_library::{
     STEAM_LIBRARY_REPORT_SCHEMA_VERSION, SteamClientEvidence, SteamInstalledTitle,
     SteamLibraryReport,

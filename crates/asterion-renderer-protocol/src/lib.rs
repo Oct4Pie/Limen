@@ -1,4 +1,4 @@
-//! Versioned, bounded protocol for Asterion's isolated renderer process.
+//! Versioned, bounded protocol for Limen's isolated renderer process.
 
 use std::io::{Read, Write};
 

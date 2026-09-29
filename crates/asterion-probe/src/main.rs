@@ -30,7 +30,7 @@ mod runtime_manifest_trust {
 #[command(
     name = "asterion-probe",
     version,
-    about = "Probe a Linux guest for Asterion runtime capabilities"
+    about = "Probe a Linux guest for Limen runtime capabilities"
 )]
 struct Cli {
     /// Pinned runtime manifest installed with the guest image.
@@ -109,7 +109,7 @@ fn verify_runtime_manifest_signature_with_trust(
 }
 
 fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
-    let fex = probe_fex();
+    let standalone_fex = probe_standalone_fex();
     let mut diagnostics = manifest
         .components
         .iter()
@@ -119,14 +119,18 @@ fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
                 .map(move |diagnostic| format!("component {name}: {diagnostic}"))
         })
         .collect::<Vec<_>>();
-    if let Some(expected) = manifest.components.get("fex") {
-        match fex.as_ref() {
+    if let Some(expected) = manifest
+        .components
+        .get("fex-linux")
+        .or_else(|| manifest.components.get("fex"))
+    {
+        match standalone_fex.as_ref() {
             Some(observed) if observed.version.contains(&expected.version) => {}
             Some(observed) => diagnostics.push(format!(
-                "component fex: expected version {}, observed {}",
+                "component fex-linux: expected version {}, observed {}",
                 expected.version, observed.version
             )),
-            None => diagnostics.push("component fex: FEXGetConfig is unavailable".to_owned()),
+            None => diagnostics.push("component fex-linux: FEXGetConfig is unavailable".to_owned()),
         }
     }
 
@@ -139,7 +143,7 @@ fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
             .write(true)
             .open("/dev/ntsync")
             .is_ok(),
-        fex,
+        fex: standalone_fex,
         diagnostics: diagnostics.clone(),
     };
 
@@ -275,7 +279,7 @@ fn hash_file(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn probe_fex() -> Option<FexCapabilities> {
+fn probe_standalone_fex() -> Option<FexCapabilities> {
     let version = command_output("FEXGetConfig", &["--version"])?;
     let tso_output = command_output("FEXGetConfig", &["--tso-emulation-info"]);
     let gpr_tso_strategy = tso_output.as_deref().and_then(parse_fex_gpr_tso_strategy);
@@ -316,10 +320,10 @@ fn parse_vulkan_profile(source: &str) -> Result<VulkanCapabilities, String> {
         Ok(document) => document,
         Err(error) => {
             let Some(repaired) = remove_malformed_layered_api_field(source) else {
-                return Err(vulkan_json_parse_diagnostic(source, error));
+                return Err(vulkan_json_parse_diagnostic(source, &error));
             };
             serde_json::from_str(&repaired)
-                .map_err(|_| vulkan_json_parse_diagnostic(source, error))?
+                .map_err(|_| vulkan_json_parse_diagnostic(source, &error))?
         }
     };
     let device = document
@@ -343,10 +347,17 @@ fn parse_vulkan_profile(source: &str) -> Result<VulkanCapabilities, String> {
         .get("extensions")
         .and_then(Value::as_object)
         .map_or_else(Vec::new, |extensions| extensions.keys().cloned().collect());
-    let limits = properties
-        .get("limits")
-        .and_then(Value::as_object)
-        .map_or_else(BTreeMap::new, numeric_limits);
+    let mut property_predicates = BTreeSet::new();
+    collect_true_properties(
+        device.get("properties").unwrap_or(&Value::Null),
+        &mut property_predicates,
+    );
+    let limits = numeric_device_limits(
+        device
+            .get("properties")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "Vulkan profile has no properties object".to_owned())?,
+    );
 
     let driver = device.pointer("/properties/VkPhysicalDeviceDriverProperties");
     Ok(VulkanCapabilities {
@@ -357,13 +368,14 @@ fn parse_vulkan_profile(source: &str) -> Result<VulkanCapabilities, String> {
         driver_info: driver.and_then(|value| string_property(value, "driverInfo")),
         features: features.into_iter().collect(),
         extensions,
+        properties: property_predicates.into_iter().collect(),
         limits,
     })
 }
 
 /// Work around the current Vulkan-Tools profile generator emitting
 /// `pLayeredApis` as `[ "0": { ... } ]` instead of a valid JSON array. The
-/// field is optional, and Asterion neither selects nor qualifies a backend
+/// field is optional, and Limen neither selects nor qualifies a backend
 /// from it. This runs only after strict parsing has failed and removes exactly
 /// that one balanced array; all other malformed profile data remains rejected.
 fn remove_malformed_layered_api_field(source: &str) -> Option<String> {
@@ -407,7 +419,7 @@ fn remove_malformed_layered_api_field(source: &str) -> Option<String> {
     Some(repaired)
 }
 
-fn vulkan_json_parse_diagnostic(source: &str, error: serde_json::Error) -> String {
+fn vulkan_json_parse_diagnostic(source: &str, error: &serde_json::Error) -> String {
     let line_number = error.line();
     let excerpt = source
         .lines()
@@ -428,15 +440,72 @@ fn vulkan_json_parse_diagnostic(source: &str, error: serde_json::Error) -> Strin
     )
 }
 
-/// Retain only scalar, non-negative limits. Vulkan Profiles also contains
-/// booleans, masks, floats and fixed-size arrays under `limits`; those do not
-/// have a sound generic lower-bound comparison and must instead be checked by
-/// their API-specific feature/workload gate.
+/// Retain scalar, non-negative Vulkan limits/properties that have a sound
+/// generic lower-bound comparison. Some translator gates (notably
+/// VKD3D-Proton's update-after-bind descriptor counts) live in Vulkan 1.2 /
+/// extension property structs rather than `VkPhysicalDeviceProperties.limits`,
+/// so restricting the probe to the core `limits` object makes those contracts
+/// impossible to prove before launch.
+///
+/// Vulkan Profiles can repeat a property name in promoted extension/core
+/// structs. Equal duplicates are harmless; conflicting duplicates are removed
+/// rather than choosing one arbitrarily. Booleans, masks represented as text,
+/// floats and arrays remain API/workload-specific gates.
+fn numeric_device_limits(properties: &serde_json::Map<String, Value>) -> BTreeMap<String, u64> {
+    let mut limits = properties
+        .get("VkPhysicalDeviceProperties")
+        .and_then(Value::as_object)
+        .and_then(|properties| properties.get("limits"))
+        .and_then(Value::as_object)
+        .map_or_else(BTreeMap::new, numeric_limits);
+    let mut ambiguous = BTreeSet::new();
+
+    for property_struct in properties.values().filter_map(Value::as_object) {
+        for (name, value) in property_struct {
+            // Outside VkPhysicalDeviceProperties.limits, retain only `max*`
+            // scalar properties. Those have lower-bound semantics compatible
+            // with minimum_vulkan_limits; alignment/minimum properties would
+            // require an upper-bound or exact comparator instead.
+            if !name.starts_with("max") {
+                continue;
+            }
+            let Some(value) = value.as_u64() else {
+                continue;
+            };
+            match limits.get(name) {
+                None => {
+                    limits.insert(name.clone(), value);
+                }
+                Some(existing) if *existing == value => {}
+                Some(_) => {
+                    ambiguous.insert(name.clone());
+                }
+            }
+        }
+    }
+    for name in ambiguous {
+        limits.remove(&name);
+    }
+    limits
+}
+
 fn numeric_limits(limits: &serde_json::Map<String, Value>) -> BTreeMap<String, u64> {
     limits
         .iter()
         .filter_map(|(name, value)| value.as_u64().map(|value| (name.clone(), value)))
         .collect()
+}
+
+fn collect_true_properties(value: &Value, properties: &mut BTreeSet<String>) {
+    if let Some(object) = value.as_object() {
+        for (name, value) in object {
+            if value.as_bool() == Some(true) {
+                properties.insert(name.clone());
+            } else {
+                collect_true_properties(value, properties);
+            }
+        }
+    }
 }
 
 fn collect_true_features(value: &Value, features: &mut BTreeSet<String>) {
@@ -533,6 +602,13 @@ mod tests {
               "VkPhysicalDeviceDriverProperties": {
                 "driverName": "venus",
                 "driverInfo": "Mesa test"
+              },
+              "VkPhysicalDeviceVulkan12Properties": {
+                "robustBufferAccessUpdateAfterBind": true,
+                "maxPerStageDescriptorUpdateAfterBindSampledImages": 1000000,
+                "maxPerStageDescriptorUpdateAfterBindStorageImages": 1000000,
+                "maxPerStageDescriptorUpdateAfterBindStorageBuffers": 1000000,
+                "maxPerStageDescriptorUpdateAfterBindUniformBuffers": 15
               }
             }
           }}
@@ -541,12 +617,35 @@ mod tests {
         assert_eq!(capabilities.api_version, VulkanVersion::new(1, 3, 0));
         assert_eq!(capabilities.features, ["timelineSemaphore"]);
         assert_eq!(capabilities.extensions, ["VK_EXT_robustness2"]);
+        assert!(
+            capabilities
+                .properties
+                .contains(&"robustBufferAccessUpdateAfterBind".to_owned())
+        );
         assert_eq!(
             capabilities.limits.get("maxPerStageDescriptorSamplers"),
             Some(&32)
         );
         assert!(!capabilities.limits.contains_key("maxSamplerLodBias"));
         assert!(!capabilities.limits.contains_key("maxComputeWorkGroupSize"));
+        assert_eq!(
+            capabilities
+                .limits
+                .get("maxPerStageDescriptorUpdateAfterBindSampledImages"),
+            Some(&1_000_000)
+        );
+        assert_eq!(
+            capabilities
+                .limits
+                .get("maxPerStageDescriptorUpdateAfterBindStorageImages"),
+            Some(&1_000_000)
+        );
+        assert_eq!(
+            capabilities
+                .limits
+                .get("maxPerStageDescriptorUpdateAfterBindStorageBuffers"),
+            Some(&1_000_000)
+        );
         assert_eq!(capabilities.driver_name.as_deref(), Some("venus"));
         assert!(!is_cpu_vulkan_device(&capabilities));
 

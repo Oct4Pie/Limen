@@ -15,7 +15,7 @@ use clap::Parser;
 #[command(
     name = "asterion-renderer",
     version,
-    about = "Crash-isolated native renderer helper for Asterion"
+    about = "Crash-isolated native renderer helper for Limen"
 )]
 struct Cli {
     /// Exit with status 86 after flushing a valid hello response.

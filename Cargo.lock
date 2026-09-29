@@ -82,14 +82,19 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "asterion-core",
- "asterion-vmm",
+ "asterion-disk-lease",
  "asterion-xpc",
+ "block2",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
+ "objc2-io-surface",
  "objc2-metal",
  "objc2-quartz-core",
+ "rustix",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
@@ -119,9 +124,20 @@ dependencies = [
  "rand_core",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "asterion-disk-lease"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
@@ -191,8 +207,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "asterion-core",
+ "asterion-disk-lease",
  "asterion-protocol",
  "asterion-renderer-protocol",
+ "asterion-xpc",
  "block2",
  "cc",
  "clap",
@@ -218,7 +236,10 @@ dependencies = [
 name = "asterion-xpc"
 version = "0.1.0"
 dependencies = [
+ "asterion-presentation-protocol",
  "cc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

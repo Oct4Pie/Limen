@@ -11,7 +11,7 @@ use std::{fs, path::PathBuf};
 #[derive(Debug, Parser)]
 #[command(
     name = "asterion-manifest-tool",
-    about = "Sign and verify Asterion runtime manifests"
+    about = "Sign and verify Limen runtime manifests"
 )]
 struct Cli {
     #[command(subcommand)]

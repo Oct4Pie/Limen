@@ -1,4 +1,4 @@
-use crate::GraphicsCatalogue;
+use crate::{GraphicsApiFamily, GraphicsCatalogue};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -9,7 +9,7 @@ use std::{
 use tempfile::NamedTempFile;
 use thiserror::Error;
 
-/// Versioned global defaults owned by `Asterion > Settings…`.
+/// Versioned global defaults owned by `Limen > Settings…`.
 ///
 /// Per-title choices live in [`TitlePreferences`] so changing an app default
 /// never mutates a game's prefix, cache namespace, or recorded result.
@@ -74,6 +74,8 @@ pub struct VmPreferences {
     pub audio: bool,
     pub input: bool,
     #[serde(default)]
+    pub clipboard: ClipboardSharing,
+    #[serde(default)]
     pub fex_cache_policy: FexCachePolicy,
 }
 
@@ -85,7 +87,41 @@ impl Default for VmPreferences {
             networking: true,
             audio: true,
             input: true,
+            clipboard: ClipboardSharing::Off,
             fex_cache_policy: FexCachePolicy::Disabled,
+        }
+    }
+}
+
+/// Which way plain text may cross the Mac/Linux clipboard boundary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClipboardSharing {
+    #[default]
+    Off,
+    MacToLinux,
+    LinuxToMac,
+    Bidirectional,
+}
+
+impl ClipboardSharing {
+    #[must_use]
+    pub const fn allows_mac_to_linux(self) -> bool {
+        matches!(self, Self::MacToLinux | Self::Bidirectional)
+    }
+
+    #[must_use]
+    pub const fn allows_linux_to_mac(self) -> bool {
+        matches!(self, Self::LinuxToMac | Self::Bidirectional)
+    }
+
+    #[must_use]
+    pub const fn cli_value(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::MacToLinux => "mac-to-linux",
+            Self::LinuxToMac => "linux-to-mac",
+            Self::Bidirectional => "bidirectional",
         }
     }
 }
@@ -143,8 +179,12 @@ impl Default for DisplayPreferences {
     fn default() -> Self {
         Self {
             fullscreen: false,
-            width: 1280,
-            height: 720,
+            // The guest desktop now applies one coordinated 2x toolkit/window
+            // scale. Render a real 2560x1440 desktop and present it as a
+            // 1280x720-point Mac window instead of enlarging a 1280x720
+            // framebuffer on a Retina display.
+            width: 2560,
+            height: 1440,
             retina_scale: RetinaScale::Retina,
             refresh_hz: 60,
             resize_policy: ResizePolicy::FollowWindow,
@@ -235,6 +275,10 @@ pub struct GraphicsPreferences {
     pub stack: Option<String>,
     #[serde(default)]
     pub objective: SelectionObjective,
+    /// Optional objective override per API family. Stored schema v1 remains
+    /// backward compatible because absence preserves the global objective.
+    #[serde(default)]
+    pub api_objectives: BTreeMap<GraphicsApiFamily, SelectionObjective>,
     #[serde(default)]
     pub option_values: BTreeMap<String, GraphicsOptionValue>,
 }
@@ -297,6 +341,51 @@ pub struct TitleGraphicsOverrides {
     pub option_values: BTreeMap<String, GraphicsOptionValue>,
 }
 
+/// Optional title-local objective policy stored independently from the title's
+/// stack/options record. This keeps the existing `TitleGraphicsOverrides`
+/// source contract stable for the native app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TitleSelectionPreferences {
+    pub schema_version: u32,
+    pub title_id: String,
+    #[serde(default)]
+    pub objective: Option<SelectionObjective>,
+    #[serde(default)]
+    pub api_objectives: BTreeMap<GraphicsApiFamily, SelectionObjective>,
+}
+
+impl TitleSelectionPreferences {
+    /// Parse a title-local selection policy from TOML.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed input, an unsupported schema version,
+    /// or a record without a usable title identifier.
+    pub fn from_toml(source: &str) -> Result<Self, PreferencesError> {
+        let preferences: Self = toml::from_str(source)?;
+        preferences.validate()?;
+        Ok(preferences)
+    }
+
+    /// Validate title-selection policy invariants independent from a catalogue.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported schema version or empty title ID.
+    pub fn validate(&self) -> Result<(), PreferencesError> {
+        if self.schema_version != 1 {
+            return Err(PreferencesError::UnsupportedTitleSelectionSchema(
+                self.schema_version,
+            ));
+        }
+        if self.title_id.trim().is_empty() {
+            return Err(PreferencesError::EmptyTitleId);
+        }
+        Ok(())
+    }
+}
+
 /// A value whose type is constrained by the shared graphics catalogue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -306,13 +395,24 @@ pub enum GraphicsOptionValue {
 }
 
 /// The effective named stack and settings after global and title preferences
-/// have been merged. This is data only; capability checks happen separately
-/// through [`GraphicsCatalogue::availability`].
+/// have been merged for legacy/manual-stack consumers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResolvedGraphicsPreferences {
     pub stack: String,
     pub objective: SelectionObjective,
     pub option_values: BTreeMap<String, GraphicsOptionValue>,
+}
+
+/// Selection policy for the qualification-aware resolver. Unlike
+/// `ResolvedGraphicsPreferences`, an absent stack remains absent: that means
+/// automatic objective-driven selection rather than "pick the catalogue
+/// default". Option values are explicit overrides only; defaults are applied
+/// after a concrete stack has been selected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolvedGraphicsPolicy {
+    pub explicit_stack: Option<String>,
+    pub objective: SelectionObjective,
+    pub option_overrides: BTreeMap<String, GraphicsOptionValue>,
 }
 
 /// Merge Settings defaults with one title's explicit graphics override.
@@ -325,6 +425,23 @@ pub fn resolve_graphics_preferences(
     catalogue: &GraphicsCatalogue,
     app: &AppPreferences,
     title: Option<&TitlePreferences>,
+) -> Result<ResolvedGraphicsPreferences, PreferencesError> {
+    resolve_graphics_preferences_for_api(catalogue, app, title, None)
+}
+
+/// Merge legacy/manual-stack preferences while applying the app's per-API
+/// objective override. Title-local objective policy is stored separately and
+/// consumed by [`resolve_graphics_policy_for_api`].
+///
+/// # Errors
+///
+/// Returns an error when app/title preferences are invalid, the resolved stack
+/// is unknown, or an option override is unsupported or wrongly typed.
+pub fn resolve_graphics_preferences_for_api(
+    catalogue: &GraphicsCatalogue,
+    app: &AppPreferences,
+    title: Option<&TitlePreferences>,
+    api: Option<GraphicsApiFamily>,
 ) -> Result<ResolvedGraphicsPreferences, PreferencesError> {
     app.validate()?;
     if let Some(title) = title {
@@ -363,10 +480,90 @@ pub fn resolve_graphics_preferences(
         )?;
     }
 
+    let objective = api
+        .and_then(|api| app.graphics.api_objectives.get(&api).copied())
+        .unwrap_or(app.graphics.objective);
+
     Ok(ResolvedGraphicsPreferences {
         stack: stack.to_owned(),
-        objective: app.graphics.objective,
+        objective,
         option_values,
+    })
+}
+
+/// Preserve automatic selection while merging global/per-API/per-title policy.
+///
+/// # Errors
+///
+/// Rejects unknown explicit stacks and invalid option overrides. When no stack
+/// is explicit, support for each overridden option is checked later against
+/// each candidate stack as a hard eligibility requirement.
+pub fn resolve_graphics_policy_for_api(
+    catalogue: &GraphicsCatalogue,
+    app: &AppPreferences,
+    title: Option<&TitlePreferences>,
+    title_selection: Option<&TitleSelectionPreferences>,
+    api: Option<GraphicsApiFamily>,
+) -> Result<ResolvedGraphicsPolicy, PreferencesError> {
+    app.validate()?;
+    if let Some(title) = title {
+        title.validate()?;
+    }
+    if let Some(title_selection) = title_selection {
+        title_selection.validate()?;
+        if let Some(title) = title
+            && title.title_id != title_selection.title_id
+        {
+            return Err(PreferencesError::MismatchedTitlePolicy {
+                preferences: title.title_id.clone(),
+                selection: title_selection.title_id.clone(),
+            });
+        }
+    }
+
+    let explicit_stack = title
+        .and_then(|value| value.graphics.stack.clone())
+        .or_else(|| app.graphics.stack.clone());
+    let stack_definition = if let Some(stack) = explicit_stack.as_deref() {
+        Some(
+            catalogue
+                .stacks
+                .iter()
+                .find(|candidate| candidate.id == stack)
+                .ok_or_else(|| PreferencesError::UnknownStack(stack.to_owned()))?,
+        )
+    } else {
+        None
+    };
+
+    let mut option_overrides = BTreeMap::new();
+    merge_policy_option_values(
+        &mut option_overrides,
+        &app.graphics.option_values,
+        stack_definition,
+        catalogue,
+    )?;
+    if let Some(title) = title {
+        merge_policy_option_values(
+            &mut option_overrides,
+            &title.graphics.option_values,
+            stack_definition,
+            catalogue,
+        )?;
+    }
+
+    let objective = title_selection
+        .and_then(|value| {
+            api.and_then(|api| value.api_objectives.get(&api).copied())
+                .or(value.objective)
+        })
+        .or_else(|| api.and_then(|api| app.graphics.api_objectives.get(&api).copied()))
+        .unwrap_or(app.graphics.objective);
+
+    Ok(ResolvedGraphicsPolicy {
+        explicit_stack,
+        objective,
+        option_overrides,
     })
 }
 
@@ -407,6 +604,38 @@ fn merge_option_values(
     Ok(())
 }
 
+fn merge_policy_option_values(
+    target: &mut BTreeMap<String, GraphicsOptionValue>,
+    overrides: &BTreeMap<String, GraphicsOptionValue>,
+    stack: Option<&crate::GraphicsStack>,
+    catalogue: &GraphicsCatalogue,
+) -> Result<(), PreferencesError> {
+    for (name, value) in overrides {
+        if let Some(stack) = stack
+            && !stack.options.contains(name)
+        {
+            return Err(PreferencesError::UnsupportedStackOption {
+                stack: stack.id.clone(),
+                option: name.clone(),
+            });
+        }
+        let option = catalogue
+            .options
+            .get(name)
+            .ok_or_else(|| PreferencesError::UnknownCatalogueOption(name.clone()))?;
+        match (option, value) {
+            (
+                crate::GraphicsOption::Integer { values, .. },
+                GraphicsOptionValue::Integer(value),
+            ) if values.contains(value) => {}
+            (crate::GraphicsOption::Boolean { .. }, GraphicsOptionValue::Boolean(_)) => {}
+            _ => return Err(PreferencesError::InvalidOptionValue(name.clone())),
+        }
+        target.insert(name.clone(), value.clone());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Error)]
 pub enum PreferencesError {
     #[error("invalid preferences TOML: {0}")]
@@ -415,6 +644,8 @@ pub enum PreferencesError {
     UnsupportedAppSchema(u32),
     #[error("title preferences schema {0} is unsupported; expected 1")]
     UnsupportedTitleSchema(u32),
+    #[error("title selection preferences schema {0} is unsupported; expected 1")]
+    UnsupportedTitleSelectionSchema(u32),
     #[error("vCPU count {0} is outside the supported 1..=64 range")]
     InvalidCpuCount(u8),
     #[error("guest memory {0} MiB is below the supported 1024 MiB minimum")]
@@ -427,6 +658,13 @@ pub enum PreferencesError {
     EmptyDisplayId,
     #[error("title preferences must have a non-empty title ID")]
     EmptyTitleId,
+    #[error(
+        "title stack/options record {preferences:?} and selection record {selection:?} name different titles"
+    )]
+    MismatchedTitlePolicy {
+        preferences: String,
+        selection: String,
+    },
     #[error("graphics stack {0:?} is not in the shared catalogue")]
     UnknownStack(String),
     #[error("graphics option {0:?} is not in the shared catalogue")]
@@ -445,7 +683,7 @@ pub enum PreferencesError {
     SerializeToml(#[from] toml::ser::Error),
 }
 
-/// App-owned persistence paths under `Application Support/Asterion`.
+/// App-owned persistence paths under `Application Support/Limen`.
 ///
 /// The native controller supplies the absolute Application Support path. This
 /// type never knows the account's home directory and never touches game
@@ -515,6 +753,24 @@ impl PreferencesStore {
         }
     }
 
+    /// Load a title-local objective policy when one exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsafe title ID, unreadable record, or invalid
+    /// selection-policy TOML.
+    pub fn load_title_selection(
+        &self,
+        title_id: &str,
+    ) -> Result<Option<TitleSelectionPreferences>, PreferencesError> {
+        let path = self.title_selection_preferences_path(title_id)?;
+        match fs::read_to_string(&path) {
+            Ok(source) => Ok(Some(TitleSelectionPreferences::from_toml(&source)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Atomically persist a title-only override.
     ///
     /// # Errors
@@ -527,6 +783,20 @@ impl PreferencesStore {
         Self::write_toml(&path, preferences)
     }
 
+    /// Atomically persist a title-local objective policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid record or failed filesystem write.
+    pub fn save_title_selection(
+        &self,
+        preferences: &TitleSelectionPreferences,
+    ) -> Result<(), PreferencesError> {
+        preferences.validate()?;
+        let path = self.title_selection_preferences_path(&preferences.title_id)?;
+        Self::write_toml(&path, preferences)
+    }
+
     /// Revert a title to global defaults by removing its settings record only.
     ///
     /// This never deletes a game disk, prefix, save, shader cache, or result.
@@ -535,12 +805,8 @@ impl PreferencesStore {
     ///
     /// Returns an I/O error other than a missing record.
     pub fn remove_title(&self, title_id: &str) -> Result<(), PreferencesError> {
-        let path = self.title_preferences_path(title_id)?;
-        match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+        remove_if_exists(&self.title_preferences_path(title_id)?)?;
+        remove_if_exists(&self.title_selection_preferences_path(title_id)?)
     }
 
     fn title_preferences_path(&self, title_id: &str) -> Result<PathBuf, PreferencesError> {
@@ -558,6 +824,14 @@ impl PreferencesStore {
             .join("preferences.toml"))
     }
 
+    fn title_selection_preferences_path(
+        &self,
+        title_id: &str,
+    ) -> Result<PathBuf, PreferencesError> {
+        let preferences = self.title_preferences_path(title_id)?;
+        Ok(preferences.with_file_name("graphics-selection.toml"))
+    }
+
     fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<(), PreferencesError> {
         let parent = path
             .parent()
@@ -572,10 +846,32 @@ impl PreferencesStore {
     }
 }
 
+fn remove_if_exists(path: &Path) -> Result<(), PreferencesError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn clipboard_defaults_off_for_existing_preferences_and_keeps_directions_distinct() {
+        let original = AppPreferences::default();
+        let mut legacy = toml::to_string(&original).unwrap();
+        legacy = legacy.replace("clipboard = \"off\"\n", "");
+        assert_eq!(AppPreferences::from_toml(&legacy).unwrap().vm.clipboard, ClipboardSharing::Off);
+        assert!(ClipboardSharing::MacToLinux.allows_mac_to_linux());
+        assert!(!ClipboardSharing::MacToLinux.allows_linux_to_mac());
+        assert!(!ClipboardSharing::LinuxToMac.allows_mac_to_linux());
+        assert!(ClipboardSharing::LinuxToMac.allows_linux_to_mac());
+        assert!(ClipboardSharing::Bidirectional.allows_mac_to_linux());
+        assert!(ClipboardSharing::Bidirectional.allows_linux_to_mac());
+    }
 
     fn catalogue() -> GraphicsCatalogue {
         GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
@@ -649,6 +945,7 @@ mod tests {
         let mut display = DisplayPreferences {
             width: 1920,
             height: 1080,
+            retina_scale: RetinaScale::Retina,
             ..DisplayPreferences::default()
         };
         assert_eq!(
@@ -692,6 +989,120 @@ mod tests {
         store.remove_title("steam-480").unwrap();
         assert_eq!(store.load_title("steam-480").unwrap(), None);
         assert_eq!(fs::read_to_string(game_marker).unwrap(), "must stay");
+    }
+
+    #[test]
+    fn title_objective_overrides_per_api_then_global_objective() {
+        let mut app = AppPreferences::default();
+        app.graphics.objective = SelectionObjective::Balanced;
+        app.graphics
+            .api_objectives
+            .insert(GraphicsApiFamily::D3d11, SelectionObjective::Performance);
+        assert_eq!(
+            resolve_graphics_preferences_for_api(
+                &catalogue(),
+                &app,
+                None,
+                Some(GraphicsApiFamily::D3d11),
+            )
+            .unwrap()
+            .objective,
+            SelectionObjective::Performance
+        );
+        let mut title_selection = TitleSelectionPreferences {
+            schema_version: 1,
+            title_id: "steam-objective".to_owned(),
+            objective: Some(SelectionObjective::Compatibility),
+            api_objectives: BTreeMap::new(),
+        };
+        assert_eq!(
+            resolve_graphics_policy_for_api(
+                &catalogue(),
+                &app,
+                None,
+                Some(&title_selection),
+                Some(GraphicsApiFamily::D3d11),
+            )
+            .unwrap()
+            .objective,
+            SelectionObjective::Compatibility
+        );
+        title_selection
+            .api_objectives
+            .insert(GraphicsApiFamily::D3d11, SelectionObjective::Balanced);
+        assert_eq!(
+            resolve_graphics_policy_for_api(
+                &catalogue(),
+                &app,
+                None,
+                Some(&title_selection),
+                Some(GraphicsApiFamily::D3d11),
+            )
+            .unwrap()
+            .objective,
+            SelectionObjective::Balanced
+        );
+    }
+
+    #[test]
+    fn qualification_policy_preserves_automatic_selection_until_stack_is_explicit() {
+        let mut app = AppPreferences::default();
+        app.graphics.objective = SelectionObjective::Balanced;
+        app.graphics
+            .api_objectives
+            .insert(GraphicsApiFamily::D3d11, SelectionObjective::Performance);
+        app.graphics.option_values.insert(
+            "graphics-debug".to_owned(),
+            GraphicsOptionValue::Boolean(true),
+        );
+
+        let automatic = resolve_graphics_policy_for_api(
+            &catalogue(),
+            &app,
+            None,
+            None,
+            Some(GraphicsApiFamily::D3d11),
+        )
+        .unwrap();
+        assert_eq!(automatic.explicit_stack, None);
+        assert_eq!(automatic.objective, SelectionObjective::Performance);
+        assert_eq!(
+            automatic.option_overrides["graphics-debug"],
+            GraphicsOptionValue::Boolean(true)
+        );
+
+        app.graphics.stack = Some("dxmt".to_owned());
+        let explicit = resolve_graphics_policy_for_api(
+            &catalogue(),
+            &app,
+            None,
+            None,
+            Some(GraphicsApiFamily::D3d11),
+        )
+        .unwrap();
+        assert_eq!(explicit.explicit_stack.as_deref(), Some("dxmt"));
+    }
+
+    #[test]
+    fn title_selection_policy_persists_separately_and_reverts_with_title_preferences() {
+        let temporary = tempdir().unwrap();
+        let store = PreferencesStore::new(temporary.path().to_path_buf()).unwrap();
+        let selection = TitleSelectionPreferences {
+            schema_version: 1,
+            title_id: "steam-730".to_owned(),
+            objective: Some(SelectionObjective::Compatibility),
+            api_objectives: BTreeMap::from([(
+                GraphicsApiFamily::D3d11,
+                SelectionObjective::Performance,
+            )]),
+        };
+        store.save_title_selection(&selection).unwrap();
+        assert_eq!(
+            store.load_title_selection("steam-730").unwrap(),
+            Some(selection)
+        );
+        store.remove_title("steam-730").unwrap();
+        assert_eq!(store.load_title_selection("steam-730").unwrap(), None);
     }
 
     #[test]

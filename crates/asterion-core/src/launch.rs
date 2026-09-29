@@ -1,0 +1,106 @@
+use crate::{ClipboardSharing, DisplayPreferences};
+use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+
+/// Optional guest-agent control channel policy shared by launch planners and
+/// the native VMM. This is launch data, not a VMM implementation detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlMode {
+    Disabled,
+    /// Keep the guest-control channel available for a long-running app-owned
+    /// VM. The host completes the capability handshake but does not end the
+    /// boot; a later explicit host stop requests guest shutdown.
+    Enabled,
+    Probe,
+    ProbeAndShutdown,
+}
+
+/// Immutable direct-HVF launch contract. Keeping this in the lightweight core
+/// crate lets Limen.app construct a validated child command without linking
+/// `Hypervisor.framework`, renderer, `VirGL`, `EGL`, or Metal VMM implementation
+/// dependencies into the GUI process.
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct DirectBootRequest {
+    pub kernel: PathBuf,
+    pub initrd: PathBuf,
+    pub disk: Option<PathBuf>,
+    pub control: ControlMode,
+    pub gpu: bool,
+    pub graphics: bool,
+    pub display: Option<DisplayPreferences>,
+    pub input: bool,
+    pub network: bool,
+    pub internet: bool,
+    pub audio: bool,
+    pub clipboard: ClipboardSharing,
+    pub command_line: String,
+    pub memory_bytes: u64,
+    pub cpus: usize,
+    pub success_marker: String,
+    pub wait_for_poweroff: bool,
+}
+
+impl DirectBootRequest {
+    /// Validate inputs that must be rejected before a VM or disk is touched.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for missing/non-regular artifacts, unsafe device
+    /// combinations, or invalid VM/display bounds.
+    pub fn validate(&self) -> Result<()> {
+        validate_regular_file(&self.kernel, "kernel")?;
+        validate_regular_file(&self.initrd, "initrd")?;
+        if let Some(disk) = &self.disk {
+            validate_disk(disk)?;
+        }
+        if self.cpus == 0 {
+            bail!("vCPU count must be at least one");
+        }
+        if self.memory_bytes == 0 {
+            bail!("guest memory must be greater than zero");
+        }
+        if self.success_marker.trim().is_empty() {
+            bail!("success marker must not be empty");
+        }
+        if self.graphics && !self.gpu {
+            bail!("graphics acceleration requires the virtio GPU device");
+        }
+        if self.display.is_some() && !self.gpu {
+            bail!("native display presentation requires the virtio GPU device");
+        }
+        if self.network && self.internet {
+            bail!("deterministic network and Internet NAT cannot both be enabled");
+        }
+        if self.clipboard != ClipboardSharing::Off
+            && (self.control != ControlMode::Enabled || self.display.is_none())
+        {
+            bail!("clipboard sharing requires an interactive display and guest control channel");
+        }
+        if let Some(display) = &self.display {
+            display.validate()?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_regular_file(path: &Path, label: &str) -> Result<()> {
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("could not read {label} at {}", path.display()))?;
+    if !metadata.is_file() {
+        bail!("{label} is not a regular file: {}", path.display());
+    }
+    Ok(())
+}
+
+fn validate_disk(path: &Path) -> Result<()> {
+    validate_regular_file(path, "disk")?;
+    let bytes = std::fs::metadata(path)?.len();
+    if bytes == 0 || bytes % 512 != 0 {
+        bail!(
+            "raw disk size must be a non-zero multiple of 512 bytes: {} has {bytes} bytes",
+            path.display()
+        );
+    }
+    Ok(())
+}

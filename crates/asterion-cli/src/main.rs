@@ -17,7 +17,7 @@ mod host_audit;
 #[command(
     name = "asterion",
     version,
-    about = "Inspect and select Asterion gaming runtime configurations"
+    about = "Inspect and select Limen gaming runtime configurations"
 )]
 struct Cli {
     #[command(subcommand)]

@@ -63,7 +63,7 @@ pub struct VmLifecycle {
 }
 
 impl VmLifecycle {
-    /// Create an initially stopped Asterion machine lifecycle.
+    /// Create an initially stopped Limen machine lifecycle.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -138,7 +138,7 @@ fn valid_title_id(title_id: &str) -> bool {
 /// A controller attempted to claim a lifecycle change that has not happened.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum LifecycleError {
-    #[error("cannot apply {event:?} while Asterion is {state:?}")]
+    #[error("cannot apply {event:?} while Limen is {state:?}")]
     InvalidTransition {
         state: VmLifecycleState,
         event: VmLifecycleEvent,

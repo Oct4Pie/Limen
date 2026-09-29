@@ -29,11 +29,11 @@ impl RuntimeCapabilities {
     /// Return the bounded subset needed to decide whether a named graphics
     /// stack is selectable in the native application.
     ///
-    /// The control-log bridge must not turn a complete Vulkan extension and
-    /// limit dump into one oversized UI event. Detailed capability inspection
-    /// remains an explicit diagnostics operation; this projection preserves
-    /// the runtime bundle, guest ABI/FEX state, and every backend's
-    /// availability/translator relation used by the shared catalogue.
+    /// Catalogue eligibility depends on the guest-visible Vulkan API version,
+    /// feature bits, extensions, limits, and backend feature tags. Those fields
+    /// are therefore control data, not optional diagnostics. Human-readable
+    /// diagnostics are omitted from this projection so the app does not retain
+    /// an unbounded diagnostic transcript in its structured selection state.
     #[must_use]
     pub fn selection_projection(&self) -> Self {
         Self {
@@ -60,8 +60,8 @@ impl RuntimeCapabilities {
                             available: capabilities.available,
                             implementation_version: capabilities.implementation_version.clone(),
                             translators: capabilities.translators.clone(),
-                            vulkan: None,
-                            features: Vec::new(),
+                            vulkan: capabilities.vulkan.clone(),
+                            features: capabilities.features.clone(),
                             diagnostics: Vec::new(),
                         },
                     )
@@ -95,6 +95,10 @@ pub struct GuestCapabilities {
     pub architecture: String,
     pub kernel_release: String,
     pub ntsync_available: bool,
+    /// Standalone Linux FEX capabilities reported by `FEXGetConfig`.
+    ///
+    /// Proton's ARM64EC/WoW64 FEX is separately pinned and validated; this
+    /// field must not be used to infer that translated Wine process's mode.
     #[serde(default)]
     pub fex: Option<FexCapabilities>,
     #[serde(default)]
@@ -127,6 +131,11 @@ pub struct VulkanCapabilities {
     pub features: Vec<String>,
     #[serde(default)]
     pub extensions: Vec<String>,
+    /// Boolean Vulkan property predicates reported as true by Vulkan Profiles.
+    /// These are distinct from feature bits (for example
+    /// `transformFeedbackQueries` or `robustBufferAccessUpdateAfterBind`).
+    #[serde(default)]
+    pub properties: Vec<String>,
     /// Numeric device limits reported by the guest's Vulkan implementation.
     ///
     /// The keys use the Vulkan Profiles spelling (for example,
@@ -242,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_projection_retains_catalogue_eligibility_without_full_vulkan_dump() {
+    fn selection_projection_retains_every_catalogue_eligibility_input() {
         let capabilities =
             RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
                 .unwrap();
@@ -252,8 +261,8 @@ mod tests {
             let selected = &projection.backends[backend];
             assert_eq!(selected.available, original.available);
             assert_eq!(selected.translators, original.translators);
-            assert!(selected.vulkan.is_none());
-            assert!(selected.features.is_empty());
+            assert_eq!(selected.vulkan, original.vulkan);
+            assert_eq!(selected.features, original.features);
             assert!(selected.diagnostics.is_empty());
         }
     }

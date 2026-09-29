@@ -175,6 +175,9 @@ pub struct BackendRequirements {
     pub vulkan_features: Vec<String>,
     #[serde(default)]
     pub vulkan_extensions: Vec<String>,
+    /// Boolean Vulkan property predicates that must be reported true.
+    #[serde(default)]
+    pub vulkan_properties: Vec<String>,
     /// Minimum guest-visible numeric Vulkan limits, using Vulkan Profiles
     /// names. A candidate is rejected when a required limit is absent or is
     /// lower than the title's declared requirement.

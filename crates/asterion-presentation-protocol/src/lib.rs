@@ -1,6 +1,6 @@
 //! Bounded control-plane messages for the embedded macOS guest presenter.
 //!
-//! IOSurface Mach capabilities are transferred by the native bridge, not
+//! `IOSurface` Mach capabilities are transferred by the native bridge, not
 //! encoded here. These messages can therefore be recorded and unit-tested
 //! without leaking a process-local port name or a raw Metal handle.
 
@@ -16,6 +16,8 @@ pub const MAX_SURFACE_SLOTS: u8 = 3;
 pub const MAX_DIMENSION: u32 = 16_384;
 pub const MAX_SESSION_ID_BYTES: usize = 128;
 pub const MAX_CONFIGURATION_ID_BYTES: usize = 512;
+/// Resolution-independent range of the guest's virtio absolute pointer axes.
+pub const POINTER_AXIS_MAX: u16 = 32_767;
 
 const FRAMING: Framing = Framing::new(*b"ASHP", PROTOCOL_VERSION, MAX_PAYLOAD_BYTES);
 
@@ -34,7 +36,7 @@ pub enum MessageBody {
         session_id: String,
         surface_slots: u8,
     },
-    /// A completed render is ready in an already-negotiated IOSurface slot.
+    /// A completed render is ready in an already-negotiated `IOSurface` slot.
     FrameReady {
         session_id: String,
         configuration_id: String,
@@ -53,6 +55,11 @@ pub enum MessageBody {
         width: u32,
         height: u32,
     },
+    /// Live text-clipboard direction: off, Mac to Linux, Linux to Mac, both.
+    ClipboardMode {
+        session_id: String,
+        mode: u8,
+    },
     Input {
         session_id: String,
         event: InputEvent,
@@ -61,6 +68,12 @@ pub enum MessageBody {
         session_id: String,
         focused: bool,
         pointer_captured: bool,
+    },
+    /// Whether Home can currently display frames. A hidden/minimized Home keeps
+    /// the guest running but lets the VMM skip presentation-only copies.
+    VisibilityChanged {
+        session_id: String,
+        visible: bool,
     },
     CloseRequested {
         session_id: String,
@@ -96,10 +109,26 @@ pub enum PixelFormat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "kebab-case")]
 pub enum InputEvent {
-    Key { code: u16, value: i8 },
-    PointerMotion { dx: i32, dy: i32 },
-    PointerButton { button: u8, pressed: bool },
-    PointerWheel { value: i32 },
+    Key {
+        code: u16,
+        value: i8,
+    },
+    PointerMotion {
+        dx: i32,
+        dy: i32,
+    },
+    /// Desktop position, normalized to the virtio absolute axes, not host pixels.
+    PointerAbsolute {
+        x: u16,
+        y: u16,
+    },
+    PointerButton {
+        button: u8,
+        pressed: bool,
+    },
+    PointerWheel {
+        value: i32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +150,11 @@ pub enum ProtocolError {
 }
 
 /// Write one validated control-plane message.
+///
+/// # Errors
+///
+/// Returns a framing error when the message cannot be serialized/written, or
+/// a protocol error when the message violates the presentation contract.
 pub fn write_message(writer: &mut impl Write, message: &Message) -> Result<(), ProtocolError> {
     validate_message(message)?;
     FRAMING.write(writer, message)?;
@@ -128,6 +162,11 @@ pub fn write_message(writer: &mut impl Write, message: &Message) -> Result<(), P
 }
 
 /// Read and validate one message. Clean EOF between frames is `None`.
+///
+/// # Errors
+///
+/// Returns a framing error for malformed input or a protocol error when the
+/// decoded message violates the presentation contract.
 pub fn read_message(reader: &mut impl Read) -> Result<Option<Message>, ProtocolError> {
     let Some(message) = FRAMING.read(reader)? else {
         return Ok(None);
@@ -136,6 +175,12 @@ pub fn read_message(reader: &mut impl Read) -> Result<Option<Message>, ProtocolE
     Ok(Some(message))
 }
 
+/// Validate one decoded presentation-protocol message.
+///
+/// # Errors
+///
+/// Returns `ProtocolError::Invalid` when a field is outside the protocol's
+/// bounded or state-independent validity rules.
 pub fn validate_message(message: &Message) -> Result<(), ProtocolError> {
     match &message.body {
         MessageBody::Hello {
@@ -185,8 +230,21 @@ pub fn validate_message(message: &Message) -> Result<(), ProtocolError> {
             validate_session(session_id)?;
             validate_dimensions(*width, *height)?;
         }
+        MessageBody::ClipboardMode { session_id, mode } => {
+            validate_session(session_id)?;
+            if *mode > 3 {
+                return Err(ProtocolError::Invalid("unknown clipboard direction"));
+            }
+        }
         MessageBody::Input { session_id, event } => {
             validate_session(session_id)?;
+            if let InputEvent::PointerAbsolute { x, y } = event
+                && (*x > POINTER_AXIS_MAX || *y > POINTER_AXIS_MAX)
+            {
+                return Err(ProtocolError::Invalid(
+                    "absolute pointer is outside its axis range",
+                ));
+            }
             if let InputEvent::Key { value, .. } = event
                 && !matches!(value, 0..=2)
             {
@@ -196,6 +254,7 @@ pub fn validate_message(message: &Message) -> Result<(), ProtocolError> {
             }
         }
         MessageBody::FocusChanged { session_id, .. }
+        | MessageBody::VisibilityChanged { session_id, .. }
         | MessageBody::CloseRequested { session_id }
         | MessageBody::Closed { session_id }
         | MessageBody::Error { session_id, .. } => validate_session(session_id)?,
@@ -323,6 +382,28 @@ mod tests {
             body: MessageBody::Input {
                 session_id: "session-123".to_owned(),
                 event: InputEvent::Key { code: 30, value: 3 },
+            },
+        };
+        assert!(validate_message(&message).is_err());
+    }
+
+    #[test]
+    fn live_clipboard_direction_accepts_only_four_modes() {
+        for mode in 0..=3 {
+            let message = Message {
+                sequence: 1,
+                body: MessageBody::ClipboardMode {
+                    session_id: "session-123".to_owned(),
+                    mode,
+                },
+            };
+            assert!(validate_message(&message).is_ok());
+        }
+        let message = Message {
+            sequence: 1,
+            body: MessageBody::ClipboardMode {
+                session_id: "session-123".to_owned(),
+                mode: 4,
             },
         };
         assert!(validate_message(&message).is_err());
