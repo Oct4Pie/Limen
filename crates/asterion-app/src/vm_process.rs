@@ -1,0 +1,141 @@
+//! Process-owned resources for one spawned VMM child.
+//!
+//! A `VmmProcess` is retained until the child has actually been observed or
+//! reaped. Its disk session and output ingress cannot disappear independently.
+
+use crate::vm_output::{VmLogLine, VmOutputIngress};
+use anyhow::{Context, Result, bail};
+use asterion_disk_lease::DiskSession;
+use std::process::{Child, ExitStatus};
+
+unsafe extern "C" {
+    fn kill(process_id: i32, signal: i32) -> i32;
+}
+
+const SIGTERM: i32 = 15;
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TerminationFault {
+    Kill,
+    Wait,
+}
+
+#[derive(Debug)]
+pub(crate) struct VmmProcess {
+    child: Child,
+    disk_session: Option<DiskSession>,
+    output: Option<VmOutputIngress>,
+    #[cfg(test)]
+    termination_fault: Option<TerminationFault>,
+}
+
+impl VmmProcess {
+    pub(crate) fn new(child: Child, disk_session: Option<DiskSession>) -> Self {
+        Self {
+            child,
+            disk_session,
+            output: None,
+            #[cfg(test)]
+            termination_fault: None,
+        }
+    }
+
+    pub(crate) fn start_output_capture(&mut self) -> Result<()> {
+        if self.child.stdout.is_none() || self.child.stderr.is_none() {
+            bail!("VMM child output pipes were not captured");
+        }
+        let stdout = self
+            .child
+            .stdout
+            .take()
+            .context("VMM child stdout was not captured")?;
+        let stderr = self
+            .child
+            .stderr
+            .take()
+            .context("VMM child stderr was not captured")?;
+        self.output = Some(VmOutputIngress::new(stdout, stderr));
+        Ok(())
+    }
+
+    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    pub(crate) fn request_graceful_stop(&self) -> Result<i32> {
+        let process_id: i32 = self
+            .child
+            .id()
+            .try_into()
+            .context("VMM process ID does not fit the host signal API")?;
+        // SAFETY: process_id comes from the live child this object owns. The
+        // VMM handles SIGTERM as a guest-shutdown request, not the forced kill.
+        if unsafe { kill(process_id, SIGTERM) } != 0 {
+            return Err(anyhow::Error::from(std::io::Error::last_os_error()));
+        }
+        Ok(process_id)
+    }
+
+    pub(crate) fn force_terminate(&mut self) -> Result<ExitStatus> {
+        #[cfg(test)]
+        let fault = self.termination_fault.take();
+        if let Some(status) = self
+            .child
+            .try_wait()
+            .context("could not observe VMM process before force-stop")?
+        {
+            return Ok(status);
+        }
+        #[cfg(test)]
+        if matches!(fault, Some(TerminationFault::Kill)) {
+            bail!("injected kill failure");
+        }
+        self.child
+            .kill()
+            .context("could not terminate VMM process")?;
+        #[cfg(test)]
+        if matches!(fault, Some(TerminationFault::Wait)) {
+            bail!("injected wait failure");
+        }
+        self.child
+            .wait()
+            .context("could not reap terminated VMM process")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_termination_fault(&mut self, fault: TerminationFault) {
+        self.termination_fault = Some(fault);
+    }
+
+    pub(crate) fn drain_output(&self) -> Vec<VmLogLine> {
+        self.output
+            .as_ref()
+            .map(VmOutputIngress::drain_bounded)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn drain_output_after_exit(&mut self) -> Vec<VmLogLine> {
+        self.output
+            .as_mut()
+            .map(VmOutputIngress::drain_after_process_exit)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn has_disk_session(&self) -> bool {
+        self.disk_session.is_some()
+    }
+
+    pub(crate) fn finish_clean(self) -> Result<()> {
+        if let Some(session) = self.disk_session {
+            session.finish_clean()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_uncertain(self) {
+        if let Some(session) = self.disk_session {
+            session.finish_uncertain();
+        }
+    }
+}

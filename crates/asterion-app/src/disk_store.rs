@@ -4,19 +4,46 @@
 //! serialize lifecycle transitions before preparing a disk; this service only
 //! creates the first clone or returns an existing regular file unchanged.
 
+use crate::{
+    archive_tool::tar_command,
+    setup_control::{SetupControl, SetupProgress},
+    storage_capacity::{MACHINE_MARGIN_BYTES, require_available_bytes},
+};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, tempdir_in};
+
+const MACHINE_RECORD_FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct MachineRecord {
+    format_version: u32,
+    source_runtime_version: String,
+}
 
 /// Result of preparing the one app-owned default machine disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreparedDisk {
     Created(PathBuf),
     Existing(PathBuf),
+}
+
+/// Non-mutating state of the app-owned default disk file itself.
+///
+/// Lease ownership and quarantine are intentionally not represented here;
+/// those belong to the shared disk-session contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultDiskFileState {
+    Missing(PathBuf),
+    Ready(PathBuf),
+    Invalid { path: PathBuf, message: String },
+    InspectionError { path: PathBuf, message: String },
 }
 
 /// Mutable-disk location owned by the native app controller.
@@ -45,6 +72,66 @@ impl DiskStore {
     #[must_use]
     pub fn default_disk_path(&self) -> PathBuf {
         self.root.join("machines/default/runtime.ext4")
+    }
+
+    #[must_use]
+    pub fn default_machine_record_path(&self) -> PathBuf {
+        self.root.join("machines/default/machine.json")
+    }
+
+    /// Return the runtime generation recorded for the default personal machine.
+    ///
+    /// A disk without a record is deliberately an error rather than an
+    /// unreferenced machine: runtime retention must never delete the only
+    /// generation that might still be needed to inspect or migrate that disk.
+    ///
+    /// # Errors
+    /// Returns an error for malformed records or an existing disk with unknown
+    /// provenance.
+    pub fn recorded_runtime_version(&self) -> Result<Option<String>> {
+        let path = self.default_machine_record_path();
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if matches!(self.inspect_default_disk(), DefaultDiskFileState::Ready(_)) {
+                    bail!(
+                        "existing Limen machine has no runtime-generation record at {}; explicit migration is required",
+                        path.display()
+                    );
+                }
+                return Ok(None);
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("could not inspect machine record {}", path.display()));
+            }
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    || !metadata.is_file()
+                    || metadata.len() > 4096 =>
+            {
+                bail!("Limen machine record is invalid: {}", path.display());
+            }
+            Ok(_) => {}
+        }
+        let record: MachineRecord = serde_json::from_slice(
+            &fs::read(&path)
+                .with_context(|| format!("could not read machine record {}", path.display()))?,
+        )
+        .with_context(|| format!("invalid machine record {}", path.display()))?;
+        if record.format_version != MACHINE_RECORD_FORMAT_VERSION {
+            bail!(
+                "unsupported Limen machine record format {}",
+                record.format_version
+            );
+        }
+        validate_runtime_version(&record.source_runtime_version)?;
+        Ok(Some(record.source_runtime_version))
+    }
+
+    /// Inspect the default disk path without creating, replacing, or opening it.
+    #[must_use]
+    pub fn inspect_default_disk(&self) -> DefaultDiskFileState {
+        inspect_disk_file(&self.default_disk_path())
     }
 
     /// Clone the immutable seed once, or leave a prior user disk untouched.
@@ -94,28 +181,247 @@ impl DiskStore {
             }),
         }
     }
+
+    /// Materialize the app's signed sparse seed archive once, or preserve an
+    /// existing personal disk unchanged.
+    ///
+    /// The versioned runtime stores the immutable ext4 seed as a sparse-aware
+    /// tar archive outside `Limen.app`. BSD tar restores the sparse file
+    /// inside a temporary directory on the same filesystem; an atomic hard-link
+    /// install then preserves the original no-clobber first-launch contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error without changing an existing disk when the archive is
+    /// unsafe, extraction fails, the member is not a regular sector-aligned
+    /// image, or the final same-filesystem install fails.
+    pub fn prepare_default_disk_from_archive(
+        &self,
+        archive: &Path,
+        runtime_version: &str,
+    ) -> Result<PreparedDisk> {
+        self.prepare_default_disk_with_control(archive, runtime_version, &SetupControl::default())
+    }
+
+    /// Create the machine with worker-owned, cancellable extraction.
+    ///
+    /// # Errors
+    /// Cancellation or preparation failure leaves the personal disk untouched.
+    pub fn prepare_default_disk_with_control(
+        &self,
+        archive: &Path,
+        runtime_version: &str,
+        control: &SetupControl,
+    ) -> Result<PreparedDisk> {
+        control.check_cancelled()?;
+        validate_archive(archive)?;
+        validate_runtime_version(runtime_version)?;
+        let destination = self.default_disk_path();
+        if let Some(existing) = existing_disk(&destination)? {
+            self.verify_machine_runtime(runtime_version)?;
+            return Ok(PreparedDisk::Existing(existing));
+        }
+        // A record can remain if first-use publication was interrupted before
+        // the disk was linked. Reuse only that exact runtime generation.
+        if self.default_machine_record_path().try_exists()? {
+            self.verify_machine_runtime(runtime_version)?;
+        }
+        let parent = destination
+            .parent()
+            .context("the app-owned default disk path has no parent")?;
+        fs::create_dir_all(parent)
+            .with_context(|| format!("could not create disk directory {}", parent.display()))?;
+        let machine_size = guest_seed_logical_size(archive, control)?;
+        let required = machine_size
+            .checked_add(MACHINE_MARGIN_BYTES)
+            .context("personal machine size exceeded the supported range")?;
+        require_available_bytes(
+            parent,
+            required,
+            "create the expanded personal Limen machine",
+        )?;
+        let temporary = tempdir_in(parent).with_context(|| {
+            format!(
+                "could not allocate a temporary guest-seed directory in {}",
+                parent.display()
+            )
+        })?;
+        control.set_progress(SetupProgress::CreatingMachine);
+        let output = control
+            .run(
+                tar_command()?
+                    .arg("-xf")
+                    .arg(archive)
+                    .arg("-C")
+                    .arg(temporary.path())
+                    .arg("runtime-root.ext4"),
+                None,
+            )
+            .context("could not run the macOS guest-seed extractor")?;
+        if !output.status.success() {
+            bail!(
+                "could not extract immutable guest seed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let extracted = temporary.path().join("runtime-root.ext4");
+        let metadata = fs::symlink_metadata(&extracted)
+            .context("guest-seed archive did not contain runtime-root.ext4")?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            bail!("guest-seed archive member runtime-root.ext4 is not a regular file");
+        }
+        validate_disk(&extracted, "extracted guest seed")?;
+        fs::File::open(&extracted)?
+            .sync_all()
+            .context("could not sync the prepared personal environment")?;
+        control.check_cancelled()?;
+        // Publish the synced generation record first, so an interrupted
+        // transaction cannot leave a bootable disk with unknown provenance.
+        // A record without a disk is safely resumable by this method.
+        self.install_machine_record(runtime_version)?;
+        match fs::hard_link(&extracted, &destination) {
+            Ok(()) => {
+                fs::File::open(parent)?
+                    .sync_all()
+                    .context("could not sync the published personal environment")?;
+                Ok(PreparedDisk::Created(destination))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let existing = existing_disk(&destination)?.context(
+                    "another launch created an invalid default disk while this seed was extracted",
+                )?;
+                self.verify_machine_runtime(runtime_version)?;
+                Ok(PreparedDisk::Existing(existing))
+            }
+            Err(error) => Err(error).with_context(|| {
+                format!(
+                    "could not atomically install extracted guest disk at {}",
+                    destination.display()
+                )
+            }),
+        }
+    }
+
+    fn install_machine_record(&self, runtime_version: &str) -> Result<()> {
+        let destination = self.default_machine_record_path();
+        let parent = destination
+            .parent()
+            .context("the app-owned machine record has no parent")?;
+        let mut temporary = NamedTempFile::new_in(parent).with_context(|| {
+            format!("could not allocate machine record in {}", parent.display())
+        })?;
+        serde_json::to_writer_pretty(
+            temporary.as_file_mut(),
+            &MachineRecord {
+                format_version: MACHINE_RECORD_FORMAT_VERSION,
+                source_runtime_version: runtime_version.to_owned(),
+            },
+        )
+        .context("could not serialize Limen machine record")?;
+        temporary
+            .write_all(b"\n")
+            .context("could not finish Limen machine record")?;
+        temporary
+            .as_file_mut()
+            .sync_all()
+            .context("could not sync Limen machine record")?;
+        match temporary.persist_noclobber(&destination) {
+            Ok(_) => fs::File::open(parent)?
+                .sync_all()
+                .context("could not sync the published machine record"),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.verify_machine_runtime(runtime_version)
+            }
+            Err(error) => Err(error.error).with_context(|| {
+                format!("could not publish machine record {}", destination.display())
+            }),
+        }
+    }
+
+    fn verify_machine_runtime(&self, runtime_version: &str) -> Result<()> {
+        let recorded = self.recorded_runtime_version()?.with_context(|| {
+            format!(
+                "existing Limen machine has no runtime-generation record at {}; explicit migration is required",
+                self.default_machine_record_path().display()
+            )
+        })?;
+        if recorded != runtime_version {
+            bail!(
+                "personal environment was created with Limen Runtime {recorded}; Runtime {runtime_version} requires an explicit migration"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn validate_archive(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).with_context(|| {
+        format!(
+            "could not inspect immutable guest seed archive {}",
+            path.display()
+        )
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0 {
+        bail!(
+            "immutable guest seed archive is not a non-empty regular file: {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn validate_runtime_version(version: &str) -> Result<()> {
+    if version.is_empty()
+        || matches!(version, "." | "..")
+        || version.len() > 64
+        || !version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    {
+        bail!("invalid runtime version {version:?}");
+    }
+    Ok(())
 }
 
 fn existing_disk(path: &Path) -> Result<Option<PathBuf>> {
+    match inspect_disk_file(path) {
+        DefaultDiskFileState::Missing(_) => Ok(None),
+        DefaultDiskFileState::Ready(path) => Ok(Some(path)),
+        DefaultDiskFileState::Invalid { message, .. }
+        | DefaultDiskFileState::InspectionError { message, .. } => bail!(message),
+    }
+}
+
+fn inspect_disk_file(path: &Path) -> DefaultDiskFileState {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            bail!(
+        Ok(metadata) if metadata.file_type().is_symlink() => DefaultDiskFileState::Invalid {
+            path: path.to_owned(),
+            message: format!(
                 "refusing symlink as app-owned guest disk: {}",
                 path.display()
-            );
+            ),
+        },
+        Ok(metadata) if metadata.is_file() => match validate_disk(path, "existing guest disk") {
+            Ok(()) => DefaultDiskFileState::Ready(path.to_owned()),
+            Err(error) => DefaultDiskFileState::Invalid {
+                path: path.to_owned(),
+                message: format!("{error:#}"),
+            },
+        },
+        Ok(_) => DefaultDiskFileState::Invalid {
+            path: path.to_owned(),
+            message: format!(
+                "app-owned guest disk is not a regular file: {}",
+                path.display()
+            ),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            DefaultDiskFileState::Missing(path.to_owned())
         }
-        Ok(metadata) if metadata.is_file() => {
-            validate_disk(path, "existing guest disk")?;
-            Ok(Some(path.to_owned()))
-        }
-        Ok(_) => bail!(
-            "app-owned guest disk is not a regular file: {}",
-            path.display()
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => {
-            Err(error).with_context(|| format!("could not inspect disk {}", path.display()))
-        }
+        Err(error) => DefaultDiskFileState::InspectionError {
+            path: path.to_owned(),
+            message: format!("could not inspect disk {}: {error}", path.display()),
+        },
     }
 }
 
@@ -129,6 +435,52 @@ fn validate_disk(path: &Path, label: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn guest_seed_logical_size(archive: &Path, control: &SetupControl) -> Result<u64> {
+    control.check_cancelled()?;
+    let output = control
+        .run(
+            tar_command()?
+                .arg("--numeric-owner")
+                .arg("-tvf")
+                .arg(archive),
+            None,
+        )
+        .context("could not inspect the expanded personal-machine size")?;
+    if !output.status.success() {
+        bail!(
+            "could not inspect the expanded personal-machine size: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let listing =
+        String::from_utf8(output.stdout).context("guest-seed archive listing was not UTF-8")?;
+    let mut matches = listing
+        .lines()
+        .filter(|line| line.split_whitespace().last() == Some("runtime-root.ext4"));
+    let line = matches
+        .next()
+        .context("guest-seed archive did not list runtime-root.ext4")?;
+    if matches.next().is_some() {
+        bail!("guest-seed archive listed runtime-root.ext4 more than once");
+    }
+    parse_verbose_tar_size(line)
+}
+
+fn parse_verbose_tar_size(line: &str) -> Result<u64> {
+    // The production member is an ext4 disk, so its byte length is by far the
+    // largest all-decimal field in both BSD-tar and GNU-tar verbose layouts.
+    // This avoids depending on locale-specific month/date rendering.
+    let size = line
+        .split_whitespace()
+        .filter_map(|field| field.parse::<u64>().ok())
+        .max()
+        .context("could not locate a size field in the guest-seed archive listing")?;
+    if size == 0 || size % 512 != 0 {
+        bail!("guest-seed archive declares an invalid personal-machine size");
+    }
+    Ok(size)
 }
 
 fn clone_or_copy(source: &Path, destination: &Path) -> Result<()> {
@@ -153,6 +505,7 @@ fn clone_or_copy(source: &Path, destination: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Seek, SeekFrom, Write};
     use tempfile::tempdir;
 
     fn write_disk(path: &Path, marker: u8) {
@@ -181,6 +534,204 @@ mod tests {
     }
 
     #[test]
+    fn sparse_archive_materializes_once_then_preserves_user_disk() {
+        let directory = tempdir().unwrap();
+        let source_directory = tempdir().unwrap();
+        let source = source_directory.path().join("runtime-root.ext4");
+        let file = fs::File::create(&source).unwrap();
+        file.set_len(16 * 1024 * 1024).unwrap();
+        let mut file = file;
+        file.seek(SeekFrom::Start(4 * 1024 * 1024)).unwrap();
+        file.write_all(b"ASTERION").unwrap();
+        let archive = directory.path().join("seed.tar.zst");
+        let status = Command::new("/usr/bin/tar")
+            .arg("-C")
+            .arg(source_directory.path())
+            .arg("-caf")
+            .arg(&archive)
+            .arg("runtime-root.ext4")
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let store = DiskStore::new(directory.path().join("Application Support")).unwrap();
+        let disk = store.default_disk_path();
+        assert_eq!(
+            store
+                .prepare_default_disk_from_archive(&archive, "runtime-1")
+                .unwrap(),
+            PreparedDisk::Created(disk.clone())
+        );
+        assert_eq!(fs::metadata(&disk).unwrap().len(), 16 * 1024 * 1024);
+        fs::write(&disk, vec![9_u8; 512]).unwrap();
+        assert_eq!(
+            store
+                .prepare_default_disk_from_archive(&archive, "runtime-1")
+                .unwrap(),
+            PreparedDisk::Existing(disk.clone())
+        );
+        assert_eq!(fs::read(&disk).unwrap(), vec![9_u8; 512]);
+        let record: MachineRecord =
+            serde_json::from_slice(&fs::read(store.default_machine_record_path()).unwrap())
+                .unwrap();
+        assert_eq!(record.source_runtime_version, "runtime-1");
+    }
+
+    #[test]
+    fn runtime_change_requires_explicit_machine_migration() {
+        let directory = tempdir().unwrap();
+        let source_directory = tempdir().unwrap();
+        let source = source_directory.path().join("runtime-root.ext4");
+        write_disk(&source, 7);
+        let archive = directory.path().join("seed.tar.zst");
+        assert!(
+            Command::new("/usr/bin/tar")
+                .arg("-C")
+                .arg(source_directory.path())
+                .arg("-caf")
+                .arg(&archive)
+                .arg("runtime-root.ext4")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let store = DiskStore::new(directory.path().join("Application Support")).unwrap();
+        store
+            .prepare_default_disk_from_archive(&archive, "runtime-1")
+            .unwrap();
+        let before = fs::read(store.default_disk_path()).unwrap();
+        let error = store
+            .prepare_default_disk_from_archive(&archive, "runtime-2")
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("explicit migration"));
+        assert_eq!(fs::read(store.default_disk_path()).unwrap(), before);
+    }
+
+    #[test]
+    fn existing_disk_without_generation_record_fails_closed() {
+        let directory = tempdir().unwrap();
+        let source_directory = tempdir().unwrap();
+        let source = source_directory.path().join("runtime-root.ext4");
+        write_disk(&source, 7);
+        let archive = directory.path().join("seed.tar.zst");
+        assert!(
+            Command::new("/usr/bin/tar")
+                .arg("-C")
+                .arg(source_directory.path())
+                .arg("-caf")
+                .arg(&archive)
+                .arg("runtime-root.ext4")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let store = DiskStore::new(directory.path().join("Application Support")).unwrap();
+        fs::create_dir_all(store.default_disk_path().parent().unwrap()).unwrap();
+        fs::copy(&source, store.default_disk_path()).unwrap();
+        let error = store
+            .prepare_default_disk_from_archive(&archive, "runtime-1")
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("explicit migration"));
+    }
+
+    fn archive_fixture(directory: &Path) -> PathBuf {
+        let source = directory.join("source");
+        fs::create_dir_all(&source).unwrap();
+        write_disk(&source.join("runtime-root.ext4"), 7);
+        let archive = directory.join("seed.tar.zst");
+        assert!(
+            Command::new("/usr/bin/tar")
+                .arg("-C")
+                .arg(source)
+                .arg("-caf")
+                .arg(&archive)
+                .arg("runtime-root.ext4")
+                .status()
+                .unwrap()
+                .success()
+        );
+        archive
+    }
+
+    #[test]
+    fn verbose_tar_size_parser_handles_bsd_and_gnu_layouts() {
+        assert_eq!(
+            parse_verbose_tar_size(
+                "-rw-------  0 501    20 34359738368 Sep 26 18:22 runtime-root.ext4"
+            )
+            .unwrap(),
+            34_359_738_368
+        );
+        assert_eq!(
+            parse_verbose_tar_size(
+                "-rw------- user/group 16777216 2026-09-26 18:22 runtime-root.ext4"
+            )
+            .unwrap(),
+            16_777_216
+        );
+    }
+
+    #[test]
+    fn archive_fixture_reports_expanded_machine_size_before_extraction() {
+        let directory = tempdir().unwrap();
+        let archive = archive_fixture(directory.path());
+        assert_eq!(
+            guest_seed_logical_size(&archive, &SetupControl::default()).unwrap(),
+            512
+        );
+    }
+
+    #[test]
+    fn interrupted_record_first_publication_can_resume() {
+        let directory = tempdir().unwrap();
+        let archive = archive_fixture(directory.path());
+        let store = DiskStore::new(directory.path().join("support")).unwrap();
+        fs::create_dir_all(store.default_disk_path().parent().unwrap()).unwrap();
+        store.install_machine_record("runtime-1").unwrap();
+        assert!(!store.default_disk_path().exists());
+        assert!(matches!(
+            store
+                .prepare_default_disk_from_archive(&archive, "runtime-1")
+                .unwrap(),
+            PreparedDisk::Created(_)
+        ));
+        store.verify_machine_runtime("runtime-1").unwrap();
+        assert_eq!(fs::read(store.default_disk_path()).unwrap(), vec![7; 512]);
+    }
+
+    #[test]
+    fn conflicting_record_never_publishes_an_unlabelled_disk() {
+        let directory = tempdir().unwrap();
+        let archive = archive_fixture(directory.path());
+        let store = DiskStore::new(directory.path().join("support")).unwrap();
+        fs::create_dir_all(store.default_disk_path().parent().unwrap()).unwrap();
+        store.install_machine_record("runtime-1").unwrap();
+        assert!(
+            store
+                .prepare_default_disk_from_archive(&archive, "runtime-2")
+                .is_err()
+        );
+        assert!(!store.default_disk_path().exists());
+        store.verify_machine_runtime("runtime-1").unwrap();
+    }
+
+    #[test]
+    fn cancelled_preparation_never_creates_machine_state() {
+        let directory = tempdir().unwrap();
+        let archive = archive_fixture(directory.path());
+        let store = DiskStore::new(directory.path().join("support")).unwrap();
+        let control = SetupControl::default();
+        control.cancel();
+        assert!(
+            store
+                .prepare_default_disk_with_control(&archive, "1", &control)
+                .is_err()
+        );
+        assert!(!store.default_disk_path().exists());
+        assert!(!store.default_machine_record_path().exists());
+    }
+
+    #[test]
     fn refuses_a_symlink_in_place_of_the_user_disk() {
         use std::os::unix::fs::symlink;
 
@@ -192,5 +743,36 @@ mod tests {
         fs::create_dir_all(disk.parent().unwrap()).unwrap();
         symlink(&seed, &disk).unwrap();
         assert!(store.prepare_default_disk(&seed).is_err());
+    }
+
+    #[test]
+    fn inspection_is_typed_and_never_creates_a_missing_disk() {
+        let directory = tempdir().unwrap();
+        let store = DiskStore::new(directory.path().join("Application Support")).unwrap();
+        let disk = store.default_disk_path();
+
+        assert_eq!(
+            store.inspect_default_disk(),
+            DefaultDiskFileState::Missing(disk.clone())
+        );
+        assert!(!disk.exists());
+    }
+
+    #[test]
+    fn inspection_reports_unsafe_symlink_without_following_it() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempdir().unwrap();
+        let seed = directory.path().join("seed.ext4");
+        write_disk(&seed, 7);
+        let store = DiskStore::new(directory.path().join("Application Support")).unwrap();
+        let disk = store.default_disk_path();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        symlink(&seed, &disk).unwrap();
+
+        assert!(matches!(
+            store.inspect_default_disk(),
+            DefaultDiskFileState::Invalid { .. }
+        ));
     }
 }

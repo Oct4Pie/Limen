@@ -1,12 +1,16 @@
-//! Read-only locations inside a standard `Asterion.app` bundle.
+//! Read-only locations inside a standard `Limen.app` bundle.
 //!
-//! Mutable files deliberately do not appear here. The controller combines this
-//! immutable layout with [`crate::disk_store::DiskStore`] for a user-owned VM.
+//! Mutable files deliberately do not appear here. Linux runtime data is also
+//! intentionally absent: it is versioned and installed below Application
+//! Support by [`crate::runtime_store::RuntimeStore`].
 
 use anyhow::{Context, Result, bail};
-use std::path::{Path, PathBuf};
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
-/// Immutable resources shipped in `Asterion.app/Contents`.
+/// Immutable resources shipped in `Limen.app/Contents`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleResources {
     contents: PathBuf,
@@ -41,16 +45,16 @@ impl BundleResources {
             .context("app executable has no containing directory")?;
         if macos.file_name().is_none_or(|name| name != "MacOS") {
             bail!(
-                "Asterion executable is not under Contents/MacOS: {}",
+                "Limen executable is not under Contents/MacOS: {}",
                 executable.display()
             );
         }
         let contents = macos
             .parent()
-            .context("Asterion MacOS directory has no Contents parent")?;
+            .context("Limen MacOS directory has no Contents parent")?;
         if contents.file_name().is_none_or(|name| name != "Contents") {
             bail!(
-                "Asterion executable is not in a standard app bundle: {}",
+                "Limen executable is not in a standard app bundle: {}",
                 executable.display()
             );
         }
@@ -59,9 +63,8 @@ impl BundleResources {
         };
         for (label, path) in [
             ("graphics catalogue", resources.graphics_catalogue()),
-            ("ARM64 kernel", resources.kernel()),
-            ("guest initrd", resources.initrd()),
-            ("immutable guest seed", resources.guest_seed()),
+            ("runtime requirement", resources.runtime_requirement()),
+            ("ext4 recovery tool", resources.e2fsck()),
             ("VMM executable", resources.vmm()),
             ("VMM XPC service", resources.vmm_xpc_service()),
             ("VirGL render server", resources.virgl_render_server()),
@@ -86,20 +89,65 @@ impl BundleResources {
     }
 
     #[must_use]
-    pub fn kernel(&self) -> PathBuf {
-        self.contents.join("Resources/runtime/kernel/Image")
+    pub fn runtime_requirement(&self) -> PathBuf {
+        self.contents
+            .join("Resources/config/runtime-requirement.json")
     }
 
     #[must_use]
-    pub fn initrd(&self) -> PathBuf {
-        self.contents
-            .join("Resources/runtime/initrd/initramfs-asterion")
+    pub fn e2fsck(&self) -> PathBuf {
+        self.contents.join("Resources/ext4-tools/bin/e2fsck")
     }
 
-    #[must_use]
-    pub fn guest_seed(&self) -> PathBuf {
-        self.contents
-            .join("Resources/runtime/guest-seed/runtime-root.ext4")
+    /// Resolve and validate the fixed recovery helper shipped by this bundle.
+    ///
+    /// The path is never read from preferences or the environment. Symlinks are
+    /// rejected so a mutable external executable cannot be smuggled through the
+    /// bundle-owned resource location.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error unless the helper is a non-empty executable regular
+    /// file whose canonical path remains inside this bundle's `Contents` tree.
+    pub fn validated_e2fsck(&self) -> Result<PathBuf> {
+        let path = self.e2fsck();
+        let metadata = std::fs::symlink_metadata(&path).with_context(|| {
+            format!(
+                "could not inspect bundled ext4 recovery tool at {}",
+                path.display()
+            )
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0 {
+            bail!(
+                "bundled ext4 recovery tool is not a non-empty regular file: {}",
+                path.display()
+            );
+        }
+        if metadata.permissions().mode() & 0o111 == 0 {
+            bail!(
+                "bundled ext4 recovery tool is not executable: {}",
+                path.display()
+            );
+        }
+        let canonical_contents = std::fs::canonicalize(&self.contents).with_context(|| {
+            format!(
+                "could not resolve app bundle Contents at {}",
+                self.contents.display()
+            )
+        })?;
+        let canonical = std::fs::canonicalize(&path).with_context(|| {
+            format!(
+                "could not resolve bundled ext4 recovery tool at {}",
+                path.display()
+            )
+        })?;
+        if !canonical.starts_with(&canonical_contents) {
+            bail!(
+                "bundled ext4 recovery tool escaped the app bundle: {}",
+                canonical.display()
+            );
+        }
+        Ok(path)
     }
 
     #[must_use]
@@ -111,7 +159,7 @@ impl BundleResources {
     #[must_use]
     pub fn vmm_xpc_service(&self) -> PathBuf {
         self.contents
-            .join("XPCServices/AsterionVMMService.xpc/Contents/MacOS/asterion-vmm-service")
+            .join("XPCServices/LimenVMMService.xpc/Contents/MacOS/asterion-vmm-service")
     }
 
     #[must_use]
@@ -160,8 +208,8 @@ impl BundleResources {
             // process-global loader configuration from another lane.
             "moltenvk" => (self.moltenvk_library(), None),
             // KosmicKrisp is an ICD. Opening it directly bypasses the loader
-            // contract tested by the host smoke, so open Asterion's bundled
-            // loader and constrain it to Asterion's bundled manifest instead.
+            // contract tested by the host smoke, so open Limen's bundled
+            // loader and constrain it to Limen's bundled manifest instead.
             "kosmickrisp" => (
                 self.kosmickrisp_loader(),
                 Some(self.kosmickrisp_icd_manifest()),
@@ -196,6 +244,7 @@ fn ensure_regular_file(path: &Path, label: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use tempfile::tempdir;
 
     fn write_file(path: &Path) {
@@ -208,15 +257,14 @@ mod tests {
         let directory = tempdir().unwrap();
         let executable = directory
             .path()
-            .join("Asterion.app/Contents/MacOS/Asterion");
+            .join("Limen.app/Contents/MacOS/Limen");
         let contents = executable.parent().unwrap().parent().unwrap();
         for path in [
             contents.join("Resources/config/graphics-catalogue.toml"),
-            contents.join("Resources/runtime/kernel/Image"),
-            contents.join("Resources/runtime/initrd/initramfs-asterion"),
-            contents.join("Resources/runtime/guest-seed/runtime-root.ext4"),
+            contents.join("Resources/config/runtime-requirement.json"),
+            contents.join("Resources/ext4-tools/bin/e2fsck"),
             contents.join("MacOS/asterion-vmm"),
-            contents.join("XPCServices/AsterionVMMService.xpc/Contents/MacOS/asterion-vmm-service"),
+            contents.join("XPCServices/LimenVMMService.xpc/Contents/MacOS/asterion-vmm-service"),
             contents.join("MacOS/virgl_render_server"),
             contents.join("Frameworks/libMoltenVK.dylib"),
             contents.join("Frameworks/libvulkan_kosmickrisp.dylib"),
@@ -228,12 +276,12 @@ mod tests {
         }
         let resources = BundleResources::from_executable(&executable).unwrap();
         assert_eq!(
-            resources.kernel(),
-            contents.join("Resources/runtime/kernel/Image")
+            resources.runtime_requirement(),
+            contents.join("Resources/config/runtime-requirement.json")
         );
         assert_eq!(
-            resources.guest_seed(),
-            contents.join("Resources/runtime/guest-seed/runtime-root.ext4")
+            resources.e2fsck(),
+            contents.join("Resources/ext4-tools/bin/e2fsck")
         );
         assert_eq!(
             resources
@@ -254,10 +302,49 @@ mod tests {
                 .graphics_launch_artifacts("unimplemented")
                 .is_err()
         );
+        assert!(
+            !contents.join("Resources/runtime").exists(),
+            "Limen.app must not contain the Linux runtime"
+        );
     }
 
     #[test]
     fn refuses_a_checkout_executable_path() {
-        assert!(BundleResources::from_executable(Path::new("/tmp/Asterion")).is_err());
+        assert!(BundleResources::from_executable(Path::new("/tmp/Limen")).is_err());
+    }
+
+    #[test]
+    fn recovery_helper_must_be_executable_and_cannot_be_a_symlink() {
+        let directory = tempdir().unwrap();
+        let executable = directory
+            .path()
+            .join("Limen.app/Contents/MacOS/Limen");
+        let contents = executable.parent().unwrap().parent().unwrap();
+        for path in [
+            contents.join("Resources/config/graphics-catalogue.toml"),
+            contents.join("Resources/config/runtime-requirement.json"),
+            contents.join("Resources/ext4-tools/bin/e2fsck"),
+            contents.join("MacOS/asterion-vmm"),
+            contents.join("XPCServices/LimenVMMService.xpc/Contents/MacOS/asterion-vmm-service"),
+            contents.join("MacOS/virgl_render_server"),
+            contents.join("Frameworks/libMoltenVK.dylib"),
+            contents.join("Frameworks/libvulkan_kosmickrisp.dylib"),
+            contents.join("Frameworks/libvulkan.1.dylib"),
+            contents.join("Resources/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json"),
+            contents.join("Frameworks/libdxmt-native.dylib"),
+        ] {
+            write_file(&path);
+        }
+        let resources = BundleResources::from_executable(&executable).unwrap();
+        let helper = resources.e2fsck();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(resources.validated_e2fsck().is_err());
+
+        std::fs::remove_file(&helper).unwrap();
+        let external = directory.path().join("external-e2fsck");
+        std::fs::write(&external, b"external").unwrap();
+        std::fs::set_permissions(&external, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&external, &helper).unwrap();
+        assert!(resources.validated_e2fsck().is_err());
     }
 }

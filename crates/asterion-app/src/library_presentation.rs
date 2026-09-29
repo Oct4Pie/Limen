@@ -21,7 +21,7 @@ impl LibraryPresentation {
     pub fn from_snapshot(snapshot: &LibrarySnapshot) -> Self {
         match snapshot {
             LibrarySnapshot::NotReported => Self {
-                summary: "Start Asterion, wait for the desktop, then choose Refresh Library."
+                summary: "Start Limen, wait for the desktop, then choose Refresh Library."
                     .to_owned(),
                 graphics_stacks: Vec::new(),
                 titles: Vec::new(),
@@ -53,7 +53,7 @@ fn library_summary(
             "The guest did not find the native Steam client.".to_owned()
         }
         SteamClientEvidence::Staged => {
-            "Native ARM64 Steam is staged. Open Steam in the guest and sign in as asterion to initialize it."
+            "Native ARM64 Steam is staged. Open Steam in the desktop and sign in to initialize it."
                 .to_owned()
         }
         SteamClientEvidence::Installed {
@@ -125,7 +125,7 @@ mod tests {
     fn reports_guest_readiness_instead_of_claiming_an_unreported_library_is_empty() {
         assert_eq!(
             LibraryPresentation::from_snapshot(&LibrarySnapshot::NotReported).summary,
-            "Start Asterion, wait for the desktop, then choose Refresh Library."
+            "Start Limen, wait for the desktop, then choose Refresh Library."
         );
     }
 

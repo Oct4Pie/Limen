@@ -1,9 +1,21 @@
-//! Application-controller services shared by the native `Asterion` binary.
+//! Application-controller services shared by the native `Limen` binary.
 
+mod archive_tool;
 pub mod bundle_resources;
+pub mod desktop_geometry;
+pub mod disk_recovery;
+pub mod disk_recovery_service;
 pub mod disk_store;
 pub mod library_model;
 pub mod library_presentation;
+pub mod qualification_persistence;
+pub mod runtime_store;
 pub mod settings_model;
+pub mod setup_control;
+#[cfg(unix)]
+pub mod single_instance;
+mod storage_capacity;
 pub mod vm_controller;
+mod vm_output;
+mod vm_process;
 pub mod vm_service;

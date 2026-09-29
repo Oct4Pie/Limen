@@ -1,4 +1,4 @@
-//! Read-only data model for Asterion's eventual Home/Library view.
+//! Read-only data model for Limen's eventual Home/Library view.
 //!
 //! The model never inspects a guest disk itself. A guest-control report is its
 //! only library input, and every displayed graphics choice is resolved by the

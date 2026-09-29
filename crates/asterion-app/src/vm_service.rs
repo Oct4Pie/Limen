@@ -6,17 +6,17 @@
 use crate::{
     bundle_resources::{BundleResources, GraphicsLaunchArtifacts},
     disk_store::{DiskStore, PreparedDisk},
+    runtime_store::RuntimeResources,
 };
 use anyhow::{Context, Result, bail};
 use asterion_core::{
-    ApiTranslator, AppPreferences, GraphicsCatalogue, GraphicsOptionValue, GraphicsStack,
-    ResizePolicy, RetinaScale, resolve_graphics_preferences,
+    ApiTranslator, AppPreferences, ControlMode, DirectBootRequest, GraphicsCatalogue,
+    GraphicsOptionValue, GraphicsStack, ResizePolicy, RetinaScale, resolve_graphics_preferences,
 };
-use asterion_vmm::{ControlMode, DirectBootRequest};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, process::Command};
 
-/// Immutable app-owned runtime locations for one VM start.
+/// Immutable installed Linux runtime locations for one VM start.
 #[derive(Debug, Clone)]
 pub struct RuntimeArtifacts {
     pub kernel: PathBuf,
@@ -54,9 +54,10 @@ impl VmLaunchPlan {
     }
 }
 
-/// Combine immutable app resources and app-owned mutable storage into one
-/// validated direct-HVF request. This creates a first user-disk clone when
-/// necessary but starts no process and mounts no disk.
+/// Combine signed host resources, the separately installed Linux runtime, and
+/// app-owned mutable storage into one validated direct-HVF request. This creates
+/// a first user disk from the runtime seed when necessary but starts no process
+/// and mounts no disk.
 ///
 /// # Errors
 ///
@@ -64,11 +65,12 @@ impl VmLaunchPlan {
 /// resulting VMM request are invalid. An existing user disk is never replaced.
 pub fn prepare_default_direct_boot(
     resources: &BundleResources,
+    runtime: &RuntimeResources,
     disks: &DiskStore,
     preferences: &AppPreferences,
     stack: &GraphicsStack,
 ) -> Result<PreparedDirectBoot> {
-    prepare_direct_boot(resources, disks, preferences, stack, false)
+    prepare_direct_boot(resources, runtime, disks, preferences, stack, false)
 }
 
 /// Prepare an app-owned session that opens the native Steam client after the
@@ -82,21 +84,23 @@ pub fn prepare_default_direct_boot(
 /// ordinary desktop preparation.
 pub fn prepare_steam_direct_boot(
     resources: &BundleResources,
+    runtime: &RuntimeResources,
     disks: &DiskStore,
     preferences: &AppPreferences,
     stack: &GraphicsStack,
 ) -> Result<PreparedDirectBoot> {
-    prepare_direct_boot(resources, disks, preferences, stack, true)
+    prepare_direct_boot(resources, runtime, disks, preferences, stack, true)
 }
 
 fn prepare_direct_boot(
     resources: &BundleResources,
+    runtime: &RuntimeResources,
     disks: &DiskStore,
     preferences: &AppPreferences,
     stack: &GraphicsStack,
     launch_steam: bool,
 ) -> Result<PreparedDirectBoot> {
-    let disk = disks.prepare_default_disk(&resources.guest_seed())?;
+    let disk = disks.prepare_default_disk_from_archive(&runtime.guest_seed(), runtime.version())?;
     let disk_path = match &disk {
         PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path.clone(),
     };
@@ -104,8 +108,8 @@ fn prepare_direct_boot(
         preferences,
         stack,
         RuntimeArtifacts {
-            kernel: resources.kernel(),
-            initrd: resources.initrd(),
+            kernel: runtime.kernel(),
+            initrd: runtime.initrd(),
             disk: disk_path,
         },
         launch_steam,
@@ -277,6 +281,7 @@ fn direct_vmm_arguments(request: &DirectBootRequest) -> Vec<OsString> {
     if request.audio {
         arguments.push(OsString::from("--audio"));
     }
+    push_argument(&mut arguments, "--clipboard", request.clipboard.cli_value());
     push_argument(&mut arguments, "--command-line", &request.command_line);
     push_argument(
         &mut arguments,
@@ -346,6 +351,10 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         preferences.vm.fex_cache_policy.kernel_value(),
         boot_local_cache_key(preferences, stack)?,
     );
+    command_line.push_str(match preferences.display.retina_scale {
+        asterion_core::RetinaScale::Standard => " asterion.desktop_scale=1",
+        asterion_core::RetinaScale::Retina => " asterion.desktop_scale=2",
+    });
     if launch_steam {
         command_line.push_str(" asterion.launch_steam=1");
     }
@@ -364,6 +373,7 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         network: false,
         internet: preferences.vm.networking,
         audio: preferences.vm.audio,
+        clipboard: preferences.vm.clipboard,
         command_line,
         memory_bytes,
         cpus: usize::from(preferences.vm.cpus),
@@ -382,6 +392,30 @@ fn boot_local_cache_key(preferences: &AppPreferences, stack: &GraphicsStack) -> 
     let preferences = toml::to_string(preferences).context("could not serialize cache identity")?;
     let mut hasher = Sha256::new();
     hasher.update(b"asterion-fex-cache-v1\0");
+    hasher.update(stack.id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(preferences.as_bytes());
+    Ok(format!("sha256-{:x}", hasher.finalize()))
+}
+
+/// Stable identity for one complete app-requested launch configuration.
+///
+/// Home and the presentation worker carry this value with every ready frame so
+/// a late frame from an older VM/session can never be displayed as though it
+/// belonged to the current launch.  The value is intentionally non-secret and
+/// contains only a hash of the already saved preferences plus the selected
+/// catalogue stack.
+///
+/// # Errors
+/// Returns an error if the typed preferences cannot be serialized for hashing.
+pub fn presentation_configuration_identity(
+    preferences: &AppPreferences,
+    stack: &GraphicsStack,
+) -> Result<String> {
+    let preferences =
+        toml::to_string(preferences).context("could not serialize presentation identity")?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"asterion-presentation-v1\0");
     hasher.update(stack.id.as_bytes());
     hasher.update(b"\0");
     hasher.update(preferences.as_bytes());
@@ -424,6 +458,8 @@ mod tests {
         let arguments = direct_vmm_arguments(&request);
         assert!(arguments.contains(&OsString::from("--control")));
         assert!(arguments.contains(&OsString::from("--keep-control-session")));
+        assert!(arguments.contains(&OsString::from("--clipboard")));
+        assert!(arguments.contains(&OsString::from("off")));
     }
 
     #[test]
@@ -506,11 +542,12 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // Complete bundle/runtime boundary fixture is intentionally explicit.
     fn bundle_resources_and_disk_store_produce_one_safe_launch_request() {
         let directory = tempdir().unwrap();
         let executable = directory
             .path()
-            .join("Asterion.app/Contents/MacOS/Asterion");
+            .join("Limen.app/Contents/MacOS/Limen");
         let contents = executable.parent().unwrap().parent().unwrap();
         for (path, bytes) in [
             (
@@ -518,21 +555,17 @@ mod tests {
                 include_str!("../../../config/graphics-catalogue.toml").as_bytes(),
             ),
             (
-                contents.join("Resources/runtime/kernel/Image"),
-                b"kernel".as_slice(),
+                contents.join("Resources/config/runtime-requirement.json"),
+                b"runtime-requirement".as_slice(),
             ),
             (
-                contents.join("Resources/runtime/initrd/initramfs-asterion"),
-                b"initrd".as_slice(),
-            ),
-            (
-                contents.join("Resources/runtime/guest-seed/runtime-root.ext4"),
-                vec![0_u8; 512].as_slice(),
+                contents.join("Resources/ext4-tools/bin/e2fsck"),
+                b"e2fsck".as_slice(),
             ),
             (contents.join("MacOS/asterion-vmm"), b"vmm".as_slice()),
             (
                 contents
-                    .join("XPCServices/AsterionVMMService.xpc/Contents/MacOS/asterion-vmm-service"),
+                    .join("XPCServices/LimenVMMService.xpc/Contents/MacOS/asterion-vmm-service"),
                 b"xpc-service".as_slice(),
             ),
             (
@@ -564,6 +597,31 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, bytes).unwrap();
         }
+        let runtime_root = directory.path().join("runtime/test-1");
+        std::fs::create_dir_all(runtime_root.join("kernel")).unwrap();
+        std::fs::create_dir_all(runtime_root.join("initrd")).unwrap();
+        std::fs::write(runtime_root.join("kernel/Image"), b"kernel").unwrap();
+        std::fs::write(runtime_root.join("initrd/initramfs-asterion"), b"initrd").unwrap();
+        let seed_directory = tempdir().unwrap();
+        std::fs::write(
+            seed_directory.path().join("runtime-root.ext4"),
+            vec![0_u8; 512],
+        )
+        .unwrap();
+        let seed_archive = runtime_root.join("guest-seed/runtime-root.ext4.tar.zst");
+        std::fs::create_dir_all(seed_archive.parent().unwrap()).unwrap();
+        assert!(
+            std::process::Command::new("/usr/bin/tar")
+                .arg("-C")
+                .arg(seed_directory.path())
+                .arg("-czf")
+                .arg(&seed_archive)
+                .arg("runtime-root.ext4")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let runtime = RuntimeResources::from_test_root(runtime_root, "test-1");
         let resources = BundleResources::from_executable(&executable).unwrap();
         let disks = DiskStore::new(directory.path().join("Application Support")).unwrap();
         let catalogue =
@@ -571,6 +629,7 @@ mod tests {
                 .unwrap();
         let prepared = prepare_default_direct_boot(
             &resources,
+            &runtime,
             &disks,
             &AppPreferences::default(),
             catalogue.stacks.first().unwrap(),
@@ -578,7 +637,7 @@ mod tests {
         .unwrap();
         assert!(matches!(prepared.disk, PreparedDisk::Created(_)));
         assert_eq!(prepared.request.disk, Some(disks.default_disk_path()));
-        assert_eq!(prepared.request.initrd, resources.initrd());
+        assert_eq!(prepared.request.initrd, runtime.initrd());
         assert_eq!(prepared.launch.executable, resources.vmm());
         assert_eq!(
             prepared
@@ -594,7 +653,7 @@ mod tests {
         let directory = tempdir().unwrap();
         let executable = directory
             .path()
-            .join("Asterion.app/Contents/MacOS/Asterion");
+            .join("Limen.app/Contents/MacOS/Limen");
         let resources = complete_bundle_resources(&executable);
         let catalogue =
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
@@ -640,7 +699,7 @@ mod tests {
         let directory = tempdir().unwrap();
         let executable = directory
             .path()
-            .join("Asterion.app/Contents/MacOS/Asterion");
+            .join("Limen.app/Contents/MacOS/Limen");
         let resources = complete_bundle_resources(&executable);
         let catalogue =
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
@@ -698,11 +757,10 @@ mod tests {
         let contents = executable.parent().unwrap().parent().unwrap();
         for path in [
             contents.join("Resources/config/graphics-catalogue.toml"),
-            contents.join("Resources/runtime/kernel/Image"),
-            contents.join("Resources/runtime/initrd/initramfs-asterion"),
-            contents.join("Resources/runtime/guest-seed/runtime-root.ext4"),
+            contents.join("Resources/config/runtime-requirement.json"),
+            contents.join("Resources/ext4-tools/bin/e2fsck"),
             contents.join("MacOS/asterion-vmm"),
-            contents.join("XPCServices/AsterionVMMService.xpc/Contents/MacOS/asterion-vmm-service"),
+            contents.join("XPCServices/LimenVMMService.xpc/Contents/MacOS/asterion-vmm-service"),
             contents.join("MacOS/virgl_render_server"),
             contents.join("Frameworks/libMoltenVK.dylib"),
             contents.join("Frameworks/libvulkan_kosmickrisp.dylib"),

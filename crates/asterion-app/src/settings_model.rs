@@ -3,7 +3,7 @@
 use crate::bundle_resources::BundleResources;
 use anyhow::{Context, Result, bail};
 use asterion_core::{
-    AppPreferences, FexCachePolicy, GraphicsCatalogue, GraphicsOption, GraphicsOptionValue,
+    AppPreferences, ClipboardSharing, FexCachePolicy, GraphicsCatalogue, GraphicsOption, GraphicsOptionValue,
     PreferencesStore, ResizePolicy, RetinaScale, resolve_graphics_preferences,
 };
 use std::path::{Path, PathBuf};
@@ -88,12 +88,13 @@ impl SettingsModel {
     pub fn vm_summary(&self) -> String {
         let vm = &self.preferences.vm;
         format!(
-            "{} vCPU · {} MiB RAM · network {} · audio {} · input {} · FEX cache {}",
+            "{} vCPU · {} MiB RAM · network {} · audio {} · input {} · clipboard {} · FEX cache {}",
             vm.cpus,
             vm.memory_mib,
             if vm.networking { "on" } else { "off" },
             if vm.audio { "on" } else { "off" },
             if vm.input { "on" } else { "off" },
+            Self::clipboard_labels()[self.selected_clipboard_index()],
             vm.fex_cache_policy.kernel_value(),
         )
     }
@@ -209,7 +210,7 @@ impl SettingsModel {
 
     #[must_use]
     pub fn resize_policy_labels() -> [&'static str; 2] {
-        ["Follow window", "Fixed size"]
+        ["Follow window size", "Keep fixed guest resolution"]
     }
 
     #[must_use]
@@ -224,13 +225,18 @@ impl SettingsModel {
     pub fn vm_resource_labels() -> Vec<String> {
         VM_RESOURCE_PRESETS
             .iter()
-            .map(|(cpus, memory_mib)| format!("{cpus} vCPU · {memory_mib} MiB RAM"))
+            .map(|(cpus, memory_mib)| format!("{cpus} CPU cores · {} GB memory", memory_mib / 1024))
             .collect()
     }
 
     #[must_use]
     pub fn enabled_labels() -> [&'static str; 2] {
         ["Off", "On"]
+    }
+
+    #[must_use]
+    pub fn clipboard_labels() -> [&'static str; 4] {
+        ["Off", "Mac → Linux", "Linux → Mac", "Both directions"]
     }
 
     #[must_use]
@@ -307,6 +313,16 @@ impl SettingsModel {
     #[must_use]
     pub fn selected_input_index(&self) -> usize {
         usize::from(self.preferences.vm.input)
+    }
+
+    #[must_use]
+    pub fn selected_clipboard_index(&self) -> usize {
+        match self.preferences.vm.clipboard {
+            ClipboardSharing::Off => 0,
+            ClipboardSharing::MacToLinux => 1,
+            ClipboardSharing::LinuxToMac => 2,
+            ClipboardSharing::Bidirectional => 3,
+        }
     }
 
     #[must_use]
@@ -454,6 +470,21 @@ impl SettingsModel {
     /// Returns an error for an unavailable picker index.
     pub fn select_input(&mut self, index: usize) -> Result<()> {
         self.preferences.vm.input = enabled_from_index(index, "input")?;
+        Ok(())
+    }
+
+    /// Select which way plain text may cross the host/guest clipboard.
+    ///
+    /// # Errors
+    /// Returns an error for an unavailable picker index.
+    pub fn select_clipboard(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.clipboard = match index {
+            0 => ClipboardSharing::Off,
+            1 => ClipboardSharing::MacToLinux,
+            2 => ClipboardSharing::LinuxToMac,
+            3 => ClipboardSharing::Bidirectional,
+            _ => bail!("selected clipboard direction is no longer available"),
+        };
         Ok(())
     }
 
@@ -770,7 +801,7 @@ fn enabled_from_index(index: usize, setting: &str) -> Result<bool> {
 
 #[must_use]
 pub fn default_application_support(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/Asterion")
+    home.join("Library/Application Support/Limen")
 }
 
 /// Locate the bundle resource catalogue, falling back to the development tree.
@@ -880,6 +911,7 @@ mod tests {
         model.select_networking(0).unwrap();
         model.select_audio(0).unwrap();
         model.select_input(1).unwrap();
+        model.select_clipboard(3).unwrap();
         model.select_fex_cache_policy(1).unwrap();
         model.select_resolution(2).unwrap();
         model.select_retina_scale(0).unwrap();
@@ -899,6 +931,7 @@ mod tests {
         assert_eq!(model.selected_refresh_target_index(), 2);
         assert_eq!(model.selected_drawable_depth_index().unwrap(), 0);
         assert_eq!(model.selected_fex_cache_policy_index(), 1);
+        assert_eq!(model.selected_clipboard_index(), 3);
         let saved = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
         let restored = AppPreferences::from_toml(&saved).unwrap();
         assert_eq!((restored.vm.cpus, restored.vm.memory_mib), (8, 16_384));
@@ -912,5 +945,7 @@ mod tests {
             restored.vm.fex_cache_policy,
             FexCachePolicy::EphemeralBounded
         );
+        assert_eq!(restored.vm.clipboard, ClipboardSharing::Bidirectional);
+        assert!(model.select_clipboard(4).is_err());
     }
 }

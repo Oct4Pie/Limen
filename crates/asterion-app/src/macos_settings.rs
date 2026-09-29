@@ -1,39 +1,81 @@
-//! The `AppKit` boundary for Asterion's Home, Settings, and Library windows.
+//! The `AppKit` boundary for Limen's Home, Settings, and Library windows.
 //!
 //! Its controls never calculate a graphics stack or write a preferences file
 //! themselves. `SettingsModel` owns those two responsibilities.
 
 use crate::presentation_host::HomePresentationHost;
+use crate::settings_form::{ChoiceRow, SettingsForm};
+use crate::setup_view::SetupView;
 use anyhow::{Context, Result};
 use asterion_app::settings_model::{SettingsModel, default_application_support};
+use asterion_app::setup_control::{SetupAction, SetupControl, SetupProgress};
+use asterion_app::single_instance::{InstanceLaunch, SingleInstance};
 use asterion_app::{
     bundle_resources::BundleResources,
+    disk_recovery::{DiskRecoveryRequired, VmDiskState},
+    disk_recovery_service::{
+        AsyncDiskRecovery, AsyncDiskRecoveryState, DiskRecoveryOperation, DiskRecoveryService,
+        RecoveryDestinationPolicy,
+    },
     disk_store::{DiskStore, PreparedDisk},
     library_model::{LibraryModel, LibrarySnapshot},
     library_presentation::LibraryPresentation,
+    runtime_store::{RuntimeRequirement, RuntimeStore},
     vm_controller::{VmController, VmProcessObservation},
+    vm_service::presentation_configuration_identity,
 };
+use asterion_core::{ClipboardSharing, ResizePolicy};
 use objc2::{
     DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject,
     runtime::ProtocolObject, sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSBackingStoreType, NSButton, NSMenu, NSMenuItem, NSPopUpButton,
-    NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
+    NSApplicationDelegate, NSApplicationPresentationOptions, NSApplicationTerminateReply,
+    NSBackingStoreType, NSButton, NSColor, NSEventModifierFlags, NSFont, NSImage, NSMenu,
+    NSMenuItem, NSPopUpButton, NSRunningApplication, NSScreen, NSScrollView, NSTextField,
+    NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier,
+    NSToolbarItem, NSToolbarItemIdentifier, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
+    NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect,
-    NSSize, NSString,
+    MainThreadMarker, NSArray, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint,
+    NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{Receiver, TryRecvError, sync_channel},
+    },
+    thread,
 };
+
+const HOME_TOOLBAR_INPUT: &str = "asterion.home.input";
+const HOME_TOOLBAR_START: &str = "asterion.home.start";
+const HOME_TOOLBAR_FULLSCREEN: &str = "asterion.home.fullscreen";
+const HOME_TOOLBAR_SETTINGS: &str = "asterion.home.settings";
+const HOME_TOOLBAR_POWER: &str = "asterion.home.power";
+
+const SETTINGS_TOOLBAR: &str = "Limen.Settings.Toolbar";
+const SETTINGS_PANES: [(&str, &str, &str); 4] = [
+    (
+        "asterion.settings.general",
+        "General",
+        "slider.horizontal.3",
+    ),
+    ("asterion.settings.display", "Display", "display"),
+    ("asterion.settings.graphics", "Graphics", "gamecontroller"),
+    ("asterion.settings.advanced", "Advanced", "gearshape.2"),
+];
 
 struct SettingsViews {
     window: Retained<NSWindow>,
+    toolbar: Retained<NSToolbar>,
+    panes: Vec<Retained<NSScrollView>>,
     vm: Retained<NSTextField>,
     display: Retained<NSTextField>,
     graphics: Retained<NSTextField>,
@@ -42,17 +84,25 @@ struct SettingsViews {
     message: Retained<NSTextField>,
 }
 
-/// The primary Asterion window.  This is deliberately separate from Settings:
+/// The primary Limen window.  This is deliberately separate from Settings:
 /// lifecycle belongs in the app's Home, while settings only edit the next safe
 /// launch configuration.
 struct HomeViews {
     window: Retained<NSWindow>,
     presentation: HomePresentationHost,
-    state: Retained<NSTextField>,
-    vm: Retained<NSTextField>,
-    display: Retained<NSTextField>,
-    graphics: Retained<NSTextField>,
-    library: Retained<NSTextField>,
+    toolbar: Retained<NSToolbar>,
+    stopped_notice: Retained<NSTextField>,
+    recovery_button: Retained<NSButton>,
+    display_failed: Cell<bool>,
+    setup: SetupView,
+}
+
+struct RecoveryViews {
+    window: Retained<NSWindow>,
+    summary: Retained<NSTextField>,
+    inspect: Retained<NSButton>,
+    preserve: Retained<NSButton>,
+    recover: Retained<NSButton>,
 }
 
 /// Native Home/Library controls. The title picker only contains guest-observed
@@ -79,45 +129,42 @@ struct PreferencePickers {
     networking: Retained<NSPopUpButton>,
     audio: Retained<NSPopUpButton>,
     input: Retained<NSPopUpButton>,
+    clipboard: Retained<NSPopUpButton>,
     fex_cache_policy: Retained<NSPopUpButton>,
     graphics_options: Vec<GraphicsOptionPicker>,
-}
-
-struct MachinePickers {
-    vm_resources: Retained<NSPopUpButton>,
-    networking: Retained<NSPopUpButton>,
-    audio: Retained<NSPopUpButton>,
-    input: Retained<NSPopUpButton>,
-    fex_cache_policy: Retained<NSPopUpButton>,
-}
-
-struct DisplayPickers {
-    resolution: Retained<NSPopUpButton>,
-    retina_scale: Retained<NSPopUpButton>,
-    fullscreen: Retained<NSPopUpButton>,
-    resize_policy: Retained<NSPopUpButton>,
-    refresh_target: Retained<NSPopUpButton>,
-}
-
-struct GraphicsPickers {
-    graphics_stack: Retained<NSPopUpButton>,
-    options: Vec<GraphicsOptionPicker>,
 }
 
 struct GraphicsOptionPicker {
     id: String,
     picker: Retained<NSPopUpButton>,
+    hint: Retained<NSTextField>,
+}
+
+struct BootPreparation {
+    receiver: Receiver<std::result::Result<PreparedDisk, String>>,
+    control: SetupControl,
+    last_progress: Option<SetupProgress>,
 }
 
 struct AppDelegateIvars {
+    instance: OnceCell<SingleInstance>,
     model: RefCell<Option<SettingsModel>>,
     home_views: OnceCell<HomeViews>,
     settings_views: OnceCell<SettingsViews>,
     library_views: OnceCell<LibraryViews>,
+    recovery_views: OnceCell<RecoveryViews>,
     resources: BundleResources,
+    runtime_store: RuntimeStore,
     disks: DiskStore,
     application_support: PathBuf,
     controller: RefCell<VmController>,
+    recovery: RefCell<AsyncDiskRecovery>,
+    recovery_service: Arc<DiskRecoveryService>,
+    boot_preparation: RefCell<Option<BootPreparation>>,
+    presentation_timer: RefCell<Option<Retained<NSTimer>>>,
+    last_runtime_revision: Cell<u64>,
+    termination_pending: Cell<bool>,
+    launch_bootstrapped: Cell<bool>,
 }
 
 define_class!(
@@ -133,17 +180,57 @@ define_class!(
 
     // SAFETY: All selectors below have AppKit's `IBAction` signature.
     unsafe impl NSApplicationDelegate for AppDelegate {
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn application_should_handle_reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
+            self.show_main_window();
+            false
+        }
+
         #[unsafe(method(applicationShouldTerminate:))]
         fn application_should_terminate(
             &self,
             _application: &NSApplication,
         ) -> NSApplicationTerminateReply {
-            if self.vm_is_inactive() {
+            if self.ivars().boot_preparation.borrow().is_some() {
+                // Ask the worker to reap its owned downloader/extractor and
+                // clean unpublished staging before AppKit exits. Keep partial
+                // download bytes for resume on the next ordinary launch.
+                if let Some(preparation) = self.ivars().boot_preparation.borrow().as_ref() {
+                    preparation.control.cancel();
+                }
+                self.ivars().termination_pending.set(true);
+                self.refresh("Cancelling setup…");
+                NSApplicationTerminateReply::TerminateLater
+            } else if self.vm_is_inactive() {
+                self.end_home_presentation();
                 NSApplicationTerminateReply::TerminateNow
+            } else if self.ivars().recovery.borrow().is_active() {
+                self.refresh("Disk recovery is still active. Finish it before quitting Limen.");
+                NSApplicationTerminateReply::TerminateCancel
+            } else if self.ivars().controller.borrow().owns_process() {
+                let stop = self
+                    .ivars()
+                    .controller
+                    .borrow_mut()
+                    .request_graceful_stop();
+                match stop {
+                    Ok(()) => {
+                        self.ivars().termination_pending.set(true);
+                        // Home is still visible until TerminateLater completes.
+                        // Keep the display channel alive while Linux flushes and
+                        // closes its desktop; only the controller requests power-off.
+                        self.refresh("Shutting Down…");
+                        NSApplicationTerminateReply::TerminateLater
+                    }
+                    Err(error) => {
+                        self.refresh(&format!(
+                            "Could not begin a clean shutdown: {error:#}. Use the recovery controls if the VM is stuck."
+                        ));
+                        NSApplicationTerminateReply::TerminateCancel
+                    }
+                }
             } else {
-                self.refresh(
-                    "The VM is still active. Shut it down from the guest window, then check its status.",
-                );
+                self.refresh("Limen is still finishing VM cleanup.");
                 NSApplicationTerminateReply::TerminateCancel
             }
         }
@@ -154,28 +241,164 @@ define_class!(
                 .object()
                 .and_then(|object| object.downcast::<NSApplication>().ok())
                 .expect("AppKit launch notification must name NSApplication");
-            let mtm = self.mtm();
-            let views = self.create_home_window(mtm);
-            app.setMainMenu(Some(&self.create_main_menu(mtm)));
-            views.window.makeKeyAndOrderFront(None);
-            app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-            #[allow(deprecated)]
-            app.activateIgnoringOtherApps(true);
-            self.refresh("Ready to start your Asterion VM.");
+            self.bootstrap_launch(&app);
         }
     }
 
-    // SAFETY: Closing the only Settings window terminates this standalone app.
+    impl AppDelegate {
+        #[unsafe(method(setupDetails:))]
+        fn setup_details(&self, _sender: &AnyObject) {
+            if let Some(home) = self.ivars().home_views.get() {
+                let alert = objc2_app_kit::NSAlert::new(self.mtm());
+                alert.setMessageText(&NSString::from_str("Runtime setup details"));
+                alert.setInformativeText(&NSString::from_str(&home.setup.report()));
+                alert.addButtonWithTitle(&NSString::from_str("OK"));
+                alert.beginSheetModalForWindow_completionHandler(&home.window, None);
+            }
+        }
+
+        #[unsafe(method(setupAction:))]
+        fn setup_action(&self, _sender: &AnyObject) {
+            let visible = self
+                .ivars()
+                .home_views
+                .get()
+                .is_some_and(|home| !home.setup.view.isHidden());
+            let action = SetupAction::resolve(
+                visible,
+                self.ivars().boot_preparation.borrow().is_some(),
+                self.ivars().controller.borrow().owns_process(),
+                self.ivars().termination_pending.get(),
+            );
+            match action {
+                SetupAction::Ignore => return,
+                SetupAction::Cancel => {
+                    if let Some(preparation) = self.ivars().boot_preparation.borrow().as_ref() {
+                        preparation.control.cancel();
+                    }
+                    self.refresh_runtime("Cancelling setup…");
+                    return;
+                }
+                SetupAction::Resume => {}
+            }
+            match self.request_default_vm_start() {
+                Ok(message) => self.refresh(&message),
+                Err(error) => self.refresh(&Self::vm_start_error_message(&error)),
+            }
+        }
+
+        #[unsafe(method(workspaceWillSleep:))]
+        fn workspace_will_sleep(&self, _notification: &NSNotification) {
+            self.stop_presentation_timer();
+            if let Some(home) = self.ivars().home_views.get()
+                && let Err(error) = home.presentation.prepare_for_host_sleep()
+            {
+                eprintln!("could not suspend Home presentation for host sleep: {error:#}");
+            }
+        }
+
+        #[unsafe(method(workspaceDidWake:))]
+        fn workspace_did_wake(&self, _notification: &NSNotification) {
+            if let Some(home) = self.ivars().home_views.get()
+                && let Err(error) = home.presentation.resume_from_host_sleep()
+            {
+                self.refresh_runtime(&format!(
+                    "Limen resumed, but the guest display needs attention: {error:#}"
+                ));
+                return;
+            }
+            if self.ivars().controller.borrow().owns_process() {
+                self.start_presentation_timer(self.current_refresh_hz());
+            }
+        }
+    }
+
+    // SAFETY: Only Home uses this delegate; secondary windows close independently.
     unsafe impl NSWindowDelegate for AppDelegate {
+        #[unsafe(method(window:willUseFullScreenPresentationOptions:))]
+        fn window_fullscreen_options(&self, _window: &NSWindow, proposed: NSApplicationPresentationOptions) -> NSApplicationPresentationOptions {
+            // AppKit owns the intentional top-edge reveal, menu tracking and
+            // hide delay. Do not invent a second hover strip over the guest.
+            (proposed & !(NSApplicationPresentationOptions::HideDock | NSApplicationPresentationOptions::HideMenuBar))
+                | NSApplicationPresentationOptions::FullScreen
+                | NSApplicationPresentationOptions::AutoHideDock
+                | NSApplicationPresentationOptions::AutoHideMenuBar
+                | NSApplicationPresentationOptions::AutoHideToolbar
+        }
+
+        #[unsafe(method(windowWillStartLiveResize:))]
+        fn window_will_start_live_resize(&self, _notification: &NSNotification) {
+            self.prepare_home_resize();
+        }
+
+        #[unsafe(method(windowDidEndLiveResize:))]
+        fn window_did_end_live_resize(&self, _notification: &NSNotification) {
+            self.prepare_home_resize();
+            self.layout_home();
+        }
+
+        #[unsafe(method(windowWillEnterFullScreen:))]
+        fn window_will_enter_fullscreen(&self, _notification: &NSNotification) {
+            self.prepare_home_resize();
+        }
+
+        #[unsafe(method(windowWillExitFullScreen:))]
+        fn window_will_exit_fullscreen(&self, _notification: &NSNotification) {
+            self.prepare_home_resize();
+        }
+
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn window_did_enter_fullscreen(&self, _notification: &NSNotification) {
+            self.layout_home();
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn window_did_exit_fullscreen(&self, _notification: &NSNotification) {
+            self.layout_home();
+        }
+
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self, _window: &NSWindow) -> bool {
             if self.vm_is_inactive() {
                 true
             } else {
-                self.refresh(
-                    "The VM is still active. Shut it down from the guest window, then check its status.",
-                );
+                NSApplication::sharedApplication(self.mtm()).terminate(None);
                 false
+            }
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        fn window_did_resize(&self, _notification: &NSNotification) {
+            self.layout_home();
+        }
+
+        #[unsafe(method(windowDidChangeBackingProperties:))]
+        fn window_did_change_backing(&self, _notification: &NSNotification) {
+            self.layout_home();
+        }
+
+        #[unsafe(method(windowDidMiniaturize:))]
+        fn window_did_miniaturize(&self, _notification: &NSNotification) {
+            if let Some(home) = self.ivars().home_views.get()
+                && let Err(error) = home.presentation.sync_host_visibility()
+            {
+                eprintln!("could not publish hidden Home state: {error:#}");
+            }
+            // The VMM stops presentation-only copies after the visibility
+            // transition, so a minimized window does not need a display-rate
+            // main-thread timer just to poll an empty broker.
+            self.stop_presentation_timer();
+        }
+
+        #[unsafe(method(windowDidDeminiaturize:))]
+        fn window_did_deminiaturize(&self, _notification: &NSNotification) {
+            if let Some(home) = self.ivars().home_views.get()
+                && let Err(error) = home.presentation.sync_host_visibility()
+            {
+                eprintln!("could not publish visible Home state: {error:#}");
+            }
+            if self.ivars().controller.borrow().owns_process() {
+                self.start_presentation_timer(self.current_refresh_hz());
             }
         }
 
@@ -185,7 +408,98 @@ define_class!(
         }
     }
 
+    // SAFETY: AppDelegate is main-thread confined. The optional protocol
+    // selectors are registered below with raw Objective-C return pointers so
+    // objc2 can apply normal autorelease semantics for delegate-returned
+    // objects.
+    unsafe impl NSToolbarDelegate for AppDelegate {}
+
     impl AppDelegate {
+        #[unsafe(method(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
+        fn toolbar_item(
+            &self,
+            _toolbar: &NSToolbar,
+            item_identifier: &NSToolbarItemIdentifier,
+            _flag: bool,
+        ) -> *mut NSToolbarItem {
+            if let Some(index) = SETTINGS_PANES.iter().position(|pane| pane.0 == item_identifier.to_string()) {
+                let (_, label, symbol) = SETTINGS_PANES[index];
+                let actions = [sel!(settingsGeneral:), sel!(settingsDisplay:), sel!(settingsGraphics:), sel!(settingsAdvanced:)];
+                return Retained::autorelease_return(self.make_home_toolbar_item(item_identifier, label, symbol, label, actions[index]));
+            }
+            let item = match item_identifier.to_string().as_str() {
+                HOME_TOOLBAR_INPUT => Some(self.make_home_toolbar_item(
+                    item_identifier, "Mouse Capture", "computermouse",
+                    "Toggle game mouse capture. Control-Option releases it.", sel!(togglePointerCapture:),
+                )),
+                HOME_TOOLBAR_START => Some(self.make_home_toolbar_item(
+                    item_identifier,
+                    "Start",
+                    "play.fill",
+                    "Start Limen",
+                    sel!(startVm:),
+                )),
+                HOME_TOOLBAR_FULLSCREEN => Some(self.make_home_toolbar_item(
+                    item_identifier,
+                    "Full Screen",
+                    "arrow.up.left.and.arrow.down.right",
+                    "Enter or leave full screen",
+                    sel!(toggleHomeFullscreen:),
+                )),
+                HOME_TOOLBAR_SETTINGS => Some(self.make_home_toolbar_item(
+                    item_identifier,
+                    "Settings",
+                    "gearshape",
+                    "Limen Settings",
+                    sel!(showSettings:),
+                )),
+                HOME_TOOLBAR_POWER => Some(self.make_home_toolbar_item(
+                    item_identifier,
+                    "Power",
+                    "power",
+                    "Shut down Limen",
+                    sel!(stopVm:),
+                )),
+                _ => None,
+            };
+            item.map_or(std::ptr::null_mut(), Retained::autorelease_return)
+        }
+
+        #[unsafe(method(toolbarDefaultItemIdentifiers:))]
+        fn toolbar_default_items(
+            &self,
+            toolbar: &NSToolbar,
+        ) -> *mut NSArray<NSToolbarItemIdentifier> {
+            Retained::autorelease_return(Self::toolbar_identifiers(toolbar))
+        }
+
+        #[unsafe(method(toolbarAllowedItemIdentifiers:))]
+        fn toolbar_allowed_items(
+            &self,
+            toolbar: &NSToolbar,
+        ) -> *mut NSArray<NSToolbarItemIdentifier> {
+            Retained::autorelease_return(Self::toolbar_identifiers(toolbar))
+        }
+
+        #[unsafe(method(toolbarSelectableItemIdentifiers:))]
+        fn toolbar_selectable_items(&self, toolbar: &NSToolbar) -> *mut NSArray<NSToolbarItemIdentifier> {
+            let items = if toolbar.identifier().to_string() == SETTINGS_TOOLBAR {
+                Self::toolbar_identifiers(toolbar)
+            } else {
+                NSArray::from_slice(&[])
+            };
+            Retained::autorelease_return(items)
+        }
+
+        #[unsafe(method(settingsGeneral:))]
+        fn settings_general(&self, _sender: &AnyObject) { self.show_settings_pane(0); }
+        #[unsafe(method(settingsDisplay:))]
+        fn settings_display(&self, _sender: &AnyObject) { self.show_settings_pane(1); }
+        #[unsafe(method(settingsGraphics:))]
+        fn settings_graphics(&self, _sender: &AnyObject) { self.show_settings_pane(2); }
+        #[unsafe(method(settingsAdvanced:))]
+        fn settings_advanced(&self, _sender: &AnyObject) { self.show_settings_pane(3); }
+
         #[unsafe(method(cycleResolution:))]
         fn cycle_resolution(&self, _sender: &AnyObject) {
             self.change(|model| {
@@ -208,6 +522,19 @@ define_class!(
                 model.toggle_fullscreen();
                 Ok(())
             });
+        }
+
+        #[unsafe(method(togglePointerCapture:))]
+        fn toggle_pointer_capture(&self, _sender: &AnyObject) {
+            if let Some(home)=self.ivars().home_views.get() { home.presentation.toggle_pointer_capture(); }
+        }
+
+        #[unsafe(method(toggleHomeFullscreen:))]
+        fn toggle_home_fullscreen(&self, _sender: &AnyObject) {
+            if let Some(home) = self.ivars().home_views.get() {
+                self.prepare_home_resize();
+                home.window.toggleFullScreen(None);
+            }
         }
 
         #[unsafe(method(toggleResizePolicy:))]
@@ -324,6 +651,36 @@ define_class!(
             self.change_selected(|views| &views.preferences.input, SettingsModel::select_input);
         }
 
+        #[unsafe(method(selectClipboard:))]
+        fn select_clipboard(&self, _sender: &AnyObject) {
+            let result = (|| -> Result<ClipboardSharing> {
+                let views = self.ivars().settings_views.get().context("preferences view was released")?;
+                let index = usize::try_from(views.preferences.clipboard.indexOfSelectedItem())
+                    .context("no clipboard direction was selected")?;
+                let mut stored = self.ivars().model.borrow_mut();
+                let model = stored.as_mut().context("settings model was released")?;
+                model.select_clipboard(index)?;
+                model.save()?;
+                Ok(model.preferences().vm.clipboard)
+            })();
+            let message = match result {
+                Ok(mode) => match self.ivars().home_views.get().map_or(Ok(false), |home| {
+                    home.presentation.set_clipboard_mode(mode)
+                }) {
+                    Ok(true) if mode == ClipboardSharing::Off =>
+                        "Saved. Text sharing is off now.".to_owned(),
+                    Ok(true) => "Saved. Text sharing changed now. Copy again to sync.".to_owned(),
+                    Ok(false) => "Saved. Text sharing will apply when Limen starts.".to_owned(),
+                    Err(error) => format!("Saved, but could not update the running VM: {error:#}"),
+                },
+                Err(error) => format!("Could not save text sharing: {error:#}"),
+            };
+            self.refresh(&message);
+            if let Some(views) = self.ivars().settings_views.get() {
+                views.message.setStringValue(&NSString::from_str(&message));
+            }
+        }
+
         #[unsafe(method(selectFexCachePolicy:))]
         fn select_fex_cache_policy(&self, _sender: &AnyObject) {
             self.change_selected(
@@ -379,39 +736,16 @@ define_class!(
 
         #[unsafe(method(startVm:))]
         fn start_vm(&self, _sender: &AnyObject) {
-            let result = (|| -> Result<String> {
-                let (preferences, stack) = {
-                    let mut model = self.ivars().model.borrow_mut();
-                    let model = model
-                        .as_mut()
-                        .context("settings model was released")?;
-                    model.save()?;
-                    (model.preferences().clone(), model.selected_graphics_stack()?.clone())
-                };
-                let prepared = self.ivars().controller.borrow_mut().prepare_and_start(
-                    &self.ivars().resources,
-                    &self.ivars().disks,
-                    &preferences,
-                    &stack,
-                )?;
-                let disk = match prepared.disk {
-                    PreparedDisk::Created(_) => "created a new private guest disk",
-                    PreparedDisk::Existing(_) => "reopened the existing private guest disk",
-                };
-                Ok(format!(
-                    "Starting {}. Asterion {disk}; the guest opens in its own window.",
-                    stack.label
-                ))
-            })();
-            match result {
+            match self.request_default_vm_start() {
                 Ok(message) => self.refresh(&message),
-                Err(error) => self.refresh(&format!("Could not start the VM: {error:#}")),
+                Err(error) => self.refresh(&Self::vm_start_error_message(&error)),
             }
         }
 
         #[unsafe(method(startSelectedGame:))]
         fn start_selected_game(&self, _sender: &AnyObject) {
             let result = (|| -> Result<String> {
+                self.ensure_recovery_inactive()?;
                 let snapshot = self.library_snapshot()?;
                 let LibrarySnapshot::Reported(report) = &snapshot else {
                     anyhow::bail!("the guest has not reported an installed Steam library yet");
@@ -425,26 +759,29 @@ define_class!(
                         &title_id,
                     )?
                 };
-                let prepared = self.ivars().controller.borrow_mut().prepare_and_start_steam(
-                    &self.ivars().resources,
-                    &self.ivars().disks,
+                let runtime = self
+                    .ivars()
+                    .runtime_store
+                    .installed()?
+                    .context("Limen Runtime is not installed")?;
+                let prepared = self.start_embedded_session(
+                    &runtime,
                     &launch.preferences,
                     &launch.stack,
+                    true,
                 )?;
                 let disk = match prepared.disk {
                     PreparedDisk::Created(_) => "created a new private guest disk",
                     PreparedDisk::Existing(_) => "reopened the existing private guest disk",
                 };
                 Ok(format!(
-                    "Starting {} with {}. Steam opens after the desktop is ready; click Play there. Asterion {disk}.",
+                    "Starting {} with {}. In Steam, select Limen Proton under the game's Properties > Compatibility before Play. Limen {disk}.",
                     launch.display_name, launch.stack.label
                 ))
             })();
             match result {
                 Ok(message) => self.refresh(&message),
-                Err(error) => self.set_library_message(&format!(
-                    "Could not start the selected game profile: {error:#}"
-                )),
+                Err(error) => self.set_library_message(&Self::vm_start_error_message(&error)),
             }
         }
 
@@ -456,9 +793,11 @@ define_class!(
                 .borrow_mut()
                 .request_graceful_stop();
             match result {
-                Ok(()) => self.refresh(
-                    "Asked the guest to shut down cleanly. Asterion will wait for power-off.",
-                ),
+                Ok(()) => {
+                    // Power does not close the presentation window. Continue
+                    // servicing it until the guest has actually powered off.
+                    self.refresh("Shutting Down…");
+                }
                 Err(error) => self.refresh(&format!(
                     "Could not request guest shutdown: {error:#}. Use recovery only if it remains stuck."
                 )),
@@ -470,6 +809,99 @@ define_class!(
             match self.poll_vm_status_message() {
                 Ok(message) => self.refresh(&message),
                 Err(error) => self.refresh(&format!("Could not observe the VMM: {error:#}")),
+            }
+        }
+
+        #[unsafe(method(showDiskRecovery:))]
+        fn show_disk_recovery(&self, _sender: &AnyObject) {
+            let views = self.create_recovery_window(self.mtm());
+            self.refresh_recovery();
+            views.window.makeKeyAndOrderFront(None);
+        }
+
+        #[unsafe(method(inspectDisk:))]
+        fn inspect_disk(&self, _sender: &AnyObject) {
+            self.start_disk_recovery(DiskRecoveryOperation::Inspect);
+        }
+
+        #[unsafe(method(preserveDisk:))]
+        fn preserve_disk(&self, _sender: &AnyObject) {
+            self.start_disk_recovery(DiskRecoveryOperation::Preserve);
+        }
+
+        #[unsafe(method(recoverDisk:))]
+        fn recover_disk(&self, _sender: &AnyObject) {
+            self.start_disk_recovery(DiskRecoveryOperation::Recover);
+        }
+
+        #[unsafe(method(pollRecoveryTimer:))]
+        fn poll_recovery_timer(&self, _sender: &AnyObject) {
+            if let Some(instance) = self.ivars().instance.get() {
+                match instance.take_activation() {
+                    Ok(true) => self.show_main_window(),
+                    Ok(false) => {},
+                    Err(error) => eprintln!("Limen activation failed: {error:#}"),
+                }
+            }
+            self.poll_boot_preparation();
+            let before = self.ivars().recovery.borrow().state().clone();
+            self.ivars().recovery.borrow_mut().poll();
+            if self.ivars().recovery.borrow().state() != &before {
+                let message = self.ivars().recovery.borrow().state().summary();
+                self.refresh_runtime(&message);
+            }
+
+            if self.ivars().controller.borrow().owns_process() {
+                match self.poll_vm_status_message() {
+                    Ok(message) => {
+                        if !self.ivars().controller.borrow().owns_process() {
+                            self.end_home_presentation();
+                        }
+                        let revision = self.ivars().controller.borrow().revision();
+                        if self.ivars().last_runtime_revision.replace(revision) != revision {
+                            self.refresh_runtime(&message);
+                        }
+                    }
+                    Err(error) => {
+                        self.refresh_runtime(&format!("Could not observe the VMM: {error:#}"));
+                    }
+                }
+            }
+
+            if self.ivars().termination_pending.get() && self.vm_is_inactive() {
+                self.ivars().termination_pending.set(false);
+                self.end_home_presentation();
+                NSApplication::sharedApplication(self.mtm())
+                    .replyToApplicationShouldTerminate(true);
+            }
+        }
+
+        #[unsafe(method(autoBootTimer:))]
+        fn auto_boot_timer(&self, _sender: &AnyObject) {
+            // Defer runtime download/install and first personal-disk creation
+            // until AppKit has had a chance to present Home.
+            if self.should_auto_boot() {
+                match self.request_default_vm_start() {
+                    Ok(message) => self.refresh(&message),
+                    Err(error) => self.refresh(&Self::vm_start_error_message(&error)),
+                }
+            }
+        }
+
+        #[unsafe(method(pollPresentationTimer:))]
+        fn poll_presentation_timer(&self, _sender: &AnyObject) {
+            if !self.ivars().controller.borrow().owns_process() {
+                return;
+            }
+            if let Some(home) = self.ivars().home_views.get() {
+                if let Err(error) = objc2::rc::autoreleasepool(|_| home.presentation.poll()) {
+                    home.display_failed.set(true);
+                    home.presentation.request_close();
+                    self.end_home_presentation();
+                    self.refresh(&format!("Guest display failed: {error:#}"));
+                } else if let Some(warning) = home.presentation.take_mode_warning() {
+                    self.refresh(&warning);
+                }
             }
         }
 
@@ -493,8 +925,8 @@ define_class!(
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _sender: &AnyObject) {
             let views = self.create_settings_window(self.mtm());
-            self.refresh("Settings apply to the next VM start.");
             views.window.makeKeyAndOrderFront(None);
+            self.refresh("Settings apply to the next VM start.");
         }
 
         #[unsafe(method(selectLibraryTitle:))]
@@ -588,24 +1020,454 @@ define_class!(
 );
 
 impl AppDelegate {
+    fn show_main_window(&self) {
+        if let Some(home) = self.ivars().home_views.get() {
+            if home.window.isMiniaturized() {
+                home.window.deminiaturize(None);
+            }
+            home.window.makeKeyAndOrderFront(None);
+            #[allow(deprecated)]
+            NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
+        }
+    }
+
     fn new(
         mtm: MainThreadMarker,
         model: SettingsModel,
         resources: BundleResources,
+        runtime_store: RuntimeStore,
         disks: DiskStore,
         application_support: PathBuf,
+        recovery_service: Arc<DiskRecoveryService>,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(AppDelegateIvars {
+            instance: OnceCell::new(),
             model: RefCell::new(Some(model)),
             home_views: OnceCell::new(),
             settings_views: OnceCell::new(),
             library_views: OnceCell::new(),
+            recovery_views: OnceCell::new(),
             resources,
+            runtime_store,
             disks,
             application_support,
             controller: RefCell::new(VmController::new()),
+            recovery: RefCell::new(AsyncDiskRecovery::default()),
+            recovery_service,
+            boot_preparation: RefCell::new(None),
+            presentation_timer: RefCell::new(None),
+            last_runtime_revision: Cell::new(u64::MAX),
+            termination_pending: Cell::new(false),
+            launch_bootstrapped: Cell::new(false),
         });
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn bootstrap_launch(&self, app: &NSApplication) {
+        if self.ivars().launch_bootstrapped.replace(true) {
+            return;
+        }
+        let mtm = self.mtm();
+        let views = self.create_home_window(mtm);
+        app.setMainMenu(Some(&self.create_main_menu(mtm)));
+        views.window.makeKeyAndOrderFront(None);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        self.refresh(&self.initial_home_message());
+        let workspace_notifications = NSWorkspace::sharedWorkspace().notificationCenter();
+        // SAFETY: both selectors are implemented by this main-thread delegate,
+        // which NSApplication retains for the process lifetime.
+        unsafe {
+            workspace_notifications.addObserver_selector_name_object(
+                self,
+                sel!(workspaceWillSleep:),
+                Some(NSWorkspaceWillSleepNotification),
+                None,
+            );
+            workspace_notifications.addObserver_selector_name_object(
+                self,
+                sel!(workspaceDidWake:),
+                Some(NSWorkspaceDidWakeNotification),
+                None,
+            );
+        }
+        // SAFETY: Both selectors are implemented by this delegate and AppKit
+        // invokes these repeating timers on the main run loop.
+        unsafe {
+            let lifecycle_timer =
+                NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                    0.25,
+                    self,
+                    sel!(pollRecoveryTimer:),
+                    None,
+                    true,
+                );
+            // Live resize and menu tracking use another run-loop mode. Keep
+            // lifecycle observation active there too. Presentation gets its
+            // own timer only while a VM session exists.
+            let run_loop = NSRunLoop::currentRunLoop();
+            run_loop.addTimer_forMode(&lifecycle_timer, NSRunLoopCommonModes);
+        }
+        // Do not block applicationDidFinishLaunching on first-use seed
+        // extraction. The native shell should be visible before any VM work.
+        unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                0.05,
+                self,
+                sel!(autoBootTimer:),
+                None,
+                false,
+            );
+        }
+    }
+
+    fn ensure_recovery_inactive(&self) -> Result<()> {
+        self.ivars().recovery.borrow_mut().ensure_vm_start_allowed()
+    }
+
+    fn should_auto_boot(&self) -> bool {
+        if self.ivars().recovery.borrow().is_active()
+            || self.ivars().controller.borrow().owns_process()
+            || self.ivars().boot_preparation.borrow().is_some()
+            || self.ivars().termination_pending.get()
+        {
+            return false;
+        }
+        matches!(
+            self.ivars()
+                .controller
+                .borrow()
+                .default_disk_state(&self.ivars().disks),
+            VmDiskState::Available { .. } | VmDiskState::MissingCanCreate { .. }
+        )
+    }
+
+    fn request_default_vm_start(&self) -> Result<String> {
+        self.ensure_recovery_inactive()?;
+        if self.ivars().boot_preparation.borrow().is_some() {
+            return Ok("Preparing your Limen environment…".to_owned());
+        }
+        let runtime_missing = self.ivars().runtime_store.installed()?.is_none();
+        let disk_missing = matches!(
+            self.ivars()
+                .controller
+                .borrow()
+                .default_disk_state(&self.ivars().disks),
+            VmDiskState::MissingCanCreate { .. }
+        );
+        if runtime_missing || disk_missing {
+            let disks = self.ivars().disks.clone();
+            let runtime_store = self.ivars().runtime_store.clone();
+            let (sender, receiver) = sync_channel(1);
+            let control = SetupControl::default();
+            let worker_control = control.clone();
+            thread::spawn(move || {
+                let result = (|| {
+                    let runtime = runtime_store.ensure_installed_with_control(&worker_control)?;
+                    let prepared = disks.prepare_default_disk_with_control(
+                        &runtime.guest_seed(),
+                        runtime.version(),
+                        &worker_control,
+                    )?;
+                    let machine_runtime = disks.recorded_runtime_version()?;
+                    runtime_store.prune_unreferenced_versions(machine_runtime.as_deref())?;
+                    Ok(prepared)
+                })()
+                .map_err(|error: anyhow::Error| format!("{error:#}"));
+                let _ = sender.send(result);
+            });
+            *self.ivars().boot_preparation.borrow_mut() = Some(BootPreparation {
+                receiver,
+                control,
+                last_progress: None,
+            });
+            return Ok(if runtime_missing {
+                format!(
+                    "Installing Limen Runtime {}…",
+                    self.ivars().runtime_store.required_version()
+                )
+            } else {
+                "Preparing your Limen environment…".to_owned()
+            });
+        }
+        self.start_default_vm_session()
+    }
+
+    fn poll_boot_preparation(&self) {
+        let (completed, progress, cancelled) = {
+            let mut worker = self.ivars().boot_preparation.borrow_mut();
+            let Some(preparation) = worker.as_mut() else {
+                return;
+            };
+            let status = preparation.control.progress();
+            let cancelled = preparation.control.is_cancelled();
+            let progress = if preparation.last_progress.as_ref() == Some(&status) {
+                None
+            } else {
+                preparation.last_progress = Some(status.clone());
+                Some(status)
+            };
+            let completed = match preparation.receiver.try_recv() {
+                Ok(result) => {
+                    worker.take();
+                    Some(result)
+                }
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    worker.take();
+                    Some(Err(
+                        "guest environment preparation stopped unexpectedly".to_owned()
+                    ))
+                }
+            };
+            (completed, progress, cancelled)
+        };
+        if let Some(progress) = progress {
+            if let Some(home) = self.ivars().home_views.get() {
+                home.setup.show_progress(&progress);
+            }
+            self.refresh_runtime(&progress.message());
+        }
+        let Some(completed) = completed else {
+            return;
+        };
+        match completed {
+            Ok(_) if !cancelled && self.should_auto_boot() => {
+                if let Some(home) = self.ivars().home_views.get() {
+                    home.setup.hide();
+                }
+                match self.start_default_vm_session() {
+                    Ok(message) => self.refresh(&message),
+                    Err(error) => self.refresh(&Self::vm_start_error_message(&error)),
+                }
+            }
+            Ok(_) => {
+                self.refresh("Your Limen environment is ready.");
+                if let Some(home) = self.ivars().home_views.get() {
+                    if cancelled {
+                        home.setup
+                            .show_problem("Setup is complete. Choose Resume to start.", true);
+                    } else {
+                        home.setup.hide();
+                    }
+                }
+            }
+            Err(error) => {
+                let message = if cancelled {
+                    "Setup cancelled. Resume when you are ready.".to_owned()
+                } else {
+                    format!("Could not prepare Limen: {error}")
+                };
+                self.refresh(if cancelled {
+                    "Setup paused."
+                } else {
+                    "Setup could not finish."
+                });
+                if let Some(home) = self.ivars().home_views.get() {
+                    home.setup.show_problem(&message, cancelled);
+                }
+            }
+        }
+    }
+
+    fn start_default_vm_session(&self) -> Result<String> {
+        self.ensure_recovery_inactive()?;
+        let runtime = self
+            .ivars()
+            .runtime_store
+            .installed()?
+            .context("Limen Runtime is not installed")?;
+        let (preferences, stack) = {
+            let mut model = self.ivars().model.borrow_mut();
+            let model = model.as_mut().context("settings model was released")?;
+            model.save()?;
+            (
+                model.preferences().clone(),
+                model.selected_graphics_stack()?.clone(),
+            )
+        };
+        let prepared = self.start_embedded_session(&runtime, &preferences, &stack, false)?;
+        let disk = match prepared.disk {
+            PreparedDisk::Created(_) => "created your private environment",
+            PreparedDisk::Existing(_) => "opened your existing environment",
+        };
+        Ok(format!(
+            "Starting {}. Limen {disk}; your desktop will appear here.",
+            stack.label
+        ))
+    }
+
+    fn start_embedded_session(
+        &self,
+        runtime: &asterion_app::runtime_store::RuntimeResources,
+        preferences: &asterion_core::AppPreferences,
+        stack: &asterion_core::GraphicsStack,
+        launch_steam: bool,
+    ) -> Result<asterion_app::vm_service::PreparedDirectBoot> {
+        // Refuse duplicate starts before begin_session can replace the live
+        // presentation relay. The controller's later disk/process guard alone
+        // cannot protect a relay already reset by a stale UI action.
+        anyhow::ensure!(
+            !self.ivars().controller.borrow().owns_process(),
+            "Limen already owns a VMM child"
+        );
+        let home = self
+            .ivars()
+            .home_views
+            .get()
+            .context("Limen Home is not ready for embedded presentation")?;
+        home.setup.hide();
+        home.display_failed.set(false);
+        let configuration_id = presentation_configuration_identity(preferences, stack)?;
+        let presentation = home
+            .presentation
+            .begin_session(&preferences.display, configuration_id)?;
+        let result = if launch_steam {
+            self.ivars()
+                .controller
+                .borrow_mut()
+                .prepare_and_start_steam_embedded(
+                    &self.ivars().resources,
+                    runtime,
+                    &self.ivars().disks,
+                    preferences,
+                    stack,
+                    &presentation.session_id,
+                    &presentation.configuration_id,
+                    &presentation.relay,
+                )
+        } else {
+            self.ivars()
+                .controller
+                .borrow_mut()
+                .prepare_and_start_embedded(
+                    &self.ivars().resources,
+                    runtime,
+                    &self.ivars().disks,
+                    preferences,
+                    stack,
+                    &presentation.session_id,
+                    &presentation.configuration_id,
+                    &presentation.relay,
+                )
+        };
+        if result.is_err() {
+            self.end_home_presentation();
+        } else {
+            self.start_presentation_timer(preferences.display.refresh_hz);
+        }
+        result
+    }
+
+    fn start_presentation_timer(&self, refresh_hz: u16) {
+        self.stop_presentation_timer();
+        let refresh_hz = refresh_hz.clamp(30, 240);
+        // SAFETY: the selector is implemented by this main-thread delegate.
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                1.0 / f64::from(refresh_hz),
+                self,
+                sel!(pollPresentationTimer:),
+                None,
+                true,
+            )
+        };
+        // SAFETY: the timer and common run-loop mode are valid AppKit/Foundation
+        // objects on this main thread for the duration of the stored timer.
+        unsafe {
+            NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+        }
+        *self.ivars().presentation_timer.borrow_mut() = Some(timer);
+    }
+
+    fn current_refresh_hz(&self) -> u16 {
+        self.ivars()
+            .model
+            .borrow()
+            .as_ref()
+            .map_or(60, |model| model.preferences().display.refresh_hz)
+    }
+
+    fn stop_presentation_timer(&self) {
+        if let Some(timer) = self.ivars().presentation_timer.borrow_mut().take() {
+            timer.invalidate();
+        }
+    }
+
+    fn end_home_presentation(&self) {
+        self.stop_presentation_timer();
+        if let Some(home) = self.ivars().home_views.get() {
+            home.presentation.end_session();
+        }
+    }
+
+    fn initial_home_message(&self) -> String {
+        match self.ivars().runtime_store.installed() {
+            Ok(None) => {
+                return format!(
+                    "Limen Runtime {} will be installed before the first boot.",
+                    self.ivars().runtime_store.required_version()
+                );
+            }
+            Err(error) => return format!("Limen Runtime needs attention: {error:#}"),
+            Ok(Some(_)) => {}
+        }
+        match self
+            .ivars()
+            .controller
+            .borrow()
+            .default_disk_state(&self.ivars().disks)
+        {
+            VmDiskState::Quarantined { .. } => {
+                "Your Limen environment needs recovery before it can start.".to_owned()
+            }
+            VmDiskState::InUse { .. } => "Your Limen environment is already in use.".to_owned(),
+            VmDiskState::InvalidIdentity { message, .. }
+            | VmDiskState::InspectionError { message, .. } => {
+                format!("The VM disk cannot be used safely: {message}")
+            }
+            VmDiskState::Available { .. } | VmDiskState::MissingCanCreate { .. } => {
+                "Ready.".to_owned()
+            }
+        }
+    }
+
+    fn vm_start_error_message(error: &anyhow::Error) -> String {
+        if let Some(required) = error.downcast_ref::<DiskRecoveryRequired>() {
+            return format!(
+                "The VM disk is quarantined and cannot start. Open Disk Recovery… to inspect, preserve, or explicitly recover {}.",
+                required.path().display()
+            );
+        }
+        format!("Could not start Limen: {error:#}")
+    }
+
+    fn start_disk_recovery(&self, operation: DiskRecoveryOperation) {
+        let result = (|| -> Result<()> {
+            self.ivars().recovery.borrow_mut().poll();
+            if self.ivars().recovery.borrow().is_active() {
+                anyhow::bail!("another disk recovery operation is already running");
+            }
+            let target = {
+                let controller = self.ivars().controller.borrow();
+                controller.recovery_target(&self.ivars().disks)?
+            };
+            self.ivars().recovery.borrow_mut().start(
+                self.ivars().recovery_service.clone(),
+                operation,
+                target,
+            )?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                let message = self.ivars().recovery.borrow().state().summary();
+                self.refresh(&message);
+            }
+            Err(error) => self.refresh(&format!("Could not start disk recovery: {error:#}")),
+        }
+        self.refresh_recovery();
     }
 
     fn poll_vm_status_message(&self) -> Result<String> {
@@ -613,46 +1475,142 @@ impl AppDelegate {
         match observation {
             VmProcessObservation::Running => {
                 Ok(match self.ivars().controller.borrow().lifecycle() {
-                    asterion_core::VmLifecycleState::DesktopReady => {
-                        "The unprivileged guest desktop reported ready."
-                    }
-                    asterion_core::VmLifecycleState::Booting => {
-                        "The VMM is running; waiting for the guest desktop readiness marker."
-                    }
-                    _ => "The VMM is running.",
+                    asterion_core::VmLifecycleState::DesktopReady => "Desktop ready.",
+                    asterion_core::VmLifecycleState::Booting => "Starting your desktop…",
+                    asterion_core::VmLifecycleState::Stopping => "Shutting Down…",
+                    asterion_core::VmLifecycleState::GameRunning { .. } => "Game running.",
+                    _ => "Limen is running.",
                 }
                 .to_owned())
             }
             VmProcessObservation::Exited(status) if status.success() => {
-                Ok("The VMM stopped cleanly.".to_owned())
+                Ok("Limen shut down cleanly.".to_owned())
             }
-            VmProcessObservation::Exited(status) => Ok(format!("The VMM failed: {status}")),
+            VmProcessObservation::Exited(status) => {
+                let controller = self.ivars().controller.borrow();
+                if let asterion_core::VmLifecycleState::Failed { message, .. } =
+                    controller.lifecycle()
+                {
+                    Ok(format!("Limen stopped unexpectedly: {message}"))
+                } else {
+                    Ok(format!("Limen stopped unexpectedly: {status}"))
+                }
+            }
         }
     }
 
     fn vm_is_inactive(&self) -> bool {
-        matches!(
-            self.ivars().controller.borrow().lifecycle(),
-            asterion_core::VmLifecycleState::Stopped
-                | asterion_core::VmLifecycleState::Failed { .. }
-        )
+        let controller = self.ivars().controller.borrow();
+        !controller.owns_process()
+            && self.ivars().boot_preparation.borrow().is_none()
+            && matches!(
+                controller.lifecycle(),
+                asterion_core::VmLifecycleState::Stopped
+                    | asterion_core::VmLifecycleState::Failed { .. }
+            )
+            && !self.ivars().recovery.borrow().is_active()
     }
 
     /// Build the app menu explicitly instead of relying on a shell-created
     /// menu bar. Finder/Dock launches then get the normal Settings (Command-,)
     /// and Quit (Command-Q) commands, with Quit still going through the same
     /// safe active-VM guard as closing Home.
+    fn make_home_toolbar_item(
+        &self,
+        identifier: &NSToolbarItemIdentifier,
+        label: &str,
+        symbol: &str,
+        tool_tip: &str,
+        action: objc2::runtime::Sel,
+    ) -> Retained<NSToolbarItem> {
+        let item =
+            NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), identifier);
+        let label = NSString::from_str(label);
+        item.setLabel(&label);
+        item.setPaletteLabel(&label);
+        // Lifecycle state, not selector existence, decides whether Start and
+        // Power are usable. AppKit's automatic validation otherwise undoes it.
+        item.setAutovalidates(false);
+        item.setToolTip(Some(&NSString::from_str(tool_tip)));
+        if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(symbol),
+            Some(&label),
+        ) {
+            item.setImage(Some(&image));
+        }
+        // SAFETY: `action` is one of AppDelegate's selectors selected above,
+        // and the application retains this delegate for the toolbar lifetime.
+        unsafe {
+            item.setTarget(Some(self));
+            item.setAction(Some(action));
+        }
+        item
+    }
+
+    fn toolbar_identifiers(toolbar: &NSToolbar) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+        if toolbar.identifier().to_string() == SETTINGS_TOOLBAR {
+            let items: Vec<_> = SETTINGS_PANES
+                .iter()
+                .map(|pane| NSString::from_str(pane.0))
+                .collect();
+            NSArray::from_retained_slice(&items)
+        } else {
+            Self::home_toolbar_identifiers()
+        }
+    }
+
+    fn show_settings_pane(&self, index: usize) {
+        let Some(views) = self.ivars().settings_views.get() else {
+            return;
+        };
+        if index >= views.panes.len() {
+            return;
+        }
+        for (i, pane) in views.panes.iter().enumerate() {
+            pane.setHidden(i != index);
+        }
+        views
+            .toolbar
+            .setSelectedItemIdentifier(Some(&NSString::from_str(SETTINGS_PANES[index].0)));
+    }
+
+    fn home_toolbar_identifiers() -> Retained<NSArray<NSToolbarItemIdentifier>> {
+        let input = NSString::from_str(HOME_TOOLBAR_INPUT);
+        let start = NSString::from_str(HOME_TOOLBAR_START);
+        let fullscreen = NSString::from_str(HOME_TOOLBAR_FULLSCREEN);
+        let settings = NSString::from_str(HOME_TOOLBAR_SETTINGS);
+        let power = NSString::from_str(HOME_TOOLBAR_POWER);
+        // SAFETY: AppKit exports this immutable standard toolbar identifier.
+        let flexible_space = unsafe { NSToolbarFlexibleSpaceItemIdentifier };
+        NSArray::from_slice(&[
+            flexible_space,
+            &start,
+            &input,
+            &fullscreen,
+            &settings,
+            &power,
+        ])
+    }
+
+    fn set_home_toolbar_item_enabled(toolbar: &NSToolbar, identifier: &str, enabled: bool) {
+        for item in &toolbar.items() {
+            if item.itemIdentifier().to_string() == identifier {
+                item.setEnabled(enabled);
+            }
+        }
+    }
+
     fn create_main_menu(&self, mtm: MainThreadMarker) -> Retained<NSMenu> {
         let main_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Main"));
         let app_menu_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
-                &NSString::from_str("Asterion"),
+                &NSString::from_str("Limen"),
                 None,
                 &NSString::from_str(""),
             )
         };
-        let app_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Asterion"));
+        let app_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Limen"));
         let settings = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -665,11 +1623,23 @@ impl AppDelegate {
         // by NSApplication for the lifetime of its menu.
         unsafe { settings.setTarget(Some(self)) };
         app_menu.addItem(&settings);
+        let recovery = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Disk Recovery…"),
+                Some(sel!(showDiskRecovery:)),
+                &NSString::from_str(""),
+            )
+        };
+        // SAFETY: AppDelegate implements `showDiskRecovery:` and remains
+        // retained by NSApplication for the lifetime of its menu.
+        unsafe { recovery.setTarget(Some(self)) };
+        app_menu.addItem(&recovery);
         app_menu.addItem(&NSMenuItem::separatorItem(mtm));
         let quit = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
-                &NSString::from_str("Quit Asterion"),
+                &NSString::from_str("Quit Limen"),
                 Some(sel!(terminate:)),
                 &NSString::from_str("q"),
             )
@@ -677,42 +1647,34 @@ impl AppDelegate {
         app_menu.addItem(&quit);
         app_menu_item.setSubmenu(Some(&app_menu));
         main_menu.addItem(&app_menu_item);
+        let view_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("View"));
+        let view_item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("View"),
+                None,
+                &NSString::from_str(""),
+            )
+        };
+        let fullscreen = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Toggle Full Screen"),
+                Some(sel!(toggleHomeFullscreen:)),
+                &NSString::from_str("f"),
+            )
+        };
+        fullscreen.setKeyEquivalentModifierMask(
+            NSEventModifierFlags::Control | NSEventModifierFlags::Command,
+        );
+        unsafe { fullscreen.setTarget(Some(self)) };
+        view_menu.addItem(&fullscreen);
+        view_item.setSubmenu(Some(&view_menu));
+        main_menu.addItem(&view_item);
         main_menu
     }
 
     fn create_home_window(&self, mtm: MainThreadMarker) -> &HomeViews {
-        let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(760.0, 620.0)),
-                NSWindowStyleMask::Titled
-                    | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::Miniaturizable,
-                NSBackingStoreType::Buffered,
-                false,
-            )
-        };
-        unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str("Asterion"));
-        window.center();
-        window.setDelegate(Some(ProtocolObject::from_ref(self)));
-        let content = window
-            .contentView()
-            .expect("Asterion Home window must have a view");
-
-        Self::add_label(&content, mtm, "Asterion", 552.0);
-        let state = Self::add_multiline_label(&content, mtm, "Your VM is stopped.", 496.0, 42.0);
-        Self::add_label(&content, mtm, "Next launch", 456.0);
-        let vm = Self::add_multiline_label(&content, mtm, "", 414.0, 34.0);
-        let display = Self::add_multiline_label(&content, mtm, "", 372.0, 34.0);
-        let graphics = Self::add_multiline_label(&content, mtm, "", 330.0, 34.0);
-        let library = Self::add_multiline_label(&content, mtm, "", 288.0, 34.0);
-        Self::add_label(
-            &content,
-            mtm,
-            "Guest display surface — Home owns this Metal layer; frame transport is initializing.",
-            252.0,
-        );
         let display_preferences = self
             .ivars()
             .model
@@ -722,103 +1684,496 @@ impl AppDelegate {
             .preferences()
             .display
             .clone();
-        let presentation = HomePresentationHost::new(
-            mtm,
-            NSRect::new(NSPoint::new(24.0, 0.0), NSSize::new(712.0, 232.0)),
-            &display_preferences,
-        )
-        .expect("Asterion Home needs a Metal presentation host");
-        content.addSubview(presentation.view());
-        Self::add_button_at(self, &content, mtm, "Start VM", 28.0, 82.0, sel!(startVm:));
-        Self::add_button_at(
-            self,
-            &content,
-            mtm,
-            "Shut Down Guest",
-            274.0,
-            82.0,
-            sel!(stopVm:),
-        );
-        Self::add_button_at(
-            self,
-            &content,
-            mtm,
-            "Check Status",
-            520.0,
-            82.0,
-            sel!(checkVmStatus:),
-        );
-        Self::add_button_at(
-            self,
-            &content,
-            mtm,
-            "Library",
-            28.0,
-            40.0,
-            sel!(showLibrary:),
-        );
-        Self::add_button_at(
-            self,
-            &content,
-            mtm,
-            "Settings…",
-            274.0,
-            40.0,
-            sel!(showSettings:),
-        );
-
-        self.ivars().home_views.get_or_init(|| HomeViews {
-            window,
-            presentation,
-            state,
-            vm,
-            display,
-            graphics,
-            library,
-        })
-    }
-
-    fn create_settings_window(&self, mtm: MainThreadMarker) -> &SettingsViews {
+        let content_size = display_preferences.initial_content_size_points();
+        let mut style = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable;
+        if display_preferences.resize_policy == ResizePolicy::FollowWindow {
+            style |= NSWindowStyleMask::Resizable;
+        }
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
-                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(680.0, 796.0)),
-                NSWindowStyleMask::Titled
-                    | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::Miniaturizable,
+                NSRect::new(
+                    NSPoint::new(0.0, 0.0),
+                    NSSize::new(content_size.width, content_size.height),
+                ),
+                style,
                 NSBackingStoreType::Buffered,
                 false,
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str("Asterion Settings"));
+        window.setTitle(&NSString::from_str("Limen"));
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        window.setSubtitle(&NSString::from_str("Starting…"));
+        window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
+        window.setContentMinSize(NSSize::new(640.0, 360.0));
+        window.setContentAspectRatio(NSSize::new(
+            f64::from(display_preferences.width),
+            f64::from(display_preferences.height),
+        ));
+        window.center();
+        window.setDelegate(Some(ProtocolObject::from_ref(self)));
+        let toolbar = NSToolbar::initWithIdentifier(
+            NSToolbar::alloc(mtm),
+            &NSString::from_str("Limen.Home.Toolbar"),
+        );
+        toolbar.setDelegate(Some(ProtocolObject::from_ref(self)));
+        toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
+        toolbar.setAllowsUserCustomization(false);
+        window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+        window.setToolbar(Some(&toolbar));
+        // A preferred guest mode is not permission to create a window larger
+        // than the Mac display. Clamp after installing the native toolbar.
+        if let Some(screen) = NSScreen::mainScreen(mtm) {
+            let available = screen.visibleFrame().size;
+            let factor = ((available.width - 64.0) / content_size.width)
+                .min((available.height - 96.0) / content_size.height)
+                .min(1.0);
+            if factor > 0.0 {
+                window.setContentSize(NSSize::new(
+                    content_size.width * factor,
+                    content_size.height * factor,
+                ));
+            }
+        }
         window.center();
         let content = window
             .contentView()
-            .expect("settings window must have a view");
+            .expect("Limen Home window must have a view");
 
-        let vm = Self::add_label(&content, mtm, "Virtual machine", 674.0);
-        let display = Self::add_label(&content, mtm, "Display", 456.0);
-        let graphics = Self::add_label(&content, mtm, "Graphics", 238.0);
-        let library = Self::add_label(
+        let presentation = HomePresentationHost::new(mtm, content.bounds(), &display_preferences)
+            .expect("Limen Home needs a Metal presentation host");
+        content.addSubview(presentation.view());
+        let (stopped_notice, recovery_button) = self.make_stopped_home_controls(mtm, &content);
+        let setup = SetupView::new(mtm);
+        // SAFETY: setupAction: is implemented by this retained main-thread delegate.
+        unsafe {
+            setup.action.setTarget(Some(self));
+            setup.action.setAction(Some(sel!(setupAction:)));
+            setup.details.setTarget(Some(self));
+            setup.details.setAction(Some(sel!(setupDetails:)));
+        }
+        content.addSubview(&setup.view);
+
+        let views = self.ivars().home_views.get_or_init(|| HomeViews {
+            window,
+            presentation,
+            toolbar,
+            stopped_notice,
+            recovery_button,
+            display_failed: Cell::new(false),
+            setup,
+        });
+        self.layout_home();
+        views
+    }
+
+    fn make_stopped_home_controls(
+        &self,
+        mtm: MainThreadMarker,
+        content: &NSView,
+    ) -> (Retained<NSTextField>, Retained<NSButton>) {
+        let notice = NSTextField::wrappingLabelWithString(
+            &NSString::from_str("Limen is off.\nPress Play to start."),
+            mtm,
+        );
+        notice.setFont(Some(&NSFont::systemFontOfSize(20.0)));
+        notice.setTextColor(Some(&NSColor::whiteColor()));
+        notice.setHidden(true);
+        content.addSubview(&notice);
+        let recovery_button = NSButton::initWithFrame(
+            NSButton::alloc(mtm),
+            NSRect::new(NSPoint::ZERO, NSSize::new(140.0, 32.0)),
+        );
+        recovery_button.setTitle(&NSString::from_str("Check Disk"));
+        recovery_button.setHidden(true);
+        // SAFETY: the retained main-thread delegate implements showDiskRecovery:.
+        unsafe {
+            recovery_button.setTarget(Some(self));
+            recovery_button.setAction(Some(sel!(showDiskRecovery:)));
+        }
+        content.addSubview(&recovery_button);
+        (notice, recovery_button)
+    }
+
+    fn prepare_home_resize(&self) {
+        if let Some(home) = self.ivars().home_views.get()
+            && let Err(error) = home.presentation.prepare_for_resize()
+        {
+            eprintln!("could not keep Limen visible during resize: {error:#}");
+        }
+    }
+
+    fn layout_home(&self) {
+        let Some(views) = self.ivars().home_views.get() else {
+            return;
+        };
+        let Some(content) = views.window.contentView() else {
+            return;
+        };
+        views.presentation.set_frame(content.bounds());
+        let bounds = content.bounds();
+        let notice_width = (bounds.size.width - 48.0).clamp(0.0, 480.0);
+        views.stopped_notice.setFrame(NSRect::new(
+            NSPoint::new(
+                (bounds.size.width - notice_width) / 2.0,
+                (bounds.size.height - 100.0) / 2.0 + 28.0,
+            ),
+            NSSize::new(notice_width, 100.0),
+        ));
+        views.recovery_button.setFrameOrigin(NSPoint::new(
+            (bounds.size.width - 140.0) / 2.0,
+            (bounds.size.height - 100.0) / 2.0 - 20.0,
+        ));
+        views.setup.layout(content.bounds());
+    }
+
+    fn create_recovery_window(&self, mtm: MainThreadMarker) -> &RecoveryViews {
+        self.ivars().recovery_views.get_or_init(|| {
+            let window = unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm),
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(760.0, 360.0)),
+                    NSWindowStyleMask::Titled
+                        | NSWindowStyleMask::Closable
+                        | NSWindowStyleMask::Miniaturizable,
+                    NSBackingStoreType::Buffered,
+                    false,
+                )
+            };
+            unsafe { window.setReleasedWhenClosed(false) };
+            window.setTitle(&NSString::from_str("Limen Disk Recovery"));
+            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+            window.center();
+            let content = window
+                .contentView()
+                .expect("disk recovery window must have a view");
+            Self::add_label(&content, mtm, "Quarantined VM disk", 308.0);
+            let summary = Self::add_multiline_label(
+                &content,
+                mtm,
+                "",
+                162.0,
+                132.0,
+            );
+            Self::add_multiline_label(
+                &content,
+                mtm,
+                "Inspect is read-only. Preserve creates a copy-on-write recovery copy and keeps quarantine. Recover always preserves first, repairs only if required, verifies again, and clears quarantine only after a clean final check.",
+                108.0,
+                48.0,
+            );
+            let inspect = Self::make_button_at(
+                self,
+                &content,
+                mtm,
+                "Inspect",
+                28.0,
+                52.0,
+                sel!(inspectDisk:),
+            );
+            let preserve = Self::make_button_at(
+                self,
+                &content,
+                mtm,
+                "Preserve Copy",
+                274.0,
+                52.0,
+                sel!(preserveDisk:),
+            );
+            let recover = Self::make_button_at(
+                self,
+                &content,
+                mtm,
+                "Recover",
+                520.0,
+                52.0,
+                sel!(recoverDisk:),
+            );
+            RecoveryViews {
+                window,
+                summary,
+                inspect,
+                preserve,
+                recover,
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn create_settings_window(&self, mtm: MainThreadMarker) -> &SettingsViews {
+        if let Some(views) = self.ivars().settings_views.get() {
+            return views;
+        }
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                NSRect::new(NSPoint::ZERO, NSSize::new(760.0, 500.0)),
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(&NSString::from_str("Limen Settings"));
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        let toolbar = NSToolbar::initWithIdentifier(
+            NSToolbar::alloc(mtm),
+            &NSString::from_str(SETTINGS_TOOLBAR),
+        );
+        toolbar.setDelegate(Some(ProtocolObject::from_ref(self)));
+        toolbar.setDisplayMode(NSToolbarDisplayMode::IconAndLabel);
+        toolbar.setAllowsUserCustomization(false);
+        window.setToolbarStyle(NSWindowToolbarStyle::Preference);
+        window.setToolbar(Some(&toolbar));
+        window.center();
+        let content = window.contentView().expect("Settings has a content view");
+        let frame = NSRect::new(
+            NSPoint::new(0.0, 44.0),
+            NSSize::new(760.0, content.bounds().size.height - 44.0),
+        );
+
+        let general = SettingsForm::new(
+            mtm,
+            frame,
+            620.0,
+            "General",
+            "Resources and devices",
+        );
+        let group = general.group(5);
+        let vm_resources = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                0,
+                "Performance",
+                "Reserved while Limen runs",
+                &SettingsModel::vm_resource_labels(),
+            ),
+            sel!(selectVmResources:),
+        );
+        let networking = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                1,
+                "Internet access",
+                "For games and browsing",
+                &SettingsModel::enabled_labels(),
+            ),
+            sel!(selectNetworking:),
+        );
+        let audio = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                2,
+                "Sound",
+                "Audio output",
+                &SettingsModel::enabled_labels(),
+            ),
+            sel!(selectAudio:),
+        );
+        let input = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                3,
+                "Keyboard and mouse",
+                "Mouse capture is available from the toolbar",
+                &SettingsModel::enabled_labels(),
+            ),
+            sel!(selectInput:),
+        );
+        let clipboard = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                4,
+                "Text clipboard",
+                "Copied text only · New copies sync immediately",
+                &SettingsModel::clipboard_labels(),
+            ),
+            sel!(selectClipboard:),
+        );
+        let display_form = SettingsForm::new(
+            mtm,
+            frame,
+            550.0,
+            "Display",
+            "Screen and window",
+        );
+        let group = display_form.group(4);
+        let resolution = self.bind_settings_choice(
+            &display_form.choice(
+                &group,
+                0,
+                "Resolution",
+                "Pixel dimensions inside Limen",
+                &SettingsModel::resolution_labels(),
+            ),
+            sel!(selectResolution:),
+        );
+        let retina_scale = self.bind_settings_choice(&display_form.choice(&group, 1, "Interface scale", "Size of text and controls", &SettingsModel::retina_scale_labels()), sel!(selectRetinaScale:));
+        let fullscreen = self.bind_settings_choice(
+            &display_form.choice(
+                &group,
+                2,
+                "Start in",
+                "Windowed or full screen",
+                &SettingsModel::fullscreen_labels(),
+            ),
+            sel!(selectFullscreen:),
+        );
+        let resize_policy = self.bind_settings_choice(&display_form.choice(
+            &group,
+            3,
+            "Window resizing",
+            "Match the window after a drag, or keep a fixed resolution",
+            &SettingsModel::resize_policy_labels(),
+        ), sel!(selectResizePolicy:));
+        let (stack_labels, option_settings) = {
+            let model = self.ivars().model.borrow();
+            let model = model.as_ref().expect("SettingsModel outlives Settings");
+            (
+                model.graphics_stack_labels(),
+                model.graphics_option_settings().unwrap_or_default(),
+            )
+        };
+        let option_count =
+            u32::try_from(option_settings.len()).expect("catalogue option count fits u32");
+        let graphics_form = SettingsForm::new(
+            mtm,
+            frame,
+            230.0 + 82.0 * f64::from(option_count + 1),
+            "Graphics",
+            "Choose one complete graphics path. Limen never silently switches to a different backend.",
+        );
+        let group = graphics_form.group(1);
+        let graphics_stack = self.bind_settings_choice(
+            &graphics_form.choice(
+                &group,
+                0,
+                "Graphics mode",
+                "The default for your next session. Experimental modes may not support every game.",
+                &stack_labels,
+            ),
+            sel!(selectGraphicsStack:),
+        );
+        let group = graphics_form.group(option_count.max(1));
+        let graphics_options = option_settings
+            .into_iter()
+            .enumerate()
+            .map(|(index, option)| {
+                let row = graphics_form.choice(
+                    &group,
+                    u32::try_from(index).expect("catalogue index fits u32"),
+                    &option.label,
+                    &option.description,
+                    &option.values,
+                );
+                let picker = self.bind_settings_choice(&row, sel!(selectGraphicsOption:));
+                picker.setTag(isize::try_from(index).expect("catalogue index fits isize"));
+                picker.setEnabled(option.supported);
+                GraphicsOptionPicker {
+                    id: option.id,
+                    picker,
+                    hint: row.detail,
+                }
+            })
+            .collect();
+        graphics_form.note(
+            "Changing graphics mode does not delete a game's saves or reset its installation.",
+            34.0,
+        );
+
+        let advanced = SettingsForm::new(
+            mtm,
+            frame,
+            600.0,
+            "Advanced",
+            "Diagnostics",
+        );
+        let group = advanced.group(2);
+        let fex_cache_policy = self.bind_settings_choice(
+            &advanced.choice(
+                &group,
+                0,
+                "Translation cache",
+                "A bounded, temporary FEX diagnostic cache. It is cleared when Linux shuts down.",
+                &SettingsModel::fex_cache_policy_labels(),
+            ),
+            sel!(selectFexCachePolicy:),
+        );
+        let refresh_target = self.bind_settings_choice(&advanced.choice(&group, 1, "Recorded frame-rate target", "Saved for diagnostics only. This does not yet change display refresh or frame pacing.", &SettingsModel::refresh_target_labels()), sel!(selectRefreshTarget:));
+        let vm = advanced.note("", 28.0);
+        let display = advanced.note("", 28.0);
+        let graphics = advanced.note("", 42.0);
+        let library = advanced.note("", 42.0);
+        advanced.note("Disk recovery is available in the Limen app menu. Recovery preserves a copy before attempting repair.", 42.0);
+
+        let panes = vec![
+            general.view,
+            display_form.view,
+            graphics_form.view,
+            advanced.view,
+        ];
+        for (index, pane) in panes.iter().enumerate() {
+            pane.setHidden(index != 0);
+            content.addSubview(pane);
+        }
+        let message = Self::add_multiline_label(
             &content,
             mtm,
-            "Library: not reported by the guest yet.",
-            84.0,
+            "Changes are saved automatically.",
+            8.0,
+            30.0,
         );
-        let message = Self::add_label(&content, mtm, "", 42.0);
-
-        let preferences = self.add_preference_pickers(&content, mtm);
-
-        self.ivars().settings_views.get_or_init(|| SettingsViews {
+        message.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
+        message.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
+        message.setFrame(NSRect::new(
+            NSPoint::new(28.0, 8.0),
+            NSSize::new(704.0, 30.0),
+        ));
+        let preferences = PreferencePickers {
+            graphics_stack,
+            resolution,
+            retina_scale,
+            fullscreen,
+            resize_policy,
+            refresh_target,
+            vm_resources,
+            networking,
+            audio,
+            input,
+            clipboard,
+            fex_cache_policy,
+            graphics_options,
+        };
+        let views = self.ivars().settings_views.get_or_init(|| SettingsViews {
             window,
+            toolbar,
+            panes,
             vm,
             display,
             graphics,
             library,
             preferences,
             message,
-        })
+        });
+        self.show_settings_pane(0);
+        views
+    }
+
+    fn bind_settings_choice(
+        &self,
+        row: &ChoiceRow,
+        action: objc2::runtime::Sel,
+    ) -> Retained<NSPopUpButton> {
+        // SAFETY: All callers pass AppDelegate's single-sender preference
+        // selectors. AppDelegate outlives every Settings control.
+        unsafe {
+            row.picker.setTarget(Some(self));
+            row.picker.setAction(Some(action));
+        }
+        row.picker.clone()
     }
 
     fn create_library_window(&self, mtm: MainThreadMarker) -> &LibraryViews {
@@ -838,7 +2193,8 @@ impl AppDelegate {
             // close simply hides it and Show Library can present the same
             // live report again.
             unsafe { window.setReleasedWhenClosed(false) };
-            window.setTitle(&NSString::from_str("Asterion Library"));
+            window.setTitle(&NSString::from_str("Limen Library"));
+            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
             window.center();
             let content = window
                 .contentView()
@@ -872,7 +2228,7 @@ impl AppDelegate {
                 self,
                 &content,
                 mtm,
-                "Start Selected Game",
+                "Open Steam with Selected Stack",
                 76.0,
                 sel!(startSelectedGame:),
             );
@@ -906,164 +2262,6 @@ impl AppDelegate {
         })
     }
 
-    fn add_preference_pickers(&self, content: &NSView, mtm: MainThreadMarker) -> PreferencePickers {
-        let machine = self.add_machine_pickers(content, mtm);
-        let display = self.add_display_pickers(content, mtm);
-        let graphics = self.add_graphics_pickers(content, mtm);
-        PreferencePickers {
-            graphics_stack: graphics.graphics_stack,
-            resolution: display.resolution,
-            retina_scale: display.retina_scale,
-            fullscreen: display.fullscreen,
-            resize_policy: display.resize_policy,
-            refresh_target: display.refresh_target,
-            vm_resources: machine.vm_resources,
-            networking: machine.networking,
-            audio: machine.audio,
-            input: machine.input,
-            fex_cache_policy: machine.fex_cache_policy,
-            graphics_options: graphics.options,
-        }
-    }
-
-    fn add_machine_pickers(&self, content: &NSView, mtm: MainThreadMarker) -> MachinePickers {
-        MachinePickers {
-            vm_resources: self.add_picker(
-                content,
-                mtm,
-                "VM resources",
-                636.0,
-                &SettingsModel::vm_resource_labels(),
-                sel!(selectVmResources:),
-            ),
-            networking: self.add_picker(
-                content,
-                mtm,
-                "Networking",
-                600.0,
-                &SettingsModel::enabled_labels(),
-                sel!(selectNetworking:),
-            ),
-            audio: self.add_picker(
-                content,
-                mtm,
-                "Audio",
-                564.0,
-                &SettingsModel::enabled_labels(),
-                sel!(selectAudio:),
-            ),
-            input: self.add_picker(
-                content,
-                mtm,
-                "Input",
-                528.0,
-                &SettingsModel::enabled_labels(),
-                sel!(selectInput:),
-            ),
-            fex_cache_policy: self.add_picker(
-                content,
-                mtm,
-                "FEX cache",
-                492.0,
-                &SettingsModel::fex_cache_policy_labels(),
-                sel!(selectFexCachePolicy:),
-            ),
-        }
-    }
-
-    fn add_display_pickers(&self, content: &NSView, mtm: MainThreadMarker) -> DisplayPickers {
-        DisplayPickers {
-            resolution: self.add_picker(
-                content,
-                mtm,
-                "Guest resolution",
-                418.0,
-                &SettingsModel::resolution_labels(),
-                sel!(selectResolution:),
-            ),
-            retina_scale: self.add_picker(
-                content,
-                mtm,
-                "Pixel scale",
-                382.0,
-                &SettingsModel::retina_scale_labels(),
-                sel!(selectRetinaScale:),
-            ),
-            fullscreen: self.add_picker(
-                content,
-                mtm,
-                "Window mode",
-                346.0,
-                &SettingsModel::fullscreen_labels(),
-                sel!(selectFullscreen:),
-            ),
-            resize_policy: self.add_picker(
-                content,
-                mtm,
-                "Resize behavior",
-                310.0,
-                &SettingsModel::resize_policy_labels(),
-                sel!(selectResizePolicy:),
-            ),
-            refresh_target: self.add_picker(
-                content,
-                mtm,
-                "Frame-rate target (recorded)",
-                274.0,
-                &SettingsModel::refresh_target_labels(),
-                sel!(selectRefreshTarget:),
-            ),
-        }
-    }
-
-    fn add_graphics_pickers(&self, content: &NSView, mtm: MainThreadMarker) -> GraphicsPickers {
-        let graphics_stack = self.add_picker_from_model(
-            content,
-            mtm,
-            "Graphics mode",
-            200.0,
-            sel!(selectGraphicsStack:),
-            SettingsModel::graphics_stack_labels,
-        );
-        let options = self
-            .ivars()
-            .model
-            .borrow()
-            .as_ref()
-            .and_then(|model| model.graphics_option_settings().ok())
-            .unwrap_or_default()
-            .into_iter()
-            .enumerate()
-            .map(|(index, option)| {
-                let offset = f64::from(
-                    u32::try_from(index).expect("graphics catalogue option count exceeds u32"),
-                );
-                let picker = self.add_picker(
-                    content,
-                    mtm,
-                    &option.label,
-                    164.0 - (offset * 36.0),
-                    &option.values,
-                    sel!(selectGraphicsOption:),
-                );
-                // Tags are only a local index into the stable catalogue list;
-                // the selected value is still checked by SettingsModel.
-                picker.setTag(isize::try_from(index).unwrap_or(isize::MAX));
-                if !option.supported {
-                    picker.setEnabled(false);
-                }
-                GraphicsOptionPicker {
-                    id: option.id,
-                    picker,
-                }
-            })
-            .collect();
-        GraphicsPickers {
-            graphics_stack,
-            options,
-        }
-    }
-
     fn add_label(
         content: &NSView,
         mtm: MainThreadMarker,
@@ -1091,53 +2289,6 @@ impl AppDelegate {
         label.setUsesSingleLineMode(false);
         label.setMaximumNumberOfLines(0);
         label
-    }
-
-    fn add_picker(
-        &self,
-        content: &NSView,
-        mtm: MainThreadMarker,
-        label: &str,
-        y: f64,
-        values: &[impl AsRef<str>],
-        action: objc2::runtime::Sel,
-    ) -> Retained<NSPopUpButton> {
-        Self::add_label(content, mtm, label, y + 2.0);
-        let picker = NSPopUpButton::initWithFrame_pullsDown(
-            NSPopUpButton::alloc(mtm),
-            NSRect::new(NSPoint::new(280.0, y), NSSize::new(360.0, 28.0)),
-            false,
-        );
-        for value in values {
-            picker.addItemWithTitle(&NSString::from_str(value.as_ref()));
-        }
-        // SAFETY: AppDelegate implements the selector with the standard
-        // single-sender action signature and remains retained by NSApplication.
-        unsafe {
-            picker.setTarget(Some(self));
-            picker.setAction(Some(action));
-        }
-        content.addSubview(&picker);
-        picker
-    }
-
-    fn add_picker_from_model(
-        &self,
-        content: &NSView,
-        mtm: MainThreadMarker,
-        label: &str,
-        y: f64,
-        action: objc2::runtime::Sel,
-        values: impl FnOnce(&SettingsModel) -> Vec<String>,
-    ) -> Retained<NSPopUpButton> {
-        let labels = self
-            .ivars()
-            .model
-            .borrow()
-            .as_ref()
-            .map(values)
-            .unwrap_or_default();
-        self.add_picker(content, mtm, label, y, &labels, action)
     }
 
     fn add_empty_picker(
@@ -1193,7 +2344,7 @@ impl AppDelegate {
         content.addSubview(&button);
     }
 
-    fn add_button_at(
+    fn make_button_at(
         target: &Self,
         content: &NSView,
         mtm: MainThreadMarker,
@@ -1201,7 +2352,7 @@ impl AppDelegate {
         x: f64,
         y: f64,
         action: objc2::runtime::Sel,
-    ) {
+    ) -> Retained<NSButton> {
         let button = unsafe {
             NSButton::buttonWithTitle_target_action(
                 &NSString::from_str(title),
@@ -1212,6 +2363,7 @@ impl AppDelegate {
         };
         button.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(220.0, 28.0)));
         content.addSubview(&button);
+        button
     }
 
     fn change(&self, change: impl FnOnce(&mut SettingsModel) -> Result<()>) {
@@ -1226,8 +2378,21 @@ impl AppDelegate {
                 model.save()
             });
         match result {
-            Ok(()) => self.refresh("Saved. Restart the VM before this takes effect."),
-            Err(error) => self.refresh(&format!("Could not save: {error:#}")),
+            Ok(()) => {
+                self.refresh("Saved. Changes apply at the next start.");
+                if let Some(views) = self.ivars().settings_views.get() {
+                    views.message.setStringValue(&NSString::from_str(
+                        "Saved. Your changes will apply the next time you start Limen.",
+                    ));
+                }
+            }
+            Err(error) => {
+                let message = format!("Could not save: {error:#}");
+                self.refresh(&message);
+                if let Some(views) = self.ivars().settings_views.get() {
+                    views.message.setStringValue(&NSString::from_str(&message));
+                }
+            }
         }
     }
 
@@ -1251,11 +2416,16 @@ impl AppDelegate {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn refresh(&self, message: &str) {
         self.refresh_home(message);
+        self.refresh_recovery();
         let Some(views) = self.ivars().settings_views.get() else {
             return;
         };
+        if !views.window.isVisible() {
+            return;
+        }
         let result = self
             .ivars()
             .model
@@ -1320,6 +2490,7 @@ impl AppDelegate {
                     );
                     Self::select_picker(&views.preferences.audio, model.selected_audio_index());
                     Self::select_picker(&views.preferences.input, model.selected_input_index());
+                    Self::select_picker(&views.preferences.clipboard, model.selected_clipboard_index());
                     Self::select_picker(
                         &views.preferences.fex_cache_policy,
                         model.selected_fex_cache_policy_index(),
@@ -1329,15 +2500,80 @@ impl AppDelegate {
                             views.preferences.graphics_options.iter().zip(options)
                         {
                             picker.picker.setEnabled(option.supported);
+                            picker
+                                .hint
+                                .setStringValue(&NSString::from_str(if option.supported {
+                                    &option.description
+                                } else {
+                                    "Not available with the selected graphics mode."
+                                }));
+                            picker
+                                .picker
+                                .setToolTip(Some(&NSString::from_str(&option.description)));
                             Self::select_picker(&picker.picker, option.selected_index);
                         }
                     }
                 }
-                views.message.setStringValue(&NSString::from_str(message));
+                // Lifecycle polling must not replace the Settings save notice.
+                // The preferences action owns this footer; live status stays in Home.
             }
             Err(error) => views
                 .message
                 .setStringValue(&NSString::from_str(&format!("Settings error: {error:#}"))),
+        }
+    }
+
+    /// Lifecycle polling is frequent. Keep it away from preference pickers and
+    /// graphics-option recomputation; those are refreshed by explicit Settings
+    /// actions. This path updates only live summaries and visible Library state.
+    fn refresh_runtime(&self, message: &str) {
+        self.refresh_home(message);
+        self.refresh_recovery();
+        if let Some(views) = self.ivars().settings_views.get()
+            && views.window.isVisible()
+        {
+            let result = self
+                .ivars()
+                .model
+                .borrow()
+                .as_ref()
+                .context("settings model was released")
+                .and_then(|model| {
+                    Ok((
+                        model.vm_summary(),
+                        model.display_summary(),
+                        model.graphics_summary()?,
+                    ))
+                });
+            match result {
+                Ok((vm, display, graphics)) => {
+                    views
+                        .vm
+                        .setStringValue(&NSString::from_str(&format!("Virtual machine: {vm}")));
+                    views
+                        .display
+                        .setStringValue(&NSString::from_str(&format!("Display: {display}")));
+                    views
+                        .graphics
+                        .setStringValue(&NSString::from_str(&format!("Graphics: {graphics}")));
+                    views
+                        .library
+                        .setStringValue(&NSString::from_str(&steam_library_summary(
+                            self.ivars().controller.borrow().steam_library(),
+                        )));
+                }
+                Err(error) => views
+                    .message
+                    .setStringValue(&NSString::from_str(&format!("Settings error: {error:#}"))),
+            }
+        }
+        if self
+            .ivars()
+            .library_views
+            .get()
+            .is_some_and(|views| views.window.isVisible())
+        {
+            self.refresh_library();
         }
     }
 
@@ -1351,41 +2587,88 @@ impl AppDelegate {
             .borrow()
             .as_ref()
             .context("settings model was released")
-            .and_then(|model| {
-                Ok((
-                    model.vm_summary(),
-                    model.display_summary(),
-                    model.graphics_summary()?,
-                    model.preferences().display.clone(),
-                ))
-            });
+            .map(|model| model.preferences().display.clone());
         match result {
-            Ok((vm, display, graphics, display_preferences)) => {
+            Ok(display_preferences) => {
                 views.presentation.update_display(&display_preferences);
-                views.state.setStringValue(&NSString::from_str(message));
-                views
-                    .vm
-                    .setStringValue(&NSString::from_str(&format!("Virtual machine: {vm}")));
-                views
-                    .display
-                    .setStringValue(&NSString::from_str(&format!("Display: {display}")));
-                views
-                    .graphics
-                    .setStringValue(&NSString::from_str(&format!("Graphics: {graphics}")));
-                views
-                    .library
-                    .setStringValue(&NSString::from_str(&steam_library_summary(
-                        self.ivars().controller.borrow().steam_library(),
-                    )));
+                let subtitle = if matches!(message, "Desktop ready." | "Game running.")
+                    || message.starts_with("Limen stopped unexpectedly:")
+                    || message.starts_with("Guest display failed:")
+                {
+                    ""
+                } else {
+                    message
+                };
+                views.window.setSubtitle(&NSString::from_str(subtitle));
+                let owns_process = self.ivars().controller.borrow().owns_process();
+                let preparing = self.ivars().boot_preparation.borrow().is_some();
+                let failed = !owns_process
+                    && !preparing
+                    && matches!(
+                        self.ivars().controller.borrow().lifecycle(),
+                        asterion_core::VmLifecycleState::Failed { .. }
+                    );
+                let stopped_text = if owns_process && views.display_failed.get() {
+                    Some("The guest display stopped.\nLimen is closing the session safely.")
+                } else if owns_process || preparing {
+                    None
+                } else if failed {
+                    Some("Limen stopped unexpectedly.\nCheck your environment before restarting.")
+                } else {
+                    Some("Limen is off.\nPress Play to start.")
+                };
+                if let Some(text) = stopped_text {
+                    views
+                        .stopped_notice
+                        .setStringValue(&NSString::from_str(text));
+                }
+                views.stopped_notice.setHidden(stopped_text.is_none());
+                views.recovery_button.setHidden(!failed);
+                Self::set_home_toolbar_item_enabled(
+                    &views.toolbar,
+                    HOME_TOOLBAR_START,
+                    !owns_process && !preparing,
+                );
+                Self::set_home_toolbar_item_enabled(
+                    &views.toolbar,
+                    HOME_TOOLBAR_POWER,
+                    owns_process,
+                );
             }
             Err(error) => views
-                .state
-                .setStringValue(&NSString::from_str(&format!("Asterion error: {error:#}"))),
+                .window
+                .setSubtitle(&NSString::from_str(&format!("Limen error: {error:#}"))),
         }
     }
 
+    fn refresh_recovery(&self) {
+        let Some(views) = self.ivars().recovery_views.get() else {
+            return;
+        };
+        let (disk_state, owns_process) = {
+            let controller = self.ivars().controller.borrow();
+            (
+                controller.default_disk_state(&self.ivars().disks),
+                controller.owns_process(),
+            )
+        };
+        let recovery_state = self.ivars().recovery.borrow().state().clone();
+        let presentation = recovery_ui_state(&disk_state, owns_process, &recovery_state);
+        views
+            .summary
+            .setStringValue(&NSString::from_str(&presentation.summary));
+        views.inspect.setEnabled(presentation.actions_enabled);
+        views.preserve.setEnabled(presentation.actions_enabled);
+        views.recover.setEnabled(presentation.actions_enabled);
+    }
+
     fn select_picker(picker: &NSPopUpButton, index: usize) {
-        if let Ok(index) = isize::try_from(index) {
+        if let Ok(index) = isize::try_from(index)
+            && picker.indexOfSelectedItem() != index
+        {
+            // Do not reselect an unchanged value on every lifecycle tick;
+            // that can dismiss a native popup the player is currently
+            // opening.
             picker.selectItemAtIndex(index);
         }
     }
@@ -1394,6 +2677,9 @@ impl AppDelegate {
         let Some(views) = self.ivars().library_views.get() else {
             return;
         };
+        if !views.window.isVisible() {
+            return;
+        }
         let snapshot = self.library_snapshot();
         match snapshot {
             Ok(snapshot) => {
@@ -1537,6 +2823,58 @@ fn display_lines(lines: &[String], empty: &str) -> String {
     }
 }
 
+fn disk_recovery_idle_summary(state: &VmDiskState) -> String {
+    match state {
+        VmDiskState::Quarantined { path } => format!(
+            "{} is quarantined after an uncertain or failed mutable session. Inspect is read-only; Preserve keeps quarantine; Recover is the only action that can clear quarantine after preservation and a clean final verification.",
+            path.display()
+        ),
+        VmDiskState::InUse { path } => format!(
+            "Recovery is unavailable because the VM disk is currently owned: {}",
+            path.display()
+        ),
+        VmDiskState::Available { path } => format!(
+            "The VM disk is available and does not require recovery: {}",
+            path.display()
+        ),
+        VmDiskState::MissingCanCreate { path } => format!(
+            "No VM disk exists yet; Limen can create it on first launch: {}",
+            path.display()
+        ),
+        VmDiskState::InvalidIdentity { path, message } => format!(
+            "Recovery is unavailable because the disk identity is unsafe at {}: {message}",
+            path.display()
+        ),
+        VmDiskState::InspectionError { path, message } => format!(
+            "Recovery state could not be inspected at {}: {message}",
+            path.display()
+        ),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecoveryUiState {
+    summary: String,
+    actions_enabled: bool,
+}
+
+fn recovery_ui_state(
+    disk_state: &VmDiskState,
+    owns_process: bool,
+    recovery_state: &AsyncDiskRecoveryState,
+) -> RecoveryUiState {
+    let summary = match recovery_state {
+        AsyncDiskRecoveryState::Idle => disk_recovery_idle_summary(disk_state),
+        _ => recovery_state.summary(),
+    };
+    RecoveryUiState {
+        summary,
+        actions_enabled: !owns_process
+            && !recovery_state.is_running()
+            && matches!(disk_state, VmDiskState::Quarantined { .. }),
+    }
+}
+
 fn steam_library_summary(report: Option<&asterion_core::SteamLibraryReport>) -> String {
     let Some(report) = report else {
         return "Library: not reported by the guest yet.".to_owned();
@@ -1546,7 +2884,7 @@ fn steam_library_summary(report: Option<&asterion_core::SteamLibraryReport>) -> 
             "Library: the guest did not find the native Steam client.".to_owned()
         }
         asterion_core::SteamClientEvidence::Staged => {
-            "Library: native Steam is staged in the image; open Steam in the guest to initialize it for asterion.".to_owned()
+            "Library: native Steam is staged in the image; open Steam in the desktop to initialize it for your Linux account.".to_owned()
         }
         asterion_core::SteamClientEvidence::Installed {
             recorded_account_count,
@@ -1578,15 +2916,63 @@ fn one_decimal_unit(bytes: u64, unit: u64) -> String {
 }
 
 pub fn run() -> Result<()> {
+    // This precedes ALL guest/support work, including first-use extraction.
+    let instance = match SingleInstance::acquire()? {
+        InstanceLaunch::Primary(instance) => instance,
+        InstanceLaunch::Activated { pid } => {
+            if let Ok(pid) = i32::try_from(pid)
+                && let Some(owner) =
+                    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+                && owner.bundleIdentifier().is_some_and(|id| {
+                    matches!(id.to_string().as_str(), "dev.limen.vm" | "dev.asterion.vm")
+                })
+            {
+                // Accept the pre-rename bundle identifier during the transition;
+                // the shared singleton lock/socket already prevents a second VM.
+                // Transfer foreground permission; the queued activation also
+                // restores a minimized Home once the owner's UI is ready.
+                let current = NSRunningApplication::currentApplication();
+                owner.activateFromApplication_options(
+                    &current,
+                    NSApplicationActivationOptions::ActivateAllWindows,
+                );
+            }
+            eprintln!("Limen activated existing instance {pid}");
+            return Ok(());
+        }
+    };
     let support = application_support_root()?;
-    let executable = std::env::current_exe().context("could not locate Asterion executable")?;
+    let executable = std::env::current_exe().context("could not locate Limen executable")?;
     let resources = BundleResources::from_executable(&executable)?;
+    let requirement = RuntimeRequirement::load(&resources.runtime_requirement())?;
+    let cache = application_cache_root(&support)?;
+    let runtime_store = RuntimeStore::new(&support, &cache, requirement)?;
     let model = SettingsModel::open(support.clone(), &resources.graphics_catalogue())?;
     let disks = DiskStore::new(support.clone())?;
-    let mtm = MainThreadMarker::new().context("Asterion Settings must start on the main thread")?;
+    let recovery_policy = RecoveryDestinationPolicy::app_owned(support.join("recovery"))?;
+    let recovery_service = Arc::new(DiskRecoveryService::new(&resources, recovery_policy)?);
+    let mtm = MainThreadMarker::new().context("Limen Settings must start on the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
-    let delegate = AppDelegate::new(mtm, model, resources, disks, support);
+    let delegate = AppDelegate::new(
+        mtm,
+        model,
+        resources,
+        runtime_store,
+        disks,
+        support,
+        recovery_service,
+    );
+    delegate
+        .ivars()
+        .instance
+        .set(instance)
+        .expect("instance installed exactly once");
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    // Programmatic AppKit executables do not pass through NSApplicationMain.
+    // Finish launch explicitly after installing the delegate so its launch
+    // callback always creates Home before entering the event loop.
+    app.finishLaunching();
+    delegate.bootstrap_launch(&app);
     app.run();
     Ok(())
 }
@@ -1599,7 +2985,38 @@ fn application_support_root() -> Result<PathBuf> {
         return Ok(root);
     }
     let home = std::env::var_os("HOME").context("HOME is required for Application Support")?;
-    Ok(default_application_support(Path::new(&home)))
+    let home = Path::new(&home);
+    let current = default_application_support(home);
+    let legacy = home.join("Library/Application Support/Asterion");
+    if !current.exists() && legacy.exists() {
+        // Preserve an existing pre-Limen machine in place. A later explicit
+        // migration can move it after the disk/runtime generation is verified;
+        // the rebrand itself must never orphan or silently rewrite user state.
+        eprintln!(
+            "Limen is using the existing pre-rename Application Support directory at {}",
+            legacy.display()
+        );
+        return Ok(legacy);
+    }
+    Ok(current)
+}
+
+fn application_cache_root(application_support: &Path) -> Result<PathBuf> {
+    let key = NSString::from_str("LimenTestCacheRoot");
+    if let Some(value) = NSBundle::mainBundle().objectForInfoDictionaryKey(&key) {
+        let root = value
+            .downcast_ref::<NSString>()
+            .context("LimenTestCacheRoot in the app bundle must be a string")?;
+        return validated_application_support_root(
+            PathBuf::from(root.to_string()),
+            "LimenTestCacheRoot in the app bundle",
+        );
+    }
+    if std::env::args_os().nth(1).is_some() {
+        return Ok(application_support.join("cache"));
+    }
+    let home = std::env::var_os("HOME").context("HOME is required for Library/Caches")?;
+    Ok(Path::new(&home).join("Library/Caches/Limen"))
 }
 
 /// A signed, bundle-local automation root. The production Info.plist omits
@@ -1607,16 +3024,16 @@ fn application_support_root() -> Result<PathBuf> {
 /// bundles. Unlike a process environment or argv, it remains available when
 /// `LaunchServices` starts the bundle on the app's behalf.
 fn application_support_root_in_bundle() -> Result<Option<PathBuf>> {
-    let key = NSString::from_str("AsterionTestApplicationSupportRoot");
+    let key = NSString::from_str("LimenTestApplicationSupportRoot");
     let Some(value) = NSBundle::mainBundle().objectForInfoDictionaryKey(&key) else {
         return Ok(None);
     };
     let root = value
         .downcast_ref::<NSString>()
-        .context("AsterionTestApplicationSupportRoot in the app bundle must be a string")?;
+        .context("LimenTestApplicationSupportRoot in the app bundle must be a string")?;
     Ok(Some(validated_application_support_root(
         PathBuf::from(root.to_string()),
-        "AsterionTestApplicationSupportRoot in the app bundle",
+        "LimenTestApplicationSupportRoot in the app bundle",
     )?))
 }
 
@@ -1635,7 +3052,7 @@ where
     };
     if flag != "--application-support-root" {
         anyhow::bail!(
-            "unrecognized Asterion launch argument: {}",
+            "unrecognized Limen launch argument: {}",
             flag.to_string_lossy()
         );
     }
@@ -1663,7 +3080,13 @@ fn validated_application_support_root(root: PathBuf, source: &str) -> Result<Pat
 
 #[cfg(test)]
 mod application_support_root_tests {
-    use super::application_support_root_argument;
+    use super::{application_support_root_argument, recovery_ui_state};
+    use asterion_app::{
+        disk_recovery::VmDiskState,
+        disk_recovery_service::{
+            AsyncDiskRecoveryState, DiskRecoveryOperation, DiskRecoveryResult, DiskRecoveryStage,
+        },
+    };
     use std::{ffi::OsString, path::PathBuf};
 
     #[test]
@@ -1694,5 +3117,62 @@ mod application_support_root_tests {
         ])
         .unwrap_err();
         assert!(extra.to_string().contains("exactly one path"));
+    }
+
+    #[test]
+    fn recovery_ui_tracks_terminal_success_failure_and_live_vm_ownership() {
+        let path = PathBuf::from("/tmp/runtime.ext4");
+        let quarantined = VmDiskState::Quarantined { path: path.clone() };
+        let idle = recovery_ui_state(&quarantined, false, &AsyncDiskRecoveryState::Idle);
+        assert!(idle.actions_enabled);
+        assert!(idle.summary.contains("quarantined"));
+
+        let live_vm = recovery_ui_state(&quarantined, true, &AsyncDiskRecoveryState::Idle);
+        assert!(!live_vm.actions_enabled);
+
+        let running = recovery_ui_state(
+            &quarantined,
+            false,
+            &AsyncDiskRecoveryState::Running {
+                operation: DiskRecoveryOperation::Recover,
+                stage: DiskRecoveryStage::PreservingCopy,
+            },
+        );
+        assert!(!running.actions_enabled);
+        assert!(running.summary.contains("preserving"));
+
+        let success = recovery_ui_state(
+            &VmDiskState::Available { path: path.clone() },
+            false,
+            &AsyncDiskRecoveryState::Succeeded(DiskRecoveryResult {
+                operation: DiskRecoveryOperation::Recover,
+                source_disk: path.clone(),
+                recovery_copy: Some(PathBuf::from("/tmp/recovery.ext4")),
+                record_path: Some(PathBuf::from("/tmp/recovery.json")),
+                pre_check_status: Some(4),
+                repair_required: Some(true),
+                repair_ran: true,
+                repair_status: Some(1),
+                post_check_status: Some(0),
+                quarantine_cleared: true,
+                remains_quarantined: false,
+            }),
+        );
+        assert!(!success.actions_enabled);
+        assert!(success.summary.contains("Recovery succeeded"));
+        assert!(success.summary.contains("no longer quarantined"));
+
+        let failure = recovery_ui_state(
+            &quarantined,
+            false,
+            &AsyncDiskRecoveryState::Failed {
+                operation: DiskRecoveryOperation::Recover,
+                message: "post-check failed".to_owned(),
+                remains_quarantined: true,
+            },
+        );
+        assert!(failure.actions_enabled);
+        assert!(failure.summary.contains("post-check failed"));
+        assert!(failure.summary.contains("remains quarantined"));
     }
 }

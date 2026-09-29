@@ -1,67 +1,1520 @@
-//! The app-owned Metal layer that will receive guest scanout frames.
+//! App-owned guest presentation and input.
 //!
-//! The VMM does not borrow this view or any raw Metal object. A later XPC
-//! bridge imports only app-provisioned `IOSurface` capabilities and presents
-//! those frames here, preserving the child-VMM isolation boundary.
+//! Home owns the visible `AppKit` view, `CAMetalLayer` and `IOSurface` pool.
+//! The VMM receives only XPC-transferred `IOSurface` capabilities and never
+//! owns an `NSWindow` in the normal product path.
 
-use anyhow::{Context, Result};
-use asterion_core::DisplayPreferences;
-use objc2::{ClassType, MainThreadOnly, rc::Retained};
-use objc2_app_kit::NSView;
-use objc2_core_foundation::CGSize;
-use objc2_foundation::{MainThreadMarker, NSRect};
-use objc2_metal::{MTLCreateSystemDefaultDevice, MTLPixelFormat};
-use objc2_quartz_core::CAMetalLayer;
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    io::Read,
+    ptr::NonNull,
+    sync::{Arc, Mutex},
+};
 
-/// A real `CAMetalLayer` owned by Home, sized from typed display preferences.
+use anyhow::{Context, Result, bail};
+use asterion_app::desktop_geometry::{
+    GuestViewport, RelativeAccumulator, ResizeDebouncer, align_guest_mode,
+};
+use asterion_core::{ClipboardSharing, DisplayPreferences, ResizePolicy, RetinaScale};
+use asterion_xpc::{
+    CursorEvent, InputEvent, PresentationClient, PresentationRelay, PresentationSurface,
+};
+use block2::RcBlock;
+use objc2::{
+    AnyThread, ClassType, DefinedClass, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+};
+use objc2_app_kit::{
+    NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSView,
+};
+use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
+    CGImageByteOrderInfo,
+};
+use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_io_surface::IOSurfaceRef;
+use objc2_metal::{
+    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLOrigin,
+    MTLPixelFormat, MTLResourceOptions, MTLSize, MTLTexture, MTLTextureDescriptor,
+};
+use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer, CATransaction, kCAFilterNearest};
+
+const RESIZE_SNAPSHOT_HANDOFF: std::time::Duration = std::time::Duration::from_millis(650);
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGAssociateMouseAndMouseCursorPosition(connected: i32) -> i32;
+}
+
+struct InputSession {
+    client: PresentationClient,
+    session_id: String,
+}
+
+#[derive(Default)]
+struct CommandShortcutFilter {
+    // A Command chord is sent once as a complete guest key press. Keep its
+    // physical key suppressed until keyUp even if Command is released first.
+    pressed: BTreeSet<u16>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShortcutAction {
+    Forward,
+    PressOnce,
+    Suppress,
+}
+
+impl CommandShortcutFilter {
+    fn key_down(&mut self, mac_code: u16, linux_code: u16, command: bool, repeat: bool) -> ShortcutAction {
+        if self.pressed.contains(&mac_code) {
+            // AppKit may omit keyUp across a focus change. A new, nonrepeat
+            // physical press is fresh input rather than a stale shortcut.
+            if !command && !repeat {
+                self.pressed.remove(&mac_code);
+                return ShortcutAction::Forward;
+            }
+            return ShortcutAction::Suppress;
+        }
+        if command && is_text_shortcut_key(linux_code) {
+            self.pressed.insert(mac_code);
+            return if repeat { ShortcutAction::Suppress } else { ShortcutAction::PressOnce };
+        }
+        ShortcutAction::Forward
+    }
+
+    fn key_up(&mut self, mac_code: u16) -> bool {
+        self.pressed.remove(&mac_code)
+    }
+
+    fn clear(&mut self) {
+        self.pressed.clear();
+    }
+}
+
+fn is_text_shortcut_key(linux_code: u16) -> bool {
+    matches!(linux_code, 2..=11 | 16..=25 | 30..=38 | 44..=50)
+}
+
+struct PresentationViewIvars {
+    input: RefCell<Option<InputSession>>,
+    pointer_captured: Cell<bool>,
+    focused: Cell<bool>,
+    viewport: Cell<GuestViewport>,
+    native_cursor: RefCell<Option<Retained<NSCursor>>>,
+    held_keys: RefCell<BTreeSet<u16>>,
+    command_shortcuts: RefCell<CommandShortcutFilter>,
+    held_buttons: RefCell<BTreeSet<u8>>,
+    relative_x: RefCell<RelativeAccumulator>,
+    relative_y: RefCell<RelativeAccumulator>,
+    wheel: RefCell<RelativeAccumulator>,
+}
+
+define_class!(
+    #[unsafe(super = NSView)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = PresentationViewIvars]
+    struct PresentationView;
+    unsafe impl NSObjectProtocol for PresentationView {}
+
+    impl PresentationView {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool { true }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool { true }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self) -> bool {
+            self.release_pointer();
+            self.ivars().focused.set(false);
+            self.send_focus(false, false);
+            true
+        }
+
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            if self.ivars().pointer_captured.get() { return; }
+            let v = self.ivars().viewport.get();
+            let cursor = self.ivars().native_cursor.borrow();
+            let arrow = NSCursor::arrowCursor();
+            self.addCursorRect_cursor(
+                NSRect::new(NSPoint::new(v.x,v.y), NSSize::new(v.width,v.height)),
+                cursor.as_deref().unwrap_or(&arrow));
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if event.keyCode() == 53 && event.modifierFlags().contains(NSEventModifierFlags::Command) {
+                self.release_pointer();
+                return;
+            }
+            let Some(code) = mac_key_to_linux(event.keyCode()) else { return; };
+            let action = self.ivars().command_shortcuts.borrow_mut().key_down(
+                event.keyCode(),
+                code,
+                event.modifierFlags().contains(NSEventModifierFlags::Command),
+                event.isARepeat(),
+            );
+            match action {
+                ShortcutAction::Forward => self.forward_key(event),
+                ShortcutAction::Suppress => {
+                    // Command may be pressed while the letter is already
+                    // held. Stop that earlier guest press before swallowing
+                    // its remaining repeats and physical keyUp.
+                    let was_held = self.ivars().held_keys.borrow().contains(&code);
+                    if was_held {
+                        self.send_key(code, 0);
+                    }
+                }
+                ShortcutAction::PressOnce => {
+                    // AppKit can deliver a chord before flagsChanged reaches
+                    // this view. Supply Control for that one key if needed.
+                    let has_control = {
+                        let keys = self.ivars().held_keys.borrow();
+                        keys.contains(&29) || keys.contains(&97)
+                    };
+                    if !has_control { self.send_key(29, 1); }
+                    self.send_key(code, 1);
+                    self.send_key(code, 0);
+                    if !has_control { self.send_key(29, 0); }
+                }
+            }
+        }
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, event: &NSEvent) {
+            if !self.ivars().command_shortcuts.borrow_mut().key_up(event.keyCode()) {
+                self.forward_key(event);
+            }
+        }
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, event: &NSEvent) {
+            let flags = event.modifierFlags();
+            if self.ivars().pointer_captured.get()
+                && flags.contains(NSEventModifierFlags::Control)
+                && flags.contains(NSEventModifierFlags::Option)
+            {
+                self.release_pointer();
+                return;
+            }
+            if let Some((code,mask)) = mac_modifier_to_linux(event.keyCode()) {
+                self.send_key(code, i8::from(flags.contains(mask)));
+            }
+        }
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) { self.forward_button(event,0,true); }
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) { self.forward_button(event,0,false); }
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) { self.forward_button(event,1,true); }
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, event: &NSEvent) { self.forward_button(event,1,false); }
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, event: &NSEvent) {
+            if let Ok(button)=u8::try_from(event.buttonNumber()) { self.forward_button(event,button,true); }
+        }
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, event: &NSEvent) {
+            if let Ok(button)=u8::try_from(event.buttonNumber()) { self.forward_button(event,button,false); }
+        }
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self,event:&NSEvent) { self.forward_motion(event); }
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self,event:&NSEvent) { self.forward_motion(event); }
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_mouse_dragged(&self,event:&NSEvent) { self.forward_motion(event); }
+        #[unsafe(method(otherMouseDragged:))]
+        fn other_mouse_dragged(&self,event:&NSEvent) { self.forward_motion(event); }
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self,event:&NSEvent) {
+            if !self.ivars().pointer_captured.get() && !self.forward_absolute(event,false) { return; }
+            // Trackpads supply point deltas, wheels already supply notches.
+            let delta=event.scrollingDeltaY() / if event.hasPreciseScrollingDeltas() { 12.0 } else { 1.0 };
+            let value=self.ivars().wheel.borrow_mut().push(delta);
+            if value != 0 { self.send(InputEvent::PointerWheel { value }); }
+        }
+    }
+);
+
+impl PresentationView {
+    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let allocated = Self::alloc(mtm).set_ivars(PresentationViewIvars {
+            input: RefCell::new(None),
+            pointer_captured: Cell::new(false),
+            focused: Cell::new(false),
+            viewport: Cell::new(GuestViewport::default()),
+            native_cursor: RefCell::new(None),
+            held_keys: RefCell::new(BTreeSet::new()),
+            command_shortcuts: RefCell::new(CommandShortcutFilter::default()),
+            held_buttons: RefCell::new(BTreeSet::new()),
+            relative_x: RefCell::new(RelativeAccumulator::default()),
+            relative_y: RefCell::new(RelativeAccumulator::default()),
+            wheel: RefCell::new(RelativeAccumulator::default()),
+        });
+        unsafe { msg_send![super(allocated),initWithFrame:frame] }
+    }
+    fn attach_session(&self, client: PresentationClient, session_id: String) {
+        self.release_pointer();
+        *self.ivars().input.borrow_mut() = Some(InputSession { client, session_id });
+        if let Some(window) = self.window() {
+            window.setAcceptsMouseMovedEvents(true);
+        }
+        self.send_focus(false, false);
+    }
+    fn detach_session(&self) {
+        self.release_pointer();
+        self.ivars().input.borrow_mut().take();
+        self.ivars().native_cursor.borrow_mut().take();
+    }
+    fn release_if_unfocused(&self) {
+        if self.ivars().focused.get() && self.window().is_none_or(|w| !w.isKeyWindow()) {
+            self.release_pointer();
+            self.ivars().focused.set(false);
+            self.send_focus(false, false);
+        }
+    }
+    fn focus(&self) {
+        if let Some(window) = self.window() {
+            let _ = window.makeFirstResponder(Some(self.as_super()));
+        }
+        if !self.ivars().focused.replace(true) {
+            self.send_focus(true, self.ivars().pointer_captured.get());
+        }
+    }
+    fn capture_pointer(&self) {
+        if self.ivars().pointer_captured.get() || self.ivars().input.borrow().is_none() {
+            return;
+        }
+        self.focus();
+        self.release_held_input();
+        if unsafe { CGAssociateMouseAndMouseCursorPosition(0) } != 0 {
+            eprintln!("macOS refused relative pointer capture");
+            return;
+        }
+        NSCursor::hide();
+        self.ivars().pointer_captured.set(true);
+        self.send_focus(true, true);
+    }
+    fn release_pointer(&self) {
+        // Release in the old mode before routing subsequent input to another
+        // virtio device. This also clears modifiers used by the release shortcut.
+        self.release_held_input();
+        if self.ivars().pointer_captured.replace(false) {
+            NSCursor::unhide();
+            unsafe {
+                CGAssociateMouseAndMouseCursorPosition(1);
+            }
+            self.send_focus(self.ivars().focused.get(), false);
+        }
+        self.ivars().relative_x.borrow_mut().reset();
+        self.ivars().relative_y.borrow_mut().reset();
+        self.ivars().wheel.borrow_mut().reset();
+    }
+    fn release_held_input(&self) {
+        self.ivars().command_shortcuts.borrow_mut().clear();
+        let keys = std::mem::take(&mut *self.ivars().held_keys.borrow_mut());
+        let buttons = std::mem::take(&mut *self.ivars().held_buttons.borrow_mut());
+        for code in keys {
+            self.send(InputEvent::Key { code, value: 0 });
+        }
+        for button in buttons {
+            self.send(InputEvent::PointerButton {
+                button,
+                pressed: false,
+            });
+        }
+    }
+    fn send_focus(&self, focused: bool, captured: bool) {
+        if let Some(input) = self.ivars().input.borrow().as_ref()
+            && let Err(error) = input
+                .client
+                .send_focus(&input.session_id, focused, captured)
+        {
+            eprintln!("embedded input focus update failed: {error}");
+        }
+    }
+    #[allow(clippy::needless_pass_by_value)] // Input events are tiny owned control messages.
+    fn send(&self, event: InputEvent) {
+        if let Some(input) = self.ivars().input.borrow().as_ref()
+            && let Err(error) = input.client.send_input(&input.session_id, &event)
+        {
+            eprintln!("embedded input event failed: {error}");
+        }
+    }
+    fn send_key(&self, code: u16, value: i8) {
+        if value == 0 {
+            self.ivars().held_keys.borrow_mut().remove(&code);
+        } else {
+            self.ivars().held_keys.borrow_mut().insert(code);
+        }
+        self.send(InputEvent::Key { code, value });
+    }
+    fn forward_key(&self, event: &NSEvent) {
+        if let Some(code) = mac_key_to_linux(event.keyCode()) {
+            let value = if event.r#type() == NSEventType::KeyUp {
+                0
+            } else if event.isARepeat() {
+                2
+            } else {
+                1
+            };
+            self.send_key(code, value);
+        }
+    }
+    fn forward_absolute(&self, event: &NSEvent, dragging: bool) -> bool {
+        let point = self.convertPoint_fromView(event.locationInWindow(), None);
+        let Some((x, y)) = self
+            .ivars()
+            .viewport
+            .get()
+            .absolute(point.x, point.y, dragging)
+        else {
+            return false;
+        };
+        self.send(InputEvent::PointerAbsolute { x, y });
+        true
+    }
+    fn forward_motion(&self, event: &NSEvent) {
+        if self.ivars().pointer_captured.get() {
+            let dx = self.ivars().relative_x.borrow_mut().push(event.deltaX());
+            let dy = self.ivars().relative_y.borrow_mut().push(event.deltaY());
+            if dx != 0 || dy != 0 {
+                self.send(InputEvent::PointerMotion { dx, dy });
+            }
+        } else {
+            let dragging = !self.ivars().held_buttons.borrow().is_empty();
+            self.forward_absolute(event, dragging);
+        }
+    }
+    fn forward_button(&self, event: &NSEvent, button: u8, pressed: bool) {
+        if button > 2 {
+            return;
+        }
+        let was_held = self.ivars().held_buttons.borrow().contains(&button);
+        if !self.ivars().pointer_captured.get() && !self.forward_absolute(event, was_held) {
+            return;
+        }
+        if pressed {
+            self.focus();
+            self.ivars().held_buttons.borrow_mut().insert(button);
+        } else {
+            self.ivars().held_buttons.borrow_mut().remove(&button);
+        }
+        self.send(InputEvent::PointerButton { button, pressed });
+    }
+    fn set_viewport(&self, viewport: GuestViewport) {
+        self.ivars().viewport.set(viewport);
+        if let Some(window) = self.window() {
+            window.invalidateCursorRectsForView(self.as_super());
+        }
+    }
+    fn set_native_cursor(&self, cursor: Option<Retained<NSCursor>>) {
+        *self.ivars().native_cursor.borrow_mut() = cursor;
+        if let Some(window) = self.window() {
+            window.invalidateCursorRectsForView(self.as_super());
+        }
+    }
+}
+
+struct HomeSlot {
+    _surface: PresentationSurface,
+    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+}
+
+struct HomeSession {
+    client: PresentationClient,
+    _relay: PresentationRelay,
+    session_id: String,
+    configuration_id: String,
+    slots: Vec<HomeSlot>,
+    surface_capacity: (u32, u32),
+    last_requested_size: (u32, u32),
+    awaiting_mode_since: Option<std::time::Instant>,
+    async_error: Arc<Mutex<Option<String>>>,
+}
+
+#[derive(Default)]
+struct CursorVisual {
+    image: Option<CFRetained<CGImage>>,
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    hot_x: u32,
+    hot_y: u32,
+}
+
+/// Launch metadata and the private per-launch capability relay used only by
+/// the app-owned VMM child.
+#[derive(Clone)]
+pub(crate) struct PresentationLaunch {
+    pub(crate) session_id: String,
+    pub(crate) configuration_id: String,
+    pub(crate) relay: PresentationRelay,
+}
+
+/// The visible guest surface embedded in Home.
 pub(crate) struct HomePresentationHost {
-    view: Retained<NSView>,
+    view: Retained<PresentationView>,
     layer: Retained<CAMetalLayer>,
+    resize_snapshot_layer: Retained<CALayer>,
+    cursor_layer: Retained<CALayer>,
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    session: RefCell<Option<HomeSession>>,
+    cursor: RefCell<CursorVisual>,
+    source_size: Cell<(u32, u32)>,
+    last_drawable: RefCell<Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>>,
+    resize_snapshot: RefCell<Option<CFRetained<CGImage>>>,
+    last_view_resize_at: Cell<Option<std::time::Instant>>,
+    snapshot_ready_since: Cell<Option<std::time::Instant>>,
+    mode_warning: RefCell<Option<String>>,
+    resize_policy: Cell<ResizePolicy>,
+    resize_debouncer: RefCell<ResizeDebouncer>,
+    pixels_per_point: Cell<f64>,
+    host_visible: Cell<bool>,
+    host_suspended: Cell<bool>,
 }
 
 impl HomePresentationHost {
-    /// Create Home's dedicated presentation surface without starting a VM.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when no default Metal device is available or the
-    /// display preferences are invalid.
     pub(crate) fn new(
         mtm: MainThreadMarker,
         frame: NSRect,
         display: &DisplayPreferences,
     ) -> Result<Self> {
         display.validate()?;
-        let view = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        let view = PresentationView::new(mtm, frame);
         view.setWantsLayer(true);
         let layer = CAMetalLayer::new();
         let device = MTLCreateSystemDefaultDevice().context("Metal has no default device")?;
+        let queue = device
+            .newCommandQueue()
+            .context("Metal could not create Home's presentation queue")?;
         layer.setDevice(Some(&device));
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        // The app consumes scanout through a blit, so its future drawables
-        // cannot be framebuffer-only.
         layer.setFramebufferOnly(false);
         layer.setMaximumDrawableCount(3);
-        view.setLayer(Some(layer.as_super()));
-        let host = Self { view, layer };
+        layer.as_super().setHidden(true);
+        // The backing view owns an empty background. The one guest Metal
+        // layer is aspect-fitted inside it; no second image compositor/copy.
+        let background = CALayer::new();
+        background.setBackgroundColor(Some(&NSColor::blackColor().CGColor()));
+        view.setLayer(Some(&background));
+        background.addSublayer(layer.as_super());
+        let resize_snapshot_layer = CALayer::new();
+        resize_snapshot_layer.setHidden(true);
+        background.addSublayer(&resize_snapshot_layer);
+
+        let cursor_layer = CALayer::new();
+        cursor_layer.setHidden(true);
+        cursor_layer.setAnchorPoint(CGPoint::new(0.0, 1.0));
+        cursor_layer.setZPosition(1.0);
+        unsafe {
+            cursor_layer.setMinificationFilter(kCAFilterNearest);
+            cursor_layer.setMagnificationFilter(kCAFilterNearest);
+        }
+        layer.addSublayer(&cursor_layer);
+
+        let host = Self {
+            view,
+            layer,
+            resize_snapshot_layer,
+            cursor_layer,
+            device,
+            queue,
+            session: RefCell::new(None),
+            cursor: RefCell::new(CursorVisual::default()),
+            source_size: Cell::new((u32::from(display.width), u32::from(display.height))),
+            last_drawable: RefCell::new(None),
+            resize_snapshot: RefCell::new(None),
+            last_view_resize_at: Cell::new(None),
+            snapshot_ready_since: Cell::new(None),
+            mode_warning: RefCell::new(None),
+            resize_policy: Cell::new(display.resize_policy),
+            resize_debouncer: RefCell::new(ResizeDebouncer::default()),
+            pixels_per_point: Cell::new(match display.retina_scale {
+                RetinaScale::Standard => 1.0,
+                RetinaScale::Retina => 2.0,
+            }),
+            host_visible: Cell::new(true),
+            host_suspended: Cell::new(false),
+        };
         host.update_display(display);
         Ok(host)
     }
 
     #[must_use]
     pub(crate) fn view(&self) -> &NSView {
-        &self.view
+        self.view.as_super()
     }
 
-    /// Refresh the drawable geometry after Settings changes a future launch.
     pub(crate) fn update_display(&self, display: &DisplayPreferences) {
-        self.layer.setContentsScale(match display.retina_scale {
-            asterion_core::RetinaScale::Standard => 1.0,
-            asterion_core::RetinaScale::Retina => 2.0,
-        });
-        self.layer.setDrawableSize(CGSize::new(
-            f64::from(display.width),
-            f64::from(display.height),
+        // Settings edit the NEXT boot. Mutating the drawable while the current
+        // guest and IOSurface pool still have the old mode crops the desktop.
+        if self.session.borrow().is_none() {
+            self.resize_policy.set(display.resize_policy);
+            self.pixels_per_point.set(match display.retina_scale {
+                RetinaScale::Standard => 1.0,
+                RetinaScale::Retina => 2.0,
+            });
+            self.set_scanout_size(u32::from(display.width), u32::from(display.height));
+        }
+    }
+
+    fn set_scanout_size(&self, width: u32, height: u32) {
+        self.source_size.set((width, height));
+        self.layer
+            .setDrawableSize(CGSize::new(f64::from(width), f64::from(height)));
+        self.layout_viewport();
+    }
+
+    /// Fit the COMPLETE guest image in the view. Resize and fullscreen share
+    /// this same rectangle with input and the cursor, including letterboxing.
+    pub(crate) fn set_frame(&self, frame: NSRect) {
+        let old = self.view.frame().size;
+        if ((old.width - frame.size.width).abs() > f64::EPSILON
+            || (old.height - frame.size.height).abs() > f64::EPSILON)
+            && let Err(error) = self.prepare_for_resize()
+            && let Some(session) = self.session.borrow().as_ref()
+            && let Ok(mut slot) = session.async_error.lock()
+        {
+            *slot = Some(format!(
+                "could not keep guest image during resize: {error:#}"
+            ));
+        }
+        self.view.setFrame(frame);
+        self.layout_viewport();
+    }
+
+    /// Freeze the visible guest before `AppKit` starts changing the window.
+    /// Its first resize notification can arrive after the old drawable has
+    /// already been discarded, especially when entering or leaving Space
+    /// fullscreen.
+    pub(crate) fn prepare_for_resize(&self) -> Result<()> {
+        if self.resize_snapshot.borrow().is_none() {
+            self.capture_resize_snapshot()?;
+        }
+        self.last_view_resize_at
+            .set(Some(std::time::Instant::now()));
+        self.snapshot_ready_since.set(None);
+        Ok(())
+    }
+
+    /// `AppKit` can discard the visible Metal drawable during a native window
+    /// resize. Keep a static copy above it until a settled guest frame has
+    /// actually completed on the GPU. The readback happens once per drag,
+    /// never on each presented game frame.
+    fn capture_resize_snapshot(&self) -> Result<()> {
+        let drawable = self.last_drawable.borrow().as_ref().cloned();
+        let Some(drawable) = drawable else {
+            return Ok(());
+        };
+        let texture = drawable.texture();
+        let width = texture.width();
+        let height = texture.height();
+        let row_bytes = width
+            .checked_mul(4)
+            .context("resize snapshot row overflow")?;
+        let stride = row_bytes
+            .checked_add(255)
+            .context("resize snapshot stride overflow")?
+            / 256
+            * 256;
+        let length = stride
+            .checked_mul(height)
+            .context("resize snapshot size overflow")?;
+        let buffer = self
+            .device
+            .newBufferWithLength_options(length, MTLResourceOptions::StorageModeShared)
+            .context("Metal could not allocate resize snapshot storage")?;
+        let command_buffer = self
+            .queue
+            .commandBuffer()
+            .context("Metal could not create resize snapshot command buffer")?;
+        let encoder = command_buffer
+            .blitCommandEncoder()
+            .context("Metal could not create resize snapshot encoder")?;
+        unsafe {
+            encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+                &texture,
+                0,
+                0,
+                MTLOrigin { x: 0, y: 0, z: 0 },
+                MTLSize { width, height, depth: 1 },
+                &buffer,
+                0,
+                stride,
+                length,
+            );
+        }
+        encoder.endEncoding();
+        command_buffer.commit();
+        command_buffer.waitUntilCompleted();
+        if command_buffer.status() != MTLCommandBufferStatus::Completed {
+            bail!(
+                "Metal resize snapshot ended with {:?}",
+                command_buffer.status()
+            );
+        }
+        let pixels =
+            unsafe { std::slice::from_raw_parts(buffer.contents().as_ptr().cast::<u8>(), length) };
+        let data = CFData::from_bytes(pixels);
+        let provider = CGDataProvider::with_cf_data(Some(&data))
+            .context("CoreGraphics could not create resize snapshot provider")?;
+        let color_space = CGColorSpace::new_device_rgb()
+            .context("CoreGraphics could not create resize snapshot color space")?;
+        let bitmap_info = CGBitmapInfo(
+            CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0,
+        );
+        let image = unsafe {
+            CGImage::new(
+                width,
+                height,
+                8,
+                32,
+                stride,
+                Some(&color_space),
+                bitmap_info,
+                Some(&provider),
+                std::ptr::null(),
+                false,
+                CGColorRenderingIntent::RenderingIntentDefault,
+            )
+        }
+        .context("CoreGraphics could not create resize snapshot image")?;
+        let contents = unsafe { &*std::ptr::from_ref(&*image).cast::<AnyObject>() };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        unsafe { self.resize_snapshot_layer.setContents(Some(contents)) };
+        self.resize_snapshot_layer.setHidden(false);
+        CATransaction::commit();
+        *self.resize_snapshot.borrow_mut() = Some(image);
+        Ok(())
+    }
+
+    fn hide_resize_snapshot(&self) {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.resize_snapshot_layer.setHidden(true);
+        unsafe { self.resize_snapshot_layer.setContents(None) };
+        CATransaction::commit();
+        self.resize_snapshot.borrow_mut().take();
+        self.snapshot_ready_since.set(None);
+    }
+
+    fn surface_capacity(&self, display: &DisplayPreferences) -> (u32, u32) {
+        let mut width = u32::from(display.width);
+        let mut height = u32::from(display.height);
+        if let Some(window) = self.view.window()
+            && let Some(screen) = window.screen()
+        {
+            let size = screen.frame().size;
+            let scale = self.pixels_per_point.get();
+            width = width.max(Self::bounded_dimension(size.width * scale));
+            height = height.max(Self::bounded_dimension(size.height * scale));
+        }
+        (width, height)
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn bounded_dimension(value: f64) -> u32 {
+        value.round().clamp(1.0, 16_384.0) as u32
+    }
+
+    fn desired_guest_size(&self, capacity: (u32, u32)) -> (u32, u32) {
+        let bounds = self.view.bounds().size;
+        let scale = self.pixels_per_point.get();
+        let requested_width = Self::bounded_dimension(bounds.width * scale);
+        let requested_height = Self::bounded_dimension(bounds.height * scale);
+        let fit = (f64::from(capacity.0) / f64::from(requested_width))
+            .min(f64::from(capacity.1) / f64::from(requested_height))
+            .min(1.0);
+        align_guest_mode(
+            Self::bounded_dimension(f64::from(requested_width) * fit),
+            Self::bounded_dimension(f64::from(requested_height) * fit),
+        )
+    }
+
+    fn sync_guest_resize(&self) -> Result<()> {
+        if self.resize_policy.get() != ResizePolicy::FollowWindow {
+            return Ok(());
+        }
+        let mut session_ref = self.session.borrow_mut();
+        let Some(session) = session_ref.as_mut() else {
+            return Ok(());
+        };
+        let desired = self.desired_guest_size(session.surface_capacity);
+        let live_resize = self.view.inLiveResize()
+            || self
+                .view
+                .window()
+                .is_some_and(|window| window.inLiveResize());
+        if !self.resize_debouncer.borrow_mut().ready(
+            desired,
+            session.last_requested_size,
+            live_resize,
+            std::time::Instant::now(),
+        ) {
+            return Ok(());
+        }
+        // Keep presenting the last scanout during a native drag. Sending every
+        // intermediate size makes Xorg repeatedly recreate scanout resources
+        // and can race the RandR preferred-mode query in the desktop session.
+        session
+            .client
+            .send_resize(&session.session_id, desired.0, desired.1)
+            .map_err(anyhow::Error::msg)?;
+        session.last_requested_size = desired;
+        session.awaiting_mode_since = Some(std::time::Instant::now());
+        self.mode_warning.borrow_mut().take();
+        Ok(())
+    }
+
+    fn layout_viewport(&self) {
+        let bounds = self.view.bounds();
+        let (width, height) = self.source_size.get();
+        let v = match self.resize_policy.get() {
+            ResizePolicy::FollowWindow => {
+                GuestViewport::fit(bounds.size.width, bounds.size.height, width, height)
+            }
+            ResizePolicy::Fixed => GuestViewport::native_or_fit(
+                bounds.size.width,
+                bounds.size.height,
+                width,
+                height,
+                self.pixels_per_point.get(),
+            ),
+        };
+        let scale = self.view.window().map_or(1.0, |w| w.backingScaleFactor());
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.layer.setContentsScale(scale);
+        self.layer.setFrame(CGRect::new(
+            CGPoint::new(v.x, v.y),
+            CGSize::new(v.width, v.height),
         ));
+        self.resize_snapshot_layer.setFrame(CGRect::new(
+            CGPoint::new(v.x, v.y),
+            CGSize::new(v.width, v.height),
+        ));
+        CATransaction::commit();
+        self.view.set_viewport(v);
+        self.update_native_cursor();
+        self.update_cursor_geometry();
+    }
+
+    pub(crate) fn toggle_pointer_capture(&self) {
+        if self.view.ivars().pointer_captured.get() {
+            self.view.release_pointer();
+        } else {
+            self.view.capture_pointer();
+        }
+        self.update_cursor_geometry();
+    }
+
+    /// Publish only visibility transitions. The guest continues running while
+    /// minimized/hidden; the VMM merely skips presentation-only copies.
+    pub(crate) fn sync_host_visibility(&self) -> Result<bool> {
+        let visible = !self.host_suspended.get()
+            && self
+                .view
+                .window()
+                .is_some_and(|window| window.isVisible() && !window.isMiniaturized());
+        if self.host_visible.replace(visible) != visible
+            && let Some(session) = self.session.borrow().as_ref()
+        {
+            session
+                .client
+                .send_visibility(&session.session_id, visible)
+                .map_err(anyhow::Error::msg)?;
+        }
+        Ok(visible)
+    }
+
+    /// Apply clipboard direction to an active guest without restarting it.
+    pub(crate) fn set_clipboard_mode(&self, mode: ClipboardSharing) -> Result<bool> {
+        let borrowed = self.session.borrow();
+        let Some(session) = borrowed.as_ref() else {
+            return Ok(false);
+        };
+        let wire_mode = match mode {
+            ClipboardSharing::Off => 0,
+            ClipboardSharing::MacToLinux => 1,
+            ClipboardSharing::LinuxToMac => 2,
+            ClipboardSharing::Bidirectional => 3,
+        };
+        session
+            .client
+            .send_clipboard_mode(&session.session_id, wire_mode)
+            .map_err(anyhow::Error::msg)?;
+        Ok(true)
+    }
+
+    /// Pause only host presentation work before macOS sleeps. The guest stays
+    /// alive, but relative pointer capture is released and the VMM is told not
+    /// to spend GPU/IPC work on frames that cannot be shown while the Mac is
+    /// asleep.
+    pub(crate) fn prepare_for_host_sleep(&self) -> Result<()> {
+        self.view.release_pointer();
+        self.host_suspended.set(true);
+        self.sync_host_visibility().map(|_| ())
+    }
+
+    /// Re-establish the display contract after macOS wakes. Geometry and guest
+    /// resize reconciliation happen on the next normal presentation poll.
+    pub(crate) fn resume_from_host_sleep(&self) -> Result<()> {
+        self.host_suspended.set(false);
+        self.layout_viewport();
+        self.sync_host_visibility().map(|_| ())
+    }
+
+    pub(crate) fn begin_session(
+        &self,
+        display: &DisplayPreferences,
+        configuration_id: String,
+    ) -> Result<PresentationLaunch> {
+        self.end_session();
+        display.validate()?;
+        self.update_display(display);
+        let session_id = random_session_id()?;
+        let client = PresentationClient::connect()
+            .map_err(anyhow::Error::msg)
+            .context("could not connect Home to the presentation broker")?;
+        let surface_capacity = self.surface_capacity(display);
+        let mut surfaces = Vec::with_capacity(3);
+        for _ in 0..3 {
+            surfaces.push(
+                PresentationSurface::new_bgra(surface_capacity.0, surface_capacity.1)
+                    .map_err(anyhow::Error::msg)?,
+            );
+        }
+        client
+            .register_session(&session_id, &surfaces)
+            .map_err(anyhow::Error::msg)
+            .context("could not register Home's IOSurface pool")?;
+        let relay = PresentationRelay::new(client.clone())
+            .map_err(anyhow::Error::msg)
+            .context("could not create Home's private presentation relay")?;
+        let mut slots = Vec::with_capacity(surfaces.len());
+        for surface in surfaces {
+            let texture = wrap_surface_texture(&self.device, &surface)?;
+            slots.push(HomeSlot {
+                _surface: surface,
+                texture,
+            });
+        }
+        self.view.attach_session(client.clone(), session_id.clone());
+        *self.session.borrow_mut() = Some(HomeSession {
+            client,
+            _relay: relay.clone(),
+            session_id: session_id.clone(),
+            configuration_id: configuration_id.clone(),
+            slots,
+            surface_capacity,
+            last_requested_size: (u32::from(display.width), u32::from(display.height)),
+            awaiting_mode_since: None,
+            async_error: Arc::new(Mutex::new(None)),
+        });
+        self.host_visible.set(true);
+        self.layer.as_super().setHidden(false);
+        Ok(PresentationLaunch {
+            session_id,
+            configuration_id,
+            relay,
+        })
+    }
+
+    pub(crate) fn end_session(&self) {
+        self.resize_debouncer.borrow_mut().reset();
+        self.last_drawable.borrow_mut().take();
+        self.resize_snapshot.borrow_mut().take();
+        self.resize_snapshot_layer.setHidden(true);
+        unsafe { self.resize_snapshot_layer.setContents(None) };
+        self.last_view_resize_at.set(None);
+        self.snapshot_ready_since.set(None);
+        self.mode_warning.borrow_mut().take();
+        self.view.detach_session();
+        if let Some(session) = self.session.borrow_mut().take()
+            && let Err(error) = session.client.unregister_session(&session.session_id)
+        {
+            eprintln!("could not unregister embedded presentation session: {error}");
+        }
+        self.clear_cursor();
+        self.layer.as_super().setHidden(true);
+    }
+
+    pub(crate) fn request_close(&self) {
+        if let Some(session) = self.session.borrow().as_ref()
+            && let Err(error) = session.client.send_close(&session.session_id)
+        {
+            eprintln!("could not request embedded guest close: {error}");
+        }
+    }
+
+    pub(crate) fn take_mode_warning(&self) -> Option<String> {
+        self.mode_warning.borrow_mut().take()
+    }
+
+    #[allow(clippy::too_many_lines)] // Frame validation, submission and acknowledgement are one transaction.
+    pub(crate) fn poll(&self) -> Result<()> {
+        self.view.release_if_unfocused();
+        let host_visible = self.sync_host_visibility()?;
+        if !host_visible {
+            // Visibility is sent once on transition. The VMM then skips
+            // presentation-only copies, so continuously polling the broker
+            // while Home is hidden only creates wakeups with no visible work.
+            return Ok(());
+        }
+        self.sync_guest_resize()?;
+        if let Some(window) = self.view.window()
+            && (window.backingScaleFactor() - self.layer.contentsScale()).abs() > f64::EPSILON
+        {
+            self.layout_viewport();
+        }
+        let mut session_ref = self.session.borrow_mut();
+        let Some(session) = session_ref.as_mut() else {
+            return Ok(());
+        };
+        if let Ok(mut error) = session.async_error.lock()
+            && let Some(error) = error.take()
+        {
+            bail!("{error}");
+        }
+        if session
+            .awaiting_mode_since
+            .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(5))
+        {
+            let warning = format!(
+                "Linux could not switch to {}×{}. The previous desktop is still running and scaled to this window.",
+                session.last_requested_size.0, session.last_requested_size.1,
+            );
+            eprintln!("{warning}");
+            *self.mode_warning.borrow_mut() = Some(warning);
+            session.awaiting_mode_since = None;
+        }
+
+        let (mut next_frame, cursor) = session
+            .client
+            .poll_home_updates(&session.session_id)
+            .map_err(anyhow::Error::msg)?;
+        for index in 0..3 {
+            let frame = if index == 0 {
+                next_frame.take()
+            } else {
+                session
+                    .client
+                    .poll_frame(&session.session_id)
+                    .map_err(anyhow::Error::msg)?
+            };
+            let Some(frame) = frame else {
+                break;
+            };
+            if frame.configuration_id != session.configuration_id {
+                let _ = session.client.frame_consumed(
+                    &session.session_id,
+                    frame.slot,
+                    frame.generation,
+                );
+                bail!(
+                    "discarded stale frame for configuration {} (current {})",
+                    frame.configuration_id,
+                    session.configuration_id
+                );
+            }
+            let Some(slot) = session.slots.get(usize::from(frame.slot)) else {
+                bail!("presentation broker returned unknown slot {}", frame.slot);
+            };
+            let size = (frame.frame.source_width, frame.frame.source_height);
+            if session.awaiting_mode_since.is_some() {
+                if size != session.last_requested_size {
+                    session
+                        .client
+                        .frame_consumed(&session.session_id, frame.slot, frame.generation)
+                        .map_err(anyhow::Error::msg)?;
+                    continue;
+                }
+                session.awaiting_mode_since = None;
+            }
+            if self.source_size.get() != size {
+                self.set_scanout_size(size.0, size.1);
+            }
+            if !host_visible {
+                // A hidden window has no useful drawable. Release completed
+                // slots without blocking the guest on nextDrawable's timeout.
+                session
+                    .client
+                    .frame_consumed(&session.session_id, frame.slot, frame.generation)
+                    .map_err(anyhow::Error::msg)?;
+                continue;
+            }
+            let Some(drawable) = self.layer.nextDrawable() else {
+                session
+                    .client
+                    .frame_consumed(&session.session_id, frame.slot, frame.generation)
+                    .map_err(anyhow::Error::msg)?;
+                continue;
+            };
+            let destination = drawable.texture();
+            if destination.width() != frame.frame.source_width as usize
+                || destination.height() != frame.frame.source_height as usize
+            {
+                session
+                    .client
+                    .frame_consumed(&session.session_id, frame.slot, frame.generation)
+                    .map_err(anyhow::Error::msg)?;
+                continue;
+            }
+            let command_buffer = self
+                .queue
+                .commandBuffer()
+                .context("Metal could not create Home's presentation command buffer")?;
+            let encoder = command_buffer
+                .blitCommandEncoder()
+                .context("Metal could not create Home's presentation blit encoder")?;
+            unsafe {
+                encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    &slot.texture,
+                    0,
+                    0,
+                    MTLOrigin {
+                        x: frame.frame.source_x as usize,
+                        y: frame.frame.source_y as usize,
+                        z: 0,
+                    },
+                    MTLSize {
+                        width: frame.frame.source_width as usize,
+                        height: frame.frame.source_height as usize,
+                        depth: 1,
+                    },
+                    &destination,
+                    0,
+                    0,
+                    MTLOrigin { x: 0, y: 0, z: 0 },
+                );
+            }
+            encoder.endEncoding();
+
+            let client = session.client.clone();
+            let session_id = session.session_id.clone();
+            let slot_id = frame.slot;
+            let generation = frame.generation;
+            let async_error = Arc::clone(&session.async_error);
+            let block = RcBlock::new(
+                move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                    let buffer = unsafe { buffer.as_ref() };
+                    let result = if buffer.status() == MTLCommandBufferStatus::Completed {
+                        client.frame_consumed(&session_id, slot_id, generation)
+                    } else {
+                        Err(format!(
+                            "Home Metal presentation ended with {:?}",
+                            buffer.status()
+                        ))
+                    };
+                    if let Err(error) = result
+                        && let Ok(mut slot) = async_error.lock()
+                    {
+                        *slot = Some(error);
+                    }
+                },
+            );
+            unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&block)) };
+            let metal_drawable: &ProtocolObject<dyn MTLDrawable> =
+                ProtocolObject::from_ref(&*drawable);
+            *self.last_drawable.borrow_mut() = Some(drawable.clone());
+            command_buffer.presentDrawable(metal_drawable);
+            command_buffer.commit();
+            let settled = self
+                .last_view_resize_at
+                .get()
+                .is_some_and(|at| at.elapsed() >= ResizeDebouncer::SETTLE_TIME);
+            let live_resize = self.view.inLiveResize()
+                || self
+                    .view
+                    .window()
+                    .is_some_and(|window| window.inLiveResize());
+            if self.resize_snapshot.borrow().is_some()
+                && settled
+                && !live_resize
+                && session.awaiting_mode_since.is_none()
+            {
+                // GPU completion precedes the next screen presentation. A
+                // new-size frame can still arrive before the guest's display
+                // transition has finished, so keep the old desktop visible
+                // through that handoff.
+                if self.snapshot_ready_since.get().is_none() {
+                    command_buffer.waitUntilCompleted();
+                    if command_buffer.status() != MTLCommandBufferStatus::Completed {
+                        bail!(
+                            "Metal resize presentation ended with {:?}",
+                            command_buffer.status()
+                        );
+                    }
+                    self.snapshot_ready_since
+                        .set(Some(std::time::Instant::now()));
+                }
+            }
+        }
+
+        if self
+            .snapshot_ready_since
+            .get()
+            .is_some_and(|first| first.elapsed() >= RESIZE_SNAPSHOT_HANDOFF)
+        {
+            self.hide_resize_snapshot();
+        }
+
+        if let Some(cursor) = cursor {
+            self.apply_cursor(cursor)?;
+        }
+        self.update_cursor_geometry();
+        Ok(())
+    }
+
+    fn apply_cursor(&self, event: CursorEvent) -> Result<()> {
+        match event {
+            CursorEvent::Update {
+                width,
+                height,
+                hot_x,
+                hot_y,
+                x,
+                y,
+                pixels,
+            } => {
+                let image = make_cursor_image(width, height, &pixels)?;
+                let image_ref: &CGImage = &image;
+                let contents = unsafe { &*std::ptr::from_ref(image_ref).cast::<AnyObject>() };
+                CATransaction::begin();
+                CATransaction::setDisableActions(true);
+                unsafe { self.cursor_layer.setContents(Some(contents)) };
+                CATransaction::commit();
+                let mut cursor = self.cursor.borrow_mut();
+                cursor.image = Some(image);
+                cursor.width = width;
+                cursor.height = height;
+                cursor.x = x;
+                cursor.y = y;
+                cursor.hot_x = hot_x;
+                cursor.hot_y = hot_y;
+                drop(cursor);
+                self.update_native_cursor();
+                self.update_cursor_geometry();
+            }
+            CursorEvent::Move { x, y, hot_x, hot_y } => {
+                let mut cursor = self.cursor.borrow_mut();
+                let hotspot_changed = cursor.hot_x != hot_x || cursor.hot_y != hot_y;
+                cursor.x = x;
+                cursor.y = y;
+                cursor.hot_x = hot_x;
+                cursor.hot_y = hot_y;
+                drop(cursor);
+                if hotspot_changed {
+                    self.update_native_cursor();
+                }
+                self.update_cursor_geometry();
+            }
+            CursorEvent::Clear => self.clear_cursor(),
+        }
+        Ok(())
+    }
+
+    fn clear_cursor(&self) {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.cursor_layer.setHidden(true);
+        unsafe { self.cursor_layer.setContents(None) };
+        CATransaction::commit();
+        *self.cursor.borrow_mut() = CursorVisual::default();
+        self.view.set_native_cursor(None);
+    }
+
+    fn update_native_cursor(&self) {
+        let cursor = self.cursor.borrow();
+        let Some(image) = cursor.image.as_ref() else {
+            return;
+        };
+        let (width, height) = self.source_size.get();
+        if width == 0 || height == 0 {
+            return;
+        }
+        let viewport = self.view.ivars().viewport.get();
+        let sx = viewport.width / f64::from(width);
+        let sy = viewport.height / f64::from(height);
+        let native_image = NSImage::initWithCGImage_size(
+            NSImage::alloc(),
+            image,
+            NSSize::new(f64::from(cursor.width) * sx, f64::from(cursor.height) * sy),
+        );
+        let native_cursor = NSCursor::initWithImage_hotSpot(
+            NSCursor::alloc(),
+            &native_image,
+            NSPoint::new(f64::from(cursor.hot_x) * sx, f64::from(cursor.hot_y) * sy),
+        );
+        self.view.set_native_cursor(Some(native_cursor));
+    }
+
+    fn update_cursor_geometry(&self) {
+        let cursor = self.cursor.borrow();
+        if !self.view.ivars().pointer_captured.get()
+            || cursor.image.is_none()
+            || cursor.width == 0
+            || cursor.height == 0
+        {
+            self.cursor_layer.setHidden(true);
+            return;
+        }
+        let drawable = self.layer.drawableSize();
+        if drawable.width <= 0.0 || drawable.height <= 0.0 {
+            self.cursor_layer.setHidden(true);
+            return;
+        }
+        let parent = self.layer.bounds();
+        let scale_x = parent.size.width / drawable.width;
+        let scale_y = parent.size.height / drawable.height;
+        let left = f64::from(cursor.x) - f64::from(cursor.hot_x);
+        let top = f64::from(cursor.y) - f64::from(cursor.hot_y);
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.cursor_layer.setBounds(CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(
+                f64::from(cursor.width) * scale_x,
+                f64::from(cursor.height) * scale_y,
+            ),
+        ));
+        self.cursor_layer.setPosition(CGPoint::new(
+            left * scale_x,
+            parent.size.height - top * scale_y,
+        ));
+        self.cursor_layer.setHidden(false);
+        CATransaction::commit();
+    }
+}
+
+impl Drop for HomePresentationHost {
+    fn drop(&mut self) {
+        self.view.detach_session();
+        if let Some(session) = self.session.get_mut().take() {
+            let _ = session.client.unregister_session(&session.session_id);
+        }
+    }
+}
+
+fn random_session_id() -> Result<String> {
+    let mut bytes = [0_u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .context("could not open the system random source")?
+        .read_exact(&mut bytes)
+        .context("could not read a random presentation session id")?;
+    let mut id = String::with_capacity(34);
+    id.push_str("p-");
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(&mut id, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    Ok(id)
+}
+
+fn wrap_surface_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    surface: &PresentationSurface,
+) -> Result<Retained<ProtocolObject<dyn MTLTexture>>> {
+    let descriptor = unsafe {
+        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+            MTLPixelFormat::BGRA8Unorm,
+            surface.width() as usize,
+            surface.height() as usize,
+            false,
+        )
+    };
+    let typed_surface = unsafe { &*surface.as_ptr().cast::<IOSurfaceRef>() };
+    device
+        .newTextureWithDescriptor_iosurface_plane(&descriptor, typed_surface, 0)
+        .context("Metal could not wrap Home's presentation IOSurface")
+}
+
+fn make_cursor_image(width: u32, height: u32, pixels: &[u8]) -> Result<CFRetained<CGImage>> {
+    let stride = usize::try_from(width)
+        .ok()
+        .and_then(|width| width.checked_mul(4))
+        .context("cursor stride overflows")?;
+    let byte_len = stride
+        .checked_mul(height as usize)
+        .context("cursor byte length overflows")?;
+    if pixels.len() != byte_len {
+        bail!("cursor payload has the wrong byte length");
+    }
+    let data = CFData::from_bytes(pixels);
+    let provider = CGDataProvider::with_cf_data(Some(&data))
+        .context("CoreGraphics could not create a cursor data provider")?;
+    let color_space = CGColorSpace::new_device_rgb()
+        .context("CoreGraphics could not create a cursor color space")?;
+    let bitmap_info = CGBitmapInfo(
+        CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0,
+    );
+    unsafe {
+        CGImage::new(
+            width as usize,
+            height as usize,
+            8,
+            32,
+            stride,
+            Some(&color_space),
+            bitmap_info,
+            Some(&provider),
+            std::ptr::null(),
+            false,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
+    .context("CoreGraphics could not create the cursor image")
+}
+
+fn mac_modifier_to_linux(key_code: u16) -> Option<(u16, NSEventModifierFlags)> {
+    match key_code {
+        // Desktop apps use Control for copy/paste. Let Mac users use their
+        // familiar Command shortcuts as well as the physical Control keys.
+        54 => Some((97, NSEventModifierFlags::Command)),
+        55 => Some((29, NSEventModifierFlags::Command)),
+        56 => Some((42, NSEventModifierFlags::Shift)),
+        57 => Some((58, NSEventModifierFlags::CapsLock)),
+        58 => Some((56, NSEventModifierFlags::Option)),
+        59 => Some((29, NSEventModifierFlags::Control)),
+        60 => Some((54, NSEventModifierFlags::Shift)),
+        61 => Some((100, NSEventModifierFlags::Option)),
+        62 => Some((97, NSEventModifierFlags::Control)),
+        _ => None,
+    }
+}
+
+fn mac_key_to_linux(key_code: u16) -> Option<u16> {
+    Some(match key_code {
+        0 => 30,
+        1 => 31,
+        2 => 32,
+        3 => 33,
+        4 => 35,
+        5 => 34,
+        6 => 44,
+        7 => 45,
+        8 => 46,
+        9 => 47,
+        11 => 48,
+        12 => 16,
+        13 => 17,
+        14 => 18,
+        15 => 19,
+        16 => 21,
+        17 => 20,
+        18 => 2,
+        19 => 3,
+        20 => 4,
+        21 => 5,
+        22 => 7,
+        23 => 6,
+        24 => 13,
+        25 => 10,
+        26 => 8,
+        27 => 12,
+        28 => 9,
+        29 => 11,
+        30 => 27,
+        31 => 24,
+        32 => 22,
+        33 => 26,
+        34 => 23,
+        35 => 25,
+        36 => 28,
+        37 => 38,
+        38 => 36,
+        39 => 40,
+        40 => 37,
+        41 => 39,
+        42 => 43,
+        43 => 51,
+        44 => 53,
+        45 => 49,
+        46 => 50,
+        47 => 52,
+        48 => 15,
+        49 => 57,
+        50 => 41,
+        51 => 14,
+        53 => 1,
+        65 => 83,
+        67 => 55,
+        69 => 78,
+        75 => 98,
+        76 => 96,
+        78 => 74,
+        81 => 117,
+        82 => 82,
+        83 => 79,
+        84 => 80,
+        85 => 81,
+        86 => 75,
+        87 => 76,
+        88 => 77,
+        89 => 71,
+        91 => 72,
+        92 => 73,
+        96 => 63,
+        97 => 64,
+        98 => 65,
+        99 => 61,
+        100 => 66,
+        101 => 67,
+        103 => 87,
+        109 => 68,
+        111 => 88,
+        114 => 110,
+        115 => 102,
+        116 => 104,
+        117 => 111,
+        118 => 62,
+        119 => 107,
+        120 => 60,
+        121 => 109,
+        122 => 59,
+        123 => 105,
+        124 => 106,
+        125 => 108,
+        126 => 103,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::{CommandShortcutFilter, ShortcutAction, mac_key_to_linux, mac_modifier_to_linux};
+
+    #[test]
+    fn mac_copy_paste_keys_reach_linux_as_control_shortcuts() {
+        assert_eq!(mac_modifier_to_linux(55).map(|(code, _)| code), Some(29));
+        assert_eq!(mac_modifier_to_linux(54).map(|(code, _)| code), Some(97));
+        assert_eq!(mac_modifier_to_linux(59).map(|(code, _)| code), Some(29));
+        assert_eq!(mac_key_to_linux(8), Some(46)); // C
+        assert_eq!(mac_key_to_linux(9), Some(47)); // V
+    }
+
+    #[test]
+    fn command_shortcuts_do_not_repeat_or_leak_letters_after_command_release() {
+        let mut shortcuts = CommandShortcutFilter::default();
+        assert_eq!(shortcuts.key_down(9, 47, true, false), ShortcutAction::PressOnce);
+        assert_eq!(shortcuts.key_down(9, 47, true, true), ShortcutAction::Suppress);
+        assert_eq!(shortcuts.key_down(9, 47, false, true), ShortcutAction::Suppress);
+        assert!(shortcuts.key_up(9));
+        assert_eq!(shortcuts.key_down(9, 47, false, false), ShortcutAction::Forward);
+        assert!(!shortcuts.key_up(9));
+        assert_eq!(shortcuts.key_down(8, 46, true, false), ShortcutAction::PressOnce);
+        shortcuts.clear();
+        assert_eq!(shortcuts.key_down(8, 46, false, false), ShortcutAction::Forward);
+        assert_eq!(shortcuts.key_down(9, 47, true, false), ShortcutAction::PressOnce);
+        assert_eq!(shortcuts.key_down(9, 47, false, false), ShortcutAction::Forward);
     }
 }

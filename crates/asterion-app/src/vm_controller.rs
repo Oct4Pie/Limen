@@ -1,13 +1,20 @@
-//! Process ownership for one Asterion VMM child.
+//! App orchestration for one Limen VM session.
 //!
-//! The native UI talks to this module, never directly to `Command` or a guest
-//! disk. It keeps VMM process exit distinct from guest readiness and makes a
-//! forced termination an explicit recovery operation rather than an implicit
-//! side effect of closing a Settings window.
+//! The native UI talks to this module, never directly to a child process or
+//! guest disk. Process/resource mechanics live in `vm_process`, bounded output
+//! ingress lives in `vm_output`, and this controller keeps lifecycle intent,
+//! report interpretation, and user-facing observations together.
 
+pub use crate::vm_output::{VmLogLine, VmLogStream};
 use crate::{
     bundle_resources::BundleResources,
+    disk_recovery::{
+        DiskRecoveryRequired, VmDiskRecoveryTarget, VmDiskState, inspect_default_vm_disk,
+    },
     disk_store::DiskStore,
+    runtime_store::RuntimeResources,
+    vm_output::MAX_RETAINED_LOG_LINES,
+    vm_process::VmmProcess,
     vm_service::{
         PreparedDirectBoot, VmLaunchPlan, prepare_default_direct_boot, prepare_steam_direct_boot,
     },
@@ -17,36 +24,13 @@ use asterion_core::{
     AppPreferences, FailureStage, GraphicsStack, RuntimeCapabilities, SteamLibraryReport,
     VmLifecycle, VmLifecycleEvent, VmLifecycleState,
 };
+use asterion_disk_lease::{DiskAccess, DiskSession};
+use asterion_xpc::PresentationRelay;
 use std::{
     collections::VecDeque,
-    io::Read,
-    process::{Child, ExitStatus, Stdio},
-    sync::mpsc::{Receiver, channel},
-    thread,
+    path::PathBuf,
+    process::{ExitStatus, Stdio},
 };
-
-const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
-const MAX_RETAINED_LOG_LINES: usize = 512;
-
-unsafe extern "C" {
-    fn kill(process_id: i32, signal: i32) -> i32;
-}
-
-const SIGTERM: i32 = 15;
-
-/// Which VMM output stream produced one controller-owned log line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VmLogStream {
-    StandardOutput,
-    StandardError,
-}
-
-/// One bounded line emitted by the VMM child.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VmLogLine {
-    pub stream: VmLogStream,
-    pub line: String,
-}
 
 /// A process observation that a Home or Diagnostics view can render.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,15 +39,15 @@ pub enum VmProcessObservation {
     Exited(ExitStatus),
 }
 
-/// The sole owner of Asterion's direct-VMM child process.
+/// Orchestrates the process-owned resources for Limen's one app VM.
 #[derive(Debug, Default)]
 pub struct VmController {
     lifecycle: VmLifecycle,
-    child: Option<Child>,
+    process: Option<VmmProcess>,
     logs: VecDeque<VmLogLine>,
-    log_receiver: Option<Receiver<VmLogLine>>,
     capabilities: Option<RuntimeCapabilities>,
     steam_library: Option<SteamLibraryReport>,
+    revision: u64,
 }
 
 impl VmController {
@@ -101,6 +85,71 @@ impl VmController {
         self.capabilities.as_ref()
     }
 
+    /// Monotonic generation of lifecycle/capability/library state that native
+    /// UI surfaces render. Health polling may continue without repainting when
+    /// this value is unchanged.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Whether the app still owns a VMM child process, regardless of lifecycle
+    /// label. Recovery UI uses this to stay unavailable until process ownership
+    /// is fully gone.
+    #[must_use]
+    pub fn owns_process(&self) -> bool {
+        self.process.is_some()
+    }
+
+    /// Inspect the app-owned default VM disk without starting or mutating it.
+    #[must_use]
+    pub fn default_disk_state(&self, disks: &DiskStore) -> VmDiskState {
+        if self
+            .process
+            .as_ref()
+            .is_some_and(VmmProcess::has_disk_session)
+        {
+            return VmDiskState::InUse {
+                path: disks.default_disk_path(),
+            };
+        }
+        inspect_default_vm_disk(disks)
+    }
+
+    /// Produce the handoff token a future explicit recovery backend will use.
+    ///
+    /// This proves the controller owns no process and that the disk is
+    /// quarantined at inspection time. It performs no repair and clears no
+    /// quarantine state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error while a process is owned or when the disk is not in a
+    /// recoverable quarantined state.
+    pub fn recovery_target(&self, disks: &DiskStore) -> Result<VmDiskRecoveryTarget> {
+        if self.process.is_some() {
+            bail!("cannot hand off a VM disk for recovery while a VMM child is still owned");
+        }
+        match self.default_disk_state(disks) {
+            VmDiskState::Quarantined { path } => Ok(VmDiskRecoveryTarget::new(path)),
+            VmDiskState::InUse { path } => {
+                bail!(
+                    "VM disk is currently owned and cannot be recovered: {}",
+                    path.display()
+                )
+            }
+            VmDiskState::InvalidIdentity { message, .. }
+            | VmDiskState::InspectionError { message, .. } => bail!(message),
+            VmDiskState::Available { path } | VmDiskState::MissingCanCreate { path } => {
+                bail!("VM disk does not require recovery: {}", path.display())
+            }
+        }
+    }
+
     /// Prepare the app-owned disk and start one VMM child without blocking UI.
     ///
     /// # Errors
@@ -111,11 +160,46 @@ impl VmController {
     pub fn prepare_and_start(
         &mut self,
         resources: &BundleResources,
+        runtime: &RuntimeResources,
         disks: &DiskStore,
         preferences: &AppPreferences,
         stack: &GraphicsStack,
     ) -> Result<PreparedDirectBoot> {
-        self.prepare_and_start_with(resources, disks, preferences, stack, false)
+        self.prepare_and_start_with(resources, runtime, disks, preferences, stack, false, None)
+    }
+
+    /// Start the ordinary desktop through Home's app-owned presentation
+    /// session.  These two values are process-local launch metadata only; the
+    /// VMM still receives its `IOSurface` capabilities through the XPC broker.
+    ///
+    /// # Errors
+    /// Returns lifecycle, disk preparation, presentation inheritance or child
+    /// launch errors without releasing ownership of a live child or disk.
+    #[allow(clippy::too_many_arguments)] // Explicit adapter to the existing launch contract.
+    pub fn prepare_and_start_embedded(
+        &mut self,
+        resources: &BundleResources,
+        runtime: &RuntimeResources,
+        disks: &DiskStore,
+        preferences: &AppPreferences,
+        stack: &GraphicsStack,
+        presentation_session: &str,
+        presentation_configuration: &str,
+        presentation_relay: &PresentationRelay,
+    ) -> Result<PreparedDirectBoot> {
+        self.prepare_and_start_with(
+            resources,
+            runtime,
+            disks,
+            preferences,
+            stack,
+            false,
+            Some((
+                presentation_session,
+                presentation_configuration,
+                presentation_relay,
+            )),
+        )
     }
 
     /// Prepare and start a fresh desktop session that opens the native Steam
@@ -129,33 +213,103 @@ impl VmController {
     pub fn prepare_and_start_steam(
         &mut self,
         resources: &BundleResources,
+        runtime: &RuntimeResources,
         disks: &DiskStore,
         preferences: &AppPreferences,
         stack: &GraphicsStack,
     ) -> Result<PreparedDirectBoot> {
-        self.prepare_and_start_with(resources, disks, preferences, stack, true)
+        self.prepare_and_start_with(resources, runtime, disks, preferences, stack, true, None)
     }
 
+    /// Start the Steam-first desktop through Home's embedded presentation
+    /// session.
+    ///
+    /// # Errors
+    /// Returns the same lifecycle, disk and presentation errors as the
+    /// ordinary embedded desktop launch.
+    #[allow(clippy::too_many_arguments)] // Explicit adapter to the existing launch contract.
+    pub fn prepare_and_start_steam_embedded(
+        &mut self,
+        resources: &BundleResources,
+        runtime: &RuntimeResources,
+        disks: &DiskStore,
+        preferences: &AppPreferences,
+        stack: &GraphicsStack,
+        presentation_session: &str,
+        presentation_configuration: &str,
+        presentation_relay: &PresentationRelay,
+    ) -> Result<PreparedDirectBoot> {
+        self.prepare_and_start_with(
+            resources,
+            runtime,
+            disks,
+            preferences,
+            stack,
+            true,
+            Some((
+                presentation_session,
+                presentation_configuration,
+                presentation_relay,
+            )),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // Keeps host/runtime/disk ownership explicit at the launch boundary.
     fn prepare_and_start_with(
         &mut self,
         resources: &BundleResources,
+        runtime: &RuntimeResources,
         disks: &DiskStore,
         preferences: &AppPreferences,
         stack: &GraphicsStack,
         launch_steam: bool,
+        presentation: Option<(&str, &str, &PresentationRelay)>,
     ) -> Result<PreparedDirectBoot> {
         self.ensure_stopped()?;
+        self.validate_default_disk_for_start(disks)?;
         self.lifecycle.apply(VmLifecycleEvent::StartRequested)?;
-        let prepared = match if launch_steam {
-            prepare_steam_direct_boot(resources, disks, preferences, stack)
+        let disk_path = disks.default_disk_path();
+        let disk_session = match DiskSession::acquire(&disk_path, DiskAccess::Writable) {
+            Ok(session) => session,
+            Err(error) => {
+                // The read-only preflight and the actual lease acquisition are
+                // intentionally separate. Re-inspect on failure so a
+                // quarantine created in that race remains a typed recovery
+                // refusal rather than degrading into a generic string error.
+                if let VmDiskState::Quarantined { path } = self.default_disk_state(disks) {
+                    return Err(self.fail_recovery_required(path));
+                }
+                return Err(self.fail(FailureStage::Disk, &error));
+            }
+        };
+        let mut prepared = match if launch_steam {
+            prepare_steam_direct_boot(resources, runtime, disks, preferences, stack)
         } else {
-            prepare_default_direct_boot(resources, disks, preferences, stack)
+            prepare_default_direct_boot(resources, runtime, disks, preferences, stack)
         } {
             Ok(prepared) => prepared,
             Err(error) => return Err(self.fail(FailureStage::Disk, &error)),
         };
+        if let Some((session, configuration, _)) = presentation {
+            if session.is_empty() || configuration.is_empty() {
+                let error = anyhow::anyhow!("embedded presentation launch metadata is empty");
+                return Err(self.fail(FailureStage::Vm, &error));
+            }
+            prepared
+                .launch
+                .environment
+                .insert("ASTERION_PRESENTATION_SESSION".into(), session.into());
+            prepared.launch.environment.insert(
+                "ASTERION_PRESENTATION_CONFIGURATION".into(),
+                configuration.into(),
+            );
+        }
         self.lifecycle.apply(VmLifecycleEvent::DiskPrepared)?;
-        self.start_plan(&prepared.launch)?;
+        self.start_plan_with_disk_session(
+            &prepared.launch,
+            disk_session,
+            presentation.map(|(_, _, relay)| relay),
+        )?;
         Ok(prepared)
     }
 
@@ -169,36 +323,136 @@ impl VmController {
     /// Returns an error when the lifecycle does not already own a prepared
     /// disk, the command cannot start, or another child is still live.
     pub fn start_plan(&mut self, plan: &VmLaunchPlan) -> Result<()> {
-        if self.child.is_some() {
-            bail!("Asterion already owns a running VMM child");
+        self.start_plan_inner(plan, None, None)
+    }
+
+    fn start_plan_with_disk_session(
+        &mut self,
+        plan: &VmLaunchPlan,
+        disk_session: DiskSession,
+        presentation_relay: Option<&PresentationRelay>,
+    ) -> Result<()> {
+        self.start_plan_inner(plan, Some(disk_session), presentation_relay)
+    }
+
+    #[allow(clippy::too_many_lines)] // Keep spawn and rollback ownership in one transaction.
+    fn start_plan_inner(
+        &mut self,
+        plan: &VmLaunchPlan,
+        mut disk_session: Option<DiskSession>,
+        presentation_relay: Option<&PresentationRelay>,
+    ) -> Result<()> {
+        if self.process.is_some() {
+            bail!("Limen already owns a running VMM child");
         }
         if !matches!(self.lifecycle.state(), VmLifecycleState::Booting) {
             bail!("a VMM child may start only after disk preparation");
         }
         let mut command = plan.command();
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = match command
-            .spawn()
-            .with_context(|| format!("could not start VMM {}", plan.executable.display()))
+        if let Some(session) = disk_session.as_mut()
+            && let Err(error) = session.activate_mutable()
         {
-            Ok(child) => child,
-            Err(error) => return Err(self.fail(FailureStage::Vm, &error)),
+            return Err(self.fail(FailureStage::Disk, &error));
+        }
+        let inheritance = match disk_session
+            .as_ref()
+            .map(DiskSession::prepare_child_inheritance)
+            .transpose()
+        {
+            Ok(inheritance) => inheritance,
+            Err(error) => {
+                if let Some(session) = disk_session.take()
+                    && let Err(clean_error) = session.finish_clean()
+                {
+                    let combined = anyhow::anyhow!(
+                        "could not prepare disk-lease inheritance: {error:#}; also could not clear the unstarted mutable session: {clean_error:#}"
+                    );
+                    return Err(self.fail(FailureStage::Disk, &combined));
+                }
+                return Err(self.fail(FailureStage::Disk, &error));
+            }
         };
-        let stdout = child
-            .stdout
-            .take()
-            .context("VMM child stdout was not captured")?;
-        let stderr = child
-            .stderr
-            .take()
-            .context("VMM child stderr was not captured")?;
-        let (sender, receiver) = channel();
-        pump_log_stream(stdout, VmLogStream::StandardOutput, sender.clone());
-        pump_log_stream(stderr, VmLogStream::StandardError, sender);
-        self.child = Some(child);
-        self.log_receiver = Some(receiver);
+        if let Some(inheritance) = inheritance {
+            inheritance.configure_command(&mut command);
+        }
+        let presentation_inheritance = match presentation_relay
+            .map(|relay| relay.prepare_child(&mut command))
+            .transpose()
+        {
+            Ok(inheritance) => inheritance,
+            Err(error) => {
+                if let Some(session) = disk_session.take()
+                    && let Err(clean_error) = session.finish_clean()
+                {
+                    let combined = anyhow::anyhow!(
+                        "could not prepare presentation child inheritance: {error}; also could not clear the unstarted mutable session: {clean_error:#}"
+                    );
+                    return Err(self.fail(FailureStage::Disk, &combined));
+                }
+                let error =
+                    anyhow::anyhow!("could not prepare presentation child inheritance: {error}");
+                return Err(self.fail(FailureStage::Vm, &error));
+            }
+        };
+        let spawned = command
+            .spawn()
+            .with_context(|| format!("could not start VMM {}", plan.executable.display()));
+        let restore = presentation_inheritance
+            .map(asterion_xpc::PresentationSpawnGuard::restore)
+            .transpose();
+        drop(command);
+        if let Err(restore_error) = restore {
+            match spawned {
+                Ok(mut child) => {
+                    let kill_error = child.kill().err();
+                    let wait_error = child.wait().err();
+                    if let Some(session) = disk_session.take() {
+                        session.finish_uncertain();
+                    }
+                    let error = anyhow::anyhow!(
+                        "could not restore the parent's presentation inheritance after VMM spawn: {restore_error}; child termination kill={kill_error:?} wait={wait_error:?}; the guest disk was quarantined"
+                    );
+                    return Err(self.fail(FailureStage::Vm, &error));
+                }
+                Err(spawn_error) => {
+                    if let Some(session) = disk_session.take()
+                        && let Err(clean_error) = session.finish_clean()
+                    {
+                        let combined = anyhow::anyhow!(
+                            "{spawn_error:#}; presentation inheritance restore also failed ({restore_error}); clearing the unstarted mutable session failed too ({clean_error:#})"
+                        );
+                        return Err(self.fail(FailureStage::Disk, &combined));
+                    }
+                    let error = anyhow::anyhow!(
+                        "{spawn_error:#}; presentation inheritance restore also failed: {restore_error}"
+                    );
+                    return Err(self.fail(FailureStage::Vm, &error));
+                }
+            }
+        }
+        let child = match spawned {
+            Ok(child) => child,
+            Err(error) => {
+                if let Some(session) = disk_session.take()
+                    && let Err(clean_error) = session.finish_clean()
+                {
+                    let combined = anyhow::anyhow!(
+                        "{error:#}; the VMM never started, but clearing its mutable disk session also failed: {clean_error:#}"
+                    );
+                    return Err(self.fail(FailureStage::Disk, &combined));
+                }
+                return Err(self.fail(FailureStage::Vm, &error));
+            }
+        };
+        let mut process = VmmProcess::new(child, disk_session);
+        let output_error = process.start_output_capture().err();
+        self.process = Some(process);
         self.capabilities = None;
         self.steam_library = None;
+        if let Some(error) = output_error {
+            return Err(self.fail(FailureStage::Vm, &error));
+        }
         Ok(())
     }
 
@@ -213,23 +467,49 @@ impl VmController {
     /// Returns an error if process observation itself fails.
     pub fn poll(&mut self) -> Result<VmProcessObservation> {
         self.drain_logs()?;
-        let Some(child) = self.child.as_mut() else {
-            bail!("Asterion has no VMM child to observe");
+        let Some(process) = self.process.as_mut() else {
+            bail!("Limen has no VMM child to observe");
         };
-        let status = child.try_wait().context("could not observe VMM process")?;
+        let status = process
+            .try_wait()
+            .context("could not observe VMM process")?;
         let Some(status) = status else {
             return Ok(VmProcessObservation::Running);
         };
-        self.child = None;
-        self.log_receiver = None;
-        if status.success() {
+        let final_lines = self
+            .process
+            .as_mut()
+            .context("observed VMM process ownership disappeared before final output drain")?
+            .drain_output_after_exit();
+        self.apply_log_lines(final_lines)?;
+        let had_recorded_failure =
+            matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. });
+        let process = self
+            .process
+            .take()
+            .context("observed VMM process ownership disappeared before cleanup")?;
+        if status.success() && !had_recorded_failure {
+            if let Err(error) = process.finish_clean() {
+                return Err(self.fail(FailureStage::Disk, &error));
+            }
             self.transition_to_stopped()?;
         } else {
-            self.lifecycle.apply(VmLifecycleEvent::Failed {
-                stage: FailureStage::Vm,
-                message: format!("VMM exited unsuccessfully: {status}"),
-            })?;
+            process.finish_uncertain();
+            if !status.success() && !had_recorded_failure {
+                let diagnostic = self.failure_diagnostic_tail();
+                let message = diagnostic.map_or_else(
+                    || format!("VMM exited unsuccessfully: {status}"),
+                    |diagnostic| format!("VMM exited unsuccessfully: {status}; {diagnostic}"),
+                );
+                self.lifecycle.apply(VmLifecycleEvent::Failed {
+                    stage: FailureStage::Vm,
+                    message,
+                })?;
+            }
         }
+        // Process ownership changed even when no final guest line arrived.
+        // Home must repaint its stopped/failure state after the VMM disappears.
+        self.bump_revision();
         Ok(VmProcessObservation::Exited(status))
     }
 
@@ -256,30 +536,28 @@ impl VmController {
     ///
     /// Returns an error if no VMM is running or the signal cannot be delivered.
     pub fn request_graceful_stop(&mut self) -> Result<()> {
+        let Some(process) = self.process.as_ref() else {
+            bail!("Limen has no VMM child to stop");
+        };
+        if matches!(self.lifecycle.state(), VmLifecycleState::Stopping) {
+            return Ok(());
+        }
         if !matches!(
             self.lifecycle.state(),
-            VmLifecycleState::DesktopReady | VmLifecycleState::GameRunning { .. }
+            VmLifecycleState::Booting
+                | VmLifecycleState::DesktopReady
+                | VmLifecycleState::GameRunning { .. }
         ) {
             bail!(
-                "Asterion can request a clean shutdown only after the guest desktop is ready; use recovery if boot is stuck"
+                "Limen can request a clean shutdown only while the guest is booting or running; use recovery if the VM is already failed"
             );
         }
-        let Some(child) = self.child.as_ref() else {
-            bail!("Asterion has no VMM child to stop");
-        };
-        let process_id: i32 = child
-            .id()
-            .try_into()
-            .context("VMM process ID does not fit the host signal API")?;
         self.lifecycle.apply(VmLifecycleEvent::StopRequested)?;
-        // SAFETY: `process_id` comes from the live child this controller owns.
-        // The VMM installs a SIGTERM handler that requests guest shutdown;
-        // this is not the recovery kill path.
-        if unsafe { kill(process_id, SIGTERM) } != 0 {
-            let error = anyhow::Error::from(std::io::Error::last_os_error());
-            return Err(self.fail(FailureStage::Vm, &error));
-        }
-        eprintln!("Asterion requested graceful guest shutdown for VMM process {process_id}");
+        let process_id = match process.request_graceful_stop() {
+            Ok(process_id) => process_id,
+            Err(error) => return Err(self.fail(FailureStage::Vm, &error)),
+        };
+        eprintln!("Limen requested graceful guest shutdown for VMM process {process_id}");
         Ok(())
     }
 
@@ -292,53 +570,134 @@ impl VmController {
     ///
     /// Returns an error if no child exists or it cannot be terminated/reaped.
     pub fn force_stop(&mut self) -> Result<()> {
-        let Some(mut child) = self.child.take() else {
-            bail!("Asterion has no VMM child to force-stop");
+        if self.process.is_none() {
+            bail!("Limen has no VMM child to force-stop");
+        }
+        if !matches!(
+            self.lifecycle.state(),
+            VmLifecycleState::Stopping | VmLifecycleState::Failed { .. }
+        ) {
+            self.lifecycle.apply(VmLifecycleEvent::StopRequested)?;
+        }
+        let result = self
+            .process
+            .as_mut()
+            .context("force-stop process ownership disappeared after validation")?
+            .force_terminate();
+        let status = match result {
+            Ok(status) => status,
+            Err(error) => {
+                return Err(self.fail(FailureStage::Vm, &error));
+            }
         };
-        self.log_receiver = None;
-        self.lifecycle.apply(VmLifecycleEvent::StopRequested)?;
-        child.kill().context("could not terminate VMM process")?;
-        let status = child
-            .wait()
-            .context("could not reap terminated VMM process")?;
-        self.lifecycle.apply(VmLifecycleEvent::Stopped)?;
-        eprintln!("Asterion force-stopped VMM process: {status}");
+        let final_lines = self
+            .process
+            .as_mut()
+            .context("force-stopped VMM process ownership disappeared before final output drain")?
+            .drain_output_after_exit();
+        self.apply_log_lines(final_lines)?;
+        let process = self
+            .process
+            .take()
+            .context("force-stopped VMM process ownership disappeared before cleanup")?;
+        process.finish_uncertain();
+        self.transition_to_stopped()?;
+        eprintln!("Limen force-stopped VMM process: {status}");
         Ok(())
     }
 
     fn ensure_stopped(&mut self) -> Result<()> {
+        if self.process.is_some() {
+            bail!(
+                "Limen still owns a VMM child; observe, stop, or force-stop it before starting another VM"
+            );
+        }
         if matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. }) {
             self.lifecycle.apply(VmLifecycleEvent::Recover)?;
         }
         if !matches!(self.lifecycle.state(), VmLifecycleState::Stopped) {
-            bail!("Asterion is already active: {:?}", self.lifecycle.state());
+            bail!("Limen is already active: {:?}", self.lifecycle.state());
         }
         Ok(())
     }
 
-    fn transition_to_stopped(&mut self) -> Result<()> {
-        if !matches!(self.lifecycle.state(), VmLifecycleState::Stopping) {
-            self.lifecycle.apply(VmLifecycleEvent::StopRequested)?;
+    /// Validate the current default-disk state for a normal VM start.
+    ///
+    /// A quarantine refusal preserves a typed [`DiskRecoveryRequired`] inside
+    /// the returned anyhow error so callers can distinguish recovery from an
+    /// ordinary disk failure without parsing text.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for quarantine, live ownership, unsafe identity, or
+    /// inspection failure.
+    pub fn validate_default_disk_for_start(&mut self, disks: &DiskStore) -> Result<()> {
+        match self.default_disk_state(disks) {
+            VmDiskState::Available { .. } | VmDiskState::MissingCanCreate { .. } => Ok(()),
+            VmDiskState::Quarantined { path } => Err(self.fail_recovery_required(path)),
+            VmDiskState::InUse { path } => {
+                let error = anyhow::anyhow!(
+                    "VM disk is currently owned by another live process: {}",
+                    path.display()
+                );
+                Err(self.fail(FailureStage::Disk, &error))
+            }
+            VmDiskState::InvalidIdentity { message, .. }
+            | VmDiskState::InspectionError { message, .. } => {
+                let error = anyhow::anyhow!(message);
+                Err(self.fail(FailureStage::Disk, &error))
+            }
         }
-        self.lifecycle.apply(VmLifecycleEvent::Stopped)?;
+    }
+
+    fn transition_to_stopped(&mut self) -> Result<()> {
+        let before = self.lifecycle.state().clone();
+        match self.lifecycle.state() {
+            VmLifecycleState::Stopping => {
+                self.lifecycle.apply(VmLifecycleEvent::Stopped)?;
+            }
+            VmLifecycleState::Failed { .. } => {
+                // Preserve Failed while a process remains live. Once it has
+                // actually been reaped, recovery can truthfully return to
+                // Stopped without inventing a second stop transition.
+                self.lifecycle.apply(VmLifecycleEvent::Recover)?;
+            }
+            VmLifecycleState::Stopped => {}
+            _ => {
+                self.lifecycle.apply(VmLifecycleEvent::StopRequested)?;
+                self.lifecycle.apply(VmLifecycleEvent::Stopped)?;
+            }
+        }
+        if self.lifecycle.state() != &before {
+            self.bump_revision();
+        }
         Ok(())
     }
 
     fn drain_logs(&mut self) -> Result<()> {
-        let Some(receiver) = &self.log_receiver else {
-            return Ok(());
-        };
-        while let Ok(line) = receiver.try_recv() {
+        let lines = self
+            .process
+            .as_ref()
+            .map(VmmProcess::drain_output)
+            .unwrap_or_default();
+        self.apply_log_lines(lines)
+    }
+
+    fn apply_log_lines(&mut self, lines: Vec<VmLogLine>) -> Result<()> {
+        for line in lines {
+            let mut visible_change = false;
             if line.line == "ASTERION_LINUX_SHELL_READY"
                 && matches!(self.lifecycle.state(), VmLifecycleState::Booting)
             {
                 self.lifecycle.apply(VmLifecycleEvent::DesktopReady)?;
+                visible_change = true;
             }
             if line.line.starts_with("ASTERION_LINUX_SHELL_FAILED:") {
                 self.lifecycle.apply(VmLifecycleEvent::Failed {
                     stage: FailureStage::Guest,
                     message: line.line.clone(),
                 })?;
+                visible_change = true;
             }
             if let Some(report) = line
                 .line
@@ -346,6 +705,7 @@ impl VmController {
                 .and_then(|source| serde_json::from_str::<SteamLibraryReport>(source).ok())
             {
                 self.steam_library = Some(report);
+                visible_change = true;
             }
             if let Some(capabilities) = line
                 .line
@@ -353,6 +713,10 @@ impl VmController {
                 .and_then(|source| serde_json::from_str::<RuntimeCapabilities>(source).ok())
             {
                 self.capabilities = Some(capabilities);
+                visible_change = true;
+            }
+            if visible_change {
+                self.bump_revision();
             }
             self.logs.push_back(line);
             if self.logs.len() > MAX_RETAINED_LOG_LINES {
@@ -362,80 +726,71 @@ impl VmController {
         Ok(())
     }
 
+    fn failure_diagnostic_tail(&self) -> Option<String> {
+        let mut lines = self
+            .logs
+            .iter()
+            .rev()
+            .filter(|line| {
+                line.stream == VmLogStream::StandardError && !line.line.trim().is_empty()
+            })
+            .take(4)
+            .map(|line| line.line.as_str())
+            .collect::<Vec<_>>();
+        lines.reverse();
+        if lines.is_empty() {
+            return None;
+        }
+        let joined = lines.join(" | ");
+        let mut chars = joined.chars();
+        let abbreviated = chars.by_ref().take(2_000).collect::<String>();
+        if chars.next().is_some() {
+            Some(format!("{abbreviated}…"))
+        } else {
+            Some(abbreviated)
+        }
+    }
+
     fn fail(&mut self, stage: FailureStage, error: &anyhow::Error) -> anyhow::Error {
         let message = format!("{error:#}");
         // A failure transition is accepted from every meaningful active state.
         // If the caller made an impossible request before StartRequested, keep
         // the original error rather than hiding it behind a lifecycle error.
-        let _ = self.lifecycle.apply(VmLifecycleEvent::Failed {
+        if self.lifecycle.apply(VmLifecycleEvent::Failed {
             stage,
             message: message.clone(),
-        });
+        }).is_ok() {
+            self.bump_revision();
+        }
         anyhow::anyhow!(message)
     }
-}
 
-fn pump_log_stream(
-    mut stream: impl Read + Send + 'static,
-    log_stream: VmLogStream,
-    sender: std::sync::mpsc::Sender<VmLogLine>,
-) {
-    thread::spawn(move || {
-        let mut chunk = [0_u8; 4096];
-        let mut pending = Vec::new();
-        let mut discarding_oversized_line = false;
-        loop {
-            let read = match stream.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => read,
-                Err(error) => {
-                    let _ = sender.send(VmLogLine {
-                        stream: VmLogStream::StandardError,
-                        line: format!("VMM log capture failed: {error}"),
-                    });
-                    break;
-                }
-            };
-            for byte in &chunk[..read] {
-                if *byte == b'\n' {
-                    let line = if discarding_oversized_line {
-                        "[VMM log line truncated]".to_owned()
-                    } else {
-                        String::from_utf8_lossy(&pending)
-                            .trim_end_matches('\r')
-                            .to_owned()
-                    };
-                    let _ = sender.send(VmLogLine {
-                        stream: log_stream,
-                        line,
-                    });
-                    pending.clear();
-                    discarding_oversized_line = false;
-                } else if !discarding_oversized_line {
-                    if pending.len() == MAX_LOG_LINE_BYTES {
-                        pending.clear();
-                        discarding_oversized_line = true;
-                    } else {
-                        pending.push(*byte);
-                    }
-                }
-            }
+    fn fail_recovery_required(&mut self, path: PathBuf) -> anyhow::Error {
+        let error = anyhow::Error::new(DiskRecoveryRequired::new(path));
+        let message = format!("{error:#}");
+        if self.lifecycle.apply(VmLifecycleEvent::Failed {
+            stage: FailureStage::Disk,
+            message,
+        }).is_ok() {
+            self.bump_revision();
         }
-        if !pending.is_empty() && !discarding_oversized_line {
-            let _ = sender.send(VmLogLine {
-                stream: log_stream,
-                line: String::from_utf8_lossy(&pending)
-                    .trim_end_matches('\r')
-                    .to_owned(),
-            });
-        }
-    });
+        error
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, thread, time::Duration};
+    use crate::vm_process::TerminationFault;
+    use asterion_disk_lease::{DiskReuseState, disk_reuse_state, inspect_disk};
+    use std::{
+        collections::BTreeMap,
+        ffi::OsString,
+        path::{Path, PathBuf},
+        thread,
+        time::{Duration, Instant},
+    };
+    use tempfile::tempdir;
 
     fn shell_plan(script: &str) -> VmLaunchPlan {
         VmLaunchPlan {
@@ -458,16 +813,79 @@ mod tests {
         controller
     }
 
+    fn writable_session(path: &Path) -> DiskSession {
+        DiskSession::acquire(path, DiskAccess::Writable).unwrap()
+    }
+
+    fn default_store(directory: &tempfile::TempDir) -> DiskStore {
+        DiskStore::new(directory.path().join("Application Support")).unwrap()
+    }
+
+    fn write_default_disk(store: &DiskStore) -> PathBuf {
+        let disk = store.default_disk_path();
+        std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        std::fs::write(&disk, vec![7_u8; 512]).unwrap();
+        disk
+    }
+
+    fn wait_for_default_disk_state(
+        controller: &VmController,
+        store: &DiskStore,
+        expected: &VmDiskState,
+    ) {
+        let deadline = Instant::now() + Duration::from_millis(250);
+        loop {
+            let actual = controller.default_disk_state(store);
+            if actual == *expected {
+                return;
+            }
+            if Instant::now() >= deadline {
+                assert_eq!(&actual, expected);
+            }
+            // macOS flock state is inherited across fork. Parallel tests that
+            // spawn children can transiently retain a CLOEXEC lease until the
+            // child reaches exec, so assert the stable state after quiescence.
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn quarantine(path: &Path) {
+        let mut session = writable_session(path);
+        session.activate_mutable().unwrap();
+        session.finish_uncertain();
+        let deadline = Instant::now() + Duration::from_millis(250);
+        loop {
+            match inspect_disk(path) {
+                asterion_disk_lease::DiskInspection::Available {
+                    reuse_state: DiskReuseState::Quarantined,
+                } => break,
+                asterion_disk_lease::DiskInspection::OwnedElsewhere
+                    if Instant::now() < deadline =>
+                {
+                    // macOS flock state is inherited across fork. Parallel
+                    // child-spawning tests may retain the just-dropped
+                    // CLOEXEC lease until exec completes.
+                    thread::sleep(Duration::from_millis(1));
+                }
+                state => panic!("quarantined test disk did not quiesce: {state:?}"),
+            }
+        }
+    }
+
+    fn poll_until_exit(controller: &mut VmController) -> VmProcessObservation {
+        loop {
+            match controller.poll().unwrap() {
+                VmProcessObservation::Running => thread::sleep(Duration::from_millis(5)),
+                observation @ VmProcessObservation::Exited(_) => return observation,
+            }
+        }
+    }
+
     #[test]
     fn clean_child_exit_becomes_stopped_without_claiming_desktop_ready() {
         let mut controller = booting_controller();
         controller.start_plan(&shell_plan("exit 0")).unwrap();
-        let observation = loop {
-            match controller.poll().unwrap() {
-                VmProcessObservation::Running => thread::sleep(Duration::from_millis(5)),
-                observation @ VmProcessObservation::Exited(_) => break observation,
-            }
-        };
+        let observation = poll_until_exit(&mut controller);
         assert!(matches!(observation, VmProcessObservation::Exited(status) if status.success()));
         assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
     }
@@ -547,7 +965,12 @@ mod tests {
     #[test]
     fn failed_child_exit_is_visible_as_vm_failure() {
         let mut controller = booting_controller();
-        controller.start_plan(&shell_plan("exit 17")).unwrap();
+        controller
+            .start_plan(&shell_plan(
+                "printf '%s\n' 'embedded presentation setup failed' >&2; exit 17",
+            ))
+            .unwrap();
+        let revision_before_exit = controller.revision();
         loop {
             if matches!(controller.poll().unwrap(), VmProcessObservation::Exited(_)) {
                 break;
@@ -558,9 +981,11 @@ mod tests {
             controller.lifecycle(),
             VmLifecycleState::Failed {
                 stage: FailureStage::Vm,
-                ..
-            }
+                message,
+            } if message.contains("exit status: 17")
+                && message.contains("embedded presentation setup failed")
         ));
+        assert!(controller.revision() > revision_before_exit);
     }
 
     #[test]
@@ -571,6 +996,7 @@ mod tests {
             .unwrap();
         controller.report_desktop_ready().unwrap();
         thread::sleep(Duration::from_millis(20));
+        controller.request_graceful_stop().unwrap();
         controller.request_graceful_stop().unwrap();
         assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopping);
         for _ in 0..100 {
@@ -589,5 +1015,346 @@ mod tests {
         controller.force_stop().unwrap();
         assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
         assert!(controller.poll().is_err());
+    }
+
+    #[test]
+    fn force_stop_escalates_an_existing_graceful_stop_without_losing_the_child() {
+        let mut controller = booting_controller();
+        controller
+            .start_plan(&shell_plan("trap '' TERM; while :; do sleep 1; done"))
+            .unwrap();
+        controller.report_desktop_ready().unwrap();
+        controller.request_graceful_stop().unwrap();
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopping);
+
+        controller.force_stop().unwrap();
+
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+        assert!(controller.process.is_none());
+    }
+
+    #[test]
+    fn force_stop_reaps_a_live_child_after_a_recorded_failure() {
+        let mut controller = booting_controller();
+        controller.start_plan(&shell_plan("sleep 60")).unwrap();
+        controller
+            .lifecycle
+            .apply(VmLifecycleEvent::Failed {
+                stage: FailureStage::Renderer,
+                message: "renderer worker exited".to_owned(),
+            })
+            .unwrap();
+        assert!(matches!(
+            controller.lifecycle(),
+            VmLifecycleState::Failed {
+                stage: FailureStage::Renderer,
+                ..
+            }
+        ));
+
+        controller.force_stop().unwrap();
+
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+        assert!(controller.process.is_none());
+    }
+
+    #[test]
+    fn a_live_child_blocks_a_second_start() {
+        let mut controller = booting_controller();
+        controller.start_plan(&shell_plan("sleep 60")).unwrap();
+
+        assert!(controller.start_plan(&shell_plan("exit 0")).is_err());
+        assert!(controller.process.is_some());
+
+        controller.force_stop().unwrap();
+    }
+
+    #[test]
+    fn kill_failure_keeps_the_live_child_owned_for_retry() {
+        let mut controller = booting_controller();
+        controller.start_plan(&shell_plan("sleep 60")).unwrap();
+        controller
+            .process
+            .as_mut()
+            .unwrap()
+            .inject_termination_fault(TerminationFault::Kill);
+
+        let error = controller.force_stop().unwrap_err();
+
+        assert!(error.to_string().contains("injected kill failure"));
+        assert!(controller.process.is_some());
+        assert!(matches!(
+            controller.lifecycle(),
+            VmLifecycleState::Failed { .. }
+        ));
+        controller.force_stop().unwrap();
+        assert!(controller.process.is_none());
+    }
+
+    #[test]
+    fn wait_failure_keeps_a_still_live_child_owned_for_retry() {
+        let mut controller = booting_controller();
+        controller.start_plan(&shell_plan("sleep 60")).unwrap();
+        controller
+            .process
+            .as_mut()
+            .unwrap()
+            .inject_termination_fault(TerminationFault::Wait);
+
+        let error = controller.force_stop().unwrap_err();
+
+        assert!(error.to_string().contains("injected wait failure"));
+        assert!(controller.process.is_some());
+        assert!(matches!(
+            controller.lifecycle(),
+            VmLifecycleState::Failed { .. }
+        ));
+        controller.force_stop().unwrap();
+        assert!(controller.process.is_none());
+    }
+
+    #[test]
+    fn clean_reaped_child_clears_its_owned_disk_quarantine() {
+        let directory = tempdir().unwrap();
+        let disk = directory.path().join("runtime.ext4");
+        let mut controller = booting_controller();
+        controller
+            .start_plan_with_disk_session(&shell_plan("exit 0"), writable_session(&disk), None)
+            .unwrap();
+
+        assert_eq!(
+            disk_reuse_state(&disk).unwrap(),
+            DiskReuseState::Quarantined
+        );
+        let observation = poll_until_exit(&mut controller);
+
+        assert!(matches!(observation, VmProcessObservation::Exited(status) if status.success()));
+        assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
+    }
+
+    #[test]
+    fn failed_child_exit_keeps_its_disk_quarantined() {
+        let directory = tempdir().unwrap();
+        let disk = directory.path().join("runtime.ext4");
+        let mut controller = booting_controller();
+        controller
+            .start_plan_with_disk_session(&shell_plan("exit 17"), writable_session(&disk), None)
+            .unwrap();
+
+        let _ = poll_until_exit(&mut controller);
+
+        assert_eq!(
+            disk_reuse_state(&disk).unwrap(),
+            DiskReuseState::Quarantined
+        );
+        assert!(matches!(
+            controller.lifecycle(),
+            VmLifecycleState::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn force_stop_never_clears_disk_quarantine() {
+        let directory = tempdir().unwrap();
+        let disk = directory.path().join("runtime.ext4");
+        let mut controller = booting_controller();
+        controller
+            .start_plan_with_disk_session(
+                &shell_plan("exec sleep 60"),
+                writable_session(&disk),
+                None,
+            )
+            .unwrap();
+
+        controller.force_stop().unwrap();
+
+        assert_eq!(
+            disk_reuse_state(&disk).unwrap(),
+            DiskReuseState::Quarantined
+        );
+    }
+
+    #[test]
+    fn spawn_failure_clears_a_session_that_never_had_a_writer() {
+        let directory = tempdir().unwrap();
+        let disk = directory.path().join("runtime.ext4");
+        let mut controller = booting_controller();
+        let missing_plan = VmLaunchPlan {
+            executable: directory.path().join("missing-vmm"),
+            arguments: Vec::new(),
+            environment: BTreeMap::new(),
+        };
+
+        assert!(
+            controller
+                .start_plan_with_disk_session(&missing_plan, writable_session(&disk), None)
+                .is_err()
+        );
+
+        assert!(controller.process.is_none());
+        assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
+    }
+
+    #[test]
+    fn recorded_failure_prevents_a_zero_exit_from_clearing_quarantine() {
+        let directory = tempdir().unwrap();
+        let disk = directory.path().join("runtime.ext4");
+        let mut controller = booting_controller();
+        controller
+            .start_plan_with_disk_session(&shell_plan("exit 0"), writable_session(&disk), None)
+            .unwrap();
+        controller
+            .lifecycle
+            .apply(VmLifecycleEvent::Failed {
+                stage: FailureStage::Renderer,
+                message: "renderer failed before VMM exit".to_owned(),
+            })
+            .unwrap();
+
+        let _ = poll_until_exit(&mut controller);
+
+        assert!(matches!(
+            controller.lifecycle(),
+            VmLifecycleState::Failed {
+                stage: FailureStage::Renderer,
+                ..
+            }
+        ));
+        assert_eq!(
+            disk_reuse_state(&disk).unwrap(),
+            DiskReuseState::Quarantined
+        );
+    }
+
+    #[test]
+    fn bounded_log_ingress_preserves_control_lines_under_noise() {
+        let mut controller = booting_controller();
+        controller
+            .start_plan(&shell_plan(
+                "i=0; while [ $i -lt 2000 ]; do echo noise-$i; i=$((i+1)); done; echo ASTERION_LINUX_SHELL_READY; sleep 60",
+            ))
+            .unwrap();
+
+        for _ in 0..100 {
+            let _ = controller.poll().unwrap();
+            if matches!(controller.lifecycle(), VmLifecycleState::DesktopReady) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::DesktopReady);
+        assert!(controller.logs().len() <= MAX_RETAINED_LOG_LINES);
+        assert!(
+            controller
+                .logs()
+                .iter()
+                .any(|line| line.line == "ASTERION_LINUX_SHELL_READY")
+        );
+        controller.force_stop().unwrap();
+    }
+
+    #[test]
+    fn final_control_report_is_processed_before_clean_exit_cleanup() {
+        let mut controller = booting_controller();
+        controller
+            .start_plan(&shell_plan(
+                "i=0; while [ $i -lt 2000 ]; do echo noise-$i; i=$((i+1)); done; printf '%s\\n' 'ASTERION_CAPABILITIES_REPORT:{\"schema_version\":1,\"runtime_bundle\":\"final\",\"backends\":{}}'; exit 0",
+            ))
+            .unwrap();
+
+        let observation = poll_until_exit(&mut controller);
+
+        assert!(matches!(observation, VmProcessObservation::Exited(status) if status.success()));
+        assert_eq!(
+            controller
+                .capabilities()
+                .and_then(|capabilities| capabilities.runtime_bundle.as_deref()),
+            Some("final")
+        );
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+    }
+
+    #[test]
+    fn stopped_controller_exposes_quarantine_and_recovery_target() {
+        let directory = tempdir().unwrap();
+        let store = default_store(&directory);
+        let disk = write_default_disk(&store);
+        quarantine(&disk);
+        let controller = VmController::new();
+
+        assert_eq!(
+            controller.default_disk_state(&store),
+            VmDiskState::Quarantined { path: disk.clone() }
+        );
+        assert_eq!(controller.recovery_target(&store).unwrap().path(), disk);
+    }
+
+    #[test]
+    fn normal_start_preflight_returns_typed_recovery_required_error() {
+        let directory = tempdir().unwrap();
+        let store = default_store(&directory);
+        let disk = write_default_disk(&store);
+        quarantine(&disk);
+        let mut controller = VmController::new();
+
+        let error = controller
+            .validate_default_disk_for_start(&store)
+            .unwrap_err();
+
+        let recovery = error
+            .downcast_ref::<DiskRecoveryRequired>()
+            .expect("quarantine refusal must remain typed");
+        assert_eq!(recovery.path(), disk);
+        assert!(matches!(
+            controller.lifecycle(),
+            VmLifecycleState::Failed {
+                stage: FailureStage::Disk,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn disk_state_refreshes_to_available_after_clean_child_exit() {
+        let directory = tempdir().unwrap();
+        let store = default_store(&directory);
+        let disk = write_default_disk(&store);
+        let mut controller = booting_controller();
+        controller
+            .start_plan_with_disk_session(&shell_plan("exit 0"), writable_session(&disk), None)
+            .unwrap();
+
+        assert_eq!(
+            controller.default_disk_state(&store),
+            VmDiskState::InUse { path: disk.clone() }
+        );
+        let _ = poll_until_exit(&mut controller);
+        wait_for_default_disk_state(&controller, &store, &VmDiskState::Available { path: disk });
+    }
+
+    #[test]
+    fn disk_state_refreshes_to_quarantined_after_force_stop() {
+        let directory = tempdir().unwrap();
+        let store = default_store(&directory);
+        let disk = write_default_disk(&store);
+        let mut controller = booting_controller();
+        controller
+            .start_plan_with_disk_session(
+                &shell_plan("exec sleep 60"),
+                writable_session(&disk),
+                None,
+            )
+            .unwrap();
+
+        assert!(controller.recovery_target(&store).is_err());
+        controller.force_stop().unwrap();
+
+        wait_for_default_disk_state(
+            &controller,
+            &store,
+            &VmDiskState::Quarantined { path: disk.clone() },
+        );
+        assert_eq!(controller.recovery_target(&store).unwrap().path(), disk);
     }
 }
