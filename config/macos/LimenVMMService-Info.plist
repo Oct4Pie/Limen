@@ -4,25 +4,24 @@
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
-  <key>CFBundleDisplayName</key>
-  <string>Asterion</string>
   <key>CFBundleExecutable</key>
-  <string>Asterion</string>
+  <string>asterion-vmm-service</string>
   <key>CFBundleIdentifier</key>
-  <string>dev.asterion.vm</string>
+  <string>dev.limen.vm.vmm-service</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Asterion</string>
+  <string>Limen VMM Service</string>
   <key>CFBundlePackageType</key>
-  <string>APPL</string>
+  <string>XPC!</string>
   <key>CFBundleShortVersionString</key>
   <string>0.1.0</string>
   <key>CFBundleVersion</key>
   <string>1</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>26.0</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
+  <key>XPCService</key>
+  <dict>
+    <key>ServiceType</key>
+    <string>Application</string>
+  </dict>
 </dict>
 </plist>

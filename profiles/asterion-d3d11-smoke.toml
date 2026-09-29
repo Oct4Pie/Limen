@@ -2,7 +2,7 @@ schema_version = 1
 id = "asterion-d3d11-smoke"
 
 [game]
-name = "Asterion deterministic D3D11 smoke"
+name = "Limen deterministic D3D11 smoke"
 store = "local"
 executable = "/opt/asterion/workloads/d3d11-smoke.exe"
 branch = "source-pinned"

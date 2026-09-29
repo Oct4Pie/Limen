@@ -2,7 +2,7 @@ schema_version = 1
 id = "asterion-d3d11-window-benchmark"
 
 [game]
-name = "Asterion presented D3D11 window benchmark"
+name = "Limen presented D3D11 window benchmark"
 store = "local"
 executable = "/opt/asterion/workloads/d3d11-window.exe"
 branch = "source-pinned"

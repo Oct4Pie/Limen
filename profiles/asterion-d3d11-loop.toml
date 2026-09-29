@@ -2,7 +2,7 @@ schema_version = 1
 id = "asterion-d3d11-loop"
 
 [game]
-name = "Asterion sustained D3D11 loop"
+name = "Limen sustained D3D11 loop"
 store = "local"
 executable = "/opt/asterion/workloads/d3d11-loop.exe"
 branch = "source-pinned"

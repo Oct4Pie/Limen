@@ -1,9 +1,9 @@
-# Experimental upstream DXVK 2.6.2 ARM64EC. Depth-clip fallback is not exact.
+# Experimental DXVK 3.1.1 ARM64EC candidate with Limen's shared-clear fix.
 schema_version = 1
 id = "asterion-d3d11-smoke-compat"
 
 [game]
-name = "Asterion deterministic D3D11 smoke"
+name = "Limen deterministic D3D11 smoke"
 store = "local"
 executable = "/opt/asterion/dxvk-compat/d3d11-smoke.exe"
 branch = "source-pinned"

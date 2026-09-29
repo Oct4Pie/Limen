@@ -1,12 +1,12 @@
 schema_version = 1
 id = "baseline-2026-09"
 
-[components.fex]
+[components.fex-linux]
 version = "2609"
 source_repository = "https://github.com/FEX-Emu/FEX"
 source_revision = "395b132"
 
-[[components.fex.artifacts]]
+[[components.fex-linux.artifacts]]
 path = "/usr/bin/FEX"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
