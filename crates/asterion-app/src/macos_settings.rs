@@ -430,7 +430,7 @@ define_class!(
             let item = match item_identifier.to_string().as_str() {
                 HOME_TOOLBAR_INPUT => Some(self.make_home_toolbar_item(
                     item_identifier, "Mouse Capture", "computermouse",
-                    "Toggle game mouse capture. Control-Option releases it.", sel!(togglePointerCapture:),
+                    "Click inside Limen to capture the mouse. Control-Option releases it.", sel!(togglePointerCapture:),
                 )),
                 HOME_TOOLBAR_START => Some(self.make_home_toolbar_item(
                     item_identifier,

@@ -44,10 +44,10 @@ export ASTERION_DESKTOP_SCALE
 # Native Wayland clients receive output scale from labwc. Forcing toolkit
 # scale as well would make controls 4x on a 2x output.
 unset GDK_SCALE QT_SCALE_FACTOR
-# The 48 px theme on a 2x output was visibly larger than the Mac pointer.
-# Keep the 1x size and use 32 px at 2x; labwc loads this pixel size directly.
+# Cursor surfaces on the 2x Wayland output are scaled again for display.
+# A 32 px request made the Terminal I-beam visibly oversized in the pilot.
 if test "$ASTERION_DESKTOP_SCALE" = 2; then
-    export XCURSOR_SIZE=32
+    export XCURSOR_SIZE=16
 else
     export XCURSOR_SIZE=24
 fi

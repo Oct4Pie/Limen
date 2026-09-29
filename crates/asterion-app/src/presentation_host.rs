@@ -212,7 +212,15 @@ define_class!(
             }
         }
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &NSEvent) { self.forward_button(event,0,true); }
+        fn mouse_down(&self, event: &NSEvent) {
+            if !self.ivars().pointer_captured.get() {
+                // Position the guest pointer before switching input devices so
+                // the first click lands where the player clicked.
+                if !self.forward_absolute(event, false) { return; }
+                self.capture_pointer();
+            }
+            self.forward_button(event,0,true);
+        }
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) { self.forward_button(event,0,false); }
         #[unsafe(method(rightMouseDown:))]
