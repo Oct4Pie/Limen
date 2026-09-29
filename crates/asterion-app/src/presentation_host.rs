@@ -103,6 +103,7 @@ fn is_text_shortcut_key(linux_code: u16) -> bool {
 struct PresentationViewIvars {
     input: RefCell<Option<InputSession>>,
     pointer_captured: Cell<bool>,
+    show_host_cursor_after_release: Cell<bool>,
     focused: Cell<bool>,
     viewport: Cell<GuestViewport>,
     native_cursor: RefCell<Option<Retained<NSCursor>>>,
@@ -145,11 +146,16 @@ define_class!(
             let arrow = NSCursor::arrowCursor();
             self.addCursorRect_cursor(
                 NSRect::new(NSPoint::new(v.x,v.y), NSSize::new(v.width,v.height)),
-                self.ivars()
-                    .scanout_cursor
-                    .as_deref()
-                    .or(cursor.as_deref())
-                    .unwrap_or(&arrow));
+                if self.ivars().show_host_cursor_after_release.get() {
+                    &arrow
+                } else {
+                    self.ivars()
+                        .scanout_cursor
+                        .as_deref()
+                        .or(cursor.as_deref())
+                        .unwrap_or(&arrow)
+                },
+            );
         }
 
         #[unsafe(method(keyDown:))]
@@ -263,6 +269,7 @@ impl PresentationView {
         let allocated = Self::alloc(mtm).set_ivars(PresentationViewIvars {
             input: RefCell::new(None),
             pointer_captured: Cell::new(false),
+            show_host_cursor_after_release: Cell::new(false),
             focused: Cell::new(false),
             viewport: Cell::new(GuestViewport::default()),
             native_cursor: RefCell::new(None),
@@ -315,6 +322,7 @@ impl PresentationView {
             return;
         }
         NSCursor::hide();
+        self.ivars().show_host_cursor_after_release.set(false);
         self.ivars().pointer_captured.set(true);
         self.send_focus(true, true);
     }
@@ -326,6 +334,13 @@ impl PresentationView {
             NSCursor::unhide();
             unsafe {
                 CGAssociateMouseAndMouseCursorPosition(1);
+            }
+            if self.ivars().scanout_cursor.is_some() {
+                self.ivars().show_host_cursor_after_release.set(true);
+                NSCursor::arrowCursor().set();
+                if let Some(window) = self.window() {
+                    window.invalidateCursorRectsForView(self.as_super());
+                }
             }
             self.send_focus(self.ivars().focused.get(), false);
         }
@@ -405,6 +420,14 @@ impl PresentationView {
                 self.send(InputEvent::PointerMotion { dx, dy });
             }
         } else {
+            if self.ivars().show_host_cursor_after_release.replace(false) {
+                if let Some(window) = self.window() {
+                    window.invalidateCursorRectsForView(self.as_super());
+                }
+                if let Some(cursor) = self.ivars().scanout_cursor.as_ref() {
+                    cursor.set();
+                }
+            }
             let dragging = !self.ivars().held_buttons.borrow().is_empty();
             self.forward_absolute(event, dragging);
         }
