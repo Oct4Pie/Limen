@@ -392,10 +392,15 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
     Ok(request)
 }
 
-// Test bundles may select a guest desktop without changing the production
-// default or mutating a personal disk. The signed Info.plist owns this choice
-// so LaunchServices launches use the same value as command-line launches.
-fn test_bundle_desktop_backend() -> Result<Option<String>> {
+/// Read the guest desktop selected by an isolated, signed test bundle.
+///
+/// The production default and personal disks are unaffected. `LaunchServices`
+/// and command-line launches read the same signed Info.plist value.
+///
+/// # Errors
+///
+/// Returns an error if the bundle contains a malformed or unsupported value.
+pub fn test_bundle_desktop_backend() -> Result<Option<String>> {
     let key = NSString::from_str("LimenTestDesktopBackend");
     let Some(value) = NSBundle::mainBundle().objectForInfoDictionaryKey(&key) else {
         return Ok(None);

@@ -106,6 +106,7 @@ struct PresentationViewIvars {
     focused: Cell<bool>,
     viewport: Cell<GuestViewport>,
     native_cursor: RefCell<Option<Retained<NSCursor>>>,
+    scanout_cursor: Option<Retained<NSCursor>>,
     held_keys: RefCell<BTreeSet<u16>>,
     command_shortcuts: RefCell<CommandShortcutFilter>,
     held_buttons: RefCell<BTreeSet<u8>>,
@@ -144,7 +145,11 @@ define_class!(
             let arrow = NSCursor::arrowCursor();
             self.addCursorRect_cursor(
                 NSRect::new(NSPoint::new(v.x,v.y), NSSize::new(v.width,v.height)),
-                cursor.as_deref().unwrap_or(&arrow));
+                self.ivars()
+                    .scanout_cursor
+                    .as_deref()
+                    .or(cursor.as_deref())
+                    .unwrap_or(&arrow));
         }
 
         #[unsafe(method(keyDown:))]
@@ -242,13 +247,18 @@ define_class!(
 );
 
 impl PresentationView {
-    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+    fn new(
+        mtm: MainThreadMarker,
+        frame: NSRect,
+        scanout_cursor: Option<Retained<NSCursor>>,
+    ) -> Retained<Self> {
         let allocated = Self::alloc(mtm).set_ivars(PresentationViewIvars {
             input: RefCell::new(None),
             pointer_captured: Cell::new(false),
             focused: Cell::new(false),
             viewport: Cell::new(GuestViewport::default()),
             native_cursor: RefCell::new(None),
+            scanout_cursor,
             held_keys: RefCell::new(BTreeSet::new()),
             command_shortcuts: RefCell::new(CommandShortcutFilter::default()),
             held_buttons: RefCell::new(BTreeSet::new()),
@@ -488,7 +498,29 @@ impl HomePresentationHost {
         display: &DisplayPreferences,
     ) -> Result<Self> {
         display.validate()?;
-        let view = PresentationView::new(mtm, frame);
+        // labwc currently draws its software cursor into the guest frame.
+        // Hide only the Mac pointer over that frame so users see one cursor;
+        // the toolbar and window borders retain the normal Mac pointer.
+        let scanout_cursor = if asterion_app::vm_service::test_bundle_desktop_backend()?
+            .as_deref() == Some("labwc")
+        {
+            // Use a cursor-sized transparent bitmap, avoiding a 1x1 special
+            // case while the guest paints the visible pointer in scanout.
+            let image = make_cursor_image(16, 16, &[0; 16 * 16 * 4])?;
+            let image = NSImage::initWithCGImage_size(
+                NSImage::alloc(),
+                &image,
+                NSSize::new(16.0, 16.0),
+            );
+            Some(NSCursor::initWithImage_hotSpot(
+                NSCursor::alloc(),
+                &image,
+                NSPoint::new(0.0, 0.0),
+            ))
+        } else {
+            None
+        };
+        let view = PresentationView::new(mtm, frame, scanout_cursor);
         view.setWantsLayer(true);
         let layer = CAMetalLayer::new();
         let device = MTLCreateSystemDefaultDevice().context("Metal has no default device")?;
