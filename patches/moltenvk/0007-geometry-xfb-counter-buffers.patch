@@ -1,9 +1,9 @@
 Implement VK_EXT_transform_feedback counter-buffer semantics for the mesh
 translation path. The emitted geometry shader atomically reserves each record
-from the Vulkan byte counter, so vkCmdBeginTransformFeedbackEXT can resume at
-the caller's offset and vkCmdEndTransformFeedbackEXT leaves the next byte
-offset in the same buffer. A short-lived zero counter is used when callers
-begin a new capture without a counter buffer.
+from an internal byte counter. vkCmdBeginTransformFeedbackEXT initializes that
+counter from its optional source buffer (or zero), and
+vkCmdEndTransformFeedbackEXT copies the resulting byte offset to its optional,
+independently selected destination buffer.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.hpp b/External/SPIRV-Cross/spirv_msl.hpp
 --- a/External/SPIRV-Cross/spirv_msl.hpp
@@ -89,22 +89,40 @@ diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/C
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.mm b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.mm
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.mm
-@@ -601,3 +601,16 @@
+@@ -601,3 +601,20 @@
  void MVKCmdBeginTransformFeedback::encode(MVKCommandEncoder* cmdEncoder) {
++	const uint32_t initialCounter = 0;
++	const MVKMTLBufferAllocation* allocation = cmdEncoder->copyToTempMTLBufferAllocation(&initialCounter, sizeof(initialCounter));
 +	MVKMTLBufferBinding binding;
-+	if (_counterBuffers.size()) {
-+		binding.mtlBuffer = _counterBuffers[0]->getMTLBuffer();
-+		binding.offset = _counterBuffers[0]->getMTLBufferOffset() + _counterBufferOffsets[0];
-+	} else {
-+		const uint32_t initialCounter = 0;
-+		const MVKMTLBufferAllocation* allocation = cmdEncoder->copyToTempMTLBufferAllocation(&initialCounter, sizeof(initialCounter));
-+		binding.mtlBuffer = allocation->_mtlBuffer;
-+		binding.offset = allocation->_offset;
-+	}
++	binding.mtlBuffer = allocation->_mtlBuffer;
++	binding.offset = allocation->_offset;
 +	binding.size = sizeof(uint32_t);
++	if (_counterBuffers.size() && _counterBuffers[0]) {
++		MVKBuffer* source = _counterBuffers[0];
++		id<MTLBlitCommandEncoder> mtlBlitEnc = cmdEncoder->getMTLBlitEncoder(kMVKCommandUseCopyBuffer);
++		[mtlBlitEnc copyFromBuffer: source->getMTLBuffer()
++					  sourceOffset: source->getMTLBufferOffset() + _counterBufferOffsets[0]
++						  toBuffer: binding.mtlBuffer
++				 destinationOffset: binding.offset
++							  size: sizeof(uint32_t)];
++	}
 +	cmdEncoder->_transformFeedbackCounterBinding.index = cmdEncoder->_transformFeedbackCounterBufferIndex;
 +	cmdEncoder->_transformFeedbackCounterBinding.update(binding);
  	cmdEncoder->_transformFeedbackEnabled = true;
+ }
+@@ -625,3 +642,13 @@
+ void MVKCmdEndTransformFeedback::encode(MVKCommandEncoder* cmdEncoder) {
+ 	cmdEncoder->_transformFeedbackEnabled = false;
++	if (_counterBuffers.size() && _counterBuffers[0] && cmdEncoder->_transformFeedbackCounterBinding.mtlBuffer) {
++		const auto& counter = cmdEncoder->_transformFeedbackCounterBinding;
++		MVKBuffer* destination = _counterBuffers[0];
++		id<MTLBlitCommandEncoder> mtlBlitEnc = cmdEncoder->getMTLBlitEncoder(kMVKCommandUseCopyBuffer);
++		[mtlBlitEnc copyFromBuffer: counter.mtlBuffer
++					  sourceOffset: counter.offset
++						  toBuffer: destination->getMTLBuffer()
++				 destinationOffset: destination->getMTLBufferOffset() + _counterBufferOffsets[0]
++							  size: sizeof(uint32_t)];
++	}
  }
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
@@ -147,11 +165,3 @@ diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPU
  				opt.xfb_buffer_index,
 +				opt.xfb_counter_buffer_index,
  				opt.texture_offset_buffer_index,
-@@ -3525,5 +3543,5 @@
--	missingBytes += mvkValidateCerealArchiveSize<mvk::SPIRVToMSLConversionOptions>(27);			// Contains string
-+	missingBytes += mvkValidateCerealArchiveSize<mvk::SPIRVToMSLConversionOptions>(31);			// Contains string
- 	missingBytes += mvkValidateCerealArchiveSize<mvk::MSLShaderInterfaceVariable>(6);
- 	missingBytes += mvkValidateCerealArchiveSize<mvk::MSLResourceBinding>(2);
- 	missingBytes += mvkValidateCerealArchiveSize<mvk::DescriptorBinding>();
--	missingBytes += mvkValidateCerealArchiveSize<mvk::SPIRVToMSLConversionConfiguration>(107);	// Contains collection
-+	missingBytes += mvkValidateCerealArchiveSize<mvk::SPIRVToMSLConversionConfiguration>(111);	// Contains collection
