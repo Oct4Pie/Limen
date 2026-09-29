@@ -1,40 +1,37 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu xmlns="http://openbox.org/3.4/menu">
-  <menu id="root-menu" label="Asterion">
+  <menu id="root-menu" label="Limen">
     <item label="Steam">
       <action name="Execute">
-        <execute>asterion-steam</execute>
+        <execute>/usr/local/bin/asterion-steam</execute>
       </action>
     </item>
-    <item label="Web Browser">
+    <item label="Browser">
       <action name="Execute">
-        <execute>firefox-esr</execute>
+        <execute>/usr/bin/firefox-esr</execute>
       </action>
     </item>
     <item label="Files">
       <action name="Execute">
-        <execute>pcmanfm</execute>
+        <execute>/usr/bin/pcmanfm</execute>
       </action>
     </item>
     <item label="Downloads">
       <action name="Execute">
-        <execute>pcmanfm /root/Downloads</execute>
+        <execute>/usr/bin/pcmanfm /home/limen/Downloads</execute>
       </action>
     </item>
+    <separator />
     <item label="Terminal">
       <action name="Execute">
-        <execute>xterm -geometry 120x40 -title "Asterion Linux" -fa "DejaVu Sans Mono" -fs 10 -bg #14171d -fg #d7dce5 -cr #38bdf8 -bd #303744 -bw 0 +sb -e /bin/bash</execute>
+        <execute>/usr/local/bin/asterion-terminal</execute>
       </action>
     </item>
     <separator />
-    <item label="Reconfigure Desktop">
-      <action name="Reconfigure" />
-    </item>
-    <separator />
-    <!-- Exit ends the Openbox session, which lets the runtime flush the disk
-         and power off cleanly instead of cutting power under a mounted root. -->
     <item label="Shut Down">
-      <action name="Exit" />
+      <action name="Execute">
+        <execute>/usr/local/bin/limen-shutdown</execute>
+      </action>
     </item>
   </menu>
 </openbox_menu>

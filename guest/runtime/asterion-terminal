@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+export PATH=/usr/local/bin:/usr/bin:/bin
+export TERM=${TERM:-xterm-256color}
+# Font sizes are points and Xft already applies the session DPI. Only the
+# terminal's internal border is in physical pixels; do not scale the font twice.
+scale=${ASTERION_DESKTOP_SCALE:-1}
+case "$scale" in 1|2) ;; *) scale=1 ;; esac
+
+exec /usr/bin/xterm \
+    -class LimenTerminal \
+    -name asterion-terminal \
+    -geometry 88x24 \
+    -title "Limen Terminal" \
+    -fa "DejaVu Sans Mono" \
+    -fs 10 \
+    -b "$((8 * scale))" \
+    -bg "#11151c" \
+    -fg "#e5e9f0" \
+    -cr "#7dd3fc" \
+    -bd "#2a3340" \
+    -bw 0 \
+    +sb \
+    -e /bin/bash

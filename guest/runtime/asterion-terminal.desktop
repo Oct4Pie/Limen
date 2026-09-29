@@ -2,8 +2,9 @@
 Type=Application
 Version=1.0
 Name=Terminal
-Comment=Command line access to the Asterion Linux runtime
-Exec=xterm -geometry 120x40 -title "Asterion Linux" -fa "DejaVu Sans Mono" -fs 10 -bg "#14171d" -fg "#d7dce5" -cr "#38bdf8" -bd "#303744" -bw 0 +sb -e /bin/bash
-Icon=utilities-terminal-symbolic
+Comment=Command line access to the Limen Linux runtime
+Exec=/usr/local/bin/asterion-terminal
+Icon=utilities-terminal
 Terminal=false
+StartupWMClass=LimenTerminal
 Categories=System;TerminalEmulator;

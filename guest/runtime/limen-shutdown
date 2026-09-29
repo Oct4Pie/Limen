@@ -1,0 +1,7 @@
+#!/bin/sh
+# A window-manager exit is a shutdown only after an explicit user request.
+set -eu
+runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+test -d "$runtime_dir"
+touch "$runtime_dir/limen-desktop.shutdown"
+exec openbox --exit

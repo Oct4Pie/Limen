@@ -1,90 +1,78 @@
-# Asterion's panel stays deliberately small: launchers, task list, tray, clock.
+# A slim guest status bar. Plank, not this panel, owns app launchers and the
+# bottom work-area strut. No launcher/taskbar is duplicated on the Mac host.
 rounded = 0
 border_width = 0
-background_color = #171a21 96
+background_color = #171b24 100
 border_color = #000000 0
-background_color_hover = #171a21 96
-border_color_hover = #000000 0
-background_color_pressed = #171a21 96
-border_color_pressed = #000000 0
 
 rounded = 6
 border_width = 0
-background_color = #2b313d 100
+background_color = #30394a 100
 border_color = #000000 0
-background_color_hover = #343c4a 100
-border_color_hover = #000000 0
-background_color_pressed = #20252e 100
-border_color_pressed = #000000 0
 
-panel_items = LTSC
-panel_size = 100% 36
+panel_items = CFSEEP
+panel_size = 100% 30
 panel_margin = 0 0
-panel_padding = 8 4 8
+panel_padding = 8 3 6
 panel_background_id = 1
-panel_monitor = all
+panel_monitor = primary
 panel_position = top center horizontal
-panel_layer = top
+panel_layer = bottom
+# This is an EWMH panel, not a legacy dockapp swallowed by Openbox's
+# vertical dock. Dockapp mode reserves half the screen on the left.
 panel_dock = 0
 wm_menu = 1
 panel_shrink = 0
-strut_policy = follow_size
+strut_policy = none
 
-# Steam, browser, files and terminal are the persistent user's starting point;
-# runtime internals stay out of the desktop panel.
-launcher_padding = 6 4 8
-launcher_background_id = 0
-launcher_icon_background_id = 0
-launcher_icon_size = 22
-launcher_icon_asb = 100 0 0
-launcher_icon_theme = Adwaita
-launcher_icon_theme_override = 0
-launcher_tooltip = 1
-launcher_item_app = /usr/share/applications/asterion-steam.desktop
-launcher_item_app = /usr/share/applications/firefox-esr.desktop
-launcher_item_app = /usr/share/applications/asterion-files.desktop
-launcher_item_app = /usr/share/applications/asterion-terminal.desktop
-
-taskbar_mode = single_desktop
-taskbar_hide_if_empty = 0
-taskbar_padding = 0 0 6
-taskbar_background_id = 0
-taskbar_active_background_id = 0
-
-task_icon = 0
-task_text = 1
-task_centered = 0
-task_maximum_size = 220 28
-task_padding = 8 4 6
-task_font = Sans 9
-task_font_color = #aeb6c4 100
-task_active_font_color = #f4f7fb 100
-task_background_id = 0
-task_active_background_id = 2
-task_iconified_background_id = 0
-task_iconified_font_color = #747e8e 100
-mouse_left = toggle_iconify
-mouse_middle = close
-mouse_right = none
-mouse_scroll_up = prev_task
-mouse_scroll_down = next_task
-
-systray_padding = 6 2 4
+systray_padding = 6 1 5
 systray_background_id = 0
 systray_sort = ascending
 systray_icon_size = 18
 
-time1_format = %H:%M
-time1_font = Sans Bold 9
+# One quiet status group on the right. The guest has virtual Ethernet, not a
+# Wi-Fi radio; the Mac retains its own battery and backlight controls.
+execp = new
+execp_command = /usr/local/bin/asterion-status network
+execp_interval = 5
+execp_has_icon = 1
+execp_icon_w = 16
+execp_icon_h = 16
+execp_font = DejaVu Sans 10
+execp_font_color = #d7dce5 100
+execp_padding = 8 0 4
+execp_lclick_command = /usr/local/bin/limen-quick-settings
+
+execp = new
+execp_command = /usr/local/bin/asterion-status volume
+execp_interval = 5
+execp_has_icon = 1
+execp_icon_w = 16
+execp_icon_h = 16
+execp_font = DejaVu Sans 10
+execp_font_color = #d7dce5 100
+execp_padding = 8 0 4
+execp_lclick_command = /usr/local/bin/limen-quick-settings
+execp_uwheel_command = /usr/local/bin/asterion-status volume-up
+execp_dwheel_command = /usr/local/bin/asterion-status volume-down
+
+button = new
+button_icon = /usr/share/icons/Papirus/24x24/apps/preferences-system.svg
+button_max_icon_size = 18
+button_tooltip = Quick settings · sound, brightness, network and power
+button_padding = 11 0 0
+button_lclick_command = /usr/local/bin/limen-quick-settings
+
+time1_format = %a  %b %d     %H:%M
+time1_font = DejaVu Sans 10
 clock_font_color = #d7dce5 100
 clock_padding = 10 0
 clock_background_id = 0
 clock_tooltip = %A, %B %d
-clock_lclick_command =
-clock_rclick_command =
 
-tooltip_show_timeout = 0.4
+tooltip_show_timeout = 0.5
 tooltip_hide_timeout = 0.1
 tooltip_padding = 8 5
 tooltip_background_id = 2
+tooltip_font = DejaVu Sans 10
 tooltip_font_color = #f4f7fb 100

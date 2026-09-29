@@ -14,9 +14,17 @@ asterion_install_dxmt_prefix() {
     : "${STEAM_COMPAT_DATA_PATH:?DXMT prefix requires STEAM_COMPAT_DATA_PATH}"
 
     neptune_root=/opt/asterion/neptune
-    prefix_system32="$STEAM_COMPAT_DATA_PATH/pfx/drive_c/windows/system32"
-    test -d "$prefix_system32" || {
-        echo 'ASTERION_DXMT_PREFIX_REJECTED:missing-system32' >&2
+    if test "${workload_abi:-x86_64}" = i386; then
+        neptune_windows=i386-windows
+        prefix_windows="$STEAM_COMPAT_DATA_PATH/pfx/drive_c/windows/syswow64"
+        prefix_marker=pe32-wow64-neptune
+    else
+        neptune_windows=aarch64-windows
+        prefix_windows="$STEAM_COMPAT_DATA_PATH/pfx/drive_c/windows/system32"
+        prefix_marker=arm64ec-neptune
+    fi
+    test -d "$prefix_windows" || {
+        echo "ASTERION_DXMT_PREFIX_REJECTED:missing-$neptune_windows" >&2
         return 1
     }
     (
@@ -26,7 +34,7 @@ asterion_install_dxmt_prefix() {
         echo 'ASTERION_DXMT_PREFIX_REJECTED:artifact-hash' >&2
         return 1
     }
-    python3 - "$neptune_root/aarch64-windows/nptunix.dll" <<'PY'
+    python3 - "$neptune_root/$neptune_windows/nptunix.dll" <<'PY'
 import pathlib
 import sys
 
@@ -34,21 +42,19 @@ payload = pathlib.Path(sys.argv[1]).read_bytes()
 if payload[0x40:0x50] != b"Wine builtin DLL":
     raise SystemExit("staged nptunix.dll has no Wine builtin marker")
 PY
-    # The PE marker is required in the prefix as well as in the staged
-    # runtime.  Wine only consults WINEDLLPATH for the matching builtin
-    # image after it has found the requested DLL name in the normal prefix
-    # search, so omitting nptunix.dll makes its Unixlib invisible even though
-    # aarch64-unix/nptunix.so is present.
+    # The PE marker is required in the architecture-correct prefix namespace
+    # as well as in the staged runtime. WINEDLLPATH then resolves the PE32 or
+    # ARM64EC builtin together with the native AArch64 Unixlib.
     for dll in d3d11.dll dxgi.dll nptunix.dll; do
-        cp "$neptune_root/aarch64-windows/$dll" "$prefix_system32/$dll"
-        cmp "$neptune_root/aarch64-windows/$dll" "$prefix_system32/$dll"
+        cp "$neptune_root/$neptune_windows/$dll" "$prefix_windows/$dll"
+        cmp "$neptune_root/$neptune_windows/$dll" "$prefix_windows/$dll"
     done
 
     # `prepareprefix` deliberately used builtin overrides to prevent Proton
     # from installing DXVK. From this point the just-checked prefix copies
     # are the only requested D3D11/DXGI implementation.
     export WINEDLLOVERRIDES='d3d11,dxgi=n;nptunix=b'
-    echo ASTERION_DXMT_PREFIX_READY:arm64ec-neptune
+    echo "ASTERION_DXMT_PREFIX_READY:$prefix_marker"
 }
 
 case "$ASTERION_GRAPHICS_PROFILE" in
@@ -58,9 +64,9 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         # backend's own prefix and switches to native overrides before the
         # application is started. WINEDLLPATH keeps the matching Wine builtin
         # nptunix pair discoverable; it is not an x86 Wine path.
-        # Wine appends its architecture suffixes (`aarch64-windows` and
-        # `aarch64-unix`) below each WINEDLLPATH root, so this must name the
-        # parent that contains the paired directories.
+        # Wine appends the requested PE architecture suffix (`aarch64-windows`
+        # or `i386-windows`) and the native Unix suffix (`aarch64-unix`) below
+        # each WINEDLLPATH root, so this must name their common parent.
         export WINEDLLPATH="/opt/asterion/neptune${WINEDLLPATH:+:$WINEDLLPATH}"
         export WINEDLLOVERRIDES='d3d11,dxgi=b;nptunix=b'
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
@@ -82,11 +88,22 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
         export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
         ;;
+    vkd3d-moltenvk-candidate)
+        # Developer-only D3D12 qualification path. The runtime installs the
+        # separately pinned candidate DLLs after Proton prepares the prefix;
+        # this profile owns only the explicit Venus/MoltenVK Vulkan route.
+        if test "$ASTERION_VULKAN_LANE" != moltenvk ||
+           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:vkd3d-moltenvk-candidate:vulkan-lane-unqualified' >&2
+            return 2
+        fi
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        ;;
     wined3d-gl)
         # Proton honours this before it populates the prefix. The builtin
         # overrides keep an existing DXVK prefix from being silently reused.
         export PROTON_USE_WINED3D=1
-        export WINEDLLOVERRIDES='d3d11,dxgi=b'
+        export WINEDLLOVERRIDES='d3d8,d3d9,d3d10,d3d10_1,d3d10core,d3d11,dxgi,wined3d=b'
         export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
         export GALLIUM_DRIVER=virgl
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
@@ -96,7 +113,7 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         # desktop profile. Keep WineD3D builtin so a DXVK prefix cannot pass
         # while the UI reports WineD3D/LLVMpipe.
         export PROTON_USE_WINED3D=1
-        export WINEDLLOVERRIDES='d3d11,dxgi=b'
+        export WINEDLLOVERRIDES='d3d8,d3d9,d3d10,d3d10_1,d3d10core,d3d11,dxgi,wined3d=b'
         export LIBGL_ALWAYS_SOFTWARE=true
         export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
         export GALLIUM_DRIVER=llvmpipe

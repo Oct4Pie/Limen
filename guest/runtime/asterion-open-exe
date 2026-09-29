@@ -25,7 +25,7 @@ if ! test -f "$target"; then
     exit 1
 fi
 
-name=$(basename "$target" | sed 's/\.[Ee][Xx][Ee]$//')
+name=$(basename "$target" | sed -e 's/\.[Ee][Xx][Ee]$//' -e 's/\.[Mm][Ss][Ii]$//')
 slug=$(printf '%s' "$name" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-*//;s/-*$//')
 test -n "$slug" || slug=program
 
@@ -57,7 +57,7 @@ status=$?
 if test "$status" != 0; then
     echo "launch failed (exit $status); see $log" >&2
     if test -n "${DISPLAY:-}"; then
-        xterm -geometry 120x34 -title "Asterion - $name failed" \
+        xterm -geometry 120x34 -title "Limen - $name failed" \
             -fa "DejaVu Sans Mono" -fs 10 -bg '#14171d' -fg '#d7dce5' \
             -cr '#38bdf8' -bd '#303744' -bw 0 \
             -e /bin/sh -c "echo 'Exit status $status. Last 200 log lines:'; echo; tail -n 200 '$log'; echo; echo 'Full log: $log'; echo 'Press Enter to close.'; read _ignored" \

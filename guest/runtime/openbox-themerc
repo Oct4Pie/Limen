@@ -1,4 +1,4 @@
-!! Asterion: a compact, flat Openbox theme for the interactive gaming shell.
+!! Limen: a flat Openbox theme for the interactive gaming shell.
 
 menu.items.bg: flat solid
 menu.items.bg.color: #171a21
@@ -22,9 +22,12 @@ window.inactive.title.bg.color: #171a21
 
 window.label.text.justify: left
 window.active.label.bg: parentrelative
-window.active.label.text.color: #f4f7fb
+!! Keep the window title available to apps and task switching without
+!! repeating it on every decoration. The label still fills space so the
+!! window controls remain grouped at the right edge.
+window.active.label.text.color: #20242d
 window.inactive.label.bg: parentrelative
-window.inactive.label.text.color: #8992a3
+window.inactive.label.text.color: #171a21
 
 window.*.button.*.bg: parentrelative
 window.*.button.*.hover.bg: flat solid
