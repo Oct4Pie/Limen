@@ -146,9 +146,47 @@ RUN cd /build && apt-get source plank=0.11.89-6 \
     && sha256sum plank_0.11.89* plank-limen-geometry.patch plank-window-position-refresh.patch plank-gio-theme-attributes.patch \
         > /out/usr/share/doc/libplank1/limen-build/source.sha256
 
+# The opt-in Wayland pilot uses the maintained wlroots-0.19 labwc branch.
+# Build both exact upstream release archives together so the bundled binary
+# does not depend on Debian's older libwlroots-0.18 ABI.
+FROM desktop-base AS labwc-build
+RUN sed 's/^Types: deb$/Types: deb-src/' /etc/apt/sources.list.d/debian.sources \
+        > /etc/apt/sources.list.d/labwc-source.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends libgbm-dev=26.1.2-1~bpo13+1 \
+    && apt-get build-dep -y --no-install-recommends labwc wlroots \
+    && apt-get install -y --no-install-recommends curl meson ninja-build pkg-config \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
+    && curl -fL --retry 2 https://github.com/labwc/labwc/archive/refs/tags/0.9.8.tar.gz -o /build/labwc-0.9.8.tar.gz \
+    && curl -fL --retry 2 https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.19.0/wlroots-0.19.0.tar.gz -o /build/wlroots-0.19.0.tar.gz \
+    && printf '%s  %s\n' \
+        f97bdbcb4b2b907b0eda243a62d8e06db822e889de14126156505245ffb7e6cb /build/labwc-0.9.8.tar.gz \
+        967f3112c82e8ea18cbdc513e22196b30ccc9fad3fb836f1cff80312c66fab96 /build/wlroots-0.19.0.tar.gz \
+        | sha256sum -c - \
+    && tar -xf /build/labwc-0.9.8.tar.gz -C /build \
+    && mkdir -p /build/labwc-0.9.8/subprojects/wlroots \
+    && tar -xf /build/wlroots-0.19.0.tar.gz -C /build/labwc-0.9.8/subprojects/wlroots --strip-components=1 \
+    && cd /build/labwc-0.9.8 \
+    && meson setup build --prefix=/usr --wrap-mode=nodownload --force-fallback-for=wlroots \
+        -Dxwayland=enabled -Dicon=disabled \
+        -Dwlroots:renderers=gles2 -Dwlroots:backends=drm,libinput \
+        -Dwlroots:allocators=gbm -Dwlroots:session=enabled \
+        -Dwlroots:xwayland=enabled \
+    && meson compile -C build \
+    && DESTDIR=/out meson install --skip-subprojects -C build \
+    && cp /build/labwc-0.9.8.tar.gz /build/wlroots-0.19.0.tar.gz \
+        /out/usr/share/doc/labwc/limen-build/ \
+    && dpkg-query -W > /out/usr/share/doc/labwc/limen-build/builder-packages.lock \
+    && cd /out/usr/share/doc/labwc/limen-build \
+    && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz > source.sha256
+
 FROM desktop-base AS user
 COPY --from=plank-build /out/usr/lib/aarch64-linux-gnu/libplank.so.1.0.0 /usr/lib/aarch64-linux-gnu/libplank.so.1.0.0
 COPY --from=plank-build /out/usr/share/doc/libplank1/limen-build /usr/share/doc/libplank1/limen-build
+COPY --from=labwc-build /out/usr/bin/labwc /usr/bin/labwc
+COPY --from=labwc-build /out/usr/share/doc/labwc/limen-build /usr/share/doc/labwc/limen-build
 
 FROM user AS dev
 
