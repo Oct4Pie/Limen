@@ -36,6 +36,14 @@ class WaylandDisplayFollowTests(unittest.TestCase):
 '''
         self.assertEqual(FOLLOW.current_modes(output), {"Virtual-1": "1920x1080"})
 
+    def test_current_custom_mode_has_no_refresh_comma(self):
+        output = '''Virtual-1 "(null) (null) (Virtual-1)"
+  Modes:
+    2560x1440 px, 59.973999 Hz (preferred)
+    3024x1700 px (current)
+'''
+        self.assertEqual(FOLLOW.current_modes(output), {"Virtual-1": "3024x1700"})
+
     def test_reconcile_requests_custom_mode_and_verifies_adoption(self):
         with patch.object(FOLLOW, "requested_modes", return_value={"Virtual-1": "3024x1700"}), \
              patch.object(FOLLOW, "query_current_modes", side_effect=[

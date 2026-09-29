@@ -18,7 +18,7 @@ import time
 SETTLE_SECONDS = 0.12
 MODE = re.compile(r"(\d+)x(\d+)")
 CONNECTOR = re.compile(r"card\d+-(.+)")
-CURRENT = re.compile(r"^\s*(\d+x\d+)\s+px,.*\bcurrent\b")
+CURRENT = re.compile(r"^\s*(\d+x\d+)\s+px\b.*\bcurrent\b")
 
 
 def requested_modes(drm_root: Path = Path("/sys/class/drm")) -> dict[str, str]:
