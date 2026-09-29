@@ -1,0 +1,604 @@
+#![allow(unsafe_code)]
+
+use std::{
+    collections::VecDeque,
+    ffi::c_void,
+    ptr::NonNull,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+use asterion_core::DisplayPreferences;
+use asterion_xpc::{
+    FrameDescription, InputEvent, PixelFormat, PresentationClient, PresentationSurface, VmmEvent,
+};
+use block2::RcBlock;
+use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2_io_surface::IOSurfaceRef;
+use objc2_metal::{
+    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion,
+    MTLSize, MTLTexture, MTLTextureDescriptor,
+};
+
+use crate::{
+    angle_copy::AngleCopy,
+    virtio::{
+        CpuFrame, CursorFrame, CursorPosition, FrameSink, HostInputEvent, HostPresentationEvent,
+        MetalFrame, MetalFramePath, PresentationReceipt, PresentationRectangle,
+    },
+};
+
+// Three shared slots normally turn over within a frame or two. A transient
+// AppKit stall (Space transition, toolbar reveal, debugger pause) must not be
+// misclassified as a dead renderer after only a few frames. Keep the wait bounded,
+// but tolerate a human-scale UI transition and poll less aggressively.
+const TRANSIENT_SLOT_WAIT: Duration = Duration::from_millis(16);
+const PRESENTATION_STALL_LIMIT: Duration = Duration::from_secs(2);
+
+struct SharedSlot {
+    surface: PresentationSurface,
+    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    generation: u64,
+    writing: Arc<AtomicBool>,
+}
+
+/// The normal Limen.app sink. It has no `AppKit` ownership: it copies the
+/// final scanout into Home-provisioned `IOSurface`s and exchanges only bounded
+/// frame/input state through the app-private XPC service.
+pub(crate) struct EmbeddedPresentationSink {
+    client: PresentationClient,
+    session_id: String,
+    configuration_id: String,
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    slots: Vec<SharedSlot>,
+    slot_available: Vec<bool>,
+    next_slot: usize,
+    deferred_events: VecDeque<VmmEvent>,
+    backpressure_since: Option<Instant>,
+    angle_copy: Option<AngleCopy>,
+    visible: bool,
+    epoch: Instant,
+    frame_count: u64,
+    async_error: Arc<Mutex<Option<String>>>,
+}
+
+impl EmbeddedPresentationSink {
+    pub(crate) fn create(
+        configuration: &DisplayPreferences,
+        session_id: String,
+        configuration_id: String,
+    ) -> Result<Box<dyn FrameSink>> {
+        let client = PresentationClient::connect()
+            .map_err(anyhow::Error::msg)
+            .context("could not connect to Home's presentation broker")?;
+        let device =
+            MTLCreateSystemDefaultDevice().context("Metal is unavailable for embedded display")?;
+        let queue = device
+            .newCommandQueue()
+            .context("Metal could not create the embedded presentation queue")?;
+
+        let mut slots = Vec::new();
+        for slot in 0_u8..3 {
+            match client.acquire_surface(&session_id, slot) {
+                Ok(surface) => {
+                    if surface.width() < u32::from(configuration.width)
+                        || surface.height() < u32::from(configuration.height)
+                    {
+                        bail!(
+                            "Home IOSurface slot {slot} is {}x{}, smaller than initial {}x{}",
+                            surface.width(),
+                            surface.height(),
+                            configuration.width,
+                            configuration.height
+                        );
+                    }
+                    let texture = wrap_surface_texture(&device, &surface)?;
+                    slots.push(SharedSlot {
+                        surface,
+                        texture,
+                        generation: 0,
+                        writing: Arc::new(AtomicBool::new(false)),
+                    });
+                }
+                Err(error) if slots.len() >= 2 => {
+                    eprintln!(
+                        "embedded presentation pool contains {} slots ({error})",
+                        slots.len()
+                    );
+                    break;
+                }
+                Err(error) => {
+                    return Err(anyhow::Error::msg(error))
+                        .context("Home did not provide the required presentation surface pool");
+                }
+            }
+        }
+        if slots.len() < 2 {
+            bail!("Home presentation requires at least two IOSurface slots");
+        }
+
+        eprintln!(
+            "embedded Home presentation active: session={}, slots={}, {}x{}",
+            session_id,
+            slots.len(),
+            configuration.width,
+            configuration.height
+        );
+        let slot_count = slots.len();
+        Ok(Box::new(Self {
+            client,
+            session_id,
+            configuration_id,
+            device,
+            queue,
+            slots,
+            slot_available: vec![true; slot_count],
+            next_slot: 0,
+            deferred_events: VecDeque::new(),
+            backpressure_since: None,
+            angle_copy: None,
+            visible: true,
+            epoch: Instant::now(),
+            frame_count: 0,
+            async_error: Arc::new(Mutex::new(None)),
+        }))
+    }
+
+    fn take_async_error(&self) -> Result<()> {
+        if let Ok(mut error) = self.async_error.lock()
+            && let Some(error) = error.take()
+        {
+            bail!("{error}");
+        }
+        Ok(())
+    }
+
+    fn observe_slot_release(&mut self, slot: u8) -> Result<()> {
+        let index = usize::from(slot);
+        let available = self
+            .slot_available
+            .get_mut(index)
+            .context("presentation broker released an unknown slot")?;
+        *available = true;
+        Ok(())
+    }
+
+    fn drain_events_for_slot_reuse(&mut self) -> Result<()> {
+        for _ in 0..64 {
+            let Some(event) = self
+                .client
+                .poll_vmm_event(&self.session_id)
+                .map_err(anyhow::Error::msg)?
+            else {
+                break;
+            };
+            match event {
+                VmmEvent::SlotReleased { slot } => self.observe_slot_release(slot)?,
+                VmmEvent::VisibilityChanged { visible } => self.visible = visible,
+                other => self.deferred_events.push_back(other),
+            }
+        }
+        Ok(())
+    }
+
+    fn select_slot(&mut self) -> Result<Option<usize>> {
+        self.take_async_error()?;
+        let started = Instant::now();
+        loop {
+            self.drain_events_for_slot_reuse()?;
+            for offset in 0..self.slots.len() {
+                let index = (self.next_slot + offset) % self.slots.len();
+                if self.slots[index].writing.load(Ordering::Acquire) || !self.slot_available[index]
+                {
+                    continue;
+                }
+                self.slot_available[index] = false;
+                self.next_slot = (index + 1) % self.slots.len();
+                self.backpressure_since = None;
+                return Ok(Some(index));
+            }
+            let now = Instant::now();
+            let pressure_started = *self.backpressure_since.get_or_insert(now);
+            if now.duration_since(pressure_started) >= PRESENTATION_STALL_LIMIT {
+                bail!("Home did not release a presentation slot for 2 seconds");
+            }
+            if started.elapsed() >= TRANSIENT_SLOT_WAIT {
+                // A Space transition, toolbar reveal or briefly busy compositor
+                // is display backpressure, not a renderer failure. Drop this
+                // presentation sample and let the guest continue producing.
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn enqueue_copy(
+        &mut self,
+        source: &ProtocolObject<dyn MTLTexture>,
+        source_rect: PresentationRectangle,
+    ) -> Result<PresentationReceipt> {
+        if source_rect.width == 0 || source_rect.height == 0 {
+            bail!("cannot publish an empty embedded frame");
+        }
+        if source.pixelFormat() != MTLPixelFormat::BGRA8Unorm {
+            bail!(
+                "embedded presentation requires a BGRA8 final scanout, got {:?}",
+                source.pixelFormat()
+            );
+        }
+
+        let Some(index) = self.select_slot()? else {
+            self.frame_count = self.frame_count.saturating_add(1);
+            return Ok(PresentationReceipt {
+                frame_number: self.frame_count,
+                enqueued_after: self.epoch.elapsed(),
+            });
+        };
+        let slot = &mut self.slots[index];
+        if u64::from(source_rect.x) + u64::from(source_rect.width) > source.width() as u64
+            || u64::from(source_rect.y) + u64::from(source_rect.height) > source.height() as u64
+            || source_rect.width as usize > slot.texture.width()
+            || source_rect.height as usize > slot.texture.height()
+        {
+            bail!("guest scanout does not fit its negotiated presentation surface");
+        }
+        slot.generation = slot.generation.saturating_add(1);
+        let generation = slot.generation;
+        slot.writing.store(true, Ordering::Release);
+
+        let command_buffer = self
+            .queue
+            .commandBuffer()
+            .context("Metal could not create an embedded presentation command buffer")?;
+        let encoder = command_buffer
+            .blitCommandEncoder()
+            .context("Metal could not create an embedded presentation blit encoder")?;
+        unsafe {
+            encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                source,
+                0,
+                0,
+                MTLOrigin {
+                    x: source_rect.x as usize,
+                    y: source_rect.y as usize,
+                    z: 0,
+                },
+                MTLSize {
+                    width: source_rect.width as usize,
+                    height: source_rect.height as usize,
+                    depth: 1,
+                },
+                &slot.texture,
+                0,
+                0,
+                MTLOrigin { x: 0, y: 0, z: 0 },
+            );
+        }
+        encoder.endEncoding();
+
+        let client = self.client.clone();
+        let session_id = self.session_id.clone();
+        let configuration_id = self.configuration_id.clone();
+        let slot_id = u8::try_from(index).context("presentation slot index overflowed")?;
+        let width = slot.surface.width();
+        let height = slot.surface.height();
+        let frame = FrameDescription {
+            width,
+            height,
+            source_x: 0,
+            source_y: 0,
+            source_width: source_rect.width,
+            source_height: source_rect.height,
+            pixel_format: PixelFormat::Bgra8Unorm,
+        };
+        let writing = Arc::clone(&slot.writing);
+        let async_error = Arc::clone(&self.async_error);
+        let block = RcBlock::new(
+            move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                let buffer = unsafe { buffer.as_ref() };
+                let result = if buffer.status() == MTLCommandBufferStatus::Completed {
+                    client.frame_ready(&session_id, &configuration_id, slot_id, generation, &frame)
+                } else {
+                    Err(format!(
+                        "embedded presentation Metal copy ended with {:?}",
+                        buffer.status()
+                    ))
+                };
+                if let Err(error) = result
+                    && let Ok(mut slot) = async_error.lock()
+                {
+                    *slot = Some(error);
+                }
+                writing.store(false, Ordering::Release);
+            },
+        );
+        unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&block)) };
+        command_buffer.commit();
+
+        self.frame_count = self.frame_count.saturating_add(1);
+        Ok(PresentationReceipt {
+            frame_number: self.frame_count,
+            enqueued_after: self.epoch.elapsed(),
+        })
+    }
+
+    fn present_classic_virgl(&mut self, frame: MetalFrame) -> Result<PresentationReceipt> {
+        let Some(index) = self.select_slot()? else {
+            self.frame_count = self.frame_count.saturating_add(1);
+            return Ok(PresentationReceipt {
+                frame_number: self.frame_count,
+                enqueued_after: self.epoch.elapsed(),
+            });
+        };
+        let slot = &mut self.slots[index];
+        if frame.source.width > slot.surface.width() || frame.source.height > slot.surface.height()
+        {
+            bail!("guest VirGL scanout does not fit its negotiated presentation surface");
+        }
+        slot.generation = slot.generation.saturating_add(1);
+        let generation = slot.generation;
+        let surface_ptr = slot.surface.as_ptr();
+        let surface_width = slot.surface.width();
+        let surface_height = slot.surface.height();
+        let writing = Arc::clone(&slot.writing);
+        writing.store(true, Ordering::Release);
+
+        // Creating a new context eagerly for get_or_insert would rebuild and
+        // destroy an ANGLE session on every frame, even when one is cached.
+        if self.angle_copy.is_none() {
+            self.angle_copy = Some(
+                AngleCopy::new()
+                    .context("ANGLE could not create the embedded VirGL copy session")?,
+            );
+        }
+        let angle_copy = self.angle_copy.as_mut().expect("copy session initialized");
+        if !angle_copy.copy_native_texture_to_iosurface(
+            frame.texture,
+            frame.source_generation,
+            (frame.width, frame.height),
+            surface_ptr,
+            (
+                frame.source.x,
+                frame.source.y,
+                frame.source.width,
+                frame.source.height,
+            ),
+        ) {
+            writing.store(false, Ordering::Release);
+            bail!("ANGLE could not copy the VirGL scanout into an embedded IOSurface");
+        }
+
+        // AngleCopy ends with glFinish, so this shared IOSurface is complete
+        // before it is published to Home. Publishing it directly avoids the
+        // former scratch-IOSurface -> Metal blit -> shared-IOSurface copy.
+        let description = FrameDescription {
+            width: surface_width,
+            height: surface_height,
+            source_x: 0,
+            source_y: 0,
+            source_width: frame.source.width,
+            source_height: frame.source.height,
+            pixel_format: PixelFormat::Bgra8Unorm,
+        };
+        let slot_id = u8::try_from(index).context("presentation slot index overflowed")?;
+        let published = self.client.frame_ready(
+            &self.session_id,
+            &self.configuration_id,
+            slot_id,
+            generation,
+            &description,
+        );
+        writing.store(false, Ordering::Release);
+        published.map_err(anyhow::Error::msg)?;
+        self.frame_count = self.frame_count.saturating_add(1);
+        Ok(PresentationReceipt {
+            frame_number: self.frame_count,
+            enqueued_after: self.epoch.elapsed(),
+        })
+    }
+}
+
+impl FrameSink for EmbeddedPresentationSink {
+    fn present_cpu(&mut self, frame: CpuFrame<'_>) -> Result<PresentationReceipt> {
+        if !self.visible {
+            self.frame_count = self.frame_count.saturating_add(1);
+            return Ok(PresentationReceipt {
+                frame_number: self.frame_count,
+                enqueued_after: self.epoch.elapsed(),
+            });
+        }
+        if !matches!(frame.format, 1..=4) {
+            bail!(
+                "embedded CPU presentation requires a BGRA8 scanout, format {} is unsupported",
+                frame.format
+            );
+        }
+        let descriptor = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                frame.width as usize,
+                frame.height as usize,
+                false,
+            )
+        };
+        let texture = self
+            .device
+            .newTextureWithDescriptor(&descriptor)
+            .context("Metal could not allocate the embedded CPU scanout texture")?;
+        let bytes = NonNull::new(frame.pixels.as_ptr().cast_mut().cast::<c_void>())
+            .context("CPU frame has a null pixel pointer")?;
+        unsafe {
+            texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                MTLRegion {
+                    origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                    size: MTLSize {
+                        width: frame.width as usize,
+                        height: frame.height as usize,
+                        depth: 1,
+                    },
+                },
+                0,
+                bytes,
+                frame.stride,
+            );
+        }
+        self.enqueue_copy(&texture, frame.source)
+    }
+
+    fn present_metal(&mut self, frame: MetalFrame) -> Result<PresentationReceipt> {
+        if !self.visible {
+            self.frame_count = self.frame_count.saturating_add(1);
+            return Ok(PresentationReceipt {
+                frame_number: self.frame_count,
+                enqueued_after: self.epoch.elapsed(),
+            });
+        }
+        if frame.texture.is_null() {
+            bail!("renderer returned a null Metal scanout texture");
+        }
+        if frame.path == MetalFramePath::ClassicVirgl {
+            return self.present_classic_virgl(frame);
+        }
+        let texture = unsafe { &*frame.texture.cast::<ProtocolObject<dyn MTLTexture>>() };
+        self.enqueue_copy(texture, frame.source)
+    }
+
+    fn update_cursor(&mut self, frame: CursorFrame<'_>) -> Result<()> {
+        if !matches!(frame.format, 1 | 2) {
+            bail!(
+                "virtio-gpu cursor format {} is not a supported BGRA8 layout",
+                frame.format
+            );
+        }
+        let byte_len = usize::try_from(frame.width)
+            .ok()
+            .and_then(|width| width.checked_mul(4))
+            .and_then(|stride| stride.checked_mul(frame.height as usize))
+            .context("cursor byte length overflows")?;
+        if frame.pixels.len() < byte_len {
+            bail!("virtio-gpu cursor pixel buffer is too short");
+        }
+        self.client
+            .cursor_update(
+                &self.session_id,
+                frame.width,
+                frame.height,
+                frame.hot_x,
+                frame.hot_y,
+                frame.x,
+                frame.y,
+                &frame.pixels[..byte_len],
+            )
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn move_cursor(&mut self, position: CursorPosition) -> Result<()> {
+        self.client
+            .cursor_move(
+                &self.session_id,
+                position.x,
+                position.y,
+                position.hot_x,
+                position.hot_y,
+            )
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn clear_cursor(&mut self) -> Result<()> {
+        self.client
+            .cursor_clear(&self.session_id)
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn clear(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn pump_events(
+        &mut self,
+        input: &mut VecDeque<HostInputEvent>,
+    ) -> Result<HostPresentationEvent> {
+        self.take_async_error()?;
+        let mut resize = None;
+        let mut clipboard_mode = None;
+        for _ in 0..64 {
+            let event = if let Some(event) = self.deferred_events.pop_front() {
+                Some(event)
+            } else {
+                self.client
+                    .poll_vmm_event(&self.session_id)
+                    .map_err(anyhow::Error::msg)?
+            };
+            let Some(event) = event else {
+                break;
+            };
+            match event {
+                VmmEvent::Input(event) => input.push_back(match event {
+                    InputEvent::Key { code, value } => HostInputEvent::Key {
+                        code,
+                        value: i32::from(value),
+                    },
+                    InputEvent::PointerMotion { dx, dy } => {
+                        HostInputEvent::PointerMotion { dx, dy }
+                    }
+                    InputEvent::PointerAbsolute { x, y } => {
+                        HostInputEvent::PointerAbsolute { x, y }
+                    }
+                    InputEvent::PointerButton { button, pressed } => {
+                        HostInputEvent::PointerButton { button, pressed }
+                    }
+                    InputEvent::PointerWheel { value } => HostInputEvent::PointerWheel { value },
+                }),
+                VmmEvent::FocusChanged {
+                    pointer_captured, ..
+                } => {
+                    input.push_back(HostInputEvent::PointerMode {
+                        captured: pointer_captured,
+                    });
+                }
+                VmmEvent::VisibilityChanged { visible } => self.visible = visible,
+                VmmEvent::SlotReleased { slot } => self.observe_slot_release(slot)?,
+                VmmEvent::Resize { width, height } => resize = Some((width, height)),
+                VmmEvent::ClipboardMode { mode } => clipboard_mode = Some(mode),
+                VmmEvent::CloseRequested => return Ok(HostPresentationEvent::CloseRequested),
+            }
+        }
+        if let Some(mode) = clipboard_mode {
+            if let Some((width, height)) = resize {
+                self.deferred_events
+                    .push_back(VmmEvent::Resize { width, height });
+            }
+            return Ok(HostPresentationEvent::ClipboardMode { mode });
+        }
+        Ok(
+            resize.map_or(HostPresentationEvent::Continue, |(width, height)| {
+                HostPresentationEvent::Resize { width, height }
+            }),
+        )
+    }
+}
+
+fn wrap_surface_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    surface: &PresentationSurface,
+) -> Result<Retained<ProtocolObject<dyn MTLTexture>>> {
+    let descriptor = unsafe {
+        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+            MTLPixelFormat::BGRA8Unorm,
+            surface.width() as usize,
+            surface.height() as usize,
+            false,
+        )
+    };
+    let typed_surface = unsafe { &*surface.as_ptr().cast::<IOSurfaceRef>() };
+    device
+        .newTextureWithDescriptor_iosurface_plane(&descriptor, typed_surface, 0)
+        .context("Metal could not wrap Home's IOSurface")
+}

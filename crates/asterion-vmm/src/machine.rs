@@ -17,9 +17,12 @@ pub(super) const VIRTIO_CONSOLE_SPI_OFFSET: u32 = 33;
 pub(super) const VIRTIO_GPU_START: u64 = 0x0c00_2000;
 pub(super) const VIRTIO_GPU_SIZE: u64 = 0x1000;
 pub(super) const VIRTIO_GPU_SPI_OFFSET: u32 = 34;
-pub(super) const VIRTIO_INPUT_STARTS: [u64; 3] = [0x0c00_3000, 0x0c00_4000, 0x0c00_5000];
+// Append the absolute desktop pointer without renumbering existing devices,
+// network, sound, or their interrupts.
+pub(super) const VIRTIO_INPUT_STARTS: [u64; 4] =
+    [0x0c00_3000, 0x0c00_4000, 0x0c00_5000, 0x0c00_8000];
 pub(super) const VIRTIO_INPUT_SIZE: u64 = 0x1000;
-pub(super) const VIRTIO_INPUT_SPI_OFFSETS: [u32; 3] = [35, 36, 37];
+pub(super) const VIRTIO_INPUT_SPI_OFFSETS: [u32; 4] = [35, 36, 37, 40];
 pub(super) const VIRTIO_NET_START: u64 = 0x0c00_6000;
 pub(super) const VIRTIO_NET_SIZE: u64 = 0x1000;
 pub(super) const VIRTIO_NET_SPI_OFFSET: u32 = 38;

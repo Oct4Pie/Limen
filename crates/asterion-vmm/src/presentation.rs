@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     ptr::NonNull,
     sync::{Arc, Mutex, OnceLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -41,10 +41,14 @@ use crate::{
     iosurface::ScopedIOSurface,
     png,
     virtio::{
-        CpuFrame, CursorFrame, CursorPosition, FrameSink, HostInputEvent, MetalFrame,
-        MetalFramePath, PresentationPath, PresentationReceipt, PresentationRectangle,
+        CpuFrame, CursorFrame, CursorPosition, FrameSink, HostInputEvent, HostPresentationEvent,
+        MetalFrame, MetalFramePath, PresentationPath, PresentationReceipt, PresentationRectangle,
     },
 };
+
+const MAX_HOST_EVENTS_PER_PUMP: usize = 64;
+const HOST_EVENT_PUMP_BUDGET: Duration = Duration::from_millis(2);
+const MAX_PRESENTED_TIMINGS_PER_PUMP: usize = 64;
 
 // Relative-pointer capture. While the pointer is captured, macOS stops moving
 // the on-screen cursor but keeps delivering motion deltas, so guest pointer
@@ -368,7 +372,7 @@ impl StatsOverlay {
             0.0
         };
         format!(
-            "Asterion  {width}x{height}\n\
+            "Limen  {width}x{height}\n\
              {:.1} fps   {frame_ms:.1} ms/frame\n\
              present  avg {:.2} ms   peak {:.2} ms\n\
              path {}   drawables {depth}\n\
@@ -382,6 +386,7 @@ impl StatsOverlay {
 }
 
 static TRACE_PRESENTATION: OnceLock<bool> = OnceLock::new();
+static TRACE_INPUT: OnceLock<bool> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy)]
 struct PresentedTiming {
@@ -424,7 +429,7 @@ impl MetalWindowSink {
                 false,
             )
         };
-        window.setTitle(&NSString::from_str("Asterion"));
+        window.setTitle(&NSString::from_str("Limen"));
         window.setAcceptsMouseMovedEvents(true);
         window.center();
 
@@ -506,6 +511,9 @@ impl MetalWindowSink {
              Control+Option (or Cmd+Escape) to release"
         );
         eprintln!("overlay: Cmd+Shift+P toggles presentation metrics on screen");
+        if std::env::var_os("ASTERION_INPUT_TRACE").is_some() {
+            eprintln!("ASTERION_INPUT_WINDOW:number={}", window.windowNumber());
+        }
 
         Ok(Box::new(Self {
             application,
@@ -904,12 +912,24 @@ impl FrameSink for MetalWindowSink {
             hot_x: frame.hot_x,
             hot_y: frame.hot_y,
         };
+        if std::env::var_os("ASTERION_INPUT_TRACE").is_some() {
+            eprintln!(
+                "ASTERION_INPUT_CURSOR:x={}:y={}:hot_x={}:hot_y={}",
+                frame.x, frame.y, frame.hot_x, frame.hot_y
+            );
+        }
         self.update_cursor_geometry();
         Ok(())
     }
 
     fn move_cursor(&mut self, position: CursorPosition) -> Result<()> {
         self.cursor_position = position;
+        if std::env::var_os("ASTERION_INPUT_TRACE").is_some() {
+            eprintln!(
+                "ASTERION_INPUT_CURSOR:x={}:y={}:hot_x={}:hot_y={}",
+                position.x, position.y, position.hot_x, position.hot_y
+            );
+        }
         self.update_cursor_geometry();
         Ok(())
     }
@@ -930,20 +950,32 @@ impl FrameSink for MetalWindowSink {
         Ok(())
     }
 
-    fn pump_events(&mut self, input: &mut VecDeque<HostInputEvent>) -> Result<bool> {
+    fn pump_events(
+        &mut self,
+        input: &mut VecDeque<HostInputEvent>,
+    ) -> Result<HostPresentationEvent> {
         let expiration = NSDate::dateWithTimeIntervalSinceNow(0.0);
         // SAFETY: Foundation exposes this immutable process-lifetime run-loop
         // mode as an extern static reference.
         let run_loop_mode = unsafe { NSDefaultRunLoopMode };
-        while let Some(event) = self
-            .application
-            .nextEventMatchingMask_untilDate_inMode_dequeue(
-                NSEventMask::Any,
-                Some(&expiration),
-                run_loop_mode,
-                true,
-            )
-        {
+        let started = Instant::now();
+        let mut processed = 0_usize;
+        while processed < MAX_HOST_EVENTS_PER_PUMP && started.elapsed() < HOST_EVENT_PUMP_BUDGET {
+            let Some(event) = self
+                .application
+                .nextEventMatchingMask_untilDate_inMode_dequeue(
+                    NSEventMask::Any,
+                    Some(&expiration),
+                    run_loop_mode,
+                    true,
+                )
+            else {
+                break;
+            };
+            processed += 1;
+            let trace_input =
+                *TRACE_INPUT.get_or_init(|| std::env::var_os("ASTERION_INPUT_TRACE").is_some());
+            trace_received_input(&event, &self.window, trace_input);
             if event.windowNumber() == self.window.windowNumber() {
                 if is_stats_toggle(&event) {
                     self.toggle_stats_overlay();
@@ -971,9 +1003,7 @@ impl FrameSink for MetalWindowSink {
                 // cursor tracking and the guest cursor overlay.  A primary
                 // click captures first, so that click and every subsequent
                 // pointer event still reach the guest.
-                if should_forward_input(&event, self.pointer_captured) {
-                    translate_input_event(&event, input);
-                }
+                forward_input_event(&event, self.pointer_captured, trace_input, input);
                 // Keyboard events delivered to the guest must not also be
                 // dispatched to AppKit. With no native text responder,
                 // AppKit turns each forwarded key-down into the system
@@ -1007,7 +1037,10 @@ impl FrameSink for MetalWindowSink {
             );
         }
         if let Ok(mut timings) = self.presented.lock() {
-            while let Some(timing) = timings.pop_front() {
+            for _ in 0..MAX_PRESENTED_TIMINGS_PER_PUMP {
+                let Some(timing) = timings.pop_front() else {
+                    break;
+                };
                 self.stats.record(&timing);
                 if trace_presentation || timing.frame_number == 1 {
                     eprintln!(
@@ -1022,7 +1055,11 @@ impl FrameSink for MetalWindowSink {
             }
         }
         self.update_stats_overlay();
-        Ok(self.window.isVisible())
+        Ok(if self.window.isVisible() {
+            HostPresentationEvent::Continue
+        } else {
+            HostPresentationEvent::CloseRequested
+        })
     }
 }
 
@@ -1176,6 +1213,51 @@ fn should_forward_event_type(event_type: NSEventType, pointer_captured: bool) ->
     !is_pointer_event_type(event_type) || pointer_captured
 }
 
+fn trace_received_input(event: &NSEvent, window: &NSWindow, enabled: bool) {
+    if enabled && (is_keyboard_event(event) || is_pointer_event_type(event.r#type())) {
+        eprintln!(
+            "ASTERION_INPUT_STAGE:appkit-received:event={:?}:event_window={}:target_window={}:target_key={}",
+            event.r#type(),
+            event.windowNumber(),
+            window.windowNumber(),
+            window.isKeyWindow(),
+        );
+    }
+}
+
+fn forward_input_event(
+    event: &NSEvent,
+    pointer_captured: bool,
+    trace_input: bool,
+    output: &mut VecDeque<HostInputEvent>,
+) {
+    if !should_forward_input(event, pointer_captured) {
+        return;
+    }
+    if trace_input && (is_keyboard_event(event) || is_pointer_event_type(event.r#type())) {
+        if is_keyboard_event(event) {
+            eprintln!(
+                "ASTERION_INPUT_STAGE:appkit-accepted:event={:?}:key_code={}",
+                event.r#type(),
+                event.keyCode(),
+            );
+        } else {
+            eprintln!(
+                "ASTERION_INPUT_STAGE:appkit-accepted:event={:?}",
+                event.r#type(),
+            );
+        }
+    }
+    let before = output.len();
+    translate_input_event(event, output);
+    if trace_input && output.len() > before {
+        eprintln!(
+            "ASTERION_INPUT_STAGE:asterion-translated:events={}",
+            output.len() - before,
+        );
+    }
+}
+
 fn translate_input_event(event: &NSEvent, output: &mut VecDeque<HostInputEvent>) {
     let event_type = event.r#type();
     if event_type == NSEventType::KeyDown || event_type == NSEventType::KeyUp {
@@ -1253,8 +1335,9 @@ impl Drop for MetalWindowSink {
 
 fn mac_modifier_to_linux(key_code: u16) -> Option<(u16, NSEventModifierFlags)> {
     match key_code {
-        54 => Some((126, NSEventModifierFlags::Command)),
-        55 => Some((125, NSEventModifierFlags::Command)),
+        // Match the embedded app's Mac-style copy/paste shortcuts.
+        54 => Some((97, NSEventModifierFlags::Command)),
+        55 => Some((29, NSEventModifierFlags::Command)),
         56 => Some((42, NSEventModifierFlags::Shift)),
         57 => Some((58, NSEventModifierFlags::CapsLock)),
         58 => Some((56, NSEventModifierFlags::Option)),

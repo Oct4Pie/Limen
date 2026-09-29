@@ -13,6 +13,8 @@ use super::{
 };
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
+use super::gpu_sync::{FenceRetirement, FenceRetirementPolicy, FenceRetirementStatus};
+#[cfg(all(target_os = "macos", feature = "venus"))]
 use super::mmio::SharedMemoryRegion;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use crate::virgl::{
@@ -24,6 +26,8 @@ const CONTROL_QUEUE: u16 = 0;
 const CURSOR_QUEUE: u16 = 1;
 const CONTROL_QUEUE_SIZE: u16 = 256;
 const CURSOR_QUEUE_SIZE: u16 = 16;
+const MAX_QUEUE_CHAINS_PER_SERVICE: usize = 64;
+const QUEUE_SERVICE_BUDGET: Duration = Duration::from_millis(2);
 const HEADER_BYTES: usize = 24;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 256 * 1024 * 1024;
@@ -32,6 +36,8 @@ const MAX_BACKING_ENTRIES: usize = 16_384;
 const MAX_BLOB_BYTES: u64 = 1024 * 1024 * 1024;
 const DISPLAY_WIDTH: u32 = 1280;
 const DISPLAY_HEIGHT: u32 = 720;
+const MAX_DISPLAY_DIMENSION: u32 = 16_384;
+const EVENT_DISPLAY: u32 = 1;
 const BYTES_PER_PIXEL: usize = 4;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const BYTES_PER_PIXEL_U32: u32 = 4;
@@ -67,7 +73,7 @@ const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const CMD_SUBMIT_3D: u32 = 0x0207;
 // Presentation fences share the renderer's legacy fence namespace with the
-// guest's own. Guest identifiers start from zero and count up, so Asterion's
+// guest's own. Guest identifiers start from zero and count up, so Limen's
 // are taken from the top of the 31-bit legacy range instead.
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const SCANOUT_FENCE_ID_BASE: u64 = 0x4000_0000;
@@ -217,6 +223,14 @@ pub(crate) struct CursorPosition {
     pub(crate) hot_y: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostPresentationEvent {
+    Continue,
+    Resize { width: u32, height: u32 },
+    ClipboardMode { mode: u8 },
+    CloseRequested,
+}
+
 pub(crate) trait FrameSink {
     fn present_cpu(&mut self, frame: CpuFrame<'_>) -> Result<PresentationReceipt>;
     #[allow(dead_code)]
@@ -225,7 +239,10 @@ pub(crate) trait FrameSink {
     fn move_cursor(&mut self, position: CursorPosition) -> Result<()>;
     fn clear_cursor(&mut self) -> Result<()>;
     fn clear(&mut self) -> Result<()>;
-    fn pump_events(&mut self, input: &mut VecDeque<HostInputEvent>) -> Result<bool>;
+    fn pump_events(
+        &mut self,
+        input: &mut VecDeque<HostInputEvent>,
+    ) -> Result<HostPresentationEvent>;
 }
 
 pub(crate) struct NullFrameSink {
@@ -275,8 +292,11 @@ impl FrameSink for NullFrameSink {
         Ok(())
     }
 
-    fn pump_events(&mut self, _input: &mut VecDeque<HostInputEvent>) -> Result<bool> {
-        Ok(true)
+    fn pump_events(
+        &mut self,
+        _input: &mut VecDeque<HostInputEvent>,
+    ) -> Result<HostPresentationEvent> {
+        Ok(HostPresentationEvent::Continue)
     }
 }
 
@@ -363,6 +383,9 @@ pub(crate) struct GpuDevice {
     display_width: u32,
     display_height: u32,
     frame_sink: Box<dyn FrameSink>,
+    queue_service_pending: [bool; 2],
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pending_renderer_completion: Option<Box<PendingRendererCompletion>>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     blob_scanout: Option<BlobScanout>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -467,6 +490,40 @@ enum BlobScanoutSource {
 
 enum ChainCompletion {
     Immediate(u32),
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    PendingRenderer(Box<PendingRendererCompletion>),
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct PendingClassicPresentation {
+    resource_id: u32,
+    frame: MetalFrame,
+    fence_started_at: Instant,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct DeferredRendererWork {
+    retirement: FenceRetirement,
+    presentation: Option<PendingClassicPresentation>,
+}
+
+#[cfg(not(all(target_os = "macos", feature = "venus")))]
+enum DeferredRendererWork {}
+
+struct CommandExecution {
+    response: Vec<u8>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    deferred_renderer_work: Option<DeferredRendererWork>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct PendingRendererCompletion {
+    head: u16,
+    writable: Vec<Descriptor>,
+    response: Vec<u8>,
+    error_response: Vec<u8>,
+    retirement: FenceRetirement,
+    presentation: Option<PendingClassicPresentation>,
 }
 
 impl GpuDevice {
@@ -487,6 +544,9 @@ impl GpuDevice {
             display_width: DISPLAY_WIDTH,
             display_height: DISPLAY_HEIGHT,
             frame_sink,
+            queue_service_pending: [false; 2],
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            pending_renderer_completion: None,
             #[cfg(all(target_os = "macos", feature = "venus"))]
             blob_scanout: None,
             #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -556,8 +616,14 @@ impl GpuDevice {
     pub(crate) fn pump_host_events(
         &mut self,
         input: &mut VecDeque<HostInputEvent>,
-    ) -> Result<bool> {
-        self.frame_sink.pump_events(input)
+    ) -> Result<HostPresentationEvent> {
+        match self.frame_sink.pump_events(input)? {
+            HostPresentationEvent::Resize { width, height } => {
+                self.set_runtime_display_mode(width, height)?;
+                Ok(HostPresentationEvent::Continue)
+            }
+            event => Ok(event),
+        }
     }
 
     /// Set the initial mode reported before guest boot. Runtime mode changes
@@ -565,6 +631,25 @@ impl GpuDevice {
     pub(crate) fn set_initial_display_mode(&mut self, width: u32, height: u32) {
         self.display_width = width;
         self.display_height = height;
+    }
+
+    fn set_runtime_display_mode(&mut self, width: u32, height: u32) -> Result<()> {
+        if width == 0
+            || height == 0
+            || width > MAX_DISPLAY_DIMENSION
+            || height > MAX_DISPLAY_DIMENSION
+        {
+            bail!("invalid runtime guest display mode {width}x{height}");
+        }
+        if (self.display_width, self.display_height) == (width, height) {
+            return Ok(());
+        }
+        self.display_width = width;
+        self.display_height = height;
+        self.events_read |= EVENT_DISPLAY;
+        self.transport.raise_config_change_interrupt();
+        eprintln!("virtio-gpu display mode changed to {width}x{height}");
+        Ok(())
     }
 
     #[allow(clippy::unnecessary_wraps, clippy::unused_self, unused_variables)]
@@ -612,7 +697,55 @@ impl GpuDevice {
         match self.transport.write(offset, size, value)? {
             MmioAction::None => {}
             MmioAction::Reset => self.reset(memory)?,
-            MmioAction::Notify(queue) => self.process_queue(queue, memory)?,
+            MmioAction::Notify(queue) => {
+                self.mark_queue_for_service(queue)?;
+                self.service_queue(queue, memory)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_queue_for_service(&mut self, queue_index: u16) -> Result<()> {
+        if !matches!(queue_index, CONTROL_QUEUE | CURSOR_QUEUE) {
+            bail!("virtio-gpu queue {queue_index} does not exist");
+        }
+        self.queue_service_pending[usize::from(queue_index)] = true;
+        Ok(())
+    }
+
+    pub(crate) fn has_pending_work(&self) -> bool {
+        self.queue_service_pending.iter().any(|pending| *pending) || {
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            {
+                self.pending_renderer_completion.is_some()
+            }
+            #[cfg(not(all(target_os = "macos", feature = "venus")))]
+            {
+                false
+            }
+        }
+    }
+
+    pub(crate) fn service_pending_work(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.service_renderer_completion(memory)?;
+
+        if self.queue_service_pending[usize::from(CONTROL_QUEUE)] {
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            if self.pending_renderer_completion.is_some() {
+                // Preserve control-queue command/resource ordering until the
+                // guest-visible fence response has actually retired.
+            } else {
+                self.service_queue(CONTROL_QUEUE, memory)?;
+            }
+            #[cfg(not(all(target_os = "macos", feature = "venus")))]
+            self.service_queue(CONTROL_QUEUE, memory)?;
+        }
+        if self.queue_service_pending[usize::from(CURSOR_QUEUE)] {
+            self.service_queue(CURSOR_QUEUE, memory)?;
         }
         Ok(())
     }
@@ -660,6 +793,11 @@ impl GpuDevice {
         self.events_read = 0;
         self.last_frame_checksum = None;
         self.last_presentation_at = None;
+        self.queue_service_pending = [false; 2];
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        {
+            self.pending_renderer_completion = None;
+        }
         #[cfg(all(target_os = "macos", feature = "venus"))]
         self.reset_renderer(memory)?;
         Ok(())
@@ -673,7 +811,7 @@ impl GpuDevice {
         Ok(())
     }
 
-    fn process_queue(
+    fn service_queue(
         &mut self,
         queue_index: u16,
         memory: &mut impl GuestAddressSpace,
@@ -681,15 +819,36 @@ impl GpuDevice {
         if !matches!(queue_index, CONTROL_QUEUE | CURSOR_QUEUE) {
             bail!("virtio-gpu queue {queue_index} does not exist");
         }
-        loop {
+        self.queue_service_pending[usize::from(queue_index)] = true;
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if queue_index == CONTROL_QUEUE && self.pending_renderer_completion.is_some() {
+            return Ok(());
+        }
+
+        let started = Instant::now();
+        for _ in 0..MAX_QUEUE_CHAINS_PER_SERVICE {
+            if started.elapsed() >= QUEUE_SERVICE_BUDGET {
+                return Ok(());
+            }
             let chain = self
                 .transport
                 .queue_mut(queue_index)?
                 .pop_available(memory)?;
-            let Some(chain) = chain else { break };
-            let ChainCompletion::Immediate(written) =
-                self.process_chain(queue_index, memory, &chain)?;
-            self.complete_chain(queue_index, chain.head, written, memory)?;
+            let Some(chain) = chain else {
+                self.queue_service_pending[usize::from(queue_index)] = false;
+                return Ok(());
+            };
+            match self.process_chain(queue_index, memory, &chain)? {
+                ChainCompletion::Immediate(written) => {
+                    self.complete_chain(queue_index, chain.head, written, memory)?;
+                }
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                ChainCompletion::PendingRenderer(pending) => {
+                    debug_assert_eq!(queue_index, CONTROL_QUEUE);
+                    self.pending_renderer_completion = Some(pending);
+                    return Ok(());
+                }
+            }
         }
         Ok(())
     }
@@ -736,28 +895,59 @@ impl GpuDevice {
         }
         let request = read_descriptors(memory, &chain.descriptors[..first_writable])?;
         let writable = &chain.descriptors[first_writable..];
-        let response = self.command(queue_index, memory, &request);
+        let execution = self.command(queue_index, memory, &request);
+        let response = execution.response;
+
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if let Some(deferred) = execution.deferred_renderer_work {
+            let (_, header) = parse_header(&request)?;
+            return Ok(ChainCompletion::PendingRenderer(Box::new(
+                PendingRendererCompletion {
+                    head: chain.head,
+                    writable: writable.to_vec(),
+                    error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+                    response,
+                    retirement: deferred.retirement,
+                    presentation: deferred.presentation,
+                },
+            )));
+        }
 
         // A fenced virtqueue response is the guest-visible completion point.
-        // The callback-backed experiment acknowledged these requests later,
-        // which stretched this WSI smoke past thirty seconds despite every
-        // callback arriving. Keep the completion barrier here: the renderer
-        // remains isolated and any renderer failure is reported to the guest.
+        // Keep the descriptor out of the used ring until the renderer retires
+        // the matching timeline fence, but do not block the VMM coordinator.
         #[cfg(all(target_os = "macos", feature = "venus"))]
-        let response = {
-            let mut response = response;
-            if queue_index == CONTROL_QUEUE
-                && serialized_response_is_success(&response)
-                && let Ok((command, header)) = parse_header(&request)
-                && requires_renderer_fence(command)
-                && header.flags & FLAG_FENCE != 0
-                && let Err(error) = self.finish_renderer_fence(header)
-            {
-                eprintln!("virtio-gpu renderer fence failed: {error:#}");
-                response = response_header(RESP_ERR_UNSPEC, Some(header));
+        if queue_index == CONTROL_QUEUE
+            && serialized_response_is_success(&response)
+            && let Ok((command, header)) = parse_header(&request)
+            && requires_renderer_fence(command)
+            && header.flags & FLAG_FENCE != 0
+        {
+            match self.begin_renderer_fence(header, FenceRetirementPolicy::DeferredGuestResponse) {
+                Ok(retirement) => {
+                    return Ok(ChainCompletion::PendingRenderer(Box::new(
+                        PendingRendererCompletion {
+                            head: chain.head,
+                            writable: writable.to_vec(),
+                            error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+                            response,
+                            retirement,
+                            presentation: None,
+                        },
+                    )));
+                }
+                Err(error) => {
+                    eprintln!("virtio-gpu could not create renderer fence: {error:#}");
+                    let response = response_header(RESP_ERR_UNSPEC, Some(header));
+                    write_descriptors(memory, writable, &response)?;
+                    let written = response
+                        .len()
+                        .try_into()
+                        .context("virtio-gpu response length exceeds u32")?;
+                    return Ok(ChainCompletion::Immediate(written));
+                }
             }
-            response
-        };
+        }
 
         write_descriptors(memory, writable, &response)?;
         let written = response
@@ -772,10 +962,14 @@ impl GpuDevice {
         queue_index: u16,
         memory: &mut impl GuestAddressSpace,
         request: &[u8],
-    ) -> Vec<u8> {
+    ) -> CommandExecution {
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let Ok((command, header)) = parse_header(request) else {
-            return response_header(RESP_ERR_UNSPEC, None);
+            return CommandExecution {
+                response: response_header(RESP_ERR_UNSPEC, None),
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                deferred_renderer_work: None,
+            };
         };
         let trace = *TRACE.get_or_init(|| std::env::var_os("ASTERION_GRAPHICS_TRACE").is_some());
         let started = Instant::now();
@@ -789,10 +983,16 @@ impl GpuDevice {
             );
         }
         #[allow(unused_mut)]
+        let mut deferred_renderer_work = None;
         let response_type = if queue_index == CURSOR_QUEUE {
             CommandResponse::Header(self.cursor_command(command, request))
         } else {
-            self.control_command(command, memory, request)
+            self.control_command_with_deferred(
+                command,
+                memory,
+                request,
+                &mut deferred_renderer_work,
+            )
         };
         if trace {
             eprintln!(
@@ -803,7 +1003,7 @@ impl GpuDevice {
                 response_type.is_success()
             );
         }
-        match response_type {
+        let response = match response_type {
             CommandResponse::Header(kind) => response_header(kind, Some(header)),
             CommandResponse::DisplayInfo => self.display_info_response(header),
             CommandResponse::CapsetInfo {
@@ -814,14 +1014,38 @@ impl GpuDevice {
             CommandResponse::Capset(capset) => capset_response(header, &capset),
             #[cfg(all(target_os = "macos", feature = "venus"))]
             CommandResponse::MapInfo(map_info) => map_info_response(header, map_info),
+        };
+        CommandExecution {
+            response,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            deferred_renderer_work,
         }
     }
 
+    #[cfg(test)]
     fn control_command(
         &mut self,
         command: u32,
         memory: &mut impl GuestAddressSpace,
         request: &[u8],
+    ) -> CommandResponse {
+        let mut deferred_renderer_work = None;
+        let response = self.control_command_with_deferred(
+            command,
+            memory,
+            request,
+            &mut deferred_renderer_work,
+        );
+        debug_assert!(deferred_renderer_work.is_none());
+        response
+    }
+
+    fn control_command_with_deferred(
+        &mut self,
+        command: u32,
+        memory: &mut impl GuestAddressSpace,
+        request: &[u8],
+        deferred_renderer_work: &mut Option<DeferredRendererWork>,
     ) -> CommandResponse {
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if let Some(graphics) = self.graphics.as_ref() {
@@ -838,7 +1062,7 @@ impl GpuDevice {
             CMD_RESOURCE_CREATE_2D => self.create_resource(request),
             CMD_RESOURCE_UNREF => self.unref_resource(memory, request),
             CMD_SET_SCANOUT => self.set_scanout(request),
-            CMD_RESOURCE_FLUSH => self.flush_resource(memory, request),
+            CMD_RESOURCE_FLUSH => self.flush_resource(memory, request, deferred_renderer_work),
             CMD_TRANSFER_TO_HOST_2D => self.transfer_to_host(memory, request),
             CMD_RESOURCE_ATTACH_BACKING => self.attach_backing(memory, request),
             CMD_RESOURCE_DETACH_BACKING => self.detach_backing(request),
@@ -1334,7 +1558,9 @@ impl GpuDevice {
             size,
             &iovecs,
         ) {
-            eprintln!("virtio-gpu could not create accelerated blob {resource_id}: {error:#}");
+            eprintln!(
+                "virtio-gpu could not create accelerated blob {resource_id}: context={context_id}, memory={blob_memory}, flags={blob_flags:#x}, blob_id={blob_id}, bytes={size}, backing_entries={entry_count}: {error:#}"
+            );
             return RESP_ERR_UNSPEC;
         }
         self.graphics
@@ -1705,7 +1931,11 @@ impl GpuDevice {
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    fn finish_renderer_fence(&self, header: ControlHeader) -> Result<()> {
+    fn begin_renderer_fence(
+        &self,
+        header: ControlHeader,
+        policy: FenceRetirementPolicy,
+    ) -> Result<FenceRetirement> {
         let graphics = self
             .graphics
             .as_ref()
@@ -1720,12 +1950,93 @@ impl GpuDevice {
                 header.context_id
             );
         }
-        graphics.renderer.finish_fence(
+        let fence = graphics.renderer.create_fence(
             header.context_id,
             header.ring_index,
             header.fence_id,
             has_explicit_ring,
-        )
+        )?;
+        Ok(FenceRetirement::new(fence, policy))
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn service_renderer_completion(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        let Some(pending) = self.pending_renderer_completion.as_ref() else {
+            return Ok(());
+        };
+        let expected_policy = if pending.presentation.is_some() {
+            FenceRetirementPolicy::PresentationReadiness
+        } else {
+            FenceRetirementPolicy::DeferredGuestResponse
+        };
+        if pending.retirement.policy() != expected_policy {
+            bail!("renderer completion carries a mismatched fence retirement policy");
+        }
+        let graphics = self
+            .graphics
+            .as_ref()
+            .context("accelerated renderer disappeared with a pending fence")?;
+
+        let mut response_failed = match pending.retirement.poll(&graphics.renderer) {
+            Ok(status) if status.permits_new_presentation() => false,
+            Ok(FenceRetirementStatus::Pending) => return Ok(()),
+            Ok(FenceRetirementStatus::TimedOut) => {
+                eprintln!("virtio-gpu renderer fence timed out; returning an error response");
+                true
+            }
+            Ok(FenceRetirementStatus::Complete) => {
+                unreachable!("completed renderer fences permit presentation")
+            }
+            Err(error) => {
+                eprintln!("virtio-gpu renderer fence retirement failed: {error:#}");
+                true
+            }
+        };
+
+        let pending = *self
+            .pending_renderer_completion
+            .take()
+            .expect("pending fence was observed above");
+        if !response_failed && let Some(presentation) = pending.presentation {
+            let waited = presentation.fence_started_at.elapsed();
+            self.record_classic_fence_wait(waited);
+            self.last_frame_checksum = None;
+            match self.frame_sink.present_metal(presentation.frame) {
+                Ok(receipt) => {
+                    self.flush_count = self.flush_count.saturating_add(1);
+                    self.note_presentation();
+                    if receipt.frame_number <= 2 {
+                        eprintln!(
+                            "virtio-gpu presented classic 3D frame {}: resource={}, texture={}x{}, fence_wait_us={}, sink_clock_us={}",
+                            receipt.frame_number,
+                            presentation.resource_id,
+                            presentation.frame.width,
+                            presentation.frame.height,
+                            waited.as_micros(),
+                            receipt.enqueued_after.as_micros()
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!(
+                        "virtio-gpu classic 3D Metal presentation failed resource={}: {error:#}",
+                        presentation.resource_id
+                    );
+                    response_failed = true;
+                }
+            }
+        }
+        let response = if response_failed {
+            &pending.error_response
+        } else {
+            &pending.response
+        };
+        write_descriptors(memory, &pending.writable, response)?;
+        let written = response
+            .len()
+            .try_into()
+            .context("virtio-gpu deferred response length exceeds u32")?;
+        self.complete_chain(CONTROL_QUEUE, pending.head, written, memory)
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -2130,20 +2441,18 @@ impl GpuDevice {
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    /// Blocks until the guest's rendering into the scanout texture has
-    /// actually completed on the GPU.
+    /// Starts a fence that must retire before the scanout texture is sampled.
     ///
     /// `SUBMIT_3D` only makes vrend *issue* the guest's GL calls; they sit in
     /// the renderer's command buffer until something submits them. Sampling
     /// the scanout texture before then reads a half-drawn frame, which shows
     /// up as flat regions with tile-aligned edges — worst under pointer
-    /// motion, when Xorg floods small damage flushes.
+    /// motion, when Xorg floods small damage flushes. The fence is polled by
+    /// the coordinator; this function never waits for GPU completion itself.
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    fn finish_classic_rendering(&mut self) {
-        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-
+    fn begin_classic_rendering_retirement(&mut self) -> Result<Option<FenceRetirement>> {
         let Some(context_id) = self.classic_render_context else {
-            return;
+            return Ok(None);
         };
         let fence_id = self
             .scanout_fence_id
@@ -2151,29 +2460,27 @@ impl GpuDevice {
             .max(SCANOUT_FENCE_ID_BASE);
         self.scanout_fence_id = fence_id;
         let Some(graphics) = self.graphics.as_ref() else {
-            return;
+            return Ok(None);
         };
         if !graphics.contexts.contains(&context_id) {
             self.classic_render_context = None;
-            return;
+            return Ok(None);
         }
-        let started = Instant::now();
-        let result = graphics
+        let fence = graphics
             .renderer
-            .finish_fence(context_id, 0, fence_id, false);
-        let waited = started.elapsed();
-        if let Err(error) = result {
-            eprintln!(
-                "virtio-gpu could not fence classic 3D rendering for context {context_id}: {error:#}"
-            );
-            // A missed fence costs image quality, not correctness of the
-            // guest's own state, so the frame is still presented.
-            self.classic_render_context = None;
-            return;
-        }
+            .create_fence(context_id, 0, fence_id, false)
+            .with_context(|| {
+                format!("could not create classic 3D presentation fence for context {context_id}")
+            })?;
+        Ok(Some(FenceRetirement::new(
+            fence,
+            FenceRetirementPolicy::PresentationReadiness,
+        )))
+    }
 
-        // Every microsecond spent here is a frame that would previously have
-        // been sampled mid-render and presented torn.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn record_classic_fence_wait(&mut self, waited: Duration) {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if waited >= SCANOUT_FENCE_STALL_THRESHOLD {
             self.scanout_fence_stalls = self.scanout_fence_stalls.saturating_add(1);
             self.scanout_fence_stall_us = self
@@ -2193,70 +2500,104 @@ impl GpuDevice {
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    fn flush_classic_resource(&mut self, rectangle: Rectangle, resource_id: u32) -> u32 {
+    fn classic_scanout_frame(
+        &self,
+        rectangle: Rectangle,
+        resource_id: u32,
+        started: Instant,
+    ) -> std::result::Result<Option<MetalFrame>, u32> {
         let Some(scanout) = self
             .scanout
             .filter(|scanout| scanout.resource_id == resource_id)
         else {
             // Off-screen DRI3 pixmaps are flushed routinely. They only need
             // host presentation after KMS selects them as the active scanout.
-            return RESP_OK_NODATA;
+            return Ok(None);
         };
 
-        let (texture, texture_width, texture_height, source_generation) = {
-            let Some(graphics) = self.graphics.as_ref() else {
-                return RESP_ERR_INVALID_RESOURCE_ID;
-            };
-            let Some(resource) = graphics.classic_resources.get(&resource_id) else {
-                return RESP_ERR_INVALID_RESOURCE_ID;
-            };
-            if !resource.rectangle_is_valid(rectangle) {
-                return RESP_ERR_INVALID_PARAMETER;
-            }
-            let Some(handle) = resource.scanout_handle.as_ref() else {
-                eprintln!(
-                    "virtio-gpu classic 3D resource {resource_id} is active without a retained scanout handle"
-                );
-                return RESP_ERR_UNSPEC;
-            };
-            (
-                handle.as_ptr(),
-                resource.width,
-                resource.height,
-                resource.scanout_generation,
-            )
+        let Some(graphics) = self.graphics.as_ref() else {
+            return Err(RESP_ERR_INVALID_RESOURCE_ID);
+        };
+        let Some(resource) = graphics.classic_resources.get(&resource_id) else {
+            return Err(RESP_ERR_INVALID_RESOURCE_ID);
+        };
+        if !resource.rectangle_is_valid(rectangle) {
+            return Err(RESP_ERR_INVALID_PARAMETER);
+        }
+        let Some(handle) = resource.scanout_handle.as_ref() else {
+            eprintln!(
+                "virtio-gpu classic 3D resource {resource_id} is active without a retained scanout handle"
+            );
+            return Err(RESP_ERR_UNSPEC);
         };
 
         let source_right = scanout.rectangle.x.checked_add(scanout.rectangle.width);
         let source_bottom = scanout.rectangle.y.checked_add(scanout.rectangle.height);
-        if source_right.is_none_or(|right| right > texture_width)
-            || source_bottom.is_none_or(|bottom| bottom > texture_height)
+        if source_right.is_none_or(|right| right > resource.width)
+            || source_bottom.is_none_or(|bottom| bottom > resource.height)
         {
             eprintln!(
                 "virtio-gpu classic scanout exceeds native texture: resource={resource_id}, texture={}x{}, source={}x{}+{},{}",
-                texture_width,
-                texture_height,
+                resource.width,
+                resource.height,
                 scanout.rectangle.width,
                 scanout.rectangle.height,
                 scanout.rectangle.x,
                 scanout.rectangle.y
             );
-            return RESP_ERR_INVALID_PARAMETER;
+            return Err(RESP_ERR_INVALID_PARAMETER);
         }
 
-        self.finish_classic_rendering();
-
-        let started = Instant::now();
-        self.last_frame_checksum = None;
-        match self.frame_sink.present_metal(MetalFrame {
-            texture,
-            width: texture_width,
-            height: texture_height,
+        Ok(Some(MetalFrame {
+            texture: handle.as_ptr(),
+            width: resource.width,
+            height: resource.height,
             source: scanout.rectangle.into(),
             flush_received_at: started,
             path: MetalFramePath::ClassicVirgl,
-            source_generation,
-        }) {
+            source_generation: resource.scanout_generation,
+        }))
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn flush_classic_resource(
+        &mut self,
+        rectangle: Rectangle,
+        resource_id: u32,
+        deferred_renderer_work: &mut Option<DeferredRendererWork>,
+    ) -> u32 {
+        let started = Instant::now();
+        let frame = match self.classic_scanout_frame(rectangle, resource_id, started) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return RESP_OK_NODATA,
+            Err(response) => return response,
+        };
+        let texture_width = frame.width;
+        let texture_height = frame.height;
+        match self.begin_classic_rendering_retirement() {
+            Ok(Some(retirement)) => {
+                debug_assert!(deferred_renderer_work.is_none());
+                *deferred_renderer_work = Some(DeferredRendererWork {
+                    retirement,
+                    presentation: Some(PendingClassicPresentation {
+                        resource_id,
+                        frame,
+                        fence_started_at: started,
+                    }),
+                });
+                return RESP_OK_NODATA;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!(
+                    "virtio-gpu refused to present unfinished classic 3D resource {resource_id}: {error:#}"
+                );
+                return RESP_ERR_UNSPEC;
+            }
+        }
+
+        self.last_frame_checksum = None;
+        match self.frame_sink.present_metal(frame) {
             Ok(receipt) => {
                 self.flush_count = self.flush_count.saturating_add(1);
                 self.note_presentation();
@@ -2289,7 +2630,12 @@ impl GpuDevice {
     }
 
     #[allow(unused_variables)]
-    fn flush_resource(&mut self, memory: &impl GuestAddressSpace, request: &[u8]) -> u32 {
+    fn flush_resource(
+        &mut self,
+        memory: &impl GuestAddressSpace,
+        request: &[u8],
+        deferred_renderer_work: &mut Option<DeferredRendererWork>,
+    ) -> u32 {
         let (Some(rectangle), Some(resource_id)) =
             (parse_rectangle(request, 24), get_u32(request, 40))
         else {
@@ -2323,7 +2669,7 @@ impl GpuDevice {
         }
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if self.has_classic_resource(resource_id) {
-            return self.flush_classic_resource(rectangle, resource_id);
+            return self.flush_classic_resource(rectangle, resource_id, deferred_renderer_work);
         }
         let Some(resource) = self.resources.get(&resource_id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
@@ -2811,6 +3157,20 @@ mod tests {
         let response = gpu.display_info_response(header);
         assert_eq!(get_u32(&response, 32), Some(2560));
         assert_eq!(get_u32(&response, 36), Some(1440));
+    }
+
+    #[test]
+    fn runtime_display_mode_sets_display_event_and_config_interrupt() {
+        let mut gpu = GpuDevice::new();
+        gpu.set_runtime_display_mode(1920, 1080).unwrap();
+        let (_, header) = parse_header(&request(CMD_GET_DISPLAY_INFO, 24)).unwrap();
+        let response = gpu.display_info_response(header);
+        assert_eq!(get_u32(&response, 32), Some(1920));
+        assert_eq!(get_u32(&response, 36), Some(1080));
+        assert_eq!(gpu.read(0x100, 4).unwrap(), u64::from(EVENT_DISPLAY));
+        assert!(gpu.interrupt_asserted());
+        gpu.write_config(4, 4, u64::from(EVENT_DISPLAY)).unwrap();
+        assert_eq!(gpu.read(0x100, 4).unwrap(), 0);
     }
 
     #[test]

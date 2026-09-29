@@ -3,8 +3,9 @@ fn main() {
         return;
     }
     println!("cargo:rerun-if-changed=src/xpc_bridge.c");
+    println!("cargo:rerun-if-changed=src/mach_relay.c");
     let mut bridge = cc::Build::new();
-    bridge.file("src/xpc_bridge.c");
+    bridge.files(["src/xpc_bridge.c", "src/mach_relay.c"]);
     bridge.flag("-fblocks");
     bridge.warnings(true);
     bridge.compile("asterion_xpc_bridge");

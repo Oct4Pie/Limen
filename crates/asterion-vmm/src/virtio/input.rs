@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::OnceLock};
 
 use anyhow::{Context, Result, bail};
 
@@ -13,6 +13,7 @@ const CONFIG_SIZE: usize = 136;
 const CFG_ID_NAME: u8 = 0x01;
 const CFG_ID_SERIAL: u8 = 0x02;
 const CFG_ID_DEVIDS: u8 = 0x03;
+const CFG_PROP_BITS: u8 = 0x10;
 const CFG_EV_BITS: u8 = 0x11;
 const CFG_ABS_INFO: u8 = 0x12;
 
@@ -33,10 +34,17 @@ const REL_WHEEL: u16 = 8;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 
+static TRACE_INPUT: OnceLock<bool> = OnceLock::new();
+
+fn trace_input_enabled() -> bool {
+    *TRACE_INPUT.get_or_init(|| std::env::var_os("ASTERION_INPUT_TRACE").is_some())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputKind {
     Keyboard,
     RelativePointer,
+    AbsolutePointer,
     Gamepad,
 }
 
@@ -44,6 +52,8 @@ pub(crate) enum InputKind {
 pub(crate) enum HostInputEvent {
     Key { code: u16, value: i32 },
     PointerMotion { dx: i32, dy: i32 },
+    PointerAbsolute { x: u16, y: u16 },
+    PointerMode { captured: bool },
     PointerButton { button: u8, pressed: bool },
     PointerWheel { value: i32 },
 }
@@ -51,9 +61,10 @@ pub(crate) enum HostInputEvent {
 impl InputKind {
     fn name(self) -> &'static str {
         match self {
-            Self::Keyboard => "Asterion Keyboard",
-            Self::RelativePointer => "Asterion Relative Pointer",
-            Self::Gamepad => "Asterion Gamepad",
+            Self::Keyboard => "Limen Keyboard",
+            Self::RelativePointer => "Limen Relative Pointer",
+            Self::AbsolutePointer => "Limen Absolute Pointer",
+            Self::Gamepad => "Limen Gamepad",
         }
     }
 
@@ -61,6 +72,7 @@ impl InputKind {
         match self {
             Self::Keyboard => 1,
             Self::RelativePointer => 2,
+            Self::AbsolutePointer => 4,
             Self::Gamepad => 3,
         }
     }
@@ -120,6 +132,7 @@ pub(crate) struct InputDevice {
     source: QueuedInputSource,
     pending: VecDeque<InputEvent>,
     scripted: bool,
+    pointer_captured: bool,
 }
 
 impl InputDevice {
@@ -132,6 +145,9 @@ impl InputDevice {
             source: QueuedInputSource::default(),
             pending: VecDeque::new(),
             scripted: false,
+            // The standalone diagnostics window uses relative input. Home
+            // explicitly selects desktop mode as soon as its session attaches.
+            pointer_captured: true,
         }
     }
 
@@ -197,6 +213,16 @@ impl InputDevice {
     ) -> Result<()> {
         let mut queued = false;
         match (self.kind, event) {
+            (_, HostInputEvent::PointerMode { captured }) => {
+                self.pointer_captured = captured;
+            }
+            (InputKind::AbsolutePointer, HostInputEvent::PointerAbsolute { x, y })
+                if x <= 32_767 && y <= 32_767 =>
+            {
+                self.queue_event(InputEvent::new(EV_ABS, ABS_X, i32::from(x)));
+                self.queue_event(InputEvent::new(EV_ABS, ABS_Y, i32::from(y)));
+                queued = true;
+            }
             (InputKind::Keyboard, HostInputEvent::Key { code, value }) if code != 0 => {
                 self.queue_event(InputEvent::new(EV_KEY, code, value));
                 queued = true;
@@ -211,7 +237,10 @@ impl InputDevice {
                     queued = true;
                 }
             }
-            (InputKind::RelativePointer, HostInputEvent::PointerButton { button, pressed }) => {
+            (kind, HostInputEvent::PointerButton { button, pressed })
+                if (kind == InputKind::RelativePointer && self.pointer_captured)
+                    || (kind == InputKind::AbsolutePointer && !self.pointer_captured) =>
+            {
                 let code = match button {
                     0 => BTN_LEFT,
                     1 => BTN_RIGHT,
@@ -221,7 +250,11 @@ impl InputDevice {
                 self.queue_event(InputEvent::new(EV_KEY, code, i32::from(pressed)));
                 queued = true;
             }
-            (InputKind::RelativePointer, HostInputEvent::PointerWheel { value }) if value != 0 => {
+            (kind, HostInputEvent::PointerWheel { value })
+                if value != 0
+                    && ((kind == InputKind::RelativePointer && self.pointer_captured)
+                        || (kind == InputKind::AbsolutePointer && !self.pointer_captured)) =>
+            {
                 self.queue_event(InputEvent::new(EV_REL, REL_WHEEL, value));
                 queued = true;
             }
@@ -229,6 +262,12 @@ impl InputDevice {
         }
         if queued {
             self.queue_event(InputEvent::new(EV_SYN, SYN_REPORT, 0));
+            if trace_input_enabled() {
+                eprintln!(
+                    "ASTERION_INPUT_STAGE:virtio-input-queued:device={}:event={event:?}",
+                    self.kind.name(),
+                );
+            }
             self.flush_events(memory)?;
         }
         Ok(())
@@ -250,6 +289,10 @@ impl InputDevice {
                 8
             }
             CFG_EV_BITS => event_bitmap(self.kind, self.config_subsel, payload),
+            CFG_PROP_BITS if self.kind == InputKind::AbsolutePointer => {
+                payload[0] = 1; // INPUT_PROP_POINTER, not a touchscreen.
+                1
+            }
             CFG_ABS_INFO => abs_info(self.kind, self.config_subsel, payload),
             _ => 0,
         };
@@ -293,6 +336,15 @@ impl InputDevice {
                 .transport
                 .queue_mut(EVENT_QUEUE)?
                 .add_used(memory, chain.head, 8)?;
+            if trace_input_enabled() {
+                eprintln!(
+                    "ASTERION_INPUT_STAGE:virtio-input-delivered:device={}:type={}:code={}:value={}",
+                    self.kind.name(),
+                    event.event_type,
+                    event.code,
+                    event.value,
+                );
+            }
             if notify {
                 self.transport.raise_used_interrupt();
             }
@@ -344,10 +396,13 @@ fn event_bitmap(kind: InputKind, event_type: u8, target: &mut [u8]) -> usize {
 
     let codes: &[u16] = match (kind, u16::from(event_type)) {
         (_, EV_SYN) => &[SYN_REPORT],
-        (InputKind::RelativePointer, EV_KEY) => &[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE],
+        (InputKind::RelativePointer | InputKind::AbsolutePointer, EV_KEY) => {
+            &[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE]
+        }
         (InputKind::RelativePointer, EV_REL) => &[REL_X, REL_Y, REL_WHEEL],
+        (InputKind::AbsolutePointer, EV_REL) => &[REL_WHEEL],
+        (InputKind::AbsolutePointer | InputKind::Gamepad, EV_ABS) => &[ABS_X, ABS_Y],
         (InputKind::Gamepad, EV_KEY) => &[BTN_SOUTH, BTN_EAST],
-        (InputKind::Gamepad, EV_ABS) => &[ABS_X, ABS_Y],
         _ => &[],
     };
     for code in codes {
@@ -364,6 +419,11 @@ fn event_bitmap(kind: InputKind, event_type: u8, target: &mut [u8]) -> usize {
 }
 
 fn abs_info(kind: InputKind, axis: u8, target: &mut [u8]) -> usize {
+    if kind == InputKind::AbsolutePointer && matches!(u16::from(axis), ABS_X | ABS_Y) {
+        target[..20].fill(0);
+        target[4..8].copy_from_slice(&32_767_i32.to_le_bytes());
+        return 20;
+    }
     if kind != InputKind::Gamepad || !matches!(u16::from(axis), ABS_X | ABS_Y) {
         return 0;
     }
@@ -424,6 +484,10 @@ fn scripted_events(kind: InputKind) -> Vec<InputEvent> {
             InputEvent::new(EV_KEY, BTN_SOUTH, 1),
             InputEvent::new(EV_SYN, SYN_REPORT, 0),
             InputEvent::new(EV_KEY, BTN_SOUTH, 0),
+        ],
+        InputKind::AbsolutePointer => vec![
+            InputEvent::new(EV_ABS, ABS_X, 16_384),
+            InputEvent::new(EV_ABS, ABS_Y, 16_384),
         ],
     };
     events.push(InputEvent::new(EV_SYN, SYN_REPORT, 0));
@@ -489,5 +553,76 @@ mod tests {
             i32::from_le_bytes(config[12..16].try_into().unwrap()),
             32_767
         );
+    }
+
+    #[test]
+    fn desktop_pointer_advertises_pointer_property_and_normalized_axes() {
+        let mut device = InputDevice::new(InputKind::AbsolutePointer);
+        device.config_select = CFG_PROP_BITS;
+        assert_eq!(device.config()[8] & 1, 1);
+        device.config_select = CFG_ABS_INFO;
+        for axis in [ABS_X, ABS_Y] {
+            device.config_subsel = u8::try_from(axis).unwrap();
+            let config = device.config();
+            assert_eq!(config[2], 20);
+            assert_eq!(i32::from_le_bytes(config[8..12].try_into().unwrap()), 0);
+            assert_eq!(
+                i32::from_le_bytes(config[12..16].try_into().unwrap()),
+                32767
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_positions_reach_both_screen_edges_without_relative_motion() {
+        let mut device = InputDevice::new(InputKind::AbsolutePointer);
+        let mut memory = NoAccessMemory;
+        device
+            .inject_host_event(HostInputEvent::PointerMode { captured: false }, &mut memory)
+            .unwrap();
+        for (x, y) in [(0, 0), (32767, 32767)] {
+            device
+                .inject_host_event(HostInputEvent::PointerAbsolute { x, y }, &mut memory)
+                .unwrap();
+        }
+        let events: Vec<_> = device
+            .pending
+            .iter()
+            .map(|e| (e.event_type, e.code, e.value))
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                (EV_ABS, ABS_X, 0),
+                (EV_ABS, ABS_Y, 0),
+                (EV_SYN, SYN_REPORT, 0),
+                (EV_ABS, ABS_X, 32767),
+                (EV_ABS, ABS_Y, 32767),
+                (EV_SYN, SYN_REPORT, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn capture_routes_clicks_to_exactly_one_pointer_device() {
+        for captured in [false, true] {
+            for kind in [InputKind::RelativePointer, InputKind::AbsolutePointer] {
+                let mut device = InputDevice::new(kind);
+                let mut memory = NoAccessMemory;
+                device
+                    .inject_host_event(HostInputEvent::PointerMode { captured }, &mut memory)
+                    .unwrap();
+                for pressed in [true, false] {
+                    device
+                        .inject_host_event(
+                            HostInputEvent::PointerButton { button: 0, pressed },
+                            &mut memory,
+                        )
+                        .unwrap();
+                }
+                let active = captured == (kind == InputKind::RelativePointer);
+                assert_eq!(device.pending.len(), if active { 4 } else { 0 });
+            }
+        }
     }
 }

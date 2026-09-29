@@ -5,7 +5,6 @@ use std::{
     ffi::c_void,
     ptr,
     sync::{Mutex, OnceLock},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -472,6 +471,14 @@ enum RendererFenceTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RendererFence {
     target: RendererFenceTarget,
+    deadline: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RendererFenceStatus {
+    Pending,
+    Complete,
+    TimedOut,
 }
 
 #[derive(Default)]
@@ -1132,15 +1139,18 @@ impl VirglRenderer {
             }
         }
 
-        Ok(RendererFence { target })
+        Ok(RendererFence {
+            target,
+            deadline: Instant::now() + FENCE_TIMEOUT,
+        })
     }
 
-    pub(crate) fn poll_fences(&self) {
+    fn poll_fences(&self) {
         // SAFETY: Poll is serialized by the VMM coordinator thread.
         unsafe { virgl_renderer_poll() };
     }
 
-    pub(crate) fn fence_completed(&self, fence: RendererFence) -> Result<bool> {
+    fn fence_completed(&self, fence: RendererFence) -> Result<bool> {
         match fence.target {
             RendererFenceTarget::Legacy { fence_id } => {
                 remove_legacy_fence(&self.callback_state.legacy_fences, fence_id)
@@ -1156,25 +1166,29 @@ impl VirglRenderer {
         }
     }
 
-    pub(crate) fn finish_fence(
-        &self,
-        context_id: u32,
-        ring_index: u8,
-        fence_id: u64,
-        has_explicit_ring: bool,
-    ) -> Result<()> {
-        let fence = self.create_fence(context_id, ring_index, fence_id, has_explicit_ring)?;
-        let deadline = Instant::now() + FENCE_TIMEOUT;
-        loop {
-            self.poll_fences();
-            if self.fence_completed(fence)? {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                bail!("renderer fence {fence_id} timed out after five seconds");
-            }
-            thread::yield_now();
+    pub(crate) fn poll_fence(&self, fence: RendererFence) -> Result<RendererFenceStatus> {
+        self.poll_fences();
+        if self.fence_completed(fence)? {
+            return Ok(RendererFenceStatus::Complete);
         }
+        if Instant::now() < fence.deadline {
+            return Ok(RendererFenceStatus::Pending);
+        }
+
+        if let RendererFenceTarget::Context {
+            context_id,
+            ring_index,
+            fence_id,
+        } = fence.target
+        {
+            unregister_context_fence(
+                &self.callback_state.context_fences,
+                context_id,
+                ring_index,
+                fence_id,
+            )?;
+        }
+        Ok(RendererFenceStatus::TimedOut)
     }
 
     pub(crate) fn reset(&self) {

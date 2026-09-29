@@ -19,7 +19,7 @@ use std::{
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use asterion_core::DisplayPreferences;
+use asterion_core::{ClipboardSharing, DisplayPreferences};
 use asterion_protocol::{
     AgentFeature, FrameDecoder, Message, PROTOCOL_VERSION, Request, RequestCommand, Response,
     ResponseBody, ResponsePayload, encode_message,
@@ -27,6 +27,8 @@ use asterion_protocol::{
 
 use crate::{
     ControlMode, DirectBootRequest,
+    clipboard::{HostClipboard, PasteboardChange},
+    embedded_presentation::EmbeddedPresentationSink,
     machine::{
         self, DTB_START, DeviceTree, GICD_START, GICR_START, INITRD_START, RAM_START, UART_SIZE,
         UART_START, VIRTIO_BLOCK_SIZE, VIRTIO_BLOCK_SPI_OFFSET, VIRTIO_BLOCK_START,
@@ -36,9 +38,10 @@ use crate::{
         VIRTIO_SOUND_SIZE, VIRTIO_SOUND_SPI_OFFSET, VIRTIO_SOUND_START,
     },
     presentation::MetalWindowSink,
+    shutdown::ShutdownCoordinator,
     virtio::{
-        BlockDevice, ConsoleDevice, GpuDevice, GuestAddressSpace, HostInputEvent, InputDevice,
-        InputKind, NetDevice, SoundDevice,
+        BlockDevice, ConsoleDevice, GpuDevice, GuestAddressSpace, HostInputEvent,
+        HostPresentationEvent, InputDevice, InputKind, NetDevice, SoundDevice,
     },
 };
 
@@ -68,7 +71,14 @@ const PSTATE_EL1H_DAIF_MASKED: u64 = 0x3c5;
 const ESR_EC_HVC_AARCH64: u64 = 0x16;
 const CONTROL_READY_MARKER: &[u8] = b"ASTERION_CONTROL_READY";
 const INPUT_READY_MARKER: &[u8] = b"ASTERION_INPUT_READY";
-const GRAPHICS_FAILURE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
+const SHUTDOWN_ESCALATION_TIMEOUT: Duration = Duration::from_secs(15);
+const COORDINATOR_WAKE_INTERVAL: Duration = Duration::from_millis(8);
+const GPU_PENDING_WORK_WAKE_MIN: Duration = Duration::from_micros(100);
+const GPU_PENDING_WORK_WAKE_MAX: Duration = Duration::from_millis(2);
+// Do not make libslirp inherit the graphics completion spin-up cadence. Guest
+// TX is handled synchronously by the virtio queue; this bounds only unsolicited
+// host->guest socket polling while the GPU coordinator is waking frequently.
+const NETWORK_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const MAX_PRESENTATION_STALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const SIGTERM: i32 = 15;
 const SIGNAL_ERROR: usize = usize::MAX;
@@ -299,6 +309,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
             InputDevice::new(InputKind::Keyboard),
             InputDevice::new(InputKind::RelativePointer),
             InputDevice::new(InputKind::Gamepad),
+            InputDevice::new(InputKind::AbsolutePointer),
         ]
     });
     let mut network = if request.internet {
@@ -306,8 +317,8 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     } else {
         request.network.then(NetDevice::deterministic)
     };
-    let mut sound = request.audio.then(SoundDevice::deterministic);
-    let mut control = DirectControl::new(request.control);
+    let mut sound = request.audio.then(SoundDevice::host_output);
+    let mut control = DirectControl::new(request.control, request.clipboard);
     if request.control == ControlMode::Enabled {
         install_graceful_stop_signal_handler()?;
     }
@@ -379,7 +390,20 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
 }
 
 fn create_gpu(graphics: bool, display: Option<&DisplayPreferences>) -> Result<GpuDevice> {
-    let frame_sink = display.map(MetalWindowSink::create).transpose()?;
+    let frame_sink = display
+        .map(|display| {
+            if let Some(session_id) = std::env::var_os("ASTERION_PRESENTATION_SESSION") {
+                let session_id = session_id
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("ASTERION_PRESENTATION_SESSION is not UTF-8"))?;
+                let configuration_id = std::env::var("ASTERION_PRESENTATION_CONFIGURATION")
+                    .context("embedded presentation is missing its configuration identity")?;
+                EmbeddedPresentationSink::create(display, session_id, configuration_id)
+            } else {
+                MetalWindowSink::create(display)
+            }
+        })
+        .transpose()?;
     let mut gpu = if graphics {
         #[cfg(feature = "venus")]
         {
@@ -622,23 +646,70 @@ impl ControlPolicy {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // Negotiated optional agent features and one-time log suppression.
 struct DirectControl {
     policy: ControlPolicy,
     stage: ControlStage,
     decoder: FrameDecoder,
     library_requested: bool,
     supports_steam_library: bool,
+    supports_clipboard: bool,
+    clipboard_mode: ClipboardSharing,
+    clipboard: Option<HostClipboard>,
+    clipboard_pending: Option<ClipboardPending>,
+    clipboard_drop_pending_response: bool,
+    clipboard_next_id: u64,
+    clipboard_last_poll: Instant,
+    clipboard_last_guest_text: Option<String>,
+    clipboard_last_mac_text: Option<String>,
+    clipboard_retry_mac_text: Option<String>,
+    clipboard_error_logged: bool,
+}
+
+enum ClipboardPending {
+    Get { id: u64 },
+    Set { id: u64, text: String },
 }
 
 impl DirectControl {
-    fn new(mode: ControlMode) -> Option<Self> {
+    fn new(mode: ControlMode, clipboard_mode: ClipboardSharing) -> Option<Self> {
         (mode != ControlMode::Disabled).then_some(Self {
             policy: ControlPolicy::from_mode(mode),
             stage: ControlStage::WaitingForPort,
             decoder: FrameDecoder::new(),
             library_requested: false,
             supports_steam_library: false,
+            supports_clipboard: false,
+            clipboard_mode,
+            clipboard: (clipboard_mode != ClipboardSharing::Off).then(HostClipboard::new),
+            clipboard_pending: None,
+            clipboard_drop_pending_response: false,
+            clipboard_next_id: 100,
+            clipboard_last_poll: Instant::now(),
+            clipboard_last_guest_text: None,
+            clipboard_last_mac_text: None,
+            clipboard_retry_mac_text: None,
+            clipboard_error_logged: false,
         })
+    }
+
+    fn set_clipboard_mode(&mut self, mode: ClipboardSharing) {
+        if self.clipboard_mode == mode {
+            return;
+        }
+        // Changing direction starts a fresh baseline on both sides. A request
+        // already sent to the guest may finish, but its response must not
+        // publish clipboard text after the player revokes that direction.
+        self.clipboard_drop_pending_response = self.clipboard_pending.is_some();
+        self.clipboard_mode = mode;
+        self.clipboard = (mode != ClipboardSharing::Off).then(HostClipboard::new);
+        self.clipboard_last_guest_text = None;
+        self.clipboard_last_mac_text = None;
+        self.clipboard_retry_mac_text = None;
+        self.clipboard_error_logged = false;
+        self.clipboard_last_poll = Instant::now()
+            .checked_sub(Duration::from_millis(400))
+            .unwrap_or_else(Instant::now);
     }
 
     fn poll(
@@ -676,6 +747,7 @@ impl DirectControl {
             };
             self.handle_response(console, memory, &response)?;
         }
+        self.poll_clipboard(console, memory)?;
         Ok(self.stage == ControlStage::Complete)
     }
 
@@ -685,6 +757,9 @@ impl DirectControl {
         memory: &mut impl GuestAddressSpace,
         response: &Response,
     ) -> Result<()> {
+        if self.handle_clipboard_response(response)? {
+            return Ok(());
+        }
         let expected_id = match self.stage {
             ControlStage::AwaitHello => 1,
             ControlStage::AwaitCapabilities => 2,
@@ -741,7 +816,7 @@ impl DirectControl {
             (_, ResponseBody::Error { error }) => {
                 bail!("guest control error {}: {}", error.code, error.message)
             }
-            (stage, body) => bail!("unexpected control response in {stage:?}: {body:?}"),
+            (stage, _) => bail!("unexpected control response in {stage:?}"),
         }
         Ok(())
     }
@@ -759,6 +834,7 @@ impl DirectControl {
         }
         eprintln!("direct control connected: protocol {protocol_version}, agent {agent_version}");
         self.supports_steam_library = features.contains(&AgentFeature::SteamLibrary);
+        self.supports_clipboard = features.contains(&AgentFeature::ClipboardText);
         queue_message(
             console,
             memory,
@@ -858,6 +934,127 @@ impl DirectControl {
         Ok(())
     }
 
+    fn poll_clipboard(
+        &mut self,
+        console: &mut ConsoleDevice,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        const POLL_INTERVAL: Duration = Duration::from_millis(400);
+        const MAX_TEXT_BYTES: usize = 64 * 1024;
+        if self.stage != ControlStage::Complete
+            || self.clipboard_mode == ClipboardSharing::Off
+            || !self.supports_clipboard
+            || self.clipboard_pending.is_some()
+            || self.clipboard_last_poll.elapsed() < POLL_INTERVAL
+        {
+            return Ok(());
+        }
+        self.clipboard_last_poll = Instant::now();
+        let id = self.clipboard_next_id;
+        self.clipboard_next_id = self.clipboard_next_id.wrapping_add(1);
+        if self.clipboard_mode.allows_mac_to_linux() {
+            let changed = self.clipboard.as_mut().map_or(PasteboardChange::Unchanged, HostClipboard::changed_text);
+            let text = match changed {
+                PasteboardChange::Text(text) => {
+                    self.clipboard_retry_mac_text = None;
+                    Some(text)
+                }
+                PasteboardChange::NonText => {
+                    self.clipboard_retry_mac_text = None;
+                    None
+                }
+                PasteboardChange::Unchanged => self.clipboard_retry_mac_text.take(),
+            };
+            if let Some(text) = text {
+                if text.len() <= MAX_TEXT_BYTES {
+                    queue_message(
+                        console,
+                        memory,
+                        &Message::Request(Request {
+                            id,
+                            command: RequestCommand::SetClipboardText { text: text.clone() },
+                        }),
+                    )?;
+                    self.clipboard_pending = Some(ClipboardPending::Set { id, text });
+                } else {
+                    eprintln!("clipboard text exceeded 64 KiB; skipped Mac to Linux transfer");
+                }
+                return Ok(());
+            }
+        }
+        if self.clipboard_mode.allows_linux_to_mac() {
+            queue_message(
+                console,
+                memory,
+                &Message::Request(Request {
+                    id,
+                    command: RequestCommand::GetClipboardText,
+                }),
+            )?;
+            self.clipboard_pending = Some(ClipboardPending::Get { id });
+        }
+        Ok(())
+    }
+
+    fn handle_clipboard_response(&mut self, response: &Response) -> Result<bool> {
+        let Some(pending) = self.clipboard_pending.as_ref() else {
+            return Ok(false);
+        };
+        let expected_id = match pending {
+            ClipboardPending::Get { id } | ClipboardPending::Set { id, .. } => *id,
+        };
+        if response.id != expected_id {
+            return Ok(false);
+        }
+        let pending = self.clipboard_pending.take().expect("matched clipboard request");
+        if self.clipboard_drop_pending_response {
+            self.clipboard_drop_pending_response = false;
+            return Ok(true);
+        }
+        match (pending, &response.body) {
+            (ClipboardPending::Set { text, .. }, ResponseBody::Success { payload: ResponsePayload::ClipboardTextSet }) => {
+                self.clipboard_last_guest_text = Some(text.clone());
+                self.clipboard_last_mac_text = Some(text);
+                self.clipboard_error_logged = false;
+            }
+            (ClipboardPending::Get { .. }, ResponseBody::Success { payload: ResponsePayload::ClipboardText { text } }) => {
+                self.clipboard_error_logged = false;
+                let first_read = self.clipboard_last_guest_text.is_none();
+                let changed = self.clipboard_last_guest_text.as_ref() != Some(text);
+                if text.len() > 64 * 1024 {
+                    if changed {
+                        eprintln!("clipboard text exceeded 64 KiB; skipped Linux to Mac transfer");
+                    }
+                } else if !first_read
+                    && (changed || self.clipboard_last_mac_text.as_ref() != Some(text))
+                    && let Some(clipboard) = self.clipboard.as_mut()
+                {
+                    if clipboard.set_text(text) {
+                        self.clipboard_last_mac_text = Some(text.clone());
+                    } else {
+                        eprintln!("could not update Mac text clipboard");
+                    }
+                }
+                self.clipboard_last_guest_text = Some(text.clone());
+            }
+            (ClipboardPending::Set { text, .. }, ResponseBody::Error { error }) => {
+                if !self.clipboard_error_logged {
+                    eprintln!("guest clipboard write unavailable: {}", error.code);
+                    self.clipboard_error_logged = true;
+                }
+                self.clipboard_retry_mac_text = Some(text);
+            }
+            (ClipboardPending::Get { .. }, ResponseBody::Error { error }) => {
+                if !self.clipboard_error_logged {
+                    eprintln!("guest clipboard read unavailable: {}", error.code);
+                    self.clipboard_error_logged = true;
+                }
+            }
+            _ => bail!("unexpected clipboard response type"),
+        }
+        Ok(true)
+    }
+
     fn shutdown_accepted(&self) -> bool {
         self.stage == ControlStage::WaitingForPoweroff
     }
@@ -871,7 +1068,7 @@ impl DirectControl {
         console: &mut ConsoleDevice,
         memory: &mut impl GuestAddressSpace,
     ) -> Result<bool> {
-        if self.stage != ControlStage::Complete {
+        if self.stage != ControlStage::Complete || self.clipboard_pending.is_some() {
             return Ok(false);
         }
         queue_message(
@@ -981,7 +1178,7 @@ fn run_vcpus(
     block: &mut Option<BlockDevice>,
     console: &mut Option<ConsoleDevice>,
     gpu: &mut Option<GpuDevice>,
-    inputs: &mut Option<[InputDevice; 3]>,
+    inputs: &mut Option<[InputDevice; 4]>,
     network: &mut Option<NetDevice>,
     sound: &mut Option<SoundDevice>,
     control: &mut Option<DirectControl>,
@@ -1062,47 +1259,103 @@ fn run_vcpus(
             let mut completion = None;
             let mut inputs_injected = false;
             let mut host_input = VecDeque::<HostInputEvent>::new();
-            let mut guest_shutdown_requested = false;
-            // A dead renderer must still leave the guest a chance to flush and
-            // power off. Keep the original graphics failure as the terminal
-            // outcome, but do not tear down its virtual block device beneath
-            // a live prefix the instant the worker reports it.
-            let mut graphics_failure = None::<String>;
-            let mut graphics_shutdown_deadline = None::<Instant>;
+            // Every host-originated stop, including renderer/presentation
+            // failure, flows through this coordinator. A dead renderer still
+            // leaves the guest a bounded chance to flush and power off.
+            let mut shutdown = ShutdownCoordinator::new(SHUTDOWN_ESCALATION_TIMEOUT);
+            let mut gpu_pending_wake = GPU_PENDING_WORK_WAKE_MIN;
+            let mut last_network_poll = Instant::now()
+                .checked_sub(NETWORK_POLL_INTERVAL)
+                .unwrap_or_else(Instant::now);
 
             while completion.is_none() {
-                guest_shutdown_requested |= GRACEFUL_STOP_REQUESTED.swap(false, Ordering::AcqRel);
-                let event = if display || network.is_some() || gpu.is_some() {
-                    match event_receiver.recv_timeout(Duration::from_millis(8)) {
-                        Ok(event) => Some(event),
-                        Err(RecvTimeoutError::Timeout) => None,
-                        Err(RecvTimeoutError::Disconnected) => {
-                            bail!("all vCPU workers stopped")
-                        }
-                    }
+                if GRACEFUL_STOP_REQUESTED.swap(false, Ordering::AcqRel)
+                    && shutdown.request_host_shutdown(Instant::now())
+                {
+                    eprintln!("host requested controlled guest shutdown");
+                }
+                if let Some(gpu) = gpu.as_mut() {
+                    gpu.service_pending_work(memory)?;
+                }
+                let wake_interval = if gpu.as_ref().is_some_and(GpuDevice::has_pending_work) {
+                    let interval = gpu_pending_wake;
+                    gpu_pending_wake = gpu_pending_wake
+                        .saturating_mul(2)
+                        .min(GPU_PENDING_WORK_WAKE_MAX);
+                    interval
                 } else {
-                    Some(event_receiver.recv().context("all vCPU workers stopped")?)
+                    gpu_pending_wake = GPU_PENDING_WORK_WAKE_MIN;
+                    COORDINATOR_WAKE_INTERVAL
+                };
+                let event = match event_receiver.recv_timeout(wake_interval) {
+                    Ok(event) => Some(event),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        bail!("all vCPU workers stopped")
+                    }
                 };
                 if let Some(gpu) = gpu.as_mut() {
-                    if display && !gpu.pump_host_events(&mut host_input)? {
-                        completion = Some("display window closed");
-                        continue;
+                    if display && shutdown.should_pump_presentation() {
+                        match gpu.pump_host_events(&mut host_input) {
+                            Ok(HostPresentationEvent::Continue) => {}
+                            Ok(HostPresentationEvent::Resize { .. }) => {
+                                unreachable!("GpuDevice consumes host resize events internally")
+                            }
+                            Ok(HostPresentationEvent::ClipboardMode { mode }) => {
+                                let mode = match mode {
+                                    0 => ClipboardSharing::Off,
+                                    1 => ClipboardSharing::MacToLinux,
+                                    2 => ClipboardSharing::LinuxToMac,
+                                    3 => ClipboardSharing::Bidirectional,
+                                    _ => bail!("presentation broker sent an invalid clipboard direction"),
+                                };
+                                control
+                                    .as_mut()
+                                    .context("clipboard change requires guest control")?
+                                    .set_clipboard_mode(mode);
+                            }
+                            Ok(HostPresentationEvent::CloseRequested) => {
+                                if control.is_none() || console.is_none() {
+                                    bail!(
+                                        "display window closed without an active guest shutdown control path"
+                                    );
+                                }
+                                if shutdown.request_window_close(Instant::now()) {
+                                    eprintln!(
+                                        "display window closed; requesting controlled guest shutdown"
+                                    );
+                                }
+                            }
+                            Err(error) => {
+                                if control.is_none() || console.is_none() {
+                                    return Err(error)
+                                        .context("host presentation event processing failed");
+                                }
+                                let error =
+                                    format!("host presentation event processing failed: {error:#}");
+                                if shutdown.request_graphics_failure(error.clone(), Instant::now())
+                                {
+                                    eprintln!(
+                                        "graphics session failed; requesting controlled guest shutdown: {error}"
+                                    );
+                                }
+                            }
+                        }
                     }
-                    if graphics_failure.is_none()
+                    if shutdown.terminal_failure().is_none()
                         && let Err(error) = gpu.check_graphics_health()
                     {
                         if control.is_none() || console.is_none() {
                             return Err(error).context("accelerated graphics session failed");
                         }
                         let error = format!("{error:#}");
-                        eprintln!(
-                            "accelerated graphics session failed; requesting controlled guest shutdown: {error}"
-                        );
-                        graphics_failure = Some(error);
-                        graphics_shutdown_deadline =
-                            Some(Instant::now() + GRAPHICS_FAILURE_SHUTDOWN_TIMEOUT);
+                        if shutdown.request_graphics_failure(error.clone(), Instant::now()) {
+                            eprintln!(
+                                "accelerated graphics session failed; requesting controlled guest shutdown: {error}"
+                            );
+                        }
                     }
-                    if graphics_failure.is_none()
+                    if shutdown.terminal_failure().is_none()
                         && let Some(timeout) = presentation_stall_timeout
                         && let Some(idle) = gpu.presentation_idle_for(Instant::now())
                         && idle >= timeout
@@ -1114,19 +1367,11 @@ fn run_vcpus(
                         eprintln!(
                             "graphics session failed; requesting controlled guest shutdown: {error}"
                         );
-                        graphics_failure = Some(error);
-                        graphics_shutdown_deadline =
-                            Some(Instant::now() + GRAPHICS_FAILURE_SHUTDOWN_TIMEOUT);
+                        shutdown.request_graphics_failure(error, Instant::now());
                     }
                 }
-                if graphics_shutdown_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                    bail!(
-                        "graphics session failed and the guest did not power off within {} seconds: {}",
-                        GRAPHICS_FAILURE_SHUTDOWN_TIMEOUT.as_secs(),
-                        graphics_failure
-                            .as_deref()
-                            .unwrap_or("unknown renderer failure"),
-                    );
+                if let Some(error) = shutdown.escalation_error(Instant::now()) {
+                    bail!("{error}");
                 }
                 if let Some(inputs) = inputs.as_mut() {
                     while let Some(host_event) = host_input.pop_front() {
@@ -1141,7 +1386,11 @@ fn run_vcpus(
                     host_input.clear();
                 }
                 if let Some(network) = network.as_mut() {
-                    network.pump_backend(memory)?;
+                    let now = Instant::now();
+                    if now.duration_since(last_network_poll) >= NETWORK_POLL_INTERVAL {
+                        network.pump_backend(memory)?;
+                        last_network_poll = now;
+                    }
                     set_net_irq(network.interrupt_asserted())?;
                 }
                 if completion.is_none()
@@ -1149,83 +1398,93 @@ fn run_vcpus(
                 {
                     let probe_completed =
                         control.poll(console, memory, serial.contains(CONTROL_READY_MARKER))?;
-                    if (guest_shutdown_requested || graphics_failure.is_some())
+                    if shutdown.guest_shutdown_pending()
                         && control.request_shutdown(console, memory)?
                     {
-                        guest_shutdown_requested = false;
-                        if graphics_failure.is_some() {
+                        shutdown.guest_shutdown_accepted();
+                        if shutdown.terminal_failure().is_some() {
                             eprintln!(
                                 "graphics session failure shutdown request accepted by guest control channel"
                             );
+                        } else {
+                            eprintln!("controlled guest shutdown request accepted");
                         }
                     }
+                    // Host control messages become guest-visible through a
+                    // virtio-console receive used-ring entry. Publish that
+                    // transport interrupt to the GIC before resuming another
+                    // vCPU exit, rather than waiting for the loop epilogue.
+                    set_console_irq(console.interrupt_asserted())?;
                     if probe_completed && control.completes_boot_after_probe() {
                         completion = Some("control protocol capability probe completed");
                     }
                 }
-                let Some(event) = event else {
-                    continue;
-                };
-                match event {
-                    CpuEvent::Ready { index, .. } => {
-                        bail!("duplicate ready event from vCPU {index}")
-                    }
-                    CpuEvent::Failed { index, error } => bail!("vCPU {index} failed: {error}"),
-                    CpuEvent::Exit {
-                        index,
-                        kind:
-                            CpuExitKind::Hvc {
+                if let Some(event) = event {
+                    match event {
+                        CpuEvent::Ready { index, .. } => {
+                            bail!("duplicate ready event from vCPU {index}")
+                        }
+                        CpuEvent::Failed { index, error } => bail!("vCPU {index} failed: {error}"),
+                        CpuEvent::Exit {
+                            index,
+                            kind:
+                                CpuExitKind::Hvc {
+                                    function,
+                                    arguments,
+                                },
+                        } => {
+                            if accepts_workload_poweroff(
+                                function,
+                                wait_for_poweroff,
+                                serial.goal_reached,
+                            ) {
+                                completion = Some("workload completed and guest powered off");
+                                shutdown.guest_powered_off();
+                                continue;
+                            }
+                            completion = handle_psci(
+                                index,
                                 function,
                                 arguments,
-                            },
-                    } => {
-                        if accepts_workload_poweroff(
-                            function,
-                            wait_for_poweroff,
-                            serial.goal_reached,
-                        ) {
-                            completion = Some("workload completed and guest powered off");
-                            continue;
+                                memory,
+                                control.as_ref(),
+                                &mut states,
+                                &command_senders,
+                            )?;
+                            if completion.is_some() {
+                                shutdown.guest_powered_off();
+                            }
                         }
-                        completion = handle_psci(
+                        CpuEvent::Exit {
                             index,
-                            function,
-                            arguments,
-                            memory,
-                            control.as_ref(),
-                            &mut states,
-                            &command_senders,
-                        )?;
-                    }
-                    CpuEvent::Exit {
-                        index,
-                        kind:
-                            CpuExitKind::Mmio {
-                                exception,
+                            kind:
+                                CpuExitKind::Mmio {
+                                    exception,
+                                    write_value,
+                                },
+                        } => {
+                            let result = handle_mmio_access(
+                                &exception,
                                 write_value,
-                            },
-                    } => {
-                        let result = handle_mmio_access(
-                            &exception,
-                            write_value,
-                            memory,
-                            block,
-                            console,
-                            gpu,
-                            inputs,
-                            network,
-                            sound,
-                            serial,
-                        )?;
-                        let register = mmio_target_register(exception.syndrome)?;
-                        command_senders[index]
-                            .send(CpuCommand::Resume {
-                                register: result.read_value.map(|value| (register, value)),
-                                advance_pc: true,
-                            })
-                            .with_context(|| format!("could not resume vCPU {index}"))?;
-                        if result.marker_seen && control.is_none() && !wait_for_poweroff {
-                            completion = Some("serial boot marker observed");
+                                memory,
+                                block,
+                                console,
+                                gpu,
+                                inputs,
+                                network,
+                                sound,
+                                serial,
+                            )?;
+                            let register = mmio_target_register(exception.syndrome)?;
+                            command_senders[index]
+                                .send(CpuCommand::Resume {
+                                    register: result.read_value.map(|value| (register, value)),
+                                    advance_pc: true,
+                                })
+                                .with_context(|| format!("could not resume vCPU {index}"))?;
+                            if result.marker_seen && control.is_none() && !wait_for_poweroff {
+                                completion = Some("serial boot marker observed");
+                            }
                         }
                     }
                 }
@@ -1263,7 +1522,7 @@ fn run_vcpus(
                 .into_iter()
                 .map(|id| id.expect("all vCPU IDs were collected"))
                 .collect::<Vec<_>>();
-            if let Some(error) = graphics_failure {
+            if let Some(error) = shutdown.terminal_failure() {
                 bail!("graphics session failed after controlled guest shutdown: {error}");
             }
             Ok((
@@ -1489,7 +1748,7 @@ fn handle_sysreg(vcpu: &VirtualCpu, syndrome: u64) -> Result<()> {
     if is_read && (known_debug_register || register == ID_AA64ISAR2_EL1) {
         write_gpr(vcpu, target, 0)?;
     } else if !is_read && known_debug_register {
-        // Asterion does not expose guest debug facilities in this first boot
+        // Limen does not expose guest debug facilities in this first boot
         // slice. Linux may still lock or initialize their architectural
         // registers, so accept those writes without changing host state.
     } else {
@@ -1634,7 +1893,7 @@ fn handle_mmio_access(
     block: &mut Option<BlockDevice>,
     console: &mut Option<ConsoleDevice>,
     gpu: &mut Option<GpuDevice>,
-    inputs: &mut Option<[InputDevice; 3]>,
+    inputs: &mut Option<[InputDevice; 4]>,
     network: &mut Option<NetDevice>,
     sound: &mut Option<SoundDevice>,
     serial: &mut SerialOutput,
@@ -1858,7 +2117,7 @@ fn set_block_irq(asserted: bool) -> Result<()> {
     const GIC_SPI_BASE: u32 = 32;
     let intid = GIC_SPI_BASE + VIRTIO_BLOCK_SPI_OFFSET;
     // SAFETY: The native GIC is active for the VM and `intid` is the SPI
-    // advertised for the block device in Asterion's generated FDT.
+    // advertised for the block device in Limen's generated FDT.
     check("hv_gic_set_spi", unsafe { hv_gic_set_spi(intid, asserted) })
 }
 
@@ -1928,7 +2187,7 @@ type HvVmConfigGetIpaGranule = unsafe extern "C" fn(*mut c_void, *mut u32) -> i3
 
 /// Hypervisor.framework added explicit IPA-granule configuration in macOS 26.
 /// Resolve those symbols at runtime so older supported hosts receive a useful
-/// error instead of failing while the dynamic loader starts Asterion.
+/// error instead of failing while the dynamic loader starts Limen.
 struct VmConfigApi {
     create: HvVmConfigCreate,
     set_ipa_granule: HvVmConfigSetIpaGranule,
@@ -2564,6 +2823,52 @@ fn check(operation: &str, result: i32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_clipboard_off_ignores_an_in_flight_guest_read() {
+        let mut control = DirectControl::new(ControlMode::Enabled, ClipboardSharing::Off).unwrap();
+        control.clipboard = Some(HostClipboard::private_for_test());
+        control.clipboard_mode = ClipboardSharing::LinuxToMac;
+        control.clipboard_last_guest_text = Some("old".to_owned());
+        control.clipboard_pending = Some(ClipboardPending::Get { id: 100 });
+        control.set_clipboard_mode(ClipboardSharing::Off);
+        assert!(control.clipboard.is_none());
+        assert!(control.clipboard_last_guest_text.is_none());
+        let response = Response {
+            id: 100,
+            body: ResponseBody::Success {
+                payload: ResponsePayload::ClipboardText {
+                    text: "new".to_owned(),
+                },
+            },
+        };
+        assert!(control.handle_clipboard_response(&response).unwrap());
+        assert!(control.clipboard_pending.is_none());
+        assert!(control.clipboard_last_guest_text.is_none());
+    }
+
+    #[test]
+    fn guest_text_retries_after_a_mac_pasteboard_write_failure() {
+        let mut control = DirectControl::new(ControlMode::Enabled, ClipboardSharing::Off).unwrap();
+        control.clipboard = Some(HostClipboard::private_for_test());
+        control.clipboard_mode = ClipboardSharing::LinuxToMac;
+        control.clipboard_last_guest_text = Some("retry me".to_owned());
+        control.clipboard_pending = Some(ClipboardPending::Get { id: 100 });
+        let response = Response {
+            id: 100,
+            body: ResponseBody::Success {
+                payload: ResponsePayload::ClipboardText {
+                    text: "retry me".to_owned(),
+                },
+            },
+        };
+        assert!(control.handle_clipboard_response(&response).unwrap());
+        assert_eq!(control.clipboard_last_mac_text.as_deref(), Some("retry me"));
+        assert_eq!(
+            control.clipboard.as_ref().unwrap().text_for_test().as_deref(),
+            Some("retry me")
+        );
+    }
 
     #[test]
     fn scripted_input_requires_the_explicit_device_smoke_flag() {

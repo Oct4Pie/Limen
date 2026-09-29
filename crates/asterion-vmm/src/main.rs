@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use asterion_core::{DisplayPreferences, ResizePolicy, RetinaScale};
+use asterion_core::{ClipboardSharing, DisplayPreferences, ResizePolicy, RetinaScale};
+#[cfg(target_os = "macos")]
+use asterion_disk_lease::{DiskAccess, DiskSession};
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use asterion_vmm::venus_host_smoke;
 use asterion_vmm::{ControlMode, DirectBootRequest, boot_direct, probe_direct};
@@ -19,7 +21,7 @@ mod renderer;
 #[derive(Debug, Parser)]
 #[command(
     name = "asterion-vmm",
-    about = "Asterion's replaceable VM bootstrap backend"
+    about = "Limen's replaceable VM bootstrap backend"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -97,7 +99,7 @@ enum Command {
     #[cfg(all(target_os = "macos", feature = "venus"))]
     HvfMappingProbe,
 
-    /// Boot a raw ARM64 Linux kernel through Asterion's direct HVF backend.
+    /// Boot a raw ARM64 Linux kernel through Limen's direct HVF backend.
     HvfBoot {
         /// Raw ARM64 Linux Image.
         #[arg(long)]
@@ -115,7 +117,7 @@ enum Command {
         #[arg(long, requires = "disk")]
         control: bool,
 
-        /// Attach Asterion's 2D virtio-gpu device.
+        /// Attach Limen's 2D virtio-gpu device.
         #[arg(long)]
         gpu: bool,
 
@@ -155,7 +157,7 @@ enum Command {
         #[arg(long)]
         input: bool,
 
-        /// Attach a virtio-net device backed by Asterion's deterministic test peer.
+        /// Attach a virtio-net device backed by Limen's deterministic test peer.
         #[arg(long, conflicts_with = "internet")]
         network: bool,
 
@@ -166,6 +168,10 @@ enum Command {
         /// Attach a stereo virtio-snd playback device.
         #[arg(long)]
         audio: bool,
+
+        /// Share plain text clipboard in the selected direction.
+        #[arg(long, default_value = "off", value_parser = ["off", "mac-to-linux", "linux-to-mac", "bidirectional"])]
+        clipboard: String,
 
         /// Ask the guest to power off after reporting capabilities.
         #[arg(long, requires = "control", conflicts_with = "keep_control_session")]
@@ -209,6 +215,18 @@ enum Command {
         /// Also prove a deliberate renderer crash does not terminate the VMM.
         #[arg(long)]
         verify_crash_isolation: bool,
+    },
+
+    /// Verify that a separately running bundled VMM process can acquire
+    /// an app-registered presentation `IOSurface` through the XPC broker.
+    #[cfg(target_os = "macos")]
+    XpcPresentationProbe {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        width: u32,
+        #[arg(long)]
+        height: u32,
     },
 
     /// Initialize native Venus and Neptune backends and inspect both capsets.
@@ -318,6 +336,7 @@ fn main() -> Result<()> {
             network,
             internet,
             audio,
+            clipboard,
             shutdown_after_probe,
             keep_control_session,
             command_line,
@@ -374,6 +393,7 @@ fn main() -> Result<()> {
                 network,
                 internet,
                 audio,
+                clipboard: parse_clipboard(&clipboard),
                 command_line,
                 memory_bytes,
                 cpus,
@@ -388,6 +408,34 @@ fn main() -> Result<()> {
             validate_file(&renderer, "renderer")?;
             renderer::smoke(&renderer, verify_crash_isolation)
         }
+        #[cfg(target_os = "macos")]
+        Command::XpcPresentationProbe {
+            session,
+            width,
+            height,
+        } => {
+            let client = asterion_xpc::PresentationClient::connect()
+                .map_err(anyhow::Error::msg)
+                .context("VMM probe could not connect to the presentation broker")?;
+            eprintln!("VMM probe presentation broker pid: {}", client.peer_pid());
+            let surface = client
+                .acquire_surface(&session, 0)
+                .map_err(anyhow::Error::msg)
+                .context("VMM probe could not acquire Home's presentation surface")?;
+            if surface.width() != width || surface.height() != height {
+                bail!(
+                    "presentation surface dimensions differ: expected {width}x{height}, got {}x{}",
+                    surface.width(),
+                    surface.height()
+                );
+            }
+            println!(
+                "cross-process presentation acquisition passed: {}x{}",
+                surface.width(),
+                surface.height()
+            );
+            Ok(())
+        }
         #[cfg(all(target_os = "macos", feature = "venus"))]
         Command::VenusHostSmoke => venus_host_smoke(),
     }
@@ -399,6 +447,15 @@ fn parse_retina_scale(value: &str) -> RetinaScale {
         "retina" => RetinaScale::Retina,
         // clap validates this adapter-only field before this point.
         _ => unreachable!("clap accepted an unsupported Retina scale"),
+    }
+}
+
+fn parse_clipboard(value: &str) -> ClipboardSharing {
+    match value {
+        "mac-to-linux" => ClipboardSharing::MacToLinux,
+        "linux-to-mac" => ClipboardSharing::LinuxToMac,
+        "bidirectional" => ClipboardSharing::Bidirectional,
+        _ => ClipboardSharing::Off,
     }
 }
 
@@ -600,7 +657,29 @@ fn prepare_kernel(input: &Path, output: &Path) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn run(boot: &BootRequest) -> Result<()> {
-    macos::run(boot)
+    let mut disk_session = boot
+        .disk
+        .as_ref()
+        .map(|disk| {
+            let access = if disk.read_only || boot.validate_only {
+                DiskAccess::ReadOnly
+            } else {
+                DiskAccess::Writable
+            };
+            let mut session = DiskSession::open(&disk.path, access)?;
+            if access == DiskAccess::Writable {
+                session.activate_mutable()?;
+            }
+            Ok::<_, anyhow::Error>(session)
+        })
+        .transpose()?;
+    let result = macos::run(boot);
+    if result.is_ok()
+        && let Some(session) = disk_session.take()
+    {
+        session.finish_clean()?;
+    }
+    result
 }
 
 #[cfg(not(target_os = "macos"))]

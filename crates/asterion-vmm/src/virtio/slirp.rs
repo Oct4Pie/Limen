@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use super::net::{MAX_PACKET_SIZE, NetworkBackend};
 
 #[repr(C)]
-struct AsterionSlirp {
+struct LimenSlirp {
     _private: [u8; 0],
 }
 
@@ -19,10 +19,10 @@ unsafe extern "C" {
     fn asterion_slirp_new(
         send_packet: Option<unsafe extern "C" fn(*const u8, usize, *mut c_void) -> isize>,
         opaque: *mut c_void,
-    ) -> *mut AsterionSlirp;
-    fn asterion_slirp_free(slirp: *mut AsterionSlirp);
-    fn asterion_slirp_input(slirp: *mut AsterionSlirp, packet: *const u8, length: usize) -> c_int;
-    fn asterion_slirp_poll(slirp: *mut AsterionSlirp) -> c_int;
+    ) -> *mut LimenSlirp;
+    fn asterion_slirp_free(slirp: *mut LimenSlirp);
+    fn asterion_slirp_input(slirp: *mut LimenSlirp, packet: *const u8, length: usize) -> c_int;
+    fn asterion_slirp_poll(slirp: *mut LimenSlirp) -> c_int;
     fn asterion_slirp_version() -> *const c_char;
 }
 
@@ -31,7 +31,7 @@ struct CallbackState {
 }
 
 pub(super) struct SlirpNetworkBackend {
-    slirp: NonNull<AsterionSlirp>,
+    slirp: NonNull<LimenSlirp>,
     callbacks: Box<CallbackState>,
 }
 

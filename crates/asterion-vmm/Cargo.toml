@@ -18,8 +18,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 asterion-core = { path = "../asterion-core" }
+asterion-disk-lease = { path = "../asterion-disk-lease" }
 asterion-protocol = { path = "../asterion-protocol" }
 asterion-renderer-protocol = { path = "../asterion-renderer-protocol" }
+asterion-xpc = { path = "../asterion-xpc" }
 clap.workspace = true
 flate2.workspace = true
 sha2.workspace = true
@@ -70,7 +72,7 @@ objc2-virtualization = { version = "0.3", default-features = false, features = [
 cc = "1.2"
 pkg-config = "0.3"
 
-# This crate is Asterion's only Objective-C FFI boundary. All other workspace
+# This crate is Limen's only Objective-C FFI boundary. All other workspace
 # crates continue to inherit `unsafe_code = "forbid"`.
 [lints.rust]
 unsafe_code = "deny"

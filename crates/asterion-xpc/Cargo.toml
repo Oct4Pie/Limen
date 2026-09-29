@@ -10,6 +10,11 @@ build = "build.rs"
 name = "asterion-vmm-service"
 path = "src/bin/asterion-vmm-service.rs"
 
+[dependencies]
+asterion-presentation-protocol = { path = "../asterion-presentation-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+
 [build-dependencies]
 cc = "1.2"
 

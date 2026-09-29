@@ -1,99 +1,1739 @@
-//! The declared, app-bundled XPC channel used by Asterion Home and its VMM
-//! service. The first implementation proves service activation; later stages
-//! carry the typed boot and IOSurface-presentation contracts over this channel.
+//! App-private XPC transport for Limen's embedded presentation path.
+//!
+//! The native bridge owns XPC connection and `IOSurface` capability mechanics.
+//! Rust-facing calls remain typed with the bounded presentation protocol, so
+//! neither the app nor VMM pass process-local surface IDs or raw Metal objects.
 
-pub const VMM_SERVICE_NAME: &str = "dev.asterion.vm.vmm-service";
-const VMM_SERVICE_NAME_C: &[u8] = b"dev.asterion.vm.vmm-service\0";
+pub use asterion_presentation_protocol::{FrameDescription, InputEvent, PixelFormat};
+use asterion_presentation_protocol::{Message, MessageBody, validate_message};
+use serde::{Deserialize, Serialize};
+use std::{
+    cell::RefCell,
+    ffi::{CString, c_char, c_void},
+    process::Command,
+    ptr::NonNull,
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
+};
 
-/// Confirm that the declared app-private VMM XPC service is reachable and
-/// identify its service process. This does not start a VM or touch a guest disk.
-///
-/// # Errors
-///
-/// Returns the native XPC failure reason when the service cannot be contacted
-/// or does not return the fixed bounded handshake response.
-pub fn ping_vmm_service() -> Result<i32, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut pid = 0_i32;
-        // SAFETY: The service name is a static NUL-terminated C string; the
-        // output pointer is valid for one i32. The C bridge never retains it.
-        let status = unsafe {
-            asterion_xpc_ping_vmm_service(VMM_SERVICE_NAME_C.as_ptr().cast(), &raw mut pid)
-        };
-        if status == 0 {
-            Ok(pid)
-        } else {
-            Err(format!("XPC service handshake failed with status {status}"))
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err("Asterion's bundled XPC service is available only on macOS".to_owned())
-    }
+pub const VMM_SERVICE_NAME: &str = "dev.limen.vm.vmm-service";
+const VMM_SERVICE_NAME_C: &[u8] = b"dev.limen.vm.vmm-service\0";
+const MAX_CONFIGURATION_BYTES: usize = 512;
+const MAX_CURSOR_BYTES: usize = 64 * 64 * 4;
+const RELAY_SLOT_ENV: &str = "ASTERION_PRESENTATION_RELAY_SLOT";
+const RELAY_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
+const RELAY_STATUS_STOPPED: i32 = 4;
+
+#[cfg(target_os = "macos")]
+struct RelayScratch {
+    request: Vec<u8>,
+    response: Vec<u8>,
 }
 
-/// Verify that the declared service can import and re-export an `IOSurface`
-/// capability through the app-private XPC connection.
-///
-/// This is a bridge smoke test only: it creates no VM, transfers no pixels to
-/// CPU memory, and does not make the service a VMM owner.
-///
-/// # Errors
-///
-/// Returns the native XPC error when activation, surface capability transfer,
-/// or the returned surface dimensions fail verification.
-pub fn round_trip_test_surface() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: The service name is static and NUL-terminated. The C bridge
-        // owns all temporary IOSurface and XPC object references.
-        let status =
-            unsafe { asterion_xpc_round_trip_surface(VMM_SERVICE_NAME_C.as_ptr().cast(), 64, 32) };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(format!(
-                "XPC IOSurface capability round trip failed with status {status}"
-            ))
+#[cfg(all(test, target_os = "macos"))]
+mod clipboard_event_tests {
+    use super::asterion_xpc_presentation_send_event;
+    use std::{ffi::CString, ptr};
+
+    #[test]
+    fn native_send_gate_accepts_live_clipboard_modes() {
+        let session = CString::new("test-session").unwrap();
+        for mode in 0..=3 {
+            // A null client returns NO_REPLY after argument validation. This
+            // checks the native gate without contacting a running VM.
+            let status = unsafe {
+                asterion_xpc_presentation_send_event(
+                    ptr::null_mut(), session.as_ptr(), 11, mode, 0, 0,
+                )
+            };
+            assert_eq!(status, 2);
         }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err("Asterion's bundled XPC service is available only on macOS".to_owned())
+        let invalid_mode = unsafe {
+            asterion_xpc_presentation_send_event(
+                ptr::null_mut(), session.as_ptr(), 11, 4, 0, 0,
+            )
+        };
+        assert_eq!(invalid_mode, 4);
+        let invalid_kind = unsafe {
+            asterion_xpc_presentation_send_event(
+                ptr::null_mut(), session.as_ptr(), 12, 0, 0, 0,
+            )
+        };
+        assert_eq!(invalid_kind, 4);
     }
 }
 
 #[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn asterion_xpc_ping_vmm_service(service_name: *const std::ffi::c_char, pid: *mut i32) -> i32;
-    fn asterion_xpc_round_trip_surface(
-        service_name: *const std::ffi::c_char,
+thread_local! {
+    /// Relay RPCs are hot-path presentation/input calls. Reuse one bounded
+    /// request/response pair per calling thread instead of allocating and
+    /// zero-filling 256 KiB for every frame/event. A thread-local scratch keeps
+    /// the existing concurrent-send contract: Metal completion callbacks and
+    /// the VMM coordinator never contend on a new process-wide mutex.
+    static RELAY_SCRATCH: RefCell<RelayScratch> = RefCell::new(RelayScratch {
+        request: Vec::with_capacity(4 * 1024),
+        response: vec![0_u8; RELAY_MAX_PAYLOAD_BYTES],
+    });
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct RawFrame {
+    slot: u32,
+    generation: u64,
+    width: u32,
+    height: u32,
+    source_x: u32,
+    source_y: u32,
+    source_width: u32,
+    source_height: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct RawVmmEvent {
+    kind: u32,
+    a: i32,
+    b: i32,
+    c: i32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct RawCursor {
+    kind: u32,
+    width: u32,
+    height: u32,
+    hot_x: u32,
+    hot_y: u32,
+    x: u32,
+    y: u32,
+    pixel_bytes: u32,
+}
+
+/// One app-created or XPC-imported `IOSurface` capability.
+///
+/// The pointer is retained in this process. The only cross-process transfer is
+/// through `IOSurface`'s XPC object representation in the native bridge.
+pub struct PresentationSurface {
+    raw: NonNull<c_void>,
+    width: u32,
+    height: u32,
+}
+
+impl PresentationSurface {
+    /// Allocate an app-owned BGRA `IOSurface`.
+    ///
+    /// # Errors
+    /// Returns an error for invalid dimensions, allocation failure or an unsupported platform.
+    pub fn new_bgra(width: u32, height: u32) -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let raw = NonNull::new(unsafe { asterion_xpc_create_bgra_surface(width, height) })
+                .ok_or_else(|| {
+                    format!("could not allocate {width}x{height} presentation IOSurface")
+                })?;
+            Ok(Self { raw, width, height })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (width, height);
+            Err("Limen presentation surfaces require macOS".to_owned())
+        }
+    }
+
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Borrow the retained `IOSurface` as an opaque native pointer.
+    #[must_use]
+    pub const fn as_ptr(&self) -> *mut c_void {
+        self.raw.as_ptr()
+    }
+
+    #[cfg(target_os = "macos")]
+    unsafe fn from_retained_raw(raw: *mut c_void, width: u32, height: u32) -> Result<Self, String> {
+        let raw = NonNull::new(raw).ok_or_else(|| "XPC returned a null IOSurface".to_owned())?;
+        Ok(Self { raw, width, height })
+    }
+}
+
+impl Drop for PresentationSurface {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            asterion_xpc_release_surface(self.raw.as_ptr());
+        }
+    }
+}
+
+enum NativeClientKind {
+    Xpc(NonNull<c_void>),
+    Relay(NonNull<c_void>),
+}
+
+struct NativeClient {
+    kind: NativeClientKind,
+}
+
+// Both libxpc connections and Mach send rights support concurrent sends. Metal
+// completion callbacks may therefore publish a frame while the coordinator
+// polls input on its normal thread.
+unsafe impl Send for NativeClient {}
+unsafe impl Sync for NativeClient {}
+
+impl Drop for NativeClient {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            match &self.kind {
+                NativeClientKind::Xpc(raw) => asterion_xpc_presentation_disconnect(raw.as_ptr()),
+                NativeClientKind::Relay(raw) => {
+                    asterion_mach_relay_client_disconnect(raw.as_ptr());
+                }
+            }
+        }
+    }
+}
+
+/// Persistent connection to the app-private presentation broker.
+#[derive(Clone)]
+pub struct PresentationClient {
+    native: Arc<NativeClient>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadyFrame {
+    pub configuration_id: String,
+    pub slot: u8,
+    pub generation: u64,
+    pub frame: FrameDescription,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VmmEvent {
+    Input(InputEvent),
+    FocusChanged {
+        focused: bool,
+        pointer_captured: bool,
+    },
+    VisibilityChanged {
+        visible: bool,
+    },
+    Resize {
         width: u32,
         height: u32,
-    ) -> i32;
-    fn asterion_xpc_service_main() -> i32;
+    },
+    ClipboardMode { mode: u8 },
+    /// Home finished reading one shared presentation slot. This is broker
+    /// ownership state, not guest input, and lets the VMM reuse its local slot
+    /// without synchronously querying every slot on every frame.
+    SlotReleased {
+        slot: u8,
+    },
+    CloseRequested,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CursorEvent {
+    Update {
+        width: u32,
+        height: u32,
+        hot_x: u32,
+        hot_y: u32,
+        x: u32,
+        y: u32,
+        pixels: Vec<u8>,
+    },
+    Move {
+        x: u32,
+        y: u32,
+        hot_x: u32,
+        hot_y: u32,
+    },
+    Clear,
+}
+
+fn decode_ready_frame(
+    session_id: &str,
+    raw: RawFrame,
+    configuration: &[u8],
+) -> Result<ReadyFrame, String> {
+    let configuration_id = c_buffer_string(configuration)?;
+    let slot = u8::try_from(raw.slot).map_err(|_| "broker returned invalid slot")?;
+    let frame = FrameDescription {
+        width: raw.width,
+        height: raw.height,
+        source_x: raw.source_x,
+        source_y: raw.source_y,
+        source_width: raw.source_width,
+        source_height: raw.source_height,
+        pixel_format: PixelFormat::Bgra8Unorm,
+    };
+    validate_message(&Message {
+        sequence: raw.generation,
+        body: MessageBody::FrameReady {
+            session_id: session_id.to_owned(),
+            configuration_id: configuration_id.clone(),
+            slot,
+            generation: raw.generation,
+            frame: frame.clone(),
+        },
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(ReadyFrame {
+        configuration_id,
+        slot,
+        generation: raw.generation,
+        frame,
+    })
+}
+
+fn decode_cursor_event(raw: RawCursor, mut pixels: Vec<u8>) -> Result<CursorEvent, String> {
+    match raw.kind {
+        1 => {
+            let length = usize::try_from(raw.pixel_bytes)
+                .map_err(|_| "broker returned invalid cursor byte count")?;
+            if length > pixels.len() {
+                return Err("broker cursor exceeds bounded buffer".to_owned());
+            }
+            pixels.truncate(length);
+            Ok(CursorEvent::Update {
+                width: raw.width,
+                height: raw.height,
+                hot_x: raw.hot_x,
+                hot_y: raw.hot_y,
+                x: raw.x,
+                y: raw.y,
+                pixels,
+            })
+        }
+        2 => Ok(CursorEvent::Move {
+            x: raw.x,
+            y: raw.y,
+            hot_x: raw.hot_x,
+            hot_y: raw.hot_y,
+        }),
+        3 => Ok(CursorEvent::Clear),
+        _ => Err("presentation broker returned an unknown cursor event".to_owned()),
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "kebab-case")]
+enum RelayRequest {
+    PeerPid,
+    AcquireSurface {
+        session_id: String,
+        slot: u8,
+    },
+    SlotAvailable {
+        session_id: String,
+        slot: u8,
+    },
+    FrameReady {
+        session_id: String,
+        configuration_id: String,
+        slot: u8,
+        generation: u64,
+        frame: FrameDescription,
+    },
+    PollVmmEvent {
+        session_id: String,
+    },
+    CursorUpdate {
+        session_id: String,
+        width: u32,
+        height: u32,
+        hot_x: u32,
+        hot_y: u32,
+        x: u32,
+        y: u32,
+        pixels: Vec<u8>,
+    },
+    CursorMove {
+        session_id: String,
+        x: u32,
+        y: u32,
+        hot_x: u32,
+        hot_y: u32,
+    },
+    CursorClear {
+        session_id: String,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "result", content = "value", rename_all = "kebab-case")]
+enum RelayResponse {
+    Ready,
+    PeerPid(i64),
+    Surface { width: u32, height: u32 },
+    Available(bool),
+    VmmEvent(Option<VmmEvent>),
+    Error(String),
+}
+
+struct RelayInner {
+    raw: NonNull<c_void>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+unsafe impl Send for RelayInner {}
+unsafe impl Sync for RelayInner {}
+
+impl Drop for RelayInner {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            let _ = asterion_mach_relay_server_wake(self.raw.as_ptr());
+        }
+        if let Ok(worker) = self.worker.get_mut()
+            && let Some(worker) = worker.take()
+        {
+            let _ = worker.join();
+        }
+        #[cfg(target_os = "macos")]
+        unsafe {
+            asterion_mach_relay_server_destroy(self.raw.as_ptr());
+        }
+    }
+}
+
+/// One private per-launch Mach rendezvous owned by Home.
+///
+/// The relay forwards VMM presentation calls through Home's already-open XPC
+/// connection, so both processes address the same broker instance. `IOSurface`s
+/// are returned to the child as Mach capabilities, never by global numeric ID.
+#[derive(Clone)]
+pub struct PresentationRelay {
+    inner: Arc<RelayInner>,
+}
+
+/// Temporary registered-port inheritance installed only around one VMM spawn.
+pub struct PresentationSpawnGuard {
+    raw: Option<NonNull<c_void>>,
+}
+
+impl PresentationSpawnGuard {
+    /// Restore the parent's registered-port table immediately after spawning.
+    ///
+    /// # Errors
+    /// Reports a native failure to restore the parent's registered-port table.
+    pub fn restore(mut self) -> Result<(), String> {
+        self.restore_inner()
+    }
+
+    fn restore_inner(&mut self) -> Result<(), String> {
+        let Some(raw) = self.raw.take() else {
+            return Ok(());
+        };
+        #[cfg(target_os = "macos")]
+        let status = unsafe { asterion_mach_relay_restore_after_spawn(raw.as_ptr()) };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        relay_status_result(status, "restore presentation child inheritance")
+    }
+}
+
+impl Drop for PresentationSpawnGuard {
+    fn drop(&mut self) {
+        if let Err(error) = self.restore_inner() {
+            eprintln!("could not restore presentation child inheritance: {error}");
+        }
+    }
+}
+
+impl PresentationRelay {
+    /// Start Home's private relay around an existing Home-side XPC connection.
+    ///
+    /// # Errors
+    /// Reports an unsupported client, native port allocation or worker startup failure.
+    pub fn new(client: PresentationClient) -> Result<Self, String> {
+        if !client.is_xpc() {
+            return Err("a presentation relay must be backed by Home's XPC connection".to_owned());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let raw =
+                NonNull::new(unsafe { asterion_mach_relay_server_create() }).ok_or_else(|| {
+                    "could not create Home's private Mach presentation relay".to_owned()
+                })?;
+            let worker_raw = raw.as_ptr() as usize;
+            let worker = match thread::Builder::new()
+                .name("asterion-presentation-relay".to_owned())
+                .spawn(move || relay_worker(worker_raw, client))
+            {
+                Ok(worker) => worker,
+                Err(error) => {
+                    unsafe { asterion_mach_relay_server_destroy(raw.as_ptr()) };
+                    return Err(format!(
+                        "could not start presentation relay thread: {error}"
+                    ));
+                }
+            };
+            Ok(Self {
+                inner: Arc::new(RelayInner {
+                    raw,
+                    worker: Mutex::new(Some(worker)),
+                }),
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = client;
+            Err("Limen's presentation relay requires macOS".to_owned())
+        }
+    }
+
+    /// Install this relay in one unused registered-port slot for the duration
+    /// of a single child spawn and add only that slot index to the child env.
+    ///
+    /// # Errors
+    /// Reports an unavailable port slot or a native inheritance setup failure.
+    pub fn prepare_child(&self, command: &mut Command) -> Result<PresentationSpawnGuard, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut slot = 0_u32;
+            let mut inheritance = std::ptr::null_mut();
+            let status = unsafe {
+                asterion_mach_relay_install_for_spawn(
+                    self.inner.raw.as_ptr(),
+                    &raw mut slot,
+                    &raw mut inheritance,
+                )
+            };
+            relay_status_result(status, "install presentation child inheritance")?;
+            let raw = NonNull::new(inheritance).ok_or_else(|| {
+                "presentation inheritance returned a null restore token".to_owned()
+            })?;
+            command.env(RELAY_SLOT_ENV, slot.to_string());
+            Ok(PresentationSpawnGuard { raw: Some(raw) })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = command;
+            Err("Limen's presentation relay requires macOS".to_owned())
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::needless_pass_by_value)] // The worker owns its connection for its complete lifetime.
+fn relay_worker(raw: usize, client: PresentationClient) {
+    let raw = raw as *mut c_void;
+    let mut request = vec![0_u8; RELAY_MAX_PAYLOAD_BYTES];
+    loop {
+        let mut length = 0_usize;
+        let mut reply_port = 0_u32;
+        let status = unsafe {
+            asterion_mach_relay_receive(
+                raw,
+                request.as_mut_ptr(),
+                request.len(),
+                &raw mut length,
+                &raw mut reply_port,
+            )
+        };
+        if status == RELAY_STATUS_STOPPED {
+            break;
+        }
+        if status != 0 {
+            eprintln!("presentation relay receive failed with status {status}");
+            break;
+        }
+        let decoded = serde_json::from_slice::<RelayRequest>(&request[..length]);
+        let (response, surface) = match decoded {
+            Ok(request) => dispatch_relay_request(&client, request),
+            Err(error) => (
+                RelayResponse::Error(format!("invalid relay request: {error}")),
+                None,
+            ),
+        };
+        let bytes = match serde_json::to_vec(&response) {
+            Ok(bytes) if bytes.len() <= RELAY_MAX_PAYLOAD_BYTES => bytes,
+            Ok(_) => serde_json::to_vec(&RelayResponse::Error(
+                "presentation relay response exceeded its bounded payload".to_owned(),
+            ))
+            .unwrap_or_default(),
+            Err(error) => serde_json::to_vec(&RelayResponse::Error(format!(
+                "could not encode relay response: {error}"
+            )))
+            .unwrap_or_default(),
+        };
+        let surface_ptr = surface
+            .as_ref()
+            .map_or(std::ptr::null_mut(), PresentationSurface::as_ptr);
+        let reply_status = unsafe {
+            asterion_mach_relay_reply(reply_port, bytes.as_ptr(), bytes.len(), surface_ptr)
+        };
+        if reply_status != 0 {
+            eprintln!("presentation relay reply failed with status {reply_status}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn dispatch_relay_request(
+    client: &PresentationClient,
+    request: RelayRequest,
+) -> (RelayResponse, Option<PresentationSurface>) {
+    let result: Result<(RelayResponse, Option<PresentationSurface>), String> = match request {
+        RelayRequest::PeerPid => Ok((RelayResponse::PeerPid(client.peer_pid()), None)),
+        RelayRequest::AcquireSurface { session_id, slot } => {
+            client.acquire_surface(&session_id, slot).map(|surface| {
+                (
+                    RelayResponse::Surface {
+                        width: surface.width(),
+                        height: surface.height(),
+                    },
+                    Some(surface),
+                )
+            })
+        }
+        RelayRequest::SlotAvailable { session_id, slot } => client
+            .slot_available(&session_id, slot)
+            .map(|available| (RelayResponse::Available(available), None)),
+        RelayRequest::FrameReady {
+            session_id,
+            configuration_id,
+            slot,
+            generation,
+            frame,
+        } => client
+            .frame_ready(&session_id, &configuration_id, slot, generation, &frame)
+            .map(|()| (RelayResponse::Ready, None)),
+        RelayRequest::PollVmmEvent { session_id } => client
+            .poll_vmm_event(&session_id)
+            .map(|event| (RelayResponse::VmmEvent(event), None)),
+        RelayRequest::CursorUpdate {
+            session_id,
+            width,
+            height,
+            hot_x,
+            hot_y,
+            x,
+            y,
+            pixels,
+        } => client
+            .cursor_update(&session_id, width, height, hot_x, hot_y, x, y, &pixels)
+            .map(|()| (RelayResponse::Ready, None)),
+        RelayRequest::CursorMove {
+            session_id,
+            x,
+            y,
+            hot_x,
+            hot_y,
+        } => client
+            .cursor_move(&session_id, x, y, hot_x, hot_y)
+            .map(|()| (RelayResponse::Ready, None)),
+        RelayRequest::CursorClear { session_id } => client
+            .cursor_clear(&session_id)
+            .map(|()| (RelayResponse::Ready, None)),
+    };
+    result.unwrap_or_else(|error| (RelayResponse::Error(error), None))
+}
+
+impl PresentationClient {
+    /// Connect to Home's inherited per-launch relay when present; otherwise
+    /// connect to this process's app-private XPC service (the Home-side path).
+    ///
+    /// # Errors
+    /// Reports invalid inherited metadata, unavailable service or native connection failure.
+    pub fn connect() -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(slot) = std::env::var_os(RELAY_SLOT_ENV) {
+                let slot = slot
+                    .to_str()
+                    .ok_or_else(|| "presentation relay slot is not UTF-8".to_owned())?
+                    .parse::<u32>()
+                    .map_err(|error| format!("invalid presentation relay slot: {error}"))?;
+                let raw = NonNull::new(unsafe { asterion_mach_relay_client_connect(slot) })
+                    .ok_or_else(|| {
+                        format!("could not acquire inherited presentation relay slot {slot}")
+                    })?;
+                return Ok(Self {
+                    native: Arc::new(NativeClient {
+                        kind: NativeClientKind::Relay(raw),
+                    }),
+                });
+            }
+            let raw = NonNull::new(unsafe {
+                asterion_xpc_presentation_connect(VMM_SERVICE_NAME_C.as_ptr().cast())
+            })
+            .ok_or_else(|| "could not connect to Limen's presentation service".to_owned())?;
+            Ok(Self {
+                native: Arc::new(NativeClient {
+                    kind: NativeClientKind::Xpc(raw),
+                }),
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err("Limen's presentation service requires macOS".to_owned())
+        }
+    }
+
+    fn is_xpc(&self) -> bool {
+        matches!(&self.native.kind, NativeClientKind::Xpc(_))
+    }
+
+    fn raw(&self) -> *mut c_void {
+        match &self.native.kind {
+            NativeClientKind::Xpc(raw) => raw.as_ptr(),
+            NativeClientKind::Relay(_) => std::ptr::null_mut(),
+        }
+    }
+
+    fn relay_raw(&self) -> Option<*mut c_void> {
+        match &self.native.kind {
+            NativeClientKind::Xpc(_) => None,
+            NativeClientKind::Relay(raw) => Some(raw.as_ptr()),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn relay_request(
+        &self,
+        request: &RelayRequest,
+    ) -> Result<(RelayResponse, *mut c_void), String> {
+        let raw = self.relay_raw().ok_or_else(|| {
+            "presentation client is not connected through Home's relay".to_owned()
+        })?;
+        RELAY_SCRATCH.with(|scratch| {
+            let mut scratch = scratch.borrow_mut();
+            scratch.request.clear();
+            serde_json::to_writer(&mut scratch.request, request)
+                .map_err(|error| format!("could not encode presentation relay request: {error}"))?;
+            if scratch.request.len() > RELAY_MAX_PAYLOAD_BYTES {
+                return Err("presentation relay request exceeded its bounded payload".to_owned());
+            }
+            let mut response_length = 0_usize;
+            let mut surface = std::ptr::null_mut();
+            let status = unsafe {
+                asterion_mach_relay_call(
+                    raw,
+                    scratch.request.as_ptr(),
+                    scratch.request.len(),
+                    scratch.response.as_mut_ptr(),
+                    scratch.response.len(),
+                    &raw mut response_length,
+                    &raw mut surface,
+                )
+            };
+            relay_status_result(status, "presentation relay RPC")?;
+            if response_length > scratch.response.len() {
+                if !surface.is_null() {
+                    unsafe { asterion_xpc_release_surface(surface) };
+                }
+                return Err("presentation relay returned an oversized response".to_owned());
+            }
+            let decoded = serde_json::from_slice::<RelayResponse>(
+                &scratch.response[..response_length],
+            )
+            .map_err(|error| {
+                if !surface.is_null() {
+                    unsafe { asterion_xpc_release_surface(surface) };
+                }
+                format!("could not decode presentation relay response: {error}")
+            })?;
+            if let RelayResponse::Error(error) = decoded {
+                if !surface.is_null() {
+                    unsafe { asterion_xpc_release_surface(surface) };
+                }
+                return Err(error);
+            }
+            Ok((decoded, surface))
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    #[must_use]
+    pub fn peer_pid(&self) -> i64 {
+        if self.is_xpc() {
+            return unsafe { asterion_xpc_presentation_peer_pid(self.raw()) };
+        }
+        match self.relay_request(&RelayRequest::PeerPid) {
+            Ok((RelayResponse::PeerPid(pid), surface)) => {
+                debug_assert!(surface.is_null());
+                pid
+            }
+            _ => -1,
+        }
+    }
+
+    /// Register the app-owned bounded surface pool with the broker.
+    ///
+    /// # Errors
+    /// Reports invalid session/pool data or a native broker rejection.
+    pub fn register_session(
+        &self,
+        session_id: &str,
+        surfaces: &[PresentationSurface],
+    ) -> Result<(), String> {
+        let slot_count = u8::try_from(surfaces.len()).map_err(|_| "too many presentation slots")?;
+        validate_message(&Message {
+            sequence: 0,
+            body: MessageBody::Hello {
+                session_id: session_id.to_owned(),
+                surface_slots: slot_count,
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        let first = surfaces
+            .first()
+            .ok_or_else(|| "presentation session has no IOSurface slots".to_owned())?;
+        if surfaces
+            .iter()
+            .any(|surface| surface.width != first.width || surface.height != first.height)
+        {
+            return Err("presentation IOSurface slots must have identical dimensions".to_owned());
+        }
+        let session = c_string(session_id, "session id")?;
+        let pointers: Vec<*mut c_void> = surfaces.iter().map(PresentationSurface::as_ptr).collect();
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_register(
+                self.raw(),
+                session.as_ptr(),
+                first.width,
+                first.height,
+                pointers.as_ptr(),
+                pointers.len(),
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = {
+            let _ = (session, pointers, first);
+            -1
+        };
+        status_result(status, "register presentation session")
+    }
+
+    /// Import one surface capability belonging to this session.
+    ///
+    /// # Errors
+    /// Reports an unknown session/slot, failed import or transport error.
+    pub fn acquire_surface(
+        &self,
+        session_id: &str,
+        slot: u8,
+    ) -> Result<PresentationSurface, String> {
+        #[cfg(target_os = "macos")]
+        if self.relay_raw().is_some() {
+            let (response, raw) = self.relay_request(&RelayRequest::AcquireSurface {
+                session_id: session_id.to_owned(),
+                slot,
+            })?;
+            return match response {
+                RelayResponse::Surface { width, height } if !raw.is_null() => unsafe {
+                    PresentationSurface::from_retained_raw(raw, width, height)
+                },
+                other => {
+                    if !raw.is_null() {
+                        unsafe { asterion_xpc_release_surface(raw) };
+                    }
+                    Err(format!(
+                        "presentation relay returned {other:?} without a usable IOSurface"
+                    ))
+                }
+            };
+        }
+        let session = c_string(session_id, "session id")?;
+        let mut raw = std::ptr::null_mut();
+        let mut width = 0_u32;
+        let mut height = 0_u32;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_acquire_surface(
+                self.raw(),
+                session.as_ptr(),
+                u32::from(slot),
+                &raw mut raw,
+                &raw mut width,
+                &raw mut height,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "acquire presentation IOSurface")?;
+        #[cfg(target_os = "macos")]
+        unsafe {
+            PresentationSurface::from_retained_raw(raw, width, height)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err("Limen presentation surfaces require macOS".to_owned())
+        }
+    }
+
+    /// Check whether the consumer has released a shared slot.
+    ///
+    /// # Errors
+    /// Reports invalid identifiers or a broker/transport error.
+    pub fn slot_available(&self, session_id: &str, slot: u8) -> Result<bool, String> {
+        #[cfg(target_os = "macos")]
+        if self.relay_raw().is_some() {
+            let (response, surface) = self.relay_request(&RelayRequest::SlotAvailable {
+                session_id: session_id.to_owned(),
+                slot,
+            })?;
+            debug_assert!(surface.is_null());
+            return match response {
+                RelayResponse::Available(available) => Ok(available),
+                other => Err(format!("unexpected presentation relay response: {other:?}")),
+            };
+        }
+        let session = c_string(session_id, "session id")?;
+        let mut available = 0_i32;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_slot_available(
+                self.raw(),
+                session.as_ptr(),
+                u32::from(slot),
+                &raw mut available,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "query presentation slot")?;
+        Ok(available != 0)
+    }
+
+    /// Publish a completed frame without transferring pixel data.
+    ///
+    /// # Errors
+    /// Reports invalid frame metadata, stale ownership or a transport error.
+    pub fn frame_ready(
+        &self,
+        session_id: &str,
+        configuration_id: &str,
+        slot: u8,
+        generation: u64,
+        frame: &FrameDescription,
+    ) -> Result<(), String> {
+        validate_message(&Message {
+            sequence: generation,
+            body: MessageBody::FrameReady {
+                session_id: session_id.to_owned(),
+                configuration_id: configuration_id.to_owned(),
+                slot,
+                generation,
+                frame: frame.clone(),
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        if frame.pixel_format != PixelFormat::Bgra8Unorm {
+            return Err("embedded presentation currently requires BGRA8".to_owned());
+        }
+        #[cfg(target_os = "macos")]
+        if self.relay_raw().is_some() {
+            let (response, surface) = self.relay_request(&RelayRequest::FrameReady {
+                session_id: session_id.to_owned(),
+                configuration_id: configuration_id.to_owned(),
+                slot,
+                generation,
+                frame: frame.clone(),
+            })?;
+            debug_assert!(surface.is_null());
+            return match response {
+                RelayResponse::Ready => Ok(()),
+                other => Err(format!("unexpected presentation relay response: {other:?}")),
+            };
+        }
+        let session = c_string(session_id, "session id")?;
+        let configuration = c_string(configuration_id, "configuration id")?;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_frame_ready(
+                self.raw(),
+                session.as_ptr(),
+                configuration.as_ptr(),
+                u32::from(slot),
+                generation,
+                frame.width,
+                frame.height,
+                frame.source_x,
+                frame.source_y,
+                frame.source_width,
+                frame.source_height,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "publish presentation frame")
+    }
+
+    /// Receive the next completed frame, or `None` when no frame is pending.
+    ///
+    /// # Errors
+    /// Reports an invalid broker reply or a transport/session error.
+    pub fn poll_frame(&self, session_id: &str) -> Result<Option<ReadyFrame>, String> {
+        let session = c_string(session_id, "session id")?;
+        let mut raw = RawFrame::default();
+        let mut configuration = [0_u8; MAX_CONFIGURATION_BYTES + 1];
+        let mut has_frame = 0_i32;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_poll_frame(
+                self.raw(),
+                session.as_ptr(),
+                &raw mut raw,
+                configuration.as_mut_ptr().cast(),
+                configuration.len(),
+                &raw mut has_frame,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "poll presentation frame")?;
+        if has_frame == 0 {
+            return Ok(None);
+        }
+        decode_ready_frame(session_id, raw, &configuration).map(Some)
+    }
+
+    /// Poll Home's frame and cursor state in one broker round trip.
+    ///
+    /// This is deliberately app-side only: the VMM uses the inherited relay,
+    /// while Home owns the direct XPC client and is the sole consumer of both
+    /// completed frame metadata and guest cursor state.
+    ///
+    /// # Errors
+    /// Reports invalid broker data or a transport/session error.
+    pub fn poll_home_updates(
+        &self,
+        session_id: &str,
+    ) -> Result<(Option<ReadyFrame>, Option<CursorEvent>), String> {
+        if self.relay_raw().is_some() {
+            return Err("Home update polling is unavailable on the VMM relay".to_owned());
+        }
+        let session = c_string(session_id, "session id")?;
+        let mut raw_frame = RawFrame::default();
+        let mut configuration = [0_u8; MAX_CONFIGURATION_BYTES + 1];
+        let mut has_frame = 0_i32;
+        let mut raw_cursor = RawCursor::default();
+        let mut pixels = vec![0_u8; MAX_CURSOR_BYTES];
+        let mut has_cursor = 0_i32;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_poll_home(
+                self.raw(),
+                session.as_ptr(),
+                &raw mut raw_frame,
+                configuration.as_mut_ptr().cast(),
+                configuration.len(),
+                &raw mut has_frame,
+                &raw mut raw_cursor,
+                pixels.as_mut_ptr(),
+                pixels.len(),
+                &raw mut has_cursor,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "poll Home presentation updates")?;
+        let frame = if has_frame == 0 {
+            None
+        } else {
+            Some(decode_ready_frame(session_id, raw_frame, &configuration)?)
+        };
+        let cursor = if has_cursor == 0 {
+            None
+        } else {
+            Some(decode_cursor_event(raw_cursor, pixels)?)
+        };
+        Ok((frame, cursor))
+    }
+
+    /// Acknowledge consumption of exactly one slot generation.
+    ///
+    /// # Errors
+    /// Reports an invalid generation/session or a transport error.
+    pub fn frame_consumed(
+        &self,
+        session_id: &str,
+        slot: u8,
+        generation: u64,
+    ) -> Result<(), String> {
+        validate_message(&Message {
+            sequence: generation,
+            body: MessageBody::FrameConsumed {
+                session_id: session_id.to_owned(),
+                slot,
+                generation,
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        let session = c_string(session_id, "session id")?;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_frame_consumed(
+                self.raw(),
+                session.as_ptr(),
+                u32::from(slot),
+                generation,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "acknowledge presentation frame")
+    }
+
+    /// Send one bounded input event through the presentation control channel.
+    ///
+    /// # Errors
+    /// Reports invalid input, session rejection or a transport error.
+    pub fn send_input(&self, session_id: &str, event: &InputEvent) -> Result<(), String> {
+        validate_message(&Message {
+            sequence: 0,
+            body: MessageBody::Input {
+                session_id: session_id.to_owned(),
+                event: event.clone(),
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        let (kind, a, b, c) = match event {
+            InputEvent::Key { code, value } => (1, i32::from(*code), i32::from(*value), 0),
+            InputEvent::PointerMotion { dx, dy } => (2, *dx, *dy, 0),
+            InputEvent::PointerAbsolute { x, y } => (8, i32::from(*x), i32::from(*y), 0),
+            InputEvent::PointerButton { button, pressed } => {
+                (3, i32::from(*button), i32::from(*pressed), 0)
+            }
+            InputEvent::PointerWheel { value } => (4, *value, 0, 0),
+        };
+        self.send_event(session_id, kind, a, b, c)
+    }
+
+    /// Update window focus and explicit relative-pointer capture state.
+    ///
+    /// # Errors
+    /// Reports invalid session metadata or a transport error.
+    pub fn send_focus(
+        &self,
+        session_id: &str,
+        focused: bool,
+        pointer_captured: bool,
+    ) -> Result<(), String> {
+        validate_message(&Message {
+            sequence: 0,
+            body: MessageBody::FocusChanged {
+                session_id: session_id.to_owned(),
+                focused,
+                pointer_captured,
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        self.send_event(
+            session_id,
+            5,
+            i32::from(focused),
+            i32::from(pointer_captured),
+            0,
+        )
+    }
+
+    /// Tell the VMM whether Home can currently display frames.
+    ///
+    /// # Errors
+    /// Reports invalid session metadata or a transport error.
+    pub fn send_visibility(&self, session_id: &str, visible: bool) -> Result<(), String> {
+        validate_message(&Message {
+            sequence: 0,
+            body: MessageBody::VisibilityChanged {
+                session_id: session_id.to_owned(),
+                visible,
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        self.send_event(session_id, 9, i32::from(visible), 0, 0)
+    }
+
+    /// Publish a host viewport resize event to the worker.
+    ///
+    /// # Errors
+    /// Reports invalid dimensions/session metadata or a transport error.
+    pub fn send_resize(&self, session_id: &str, width: u32, height: u32) -> Result<(), String> {
+        validate_message(&Message {
+            sequence: 0,
+            body: MessageBody::Resize {
+                session_id: session_id.to_owned(),
+                width,
+                height,
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        let width = i32::try_from(width).map_err(|_| "presentation width exceeds i32")?;
+        let height = i32::try_from(height).map_err(|_| "presentation height exceeds i32")?;
+        self.send_event(session_id, 6, width, height, 0)
+    }
+
+    /// Change text-clipboard direction in the running guest session.
+    ///
+    /// # Errors
+    /// Reports an invalid direction/session or a transport error.
+    pub fn send_clipboard_mode(&self, session_id: &str, mode: u8) -> Result<(), String> {
+        validate_message(&Message {
+            sequence: 0,
+            body: MessageBody::ClipboardMode {
+                session_id: session_id.to_owned(),
+                mode,
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        self.send_event(session_id, 11, i32::from(mode), 0, 0)
+    }
+
+    /// Request orderly closure of the presentation session.
+    ///
+    /// # Errors
+    /// Reports invalid session metadata or a transport error.
+    pub fn send_close(&self, session_id: &str) -> Result<(), String> {
+        validate_message(&Message {
+            sequence: 0,
+            body: MessageBody::CloseRequested {
+                session_id: session_id.to_owned(),
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        self.send_event(session_id, 7, 0, 0, 0)
+    }
+
+    fn send_event(
+        &self,
+        session_id: &str,
+        kind: u32,
+        a: i32,
+        b: i32,
+        c: i32,
+    ) -> Result<(), String> {
+        let session = c_string(session_id, "session id")?;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            if matches!(kind, 2 | 4 | 8) {
+                // Pointer motion/wheel traffic is order-preserving on one XPC
+                // connection and is intentionally coalesced by the broker.
+                // Do not stall AppKit on a round trip for every mouse sample;
+                // the next synchronous key/button/focus message naturally
+                // fences all preceding one-way events on this connection.
+                asterion_xpc_presentation_send_event_async(
+                    self.raw(),
+                    session.as_ptr(),
+                    kind,
+                    a,
+                    b,
+                    c,
+                )
+            } else {
+                asterion_xpc_presentation_send_event(self.raw(), session.as_ptr(), kind, a, b, c)
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "send presentation input event")
+    }
+
+    /// Receive a host input/lifecycle event, or `None` when the queue is empty.
+    ///
+    /// # Errors
+    /// Reports invalid event metadata or a transport/session error.
+    pub fn poll_vmm_event(&self, session_id: &str) -> Result<Option<VmmEvent>, String> {
+        #[cfg(target_os = "macos")]
+        if self.relay_raw().is_some() {
+            let (response, surface) = self.relay_request(&RelayRequest::PollVmmEvent {
+                session_id: session_id.to_owned(),
+            })?;
+            debug_assert!(surface.is_null());
+            return match response {
+                RelayResponse::VmmEvent(event) => Ok(event),
+                other => Err(format!("unexpected presentation relay response: {other:?}")),
+            };
+        }
+        let session = c_string(session_id, "session id")?;
+        let mut raw = RawVmmEvent::default();
+        let mut has_event = 0_i32;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_poll_vmm_event(
+                self.raw(),
+                session.as_ptr(),
+                &raw mut raw,
+                &raw mut has_event,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "poll presentation input")?;
+        if has_event == 0 {
+            return Ok(None);
+        }
+        let event = match raw.kind {
+            1 => VmmEvent::Input(InputEvent::Key {
+                code: u16::try_from(raw.a).map_err(|_| "broker returned invalid key code")?,
+                value: i8::try_from(raw.b).map_err(|_| "broker returned invalid key value")?,
+            }),
+            2 => VmmEvent::Input(InputEvent::PointerMotion {
+                dx: raw.a,
+                dy: raw.b,
+            }),
+            3 => VmmEvent::Input(InputEvent::PointerButton {
+                button: u8::try_from(raw.a)
+                    .map_err(|_| "broker returned invalid pointer button")?,
+                pressed: raw.b != 0,
+            }),
+            4 => VmmEvent::Input(InputEvent::PointerWheel { value: raw.a }),
+            5 => VmmEvent::FocusChanged {
+                focused: raw.a != 0,
+                pointer_captured: raw.b != 0,
+            },
+            6 => VmmEvent::Resize {
+                width: u32::try_from(raw.a).map_err(|_| "broker returned invalid width")?,
+                height: u32::try_from(raw.b).map_err(|_| "broker returned invalid height")?,
+            },
+            11 if (0..=3).contains(&raw.a) => VmmEvent::ClipboardMode {
+                mode: u8::try_from(raw.a).map_err(|_| "invalid clipboard direction")?,
+            },
+            7 => VmmEvent::CloseRequested,
+            8 if (0..=32_767).contains(&raw.a) && (0..=32_767).contains(&raw.b) => {
+                VmmEvent::Input(InputEvent::PointerAbsolute {
+                    x: u16::try_from(raw.a).map_err(|_| "invalid absolute pointer x")?,
+                    y: u16::try_from(raw.b).map_err(|_| "invalid absolute pointer y")?,
+                })
+            }
+            9 => VmmEvent::VisibilityChanged {
+                visible: raw.a != 0,
+            },
+            10 => VmmEvent::SlotReleased {
+                slot: u8::try_from(raw.a).map_err(|_| "broker returned invalid released slot")?,
+            },
+            _ => return Err("presentation broker returned an unknown VMM event".to_owned()),
+        };
+        Ok(Some(event))
+    }
+
+    /// Publish a bounded cursor shape and its position/hotspot.
+    ///
+    /// # Errors
+    /// Reports invalid cursor data, session rejection or a transport error.
+    #[allow(clippy::too_many_arguments)] // Matches the native cursor wire record.
+    pub fn cursor_update(
+        &self,
+        session_id: &str,
+        width: u32,
+        height: u32,
+        hot_x: u32,
+        hot_y: u32,
+        x: u32,
+        y: u32,
+        pixels: &[u8],
+    ) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if self.relay_raw().is_some() {
+            let (response, surface) = self.relay_request(&RelayRequest::CursorUpdate {
+                session_id: session_id.to_owned(),
+                width,
+                height,
+                hot_x,
+                hot_y,
+                x,
+                y,
+                pixels: pixels.to_vec(),
+            })?;
+            debug_assert!(surface.is_null());
+            return match response {
+                RelayResponse::Ready => Ok(()),
+                other => Err(format!("unexpected presentation relay response: {other:?}")),
+            };
+        }
+        let session = c_string(session_id, "session id")?;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_cursor_update(
+                self.raw(),
+                session.as_ptr(),
+                width,
+                height,
+                hot_x,
+                hot_y,
+                x,
+                y,
+                pixels.as_ptr(),
+                pixels.len(),
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "publish guest cursor")
+    }
+
+    /// Update cursor position without retransmitting the shape.
+    ///
+    /// # Errors
+    /// Reports invalid session metadata or a transport error.
+    pub fn cursor_move(
+        &self,
+        session_id: &str,
+        x: u32,
+        y: u32,
+        hot_x: u32,
+        hot_y: u32,
+    ) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if self.relay_raw().is_some() {
+            let (response, surface) = self.relay_request(&RelayRequest::CursorMove {
+                session_id: session_id.to_owned(),
+                x,
+                y,
+                hot_x,
+                hot_y,
+            })?;
+            debug_assert!(surface.is_null());
+            return match response {
+                RelayResponse::Ready => Ok(()),
+                other => Err(format!("unexpected presentation relay response: {other:?}")),
+            };
+        }
+        let session = c_string(session_id, "session id")?;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_cursor_move(self.raw(), session.as_ptr(), x, y, hot_x, hot_y)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "move guest cursor")
+    }
+
+    /// Remove the session's guest cursor image.
+    ///
+    /// # Errors
+    /// Reports invalid session metadata or a transport error.
+    pub fn cursor_clear(&self, session_id: &str) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if self.relay_raw().is_some() {
+            let (response, surface) = self.relay_request(&RelayRequest::CursorClear {
+                session_id: session_id.to_owned(),
+            })?;
+            debug_assert!(surface.is_null());
+            return match response {
+                RelayResponse::Ready => Ok(()),
+                other => Err(format!("unexpected presentation relay response: {other:?}")),
+            };
+        }
+        let session = c_string(session_id, "session id")?;
+        #[cfg(target_os = "macos")]
+        let status =
+            unsafe { asterion_xpc_presentation_cursor_clear(self.raw(), session.as_ptr()) };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "clear guest cursor")
+    }
+
+    /// Receive the latest cursor update, or `None` when unchanged.
+    ///
+    /// # Errors
+    /// Reports invalid cursor reply data or a transport/session error.
+    pub fn poll_cursor(&self, session_id: &str) -> Result<Option<CursorEvent>, String> {
+        let session = c_string(session_id, "session id")?;
+        let mut raw = RawCursor::default();
+        let mut pixels = vec![0_u8; MAX_CURSOR_BYTES];
+        let mut has_event = 0_i32;
+        #[cfg(target_os = "macos")]
+        let status = unsafe {
+            asterion_xpc_presentation_poll_cursor(
+                self.raw(),
+                session.as_ptr(),
+                &raw mut raw,
+                pixels.as_mut_ptr(),
+                pixels.len(),
+                &raw mut has_event,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "poll guest cursor")?;
+        if has_event == 0 {
+            return Ok(None);
+        }
+        decode_cursor_event(raw, pixels).map(Some)
+    }
+
+    /// Release the broker's ownership of this session and its surface pool.
+    ///
+    /// # Errors
+    /// Reports invalid session metadata or a native broker error.
+    pub fn unregister_session(&self, session_id: &str) -> Result<(), String> {
+        let session = c_string(session_id, "session id")?;
+        #[cfg(target_os = "macos")]
+        let status = unsafe { asterion_xpc_presentation_unregister(self.raw(), session.as_ptr()) };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "unregister presentation session")
+    }
+}
+
+fn c_string(value: &str, name: &str) -> Result<CString, String> {
+    CString::new(value).map_err(|_| format!("{name} contains an embedded NUL"))
+}
+
+fn c_buffer_string(buffer: &[u8]) -> Result<String, String> {
+    let end = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .ok_or_else(|| "broker returned an unterminated configuration id".to_owned())?;
+    String::from_utf8(buffer[..end].to_vec())
+        .map_err(|_| "broker returned a non-UTF-8 configuration id".to_owned())
+}
+
+fn status_result(status: i32, operation: &str) -> Result<(), String> {
+    match status {
+        0 => Ok(()),
+        5 => Err(format!(
+            "{operation} failed: no presentation session is registered"
+        )),
+        6 => Err(format!(
+            "{operation} failed: presentation slot is out of range"
+        )),
+        7 => Err(format!("{operation} failed: IOSurface export failed")),
+        8 => Err(format!(
+            "{operation} failed: presentation session id mismatch"
+        )),
+        _ => Err(format!("{operation} failed with XPC status {status}")),
+    }
+}
+
+fn relay_status_result(status: i32, operation: &str) -> Result<(), String> {
+    match status {
+        0 => Ok(()),
+        1 => Err(format!("{operation} failed: invalid relay argument")),
+        2 => Err(format!("{operation} failed: Mach transport error")),
+        3 => Err(format!(
+            "{operation} failed: relay payload exceeded its bound"
+        )),
+        4 => Err(format!("{operation} failed: presentation relay stopped")),
+        5 => Err(format!(
+            "{operation} failed: no task registered-port slot is available"
+        )),
+        _ => Err(format!("{operation} failed with relay status {status}")),
+    }
+}
+
+/// Confirm that the declared app-private VMM XPC service is reachable.
+///
+/// # Errors
+/// Reports an unsupported platform or unavailable/invalid service connection.
+pub fn ping_vmm_service() -> Result<i32, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut pid = 0_i32;
+        let status = unsafe {
+            asterion_xpc_ping_vmm_service(VMM_SERVICE_NAME_C.as_ptr().cast(), &raw mut pid)
+        };
+        status_result(status, "XPC service handshake")?;
+        Ok(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Limen's bundled XPC service is available only on macOS".to_owned())
+    }
+}
+
+/// Existing no-VM capability smoke retained for bundle qualification.
+///
+/// # Errors
+/// Reports allocation, capability-transfer or returned-surface validation failure.
+pub fn round_trip_test_surface() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status =
+            unsafe { asterion_xpc_round_trip_surface(VMM_SERVICE_NAME_C.as_ptr().cast(), 64, 32) };
+        status_result(status, "XPC IOSurface capability round trip")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Limen's bundled XPC service is available only on macOS".to_owned())
+    }
 }
 
 /// Run the launchd-managed service event loop.
 ///
 /// # Errors
-///
-/// Returns only when the native XPC bootstrap rejects the service setup.
+/// Reports an unsupported platform or a failure to start the native service.
 pub fn run_vmm_service() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: The C service owns its process-lifetime XPC event loop and
-        // requires no Rust pointers or callbacks.
         let status = unsafe { asterion_xpc_service_main() };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(format!("VMM XPC service exited with status {status}"))
-        }
+        status_result(status, "VMM XPC service")
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Err("Asterion's VMM XPC service requires macOS".to_owned())
+        Err("Limen's VMM XPC service requires macOS".to_owned())
     }
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn asterion_xpc_ping_vmm_service(service_name: *const c_char, pid: *mut i32) -> i32;
+    fn asterion_xpc_round_trip_surface(service_name: *const c_char, width: u32, height: u32)
+    -> i32;
+    fn asterion_xpc_service_main() -> i32;
+    fn asterion_xpc_create_bgra_surface(width: u32, height: u32) -> *mut c_void;
+    fn asterion_xpc_release_surface(surface: *mut c_void);
+    fn asterion_xpc_presentation_connect(service_name: *const c_char) -> *mut c_void;
+    fn asterion_xpc_presentation_disconnect(client: *mut c_void);
+    fn asterion_xpc_presentation_register(
+        client: *mut c_void,
+        session: *const c_char,
+        width: u32,
+        height: u32,
+        surfaces: *const *mut c_void,
+        count: usize,
+    ) -> i32;
+    fn asterion_xpc_presentation_acquire_surface(
+        client: *mut c_void,
+        session: *const c_char,
+        slot: u32,
+        surface: *mut *mut c_void,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> i32;
+    fn asterion_xpc_presentation_slot_available(
+        client: *mut c_void,
+        session: *const c_char,
+        slot: u32,
+        available: *mut i32,
+    ) -> i32;
+    fn asterion_xpc_presentation_frame_ready(
+        client: *mut c_void,
+        session: *const c_char,
+        configuration: *const c_char,
+        slot: u32,
+        generation: u64,
+        width: u32,
+        height: u32,
+        source_x: u32,
+        source_y: u32,
+        source_width: u32,
+        source_height: u32,
+    ) -> i32;
+    fn asterion_xpc_presentation_poll_frame(
+        client: *mut c_void,
+        session: *const c_char,
+        frame: *mut RawFrame,
+        configuration: *mut c_char,
+        configuration_capacity: usize,
+        has_frame: *mut i32,
+    ) -> i32;
+    fn asterion_xpc_presentation_poll_home(
+        client: *mut c_void,
+        session: *const c_char,
+        frame: *mut RawFrame,
+        configuration: *mut c_char,
+        configuration_capacity: usize,
+        has_frame: *mut i32,
+        cursor: *mut RawCursor,
+        pixels: *mut u8,
+        pixel_capacity: usize,
+        has_cursor: *mut i32,
+    ) -> i32;
+    fn asterion_xpc_presentation_frame_consumed(
+        client: *mut c_void,
+        session: *const c_char,
+        slot: u32,
+        generation: u64,
+    ) -> i32;
+    fn asterion_xpc_presentation_send_event(
+        client: *mut c_void,
+        session: *const c_char,
+        kind: u32,
+        a: i32,
+        b: i32,
+        c: i32,
+    ) -> i32;
+    fn asterion_xpc_presentation_send_event_async(
+        client: *mut c_void,
+        session: *const c_char,
+        kind: u32,
+        a: i32,
+        b: i32,
+        c: i32,
+    ) -> i32;
+    fn asterion_xpc_presentation_poll_vmm_event(
+        client: *mut c_void,
+        session: *const c_char,
+        event: *mut RawVmmEvent,
+        has_event: *mut i32,
+    ) -> i32;
+    fn asterion_xpc_presentation_cursor_update(
+        client: *mut c_void,
+        session: *const c_char,
+        width: u32,
+        height: u32,
+        hot_x: u32,
+        hot_y: u32,
+        x: u32,
+        y: u32,
+        pixels: *const u8,
+        pixel_bytes: usize,
+    ) -> i32;
+    fn asterion_xpc_presentation_cursor_move(
+        client: *mut c_void,
+        session: *const c_char,
+        x: u32,
+        y: u32,
+        hot_x: u32,
+        hot_y: u32,
+    ) -> i32;
+    fn asterion_xpc_presentation_cursor_clear(client: *mut c_void, session: *const c_char) -> i32;
+    fn asterion_xpc_presentation_poll_cursor(
+        client: *mut c_void,
+        session: *const c_char,
+        cursor: *mut RawCursor,
+        pixels: *mut u8,
+        pixel_capacity: usize,
+        has_event: *mut i32,
+    ) -> i32;
+    fn asterion_xpc_presentation_peer_pid(client: *mut c_void) -> i64;
+    fn asterion_xpc_presentation_unregister(client: *mut c_void, session: *const c_char) -> i32;
+    fn asterion_mach_relay_server_create() -> *mut c_void;
+    fn asterion_mach_relay_server_destroy(server: *mut c_void);
+    fn asterion_mach_relay_install_for_spawn(
+        server: *mut c_void,
+        slot: *mut u32,
+        inheritance: *mut *mut c_void,
+    ) -> i32;
+    fn asterion_mach_relay_restore_after_spawn(inheritance: *mut c_void) -> i32;
+    fn asterion_mach_relay_client_connect(slot: u32) -> *mut c_void;
+    fn asterion_mach_relay_client_disconnect(client: *mut c_void);
+    fn asterion_mach_relay_server_wake(server: *mut c_void) -> i32;
+    fn asterion_mach_relay_receive(
+        server: *mut c_void,
+        payload: *mut u8,
+        capacity: usize,
+        length: *mut usize,
+        reply_port: *mut u32,
+    ) -> i32;
+    fn asterion_mach_relay_reply(
+        reply_port: u32,
+        payload: *const u8,
+        length: usize,
+        surface: *mut c_void,
+    ) -> i32;
+    fn asterion_mach_relay_call(
+        client: *mut c_void,
+        request: *const u8,
+        request_length: usize,
+        response: *mut u8,
+        response_capacity: usize,
+        response_length: *mut usize,
+        surface: *mut *mut c_void,
+    ) -> i32;
 }

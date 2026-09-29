@@ -330,7 +330,10 @@ struct AngleCopySession {
     sampler_location: i32,
 
     source_cache: Option<CachedMetalSource>,
-    target_cache: Option<CachedIosurfaceTarget>,
+    // Presentation rotates across a small IOSurface pool. Caching only the
+    // most recent target destroys/recreates an EGL pbuffer, texture and FBO on
+    // every frame. Keep one cache entry per encountered surface instead.
+    target_caches: Vec<CachedIosurfaceTarget>,
 }
 
 unsafe impl Send for AngleCopySession {}
@@ -585,7 +588,7 @@ impl AngleCopySession {
             sampler_location,
 
             source_cache: None,
-            target_cache: None,
+            target_caches: Vec::with_capacity(3),
         })
     }
 
@@ -599,7 +602,7 @@ impl AngleCopySession {
     }
 
     unsafe fn destroy_target_cache(&mut self) {
-        if let Some(cache) = self.target_cache.take() {
+        for cache in self.target_caches.drain(..) {
             unsafe {
                 (self.gl_delete_framebuffers)(1, &cache.fbo);
                 (self.gl_delete_textures)(1, &cache.texture);
@@ -693,14 +696,10 @@ impl AngleCopySession {
         width: u32,
         height: u32,
     ) -> Option<(u32, u32, EGLSurface)> {
-        if let Some(cache) = self.target_cache.as_ref() {
-            if cache.surface == target_surface && cache.width == width && cache.height == height {
-                return Some((cache.texture, cache.fbo, cache.pbuffer));
-            }
-        }
-
-        unsafe {
-            self.destroy_target_cache();
+        if let Some(cache) = self.target_caches.iter().find(|cache| {
+            cache.surface == target_surface && cache.width == width && cache.height == height
+        }) {
+            return Some((cache.texture, cache.fbo, cache.pbuffer));
         }
 
         let iosurface_attribs = [
@@ -788,7 +787,7 @@ impl AngleCopySession {
             return None;
         }
 
-        self.target_cache = Some(CachedIosurfaceTarget {
+        self.target_caches.push(CachedIosurfaceTarget {
             surface: target_surface,
             width,
             height,
@@ -918,7 +917,7 @@ impl AngleCopySession {
 
             (self.egl_release_tex_image)(self.display, target_pbuffer, EGL_BACK_BUFFER);
 
-            // The IOSurface is consumed by a Metal command buffer that Asterion
+            // The IOSurface is consumed by a Metal command buffer that Limen
             // submits on its own presentation queue, which has no dependency on
             // ANGLE's. Nothing but a completed copy makes the surface safe to
             // read, so wait for it here. Replacing this with an MTLSharedEvent

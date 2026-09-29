@@ -9,6 +9,8 @@ const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 
 const STATUS_DRIVER_OK: u32 = 4;
 const STATUS_FEATURES_OK: u32 = 8;
+const INTERRUPT_USED_BUFFER: u32 = 1;
+const INTERRUPT_CONFIG_CHANGE: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SharedMemoryRegion {
@@ -162,7 +164,17 @@ impl MmioTransport {
     }
 
     pub(crate) fn raise_used_interrupt(&mut self) {
-        self.interrupt_status |= 1;
+        self.interrupt_status |= INTERRUPT_USED_BUFFER;
+    }
+
+    /// Notify the guest that device configuration changed.
+    ///
+    /// Virtio-mmio exposes configuration changes through interrupt-status bit
+    /// 1 and a monotonically changing config generation. Devices update their
+    /// own config bytes before calling this method.
+    pub(crate) fn raise_config_change_interrupt(&mut self) {
+        self.config_generation = self.config_generation.wrapping_add(1);
+        self.interrupt_status |= INTERRUPT_CONFIG_CHANGE;
     }
 
     pub(crate) fn interrupt_asserted(&self) -> bool {
@@ -205,6 +217,7 @@ impl MmioTransport {
         self.queue_selector = 0;
         self.interrupt_status = 0;
         self.status = 0;
+        self.config_generation = 0;
         self.shared_memory_selector = 0;
         for queue in &mut self.queues {
             queue.reset();
@@ -308,5 +321,16 @@ mod tests {
         assert_eq!(transport.read(0x0bc, 4).unwrap(), 0x1234);
         transport.write(0x0ac, 4, 2).unwrap();
         assert_eq!(transport.read(0x0b8, 4).unwrap(), u32::MAX);
+    }
+
+    #[test]
+    fn reports_and_acknowledges_configuration_change_interrupts() {
+        let mut transport = transport();
+        assert_eq!(transport.read(0x0fc, 4).unwrap(), 0);
+        transport.raise_config_change_interrupt();
+        assert_eq!(transport.read(0x0fc, 4).unwrap(), 1);
+        assert_eq!(transport.read(0x060, 4).unwrap(), INTERRUPT_CONFIG_CHANGE);
+        transport.write(0x064, 4, INTERRUPT_CONFIG_CHANGE).unwrap();
+        assert_eq!(transport.read(0x060, 4).unwrap(), 0);
     }
 }

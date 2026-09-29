@@ -1,6 +1,10 @@
 mod block;
+#[cfg(target_os = "macos")]
+mod audio_queue;
 mod console;
 mod gpu;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+mod gpu_sync;
 mod input;
 mod mmio;
 mod net;
@@ -12,8 +16,8 @@ mod sound;
 pub(crate) use block::BlockDevice;
 pub(crate) use console::ConsoleDevice;
 pub(crate) use gpu::{
-    CpuFrame, CursorFrame, CursorPosition, FrameSink, GpuDevice, MetalFrame, MetalFramePath,
-    PresentationPath, PresentationReceipt, PresentationRectangle,
+    CpuFrame, CursorFrame, CursorPosition, FrameSink, GpuDevice, HostPresentationEvent, MetalFrame,
+    MetalFramePath, PresentationPath, PresentationReceipt, PresentationRectangle,
 };
 pub(crate) use input::{HostInputEvent, InputDevice, InputKind};
 pub(crate) use mmio::{MmioAction, MmioTransport};

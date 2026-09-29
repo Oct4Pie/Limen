@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, bail};
 
 use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
+#[cfg(target_os = "macos")]
+use super::audio_queue::CoreAudioSink;
 
 const DEVICE_ID: u32 = 25;
 const CONTROL_QUEUE: u16 = 0;
@@ -44,11 +46,13 @@ pub(crate) trait AudioSink {
     fn flush(&mut self) -> Result<AudioReceipt>;
 }
 
+#[cfg(test)]
 struct DeterministicAudioSink {
     bytes: u64,
     hash: u64,
 }
 
+#[cfg(test)]
 impl Default for DeterministicAudioSink {
     fn default() -> Self {
         Self {
@@ -58,6 +62,7 @@ impl Default for DeterministicAudioSink {
     }
 }
 
+#[cfg(test)]
 impl AudioSink for DeterministicAudioSink {
     fn write(&mut self, _format: AudioFormat, pcm: &[u8]) -> Result<()> {
         self.bytes = self
@@ -96,8 +101,9 @@ pub(crate) struct SoundDevice {
 }
 
 impl SoundDevice {
-    pub(crate) fn deterministic() -> Self {
-        Self::new(Box::<DeterministicAudioSink>::default())
+    #[cfg(target_os = "macos")]
+    pub(crate) fn host_output() -> Self {
+        Self::new(Box::<CoreAudioSink>::default())
     }
 
     pub(crate) fn new(sink: Box<dyn AudioSink>) -> Self {

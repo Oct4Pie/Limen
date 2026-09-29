@@ -5,10 +5,11 @@ fn main() {
 
     if is_macos {
         println!("cargo:rerun-if-changed=src/slirp_bridge.c");
+        println!("cargo:rerun-if-changed=src/audio_queue_bridge.c");
         let slirp = pkg_config::Config::new()
             .atleast_version("4.0")
             .probe("slirp")
-            .expect("macOS Asterion builds require libslirp and its pkg-config metadata");
+            .expect("macOS Limen builds require libslirp and its pkg-config metadata");
         let mut bridge = cc::Build::new();
         bridge.file("src/slirp_bridge.c");
         bridge.warnings(true);
@@ -16,6 +17,11 @@ fn main() {
             bridge.include(include);
         }
         bridge.compile("asterion_slirp_bridge");
+        cc::Build::new()
+            .file("src/audio_queue_bridge.c")
+            .warnings(true)
+            .compile("asterion_audio_queue_bridge");
+        println!("cargo:rustc-link-lib=framework=AudioToolbox");
     }
 
     if std::env::var_os("CARGO_FEATURE_VENUS").is_none() {

@@ -1,11 +1,16 @@
-// The low-level XPC bootstrap deliberately has a tiny C boundary. Rust owns
-// the typed launch/presentation messages; libxpc owns service activation and
-// secure capability transfer.
+// Limen's app-private XPC bridge. The service is a capability broker only:
+// Home owns the presentation IOSurfaces, the VMM receives only those exact
+// capabilities, and frame/input state is bounded to one active app session.
 
-#include <dispatch/dispatch.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOSurface/IOSurface.h>
+#include <dispatch/dispatch.h>
+#include <limits.h>
+#include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <xpc/xpc.h>
 
@@ -15,16 +20,137 @@ enum {
     ASTERION_XPC_NO_REPLY = 2,
     ASTERION_XPC_TIMED_OUT = 3,
     ASTERION_XPC_INVALID_ARGUMENT = 4,
+    ASTERION_XPC_SESSION_NOT_REGISTERED = 5,
+    ASTERION_XPC_SLOT_OUT_OF_RANGE = 6,
+    ASTERION_XPC_SURFACE_EXPORT_FAILED = 7,
+    ASTERION_XPC_SESSION_MISMATCH = 8,
+};
+
+enum {
+    MAX_SLOTS = 3,
+    MIN_SLOTS = 2,
+    MAX_SESSION = 128,
+    MAX_CONFIGURATION = 512,
+    MAX_EVENTS = 256,
+    MAX_CURSOR_EDGE = 64,
+    MAX_CURSOR_BYTES = MAX_CURSOR_EDGE * MAX_CURSOR_EDGE * 4,
 };
 
 static const char *const OPERATION_KEY = "operation";
 static const char *const OPERATION_PING = "ping";
 static const char *const OPERATION_SURFACE_ECHO = "surface-echo";
+static const char *const OPERATION_REGISTER = "presentation-register";
+static const char *const OPERATION_ACQUIRE_SURFACE = "presentation-acquire-surface";
+static const char *const OPERATION_SLOT_AVAILABLE = "presentation-slot-available";
+static const char *const OPERATION_FRAME_READY = "presentation-frame-ready";
+static const char *const OPERATION_POLL_FRAME = "presentation-poll-frame";
+static const char *const OPERATION_POLL_HOME = "presentation-poll-home";
+static const char *const OPERATION_FRAME_CONSUMED = "presentation-frame-consumed";
+static const char *const OPERATION_SEND_EVENT = "presentation-send-event";
+static const char *const OPERATION_POLL_VMM_EVENT = "presentation-poll-vmm-event";
+static const char *const OPERATION_CURSOR_UPDATE = "presentation-cursor-update";
+static const char *const OPERATION_CURSOR_MOVE = "presentation-cursor-move";
+static const char *const OPERATION_CURSOR_CLEAR = "presentation-cursor-clear";
+static const char *const OPERATION_POLL_CURSOR = "presentation-poll-cursor";
+static const char *const OPERATION_UNREGISTER = "presentation-unregister";
 static const char *const STATUS_KEY = "status";
 static const char *const STATUS_READY = "ready";
+static const char *const STATUS_ERROR = "error";
+static const char *const ERROR_CODE_KEY = "error-code";
 static const char *const PID_KEY = "pid";
 static const char *const SURFACE_KEY = "surface";
+static const char *const SESSION_KEY = "session";
+static const char *const CONFIGURATION_KEY = "configuration";
+static const char *const WIDTH_KEY = "width";
+static const char *const HEIGHT_KEY = "height";
+static const char *const SLOT_KEY = "slot";
+static const char *const COUNT_KEY = "count";
+static const char *const GENERATION_KEY = "generation";
+static const char *const SOURCE_X_KEY = "source-x";
+static const char *const SOURCE_Y_KEY = "source-y";
+static const char *const SOURCE_WIDTH_KEY = "source-width";
+static const char *const SOURCE_HEIGHT_KEY = "source-height";
+static const char *const HAS_KEY = "has";
+static const char *const HAS_FRAME_KEY = "has-frame";
+static const char *const HAS_CURSOR_KEY = "has-cursor";
+static const char *const AVAILABLE_KEY = "available";
+static const char *const KIND_KEY = "kind";
+static const char *const A_KEY = "a";
+static const char *const B_KEY = "b";
+static const char *const C_KEY = "c";
+static const char *const HOT_X_KEY = "hot-x";
+static const char *const HOT_Y_KEY = "hot-y";
+static const char *const CURSOR_WIDTH_KEY = "cursor-width";
+static const char *const CURSOR_HEIGHT_KEY = "cursor-height";
+static const char *const X_KEY = "x";
+static const char *const Y_KEY = "y";
+static const char *const PIXELS_KEY = "pixels";
 static const int64_t PING_TIMEOUT_NANOSECONDS = 5LL * NSEC_PER_SEC;
+
+typedef struct {
+    uint32_t slot;
+    uint64_t generation;
+    uint32_t width;
+    uint32_t height;
+    uint32_t source_x;
+    uint32_t source_y;
+    uint32_t source_width;
+    uint32_t source_height;
+} LimenRawFrame;
+
+typedef struct {
+    uint32_t kind;
+    int32_t a;
+    int32_t b;
+    int32_t c;
+} LimenRawEvent;
+
+typedef struct {
+    uint32_t kind;
+    uint32_t width;
+    uint32_t height;
+    uint32_t hot_x;
+    uint32_t hot_y;
+    uint32_t x;
+    uint32_t y;
+    uint32_t pixel_bytes;
+} LimenRawCursor;
+
+typedef struct {
+    IOSurfaceRef surface;
+    uint64_t generation;
+    uint64_t last_consumed_generation;
+    uint64_t order;
+    int pending;
+    int delivered;
+    char configuration[MAX_CONFIGURATION + 1];
+    LimenRawFrame frame;
+} PresentationSlot;
+
+typedef struct {
+    int registered;
+    char session[MAX_SESSION + 1];
+    uint32_t width;
+    uint32_t height;
+    size_t slot_count;
+    PresentationSlot slots[MAX_SLOTS];
+    uint64_t next_order;
+    LimenRawEvent events[MAX_EVENTS];
+    size_t event_head;
+    size_t event_count;
+    uint32_t released_slots;
+    LimenRawCursor cursor;
+    uint8_t cursor_pixels[MAX_CURSOR_BYTES];
+    size_t cursor_pixel_bytes;
+    int cursor_dirty;
+} PresentationState;
+
+typedef struct {
+    xpc_connection_t connection;
+} PresentationClient;
+
+static pthread_mutex_t presentation_lock = PTHREAD_MUTEX_INITIALIZER;
+static PresentationState presentation = {0};
 
 static IOSurfaceRef create_bgra_surface(uint32_t width, uint32_t height) {
     if (width == 0 || height == 0 || width > INT32_MAX / 4 || height > INT32_MAX) {
@@ -33,7 +159,7 @@ static IOSurfaceRef create_bgra_surface(uint32_t width, uint32_t height) {
     int32_t values[] = {
         (int32_t)width,
         (int32_t)height,
-        0x42475241,  // 'BGRA'
+        0x42475241, // 'BGRA'
         4,
         (int32_t)(width * 4),
     };
@@ -74,6 +200,570 @@ static IOSurfaceRef create_bgra_surface(uint32_t width, uint32_t height) {
     return surface;
 }
 
+void *asterion_xpc_create_bgra_surface(uint32_t width, uint32_t height) {
+    return create_bgra_surface(width, height);
+}
+
+void asterion_xpc_release_surface(void *surface) {
+    if (surface != NULL) {
+        CFRelease((IOSurfaceRef)surface);
+    }
+}
+
+static int valid_name(const char *value, size_t max_length) {
+    if (value == NULL) {
+        return 0;
+    }
+    size_t length = strnlen(value, max_length + 1);
+    return length > 0 && length <= max_length;
+}
+
+static int session_matches_locked(const char *session) {
+    return presentation.registered && valid_name(session, MAX_SESSION) &&
+           strcmp(session, presentation.session) == 0;
+}
+
+static void clear_presentation_locked(void) {
+    for (size_t index = 0; index < presentation.slot_count; ++index) {
+        if (presentation.slots[index].surface != NULL) {
+            CFRelease(presentation.slots[index].surface);
+        }
+    }
+    memset(&presentation, 0, sizeof(presentation));
+}
+
+static void surface_key(char *buffer, size_t capacity, size_t slot) {
+    (void)snprintf(buffer, capacity, "surface-%zu", slot);
+}
+
+static xpc_object_t send_sync(PresentationClient *client, xpc_object_t request) {
+    if (client == NULL || client->connection == NULL || request == NULL) {
+        return NULL;
+    }
+    return xpc_connection_send_message_with_reply_sync(client->connection, request);
+}
+
+static int ready_reply(xpc_object_t reply) {
+    if (reply == NULL || xpc_get_type(reply) != XPC_TYPE_DICTIONARY) {
+        return ASTERION_XPC_NO_REPLY;
+    }
+    const char *status = xpc_dictionary_get_string(reply, STATUS_KEY);
+    if (status != NULL && strcmp(status, STATUS_READY) == 0) {
+        return ASTERION_XPC_OK;
+    }
+    int64_t error_code = xpc_dictionary_get_int64(reply, ERROR_CODE_KEY);
+    if (error_code >= ASTERION_XPC_SESSION_NOT_REGISTERED &&
+        error_code <= ASTERION_XPC_SESSION_MISMATCH) {
+        return (int)error_code;
+    }
+    return ASTERION_XPC_BAD_REPLY;
+}
+
+void *asterion_xpc_presentation_connect(const char *service_name) {
+    if (!valid_name(service_name, 256)) {
+        return NULL;
+    }
+    PresentationClient *client = calloc(1, sizeof(*client));
+    if (client == NULL) {
+        return NULL;
+    }
+    client->connection = xpc_connection_create(
+        service_name, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+    if (client->connection == NULL) {
+        free(client);
+        return NULL;
+    }
+    xpc_connection_set_event_handler(client->connection, ^(xpc_object_t event) {
+        (void)event;
+    });
+    xpc_connection_resume(client->connection);
+    return client;
+}
+
+void asterion_xpc_presentation_disconnect(void *opaque) {
+    PresentationClient *client = (PresentationClient *)opaque;
+    if (client == NULL) {
+        return;
+    }
+    if (client->connection != NULL) {
+        xpc_connection_cancel(client->connection);
+        xpc_release(client->connection);
+    }
+    free(client);
+}
+
+int64_t asterion_xpc_presentation_peer_pid(void *opaque) {
+    PresentationClient *client = (PresentationClient *)opaque;
+    if (client == NULL || client->connection == NULL) {
+        return -1;
+    }
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_PING);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    if (ready_reply(reply) != ASTERION_XPC_OK) {
+        if (reply != NULL) {
+            xpc_release(reply);
+        }
+        return -1;
+    }
+    int64_t pid = xpc_dictionary_get_int64(reply, PID_KEY);
+    xpc_release(reply);
+    return pid;
+}
+
+int asterion_xpc_presentation_register(
+    void *opaque, const char *session, uint32_t width, uint32_t height,
+    void *const *surfaces, size_t count) {
+    if (!valid_name(session, MAX_SESSION) || width == 0 || height == 0 ||
+        surfaces == NULL || count < MIN_SLOTS || count > MAX_SLOTS) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_REGISTER);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_dictionary_set_uint64(request, WIDTH_KEY, width);
+    xpc_dictionary_set_uint64(request, HEIGHT_KEY, height);
+    xpc_dictionary_set_uint64(request, COUNT_KEY, count);
+    for (size_t index = 0; index < count; ++index) {
+        if (surfaces[index] == NULL) {
+            xpc_release(request);
+            return ASTERION_XPC_INVALID_ARGUMENT;
+        }
+        xpc_object_t object = IOSurfaceCreateXPCObject((IOSurfaceRef)surfaces[index]);
+        if (object == NULL) {
+            xpc_release(request);
+            return ASTERION_XPC_INVALID_ARGUMENT;
+        }
+        char key[32];
+        surface_key(key, sizeof(key), index);
+        xpc_dictionary_set_value(request, key, object);
+        xpc_release(object);
+    }
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_acquire_surface(
+    void *opaque, const char *session, uint32_t slot, void **surface,
+    uint32_t *width, uint32_t *height) {
+    if (!valid_name(session, MAX_SESSION) || surface == NULL || width == NULL ||
+        height == NULL || slot >= MAX_SLOTS) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_ACQUIRE_SURFACE);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_dictionary_set_uint64(request, SLOT_KEY, slot);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (status == ASTERION_XPC_OK) {
+        xpc_object_t object = xpc_dictionary_get_value(reply, SURFACE_KEY);
+        IOSurfaceRef imported = object == NULL ? NULL : IOSurfaceLookupFromXPCObject(object);
+        if (imported == NULL) {
+            status = ASTERION_XPC_BAD_REPLY;
+        } else {
+            *surface = imported;
+            *width = (uint32_t)IOSurfaceGetWidth(imported);
+            *height = (uint32_t)IOSurfaceGetHeight(imported);
+        }
+    }
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_slot_available(
+    void *opaque, const char *session, uint32_t slot, int32_t *available) {
+    if (!valid_name(session, MAX_SESSION) || available == NULL || slot >= MAX_SLOTS) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_SLOT_AVAILABLE);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_dictionary_set_uint64(request, SLOT_KEY, slot);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (status == ASTERION_XPC_OK) {
+        *available = xpc_dictionary_get_bool(reply, AVAILABLE_KEY) ? 1 : 0;
+    }
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_frame_ready(
+    void *opaque, const char *session, const char *configuration, uint32_t slot,
+    uint64_t generation, uint32_t width, uint32_t height, uint32_t source_x,
+    uint32_t source_y, uint32_t source_width, uint32_t source_height) {
+    if (!valid_name(session, MAX_SESSION) || !valid_name(configuration, MAX_CONFIGURATION) ||
+        slot >= MAX_SLOTS || generation == 0 || width == 0 || height == 0 ||
+        source_width == 0 || source_height == 0 ||
+        source_x > UINT32_MAX - source_width || source_y > UINT32_MAX - source_height ||
+        source_x + source_width > width || source_y + source_height > height) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_FRAME_READY);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_dictionary_set_string(request, CONFIGURATION_KEY, configuration);
+    xpc_dictionary_set_uint64(request, SLOT_KEY, slot);
+    xpc_dictionary_set_uint64(request, GENERATION_KEY, generation);
+    xpc_dictionary_set_uint64(request, WIDTH_KEY, width);
+    xpc_dictionary_set_uint64(request, HEIGHT_KEY, height);
+    xpc_dictionary_set_uint64(request, SOURCE_X_KEY, source_x);
+    xpc_dictionary_set_uint64(request, SOURCE_Y_KEY, source_y);
+    xpc_dictionary_set_uint64(request, SOURCE_WIDTH_KEY, source_width);
+    xpc_dictionary_set_uint64(request, SOURCE_HEIGHT_KEY, source_height);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_poll_frame(
+    void *opaque, const char *session, LimenRawFrame *frame, char *configuration,
+    size_t configuration_capacity, int32_t *has_frame) {
+    if (!valid_name(session, MAX_SESSION) || frame == NULL || configuration == NULL ||
+        configuration_capacity < MAX_CONFIGURATION + 1 || has_frame == NULL) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_POLL_FRAME);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (status == ASTERION_XPC_OK) {
+        *has_frame = xpc_dictionary_get_bool(reply, HAS_KEY) ? 1 : 0;
+        if (*has_frame) {
+            frame->slot = (uint32_t)xpc_dictionary_get_uint64(reply, SLOT_KEY);
+            frame->generation = xpc_dictionary_get_uint64(reply, GENERATION_KEY);
+            frame->width = (uint32_t)xpc_dictionary_get_uint64(reply, WIDTH_KEY);
+            frame->height = (uint32_t)xpc_dictionary_get_uint64(reply, HEIGHT_KEY);
+            frame->source_x = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_X_KEY);
+            frame->source_y = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_Y_KEY);
+            frame->source_width = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_WIDTH_KEY);
+            frame->source_height = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_HEIGHT_KEY);
+            const char *value = xpc_dictionary_get_string(reply, CONFIGURATION_KEY);
+            if (value == NULL || strnlen(value, MAX_CONFIGURATION + 1) > MAX_CONFIGURATION) {
+                status = ASTERION_XPC_BAD_REPLY;
+            } else {
+                snprintf(configuration, configuration_capacity, "%s", value);
+            }
+        }
+    }
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_poll_home(
+    void *opaque, const char *session, LimenRawFrame *frame, char *configuration,
+    size_t configuration_capacity, int32_t *has_frame, LimenRawCursor *cursor,
+    uint8_t *pixels, size_t pixel_capacity, int32_t *has_cursor) {
+    if (!valid_name(session, MAX_SESSION) || frame == NULL || configuration == NULL ||
+        configuration_capacity < MAX_CONFIGURATION + 1 || has_frame == NULL ||
+        cursor == NULL || pixels == NULL || pixel_capacity < MAX_CURSOR_BYTES ||
+        has_cursor == NULL) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_POLL_HOME);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (status == ASTERION_XPC_OK) {
+        *has_frame = xpc_dictionary_get_bool(reply, HAS_FRAME_KEY) ? 1 : 0;
+        *has_cursor = xpc_dictionary_get_bool(reply, HAS_CURSOR_KEY) ? 1 : 0;
+        if (*has_frame) {
+            frame->slot = (uint32_t)xpc_dictionary_get_uint64(reply, SLOT_KEY);
+            frame->generation = xpc_dictionary_get_uint64(reply, GENERATION_KEY);
+            frame->width = (uint32_t)xpc_dictionary_get_uint64(reply, WIDTH_KEY);
+            frame->height = (uint32_t)xpc_dictionary_get_uint64(reply, HEIGHT_KEY);
+            frame->source_x = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_X_KEY);
+            frame->source_y = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_Y_KEY);
+            frame->source_width = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_WIDTH_KEY);
+            frame->source_height = (uint32_t)xpc_dictionary_get_uint64(reply, SOURCE_HEIGHT_KEY);
+            const char *value = xpc_dictionary_get_string(reply, CONFIGURATION_KEY);
+            if (value == NULL || strnlen(value, MAX_CONFIGURATION + 1) > MAX_CONFIGURATION) {
+                status = ASTERION_XPC_BAD_REPLY;
+            } else {
+                snprintf(configuration, configuration_capacity, "%s", value);
+            }
+        }
+        if (status == ASTERION_XPC_OK && *has_cursor) {
+            cursor->kind = (uint32_t)xpc_dictionary_get_uint64(reply, KIND_KEY);
+            cursor->width = (uint32_t)xpc_dictionary_get_uint64(reply, CURSOR_WIDTH_KEY);
+            cursor->height = (uint32_t)xpc_dictionary_get_uint64(reply, CURSOR_HEIGHT_KEY);
+            cursor->hot_x = (uint32_t)xpc_dictionary_get_uint64(reply, HOT_X_KEY);
+            cursor->hot_y = (uint32_t)xpc_dictionary_get_uint64(reply, HOT_Y_KEY);
+            cursor->x = (uint32_t)xpc_dictionary_get_uint64(reply, X_KEY);
+            cursor->y = (uint32_t)xpc_dictionary_get_uint64(reply, Y_KEY);
+            if (cursor->kind == 1) {
+                size_t length = 0;
+                const void *data = xpc_dictionary_get_data(reply, PIXELS_KEY, &length);
+                if (data == NULL || length > pixel_capacity || length > UINT32_MAX) {
+                    status = ASTERION_XPC_BAD_REPLY;
+                } else {
+                    memcpy(pixels, data, length);
+                    cursor->pixel_bytes = (uint32_t)length;
+                }
+            }
+        }
+    }
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_frame_consumed(
+    void *opaque, const char *session, uint32_t slot, uint64_t generation) {
+    if (!valid_name(session, MAX_SESSION) || slot >= MAX_SLOTS || generation == 0) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_FRAME_CONSUMED);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_dictionary_set_uint64(request, SLOT_KEY, slot);
+    xpc_dictionary_set_uint64(request, GENERATION_KEY, generation);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_send_event(
+    void *opaque, const char *session, uint32_t kind, int32_t a, int32_t b, int32_t c) {
+    if (!valid_name(session, MAX_SESSION) || kind < 1 ||
+        (kind > 9 && kind != 11) ||
+        (kind == 8 && (a < 0 || a > 32767 || b < 0 || b > 32767)) ||
+        (kind == 11 && (a < 0 || a > 3 || b != 0 || c != 0))) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_SEND_EVENT);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_dictionary_set_uint64(request, KIND_KEY, kind);
+    xpc_dictionary_set_int64(request, A_KEY, a);
+    xpc_dictionary_set_int64(request, B_KEY, b);
+    xpc_dictionary_set_int64(request, C_KEY, c);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_send_event_async(
+    void *opaque, const char *session, uint32_t kind, int32_t a, int32_t b, int32_t c) {
+    if (!valid_name(session, MAX_SESSION) ||
+        !(kind == 2 || kind == 4 || kind == 8) ||
+        (kind == 8 && (a < 0 || a > 32767 || b < 0 || b > 32767))) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    if (client == NULL || client->connection == NULL) {
+        return ASTERION_XPC_NO_REPLY;
+    }
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_SEND_EVENT);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_dictionary_set_uint64(request, KIND_KEY, kind);
+    xpc_dictionary_set_int64(request, A_KEY, a);
+    xpc_dictionary_set_int64(request, B_KEY, b);
+    xpc_dictionary_set_int64(request, C_KEY, c);
+    xpc_connection_send_message(client->connection, request);
+    xpc_release(request);
+    return ASTERION_XPC_OK;
+}
+
+int asterion_xpc_presentation_poll_vmm_event(
+    void *opaque, const char *session, LimenRawEvent *event, int32_t *has_event) {
+    if (!valid_name(session, MAX_SESSION) || event == NULL || has_event == NULL) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_POLL_VMM_EVENT);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (status == ASTERION_XPC_OK) {
+        *has_event = xpc_dictionary_get_bool(reply, HAS_KEY) ? 1 : 0;
+        if (*has_event) {
+            event->kind = (uint32_t)xpc_dictionary_get_uint64(reply, KIND_KEY);
+            event->a = (int32_t)xpc_dictionary_get_int64(reply, A_KEY);
+            event->b = (int32_t)xpc_dictionary_get_int64(reply, B_KEY);
+            event->c = (int32_t)xpc_dictionary_get_int64(reply, C_KEY);
+        }
+    }
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_cursor_update(
+    void *opaque, const char *session, uint32_t width, uint32_t height,
+    uint32_t hot_x, uint32_t hot_y, uint32_t x, uint32_t y,
+    const uint8_t *pixels, size_t pixel_bytes) {
+    size_t expected = (size_t)width * (size_t)height * 4;
+    if (!valid_name(session, MAX_SESSION) || width == 0 || height == 0 ||
+        width > MAX_CURSOR_EDGE || height > MAX_CURSOR_EDGE || pixels == NULL ||
+        pixel_bytes != expected || pixel_bytes > MAX_CURSOR_BYTES ||
+        hot_x >= width || hot_y >= height) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_CURSOR_UPDATE);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_dictionary_set_uint64(request, WIDTH_KEY, width);
+    xpc_dictionary_set_uint64(request, HEIGHT_KEY, height);
+    xpc_dictionary_set_uint64(request, HOT_X_KEY, hot_x);
+    xpc_dictionary_set_uint64(request, HOT_Y_KEY, hot_y);
+    xpc_dictionary_set_uint64(request, X_KEY, x);
+    xpc_dictionary_set_uint64(request, Y_KEY, y);
+    xpc_dictionary_set_data(request, PIXELS_KEY, pixels, pixel_bytes);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_cursor_move(
+    void *opaque, const char *session, uint32_t x, uint32_t y,
+    uint32_t hot_x, uint32_t hot_y) {
+    if (!valid_name(session, MAX_SESSION)) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_CURSOR_MOVE);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_dictionary_set_uint64(request, X_KEY, x);
+    xpc_dictionary_set_uint64(request, Y_KEY, y);
+    xpc_dictionary_set_uint64(request, HOT_X_KEY, hot_x);
+    xpc_dictionary_set_uint64(request, HOT_Y_KEY, hot_y);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_cursor_clear(void *opaque, const char *session) {
+    if (!valid_name(session, MAX_SESSION)) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_CURSOR_CLEAR);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_poll_cursor(
+    void *opaque, const char *session, LimenRawCursor *cursor, uint8_t *pixels,
+    size_t pixel_capacity, int32_t *has_event) {
+    if (!valid_name(session, MAX_SESSION) || cursor == NULL || pixels == NULL ||
+        pixel_capacity < MAX_CURSOR_BYTES || has_event == NULL) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_POLL_CURSOR);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (status == ASTERION_XPC_OK) {
+        *has_event = xpc_dictionary_get_bool(reply, HAS_KEY) ? 1 : 0;
+        if (*has_event) {
+            cursor->kind = (uint32_t)xpc_dictionary_get_uint64(reply, KIND_KEY);
+            cursor->width = (uint32_t)xpc_dictionary_get_uint64(reply, WIDTH_KEY);
+            cursor->height = (uint32_t)xpc_dictionary_get_uint64(reply, HEIGHT_KEY);
+            cursor->hot_x = (uint32_t)xpc_dictionary_get_uint64(reply, HOT_X_KEY);
+            cursor->hot_y = (uint32_t)xpc_dictionary_get_uint64(reply, HOT_Y_KEY);
+            cursor->x = (uint32_t)xpc_dictionary_get_uint64(reply, X_KEY);
+            cursor->y = (uint32_t)xpc_dictionary_get_uint64(reply, Y_KEY);
+            if (cursor->kind == 1) {
+                size_t length = 0;
+                const void *data = xpc_dictionary_get_data(reply, PIXELS_KEY, &length);
+                if (data == NULL || length > pixel_capacity || length > UINT32_MAX) {
+                    status = ASTERION_XPC_BAD_REPLY;
+                } else {
+                    memcpy(pixels, data, length);
+                    cursor->pixel_bytes = (uint32_t)length;
+                }
+            }
+        }
+    }
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+int asterion_xpc_presentation_unregister(void *opaque, const char *session) {
+    if (!valid_name(session, MAX_SESSION)) {
+        return ASTERION_XPC_INVALID_ARGUMENT;
+    }
+    PresentationClient *client = (PresentationClient *)opaque;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_UNREGISTER);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_object_t reply = send_sync(client, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (reply != NULL) {
+        xpc_release(reply);
+    }
+    return status;
+}
+
+// Existing synchronous smoke operations retained for bundle qualification.
 int asterion_xpc_ping_vmm_service(const char *service_name, int32_t *pid) {
     xpc_connection_t connection = xpc_connection_create(
         service_name, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
@@ -84,7 +774,6 @@ int asterion_xpc_ping_vmm_service(const char *service_name, int32_t *pid) {
         (void)event;
     });
     xpc_connection_resume(connection);
-
     xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_PING);
     dispatch_semaphore_t completion = dispatch_semaphore_create(0);
@@ -95,7 +784,7 @@ int asterion_xpc_ping_vmm_service(const char *service_name, int32_t *pid) {
         ^(xpc_object_t reply) {
             if (reply != NULL && xpc_get_type(reply) == XPC_TYPE_DICTIONARY &&
                 xpc_dictionary_get_string(reply, STATUS_KEY) != NULL &&
-                __builtin_strcmp(xpc_dictionary_get_string(reply, STATUS_KEY), STATUS_READY) == 0) {
+                strcmp(xpc_dictionary_get_string(reply, STATUS_KEY), STATUS_READY) == 0) {
                 int64_t received_pid = xpc_dictionary_get_int64(reply, PID_KEY);
                 if (received_pid > 0 && received_pid <= INT32_MAX) {
                     service_pid = (int32_t)received_pid;
@@ -135,14 +824,12 @@ int asterion_xpc_round_trip_surface(
         (void)event;
     });
     xpc_connection_resume(connection);
-
     xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_SURFACE_ECHO);
     xpc_object_t surface_object = IOSurfaceCreateXPCObject(surface);
     xpc_dictionary_set_value(request, SURFACE_KEY, surface_object);
     xpc_release(surface_object);
     CFRelease(surface);
-
     dispatch_semaphore_t completion = dispatch_semaphore_create(0);
     __block int status = ASTERION_XPC_NO_REPLY;
     xpc_connection_send_message_with_reply(
@@ -150,9 +837,11 @@ int asterion_xpc_round_trip_surface(
         ^(xpc_object_t reply) {
             if (reply != NULL && xpc_get_type(reply) == XPC_TYPE_DICTIONARY) {
                 xpc_object_t echoed_object = xpc_dictionary_get_value(reply, SURFACE_KEY);
-                IOSurfaceRef echoed = echoed_object == NULL ? NULL : IOSurfaceLookupFromXPCObject(echoed_object);
+                IOSurfaceRef echoed = echoed_object == NULL
+                    ? NULL : IOSurfaceLookupFromXPCObject(echoed_object);
                 if (echoed != NULL) {
-                    status = IOSurfaceGetWidth(echoed) == width && IOSurfaceGetHeight(echoed) == height
+                    status = IOSurfaceGetWidth(echoed) == width &&
+                                     IOSurfaceGetHeight(echoed) == height
                         ? ASTERION_XPC_OK
                         : ASTERION_XPC_BAD_REPLY;
                     CFRelease(echoed);
@@ -173,36 +862,458 @@ int asterion_xpc_round_trip_surface(
     return status;
 }
 
+static xpc_object_t make_reply(xpc_object_t event) {
+    xpc_object_t reply = xpc_dictionary_create_reply(event);
+    if (reply != NULL) {
+        xpc_dictionary_set_string(reply, STATUS_KEY, STATUS_READY);
+    }
+    return reply;
+}
+
+static void fail_reply(xpc_object_t reply) {
+    if (reply != NULL) {
+        xpc_dictionary_set_string(reply, STATUS_KEY, STATUS_ERROR);
+    }
+}
+
+static void fail_reply_code(xpc_object_t reply, int64_t error_code) {
+    fail_reply(reply);
+    if (reply != NULL) {
+        xpc_dictionary_set_int64(reply, ERROR_CODE_KEY, error_code);
+    }
+}
+
+static int enqueue_event_locked(LimenRawEvent event) {
+    /* Absolute motion replaces only an adjacent motion sample. Never cross a
+       button/key boundary: the click must see the position that preceded it. */
+    if (presentation.event_count > 0 && event.kind == 8) {
+        size_t tail = (presentation.event_head + presentation.event_count - 1) % MAX_EVENTS;
+        if (presentation.events[tail].kind == 8) {
+            presentation.events[tail] = event;
+            return 1;
+        }
+    }
+    /* Only the latest adjacent size or clipboard direction matters. Never
+       coalesce across an input/control boundary. */
+    if (presentation.event_count > 0 && (event.kind == 6 || event.kind == 11)) {
+        size_t tail = (presentation.event_head + presentation.event_count - 1) % MAX_EVENTS;
+        if (presentation.events[tail].kind == event.kind) {
+            presentation.events[tail] = event;
+            return 1;
+        }
+    }
+    if (presentation.event_count > 0 && (event.kind == 2 || event.kind == 4)) {
+        size_t tail = (presentation.event_head + presentation.event_count - 1) % MAX_EVENTS;
+        LimenRawEvent *last = &presentation.events[tail];
+        if (last->kind == event.kind) {
+            int64_t first = (int64_t)last->a + event.a;
+            int64_t second = (int64_t)last->b + event.b;
+            last->a = (int32_t)(first > INT32_MAX ? INT32_MAX : first < INT32_MIN ? INT32_MIN : first);
+            last->b = (int32_t)(second > INT32_MAX ? INT32_MAX : second < INT32_MIN ? INT32_MIN : second);
+            return 1;
+        }
+    }
+    if (presentation.event_count == MAX_EVENTS) {
+        return 0;
+    }
+    size_t tail = (presentation.event_head + presentation.event_count) % MAX_EVENTS;
+    presentation.events[tail] = event;
+    presentation.event_count++;
+    return 1;
+}
+
 static void receive_request(xpc_connection_t connection, xpc_object_t event) {
     if (xpc_get_type(event) != XPC_TYPE_DICTIONARY ||
         xpc_dictionary_get_string(event, OPERATION_KEY) == NULL) {
         return;
     }
     const char *operation = xpc_dictionary_get_string(event, OPERATION_KEY);
-    xpc_object_t reply = xpc_dictionary_create_reply(event);
-    if (reply == NULL) {
+    xpc_object_t reply = make_reply(event);
+    int one_way_event = reply == NULL && strcmp(operation, OPERATION_SEND_EVENT) == 0;
+    if (reply == NULL && !one_way_event) {
         return;
     }
-    if (__builtin_strcmp(operation, OPERATION_PING) == 0) {
-        xpc_dictionary_set_string(reply, STATUS_KEY, STATUS_READY);
+
+    if (strcmp(operation, OPERATION_PING) == 0) {
         xpc_dictionary_set_int64(reply, PID_KEY, (int64_t)getpid());
-    } else if (__builtin_strcmp(operation, OPERATION_SURFACE_ECHO) == 0) {
-        xpc_object_t surface_object = xpc_dictionary_get_value(event, SURFACE_KEY);
-        IOSurfaceRef surface = surface_object == NULL ? NULL : IOSurfaceLookupFromXPCObject(surface_object);
+    } else if (strcmp(operation, OPERATION_SURFACE_ECHO) == 0) {
+        xpc_object_t object = xpc_dictionary_get_value(event, SURFACE_KEY);
+        IOSurfaceRef surface = object == NULL ? NULL : IOSurfaceLookupFromXPCObject(object);
         if (surface == NULL) {
-            xpc_release(reply);
-            return;
+            fail_reply(reply);
+        } else {
+            xpc_object_t echoed = IOSurfaceCreateXPCObject(surface);
+            CFRelease(surface);
+            if (echoed == NULL) {
+                fail_reply(reply);
+            } else {
+                xpc_dictionary_set_value(reply, SURFACE_KEY, echoed);
+                xpc_release(echoed);
+            }
         }
-        xpc_object_t echoed_object = IOSurfaceCreateXPCObject(surface);
-        CFRelease(surface);
-        xpc_dictionary_set_value(reply, SURFACE_KEY, echoed_object);
-        xpc_release(echoed_object);
+    } else if (strcmp(operation, OPERATION_REGISTER) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        uint64_t width = xpc_dictionary_get_uint64(event, WIDTH_KEY);
+        uint64_t height = xpc_dictionary_get_uint64(event, HEIGHT_KEY);
+        uint64_t count = xpc_dictionary_get_uint64(event, COUNT_KEY);
+        IOSurfaceRef imported[MAX_SLOTS] = {NULL};
+        int valid = valid_name(session, MAX_SESSION) && width > 0 && height > 0 &&
+                    width <= UINT32_MAX && height <= UINT32_MAX &&
+                    count >= MIN_SLOTS && count <= MAX_SLOTS;
+        for (size_t index = 0; valid && index < count; ++index) {
+            char key[32];
+            surface_key(key, sizeof(key), index);
+            xpc_object_t object = xpc_dictionary_get_value(event, key);
+            imported[index] = object == NULL ? NULL : IOSurfaceLookupFromXPCObject(object);
+            valid = imported[index] != NULL &&
+                    IOSurfaceGetWidth(imported[index]) == width &&
+                    IOSurfaceGetHeight(imported[index]) == height;
+        }
+        if (!valid) {
+            for (size_t index = 0; index < MAX_SLOTS; ++index) {
+                if (imported[index] != NULL) CFRelease(imported[index]);
+            }
+            fail_reply(reply);
+        } else {
+            pthread_mutex_lock(&presentation_lock);
+            clear_presentation_locked();
+            presentation.registered = 1;
+            snprintf(presentation.session, sizeof(presentation.session), "%s", session);
+            presentation.width = (uint32_t)width;
+            presentation.height = (uint32_t)height;
+            presentation.slot_count = (size_t)count;
+            presentation.next_order = 1;
+            for (size_t index = 0; index < presentation.slot_count; ++index) {
+                presentation.slots[index].surface = imported[index];
+                presentation.slots[index].frame.slot = (uint32_t)index;
+            }
+            pthread_mutex_unlock(&presentation_lock);
+        }
+    } else if (strcmp(operation, OPERATION_ACQUIRE_SURFACE) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        uint64_t slot = xpc_dictionary_get_uint64(event, SLOT_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!presentation.registered) {
+            fail_reply_code(reply, ASTERION_XPC_SESSION_NOT_REGISTERED);
+        } else if (!valid_name(session, MAX_SESSION) ||
+                   strcmp(session, presentation.session) != 0) {
+            fail_reply_code(reply, ASTERION_XPC_SESSION_MISMATCH);
+        } else if (slot >= presentation.slot_count) {
+            fail_reply_code(reply, ASTERION_XPC_SLOT_OUT_OF_RANGE);
+        } else {
+            xpc_object_t object =
+                IOSurfaceCreateXPCObject(presentation.slots[slot].surface);
+            if (object == NULL) {
+                fail_reply_code(reply, ASTERION_XPC_SURFACE_EXPORT_FAILED);
+            } else {
+                xpc_dictionary_set_value(reply, SURFACE_KEY, object);
+                xpc_release(object);
+            }
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_SLOT_AVAILABLE) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        uint64_t slot = xpc_dictionary_get_uint64(event, SLOT_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session) || slot >= presentation.slot_count) {
+            fail_reply(reply);
+        } else {
+            xpc_dictionary_set_bool(
+                reply, AVAILABLE_KEY, !presentation.slots[slot].pending);
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_FRAME_READY) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        const char *configuration = xpc_dictionary_get_string(event, CONFIGURATION_KEY);
+        uint64_t slot = xpc_dictionary_get_uint64(event, SLOT_KEY);
+        uint64_t generation = xpc_dictionary_get_uint64(event, GENERATION_KEY);
+        uint64_t width = xpc_dictionary_get_uint64(event, WIDTH_KEY);
+        uint64_t height = xpc_dictionary_get_uint64(event, HEIGHT_KEY);
+        uint64_t sx = xpc_dictionary_get_uint64(event, SOURCE_X_KEY);
+        uint64_t sy = xpc_dictionary_get_uint64(event, SOURCE_Y_KEY);
+        uint64_t sw = xpc_dictionary_get_uint64(event, SOURCE_WIDTH_KEY);
+        uint64_t sh = xpc_dictionary_get_uint64(event, SOURCE_HEIGHT_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        int valid = session_matches_locked(session) && valid_name(configuration, MAX_CONFIGURATION) &&
+                    slot < presentation.slot_count && generation > 0 &&
+                    width == presentation.width && height == presentation.height &&
+                    sw > 0 && sh > 0 && sx + sw <= width && sy + sh <= height;
+        PresentationSlot *target = valid ? &presentation.slots[slot] : NULL;
+        if (!valid || target->pending || generation <= target->last_consumed_generation) {
+            fail_reply(reply);
+        } else {
+            target->pending = 1;
+            target->delivered = 0;
+            target->generation = generation;
+            target->order = presentation.next_order++;
+            snprintf(target->configuration, sizeof(target->configuration), "%s", configuration);
+            target->frame.slot = (uint32_t)slot;
+            target->frame.generation = generation;
+            target->frame.width = (uint32_t)width;
+            target->frame.height = (uint32_t)height;
+            target->frame.source_x = (uint32_t)sx;
+            target->frame.source_y = (uint32_t)sy;
+            target->frame.source_width = (uint32_t)sw;
+            target->frame.source_height = (uint32_t)sh;
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_POLL_HOME) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session)) {
+            fail_reply(reply);
+        } else {
+            PresentationSlot *selected = NULL;
+            for (size_t index = 0; index < presentation.slot_count; ++index) {
+                PresentationSlot *candidate = &presentation.slots[index];
+                if (candidate->pending && !candidate->delivered &&
+                    (selected == NULL || candidate->order < selected->order)) {
+                    selected = candidate;
+                }
+            }
+            xpc_dictionary_set_bool(reply, HAS_FRAME_KEY, selected != NULL);
+            if (selected != NULL) {
+                selected->delivered = 1;
+                LimenRawFrame *frame = &selected->frame;
+                xpc_dictionary_set_uint64(reply, SLOT_KEY, frame->slot);
+                xpc_dictionary_set_uint64(reply, GENERATION_KEY, frame->generation);
+                xpc_dictionary_set_uint64(reply, WIDTH_KEY, frame->width);
+                xpc_dictionary_set_uint64(reply, HEIGHT_KEY, frame->height);
+                xpc_dictionary_set_uint64(reply, SOURCE_X_KEY, frame->source_x);
+                xpc_dictionary_set_uint64(reply, SOURCE_Y_KEY, frame->source_y);
+                xpc_dictionary_set_uint64(reply, SOURCE_WIDTH_KEY, frame->source_width);
+                xpc_dictionary_set_uint64(reply, SOURCE_HEIGHT_KEY, frame->source_height);
+                xpc_dictionary_set_string(reply, CONFIGURATION_KEY, selected->configuration);
+            }
+            xpc_dictionary_set_bool(reply, HAS_CURSOR_KEY, presentation.cursor_dirty);
+            if (presentation.cursor_dirty) {
+                LimenRawCursor *cursor = &presentation.cursor;
+                xpc_dictionary_set_uint64(reply, KIND_KEY, cursor->kind);
+                /* Frame and cursor share width/height keys, but Home consumes
+                   both from one reply. Store cursor dimensions under the cursor
+                   keys already used for hotspot/position plus dedicated data. */
+                xpc_dictionary_set_uint64(reply, CURSOR_WIDTH_KEY, cursor->width);
+                xpc_dictionary_set_uint64(reply, CURSOR_HEIGHT_KEY, cursor->height);
+                xpc_dictionary_set_uint64(reply, HOT_X_KEY, cursor->hot_x);
+                xpc_dictionary_set_uint64(reply, HOT_Y_KEY, cursor->hot_y);
+                xpc_dictionary_set_uint64(reply, X_KEY, cursor->x);
+                xpc_dictionary_set_uint64(reply, Y_KEY, cursor->y);
+                if (cursor->kind == 1) {
+                    xpc_dictionary_set_data(
+                        reply, PIXELS_KEY, presentation.cursor_pixels,
+                        presentation.cursor_pixel_bytes);
+                }
+                presentation.cursor_dirty = 0;
+                if (cursor->kind == 3) {
+                    memset(cursor, 0, sizeof(*cursor));
+                    presentation.cursor_pixel_bytes = 0;
+                }
+            }
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_POLL_FRAME) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session)) {
+            fail_reply(reply);
+        } else {
+            PresentationSlot *selected = NULL;
+            for (size_t index = 0; index < presentation.slot_count; ++index) {
+                PresentationSlot *candidate = &presentation.slots[index];
+                if (candidate->pending && !candidate->delivered &&
+                    (selected == NULL || candidate->order < selected->order)) {
+                    selected = candidate;
+                }
+            }
+            xpc_dictionary_set_bool(reply, HAS_KEY, selected != NULL);
+            if (selected != NULL) {
+                selected->delivered = 1;
+                LimenRawFrame *frame = &selected->frame;
+                xpc_dictionary_set_uint64(reply, SLOT_KEY, frame->slot);
+                xpc_dictionary_set_uint64(reply, GENERATION_KEY, frame->generation);
+                xpc_dictionary_set_uint64(reply, WIDTH_KEY, frame->width);
+                xpc_dictionary_set_uint64(reply, HEIGHT_KEY, frame->height);
+                xpc_dictionary_set_uint64(reply, SOURCE_X_KEY, frame->source_x);
+                xpc_dictionary_set_uint64(reply, SOURCE_Y_KEY, frame->source_y);
+                xpc_dictionary_set_uint64(reply, SOURCE_WIDTH_KEY, frame->source_width);
+                xpc_dictionary_set_uint64(reply, SOURCE_HEIGHT_KEY, frame->source_height);
+                xpc_dictionary_set_string(reply, CONFIGURATION_KEY, selected->configuration);
+            }
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_FRAME_CONSUMED) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        uint64_t slot = xpc_dictionary_get_uint64(event, SLOT_KEY);
+        uint64_t generation = xpc_dictionary_get_uint64(event, GENERATION_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session) || slot >= presentation.slot_count ||
+            !presentation.slots[slot].pending ||
+            presentation.slots[slot].generation != generation) {
+            fail_reply(reply);
+        } else {
+            PresentationSlot *target = &presentation.slots[slot];
+            target->pending = 0;
+            target->delivered = 0;
+            target->last_consumed_generation = generation;
+            /* Slot reuse is producer state, not user input. Keep it in a
+               three-bit mask so pointer/key bursts can never crowd out a
+               release notification and a release can never fill the bounded
+               input queue. */
+            presentation.released_slots |= (uint32_t)(1u << slot);
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_SEND_EVENT) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        LimenRawEvent queued = {
+            .kind = (uint32_t)xpc_dictionary_get_uint64(event, KIND_KEY),
+            .a = (int32_t)xpc_dictionary_get_int64(event, A_KEY),
+            .b = (int32_t)xpc_dictionary_get_int64(event, B_KEY),
+            .c = (int32_t)xpc_dictionary_get_int64(event, C_KEY),
+        };
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session) || queued.kind < 1 ||
+            (queued.kind > 9 && queued.kind != 11) ||
+            (queued.kind == 8 && (queued.a < 0 || queued.a > 32767 ||
+                                 queued.b < 0 || queued.b > 32767)) ||
+            (queued.kind == 11 && (queued.a < 0 || queued.a > 3 ||
+                                   queued.b != 0 || queued.c != 0)) ||
+            !enqueue_event_locked(queued)) {
+            fail_reply(reply);
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_POLL_VMM_EVENT) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session)) {
+            fail_reply(reply);
+        } else {
+            int has = presentation.released_slots != 0 || presentation.event_count > 0;
+            xpc_dictionary_set_bool(reply, HAS_KEY, has);
+            if (has) {
+                LimenRawEvent queued = {0};
+                if (presentation.released_slots != 0) {
+                    for (size_t slot = 0; slot < presentation.slot_count; ++slot) {
+                        uint32_t bit = (uint32_t)(1u << slot);
+                        if ((presentation.released_slots & bit) != 0) {
+                            presentation.released_slots &= ~bit;
+                            queued.kind = 10;
+                            queued.a = (int32_t)slot;
+                            break;
+                        }
+                    }
+                } else {
+                    queued = presentation.events[presentation.event_head];
+                    presentation.event_head = (presentation.event_head + 1) % MAX_EVENTS;
+                    presentation.event_count--;
+                }
+                xpc_dictionary_set_uint64(reply, KIND_KEY, queued.kind);
+                xpc_dictionary_set_int64(reply, A_KEY, queued.a);
+                xpc_dictionary_set_int64(reply, B_KEY, queued.b);
+                xpc_dictionary_set_int64(reply, C_KEY, queued.c);
+            }
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_CURSOR_UPDATE) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        uint64_t width = xpc_dictionary_get_uint64(event, WIDTH_KEY);
+        uint64_t height = xpc_dictionary_get_uint64(event, HEIGHT_KEY);
+        uint64_t hot_x = xpc_dictionary_get_uint64(event, HOT_X_KEY);
+        uint64_t hot_y = xpc_dictionary_get_uint64(event, HOT_Y_KEY);
+        size_t length = 0;
+        const void *pixels = xpc_dictionary_get_data(event, PIXELS_KEY, &length);
+        size_t expected = (size_t)width * (size_t)height * 4;
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session) || width == 0 || height == 0 ||
+            width > MAX_CURSOR_EDGE || height > MAX_CURSOR_EDGE ||
+            hot_x >= width || hot_y >= height || pixels == NULL ||
+            length != expected || length > MAX_CURSOR_BYTES) {
+            fail_reply(reply);
+        } else {
+            presentation.cursor.kind = 1;
+            presentation.cursor.width = (uint32_t)width;
+            presentation.cursor.height = (uint32_t)height;
+            presentation.cursor.hot_x = (uint32_t)hot_x;
+            presentation.cursor.hot_y = (uint32_t)hot_y;
+            presentation.cursor.x = (uint32_t)xpc_dictionary_get_uint64(event, X_KEY);
+            presentation.cursor.y = (uint32_t)xpc_dictionary_get_uint64(event, Y_KEY);
+            presentation.cursor.pixel_bytes = (uint32_t)length;
+            memcpy(presentation.cursor_pixels, pixels, length);
+            presentation.cursor_pixel_bytes = length;
+            presentation.cursor_dirty = 1;
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_CURSOR_MOVE) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session)) {
+            fail_reply(reply);
+        } else {
+            presentation.cursor.x = (uint32_t)xpc_dictionary_get_uint64(event, X_KEY);
+            presentation.cursor.y = (uint32_t)xpc_dictionary_get_uint64(event, Y_KEY);
+            presentation.cursor.hot_x = (uint32_t)xpc_dictionary_get_uint64(event, HOT_X_KEY);
+            presentation.cursor.hot_y = (uint32_t)xpc_dictionary_get_uint64(event, HOT_Y_KEY);
+            if (presentation.cursor.kind != 1 || !presentation.cursor_dirty) {
+                presentation.cursor.kind = 2;
+            }
+            presentation.cursor_dirty = 1;
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_CURSOR_CLEAR) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session)) {
+            fail_reply(reply);
+        } else {
+            presentation.cursor.kind = 3;
+            presentation.cursor_dirty = 1;
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_POLL_CURSOR) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session)) {
+            fail_reply(reply);
+        } else {
+            xpc_dictionary_set_bool(reply, HAS_KEY, presentation.cursor_dirty);
+            if (presentation.cursor_dirty) {
+                LimenRawCursor *cursor = &presentation.cursor;
+                xpc_dictionary_set_uint64(reply, KIND_KEY, cursor->kind);
+                xpc_dictionary_set_uint64(reply, WIDTH_KEY, cursor->width);
+                xpc_dictionary_set_uint64(reply, HEIGHT_KEY, cursor->height);
+                xpc_dictionary_set_uint64(reply, HOT_X_KEY, cursor->hot_x);
+                xpc_dictionary_set_uint64(reply, HOT_Y_KEY, cursor->hot_y);
+                xpc_dictionary_set_uint64(reply, X_KEY, cursor->x);
+                xpc_dictionary_set_uint64(reply, Y_KEY, cursor->y);
+                if (cursor->kind == 1) {
+                    xpc_dictionary_set_data(
+                        reply, PIXELS_KEY, presentation.cursor_pixels,
+                        presentation.cursor_pixel_bytes);
+                }
+                presentation.cursor_dirty = 0;
+                if (cursor->kind == 3) {
+                    memset(cursor, 0, sizeof(*cursor));
+                    presentation.cursor_pixel_bytes = 0;
+                }
+            }
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_UNREGISTER) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session)) {
+            fail_reply(reply);
+        } else {
+            clear_presentation_locked();
+        }
+        pthread_mutex_unlock(&presentation_lock);
     } else {
-        xpc_release(reply);
-        return;
+        fail_reply(reply);
     }
-    xpc_connection_send_message(connection, reply);
-    xpc_release(reply);
+
+    if (reply != NULL) {
+        xpc_connection_send_message(connection, reply);
+        xpc_release(reply);
+    }
 }
 
 static void accept_connection(xpc_connection_t connection) {
