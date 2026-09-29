@@ -157,6 +157,11 @@ docker run --rm --platform linux/arm64 \
     --volume "$meson_build_dir:/build" \
     --volume "$output_dir:/out" \
     "$builder_image" sh -ec '
+        # The Docker daemon sees this bind mount through Colima. Create the
+        # artifact subdirectories inside the mounted namespace as well as on
+        # the host so a VM/socket restart cannot leave the container with only
+        # the mount root visible.
+        mkdir -p /out/lib /out/icd.d
         if test -f /build/build.ninja; then
             meson setup --reconfigure /build /src \
                 --buildtype=release --prefix=/usr \

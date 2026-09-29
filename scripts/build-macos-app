@@ -1,19 +1,33 @@
 #!/bin/sh
-# Build a self-contained, ARM64-only Asterion.app from pinned local artifacts.
-# The generated bundle uses an immutable guest seed. It never reads, copies, or
-# replaces a user's live game disk.
+# Build the ARM64-only macOS host application from pinned local artifacts.
+# Linux runtime data is a separate versioned package; this bundle contains only
+# host executables/libraries plus the tiny signed runtime requirement record.
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-destination=${1:-"$project_dir/build/bundles/Asterion.app"}
-identity=${ASTERION_CODESIGN_IDENTITY:--}
-test_application_support_root=${ASTERION_TEST_APPLICATION_SUPPORT_ROOT:-}
+destination=${1:-"$project_dir/build/bundles/Limen.app"}
+identity=${LIMEN_CODESIGN_IDENTITY:-${ASTERION_CODESIGN_IDENTITY:--}}
+test_application_support_root=${LIMEN_TEST_APPLICATION_SUPPORT_ROOT:-${ASTERION_TEST_APPLICATION_SUPPORT_ROOT:-}}
+test_cache_root=${LIMEN_TEST_CACHE_ROOT:-${ASTERION_TEST_CACHE_ROOT:-}}
+. "$project_dir/scripts/lib/cargo-cache-env"
+cargo_target_dir=$CARGO_TARGET_DIR
 virgl_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
-kernel="$project_dir/build/boot/linux-6.18.52-4k/Image"
-initrd="$project_dir/build/boot/alpine-3.24.2/initramfs-asterion"
-seed="$project_dir/build/guest/runtime-root.ext4"
+runtime_version=${LIMEN_RUNTIME_VERSION:-${ASTERION_RUNTIME_VERSION:-$(tr -d '[:space:]' < "$project_dir/config/runtime-version")}}
+runtime_package=${LIMEN_RUNTIME_PACKAGE:-${ASTERION_RUNTIME_PACKAGE:-"$project_dir/build/runtime-package/LimenRuntime-$runtime_version.tar.zst"}}
+runtime_package_url=${LIMEN_RUNTIME_PACKAGE_URL:-${ASTERION_RUNTIME_PACKAGE_URL:-}}
+runtime_requirement=${LIMEN_RUNTIME_REQUIREMENT:-${ASTERION_RUNTIME_REQUIREMENT:-}}
+ext4_tools="$project_dir/build/runtime/ext4-tools"
+e2fsck="$ext4_tools/bin/e2fsck"
+e2fsprogs_notice="$ext4_tools/licenses/e2fsprogs-NOTICE"
+ext4_tools_provenance="$ext4_tools/provenance.json"
+zstd_host_binary=${LIMEN_ZSTD_HOST_BINARY:-/opt/homebrew/opt/zstd/bin/zstd}
+zstd_host_license=${LIMEN_ZSTD_HOST_LICENSE:-/opt/homebrew/opt/zstd/LICENSE}
+# Homebrew zstd 1.5.7_1, ARM64 bottle. A different local binary must be
+# reviewed and pinned before it can enter a signed app.
+zstd_host_sha256=aff8169fb421bb925fb16c44a7e0143fa2c7a941dc45cce76b15062a2ce54917
+zstd_license_sha256=7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8
 
-for command in cargo codesign cp ditto file find install_name_tool lipo mkdir mktemp mv otool rm sed sort awk; do
+for command in cargo codesign cp ditto file find install_name_tool lipo mkdir mktemp mv otool rm sed sort awk tar python3 shasum stat tr; do
     command -v "$command" >/dev/null 2>&1 || {
         printf '%s\n' "missing required build command: $command" >&2
         exit 1
@@ -24,13 +38,42 @@ test ! -e "$destination" || {
     exit 1
 }
 if test -n "$test_application_support_root" && test "${test_application_support_root#/}" = "$test_application_support_root"; then
-    printf '%s\n' 'ASTERION_TEST_APPLICATION_SUPPORT_ROOT must be an absolute path' >&2
+    printf '%s\n' 'LIMEN_TEST_APPLICATION_SUPPORT_ROOT must be an absolute path' >&2
     exit 1
+fi
+if test -n "$test_cache_root" && test "${test_cache_root#/}" = "$test_cache_root"; then
+    printf '%s\n' 'LIMEN_TEST_CACHE_ROOT must be an absolute path' >&2
+    exit 1
+fi
+# Host-only builds may consume just the reviewed runtime lock. They do not
+# require a Linux build tree or even the runtime package on this machine.
+set -- --version "$runtime_version"
+if test -n "$runtime_requirement"; then
+    if test -n "${LIMEN_RUNTIME_PACKAGE:-${ASTERION_RUNTIME_PACKAGE:-}}" || test -n "$runtime_package_url"; then
+        printf '%s\n' 'choose LIMEN_RUNTIME_REQUIREMENT or PACKAGE/URL, not both' >&2
+        exit 2
+    fi
+    set -- "$@" --record "$runtime_requirement"
+else
+    set -- "$@" --package "$runtime_package"
+    if test -n "$runtime_package_url"; then set -- "$@" --url "$runtime_package_url"; fi
+fi
+release_build=${LIMEN_RELEASE_BUILD:-${ASTERION_RELEASE_BUILD:-0}}
+if test "$release_build" = 1; then set -- "$@" --release; fi
+runtime_requirement_json=$(python3 "$project_dir/tools/runtime_requirement.py" "$@")
+if test "$release_build" = 1; then
+    release_url=$(printf '%s' "$runtime_requirement_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["package_url"])')
+    python3 "$project_dir/tools/runtime_release_gate.py" release-config \
+        --version "$runtime_version" --url "$release_url" \
+        --codesign-identity "$identity" \
+        --test-application-support-root "$test_application_support_root" \
+        --test-cache-root "$test_cache_root"
 fi
 
 for artifact in \
-    "$project_dir/config/macos/Asterion-Info.plist" \
-    "$project_dir/config/macos/AsterionVMMService-Info.plist" \
+    "$project_dir/config/macos/Limen-Info.plist" \
+    "$project_dir/config/macos/Asterion.icns" \
+    "$project_dir/config/macos/LimenVMMService-Info.plist" \
     "$project_dir/config/graphics-catalogue.toml" \
     "$project_dir/config/asterion-vmm.entitlements" \
     "$virgl_dir/server/virgl_render_server" \
@@ -44,21 +87,30 @@ for artifact in \
     "$project_dir/build/runtime/kosmickrisp/lib/libSPIRV-Tools.dylib" \
     "$project_dir/build/runtime/kosmickrisp/loader/lib/libvulkan.1.dylib" \
     "$project_dir/build/runtime/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
-    "$kernel" "$initrd" "$seed"; do
+    "$e2fsck" "$e2fsprogs_notice" "$ext4_tools_provenance" \
+    "$zstd_host_binary" "$zstd_host_license"; do
     test -s "$artifact" || {
         printf '%s\n' "missing pinned bundle artifact: $artifact" >&2
         exit 1
     }
 done
+test "$(shasum -a 256 "$zstd_host_binary" | awk '{print $1}')" = "$zstd_host_sha256" || {
+    printf '%s\n' 'host zstd binary does not match the reviewed ARM64 artifact' >&2
+    exit 1
+}
+test "$(shasum -a 256 "$zstd_host_license" | awk '{print $1}')" = "$zstd_license_sha256" || {
+    printf '%s\n' 'host zstd license does not match the reviewed artifact' >&2
+    exit 1
+}
 
 ASTERION_VIRGL_LIB_DIR="$virgl_dir/src" \
-    cargo build --release -p asterion-app -p asterion-vmm -p asterion-xpc --features asterion-vmm/venus
+    cargo build --locked --release -p asterion-app -p asterion-vmm -p asterion-xpc --features asterion-vmm/venus
 
-app_binary="$project_dir/target/release/Asterion"
-vmm_binary="$project_dir/target/release/asterion-vmm"
-vmm_service_binary="$project_dir/target/release/asterion-vmm-service"
+app_binary="$cargo_target_dir/release/Limen"
+vmm_binary="$cargo_target_dir/release/asterion-vmm"
+vmm_service_binary="$cargo_target_dir/release/asterion-vmm-service"
 test -x "$app_binary" && test -x "$vmm_binary" && test -x "$vmm_service_binary" || {
-    printf '%s\n' 'release build did not produce Asterion, asterion-vmm, and the VMM XPC service' >&2
+    printf '%s\n' 'release build did not produce Limen, asterion-vmm, and the VMM XPC service' >&2
     exit 1
 }
 
@@ -66,32 +118,42 @@ mkdir -p "$(dirname -- "$destination")"
 temporary=$(mktemp -d "$(dirname -- "$destination")/.asterion-app.XXXXXX")
 cleanup() { rm -rf "$temporary"; }
 trap cleanup EXIT HUP INT TERM
-bundle="$temporary/Asterion.app"
+bundle="$temporary/Limen.app"
 contents="$bundle/Contents"
 macos="$contents/MacOS"
 frameworks="$contents/Frameworks"
 resources="$contents/Resources"
-runtime="$resources/runtime"
 xpc_services="$contents/XPCServices"
-vmm_service_bundle="$xpc_services/AsterionVMMService.xpc"
-mkdir -p "$macos" "$frameworks" "$runtime/kernel" "$runtime/initrd" "$runtime/guest-seed" "$resources/config" \
+vmm_service_bundle="$xpc_services/LimenVMMService.xpc"
+mkdir -p "$macos" "$frameworks" "$resources/config" \
+    "$resources/ext4-tools/bin" "$resources/ext4-tools/licenses" \
+    "$resources/runtime-tools/licenses" \
     "$resources/kosmickrisp/icd.d" \
     "$vmm_service_bundle/Contents/MacOS"
 
-cp "$project_dir/config/macos/Asterion-Info.plist" "$contents/Info.plist"
+cp "$project_dir/config/macos/Limen-Info.plist" "$contents/Info.plist"
+cp "$project_dir/config/macos/Asterion.icns" "$resources/Limen.icns"
 if test -n "$test_application_support_root"; then
-    /usr/libexec/PlistBuddy -c "Add :AsterionTestApplicationSupportRoot string $test_application_support_root" "$contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Add :LimenTestApplicationSupportRoot string $test_application_support_root" "$contents/Info.plist"
+    if test -z "$test_cache_root"; then
+        test_cache_root="$test_application_support_root/cache"
+    fi
 fi
-cp "$app_binary" "$macos/Asterion"
+if test -n "$test_cache_root"; then
+    /usr/libexec/PlistBuddy -c "Add :LimenTestCacheRoot string $test_cache_root" "$contents/Info.plist"
+fi
+cp "$app_binary" "$macos/Limen"
 cp "$vmm_binary" "$macos/asterion-vmm"
+cp "$zstd_host_binary" "$macos/zstd"
 cp "$virgl_dir/server/virgl_render_server" "$macos/virgl_render_server"
-cp "$project_dir/config/macos/AsterionVMMService-Info.plist" "$vmm_service_bundle/Contents/Info.plist"
+cp "$project_dir/config/macos/LimenVMMService-Info.plist" "$vmm_service_bundle/Contents/Info.plist"
 cp "$vmm_service_binary" "$vmm_service_bundle/Contents/MacOS/asterion-vmm-service"
 ditto "$project_dir/build/runtime/angle/lib/EGL.framework" "$frameworks/EGL.framework"
 ditto "$project_dir/build/runtime/angle/lib/GLESv2.framework" "$frameworks/GLESv2.framework"
 ln -s 'EGL.framework/Versions/Current/EGL' "$frameworks/libEGL.dylib"
 ln -s 'GLESv2.framework/Versions/Current/GLESv2' "$frameworks/libGLESv2.dylib"
 cp "$project_dir/config/graphics-catalogue.toml" "$resources/config/graphics-catalogue.toml"
+printf '%s\n' "$runtime_requirement_json" > "$resources/config/runtime-requirement.json"
 cp "$project_dir/build/runtime/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
     "$resources/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json"
 # The staged manifest names its neighboring build-tree library. In a signed
@@ -104,9 +166,13 @@ grep -Fq '"../../../Frameworks/libvulkan_kosmickrisp.dylib"' \
     printf '%s\n' 'KosmicKrisp ICD manifest was not relocated for the bundle' >&2
     exit 1
 }
-cp "$kernel" "$runtime/kernel/Image"
-cp "$initrd" "$runtime/initrd/initramfs-asterion"
-cp -c "$seed" "$runtime/guest-seed/runtime-root.ext4" 2>/dev/null || cp "$seed" "$runtime/guest-seed/runtime-root.ext4"
+cp "$e2fsck" "$resources/ext4-tools/bin/e2fsck"
+cp "$e2fsprogs_notice" "$resources/ext4-tools/licenses/e2fsprogs-NOTICE"
+cp "$ext4_tools_provenance" "$resources/ext4-tools/provenance.json"
+cp "$zstd_host_license" "$resources/runtime-tools/licenses/zstd-LICENSE"
+printf '{"tool":"zstd","version":"1.5.7_1","source_binary_sha256":"%s","license_sha256":"%s"}\n' \
+    "$zstd_host_sha256" "$zstd_license_sha256" \
+    > "$resources/runtime-tools/zstd-provenance.json"
 
 # Each line maps every observed install name to its one bundle-relative name.
 # The closure is restricted to explicit project artifacts and Homebrew paths;
@@ -131,6 +197,7 @@ copy_library() {
     fi
 }
 for source in \
+    /opt/homebrew/opt/zstd/lib/libzstd.1.dylib \
     "$virgl_dir/src/libvirglrenderer.1.dylib" \
     "$project_dir/build/runtime/epoxy-angle/lib/libepoxy.0.dylib" \
     "$project_dir/build/runtime/moltenvk/libMoltenVK.dylib" \
@@ -144,7 +211,8 @@ done
 changed=1
 while test "$changed" = 1; do
     changed=0
-    for inspected in "$macos/Asterion" "$macos/asterion-vmm" "$macos/virgl_render_server" "$frameworks"/*.dylib; do
+    for inspected in "$macos/Limen" "$macos/asterion-vmm" "$macos/virgl_render_server" "$macos/zstd" \
+        "$resources/ext4-tools/bin/e2fsck" "$frameworks"/*.dylib; do
         test -f "$inspected" || continue
         dependencies=$(/usr/bin/otool -L "$inspected" | /usr/bin/sed '1d' | /usr/bin/awk '{print $1}')
         for dependency in $dependencies; do
@@ -186,7 +254,7 @@ add_rpath() {
         install_name_tool -add_rpath "$rpath" "$artifact"
     fi
 }
-for artifact in "$macos/Asterion" "$macos/asterion-vmm" "$macos/virgl_render_server"; do
+for artifact in "$macos/Limen" "$macos/asterion-vmm" "$macos/virgl_render_server" "$macos/zstd"; do
     add_rpath "$artifact" '@executable_path/../Frameworks'
 done
 for artifact in "$frameworks"/*.dylib; do
@@ -194,29 +262,70 @@ for artifact in "$frameworks"/*.dylib; do
     add_rpath "$artifact" '@loader_path'
 done
 
-# A checkout rpath would make a seemingly valid bundle depend on its build
-# machine. Delete it after adding the stable bundle rpath.
-for artifact in "$macos/Asterion" "$macos/asterion-vmm"; do
+# A checkout/Homebrew rpath would make a seemingly valid bundle depend on its
+# build machine even after every LC_LOAD_DYLIB was relocated. Strip every
+# non-system absolute rpath from every bundled Mach-O, not only the executables:
+# a copied dylib's @rpath dependency participates in dyld's search chain too.
+find -L "$contents" -type f -print | while IFS= read -r artifact; do
+    /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
     /usr/bin/otool -l "$artifact" | /usr/bin/awk '
         /LC_RPATH/ { seen=1; next }
         seen && /path / { print $2; seen=0 }
     ' | while IFS= read -r rpath; do
-        case "$rpath" in "$project_dir"/*) install_name_tool -delete_rpath "$rpath" "$artifact" ;; esac
+        case "$rpath" in
+            @*|/System/*|/usr/lib/*) ;;
+            /*) install_name_tool -delete_rpath "$rpath" "$artifact" ;;
+            *)
+                printf '%s\n' "unsafe relative rpath in $artifact: $rpath" >&2
+                exit 1
+                ;;
+        esac
     done
 done
 
-cargo run --release -p asterion-cli -- host audit "$contents"
+# Verify the final load search paths as an explicit self-containment gate. This
+# catches future copied libraries that reintroduce a checkout, Homebrew, or
+# other host-specific search directory without relying on a live lsof audit.
+find -L "$contents" -type f -print | while IFS= read -r artifact; do
+    /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
+    /usr/bin/otool -l "$artifact" | /usr/bin/awk '
+        /LC_RPATH/ { seen=1; next }
+        seen && /path / { print $2; seen=0 }
+    ' | while IFS= read -r rpath; do
+        case "$rpath" in
+            @*|/System/*|/usr/lib/*) ;;
+            *)
+                printf '%s\n' "unsafe bundled rpath in $artifact: $rpath" >&2
+                exit 1
+                ;;
+        esac
+    done
+done
+
+cargo run --locked --release -p asterion-cli -- host audit "$contents"
+sign_artifact() {
+    artifact=$1
+    shift
+    if test "$identity" = -; then
+        codesign --force --sign "$identity" "$@" "$artifact" >/dev/null
+    else
+        # Developer ID distribution requires the hardened runtime. codesign
+        # supplies a secure timestamp by default for Developer ID identities.
+        codesign --force --options runtime --sign "$identity" "$@" "$artifact" >/dev/null
+    fi
+}
 find -L "$contents" -type f -print | while IFS= read -r artifact; do
     /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
     if test "$artifact" = "$macos/asterion-vmm"; then
-        codesign --force --sign "$identity" --entitlements "$project_dir/config/asterion-vmm.entitlements" "$artifact" >/dev/null
+        sign_artifact "$artifact" --entitlements "$project_dir/config/asterion-vmm.entitlements"
     else
-        codesign --force --sign "$identity" "$artifact" >/dev/null
+        sign_artifact "$artifact"
     fi
 done
-codesign --force --sign "$identity" "$vmm_service_bundle" >/dev/null
-codesign --force --sign "$identity" "$bundle" >/dev/null
+sign_artifact "$vmm_service_bundle"
+sign_artifact "$bundle"
 codesign --verify --strict --verbose=2 "$bundle"
+python3 "$project_dir/tools/runtime_release_gate.py" bundle "$bundle" >/dev/null
 mv "$bundle" "$destination"
 trap - EXIT HUP INT TERM
 rm -rf "$temporary"

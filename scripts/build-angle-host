@@ -104,7 +104,7 @@ for stem in EGL GLESv2; do
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>$stem</string>
-<key>CFBundleIdentifier</key><string>dev.asterion.angle.$stem</string>
+<key>CFBundleIdentifier</key><string>dev.limen.angle.$stem</string>
 <key>CFBundlePackageType</key><string>FMWK</string>
 <key>CFBundleVersion</key><string>1</string>
 </dict></plist>

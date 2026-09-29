@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build libepoxy with EGL dispatch against Asterion's pinned ANGLE runtime.
+# Build libepoxy with EGL dispatch against Limen's pinned ANGLE runtime.
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)

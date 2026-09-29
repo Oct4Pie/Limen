@@ -4,12 +4,13 @@
 # records; it is a native point-geometry diagnostic, not a complete XFB
 # qualification.
 #
-# Usage: check-moltenvk-geometry [GEOMETRY_SPIRV] [--draw] [--triangles] [--separate-inputs] [--counter] [--builtin-input] [--geometry-only]
+# Usage: check-moltenvk-geometry [GEOMETRY_SPIRV] [--draw] [--triangles] [--separate-inputs] [--counter] [--separate-counters] [--capacity] [--indirect-byte-count] [--builtin-input] [--geometry-only]
 set -eu
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_dir"
-output_dir="$project_dir/build/results/geometry-regression"
-source_dir="$project_dir/build/upstream/moltenvk-utm"
+output_dir=${ASTERION_MOLTENVK_GEOMETRY_OUTPUT_DIR:-"$project_dir/build/results/geometry-regression"}
+source_dir=${ASTERION_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
+runtime_dir=${ASTERION_MOLTENVK_RUNTIME_DIR:-"$project_dir/build/runtime/moltenvk"}
 geometry=
 draw=false
 triangles=false
@@ -17,6 +18,9 @@ separate_inputs=false
 geometry_only=false
 builtin_input=false
 counter=false
+separate_counters=false
+capacity=false
+indirect_byte_count=false
 for argument in "$@"; do
     case "$argument" in
         --draw)
@@ -34,6 +38,20 @@ for argument in "$@"; do
         --counter)
             counter=true
             ;;
+        --separate-counters)
+            counter=true
+            separate_counters=true
+            ;;
+        --capacity)
+            draw=true
+            counter=true
+            capacity=true
+            ;;
+        --indirect-byte-count)
+            draw=true
+            counter=true
+            indirect_byte_count=true
+            ;;
         --builtin-input)
             builtin_input=true
             triangles=true
@@ -44,7 +62,7 @@ for argument in "$@"; do
             ;;
         *)
             if test -n "$geometry"; then
-                printf '%s\n' 'usage: check-moltenvk-geometry [GEOMETRY_SPIRV] [--draw] [--triangles] [--separate-inputs] [--counter] [--builtin-input] [--geometry-only]' >&2
+                printf '%s\n' 'usage: check-moltenvk-geometry [GEOMETRY_SPIRV] [--draw] [--triangles] [--separate-inputs] [--counter] [--separate-counters] [--capacity] [--indirect-byte-count] [--builtin-input] [--geometry-only]' >&2
                 exit 2
             fi
             geometry=$argument
@@ -53,6 +71,7 @@ for argument in "$@"; do
 done
 mkdir -p "$output_dir"
 glslangValidator -V tools/tests/geometry_xfb.vert -o "$output_dir/vertex.spv"
+glslangValidator -V tools/tests/xfb_indirect_count.vert -o "$output_dir/indirect-count.spv"
 if test "$builtin_input" = true; then
     glslangValidator -V tools/tests/geometry_xfb_builtin.geom -o "$output_dir/geometry.spv"
 elif test "$triangles" = true; then
@@ -77,8 +96,8 @@ fi
 xcrun -sdk macosx metal -c "$output_dir/generated.metal" -o "$output_dir/generated.air"
 xcrun clang -std=c11 -Wall -Wextra -Werror \
     -I"$source_dir/External/Vulkan-Headers/include" tools/tests/geometry_xfb.c \
-    -L"$project_dir/build/runtime/moltenvk" -lMoltenVK \
-    -Wl,-rpath,"$project_dir/build/runtime/moltenvk" -o "$output_dir/geometry-xfb"
+    -L"$runtime_dir" -lMoltenVK \
+    -Wl,-rpath,"$runtime_dir" -o "$output_dir/geometry-xfb"
 if test "$draw" = true; then
     extra_arguments=
     if test "$separate_inputs" = true; then
@@ -90,11 +109,20 @@ if test "$draw" = true; then
     if test "$counter" = true; then
         extra_arguments="$extra_arguments --counter"
     fi
+    if test "$separate_counters" = true; then
+        extra_arguments="$extra_arguments --separate-counters"
+    fi
+    if test "$capacity" = true; then
+        extra_arguments="$extra_arguments --capacity"
+    fi
+    if test "$indirect_byte_count" = true; then
+        extra_arguments="$extra_arguments --indirect-byte-count"
+    fi
     if test "$triangles" = true; then
-        "$output_dir/geometry-xfb" "$output_dir/vertex.spv" "$geometry" --draw --triangles $extra_arguments
+        "$output_dir/geometry-xfb" "$output_dir/vertex.spv" "$geometry" "$output_dir/indirect-count.spv" --draw --triangles $extra_arguments
     else
-        "$output_dir/geometry-xfb" "$output_dir/vertex.spv" "$geometry" --draw $extra_arguments
+        "$output_dir/geometry-xfb" "$output_dir/vertex.spv" "$geometry" "$output_dir/indirect-count.spv" --draw $extra_arguments
     fi
 else
-    "$output_dir/geometry-xfb" "$output_dir/vertex.spv" "$geometry"
+    "$output_dir/geometry-xfb" "$output_dir/vertex.spv" "$geometry" "$output_dir/indirect-count.spv"
 fi

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check the narrow source invariant fixed by the Asterion MoltenVK patch.
+# Check the narrow source invariant fixed by the Limen MoltenVK patch.
 # This is intentionally source-level: it does not launch a VM or require a
 # game disk, and it catches the old null-stage-handle dereference before build.
 set -eu
@@ -52,10 +52,26 @@ grep -Fq '!capture_output_to_buffer && !xfb_buffer_id' "$spirv_msl" || {
     echo 'transform-feedback buffer is still treated as read-only' >&2
     exit 1
 }
-grep -Fq 'spvXfbVertexIndex = atomic_fetch_add_explicit' "$spirv_msl" || {
-    echo 'geometry transform-feedback does not atomically allocate emitted records' >&2
+grep -Fq 'spvXfbCapacity' "$spirv_msl" || {
+	echo 'geometry transform-feedback capacity guard is missing' >&2
+	exit 1
+}
+grep -Fq 'spvXfbBaseBuffer' "$spirv_msl" || {
+    echo 'geometry transform-feedback does not preserve the Begin byte offset separately' >&2
     exit 1
 }
+grep -Fq 'spvXfbVertexOrdinal = spvPrimitiveIndex *' "$spirv_msl" || {
+    echo 'geometry transform-feedback record placement does not follow primitive order' >&2
+    exit 1
+}
+grep -Fq 'atomic_fetch_max_explicit' "$spirv_msl" || {
+    echo 'geometry transform-feedback End counter does not advance monotonically' >&2
+    exit 1
+}
+if grep -Fq 'spvXfbReserved' "$spirv_msl"; then
+    echo 'geometry transform-feedback still allocates record slots by execution-order CAS' >&2
+    exit 1
+fi
 grep -Fq 'spvXfbCounterBuffer' "$spirv_msl" || {
     echo 'geometry transform-feedback counter buffer is missing' >&2
     exit 1

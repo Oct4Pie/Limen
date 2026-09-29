@@ -3,9 +3,9 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir="$project_dir/build/upstream/moltenvk-utm"
-output_dir="$project_dir/build/runtime/moltenvk"
-wrapper_dir="$project_dir/build/tools/moltenvk-arm64"
+source_dir=${ASTERION_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
+output_dir=${ASTERION_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
+wrapper_dir=${ASTERION_MOLTENVK_WRAPPER_DIR:-"$project_dir/build/tools/moltenvk-arm64"}
 revision=ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384
 depth_clip_patch="$project_dir/patches/moltenvk/0001-depth-clip-enable.patch"
 depth_clip_upstream_pr=5620bb7410b83dc6f0cc8688d98e66cfe6684460
@@ -14,9 +14,20 @@ geometry_xfb_patch="$project_dir/patches/moltenvk/0003-geometry-transform-feedba
 geometry_xfb_runtime_patch="$project_dir/patches/moltenvk/0004-transform-feedback-mesh-capture.patch"
 geometry_xfb_emit_patch="$project_dir/patches/moltenvk/0005-geometry-xfb-write-on-emit.patch"
 geometry_payload_layout_patch="$project_dir/patches/moltenvk/0006-geometry-payload-position-layout.patch"
-geometry_xfb_counter_patch="$project_dir/patches/moltenvk/0007-geometry-xfb-counter-buffers.patch"
+geometry_xfb_counter_patch=${ASTERION_MOLTENVK_GEOMETRY_XFB_COUNTER_PATCH:-"$project_dir/patches/moltenvk/0007-geometry-xfb-counter-buffers.patch"}
 geometry_gl_in_payload_patch="$project_dir/patches/moltenvk/0008-geometry-gl-in-payload.patch"
 geometry_builtin_payload_layout_patch="$project_dir/patches/moltenvk/0009-geometry-builtin-payload-layout.patch"
+geometry_xfb_indirect_byte_count_patch="$project_dir/patches/moltenvk/0010-transform-feedback-indirect-byte-count.patch"
+geometry_xfb_capacity_patch="$project_dir/patches/moltenvk/0011-transform-feedback-capacity.patch"
+geometry_xfb_order_patch="$project_dir/patches/moltenvk/0012-transform-feedback-primitive-order.patch"
+semaphore_lifetime_patch=${ASTERION_MOLTENVK_SEMAPHORE_LIFETIME_PATCH:-"$project_dir/patches/moltenvk/0013-binary-semaphore-sync-fd-lifetime.patch"}
+residency_retirement_patch="$project_dir/patches/moltenvk/0016-residency-set-retirement.patch"
+# Driftline lifetime candidates are deliberately opt-in until each has a
+# failing-before/passing-after regression. They are not part of the canonical
+# production baseline merely because they address a plausible upstream gap.
+argument_buffer_hazard_patch=${ASTERION_MOLTENVK_ARGUMENT_BUFFER_HAZARD_PATCH:-}
+texture_view_residency_patch=${ASTERION_MOLTENVK_TEXTURE_VIEW_RESIDENCY_PATCH:-}
+extra_patch=${ASTERION_MOLTENVK_EXTRA_PATCH:-}
 jobs=${ASTERION_BUILD_JOBS:-2}
 case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
 export ASTERION_BUILD_JOBS="$jobs"
@@ -42,17 +53,41 @@ checkout() {
     }
 }
 
-# A killed build may have left only Asterion's known patch applied. Remove it
+# A killed build may have left only Limen's known patch applied. Remove it
 # before enforcing the clean pinned source boundary; any unrelated source edit
 # will still make checkout() fail closed.
 if test -d "$source_dir/.git"; then
+    if test -n "$extra_patch" && git -C "$source_dir" apply --reverse --check "$extra_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$extra_patch"
+    fi
+    if test -n "$texture_view_residency_patch" && git -C "$source_dir" apply --reverse --check "$texture_view_residency_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$texture_view_residency_patch"
+    fi
+    if test -n "$argument_buffer_hazard_patch" && git -C "$source_dir" apply --reverse --check "$argument_buffer_hazard_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$argument_buffer_hazard_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --check "$residency_retirement_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$residency_retirement_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --check "$semaphore_lifetime_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$semaphore_lifetime_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --check "$geometry_xfb_order_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$geometry_xfb_order_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_xfb_capacity_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_xfb_capacity_patch"
+    fi
+    if git -C "$source_dir" apply --reverse --check "$geometry_xfb_indirect_byte_count_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$geometry_xfb_indirect_byte_count_patch"
+    fi
     if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_builtin_payload_layout_patch" 2>/dev/null; then
         git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_builtin_payload_layout_patch"
     fi
     if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_gl_in_payload_patch" 2>/dev/null; then
         git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_gl_in_payload_patch"
     fi
-    # Remove only Asterion's known patches before enforcing the clean pinned
+    # Remove only Limen's known patches before enforcing the clean pinned
     # source boundary. Any unrelated source edit still makes checkout() fail
     # closed below.
     if git -C "$source_dir" apply --reverse --unidiff-zero --check "$geometry_xfb_counter_patch" 2>/dev/null; then
@@ -79,7 +114,35 @@ if test -d "$source_dir/.git"; then
 fi
 checkout "$source_dir" https://github.com/utmapp/MoltenVK.git "$revision"
 patches_applied=0
+residency_retirement_applied=0
+argument_buffer_hazard_applied=0
+texture_view_residency_applied=0
+extra_patch_applied=0
 cleanup_patches() {
+    if test "$extra_patch_applied" = 1; then
+        git -C "$source_dir" apply --reverse "$extra_patch" || true
+    fi
+    if test "$texture_view_residency_applied" = 1; then
+        git -C "$source_dir" apply --reverse "$texture_view_residency_patch" || true
+    fi
+    if test "$argument_buffer_hazard_applied" = 1; then
+        git -C "$source_dir" apply --reverse "$argument_buffer_hazard_patch" || true
+    fi
+    if test "$residency_retirement_applied" = 1; then
+        git -C "$source_dir" apply --reverse "$residency_retirement_patch" || true
+    fi
+    if test "$patches_applied" -ge 13; then
+        git -C "$source_dir" apply --reverse "$semaphore_lifetime_patch" || true
+    fi
+    if test "$patches_applied" -ge 12; then
+        git -C "$source_dir" apply --reverse "$geometry_xfb_order_patch" || true
+    fi
+    if test "$patches_applied" -ge 11; then
+        git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_xfb_capacity_patch" || true
+    fi
+    if test "$patches_applied" -ge 10; then
+        git -C "$source_dir" apply --reverse "$geometry_xfb_indirect_byte_count_patch" || true
+    fi
     if test "$patches_applied" -ge 9; then
         git -C "$source_dir" apply --reverse --unidiff-zero "$geometry_builtin_payload_layout_patch" || true
     fi
@@ -108,6 +171,10 @@ cleanup_patches() {
         git -C "$source_dir" apply --reverse "$depth_clip_patch" || true
     fi
     patches_applied=0
+    residency_retirement_applied=0
+    argument_buffer_hazard_applied=0
+    texture_view_residency_applied=0
+    extra_patch_applied=0
 }
 trap cleanup_patches EXIT HUP INT TERM
 
@@ -128,7 +195,27 @@ geometry_payload_layout_patch_sha256=$(shasum -a 256 "$geometry_payload_layout_p
 geometry_xfb_counter_patch_sha256=$(shasum -a 256 "$geometry_xfb_counter_patch" | awk '{print $1}')
 geometry_gl_in_payload_patch_sha256=$(shasum -a 256 "$geometry_gl_in_payload_patch" | awk '{print $1}')
 geometry_builtin_payload_layout_patch_sha256=$(shasum -a 256 "$geometry_builtin_payload_layout_patch" | awk '{print $1}')
-inputs=$(printf '%s\n' "$revision" "$depth_clip_upstream_pr" "$depth_clip_patch_sha256" "$geometry_patch_sha256" "$geometry_xfb_patch_sha256" "$geometry_xfb_runtime_patch_sha256" "$geometry_xfb_emit_patch_sha256" "$geometry_payload_layout_patch_sha256" "$geometry_xfb_counter_patch_sha256" "$geometry_gl_in_payload_patch_sha256" "$geometry_builtin_payload_layout_patch_sha256" "$(xcodebuild -version)" "$(xcrun --sdk macosx --show-sdk-version)" 'arm64 Release deployment=26.0'; shasum -a 256 "$0")
+geometry_xfb_indirect_byte_count_patch_sha256=$(shasum -a 256 "$geometry_xfb_indirect_byte_count_patch" | awk '{print $1}')
+geometry_xfb_capacity_patch_sha256=$(shasum -a 256 "$geometry_xfb_capacity_patch" | awk '{print $1}')
+geometry_xfb_order_patch_sha256=$(shasum -a 256 "$geometry_xfb_order_patch" | awk '{print $1}')
+semaphore_lifetime_patch_sha256=$(shasum -a 256 "$semaphore_lifetime_patch" | awk '{print $1}')
+residency_retirement_patch_sha256=$(shasum -a 256 "$residency_retirement_patch" | awk '{print $1}')
+if test -n "$argument_buffer_hazard_patch"; then
+    argument_buffer_hazard_patch_sha256=$(shasum -a 256 "$argument_buffer_hazard_patch" | awk '{print $1}')
+else
+    argument_buffer_hazard_patch_sha256=none
+fi
+if test -n "$texture_view_residency_patch"; then
+    texture_view_residency_patch_sha256=$(shasum -a 256 "$texture_view_residency_patch" | awk '{print $1}')
+else
+    texture_view_residency_patch_sha256=none
+fi
+if test -n "$extra_patch"; then
+    extra_patch_sha256=$(shasum -a 256 "$extra_patch" | awk '{print $1}')
+else
+    extra_patch_sha256=none
+fi
+inputs=$(printf '%s\n' "$revision" "$depth_clip_upstream_pr" "$depth_clip_patch_sha256" "$geometry_patch_sha256" "$geometry_xfb_patch_sha256" "$geometry_xfb_runtime_patch_sha256" "$geometry_xfb_emit_patch_sha256" "$geometry_payload_layout_patch_sha256" "$geometry_xfb_counter_patch_sha256" "$geometry_gl_in_payload_patch_sha256" "$geometry_builtin_payload_layout_patch_sha256" "$geometry_xfb_indirect_byte_count_patch_sha256" "$geometry_xfb_capacity_patch_sha256" "$geometry_xfb_order_patch_sha256" "$semaphore_lifetime_patch_sha256" "$residency_retirement_patch_sha256" "$argument_buffer_hazard_patch_sha256" "$texture_view_residency_patch_sha256" "$extra_patch_sha256" "$(xcodebuild -version)" "$(xcrun --sdk macosx --show-sdk-version)" 'arm64 Release deployment=26.0'; shasum -a 256 "$0")
 if test -f "$output_dir/build.inputs" && test -f "$output_dir/libMoltenVK.dylib" &&
    test "$(cat "$output_dir/build.inputs")" = "$inputs" &&
    (cd "$output_dir" && shasum -a 256 -c artifacts.sha256 >/dev/null 2>&1); then
@@ -192,12 +279,46 @@ patches_applied=8
 git -C "$source_dir" apply --unidiff-zero --check "$geometry_builtin_payload_layout_patch"
 git -C "$source_dir" apply --unidiff-zero "$geometry_builtin_payload_layout_patch"
 patches_applied=9
+git -C "$source_dir" apply --check "$geometry_xfb_indirect_byte_count_patch"
+git -C "$source_dir" apply "$geometry_xfb_indirect_byte_count_patch"
+patches_applied=10
+git -C "$source_dir" apply --unidiff-zero --check "$geometry_xfb_capacity_patch"
+git -C "$source_dir" apply --unidiff-zero "$geometry_xfb_capacity_patch"
+patches_applied=11
+git -C "$source_dir" apply --check "$geometry_xfb_order_patch"
+git -C "$source_dir" apply "$geometry_xfb_order_patch"
+patches_applied=12
+git -C "$source_dir" apply --check "$semaphore_lifetime_patch"
+git -C "$source_dir" apply "$semaphore_lifetime_patch"
+patches_applied=13
+git -C "$source_dir" apply --check "$residency_retirement_patch"
+git -C "$source_dir" apply "$residency_retirement_patch"
+residency_retirement_applied=1
+if test -n "$argument_buffer_hazard_patch"; then
+    git -C "$source_dir" apply --check "$argument_buffer_hazard_patch"
+    git -C "$source_dir" apply "$argument_buffer_hazard_patch"
+    argument_buffer_hazard_applied=1
+fi
+if test -n "$texture_view_residency_patch"; then
+    git -C "$source_dir" apply --check "$texture_view_residency_patch"
+    git -C "$source_dir" apply "$texture_view_residency_patch"
+    texture_view_residency_applied=1
+fi
+if test -n "$extra_patch"; then
+    git -C "$source_dir" apply --check "$extra_patch"
+    git -C "$source_dir" apply "$extra_patch"
+    extra_patch_applied=1
+fi
 rg -q 'payload\.primitiveIndex = positionInGrid\.x' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
 rg -q 'spvPrimitiveIndex' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
-rg -q 'spvXfbVertexIndex = atomic_fetch_add_explicit' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
+rg -q 'spvXfbBaseBuffer' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
+rg -q 'spvXfbVertexOrdinal = spvPrimitiveIndex \*' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
 rg -q 'xfb_counter_buffer_index' "$source_dir/External/SPIRV-Cross/spirv_msl.hpp"
+rg -q 'xfb_base_buffer_index' "$source_dir/External/SPIRV-Cross/spirv_msl.hpp"
 rg -q 'builtin_block_type_is_required = is_mesh_shader() || msl_options.for_mesh_pipeline' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
 rg -q '_asterion_per_vertex' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
+rg -q 'atomic_fetch_max_explicit' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
+rg -Fq 'MVKAddCmd(DrawIndirectByteCount' "$source_dir/MoltenVK/MoltenVK/Vulkan/vulkan.mm"
 "$project_dir/scripts/check-moltenvk-geometry-patch" "$source_dir"
 (
     cd "$source_dir"
@@ -235,6 +356,14 @@ cp "$source_dir/LICENSE" "$output_dir/LICENSE"
     printf 'geometry_xfb_counter_patch_sha256=%s\n' "$geometry_xfb_counter_patch_sha256"
     printf 'geometry_gl_in_payload_patch_sha256=%s\n' "$geometry_gl_in_payload_patch_sha256"
     printf 'geometry_builtin_payload_layout_patch_sha256=%s\n' "$geometry_builtin_payload_layout_patch_sha256"
+    printf 'geometry_xfb_indirect_byte_count_patch_sha256=%s\n' "$geometry_xfb_indirect_byte_count_patch_sha256"
+    printf 'geometry_xfb_capacity_patch_sha256=%s\n' "$geometry_xfb_capacity_patch_sha256"
+    printf 'geometry_xfb_order_patch_sha256=%s\n' "$geometry_xfb_order_patch_sha256"
+    printf 'semaphore_lifetime_patch_sha256=%s\n' "$semaphore_lifetime_patch_sha256"
+    printf 'residency_retirement_patch_sha256=%s\n' "$residency_retirement_patch_sha256"
+    printf 'argument_buffer_hazard_patch_sha256=%s\n' "$argument_buffer_hazard_patch_sha256"
+    printf 'texture_view_residency_patch_sha256=%s\n' "$texture_view_residency_patch_sha256"
+    printf 'extra_patch_sha256=%s\n' "$extra_patch_sha256"
     printf 'architecture=arm64\nconfiguration=Release\nminimum_macos=26.0\n'
     for pin in "$source_dir"/ExternalRevisions/*_repo_revision; do
         printf '%s=%s\n' "$(basename "$pin")" "$(cat "$pin")"

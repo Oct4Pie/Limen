@@ -2,6 +2,8 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/cargo-cache-env"
+cargo_target_dir=$CARGO_TARGET_DIR
 # A candidate guest image must never replace the reference disk.  The selected
 # Venus artifact and every generated disk/lock live below a named variant root,
 # so a smoke run can only mutate its disposable copy of that image.
@@ -21,12 +23,33 @@ case "$runtime_variant" in
         venus_runtime="$project_dir/build/runtime/venus-guest-26.2.3"
         venus_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
         ;;
+    vkd3d-3.0.1)
+        runtime_dir="$project_dir/build/runtime/linux-guest-vkd3d-3.0.1"
+        guest_dir="$project_dir/build/guest/vkd3d-3.0.1"
+        venus_variant=baseline
+        venus_runtime="$project_dir/build/runtime/venus-guest"
+        venus_revision=b3d356db66d92ff99ad5b3274569761290232899
+        ;;
     *)
         printf '%s\n' "unsupported ASTERION_RUNTIME_GUEST_VARIANT: $runtime_variant" >&2
-        printf '%s\n' 'supported values: baseline, mesa-26.2.3' >&2
+        printf '%s\n' 'supported values: baseline, mesa-26.2.3, vkd3d-3.0.1' >&2
         exit 2
         ;;
 esac
+# Product/desktop qualification uses this same builder with a fresh output
+# root, not a second runtime recipe or an overwrite of the reference images.
+if test -n "${ASTERION_RUNTIME_OUTPUT_ROOT:-}"; then
+    case "$ASTERION_RUNTIME_OUTPUT_ROOT" in
+        /*) ;;
+        *) printf '%s\n' 'ASTERION_RUNTIME_OUTPUT_ROOT must be absolute' >&2; exit 2 ;;
+    esac
+    runtime_dir="$ASTERION_RUNTIME_OUTPUT_ROOT/runtime"
+    guest_dir="$ASTERION_RUNTIME_OUTPUT_ROOT/guest"
+    if test -e "$guest_dir/runtime-root.ext4" || test -e "$guest_dir/runtime-dev.ext4"; then
+        printf '%s\n' 'refusing to overwrite candidate images; choose a fresh output root' >&2
+        exit 2
+    fi
+fi
 # Two disks from one source of truth. Nothing developer-only reaches the
 # persistent disk, and the dev disk cannot drift away from what users actually
 # run.
@@ -34,6 +57,10 @@ arm_user_image=asterion-runtime-arm64:debian-trixie
 arm_dev_image=asterion-runtime-arm64:debian-trixie-dev
 x86_image=asterion-runtime-x86_64:debian-trixie
 base_digest=sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
+# New personal environments need room beyond the runtime and Steam updater.
+# mke2fs creates a sparse file: 32 GiB is capacity, not an eager host allocation.
+# Existing personal disks are never resized or replaced by this builder.
+user_disk_blocks=8388608
 disk_blocks=2097152
 e2fs_prefix=/opt/homebrew/opt/e2fsprogs
 
@@ -53,10 +80,15 @@ test -x "$e2fs_prefix/sbin/mke2fs" || {
 ASTERION_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest"
 "$project_dir/scripts/build-d3d11-smoke"
 "$project_dir/scripts/build-device-smoke"
+"$project_dir/scripts/build-legacy-compat"
 "$project_dir/scripts/build-proton-guest"
 "$project_dir/scripts/build-dxvk-compat"
 "$project_dir/scripts/stage-steam-arm64"
 "$project_dir/scripts/build-guest-control"
+if test "$runtime_variant" = vkd3d-3.0.1; then
+    "$project_dir/scripts/build-d3d12-smoke"
+    "$project_dir/scripts/build-vkd3d-proton-candidate"
+fi
 
 # The probe's public key is compiled by build-guest-control. Resolve the same
 # key for signing the final staged bytes below. Development keys are generated
@@ -150,33 +182,44 @@ install_venus_guest() {
 }
 
 install_steam_client() {
-    # The immutable seed lives outside the player's mutable Steam state. The
-    # launcher copies it into the asterion account only when no native client
-    # exists, so client updates, credentials and installed games are never
-    # replaced by an image rebuild or a later launch.
-    install -d "$stage/opt/asterion/steam-client"
-    cp -a "$steam_runtime/steamrtarm64" "$stage/opt/asterion/steam-client/"
+    # New personal environments already contain the complete pinned ARM64
+    # client in the desktop user's mutable Steam location. Do not make the
+    # first dock click copy ~2.4 GiB before any Steam window can appear.
+    #
+    # Existing personal disks are never rebuilt by this script, so later
+    # Limen releases cannot overwrite client updates, credentials or games.
+    install -d \
+        "$stage/home/limen/.local/share/Steam" \
+        "$stage/opt/asterion/steam-client"
+    cp -a "$steam_runtime/." "$stage/home/limen/.local/share/Steam/"
+    rm -f "$stage/home/limen/.local/share/Steam/asterion-steam-stage.lock"
     install -m 0644 "$project_dir/config/steam-client-linuxarm64.lock.toml" \
         "$stage/opt/asterion/steam-client/manifest.lock.toml"
     install -m 0644 "$steam_runtime/asterion-steam-stage.lock" \
         "$stage/opt/asterion/steam-client/stage.lock"
     (
-        cd "$stage/opt/asterion/steam-client"
-        shasum -a 256 steamrtarm64/steam stage.lock manifest.lock.toml > artifacts.sha256
+        cd "$stage"
+        shasum -a 256 \
+            home/limen/.local/share/Steam/steamrtarm64/steam \
+            home/limen/.local/share/Steam/package/steam_client_publicbeta_linuxarm64.installed \
+            home/limen/.local/share/Steam/package/steam_client_publicbeta_linuxarm64.manifest \
+            opt/asterion/steam-client/stage.lock \
+            opt/asterion/steam-client/manifest.lock.toml \
+            > opt/asterion/steam-client/preinstalled-client.sha256
     )
 }
 
 set_guest_user_ownership() {
     # docker export/import crosses the macOS host filesystem. Numeric owners
     # from that extraction are host UIDs (for example 501), not guest account
-    # IDs. A mode-0700 home with the host owner makes the `asterion` login fail
+    # IDs. A mode-0700 home with the host owner makes the `limen` login fail
     # even though the account exists. The staging directory belongs to macOS,
     # so changing it to Linux UID 1000 is both wrong and prohibited. Set the
     # owner in the completed ext4 filesystem, where this UID has its intended
     # meaning.
     disk=$1
-    grep -q '^asterion:x:1000:1000:' "$stage/etc/passwd" || {
-        printf '%s\n' 'the ARM64 runtime image does not define asterion uid 1000' >&2
+    grep -q '^limen:x:1000:1000:' "$stage/etc/passwd" || {
+        printf '%s\n' 'the ARM64 runtime image does not define limen uid 1000' >&2
         exit 1
     }
     printf '%s\n' \
@@ -217,13 +260,13 @@ install -d \
     "$stage/opt/asterion/fex-steam" \
     "$stage/opt/asterion/steam-stub/steamapps" \
     "$stage/opt/asterion/neptune/aarch64-windows" \
+    "$stage/opt/asterion/neptune/i386-windows" \
     "$stage/opt/asterion/neptune/aarch64-unix"
 install -m 0644 "$project_dir/guest/runtime/fex-config.json" \
     "$stage/usr/share/fex-emu/Config.json"
 # The FEX Steam compatibility-tool payload is staged separately from the
 # system install. Steam sees it through the player's persistent library,
-# while the native ARM64 client remains responsible for Asterion Proton
-# itself.
+# while the native ARM64 client remains responsible for Limen Proton itself.
 install -m 0755 "$project_dir/build/runtime/fex/root/FEXCompatTool" \
     "$stage/opt/asterion/fex-steam/FEXCompatTool"
 install -d "$stage/opt/asterion/fex-steam/bin"
@@ -240,10 +283,10 @@ install -m 0755 "$project_dir/guest/runtime/asterion-runtime-init" \
 install -d "$stage/usr/local/bin" "$stage/usr/local/lib/asterion" \
     "$stage/usr/local/sbin" "$stage/usr/local/share/asterion"
 install -m 0755 \
-    "$project_dir/target/aarch64-unknown-linux-musl/release/asterion-agent" \
+    "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-agent" \
     "$stage/usr/local/bin/asterion-agent"
 install -m 0755 \
-    "$project_dir/target/aarch64-unknown-linux-musl/release/asterion-probe" \
+    "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-probe" \
     "$stage/usr/local/bin/asterion-probe"
 install -m 0755 "$project_dir/guest/runtime/asterion-agent-service" \
     "$stage/usr/local/sbin/asterion-agent-service"
@@ -262,6 +305,26 @@ project_revision=$(git -C "$project_dir" rev-parse HEAD)
 # name a file that did not exist at signing time.
 cp -a "$project_dir/build/runtime/proton-arm64/." \
     "$stage/opt/asterion/proton/"
+proton_build_lock="$stage/opt/asterion/proton/build.lock"
+proton_version=$(sed -n 's/^proton_tag=//p' "$proton_build_lock")
+proton_revision=$(sed -n 's/^proton_revision=//p' "$proton_build_lock")
+proton_fex_version=$(sed -n 's/^fex_description=//p' "$proton_build_lock")
+proton_fex_revision=$(sed -n 's/^fex_revision=//p' "$proton_build_lock")
+vkd3d_revision=$(sed -n 's/^vkd3d_revision=//p' "$proton_build_lock")
+if test -z "$proton_fex_revision"; then
+    proton_fex_revision=$(awk '$2 == "FEX" { print $1; exit }' \
+        "$stage/opt/asterion/proton/submodules.lock")
+fi
+if test -z "$vkd3d_revision"; then
+    vkd3d_revision=$(awk '$2 == "vkd3d-proton" { print $1; exit }' \
+        "$stage/opt/asterion/proton/submodules.lock" | sed 's/^-//')
+fi
+test -n "$proton_version" && test -n "$proton_revision" && \
+    test -n "$proton_fex_version" && test -n "$proton_fex_revision" && \
+    test -n "$vkd3d_revision" || {
+    printf '%s\n' 'Proton build metadata is incomplete; rebuild the pinned Proton runtime' >&2
+    exit 1
+}
 manifest_path="$stage/usr/local/share/asterion/runtime-manifest.toml"
 manifest_signature_path="$manifest_path.sig"
 
@@ -332,34 +395,53 @@ write_runtime_manifest() {
         /usr/local/bin/asterion-probe \
         /usr/local/sbin/asterion-agent-service \
         /sbin/asterion-runtime-init
-    write_component fex 2609 \
+    write_component fex-linux 2609 \
         'https://github.com/FEX-Emu/FEX' 395b132f346b1a45def246d10c52245edba1ef02 \
         /usr/bin/FEX \
         /usr/bin/FEXServerManager \
         /usr/share/fex-emu/Config.json \
         /opt/asterion/fex-steam/FEXCompatTool \
         /opt/asterion/fex-steam/bin/FEXServerManager
-    write_component proton 9.0-arm64 \
-        'https://github.com/ValveSoftware/Proton' 5b89db940e0ebe3a137a6009a3589232fe084c09 \
+    write_component proton "$proton_version" \
+        'https://github.com/ValveSoftware/Proton' "$proton_revision" \
         /opt/asterion/proton/proton \
+        /opt/asterion/proton/build.lock \
+        /opt/asterion/proton/submodules.lock \
         /opt/asterion/proton/files/bin-arm64/wine \
         /opt/asterion/proton/files/bin-arm64/wineserver \
         /opt/asterion/proton/files/lib/wine/aarch64-windows/ntdll.dll \
         /opt/asterion/proton/files/lib/wine/dxvk/aarch64-windows/d3d11.dll \
         /opt/asterion/proton/files/lib/wine/dxvk/aarch64-windows/dxgi.dll
+    write_component proton-fex "$proton_fex_version" \
+        'https://github.com/FEX-Emu/FEX' "$proton_fex_revision" \
+        /opt/asterion/proton/files/lib/wine/aarch64-unix/libarm64ecfex.so \
+        /opt/asterion/proton/files/lib/wine/aarch64-unix/libwow64fex.so \
+        /opt/asterion/proton/files/lib/wine/aarch64-windows/libarm64ecfex.dll \
+        /opt/asterion/proton/files/lib/wine/aarch64-windows/libwow64fex.dll
     write_component_patches proton \
         "$project_dir/patches/proton/0001-add-offline-prefix-verb.patch" \
         "$project_dir/patches/proton/0002-dxvk-flush-shared-deferred-clears.patch"
+    write_component_patches proton-fex \
+        "$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
+    write_component vkd3d-proton "$vkd3d_revision" \
+        'https://github.com/HansKristian-Work/vkd3d-proton' "$vkd3d_revision" \
+        /opt/asterion/proton/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12.dll \
+        /opt/asterion/proton/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll
     write_component neptune 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         'https://gitlab.freedesktop.org/mesa/mesa' 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         /opt/asterion/neptune/aarch64-windows/d3d11.dll \
         /opt/asterion/neptune/aarch64-windows/dxgi.dll \
         /opt/asterion/neptune/aarch64-windows/nptunix.dll \
+        /opt/asterion/neptune/i386-windows/d3d11.dll \
+        /opt/asterion/neptune/i386-windows/dxgi.dll \
+        /opt/asterion/neptune/i386-windows/nptunix.dll \
         /opt/asterion/neptune/aarch64-unix/nptunix.so
     write_component_patches neptune \
         "$project_dir/patches/neptune/0001-neptune-arm64ec-llvm-mingw.patch" \
         "$project_dir/patches/neptune/0002-wsi-validation-and-retirement.patch" \
-        "$project_dir/patches/neptune/0003-multi-swapchain-wsi-sessions.patch"
+        "$project_dir/patches/neptune/0003-multi-swapchain-wsi-sessions.patch" \
+        "$project_dir/patches/neptune/0004-pe32-wow64-unixlib.patch" \
+        "$project_dir/patches/neptune/0005-pe32-lowva-mappings.patch"
     write_component venus "$venus_revision" \
         'https://gitlab.freedesktop.org/mesa/mesa' "$venus_revision" \
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
@@ -379,10 +461,29 @@ write_runtime_manifest() {
         'https://github.com/example/asterion' "$project_revision" \
         /usr/local/bin/proton-run \
         /usr/local/bin/asterion-desktop-session \
+        /usr/local/bin/asterion-desktop-setup \
+        /usr/local/bin/asterion-status \
+        /usr/local/bin/limen-quick-settings \
+        /usr/local/bin/limen-shutdown \
+        /usr/local/bin/limen-display-dimmer \
+        /usr/local/bin/asterion-display-follow \
+        /usr/lib/aarch64-linux-gnu/libplank.so.1.0.0 \
+        /usr/share/doc/libplank1/limen-build/source.sha256 \
+        /usr/local/bin/asterion-terminal \
+        /usr/share/backgrounds/asterion/asterion-wallpaper.png \
+        /etc/xdg/tint2/asterion.tint2rc \
+        /etc/asound.conf \
+        /etc/xdg/openbox/asterion-menu.xml \
+        /etc/skel/.config/picom/picom.conf \
+        /etc/skel/.config/pcmanfm/asterion/desktop-items-0.conf \
         /usr/local/bin/asterion-steam \
         /usr/local/lib/asterion/graphics-profile-env \
         /etc/asterion/xorg/gpu.conf \
         /etc/asterion/xorg/software.conf
+    write_component_patches desktop \
+        "$project_dir/tools/plank-limen-geometry.patch" \
+        "$project_dir/tools/plank-window-position-refresh.patch" \
+        "$project_dir/tools/plank-gio-theme-attributes.patch"
     write_backend neptune-dxmt 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         '["dxmt"]' '["d3d11", "arm64ec"]' \
         /opt/asterion/neptune/aarch64-windows/d3d11.dll \
@@ -428,24 +529,44 @@ install -m 0644 "$project_dir/guest/runtime/20-asterion-gpu.conf" \
 install -m 0644 "$project_dir/guest/runtime/20-asterion-gpu-software.conf" \
     "$stage/etc/asterion/xorg/software.conf"
 install -d \
-    "$stage/usr/share/themes/Asterion/openbox-3" \
+    "$stage/usr/share/backgrounds/asterion" \
     "$stage/etc/xdg/tint2" \
     "$stage/etc/skel/.config/picom" \
-    "$stage/etc/skel/.config/plank/dock1/launchers"
-install -m 0644 "$project_dir/guest/runtime/openbox-themerc" \
-    "$stage/usr/share/themes/Asterion/openbox-3/themerc"
+    "$stage/etc/skel/.config/pcmanfm/asterion"
+install -m 0644 "$project_dir/guest/runtime/asterion-wallpaper.png" \
+    "$stage/usr/share/backgrounds/asterion/asterion-wallpaper.png"
+python3 "$project_dir/tools/build-openbox-theme.py" \
+    "$project_dir/guest/runtime/openbox-themerc" "$stage/usr/share/themes"
 install -m 0644 "$project_dir/guest/runtime/tint2rc" \
     "$stage/etc/xdg/tint2/asterion.tint2rc"
+install -m 0644 "$project_dir/guest/runtime/asound.conf" \
+    "$stage/etc/asound.conf"
+install -m 0755 "$project_dir/guest/runtime/asterion-status" \
+    "$stage/usr/local/bin/asterion-status"
+install -m 0755 "$project_dir/guest/runtime/limen-quick-settings" \
+    "$stage/usr/local/bin/limen-quick-settings"
+install -m 0755 "$project_dir/guest/runtime/limen-shutdown" \
+    "$stage/usr/local/bin/limen-shutdown"
+install -m 0755 "$project_dir/guest/runtime/limen-display-dimmer" \
+    "$stage/usr/local/bin/limen-display-dimmer"
 install -m 0644 "$project_dir/guest/runtime/picom.conf" \
     "$stage/etc/skel/.config/picom/picom.conf"
 install -m 0755 "$project_dir/guest/runtime/proton-run" \
     "$stage/usr/local/bin/proton-run"
 install -m 0755 "$project_dir/guest/runtime/asterion-desktop-session" \
     "$stage/usr/local/bin/asterion-desktop-session"
+install -m 0755 "$project_dir/guest/runtime/asterion-desktop-setup" \
+    "$stage/usr/local/bin/asterion-desktop-setup"
+install -m 0755 "$project_dir/guest/runtime/asterion-display-follow" \
+    "$stage/usr/local/bin/asterion-display-follow"
 install -m 0755 "$project_dir/guest/runtime/asterion-desktop-smoke" \
     "$stage/usr/local/bin/asterion-desktop-smoke"
 install -m 0755 "$project_dir/guest/runtime/asterion-steam" \
     "$stage/usr/local/bin/asterion-steam"
+install -m 0755 "$project_dir/guest/runtime/asterion-terminal" \
+    "$stage/usr/local/bin/asterion-terminal"
+install -m 0644 "$project_dir/guest/runtime/pcmanfm-desktop.conf" \
+    "$stage/etc/skel/.config/pcmanfm/asterion/desktop-items-0.conf"
 
 # Desktop launch path: an app menu, panel launchers, and the association that
 # makes a downloaded .exe open with Proton instead of doing nothing.
@@ -466,12 +587,12 @@ install -m 0644 "$project_dir/guest/runtime/asterion-terminal.desktop" \
 # entry naming the symbolic icon that exists.
 install -m 0644 "$project_dir/guest/runtime/asterion-files.desktop" \
     "$stage/usr/share/applications/asterion-files.desktop"
+install -m 0644 "$project_dir/guest/runtime/asterion-browser.desktop" \
+    "$stage/usr/share/applications/asterion-browser.desktop"
+install -m 0644 "$project_dir/guest/runtime/asterion-downloads.desktop" \
+    "$stage/usr/share/applications/asterion-downloads.desktop"
 install -m 0644 "$project_dir/guest/runtime/asterion-steam.desktop" \
     "$stage/usr/share/applications/asterion-steam.desktop"
-for launcher in asterion-steam asterion-files asterion-terminal; do
-    ln -sf "/usr/share/applications/$launcher.desktop" \
-        "$stage/etc/skel/.config/plank/dock1/launchers/$launcher.dockitem"
-done
 install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
     "$stage/usr/share/applications/mimeapps.list"
 install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
@@ -482,13 +603,15 @@ install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
 for dll in d3d11.dll dxgi.dll nptunix.dll; do
     install -m 0644 "$project_dir/build/runtime/neptune-arm64ec/$dll" \
         "$stage/opt/asterion/neptune/aarch64-windows/$dll"
+    install -m 0644 "$project_dir/build/runtime/neptune-pe32/$dll" \
+        "$stage/opt/asterion/neptune/i386-windows/$dll"
 done
 install -m 0755 "$project_dir/build/runtime/neptune-arm64ec/nptunix.so" \
     "$stage/opt/asterion/neptune/aarch64-unix/nptunix.so"
-for file in build.lock artifacts.sha256; do
-    install -m 0644 "$project_dir/build/runtime/neptune-arm64ec/$file" \
-        "$stage/opt/asterion/neptune/$file"
-done
+install -m 0644 "$project_dir/build/runtime/neptune-arm64ec/build.lock" \
+    "$stage/opt/asterion/neptune/build.lock"
+install -m 0644 "$project_dir/build/runtime/neptune-pe32/build.lock" \
+    "$stage/opt/asterion/neptune/pe32.build.lock"
 # The builder's manifest records host absolute paths. Recreate it inside the
 # guest with relative names so the runtime can check the exact four staged
 # pieces before it changes an isolated Proton prefix.
@@ -498,6 +621,9 @@ done
         aarch64-windows/d3d11.dll \
         aarch64-windows/dxgi.dll \
         aarch64-windows/nptunix.dll \
+        i386-windows/d3d11.dll \
+        i386-windows/dxgi.dll \
+        i386-windows/nptunix.dll \
         aarch64-unix/nptunix.so
 ) > "$stage/opt/asterion/neptune/artifacts.sha256"
 # Every user-facing executable, profile, and backend artifact is staged now.
@@ -508,7 +634,7 @@ write_runtime_manifest
 # rather than by review.
 "$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L asterion-runtime \
     -U 6d7a3033-b97a-49d6-b59b-270f86be6d67 \
-    -d "$stage" "$disk_temporary" "$disk_blocks"
+    -d "$stage" "$disk_temporary" "$user_disk_blocks"
 set_guest_user_ownership "$disk_temporary"
 "$e2fs_prefix/sbin/e2fsck" -fn "$disk_temporary" >/dev/null
 mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
@@ -523,6 +649,12 @@ install -d \
     "$stage/opt/asterion/dxvk-compat"
 install -m 0755 "$project_dir/guest/runtime/graphics-preflight.py" \
     "$stage/opt/asterion/graphics-preflight.py"
+install -m 0755 "$project_dir/guest/runtime/gl-version-probe.py" \
+    "$stage/opt/asterion/gl-version-probe.py"
+install -m 0755 "$project_dir/guest/runtime/graphics-contract-preflight.py" \
+    "$stage/opt/asterion/graphics-contract-preflight.py"
+install -m 0644 "$project_dir/config/graphics-catalogue.toml" \
+    "$stage/opt/asterion/graphics-catalogue.toml"
 install -m 0644 "$project_dir/guest/runtime/vulkan-probe.py" \
     "$stage/opt/asterion/vulkan-probe.py"
 install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-smoke.exe" \
@@ -538,12 +670,28 @@ install -m 0755 "$project_dir/build/runtime/d3d11-smoke/ordering-smoke.exe" \
 # Proton's ARM64EC D3D11 DLL includes the shared-backbuffer clear fix. The older
 # DXVK overlay remains a separately identified, explicitly requested path.
 install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-window.exe" "$stage/opt/asterion/workloads/d3d11-window.exe"
+for exe in \
+    legacy-helper-i386.exe \
+    d3d8-window-i386.exe d3d8-window-x86_64.exe \
+    d3d9-window-i386.exe d3d9-window-x86_64.exe \
+    d3d10-window-i386.exe d3d10-window-x86_64.exe \
+    d3d11-window-i386.exe; do
+    install -m 0755 "$project_dir/build/runtime/legacy-compat/$exe" \
+        "$stage/opt/asterion/workloads/$exe"
+done
 for file in d3d11.dll dxgi.dll artifacts.sha256 build.lock; do
     install -m 0644 "$project_dir/build/runtime/dxvk-compat/$file" "$stage/opt/asterion/dxvk-compat/$file"
 done
 for exe in d3d11-smoke.exe d3d11-loop.exe d3d11-window.exe; do
     install -m 0755 "$project_dir/build/runtime/d3d11-smoke/$exe" "$stage/opt/asterion/dxvk-compat/$exe"
 done
+if test "$runtime_variant" = vkd3d-3.0.1; then
+    candidate="$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec"
+    install -d "$stage/opt/asterion/vkd3d-candidate"
+    cp -a "$candidate/." "$stage/opt/asterion/vkd3d-candidate/"
+    install -m 0755 "$project_dir/build/runtime/d3d12-smoke/d3d12-smoke.exe" \
+        "$stage/opt/asterion/workloads/d3d12-smoke.exe"
+fi
 install -m 0755 "$project_dir/build/runtime/device-smoke/input-smoke" \
     "$stage/opt/asterion/input-smoke"
 
@@ -558,6 +706,11 @@ mv "$dev_disk_temporary" "$guest_dir/runtime-dev.ext4"
 # signature alone is insufficient if a staged file was omitted or changed.
 "$project_dir/scripts/verify-runtime-manifest-image" \
     "$guest_dir/runtime-root.ext4" "$guest_dir/runtime-dev.ext4"
+
+# Package the immutable sparse user seed once beside the canonical image.
+# Limen.app iterations can copy this archive instead of recompressing the
+# same multi-gigabyte ext4 file for every host-shell build.
+tar -C "$guest_dir" -caf "$guest_dir/runtime-root.ext4.tar.zst" runtime-root.ext4
 
 docker run --rm --platform linux/arm64 "$arm_user_image" \
     dpkg-query -W '-f=${Package}\t${Version}\n' \
@@ -579,7 +732,9 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/config/steam-client-linuxarm64.lock.toml" \
         "$steam_runtime/asterion-steam-stage.lock" \
         "$steam_runtime/steamrtarm64/steam"
-    printf 'dxvk_compat_revision=%s\n' 9d6f54a1ade20d1d27dd421024717a636f3d8c68
+    printf 'dxvk_compat_version=%s\n' "$(awk -F= '$1 == "dxvk_version" { print $2; exit }' "$project_dir/build/runtime/dxvk-compat/build.lock")"
+    printf 'dxvk_compat_revision=%s\n' "$(awk -F= '$1 == "dxvk_revision" { print $2; exit }' "$project_dir/build/runtime/dxvk-compat/build.lock")"
+    printf 'dxvk_compat_build_lock_sha256=%s\n' "$(shasum -a 256 "$project_dir/build/runtime/dxvk-compat/build.lock" | awk '{print $1}')"
     sed 's#  #  dxvk-compat/#' \
         "$project_dir/build/runtime/dxvk-compat/artifacts.sha256"
     printf 'virtio_win_mesa_revision=%s\n' 9af316b3d8690c6f8a3026e4e88bd8035362d0b1
@@ -596,33 +751,73 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/build/runtime/neptune-arm64ec/dxgi.dll" \
         "$project_dir/build/runtime/neptune-arm64ec/nptunix.dll" \
         "$project_dir/build/runtime/neptune-arm64ec/nptunix.so" \
+        "$project_dir/build/runtime/neptune-pe32/d3d11.dll" \
+        "$project_dir/build/runtime/neptune-pe32/dxgi.dll" \
+        "$project_dir/build/runtime/neptune-pe32/nptunix.dll" \
+        "$project_dir/build/runtime/neptune-pe32/build.lock" \
         "$venus_runtime/lib/libvulkan_virtio.so" \
         "$venus_runtime/icd.d/virtio_icd.json" \
         "$project_dir/build/runtime/d3d11-smoke/d3d11-smoke.exe" \
         "$project_dir/build/runtime/d3d11-smoke/d3d11-smoke-i386.exe" \
         "$project_dir/build/runtime/d3d11-smoke/d3d9-smoke-i386.exe" \
         "$project_dir/build/runtime/d3d11-smoke/d3d11-loop.exe" \
-        "$project_dir/build/runtime/d3d11-smoke/ordering-smoke.exe"
+        "$project_dir/build/runtime/d3d11-smoke/ordering-smoke.exe" \
+        "$project_dir/build/runtime/legacy-compat/legacy-helper-i386.exe" \
+        "$project_dir/build/runtime/legacy-compat/d3d8-window-i386.exe" \
+        "$project_dir/build/runtime/legacy-compat/d3d8-window-x86_64.exe" \
+        "$project_dir/build/runtime/legacy-compat/d3d9-window-i386.exe" \
+        "$project_dir/build/runtime/legacy-compat/d3d9-window-x86_64.exe" \
+        "$project_dir/build/runtime/legacy-compat/d3d10-window-i386.exe" \
+        "$project_dir/build/runtime/legacy-compat/d3d10-window-x86_64.exe" \
+        "$project_dir/build/runtime/legacy-compat/d3d11-window-i386.exe"
     shasum -a 256 "$project_dir/build/runtime/device-smoke/input-smoke"
     printf 'graphics_profile_runtime:\n'
     shasum -a 256 \
         "$project_dir/guest/runtime/graphics-profile-env" \
         "$project_dir/guest/runtime/graphics-preflight.py" \
+        "$project_dir/guest/runtime/gl-version-probe.py" \
+        "$project_dir/guest/runtime/graphics-contract-preflight.py" \
+        "$project_dir/config/graphics-catalogue.toml" \
         "$project_dir/guest/runtime/20-asterion-gpu.conf" \
         "$project_dir/guest/runtime/20-asterion-gpu-software.conf"
+    if test "$runtime_variant" = vkd3d-3.0.1; then
+        printf 'vkd3d_candidate_runtime:\n'
+        shasum -a 256 \
+            "$project_dir/build/runtime/d3d12-smoke/d3d12-smoke.exe" \
+            "$project_dir/build/runtime/d3d12-smoke/build.lock" \
+            "$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec/build.lock" \
+            "$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec/artifacts.sha256" \
+            "$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec/VP_D3D12_VKD3D_PROTON_profile.json" \
+            "$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec/lib/wine/vkd3d-proton/aarch64-windows/d3d12.dll" \
+            "$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec/lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll"
+    fi
     printf 'desktop_runtime:\n'
     shasum -a 256 \
         "$project_dir/guest/runtime/asterion-runtime-init" \
         "$project_dir/guest/runtime/asterion-agent-service" \
         "$project_dir/guest/runtime/asterion-desktop-session" \
+        "$project_dir/guest/runtime/asterion-desktop-setup" \
+        "$project_dir/guest/runtime/asterion-status" \
+        "$project_dir/guest/runtime/limen-quick-settings" \
+        "$project_dir/guest/runtime/limen-shutdown" \
+        "$project_dir/guest/runtime/limen-display-dimmer" \
+        "$project_dir/guest/runtime/openbox-themerc" \
+        "$project_dir/tools/build-openbox-theme.py" \
+        "$project_dir/guest/runtime/asound.conf" \
+        "$project_dir/guest/runtime/asterion-display-follow" \
+        "$project_dir/tools/plank-limen-geometry.patch" \
+        "$project_dir/tools/plank-window-position-refresh.patch" \
+        "$project_dir/tools/plank-gio-theme-attributes.patch" \
         "$project_dir/guest/runtime/asterion-steam" \
+        "$project_dir/guest/runtime/asterion-terminal" \
+        "$project_dir/guest/runtime/pcmanfm-desktop.conf" \
         "$project_dir/guest/runtime/picom.conf" \
         "$project_dir/guest/runtime/tint2rc" \
         "$project_dir/guest/runtime/openbox-menu.xml"
     printf 'guest_control_runtime:\n'
     shasum -a 256 \
-        "$project_dir/target/aarch64-unknown-linux-musl/release/asterion-agent" \
-        "$project_dir/target/aarch64-unknown-linux-musl/release/asterion-probe"
+        "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-agent" \
+        "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-probe"
     sed 's#  .*/#  proton/#' \
         "$project_dir/build/runtime/proton-arm64/artifacts.lock"
 } >"$runtime_dir/artifacts.lock"

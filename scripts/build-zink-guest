@@ -1,0 +1,121 @@
+#!/bin/sh
+# Build the isolated native guest Zink/OpenGL qualification runtime.
+set -eu
+
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+mesa_source="$project_dir/build/upstream/mesa-venus-guest"
+mesa_revision=b3d356db66d92ff99ad5b3274569761290232899
+builder_image='registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a'
+worktree="$project_dir/build/build/mesa-zink-source"
+build_dir="$project_dir/build/build/mesa-zink-guest"
+runtime_dir="$project_dir/build/runtime/zink-guest"
+root="$runtime_dir/root"
+
+test -d "$mesa_source/.git" || {
+    printf '%s\n' "missing existing pinned Mesa/Venus source: $mesa_source" >&2
+    exit 1
+}
+test "$(git -C "$mesa_source" rev-parse HEAD)" = "$mesa_revision" || {
+    printf '%s\n' "Mesa/Venus source is not at expected revision $mesa_revision" >&2
+    exit 1
+}
+test -z "$(git -C "$mesa_source" status --short)" || {
+    printf '%s\n' 'Mesa/Venus source is dirty; refusing to build a source identity from it' >&2
+    exit 1
+}
+
+if git -C "$mesa_source" worktree list --porcelain | grep -Fqx "worktree $worktree"; then
+    git -C "$mesa_source" worktree remove --force "$worktree"
+fi
+rm -rf "$worktree" "$build_dir" "$runtime_dir"
+mkdir -p "$build_dir" "$runtime_dir"
+git -C "$mesa_source" worktree add --detach "$worktree" "$mesa_revision" >/dev/null
+cleanup() {
+    git -C "$mesa_source" worktree remove --force "$worktree" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT HUP INT TERM
+
+docker run --rm --read-only --platform linux/arm64 --entrypoint sh \
+    --tmpfs /tmp:rw,size=512m \
+    -e CCACHE_DISABLE=1 -e CC=/usr/bin/gcc -e CXX=/usr/bin/g++ \
+    -e XDG_CACHE_HOME=/tmp/cache \
+    -v "$worktree:/src" -v "$build_dir:/build" \
+    "$builder_image" -ec '
+        meson setup /build /src \
+            --buildtype=release \
+            --prefix=/opt/asterion/zink \
+            -Dgallium-drivers=zink \
+            -Dvulkan-drivers= \
+            -Dplatforms=x11 \
+            -Dglx=dri \
+            -Degl=disabled \
+            -Dgbm=disabled \
+            -Dllvm=disabled \
+            -Dshared-glapi=enabled \
+            -Dopengl=true \
+            -Dgles1=disabled \
+            -Dgles2=disabled \
+            -Dvideo-codecs= \
+            -Dbuild-tests=false \
+            -Db_lto=false \
+            -Dtools=zink \
+            -Dglvnd=disabled
+        meson compile -C /build -j 2
+    '
+
+install -d "$root/opt/asterion/zink/bin" \
+    "$root/opt/asterion/zink/lib/aarch64-linux-gnu" \
+    "$root/opt/asterion/zink/share"
+install -m 0755 "$build_dir/src/glx/libGL.so.1.2.0" \
+    "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1"
+install -m 0755 "$build_dir/src/gallium/targets/dri/libgallium-26.1.2.so" \
+    "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.1.2.so"
+install -m 0755 \
+    "$build_dir/src/gallium/drivers/zink/check_requirements/zink_check_requirements" \
+    "$root/opt/asterion/zink/bin/zink_check_requirements"
+install -m 0644 "$worktree/src/gallium/drivers/zink/VP_ZINK_requirements.json" \
+    "$root/opt/asterion/zink/share/VP_ZINK_requirements.json"
+
+{
+    printf 'mesa_revision=%s\n' "$mesa_revision"
+    printf 'mesa_version=26.1.2\n'
+    printf 'vulkan_profiles_revision=%s\n' \
+        "$(sed -n 's/^directory = Vulkan-Profiles-//p' "$worktree/subprojects/Vulkan-Profiles.wrap")"
+    printf 'builder_image=%s\n' "$builder_image"
+    docker run --rm --read-only --platform linux/arm64 --entrypoint sh "$builder_image" -ec '
+        printf "gcc=%s\n" "$(/usr/bin/gcc --version | sed -n '1p')"
+        printf "gxx=%s\n" "$(/usr/bin/g++ --version | sed -n '1p')"
+        printf "binutils=%s\n" "$(ld --version | sed -n "1s/.* //p")"
+        printf "meson=%s\n" "$(meson --version)"
+        printf "ninja=%s\n" "$(ninja --version)"
+        printf "bison=%s\n" "$(bison --version | sed -n "1s/.* //p")"
+        printf "flex=%s\n" "$(flex --version | sed -n "1s/.* //p")"
+        printf "vulkan_headers=%s\n" "$(pkg-config --modversion vulkan)"
+    '
+    cat <<'EOF'
+meson_buildtype=release
+meson_gallium_drivers=zink
+meson_vulkan_drivers=
+meson_platforms=x11
+meson_glx=dri
+meson_egl=disabled
+meson_gbm=disabled
+meson_llvm=disabled
+meson_shared_glapi=enabled
+meson_opengl=true
+meson_gles1=disabled
+meson_gles2=disabled
+meson_video_codecs=
+meson_build_tests=false
+meson_b_lto=false
+meson_tools=zink
+meson_glvnd=disabled
+EOF
+} > "$runtime_dir/build.lock"
+
+(
+    cd "$root"
+    find opt/asterion/zink -type f -print0 | LC_ALL=C sort -z \
+        | xargs -0 shasum -a 256
+) > "$runtime_dir/artifacts.sha256"
+shasum -a 256 "$runtime_dir/build.lock" "$runtime_dir/artifacts.sha256"

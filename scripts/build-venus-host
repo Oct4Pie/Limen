@@ -20,6 +20,8 @@ shared_blob_map_patch="$project_dir/patches/virglrenderer/0007-shared-blob-map-i
 shared_blob_map_patch_sha256=69c01483f0bcc4e8d506a45930f21f81833dbab367402ee0143bf0151cd69f93
 parked_fence_patch="$project_dir/patches/virglrenderer/0008-neptune-bound-parked-fences.patch"
 parked_fence_patch_sha256=2ceac7c4cd165de12b1c42ac3b074a47ad73719737b1a7e503a4389bf89ce738
+pnext_patch="$project_dir/patches/virglrenderer/0009-venus-safe-pnext-injection.patch"
+pnext_patch_sha256=0c29329595223bbef12a88990ce28e43209e056d52aeff158eb27ea6e239d80f
 moltenvk_dir="$project_dir/build/runtime/moltenvk"
 angle_dir="$project_dir/build/runtime/angle"
 epoxy_dir="$project_dir/build/runtime/epoxy-angle"
@@ -96,6 +98,11 @@ test "$actual_shared_blob_map_patch_sha256" = "$shared_blob_map_patch_sha256" ||
     printf '%s\n' "renderer shared-blob map-info patch checksum mismatch: $actual_shared_blob_map_patch_sha256" >&2
     exit 1
 }
+actual_pnext_patch_sha256=$(shasum -a 256 "$pnext_patch" | awk '{print $1}')
+test "$actual_pnext_patch_sha256" = "$pnext_patch_sha256" || {
+    printf '%s\n' "renderer Venus pNext backport checksum mismatch: $actual_pnext_patch_sha256" >&2
+    exit 1
+}
 
 mkdir -p "$project_dir/build/upstream" "$project_dir/build/tools"
 if test ! -d "$source_dir/.git"; then
@@ -158,6 +165,12 @@ else
     git -C "$source_dir" apply --check "$shared_blob_map_patch"
     git -C "$source_dir" apply "$shared_blob_map_patch"
 fi
+if git -C "$source_dir" apply --reverse --check "$pnext_patch" 2>/dev/null; then
+    :
+else
+    git -C "$source_dir" apply --check "$pnext_patch"
+    git -C "$source_dir" apply "$pnext_patch"
+fi
 git -C "$source_dir" diff --check
 
 if test ! -x "$tool_dir/bin/meson"; then
@@ -178,7 +191,7 @@ stream_proxy_eof_patch_actual=$(shasum -a 256 "$stream_proxy_eof_patch" | awk '{
 dependency_inputs=$(
     {
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes"
-        printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" 'platforms=egl'
+        printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
     } | shasum -a 256 | awk '{print $1}'
 )
 if test -f "$build_dir/asterion-dependency.inputs" &&
@@ -206,7 +219,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/asterion-dependency.inputs"
     printf 'virglrenderer_revision=%s\nmoltenvk_sha256=%s\n' "$revision" "$moltenvk_sha256"
     printf 'epoxy_sha256=%s\nangle_artifacts:\n%s\n' "$epoxy_sha256" "$angle_hashes"
     printf 'platforms=egl\n'
-    shasum -a 256 "$scanout_patch" "$library_patch" "$worker_death_patch" "$fatal_ring_patch" "$stream_proxy_eof_patch" "$proxy_readability_patch" "$shared_blob_map_patch" "$parked_fence_patch"
+    shasum -a 256 "$scanout_patch" "$library_patch" "$worker_death_patch" "$fatal_ring_patch" "$stream_proxy_eof_patch" "$proxy_readability_patch" "$shared_blob_map_patch" "$parked_fence_patch" "$pnext_patch"
     shasum -a 256 "$build_dir/src/libvirglrenderer.1.dylib" "$build_dir/server/virgl_render_server"
 } > "$build_dir/asterion-artifacts.lock"
 

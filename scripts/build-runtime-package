@@ -1,0 +1,119 @@
+#!/bin/sh
+# Build the separately distributed, immutable Linux runtime package.
+#
+# This artifact is intentionally NOT placed inside Limen.app. The app pins
+# its URL, size and SHA-256 in a tiny signed requirement record, downloads it to
+# Library/Caches, then atomically installs it under Library/Application Support.
+set -eu
+
+project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+runtime_version=${LIMEN_RUNTIME_VERSION:-${ASTERION_RUNTIME_VERSION:-$(tr -d '[:space:]' < "$project_dir/config/runtime-version")}}
+seed=${LIMEN_GUEST_SEED:-${ASTERION_GUEST_SEED:-"$project_dir/build/guest/runtime-root.ext4"}}
+kernel=${LIMEN_KERNEL:-${ASTERION_KERNEL:-"$project_dir/build/boot/linux-6.18.52-4k/Image"}}
+initrd=${LIMEN_INITRD:-${ASTERION_INITRD:-"$project_dir/build/boot/alpine-3.24.2/initramfs-asterion"}}
+output=${1:-"$project_dir/build/runtime-package/LimenRuntime-$runtime_version.tar.zst"}
+
+case "$seed" in /*) ;; *) printf '%s\n' 'LIMEN_GUEST_SEED must be absolute' >&2; exit 2 ;; esac
+case "$kernel" in /*) ;; *) printf '%s\n' 'LIMEN_KERNEL must be absolute' >&2; exit 2 ;; esac
+case "$initrd" in /*) ;; *) printf '%s\n' 'LIMEN_INITRD must be absolute' >&2; exit 2 ;; esac
+case "$output" in /*) ;; *) output="$project_dir/$output" ;; esac
+case "$runtime_version" in
+    ''|.|..|*[!A-Za-z0-9._-]*) printf '%s\n' "invalid runtime version: $runtime_version" >&2; exit 2 ;;
+esac
+test "${#runtime_version}" -le 64 || { printf '%s\n' 'runtime version exceeds 64 characters' >&2; exit 2; }
+
+for command in python3 tar mktemp mkdir mv cp tr; do
+    command -v "$command" >/dev/null 2>&1 || {
+        printf '%s\n' "missing required command: $command" >&2
+        exit 1
+    }
+done
+for artifact in "$seed" "$kernel" "$initrd"; do
+    test -s "$artifact" || {
+        printf '%s\n' "missing runtime artifact: $artifact" >&2
+        exit 1
+    }
+done
+test ! -e "$output" || {
+    printf '%s\n' "refusing to overwrite runtime package: $output" >&2
+    exit 1
+}
+
+python3 "$project_dir/tools/verify_desktop_seed.py" "$seed"
+
+mkdir -p "$(dirname -- "$output")"
+temporary=$(mktemp -d "$(dirname -- "$output")/.asterion-runtime.XXXXXX")
+cleanup() { rm -rf "$temporary"; }
+trap cleanup EXIT HUP INT TERM
+
+stage="$temporary/stage"
+mkdir -p "$stage/kernel" "$stage/initrd" "$stage/guest-seed"
+cp "$kernel" "$stage/kernel/Image"
+cp "$initrd" "$stage/initrd/initramfs-asterion"
+
+seed_archive="$seed.tar.zst"
+if test -f "$seed_archive" && \
+    python3 "$project_dir/tools/runtime_release_gate.py" seed-cache-match \
+        --seed "$seed" --archive "$seed_archive"; then
+    cp "$seed_archive" "$stage/guest-seed/runtime-root.ext4.tar.zst"
+else
+    tar -C "$(dirname -- "$seed")" -caf "$stage/guest-seed/runtime-root.ext4.tar.zst" "$(basename -- "$seed")"
+fi
+
+python3 - "$stage" "$runtime_version" <<'PY'
+from __future__ import annotations
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+version = sys.argv[2]
+records = {}
+for key, relative in (
+    ("kernel", "kernel/Image"),
+    ("initrd", "initrd/initramfs-asterion"),
+    ("guest_seed", "guest-seed/runtime-root.ext4.tar.zst"),
+):
+    path = root / relative
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    records[key] = {
+        "path": relative,
+        "sha256": digest.hexdigest(),
+        "size": path.stat().st_size,
+    }
+
+manifest = {
+    "format_version": 1,
+    "runtime_version": version,
+    "files": records,
+}
+(root / "manifest.json").write_text(
+    json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+    encoding="utf-8",
+)
+PY
+
+python3 "$project_dir/tools/runtime_release_gate.py" pack-stage \
+    --stage "$stage" --output "$output" >/dev/null
+cp "$stage/manifest.json" "$output.manifest.json"
+
+python3 - "$output" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+digest = hashlib.sha256()
+with path.open("rb") as stream:
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+print(f"built {path}")
+print(f"size={path.stat().st_size}")
+print(f"sha256={digest.hexdigest()}")
+PY
+
+trap - EXIT HUP INT TERM
+cleanup

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Exercise the KosmicKrisp host prerequisite from a signed Asterion.app.
+# Exercise the KosmicKrisp host prerequisite from a signed Limen.app.
 # This never boots a guest or opens a user disk.
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-bundle=${1:?usage: scripts/run-bundled-kosmickrisp-host-smoke /path/to/Asterion.app}
+bundle=${1:?usage: scripts/run-bundled-kosmickrisp-host-smoke /path/to/Limen.app}
 test $# = 1 || { printf '%s\n' 'expected exactly one app bundle path' >&2; exit 2; }
 
 frameworks="$bundle/Contents/Frameworks"

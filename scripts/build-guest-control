@@ -5,6 +5,7 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/cargo-cache-env"
 
 if ! rustup target list --installed | grep -qx aarch64-unknown-linux-musl; then
     rustup target add aarch64-unknown-linux-musl

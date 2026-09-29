@@ -27,8 +27,14 @@ docker run --rm \
             /workspace/guest/venus-smoke/venus-smoke.c \
             -o /workspace/build/guest/venus-smoke/venus-smoke \
             -ldl
+        musl-gcc -std=c11 -O2 -Wall -Wextra -Werror \
+            -idirafter /usr/include \
+            /workspace/guest/venus-shared-blob-smoke/venus-shared-blob-smoke.c \
+            -o /workspace/build/guest/venus-smoke/venus-shared-blob-smoke \
+            -ldl
         chown "$ASTERION_HOST_UID:$ASTERION_HOST_GID" \
             /workspace/build/guest/venus-smoke/venus-smoke \
+            /workspace/build/guest/venus-smoke/venus-shared-blob-smoke \
             /workspace/build/guest/venus-smoke/venus-smoke.spv
     '
 

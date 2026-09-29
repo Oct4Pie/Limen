@@ -2,26 +2,70 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir="$project_dir/build/upstream/mesa-kosmickrisp"
-output_dir="$project_dir/build/runtime/kosmickrisp"
-mesa_revision=ffa422e53d59a4938b38abd5c3fc319555da31dd
-patch="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
-patch_name=0001-mtlbuffer-import-export.patch
-patch_sha256=1505560e63d72f2e68c0c0620e6cd564663a1957e591e3b5c5923f3a55a6f178
-expected_changed_files='src/kosmickrisp/vulkan/kk_bo.c
+source_dir=${ASTERION_KOSMICKRISP_SOURCE_DIR:-"$project_dir/build/upstream/mesa-kosmickrisp-26.2.1"}
+output_dir=${ASTERION_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickrisp"}
+loader_dir="$project_dir/build/runtime/kosmickrisp/loader"
+mesa_revision=da14d65e4499e66468094be52bff9ea0915a695e
+patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
+patch1_name=0001-mtlbuffer-import-export.patch
+patch1_sha256=8d33852db657bb13d43c3973e91f078ca12d9d3490acdca41aac4167e3814c9b
+patch3="$project_dir/patches/kosmickrisp/0003-triangle-line-rasterization.patch"
+patch3_name=0003-triangle-line-rasterization.patch
+patch3_sha256=be5f2eeedf654f83ef0bc0261176a5bb6c4fce2318897b681464628035451764
+patch4="$project_dir/patches/kosmickrisp/0004-polygon-point-logical-nir.patch"
+patch4_name=0004-polygon-point-logical-nir.patch
+patch4_sha256=e09ba8cd5d74e7409797ce6abb165fcd579681e748568a3795b0b4735fa8db34
+patch5="$project_dir/patches/kosmickrisp/0005-polygon-point-bounded-production.patch"
+patch5_name=0005-polygon-point-bounded-production.patch
+patch5_sha256=14b1d291807c78d63a27458858f31ebe5236e9392938cd2e669b515d8fa8956f
+patch6="$project_dir/patches/kosmickrisp/0006-polygon-point-general-production.patch"
+patch6_name=0006-polygon-point-general-production.patch
+patch6_sha256=ec7e7bacebfefb710aab76d698a9cb7f307e73a12820201e74ec4fafc449ca67
+patch7="$project_dir/patches/kosmickrisp/0007-fill-mode-nonsolid-advertisement.patch"
+patch7_name=0007-fill-mode-nonsolid-advertisement.patch
+patch7_sha256=1f6bed2772794ad81cf884ec15e3efec361219b22876b26b6f1de081714f19a0
+patch8="$project_dir/patches/kosmickrisp/0008-msaa-sampled-view-residency.patch"
+patch8_name=0008-msaa-sampled-view-residency.patch
+patch8_sha256=bf3b2b43a36cbb3a480e22712d83368708cb11621894140c5d365214bd76426d
+patch9="$project_dir/patches/kosmickrisp/0009-custom-border-family.patch"
+patch9_name=0009-custom-border-family.patch
+patch9_sha256=894e497e3590c61bd16bca1e636812222086edaeba1f149e893cf2b1bcb2b4e2
+patch10="$project_dir/patches/kosmickrisp/0010-geometry-shader-software-stage.patch"
+patch10_name=0010-geometry-shader-software-stage.patch
+patch10_sha256=21a872eafb6015899039b2a49f4e9918e3a95a2742d3c157c377cad53efa2672
+patch11="$project_dir/patches/kosmickrisp/0011-geometry-shader-advertisement.patch"
+patch11_name=0011-geometry-shader-advertisement.patch
+patch11_sha256=e526f90591e1321cc9af61460ffaf96b9d61ab0ae23301da7118ee6a2b318405
+expected_changed_files='src/kosmickrisp/bridge/mtl_compiler.m
+src/kosmickrisp/bridge/mtl_encoder.h
+src/kosmickrisp/bridge/mtl_encoder.m
+src/kosmickrisp/bridge/mtl_types.h
+src/kosmickrisp/bridge/vk_to_mtl_map.c
+src/kosmickrisp/compiler/msl_iomap.c
+src/kosmickrisp/libkk/kk_geometry.cl
 src/kosmickrisp/vulkan/kk_buffer.c
-src/kosmickrisp/vulkan/kk_buffer.h
-src/kosmickrisp/vulkan/kk_buffer_view.c
+src/kosmickrisp/vulkan/kk_cmd_buffer.c
 src/kosmickrisp/vulkan/kk_cmd_buffer.h
-src/kosmickrisp/vulkan/kk_cmd_copy.c
-src/kosmickrisp/vulkan/kk_cmd_dispatch.c
 src/kosmickrisp/vulkan/kk_cmd_draw.c
+src/kosmickrisp/vulkan/kk_descriptor_set.c
+src/kosmickrisp/vulkan/kk_descriptor_types.h
 src/kosmickrisp/vulkan/kk_device.c
 src/kosmickrisp/vulkan/kk_device_memory.c
 src/kosmickrisp/vulkan/kk_device_memory.h
 src/kosmickrisp/vulkan/kk_image.c
+src/kosmickrisp/vulkan/kk_image_view.c
+src/kosmickrisp/vulkan/kk_nir_lower_custom_border.c
+src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
+src/kosmickrisp/vulkan/kk_nir_polygon_point.c
+src/kosmickrisp/vulkan/kk_nir_polygon_point.h
+src/kosmickrisp/vulkan/kk_nir_polygon_point_test.c
 src/kosmickrisp/vulkan/kk_physical_device.c
-src/kosmickrisp/vulkan/kk_physical_device.h'
+src/kosmickrisp/vulkan/kk_physical_device.h
+src/kosmickrisp/vulkan/kk_sampler.c
+src/kosmickrisp/vulkan/kk_sampler.h
+src/kosmickrisp/vulkan/kk_shader.c
+src/kosmickrisp/vulkan/kk_shader.h
+src/kosmickrisp/vulkan/meson.build'
 toolchain_dir="$project_dir/build/toolchains/kosmickrisp-test"
 llvm_prefix=/opt/homebrew/opt/llvm
 spirv_tools_prefix=/opt/homebrew/opt/spirv-tools
@@ -44,33 +88,35 @@ checkout() {
     fi
     test "$(git -C "$directory" rev-parse HEAD)" = "$revision" || { printf '%s\n' "unexpected revision in $directory; refusing to reset it" >&2; exit 1; }
     if test -n "$(git -C "$directory" status --porcelain --untracked-files=no)"; then
-        source_patch_sha256=$(git -C "$directory" diff --binary | shasum -a 256 | awk '{print $1}')
-        test "$source_patch_sha256" = "$patch_sha256" || {
-            printf '%s\n' "modified dependency source: $directory" >&2
-            exit 1
-        }
+        printf '%s\n' "modified dependency source: $directory" >&2
+        exit 1
     fi
 }
 
 "$project_dir/scripts/build-vulkan-loader-host"
+"$project_dir/scripts/build-kosmickrisp-toolchain"
 checkout "$source_dir" https://gitlab.freedesktop.org/mesa/mesa.git "$mesa_revision"
-test -f "$patch" || { printf '%s\n' "missing KosmicKrisp patch: $patch" >&2; exit 1; }
-actual_patch_sha256=$(shasum -a 256 "$patch" | awk '{print $1}')
-test "$actual_patch_sha256" = "$patch_sha256" || {
-    printf '%s\n' "KosmicKrisp patch checksum mismatch: $actual_patch_sha256" >&2
-    exit 1
-}
+for patch_record in "$patch1|$patch1_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch9|$patch9_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256"; do
+    patch_path=${patch_record%%|*}
+    expected_sha256=${patch_record#*|}
+    test -f "$patch_path" || { printf '%s\n' "missing KosmicKrisp patch: $patch_path" >&2; exit 1; }
+    actual_patch_sha256=$(shasum -a 256 "$patch_path" | awk '{print $1}')
+    test "$actual_patch_sha256" = "$expected_sha256" || {
+        printf '%s\n' "KosmicKrisp patch checksum mismatch for $patch_path: $actual_patch_sha256" >&2
+        exit 1
+    }
+done
 
 # The development toolchain is pinned below so the build does not inherit an
 # accidental Meson/Python/pkg-config mix from the caller's shell.  These tools
 # are build-only inputs; the staged driver remains relocatable and app-local.
 test -x "$toolchain_dir/python/bin/python3" || { printf '%s\n' "missing pinned Python: $toolchain_dir/python/bin/python3" >&2; exit 1; }
 test -x "$toolchain_dir/python/bin/meson" || { printf '%s\n' "missing pinned Meson: $toolchain_dir/python/bin/meson" >&2; exit 1; }
-test -x "$toolchain_dir/ninja/bin/ninja" || { printf '%s\n' "missing pinned Ninja: $toolchain_dir/ninja/bin/ninja" >&2; exit 1; }
+test -x "$toolchain_dir/python/bin/ninja" || { printf '%s\n' "missing pinned Ninja: $toolchain_dir/python/bin/ninja" >&2; exit 1; }
 test -x "$llvm_prefix/bin/llvm-config" || { printf '%s\n' "missing pinned LLVM: $llvm_prefix/bin/llvm-config" >&2; exit 1; }
 test -x "$spirv_tools_prefix/bin/spirv-as" || { printf '%s\n' "missing pinned SPIR-V Tools: $spirv_tools_prefix/bin/spirv-as" >&2; exit 1; }
-export PATH="$toolchain_dir/python/bin:$toolchain_dir/ninja/bin:$toolchain_dir/spirv-llvm-translator/bin:$llvm_prefix/bin:$spirv_tools_prefix/bin:$PATH"
-export PKG_CONFIG_PATH="$output_dir/loader/lib/pkgconfig:$toolchain_dir/libclc/lib/pkgconfig:$toolchain_dir/libclc-mesa/lib/pkgconfig:$toolchain_dir/spirv-llvm-translator/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export PATH="$toolchain_dir/python/bin:$toolchain_dir/spirv-llvm-translator/bin:$llvm_prefix/bin:$spirv_tools_prefix/bin:$PATH"
+export PKG_CONFIG_PATH="$loader_dir/lib/pkgconfig:$toolchain_dir/spirv-llvm-translator/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
 build_source_dir=$(mktemp -d "$project_dir/build/upstream/kosmickrisp-build-source.XXXXXX")
 build_dir=$(mktemp -d "$project_dir/build/upstream/kosmickrisp-build.XXXXXX")
@@ -81,10 +127,18 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
-git -C "$build_source_dir" apply --check "$patch"
-git -C "$build_source_dir" apply "$patch"
+for patch_path in "$patch1" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch9" "$patch10" "$patch11"; do
+    git -C "$build_source_dir" apply --check "$patch_path"
+    git -C "$build_source_dir" apply "$patch_path"
+done
 git -C "$build_source_dir" diff --check
-test "$(git -C "$build_source_dir" diff --name-only)" = "$expected_changed_files" || {
+actual_changed_files=$(
+    {
+        git -C "$build_source_dir" diff --name-only
+        git -C "$build_source_dir" ls-files --others --exclude-standard
+    } | LC_ALL=C sort
+)
+test "$actual_changed_files" = "$expected_changed_files" || {
     printf '%s\n' 'KosmicKrisp patch changed an unexpected Mesa file' >&2
     exit 1
 }
@@ -97,7 +151,6 @@ command -v meson >/dev/null 2>&1 || missing="$missing meson>=1.9.1"
 command -v ninja >/dev/null 2>&1 || missing="$missing ninja"
 command -v llvm-config >/dev/null 2>&1 || missing="$missing llvm-config>=20.1.8"
 command -v spirv-as >/dev/null 2>&1 || missing="$missing spirv-tools"
-pkg-config --exists libclc 2>/dev/null || missing="$missing libclc"
 pkg-config --exists LLVMSPIRVLib 2>/dev/null || missing="$missing spirv-llvm-translator"
 for module in mako packaging yaml; do
     python3 -c "import $module" >/dev/null 2>&1 || missing="$missing python:$module"
@@ -105,7 +158,7 @@ done
 if test -n "$missing"; then
     printf '%s\n' 'KosmicKrisp build is intentionally fail-closed: missing pinned build prerequisites:' >&2
     printf '  %s\n' "$missing" >&2
-    printf '%s\n' 'Mesa requires libclc, LLVM and spirv-llvm-translator for this driver; Asterion does not install Homebrew packages or use system Vulkan state.' >&2
+    printf '%s\n' 'Mesa requires LLVM and spirv-llvm-translator for this driver; Limen does not install Homebrew packages or use system Vulkan state.' >&2
     exit 1
 fi
 
@@ -169,8 +222,17 @@ codesign --verify --strict "$final_driver"
 
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
-    printf 'kosmickrisp_patch_set=%s\n' "$patch_name"
-    printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch_sha256"
+    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch9_name" "$patch10_name" "$patch11_name"
+    printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"
+    printf 'kosmickrisp_triangle_line_patch_sha256=%s\n' "$patch3_sha256"
+    printf 'kosmickrisp_polygon_point_patch_sha256=%s\n' "$patch4_sha256"
+    printf 'kosmickrisp_polygon_point_bounded_patch_sha256=%s\n' "$patch5_sha256"
+    printf 'kosmickrisp_polygon_point_general_patch_sha256=%s\n' "$patch6_sha256"
+    printf 'kosmickrisp_fill_mode_nonsolid_advertisement_patch_sha256=%s\n' "$patch7_sha256"
+    printf 'kosmickrisp_msaa_sampled_view_residency_patch_sha256=%s\n' "$patch8_sha256"
+    printf 'kosmickrisp_custom_border_family_patch_sha256=%s\n' "$patch9_sha256"
+    printf 'kosmickrisp_geometry_shader_software_stage_patch_sha256=%s\n' "$patch10_sha256"
+    printf 'kosmickrisp_geometry_shader_advertisement_patch_sha256=%s\n' "$patch11_sha256"
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
     printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a

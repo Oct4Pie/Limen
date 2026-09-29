@@ -1,11 +1,11 @@
 #!/bin/sh
-# Verify that the rebuilt KosmicKrisp ICD also initializes Asterion's native
+# Verify that the rebuilt KosmicKrisp ICD also initializes Limen's native
 # VirGL/Venus host renderer. This is still a host-only gate: no guest disk,
 # presentation window, or fallback lane is involved.
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-runtime_dir="$project_dir/build/runtime/kosmickrisp"
+runtime_dir=${ASTERION_KOSMICKRISP_RUNTIME_DIR:-"$project_dir/build/runtime/kosmickrisp"}
 driver="$runtime_dir/lib/libvulkan_kosmickrisp.dylib"
 spirv_tools="$runtime_dir/lib/libSPIRV-Tools.dylib"
 build_dir="$project_dir/build/upstream/virglrenderer/build-asterion"

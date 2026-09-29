@@ -32,4 +32,4 @@ test "$docker_arch" = aarch64 || {
     exit 1
 }
 
-printf '%s\n' 'Asterion host dependencies are ready'
+printf '%s\n' 'Limen host dependencies are ready'

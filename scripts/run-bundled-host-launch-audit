@@ -1,9 +1,9 @@
 #!/bin/sh
-# Trace the signed Asterion.app host process tree without touching a user disk.
+# Trace the signed Limen.app host process tree without touching a user disk.
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-bundle=${1:?usage: scripts/run-bundled-host-launch-audit /path/to/Asterion.app [validation options]}
+bundle=${1:?usage: scripts/run-bundled-host-launch-audit /path/to/Limen.app [validation options]}
 shift
 
 exec python3 "$project_dir/tools/run_proton_validation.py" \

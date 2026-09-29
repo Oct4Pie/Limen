@@ -1,15 +1,15 @@
 #!/bin/sh
-# Prove that a built Asterion.app can activate its app-private VMM XPC service.
+# Prove that a built Limen.app can activate its app-private VMM XPC service.
 # This never starts a VM or accesses an Application Support guest disk.
 set -eu
 
-bundle=${1:?usage: run-bundled-xpc-service-smoke /path/to/Asterion.app}
+bundle=${1:?usage: run-bundled-xpc-service-smoke /path/to/Limen.app}
 bundle=$(CDPATH='' cd -- "$bundle" && pwd)
-app="$bundle/Contents/MacOS/Asterion"
-service="$bundle/Contents/XPCServices/AsterionVMMService.xpc/Contents/MacOS/asterion-vmm-service"
+app="$bundle/Contents/MacOS/Limen"
+service="$bundle/Contents/XPCServices/LimenVMMService.xpc/Contents/MacOS/asterion-vmm-service"
 
 test -x "$app" || {
-    printf '%s\n' "missing Asterion executable: $app" >&2
+    printf '%s\n' "missing Limen executable: $app" >&2
     exit 1
 }
 test -x "$service" || {

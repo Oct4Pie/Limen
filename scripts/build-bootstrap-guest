@@ -2,6 +2,8 @@
 set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/cargo-cache-env"
+cargo_target_dir=$CARGO_TARGET_DIR
 boot_dir="$project_dir/build/boot/alpine-3.24.2"
 guest_dir="$project_dir/build/guest"
 release_url="https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64"
@@ -90,15 +92,18 @@ fi
 install -d "$root_stage/usr/local/bin" "$root_stage/usr/local/sbin" \
     "$root_stage/usr/local/share/asterion"
 install -m 0755 \
-    "$project_dir/target/aarch64-unknown-linux-musl/release/asterion-agent" \
+    "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-agent" \
     "$root_stage/usr/local/bin/asterion-agent"
 install -m 0755 \
-    "$project_dir/target/aarch64-unknown-linux-musl/release/asterion-probe" \
+    "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-probe" \
     "$root_stage/usr/local/bin/asterion-probe"
 if test "${ASTERION_GUEST_VENUS:-0}" = 1; then
     install -m 0755 \
         "$project_dir/build/guest/venus-smoke/venus-smoke" \
         "$root_stage/usr/local/bin/asterion-venus-render-smoke"
+    install -m 0755 \
+        "$project_dir/build/guest/venus-smoke/venus-shared-blob-smoke" \
+        "$root_stage/usr/local/bin/asterion-venus-shared-blob-smoke"
     install -m 0644 \
         "$project_dir/build/guest/venus-smoke/venus-smoke.spv" \
         "$root_stage/usr/local/share/asterion/venus-smoke.spv"
@@ -189,6 +194,37 @@ chmod 0755 "$root_stage/usr/local/sbin/asterion-venus-smoke"
 printf '%s\n' \
     '#!/bin/sh' \
     'case " $(cat /proc/cmdline) " in' \
+    '  *" asterion.venus_shared_blob=1 "*) ;;' \
+    '  *) exit 0 ;;' \
+    'esac' \
+    'attempt=0' \
+    'while test ! -e /dev/dri/renderD128 && test "$attempt" -lt 100; do' \
+    '  attempt=$((attempt + 1))' \
+    '  sleep 0.1' \
+    'done' \
+    'test -e /dev/dri/renderD128 || { echo ASTERION_VENUS_SHARED_BLOB_NO_RENDER_NODE >/dev/console; exit 1; }' \
+    'if /usr/local/bin/asterion-venus-shared-blob-smoke >/dev/console 2>&1; then' \
+    '  status=0' \
+    '  echo ASTERION_VENUS_SHARED_BLOB_COMPLETE >/dev/console' \
+    'else' \
+    '  status=$?' \
+    '  echo "ASTERION_VENUS_SHARED_BLOB_FAILED:$status" >/dev/console' \
+    'fi' \
+    'sync' \
+    'if mount -o remount,ro /; then' \
+    '  echo ASTERION_VENUS_SHARED_BLOB_ROOT_READONLY >/dev/console' \
+    'else' \
+    '  echo ASTERION_VENUS_SHARED_BLOB_REMOUNT_FAILED >/dev/console' \
+    '  status=1' \
+    'fi' \
+    '/bin/busybox poweroff -f' \
+    'exit "$status"' \
+    >"$root_stage/usr/local/sbin/asterion-venus-shared-blob-smoke"
+chmod 0755 "$root_stage/usr/local/sbin/asterion-venus-shared-blob-smoke"
+
+printf '%s\n' \
+    '#!/bin/sh' \
+    'case " $(cat /proc/cmdline) " in' \
     '  *" asterion.presentation_smoke=1 "*) ;;' \
     '  *) exit 0 ;;' \
     'esac' \
@@ -232,6 +268,7 @@ printf '%s\n' \
     '::sysinit:/bin/mkdir -p /run /tmp' \
     '::once:/usr/local/sbin/asterion-gpu-smoke' \
     '::once:/usr/local/sbin/asterion-venus-smoke' \
+    '::once:/usr/local/sbin/asterion-venus-shared-blob-smoke' \
     '::once:/usr/local/sbin/asterion-presentation-smoke-service' \
     '::once:/usr/local/sbin/asterion-venus-scanout-smoke-service' \
     '::once:/usr/local/sbin/asterion-agent-service' \
