@@ -499,6 +499,12 @@ define_class!(
         fn settings_graphics(&self, _sender: &AnyObject) { self.show_settings_pane(2); }
         #[unsafe(method(settingsAdvanced:))]
         fn settings_advanced(&self, _sender: &AnyObject) { self.show_settings_pane(3); }
+        #[unsafe(method(settingsDone:))]
+        fn settings_done(&self, _sender: &AnyObject) {
+            if let Some(views) = self.ivars().settings_views.get() {
+                views.window.close();
+            }
+        }
 
         #[unsafe(method(cycleResolution:))]
         fn cycle_resolution(&self, _sender: &AnyObject) {
@@ -1569,6 +1575,13 @@ impl AppDelegate {
         for (i, pane) in views.panes.iter().enumerate() {
             pane.setHidden(i != index);
         }
+        let pane = &views.panes[index];
+        if let Some(document) = pane.documentView() {
+            let clip = pane.contentView();
+            let top = (document.frame().size.height - clip.bounds().size.height).max(0.0);
+            clip.scrollToPoint(NSPoint::new(0.0, top));
+            pane.reflectScrolledClipView(&clip);
+        }
         views
             .toolbar
             .setSelectedItemIdentifier(Some(&NSString::from_str(SETTINGS_PANES[index].0)));
@@ -1910,7 +1923,7 @@ impl AppDelegate {
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
-                NSRect::new(NSPoint::ZERO, NSSize::new(760.0, 500.0)),
+                NSRect::new(NSPoint::ZERO, NSSize::new(640.0, 500.0)),
                 NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
                 NSBackingStoreType::Buffered,
                 false,
@@ -1932,15 +1945,15 @@ impl AppDelegate {
         let content = window.contentView().expect("Settings has a content view");
         let frame = NSRect::new(
             NSPoint::new(0.0, 44.0),
-            NSSize::new(760.0, content.bounds().size.height - 44.0),
+            NSSize::new(640.0, content.bounds().size.height - 44.0),
         );
 
         let general = SettingsForm::new(
             mtm,
             frame,
-            620.0,
+            456.0,
             "General",
-            "Resources and devices",
+            "Hardware and sharing",
         );
         let group = general.group(5);
         let vm_resources = self.bind_settings_choice(
@@ -1978,7 +1991,7 @@ impl AppDelegate {
                 &group,
                 3,
                 "Keyboard and mouse",
-                "Mouse capture is available from the toolbar",
+                "Click to capture · Control-Option to release",
                 &SettingsModel::enabled_labels(),
             ),
             sel!(selectInput:),
@@ -1996,7 +2009,7 @@ impl AppDelegate {
         let display_form = SettingsForm::new(
             mtm,
             frame,
-            550.0,
+            456.0,
             "Display",
             "Screen and window",
         );
@@ -2042,9 +2055,9 @@ impl AppDelegate {
         let graphics_form = SettingsForm::new(
             mtm,
             frame,
-            230.0 + 82.0 * f64::from(option_count + 1),
+            (98.0 + 64.0 * f64::from(option_count + 1)).max(456.0),
             "Graphics",
-            "Choose one complete graphics path. Limen never silently switches to a different backend.",
+            "Default renderer for your next session",
         );
         let group = graphics_form.group(1);
         let graphics_stack = self.bind_settings_choice(
@@ -2052,7 +2065,7 @@ impl AppDelegate {
                 &group,
                 0,
                 "Graphics mode",
-                "The default for your next session. Experimental modes may not support every game.",
+                "Used when Limen starts",
                 &stack_labels,
             ),
             sel!(selectGraphicsStack:),
@@ -2079,15 +2092,10 @@ impl AppDelegate {
                 }
             })
             .collect();
-        graphics_form.note(
-            "Changing graphics mode does not delete a game's saves or reset its installation.",
-            34.0,
-        );
-
         let advanced = SettingsForm::new(
             mtm,
             frame,
-            600.0,
+            456.0,
             "Advanced",
             "Diagnostics",
         );
@@ -2097,17 +2105,17 @@ impl AppDelegate {
                 &group,
                 0,
                 "Translation cache",
-                "A bounded, temporary FEX diagnostic cache. It is cleared when Linux shuts down.",
+                "Temporary cache for translated apps",
                 &SettingsModel::fex_cache_policy_labels(),
             ),
             sel!(selectFexCachePolicy:),
         );
-        let refresh_target = self.bind_settings_choice(&advanced.choice(&group, 1, "Recorded frame-rate target", "Saved for diagnostics only. This does not yet change display refresh or frame pacing.", &SettingsModel::refresh_target_labels()), sel!(selectRefreshTarget:));
+        let refresh_target = self.bind_settings_choice(&advanced.choice(&group, 1, "Frame-rate target", "Used in performance reports", &SettingsModel::refresh_target_labels()), sel!(selectRefreshTarget:));
         let vm = advanced.note("", 28.0);
         let display = advanced.note("", 28.0);
         let graphics = advanced.note("", 42.0);
         let library = advanced.note("", 42.0);
-        advanced.note("Disk recovery is available in the Limen app menu. Recovery preserves a copy before attempting repair.", 42.0);
+        advanced.note("Disk recovery is in the Limen menu.", 28.0);
 
         let panes = vec![
             general.view,
@@ -2129,9 +2137,22 @@ impl AppDelegate {
         message.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
         message.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
         message.setFrame(NSRect::new(
-            NSPoint::new(28.0, 8.0),
-            NSSize::new(704.0, 30.0),
+            NSPoint::new(24.0, 8.0),
+            NSSize::new(480.0, 30.0),
         ));
+        let done = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Done"),
+                Some(self),
+                Some(sel!(settingsDone:)),
+                mtm,
+            )
+        };
+        done.setFrame(NSRect::new(
+            NSPoint::new(520.0, 10.0),
+            NSSize::new(96.0, 26.0),
+        ));
+        content.addSubview(&done);
         let preferences = PreferencePickers {
             graphics_stack,
             resolution,

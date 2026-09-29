@@ -6,16 +6,16 @@ default_stack = "dxvk-moltenvk"
 # manifest records the exact pinned artifacts behind each entry.
 
 [options.drawable-count]
-label = "Drawable depth"
-description = "Number of Metal drawables held for presentation; two reduces queueing and three is the current default."
+label = "Frame buffering"
+description = "Two queue fewer frames; three is the default"
 kind = "integer"
 values = [2, 3]
 default = 3
 restart_required = true
 
 [options.graphics-debug]
-label = "Graphics diagnostics"
-description = "Record verbose Vulkan, Wine, and DXVK diagnostics for this run."
+label = "Debug logs"
+description = "Collect graphics logs for troubleshooting"
 kind = "boolean"
 default = false
 restart_required = true

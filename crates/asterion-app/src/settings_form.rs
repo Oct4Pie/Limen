@@ -9,9 +9,9 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use std::cell::Cell;
 
-const WIDTH: f64 = 760.0;
-const MARGIN: f64 = 28.0;
-const ROW_HEIGHT: f64 = 82.0;
+const WIDTH: f64 = 640.0;
+const MARGIN: f64 = 24.0;
+const ROW_HEIGHT: f64 = 64.0;
 
 pub(super) struct ChoiceRow {
     pub picker: Retained<NSPopUpButton>,
@@ -53,34 +53,29 @@ impl SettingsForm {
         let form = Self {
             view,
             document,
-            top: Cell::new(height - 118.0),
+            top: Cell::new(height - 82.0),
             mtm,
         };
         form.text(
             &form.document,
             title,
             NSRect::new(
-                NSPoint::new(MARGIN, height - 53.0),
-                NSSize::new(704.0, 32.0),
+                NSPoint::new(MARGIN, height - 39.0),
+                NSSize::new(WIDTH - 2.0 * MARGIN, 24.0),
             ),
-            25.0,
+            17.0,
             false,
         );
         form.text(
             &form.document,
             subtitle,
             NSRect::new(
-                NSPoint::new(MARGIN, height - 92.0),
-                NSSize::new(704.0, 34.0),
+                NSPoint::new(MARGIN, height - 65.0),
+                NSSize::new(WIDTH - 2.0 * MARGIN, 20.0),
             ),
-            12.0,
+            11.0,
             true,
         );
-        // NSView is not flipped: make the first visible region the top of the
-        // document, including on a pane that has more rows than fit at once.
-        let clip = form.view.contentView();
-        clip.scrollToPoint(NSPoint::new(0.0, (height - frame.size.height).max(0.0)));
-        form.view.reflectScrolledClipView(&clip);
         form
     }
 
@@ -102,7 +97,7 @@ impl SettingsForm {
         card.setCornerRadius(10.0);
         card.setContentViewMargins(NSSize::ZERO);
         self.document.addSubview(&card);
-        self.top.set(bottom - 20.0);
+        self.top.set(bottom - 16.0);
         card.contentView()
             .expect("a settings group has a content view")
     }
@@ -119,20 +114,20 @@ impl SettingsForm {
         self.text(
             group,
             label,
-            NSRect::new(NSPoint::new(18.0, top - 31.0), NSSize::new(360.0, 20.0)),
-            13.0,
+            NSRect::new(NSPoint::new(16.0, top - 26.0), NSSize::new(190.0, 18.0)),
+            12.5,
             false,
         );
         let detail = self.text(
             group,
             detail,
-            NSRect::new(NSPoint::new(18.0, top - 70.0), NSSize::new(356.0, 34.0)),
-            11.5,
+            NSRect::new(NSPoint::new(16.0, top - 54.0), NSSize::new(190.0, 28.0)),
+            10.5,
             true,
         );
         let picker = NSPopUpButton::initWithFrame_pullsDown(
             NSPopUpButton::alloc(self.mtm),
-            NSRect::new(NSPoint::new(394.0, top - 52.0), NSSize::new(292.0, 28.0)),
+            NSRect::new(NSPoint::new(216.0, top - 45.0), NSSize::new(360.0, 28.0)),
             false,
         );
         picker.setFont(Some(&NSFont::systemFontOfSize(12.0)));
@@ -144,7 +139,7 @@ impl SettingsForm {
         if index > 0 {
             let line = NSBox::initWithFrame(
                 NSBox::alloc(self.mtm),
-                NSRect::new(NSPoint::new(18.0, top), NSSize::new(668.0, 1.0)),
+                NSRect::new(NSPoint::new(16.0, top), NSSize::new(560.0, 1.0)),
             );
             line.setBoxType(NSBoxType::Separator);
             group.addSubview(&line);
@@ -181,7 +176,7 @@ impl SettingsForm {
             self.mtm,
         );
         label.setFrame(frame);
-        let font = if size >= 20.0 {
+        let font = if size >= 16.0 {
             NSFont::boldSystemFontOfSize(size)
         } else {
             NSFont::systemFontOfSize(size)
