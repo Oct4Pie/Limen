@@ -145,6 +145,16 @@ VALIDATION_BACKENDS = {
 }
 
 
+D3D12_CANDIDATE_PROFILES = {
+    "moltenvk": "vkd3d-moltenvk-candidate",
+    "kosmickrisp": "vkd3d-kosmickrisp-candidate",
+}
+D3D12_CANDIDATE_EXECUTION_PATHS = {
+    "moltenvk": "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk",
+    "kosmickrisp": "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-kosmickrisp",
+}
+
+
 def validation_vm_success_marker(legacy_api: str | None) -> str:
     """Return the VM lifecycle goal independently of workload correctness."""
 
@@ -424,7 +434,7 @@ def run_one(
     )
     backend = validation_backend(arguments.backend)
     graphics_profile = (
-        "vkd3d-moltenvk-candidate"
+        D3D12_CANDIDATE_PROFILES[backend.host_vulkan_lane]
         if arguments.d3d12_candidate
         else backend.graphics_profile
     )
@@ -718,7 +728,7 @@ def run_one(
             else backend.abi_marker
         ),
         (
-            "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk"
+            D3D12_CANDIDATE_EXECUTION_PATHS[backend.host_vulkan_lane]
             if arguments.d3d12_candidate
             else (
                 "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-zink-venus-kosmickrisp"
@@ -1073,7 +1083,7 @@ def main() -> int:
         action="store_true",
         help=(
             "run the isolated VKD3D-Proton 3.0.1 ARM64EC D3D12 smoke over "
-            "Venus/MoltenVK; this is a developer qualification lane, not a "
+            "the selected Venus host lane; this is a developer qualification lane, not a "
             "user-selectable backend"
         ),
     )
@@ -1167,8 +1177,8 @@ def main() -> int:
         parser.error("--window-benchmark currently validates the patched Proton-bundled DXVK path only")
     if args.d3d12_candidate and args.mode != "smoke":
         parser.error("--d3d12-candidate currently supports --mode smoke only")
-    if args.d3d12_candidate and args.backend != "dxvk-moltenvk":
-        parser.error("--d3d12-candidate currently uses the dxvk-moltenvk entry only as its Venus/MoltenVK host route")
+    if args.d3d12_candidate and args.backend not in ("dxvk-moltenvk", "dxvk-kosmickrisp"):
+        parser.error("--d3d12-candidate requires a dxvk-moltenvk or dxvk-kosmickrisp Venus host route")
     if args.d3d12_candidate and args.workload_abi != "x86_64":
         parser.error("--d3d12-candidate requires --workload-abi x86_64")
     if args.d3d12_candidate and args.dxvk_compat:
@@ -1392,7 +1402,7 @@ def main() -> int:
         "configuration_schema_version": 1,
         "bundle": bundle,
         "artifacts": hashes,
-        "backend": "vkd3d-moltenvk-candidate" if args.d3d12_candidate else args.backend,
+        "backend": D3D12_CANDIDATE_PROFILES[backend.host_vulkan_lane] if args.d3d12_candidate else args.backend,
         "workload_abi": args.workload_abi,
         "workload_api": (
             args.legacy_api
@@ -1409,7 +1419,7 @@ def main() -> int:
         "legacy_stream_output_only": args.legacy_stream_output_only,
         "guest_runtime_variant": args.runtime_variant,
         "graphics_profile": (
-            "vkd3d-moltenvk-candidate"
+            D3D12_CANDIDATE_PROFILES[backend.host_vulkan_lane]
             if args.d3d12_candidate
             else backend.graphics_profile
         ),

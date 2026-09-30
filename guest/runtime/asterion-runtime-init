@@ -670,7 +670,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     proton=/opt/asterion/proton
     workload_dir=/opt/asterion/workloads
     d3d12_candidate=0
-    if grep -qw asterion.graphics_profile=vkd3d-moltenvk-candidate /proc/cmdline; then
+    if grep -Eqw 'asterion.graphics_profile=vkd3d-(moltenvk|kosmickrisp)-candidate' /proc/cmdline; then
         d3d12_candidate=1
     fi
     d3d11_driver="$proton/files/lib/wine/dxvk/aarch64-windows/d3d11.dll"
@@ -860,7 +860,8 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     if test "$d3d12_candidate" = 1; then
         candidate=/opt/asterion/vkd3d-candidate
         candidate_contract=vkd3d-proton-3.0.1-3b10bd7a
-        if test "$graphics_profile" != vkd3d-moltenvk-candidate; then
+        if test "$graphics_profile" != vkd3d-moltenvk-candidate &&
+           test "$graphics_profile" != vkd3d-kosmickrisp-candidate; then
             echo "$failure_marker:candidate-profile-mismatch"
             sync
             /bin/busybox poweroff -f
@@ -874,10 +875,14 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             /bin/busybox poweroff -f
             exit 1
         fi
+        candidate_backend=venus-molten-vk
+        if test "$graphics_profile" = vkd3d-kosmickrisp-candidate; then
+            candidate_backend=venus-kosmickrisp
+        fi
         if ! timeout -k 3 35 python3 /opt/asterion/graphics-contract-preflight.py \
             --catalogue /opt/asterion/graphics-catalogue.toml \
             --contract "$candidate_contract" \
-            --backend venus-molten-vk; then
+            --backend "$candidate_backend"; then
             echo "$failure_marker:capability-contract"
             sync
             /bin/busybox poweroff -f
@@ -1090,7 +1095,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     echo "ASTERION_PROTON_UNIX_WINE:$(file -b "$proton/files/bin-arm64/wine")"
     echo "ASTERION_PROTON_WINDOWS_NTDLL:$(file -b "$proton/files/lib/wine/aarch64-windows/ntdll.dll")"
     case "$graphics_profile" in
-        vkd3d-moltenvk-candidate)
+        vkd3d-moltenvk-candidate|vkd3d-kosmickrisp-candidate)
             d3d12_driver="$candidate/lib/wine/vkd3d-proton/aarch64-windows/d3d12.dll"
             d3d12core_driver="$candidate/lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll"
             echo "ASTERION_PROTON_VKD3D_D3D12:$(file -b "$d3d12_driver")"
@@ -1166,6 +1171,9 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     case "$graphics_profile" in
         vkd3d-moltenvk-candidate)
             echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk
+            ;;
+        vkd3d-kosmickrisp-candidate)
+            echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-kosmickrisp
             ;;
         wine-vkd3d-moltenvk)
             echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wine-vkd3d-venus-moltenvk

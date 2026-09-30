@@ -53,6 +53,14 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
         result = run_profile("kosmickrisp", "1")
         self.assertNotEqual(result.returncode, 0)
 
+    def test_kosmickrisp_candidate_requires_its_qualified_host_lane(self):
+        result = run_profile("kosmickrisp", "1", "vkd3d-kosmickrisp-candidate")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WINEDLLOVERRIDES=\n", result.stdout)
+        for lane, qualified in (("moltenvk", "1"), ("kosmickrisp", "0")):
+            result = run_profile(lane, qualified, "vkd3d-kosmickrisp-candidate")
+            self.assertNotEqual(result.returncode, 0)
+
     def test_wine_vkd3d_uses_builtin_dlls_on_matching_lane(self):
         result = run_profile("kosmickrisp", "1", "wine-vkd3d-kosmickrisp")
         self.assertEqual(result.returncode, 0, result.stderr)

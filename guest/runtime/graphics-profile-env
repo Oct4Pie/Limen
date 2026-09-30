@@ -123,13 +123,15 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         export WINEDLLOVERRIDES='d3d12,d3d12core,dxgi=b'
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
-    vkd3d-moltenvk-candidate)
+    vkd3d-moltenvk-candidate|vkd3d-kosmickrisp-candidate)
         # Developer-only D3D12 qualification path. The runtime installs the
         # separately pinned candidate DLLs after Proton prepares the prefix;
-        # this profile owns only the explicit Venus/MoltenVK Vulkan route.
-        if test "$ASTERION_VULKAN_LANE" != moltenvk ||
+        # this profile owns only the explicitly selected Venus host route.
+        candidate_lane=${ASTERION_GRAPHICS_PROFILE#vkd3d-}
+        candidate_lane=${candidate_lane%-candidate}
+        if test "$ASTERION_VULKAN_LANE" != "$candidate_lane" ||
            test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:vkd3d-moltenvk-candidate:vulkan-lane-unqualified' >&2
+            echo "ASTERION_GRAPHICS_PROFILE_REJECTED:$ASTERION_GRAPHICS_PROFILE:vulkan-lane-unqualified" >&2
             return 2
         fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
