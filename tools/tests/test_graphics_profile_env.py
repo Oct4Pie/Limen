@@ -31,14 +31,14 @@ printf 'WINEDLLOVERRIDES=%s\n' "${{WINEDLLOVERRIDES-}}"
 
 
 class GraphicsProfileEnvironmentTests(unittest.TestCase):
-    def test_vkd3d_candidate_owns_only_the_explicit_vulkan_route(self):
+    def test_vkd3d_candidate_selects_native_dxgi_and_explicit_vulkan_route(self):
         result = run_profile("moltenvk", "1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
             "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json",
             result.stdout,
         )
-        self.assertIn("WINEDLLOVERRIDES=\n", result.stdout)
+        self.assertIn("WINEDLLOVERRIDES=dxgi=n\n", result.stdout)
 
     def test_vkd3d_candidate_rejects_unqualified_host_lane(self):
         result = run_profile("moltenvk", "0")
@@ -56,7 +56,7 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
     def test_kosmickrisp_candidate_requires_its_qualified_host_lane(self):
         result = run_profile("kosmickrisp", "1", "vkd3d-kosmickrisp-candidate")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("WINEDLLOVERRIDES=\n", result.stdout)
+        self.assertIn("WINEDLLOVERRIDES=dxgi=n\n", result.stdout)
         for lane, qualified in (("moltenvk", "1"), ("kosmickrisp", "0")):
             result = run_profile(lane, qualified, "vkd3d-kosmickrisp-candidate")
             self.assertNotEqual(result.returncode, 0)

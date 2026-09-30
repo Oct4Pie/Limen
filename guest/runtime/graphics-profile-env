@@ -125,8 +125,9 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         ;;
     vkd3d-moltenvk-candidate|vkd3d-kosmickrisp-candidate)
         # Developer-only D3D12 qualification path. The runtime installs the
-        # separately pinned candidate DLLs after Proton prepares the prefix;
-        # this profile owns only the explicitly selected Venus host route.
+        # separately pinned candidate DLLs after Proton prepares the prefix.
+        # runinprefix does not add Proton's DXVK overrides, so explicitly keep
+        # its native DXGI; Wine's builtin DXGI uses private Wine-vkd3d APIs.
         candidate_lane=${ASTERION_GRAPHICS_PROFILE#vkd3d-}
         candidate_lane=${candidate_lane%-candidate}
         if test "$ASTERION_VULKAN_LANE" != "$candidate_lane" ||
@@ -135,6 +136,7 @@ case "$ASTERION_GRAPHICS_PROFILE" in
             return 2
         fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        export WINEDLLOVERRIDES='dxgi=n'
         ;;
     wined3d-gl)
         # Proton honours this before it populates the prefix. The builtin
