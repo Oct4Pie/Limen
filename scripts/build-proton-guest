@@ -137,7 +137,8 @@ runtime_lock_matches() {
         grep -Fqx "fex_effective_tso_patch_sha256=$fex_tso_patch_sha256" "$lock" &&
         grep -Fqx "wine_mono_sha256=$wine_mono_sha256" "$lock" &&
         grep -Fqx "offline_patch_sha256=$offline_patch_sha256" "$lock" &&
-        grep -Fqx "dxvk_shared_clear_patch_sha256=$dxvk_clear_patch_sha256" "$lock"
+        grep -Fqx "dxvk_shared_clear_patch_sha256=$dxvk_clear_patch_sha256" "$lock" &&
+        grep -Fqx 'dxvk_shared_clear_abis=arm64ec,i386' "$lock"
 }
 
 if test "$fex_only" = 0 &&
@@ -363,20 +364,27 @@ rsync --delete -a "$build_dir/redist/" "$output_dir/"
 patch --directory "$output_dir" --strip 1 <"$offline_patch"
 
 # Patch only Proton's generated DXVK source, leaving the pinned checkout
-# untouched. Rebuild the native ARM64EC D3D11 DLL used by the guest.
+# untouched. Rebuild both D3D11 ABIs used by the guest: PE32 WoW64 shares
+# external backbuffers too, so shipping its original DLL leaves clears black.
 dxvk_source="$build_dir/src-dxvk"
 if patch --batch --forward --dry-run -d "$dxvk_source" -p1 < "$dxvk_clear_patch" >/dev/null 2>&1; then
     patch --batch --forward -d "$dxvk_source" -p1 < "$dxvk_clear_patch"
 else
     patch --batch --reverse --dry-run -d "$dxvk_source" -p1 < "$dxvk_clear_patch" >/dev/null
 fi
-docker run --rm --platform linux/arm64 \
-    --volume "$project_dir:$project_dir" \
-    --workdir "$build_dir/obj-dxvk-arm64ec" \
-    "$sdk_image" sh -ec '
-        ninja -j "$1" src/d3d11/d3d11.dll
-        llvm-objcopy --strip-debug src/d3d11/d3d11.dll "$2"
-    ' sh "$jobs" "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll"
+for dxvk_abi in arm64ec i386; do
+    case "$dxvk_abi" in
+        arm64ec) dxvk_install_arch=aarch64-windows ;;
+        i386) dxvk_install_arch=i386-windows ;;
+    esac
+    docker run --rm --platform linux/arm64 \
+        --volume "$project_dir:$project_dir" \
+        --workdir "$build_dir/obj-dxvk-$dxvk_abi" \
+        "$sdk_image" sh -ec '
+            ninja -j "$1" src/d3d11/d3d11.dll
+            llvm-objcopy --strip-debug src/d3d11/d3d11.dll "$2"
+        ' sh "$jobs" "$output_dir/files/lib/wine/dxvk/$dxvk_install_arch/d3d11.dll"
+done
 
 wine_description=$(file -b "$output_dir/files/bin-arm64/wine")
 wineserver_description=$(file -b "$output_dir/files/bin-arm64/wineserver")
@@ -459,6 +467,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
     printf 'offline_patch_sha256=%s\n' "$offline_patch_sha256"
     printf 'dxvk_shared_clear_patch_sha256=%s\n' "$dxvk_clear_patch_sha256"
+    printf 'dxvk_shared_clear_abis=arm64ec,i386\n'
     printf 'wine=%s\n' "$wine_description"
     printf 'wineserver=%s\n' "$wineserver_description"
     printf 'dxvk_d3d11=%s\n' "$dxvk_description"
@@ -490,6 +499,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
         "$wine_dxgi" \
         "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll" \
         "$output_dir/files/lib/wine/dxvk/aarch64-windows/dxgi.dll" \
+        "$output_dir/files/lib/wine/dxvk/i386-windows/d3d11.dll" \
         "$vkd3d_d3d12" \
         "$vkd3d_d3d12core"
 } >"$output_dir/artifacts.lock"
