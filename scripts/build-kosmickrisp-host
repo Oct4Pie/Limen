@@ -30,6 +30,9 @@ patch8_sha256=43c0370e3731e91294473c3749abb7b437812648e77ced383b7cc4c9e8092879
 patch10="$project_dir/patches/kosmickrisp/0010-upstream-mr-44786-geometry-shader.patch"
 patch10_name=0010-upstream-mr-44786-geometry-shader.patch
 patch10_sha256=a1c3772d7b1b3fd57561f30f2c847ddda4c8229a7271b674577bf7349daefbef
+patch11="$project_dir/patches/kosmickrisp/0011-transform-feedback.patch"
+patch11_name=0011-transform-feedback.patch
+patch11_sha256=5fc9601c9cc47dd44532061d95f79d7fe1d89d885332e52c52bc1e922c36d421
 expected_changed_files='src/kosmickrisp/bridge/mtl_compiler.m
 src/kosmickrisp/bridge/mtl_encoder.h
 src/kosmickrisp/bridge/mtl_encoder.m
@@ -39,6 +42,7 @@ src/kosmickrisp/bridge/vk_to_mtl_map.c
 src/kosmickrisp/compiler/msl_iomap.c
 src/kosmickrisp/libkk/kk_draws.cl
 src/kosmickrisp/libkk/kk_geometry.cl
+src/kosmickrisp/libkk/kk_query.cl
 src/kosmickrisp/vulkan/kk_buffer.c
 src/kosmickrisp/vulkan/kk_cmd_buffer.c
 src/kosmickrisp/vulkan/kk_cmd_buffer.h
@@ -54,9 +58,12 @@ src/kosmickrisp/vulkan/kk_nir_polygon_point.h
 src/kosmickrisp/vulkan/kk_nir_polygon_point_test.c
 src/kosmickrisp/vulkan/kk_physical_device.c
 src/kosmickrisp/vulkan/kk_physical_device.h
+src/kosmickrisp/vulkan/kk_query_pool.c
 src/kosmickrisp/vulkan/kk_shader.c
 src/kosmickrisp/vulkan/kk_shader.h
 src/kosmickrisp/vulkan/meson.build
+src/poly/cl/geometry.cl
+src/poly/geometry.h
 src/poly/nir/poly_nir_lower_gs.c'
 toolchain_dir="$project_dir/build/toolchains/kosmickrisp-test"
 llvm_prefix=/opt/homebrew/opt/llvm
@@ -88,7 +95,7 @@ checkout() {
 "$project_dir/scripts/build-vulkan-loader-host"
 "$project_dir/scripts/build-kosmickrisp-toolchain"
 checkout "$source_dir" https://gitlab.freedesktop.org/mesa/mesa.git "$mesa_revision"
-for patch_record in "$patch1|$patch1_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256"; do
+for patch_record in "$patch1|$patch1_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256"; do
     patch_path=${patch_record%%|*}
     expected_sha256=${patch_record#*|}
     test -f "$patch_path" || { printf '%s\n' "missing KosmicKrisp patch: $patch_path" >&2; exit 1; }
@@ -119,7 +126,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
-for patch_path in "$patch1" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10"; do
+for patch_path in "$patch1" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10" "$patch11"; do
     git -C "$build_source_dir" apply --check "$patch_path"
     git -C "$build_source_dir" apply "$patch_path"
 done
@@ -214,7 +221,7 @@ codesign --verify --strict "$final_driver"
 
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
-    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name"
+    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name"
     printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"
     printf 'kosmickrisp_triangle_line_patch_sha256=%s\n' "$patch3_sha256"
     printf 'kosmickrisp_polygon_point_patch_sha256=%s\n' "$patch4_sha256"
@@ -223,6 +230,7 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_fill_mode_nonsolid_advertisement_patch_sha256=%s\n' "$patch7_sha256"
     printf 'kosmickrisp_msaa_sampled_view_residency_patch_sha256=%s\n' "$patch8_sha256"
     printf 'kosmickrisp_geometry_shader_upstream_mr_44786_patch_sha256=%s\n' "$patch10_sha256"
+    printf 'kosmickrisp_transform_feedback_patch_sha256=%s\n' "$patch11_sha256"
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
     printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a
