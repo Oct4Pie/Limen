@@ -5,16 +5,15 @@ project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 variant=${ASTERION_VENUS_VARIANT:-baseline}
 case "$variant" in
     baseline)
-        source_dir="$project_dir/build/upstream/mesa-venus-guest"
+        source_dir="$project_dir/build/upstream/mesa-venus-guest-26.2.3"
         build_root="$project_dir/build/build/mesa-venus-guest"
         output_dir="$project_dir/build/runtime/venus-guest"
-        mesa_revision=b3d356db66d92ff99ad5b3274569761290232899
-        patches="\
-$project_dir/patches/mesa/0001-venus-disable-unreliable-x11-present-wait.patch \
-$project_dir/patches/mesa/0002-venus-wsi-throttle-fence-status.patch"
-        expected_changed_files="src/virtio/vulkan/vn_physical_device.c
-src/virtio/vulkan/vn_queue.c"
-        wsi_fence_strategy=renderer-status-fallback
+        mesa_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
+        patches="$project_dir/patches/mesa/0003-venus-26.2.3-disable-unreliable-x11-present-wait.patch"
+        expected_changed_files="src/virtio/vulkan/vn_physical_device.c"
+        # Includes upstream Mesa !42853; use renderer sync instead of the
+        # retired 26.1.2 feedback-cache fence workaround.
+        wsi_fence_strategy=upstream-renderer-sync
         ;;
     mesa-26.2.3)
         source_dir="$project_dir/build/upstream/mesa-venus-guest-26.2.3"

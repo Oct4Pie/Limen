@@ -14,7 +14,7 @@ case "$runtime_variant" in
         guest_dir="$project_dir/build/guest"
         venus_variant=baseline
         venus_runtime="$project_dir/build/runtime/venus-guest"
-        venus_revision=b3d356db66d92ff99ad5b3274569761290232899
+        venus_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
         ;;
     mesa-26.2.3)
         runtime_dir="$project_dir/build/runtime/linux-guest-mesa-26.2.3"
@@ -28,7 +28,7 @@ case "$runtime_variant" in
         guest_dir="$project_dir/build/guest/vkd3d-3.0.1"
         venus_variant=baseline
         venus_runtime="$project_dir/build/runtime/venus-guest"
-        venus_revision=b3d356db66d92ff99ad5b3274569761290232899
+        venus_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
         ;;
     *)
         printf '%s\n' "unsupported ASTERION_RUNTIME_GUEST_VARIANT: $runtime_variant" >&2
@@ -463,7 +463,7 @@ write_runtime_manifest() {
     write_component zink "$zink_version" \
         'https://gitlab.freedesktop.org/mesa/mesa' "$zink_revision" \
         /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.1.2.so \
+        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.2.3.so \
         /opt/asterion/zink/lib/aarch64-linux-gnu/dri/libdril_dri.so \
         /opt/asterion/zink/lib/aarch64-linux-gnu/dri/zink_dri.so \
         /opt/asterion/zink/bin/zink_check_requirements \
@@ -490,12 +490,7 @@ write_runtime_manifest() {
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json
     case "$runtime_variant" in
-        baseline)
-            write_component_patches venus \
-                "$project_dir/patches/mesa/0001-venus-disable-unreliable-x11-present-wait.patch" \
-                "$project_dir/patches/mesa/0002-venus-wsi-throttle-fence-status.patch"
-            ;;
-        mesa-26.2.3)
+        baseline|mesa-26.2.3|vkd3d-3.0.1)
             write_component_patches venus \
                 "$project_dir/patches/mesa/0003-venus-26.2.3-disable-unreliable-x11-present-wait.patch"
             ;;
@@ -548,13 +543,13 @@ write_runtime_manifest() {
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json \
         /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.1.2.so
+        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.2.3.so
     write_backend zink-venus-kosmickrisp "$zink_revision" \
         '["wined3d", "native-opengl"]' '["opengl", "vulkan", "virtio-gpu"]' \
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json \
         /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.1.2.so
+        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.2.3.so
     write_backend virgl-angle "$project_revision" \
         '["wined3d", "native-opengl"]' '["opengl", "virgl"]' \
         /usr/lib/aarch64-linux-gnu/dri/virtio_gpu_dri.so

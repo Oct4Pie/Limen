@@ -3,8 +3,8 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-mesa_source="$project_dir/build/upstream/mesa-venus-guest"
-mesa_revision=b3d356db66d92ff99ad5b3274569761290232899
+mesa_source="$project_dir/build/upstream/mesa-venus-guest-26.2.3"
+mesa_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
 builder_image='registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a'
 worktree="$project_dir/build/build/mesa-zink-source"
 build_dir="$project_dir/build/build/mesa-zink-guest"
@@ -68,8 +68,8 @@ install -d "$root/opt/asterion/zink/bin" \
     "$root/opt/asterion/zink/share"
 install -m 0755 "$build_dir/src/glx/libGL.so.1.2.0" \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1"
-install -m 0755 "$build_dir/src/gallium/targets/dri/libgallium-26.1.2.so" \
-    "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.1.2.so"
+install -m 0755 "$build_dir/src/gallium/targets/dri/libgallium-26.2.3.so" \
+    "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.2.3.so"
 install -m 0755 "$build_dir/src/gallium/targets/dril/libdril_dri.so" \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/dri/libdril_dri.so"
 ln -s libdril_dri.so \
@@ -82,7 +82,7 @@ install -m 0644 "$worktree/src/gallium/drivers/zink/VP_ZINK_requirements.json" \
 
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
-    printf 'mesa_version=26.1.2\n'
+    printf 'mesa_version=26.2.3\n'
     printf 'vulkan_profiles_revision=%s\n' \
         "$(sed -n 's/^directory = Vulkan-Profiles-//p' "$worktree/subprojects/Vulkan-Profiles.wrap")"
     printf 'builder_image=%s\n' "$builder_image"
