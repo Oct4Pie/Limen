@@ -57,7 +57,7 @@ class KosmicKrispSharedBlobContractTests(unittest.TestCase):
 
     def test_builder_uses_modernized_baseline_and_reduced_patch_stack(self) -> None:
         text = KOSMIC_BUILDER.read_text(encoding="utf-8")
-        self.assertIn("da14d65e4499e66468094be52bff9ea0915a695e", text)
+        self.assertIn("f5cb8ee032adabef599ae892ec4e42d796b84da9", text)
         self.assertIn("0001-mtlbuffer-import-export.patch", text)
         self.assertIn("0003-triangle-line-rasterization.patch", text)
         self.assertNotIn("0002-mtlbuffer-device-local-residency.patch", text)
