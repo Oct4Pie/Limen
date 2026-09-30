@@ -45,6 +45,9 @@ patch14_sha256=4374537336715a6800a46c0e844b84b8d6f8c0276babf0112c609469de2bdef2
 patch15="$project_dir/patches/kosmickrisp/0015-single-texel-alignment.patch"
 patch15_name=0015-single-texel-alignment.patch
 patch15_sha256=9250ab09659036c8998f502ed84229f3d0405d2e93bc23a56e79d178c12e7167
+patch16="$project_dir/patches/kosmickrisp/0016-sparse-texel-buffers.patch"
+patch16_name=0016-sparse-texel-buffers.patch
+patch16_sha256=1def8e93e72d7332c75f57258b129a0aacd63f55509267121505b0d6fd32c420
 patch30="$project_dir/patches/kosmickrisp/0030-host-transfer-device-local-images.patch"
 patch30_name=0030-host-transfer-device-local-images.patch
 patch30_sha256=cbc371bd14482bd2444e3caa075077c56c7b103d40fd27d51396310ea5eb4dd2
@@ -129,7 +132,7 @@ checkout() {
 "$project_dir/scripts/build-vulkan-loader-host"
 "$project_dir/scripts/build-kosmickrisp-toolchain"
 checkout "$source_dir" https://gitlab.freedesktop.org/mesa/mesa.git "$mesa_revision"
-for patch_record in "$patch1|$patch1_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256" "$patch12|$patch12_sha256" "$patch13|$patch13_sha256" "$patch14|$patch14_sha256" "$patch15|$patch15_sha256" "$patch30|$patch30_sha256"; do
+for patch_record in "$patch1|$patch1_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256" "$patch12|$patch12_sha256" "$patch13|$patch13_sha256" "$patch14|$patch14_sha256" "$patch15|$patch15_sha256" "$patch16|$patch16_sha256" "$patch30|$patch30_sha256"; do
     patch_path=${patch_record%%|*}
     expected_sha256=${patch_record#*|}
     test -f "$patch_path" || { printf '%s\n' "missing KosmicKrisp patch: $patch_path" >&2; exit 1; }
@@ -160,7 +163,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
-for patch_path in "$patch1" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10" "$patch11" "$patch12" "$patch13" "$patch14" "$patch15" "$patch30"; do
+for patch_path in "$patch1" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10" "$patch11" "$patch12" "$patch13" "$patch14" "$patch15" "$patch16" "$patch30"; do
     git -C "$build_source_dir" apply --check "$patch_path"
     git -C "$build_source_dir" apply "$patch_path"
 done
@@ -255,7 +258,7 @@ codesign --verify --strict "$final_driver"
 
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
-    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch14_name" "$patch15_name" "$patch30_name"
+    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch14_name" "$patch15_name" "$patch16_name" "$patch30_name"
     printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"
     printf 'kosmickrisp_triangle_line_patch_sha256=%s\n' "$patch3_sha256"
     printf 'kosmickrisp_polygon_point_patch_sha256=%s\n' "$patch4_sha256"
@@ -269,6 +272,7 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_dynamic_rendering_unused_attachments_patch_sha256=%s\n' "$patch13_sha256"
     printf 'kosmickrisp_placement_sparse_binding_patch_sha256=%s\n' "$patch14_sha256"
     printf 'kosmickrisp_single_texel_alignment_patch_sha256=%s\n' "$patch15_sha256"
+    printf 'kosmickrisp_sparse_texel_buffers_patch_sha256=%s\n' "$patch16_sha256"
     printf 'kosmickrisp_host_transfer_device_local_images_patch_sha256=%s\n' "$patch30_sha256"
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
