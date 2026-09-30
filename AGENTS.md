@@ -64,6 +64,18 @@ state so you don't duplicate or contradict work already underway:
   version strings, extension names alone, or upstream conformance are not
   enough to qualify a virtualized path. Check feature bits and limits too.
 - No silent renderer fallback during comparisons. Log what actually loaded.
+- Prove loaded libraries from the dynamic loader, not from configuration. A
+  renderer log line such as "using explicit Vulkan library", an identity file,
+  or the path passed to `dlopen` is not proof: macOS dyld resolves by file
+  name through `DYLD_LIBRARY_PATH`, so an earlier directory silently wins.
+  Record a `DYLD_PRINT_LIBRARIES=1` trace (or `VK_LOADER_DEBUG=driver`) and
+  check the Vulkan driver and its dependencies against the pinned paths. Never
+  put `/opt/homebrew/lib` ahead of Limen's pinned directories; the host has a
+  Homebrew MoltenVK ICD in `/opt/homebrew/etc/vulkan/icd.d`, so always set
+  `VK_DRIVER_FILES` to exactly one manifest. Device names do not identify the
+  driver (MoltenVK and KosmicKrisp both report "Apple M5 Max"); use
+  `driverID`/`driverName`.
+- A test harness is part of the result.
 - Keep renderer failures visible and separate from game exit codes. The
   isolated worker contract does not prove live-game recovery is complete.
 
