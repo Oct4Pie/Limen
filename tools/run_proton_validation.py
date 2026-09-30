@@ -130,6 +130,18 @@ VALIDATION_BACKENDS = {
         extra_markers=("ASTERION_WINED3D_LOADED",),
         wined3d=True,
     ),
+    "wined3d-zink-kosmickrisp": ValidationBackend(
+        name="wined3d-zink-kosmickrisp",
+        graphics_profile="wined3d-zink-kosmickrisp",
+        host_vulkan_lane="kosmickrisp",
+        measurement_backend="zink-venus-kosmickrisp",
+        translator="wined3d",
+        abi_marker="ASTERION_PROTON_WINED3D_ABI:aarch64-wine-builtin",
+        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-zink-venus-kosmickrisp",
+        supported_modes=("window",),
+        extra_markers=("ASTERION_WINED3D_LOADED",),
+        wined3d=True,
+    ),
 }
 
 
@@ -422,6 +434,8 @@ def run_one(
             f" asterion.legacy_api={arguments.legacy_api}"
             f" asterion.legacy_abi={arguments.workload_abi}"
         )
+        if arguments.legacy_stream_output_only:
+            command_line += " asterion.legacy_stream_output_only=1"
     if arguments.dxvk_compat:
         command_line += " asterion.dxvk_compat=1"
     if arguments.graphics_debug:
@@ -684,7 +698,11 @@ def run_one(
         (
             "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk"
             if arguments.d3d12_candidate
-            else "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-virgl-angle"
+            else (
+                "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-zink-venus-kosmickrisp"
+                if arguments.backend == "wined3d-zink-kosmickrisp"
+                else "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-virgl-angle"
+            )
             if arguments.legacy_api and arguments.workload_abi == "i386"
             else backend.execution_path
             if arguments.legacy_api
@@ -785,14 +803,8 @@ def run_one(
         )
     if arguments.mode == "window":
         if arguments.legacy_api:
-            legacy_window_marker = (
-                "ASTERION_WINDOW_OK:frames=180"
-                if arguments.legacy_api == "d3d11"
-                else f"ASTERION_{arguments.legacy_api.upper()}_WINDOW_OK:frames=180"
-            )
             required.extend(
                 [
-                    legacy_window_marker,
                     "ASTERION_PROTON_LEGACY_OK",
                     f"ASTERION_PROTON_WINED3D_API:{arguments.legacy_api}",
                     "ASTERION_PROTON_WINED3D_API_DLL:",
@@ -804,10 +816,15 @@ def run_one(
                     f"ASTERION_PROTON_WORKLOAD_ABI:{arguments.workload_abi}",
                 ]
             )
+            if not arguments.legacy_stream_output_only:
+                required.append(
+                    "ASTERION_WINDOW_OK:frames=180"
+                    if arguments.legacy_api == "d3d11"
+                    else f"ASTERION_{arguments.legacy_api.upper()}_WINDOW_OK:frames=180"
+                )
             if arguments.legacy_api in {"d3d8", "d3d9", "d3d10"}:
                 required.extend(
                     [
-                        f"ASTERION_{arguments.legacy_api.upper()}_TEXTURE_READBACK_OK:",
                         "ASTERION_RUNTIME_DLLS_OK:role=main",
                         "ASTERION_SYSTEM_DLL:name=ntdll.dll path=",
                         "ASTERION_SYSTEM_DLL:name=kernel32.dll path=",
@@ -818,6 +835,14 @@ def run_one(
                         ),
                     ]
                 )
+                if not arguments.legacy_stream_output_only:
+                    required.append(
+                        f"ASTERION_{arguments.legacy_api.upper()}_TEXTURE_READBACK_OK:"
+                    )
+            if arguments.legacy_api == "d3d10":
+                required.append("ASTERION_D3D10_STREAM_OUTPUT_OK:vertices=4 stride=16")
+                if arguments.legacy_stream_output_only:
+                    required.append("ASTERION_D3D10_STREAM_OUTPUT_ONLY_OK")
             if arguments.legacy_api == "d3d9" and arguments.workload_abi == "x86_64":
                 required.extend(
                     [
@@ -1005,7 +1030,15 @@ def main() -> int:
         choices=("d3d8", "d3d9", "d3d10", "d3d11"),
         help=(
             "run the deterministic legacy window fixture through WineD3D; "
-            "requires --backend wined3d-gl --mode window"
+            "requires a WineD3D backend and --mode window"
+        ),
+    )
+    parser.add_argument(
+        "--legacy-stream-output-only",
+        action="store_true",
+        help=(
+            "run only the D3D10 stream-output correctness gate inside the "
+            "legacy fixture; requires --legacy-api d3d10"
         ),
     )
     parser.add_argument(
@@ -1129,8 +1162,8 @@ def main() -> int:
     if args.legacy_api:
         if args.mode != "window":
             parser.error("--legacy-api requires --mode window")
-        if args.backend != "wined3d-gl":
-            parser.error("--legacy-api requires --backend wined3d-gl")
+        if not backend.wined3d:
+            parser.error("--legacy-api requires a WineD3D backend")
         if args.dxvk_compat:
             parser.error("--legacy-api cannot be combined with --dxvk-compat")
         if args.d3d12_candidate:
@@ -1141,6 +1174,8 @@ def main() -> int:
             parser.error("--legacy-api is a correctness qualification, not a benchmark")
         if args.host_bundle is not None:
             parser.error("--legacy-api uses developer-only deterministic fixtures and cannot use --host-bundle")
+    if args.legacy_stream_output_only and args.legacy_api != "d3d10":
+        parser.error("--legacy-stream-output-only requires --legacy-api d3d10")
     if args.dxvk_compat and args.backend != "dxvk-moltenvk":
         parser.error("--dxvk-compat is qualified only with --backend dxvk-moltenvk")
     if (
@@ -1349,6 +1384,7 @@ def main() -> int:
         "helper_bitness": ["x86"] if args.legacy_api == "d3d9" and args.workload_abi == "x86_64" else [],
         "installer_bitness": ["x86"] if args.legacy_api == "d3d9" and args.workload_abi == "x86_64" else [],
         "legacy_fixture": bool(args.legacy_api),
+        "legacy_stream_output_only": args.legacy_stream_output_only,
         "guest_runtime_variant": args.runtime_variant,
         "graphics_profile": (
             "vkd3d-moltenvk-candidate"

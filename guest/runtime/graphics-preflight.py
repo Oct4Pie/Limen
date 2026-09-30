@@ -25,6 +25,7 @@ WINE_D3D = "/opt/asterion/proton/files/lib/wine/*-windows/wined3d.dll"
 PROFILE_REQUIREMENTS = {
     "wined3d-gl": ("virtio_gpu_dri.so", "wined3d.dll"),
     "wined3d-llvmpipe": ("swrast_dri.so", "wined3d.dll"),
+    "wined3d-zink-kosmickrisp": ("zink_dri.so", "virtio_icd.json", "wined3d.dll"),
     "opengl-virgl": ("virtio_gpu_dri.so",),
     "opengl-software": ("swrast_dri.so",),
     "vulkan-software": ("lvp_icd.json",),
@@ -55,8 +56,8 @@ def require_static(profile: str, qualified_lane: str | None) -> None:
     if missing:
         fail(f"{profile}:missing:" + ",".join(missing))
 
-    if profile.startswith("opengl-zink-"):
-        expected_lane = profile.removeprefix("opengl-zink-")
+    if profile.startswith(("opengl-zink-", "wined3d-zink-")):
+        expected_lane = profile.rsplit("-", 1)[-1]
         if qualified_lane != expected_lane:
             fail(f"{profile}:vulkan-lane-unqualified")
 
@@ -249,7 +250,7 @@ def expected_renderer(profile: str) -> str | None:
         return "virgl"
     if profile in {"opengl-software", "wined3d-llvmpipe"}:
         return "llvmpipe"
-    if profile.startswith("opengl-zink-"):
+    if profile.startswith(("opengl-zink-", "wined3d-zink-")):
         return "zink"
     return None
 

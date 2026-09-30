@@ -120,6 +120,19 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         ASTERION_XORG_CONFIG=/etc/asterion/xorg/software.conf
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
+    wined3d-zink-kosmickrisp)
+        if test "$ASTERION_VULKAN_LANE" != kosmickrisp ||
+           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:wined3d-zink-kosmickrisp:vulkan-lane-unqualified' >&2
+            return 2
+        fi
+        export PROTON_USE_WINED3D=1
+        export WINEDLLOVERRIDES='d3d8,d3d9,d3d10,d3d10_1,d3d10core,d3d11,dxgi,wined3d=b'
+        export MESA_LOADER_DRIVER_OVERRIDE=zink
+        export GALLIUM_DRIVER=zink
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
+        ;;
     opengl-virgl)
         export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
         export GALLIUM_DRIVER=virgl

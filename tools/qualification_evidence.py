@@ -700,7 +700,7 @@ def _actual_game_stack(
         if requested == "dxvk-kosmickrisp" and "using explicit Vulkan library:" in host_text:
             return requested if "kosmickrisp" in host_text.casefold() else "unknown"
         return requested
-    if requested == "wined3d-gl":
+    if requested.startswith("wined3d-"):
         return requested if "ASTERION_WINED3D_LOADED" in guest_text else "unknown"
     return "unknown"
 
@@ -874,6 +874,7 @@ def build_game_evidence(
         "dxvk-moltenvk": "venus-molten-vk",
         "dxvk-kosmickrisp": "venus-kosmickrisp",
         "wined3d-gl": "virgl-angle",
+        "wined3d-zink-kosmickrisp": "venus-kosmickrisp",
     }.get(requested_stack)
     backends = report_document.get("backends")
     if backend_key and isinstance(backends, dict):

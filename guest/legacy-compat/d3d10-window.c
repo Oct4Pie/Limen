@@ -170,6 +170,110 @@ out:
     return ok;
 }
 
+typedef struct {
+    float position[4];
+} StreamOutputVertex;
+
+static int verify_stream_output(ID3D10Device *device, Pipeline *pipeline)
+{
+    static const char gs_source[] =
+        "struct O { float4 pos:SV_Position; float2 uv:TEXCOORD0; };"
+        "[maxvertexcount(1)]"
+        "void main(point O input[1], inout PointStream<O> output)"
+        "{ output.Append(input[0]); }";
+    static const D3D10_SO_DECLARATION_ENTRY declaration[] = {
+        {"SV_Position", 0, 0, 4, 0},
+    };
+    static const StreamOutputVertex expected[] = {
+        {{-1.0f,  1.0f, 0.0f, 1.0f}},
+        {{ 1.0f,  1.0f, 0.0f, 1.0f}},
+        {{-1.0f, -1.0f, 0.0f, 1.0f}},
+        {{ 1.0f, -1.0f, 0.0f, 1.0f}},
+    };
+    D3D10_BUFFER_DESC buffer_desc = {0};
+    ID3D10Blob *gs_blob = NULL;
+    ID3D10GeometryShader *gs = NULL;
+    ID3D10Buffer *output = NULL;
+    ID3D10Buffer *staging = NULL;
+    void *mapped = NULL;
+    UINT stride = sizeof(Vertex);
+    UINT input_offset = 0;
+    UINT output_offset = 0;
+    int ok = 0;
+
+    if (!compile_shader(gs_source, "gs_4_0", &gs_blob))
+        goto out;
+    if (!check_hr("CreateGeometryShaderWithStreamOutput",
+                  ID3D10Device_CreateGeometryShaderWithStreamOutput(
+                      device, ID3D10Blob_GetBufferPointer(gs_blob),
+                      ID3D10Blob_GetBufferSize(gs_blob), declaration,
+                      sizeof(declaration) / sizeof(declaration[0]),
+                      sizeof(StreamOutputVertex), &gs)))
+        goto out;
+
+    buffer_desc.ByteWidth = sizeof(expected);
+    buffer_desc.Usage = D3D10_USAGE_DEFAULT;
+    buffer_desc.BindFlags = D3D10_BIND_STREAM_OUTPUT;
+    if (!check_hr("CreateStreamOutputBuffer", ID3D10Device_CreateBuffer(
+            device, &buffer_desc, NULL, &output)))
+        goto out;
+
+    buffer_desc.Usage = D3D10_USAGE_STAGING;
+    buffer_desc.BindFlags = 0;
+    buffer_desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+    if (!check_hr("CreateStreamOutputStagingBuffer", ID3D10Device_CreateBuffer(
+            device, &buffer_desc, NULL, &staging)))
+        goto out;
+
+    ID3D10Device_IASetInputLayout(device, pipeline->layout);
+    ID3D10Device_IASetVertexBuffers(device, 0, 1, &pipeline->vertices,
+                                    &stride, &input_offset);
+    ID3D10Device_IASetPrimitiveTopology(device, D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+    ID3D10Device_VSSetShader(device, pipeline->vs);
+    ID3D10Device_GSSetShader(device, gs);
+    ID3D10Device_PSSetShader(device, NULL);
+    ID3D10Device_OMSetRenderTargets(device, 0, NULL, NULL);
+    ID3D10Device_SOSetTargets(device, 1, &output, &output_offset);
+    ID3D10Device_Draw(device, sizeof(expected) / sizeof(expected[0]), 0);
+    ID3D10Device_SOSetTargets(device, 0, NULL, NULL);
+
+    ID3D10Device_CopyResource(device, (ID3D10Resource *)staging,
+                              (ID3D10Resource *)output);
+    if (!check_hr("MapStreamOutput", ID3D10Buffer_Map(
+            staging, D3D10_MAP_READ, 0, &mapped)))
+        goto out;
+    if (memcmp(mapped, expected, sizeof(expected)) != 0) {
+        const StreamOutputVertex *actual = mapped;
+        fprintf(stderr,
+                "ASTERION_LEGACY_FAILED:d3d10:stream-output:"
+                "first=(%.3f,%.3f,%.3f,%.3f)\n",
+                actual[0].position[0], actual[0].position[1],
+                actual[0].position[2], actual[0].position[3]);
+        ID3D10Buffer_Unmap(staging);
+        mapped = NULL;
+        goto out;
+    }
+    ID3D10Buffer_Unmap(staging);
+    mapped = NULL;
+    puts("ASTERION_D3D10_STREAM_OUTPUT_OK:vertices=4 stride=16");
+    ok = 1;
+
+out:
+    if (mapped)
+        ID3D10Buffer_Unmap(staging);
+    ID3D10Device_SOSetTargets(device, 0, NULL, NULL);
+    ID3D10Device_GSSetShader(device, NULL);
+    if (staging)
+        ID3D10Buffer_Release(staging);
+    if (output)
+        ID3D10Buffer_Release(output);
+    if (gs)
+        ID3D10GeometryShader_Release(gs);
+    if (gs_blob)
+        ID3D10Blob_Release(gs_blob);
+    return ok;
+}
+
 static void bind_pipeline(ID3D10Device *device, Pipeline *pipeline)
 {
     UINT stride = sizeof(Vertex);
@@ -274,7 +378,7 @@ static void release_pipeline(Pipeline *pipeline)
     if (pipeline->vs) ID3D10VertexShader_Release(pipeline->vs);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     WNDCLASSA cls = {0};
     HWND window = NULL;
@@ -285,9 +389,14 @@ int main(void)
     Pipeline pipeline = {0};
     unsigned frames = 0;
     unsigned start_keys, start_resizes;
+    int stream_output_only = argc == 2 && !strcmp(argv[1], "--stream-output-only");
     int status = 1;
 
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc > 1 && !stream_output_only) {
+        fprintf(stderr, "ASTERION_LEGACY_FAILED:d3d10:unsupported-arguments\n");
+        return 3;
+    }
     if (!asterion_probe_runtime("main", "d3d10.dll") ||
         !asterion_probe_system_dll("d3d10core.dll") ||
         !asterion_probe_system_dll("dxgi.dll"))
@@ -322,7 +431,14 @@ int main(void)
             &swap_desc, &swapchain, &device)))
         goto out;
     if (!create_pipeline(device, &pipeline) ||
-        !verify_triangle_texture(device, &pipeline))
+        !verify_stream_output(device, &pipeline))
+        goto out;
+    if (stream_output_only) {
+        puts("ASTERION_D3D10_STREAM_OUTPUT_ONLY_OK");
+        status = 0;
+        goto out;
+    }
+    if (!verify_triangle_texture(device, &pipeline))
         goto out;
 
     view = swapchain_view(device, swapchain);

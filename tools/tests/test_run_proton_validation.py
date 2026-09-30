@@ -122,6 +122,14 @@ class ValidationLogTests(unittest.TestCase):
         self.assertEqual(backend.translator, "wined3d")
         self.assertIn("ASTERION_WINED3D_LOADED", backend.extra_markers)
 
+    def test_wined3d_zink_validation_uses_kosmickrisp(self):
+        backend = MODULE.validation_backend("wined3d-zink-kosmickrisp")
+        self.assertEqual(backend.supported_modes, ("window",))
+        self.assertEqual(backend.measurement_backend, "zink-venus-kosmickrisp")
+        self.assertEqual(backend.host_vulkan_lane, "kosmickrisp")
+        self.assertEqual(backend.graphics_profile, "wined3d-zink-kosmickrisp")
+        self.assertTrue(backend.wined3d)
+
     def test_legacy_vm_lifecycle_uses_read_only_root_marker_not_render_success(self):
         self.assertEqual(
             MODULE.validation_vm_success_marker("d3d10"),
@@ -144,6 +152,17 @@ class ValidationLogTests(unittest.TestCase):
             ["run_proton_validation.py", "--mode", "window", "--backend", "wined3d-gl", "--legacy-api", "d3d7"],
             ["run_proton_validation.py", "--mode", "window", "--backend", "wined3d-gl", "--legacy-api", "d3d9", "--workload-abi", "arm64"],
             ["run_proton_validation.py", "--mode", "window", "--backend", "dxvk-moltenvk", "--legacy-api", "d3d9"],
+        )
+        for argv in invalid_argv:
+            with self.subTest(argv=argv), mock.patch.object(sys, "argv", argv):
+                with self.assertRaises(SystemExit) as raised:
+                    MODULE.main()
+                self.assertEqual(raised.exception.code, 2)
+
+    def test_stream_output_only_requires_d3d10_legacy_fixture(self):
+        invalid_argv = (
+            ["run_proton_validation.py", "--mode", "window", "--backend", "wined3d-zink-kosmickrisp", "--legacy-stream-output-only"],
+            ["run_proton_validation.py", "--mode", "window", "--backend", "wined3d-zink-kosmickrisp", "--legacy-api", "d3d9", "--legacy-stream-output-only"],
         )
         for argv in invalid_argv:
             with self.subTest(argv=argv), mock.patch.object(sys, "argv", argv):

@@ -713,6 +713,10 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             set -- --self-test
         else
             workload="$workload_dir/$workload_api-window-$workload_abi.exe"
+            if test "$workload_api" = d3d10 &&
+               grep -qw asterion.legacy_stream_output_only=1 /proc/cmdline; then
+                set -- --stream-output-only
+            fi
         fi
         success_marker=ASTERION_PROTON_LEGACY_OK
         failure_marker=ASTERION_PROTON_LEGACY_FAILED
@@ -863,7 +867,9 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         export WINEDLLOVERRIDES='d3d12,d3d12core=n'
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
     fi
-    if test "$graphics_profile" = wined3d-gl || test "$graphics_profile" = wined3d-llvmpipe; then
+    if test "$graphics_profile" = wined3d-gl ||
+       test "$graphics_profile" = wined3d-llvmpipe ||
+       test "$graphics_profile" = wined3d-zink-kosmickrisp; then
         d3d11_driver="$proton/files/lib/wine/aarch64-windows/d3d11.dll"
     fi
     if test "$workload_abi" = i386; then
@@ -884,7 +890,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             dxmt)
                 d3d11_driver=/opt/asterion/neptune/i386-windows/d3d11.dll
                 ;;
-            wined3d-gl|wined3d-llvmpipe)
+            wined3d-gl|wined3d-llvmpipe|wined3d-zink-kosmickrisp)
                 if test "$workload_api" = d3d9; then
                     d3d9_driver="$proton/files/lib/wine/i386-windows/d3d9.dll"
                 else
@@ -909,8 +915,19 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     if grep -Eqw 'asterion\.proton_(window|window32|legacy_window|game)=1' /proc/cmdline; then
         display_log="$PROTON_LOG_DIR/xorg.log"
         prepare_desktop_devices
-        Xorg :99 -config "$ASTERION_XORG_CONFIG" \
-            -ac -nolisten tcp -noreset -novtswitch > "$display_log" 2>&1 &
+        if test "$graphics_profile" = wined3d-zink-kosmickrisp; then
+            # Keep the desktop/Xorg path on the already-qualified VirGL lane.
+            # The Wine process retains this profile's Zink/Venus environment,
+            # so application GL is independent of the X server's glamor GL.
+            MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu \
+            GALLIUM_DRIVER=virgl \
+            VK_DRIVER_FILES= \
+                Xorg :99 -config "$ASTERION_XORG_CONFIG" \
+                -ac -nolisten tcp -noreset -novtswitch > "$display_log" 2>&1 &
+        else
+            Xorg :99 -config "$ASTERION_XORG_CONFIG" \
+                -ac -nolisten tcp -noreset -novtswitch > "$display_log" 2>&1 &
+        fi
     else
         display_log="$PROTON_LOG_DIR/xvfb.log"
         Xvfb :99 -screen 0 1280x720x24 -nolisten tcp -noreset > "$display_log" 2>&1 &
@@ -934,9 +951,9 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     echo ASTERION_X11_READY:1
 
     case "$graphics_profile" in
-        wined3d-gl|wined3d-llvmpipe|opengl-virgl|opengl-software|opengl-zink-moltenvk|opengl-zink-kosmickrisp)
+        wined3d-gl|wined3d-llvmpipe|wined3d-zink-kosmickrisp|opengl-virgl|opengl-software|opengl-zink-moltenvk|opengl-zink-kosmickrisp)
             case "$graphics_profile" in
-                opengl-zink-*)
+                opengl-zink-*|wined3d-zink-*)
                     if ! timeout -k 3 20 python3 /opt/asterion/graphics-preflight.py \
                         --profile "$graphics_profile" --check-gl \
                         --qualified-vulkan-lane "$ASTERION_VULKAN_LANE"; then
@@ -967,7 +984,9 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             fi
             ;;
     esac
-    if test "$graphics_profile" = wined3d-gl || test "$graphics_profile" = wined3d-llvmpipe; then
+    if test "$graphics_profile" = wined3d-gl ||
+       test "$graphics_profile" = wined3d-llvmpipe ||
+       test "$graphics_profile" = wined3d-zink-kosmickrisp; then
         if ! timeout -k 3 20 python3 /opt/asterion/gl-version-probe.py \
             --profile "$graphics_profile"; then
             echo "$failure_marker:gl-version-probe"
@@ -1067,7 +1086,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
                 fi
             fi
             ;;
-        wined3d-gl|wined3d-llvmpipe)
+        wined3d-gl|wined3d-llvmpipe|wined3d-zink-kosmickrisp)
             if test "$workload_abi" = i386; then
                 wined3d_arch=i386-windows
                 wined3d_abi=i386-wine-builtin-wow64
@@ -1130,6 +1149,13 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
                 echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-llvmpipe
             else
                 echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-llvmpipe
+            fi
+            ;;
+        wined3d-zink-kosmickrisp)
+            if test "$workload_abi" = i386; then
+                echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-zink-venus-kosmickrisp
+            else
+                echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-zink-venus-kosmickrisp
             fi
             ;;
     esac
@@ -1266,7 +1292,11 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             echo ASTERION_DXMT_WSI_PRESENTED:1
         fi
     fi
-    if test "$status" = 0 && { test "$graphics_profile" = wined3d-gl || test "$graphics_profile" = wined3d-llvmpipe; }; then
+    if test "$status" = 0 && {
+       test "$graphics_profile" = wined3d-gl ||
+       test "$graphics_profile" = wined3d-llvmpipe ||
+       test "$graphics_profile" = wined3d-zink-kosmickrisp;
+    }; then
         wined3d_components="$workload_api.dll wined3d.dll"
         case "$workload_api" in
             d3d10) wined3d_components="$wined3d_components d3d10core.dll dxgi.dll" ;;
