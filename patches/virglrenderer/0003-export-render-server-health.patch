@@ -1,33 +1,3 @@
-diff --git a/server/render_worker.c b/server/render_worker.c
---- a/server/render_worker.c
-+++ b/server/render_worker.c
-@@ -430,6 +430,7 @@ render_worker_jail_reap_workers(struct render_worker_jail *jail)
-    if (!render_worker_jail_drain_sigchld_fd(jail))
-       return false;
- 
-+   bool unexpected_exit = false;
-    do {
-       struct render_worker *worker =
-          render_worker_jail_reap_any_worker(jail, false /* block */);
-@@ -437,11 +438,17 @@ render_worker_jail_reap_workers(struct render_worker_jail *jail)
-          break;
- 
-       assert(worker->reaped);
-+      /* A worker owns exactly one guest context. Keeping the server alive
-+       * after it dies leaves that context waiting on rings that can never
-+       * make progress. Make the proxy connection fail so the client can end
-+       * the graphics session instead of presenting a frozen game. */
-+      if (!worker->destroyed)
-+         unexpected_exit = true;
-       if (worker->destroyed)
-          render_worker_jail_remove_worker(jail, worker);
-    } while (true);
- 
--   return true;
-+   return !unexpected_exit;
- }
- 
- void
 diff --git a/src/proxy/proxy_renderer.c b/src/proxy/proxy_renderer.c
 --- a/src/proxy/proxy_renderer.c
 +++ b/src/proxy/proxy_renderer.c
@@ -96,9 +66,9 @@ diff --git a/src/virglrenderer.h b/src/virglrenderer.h
  
  VIRGL_EXPORT int virgl_renderer_get_poll_fd(void);
  
-+/* Returns false after the process render server disconnects. Callers using
-+ * isolated Venus/Neptune workers must treat this as a fatal graphics-session
-+ * failure because any context owned by a dead worker cannot make progress. */
++/* Returns false only when the process render server itself disconnects.
++ * Individual process-worker failures are isolated to their guest context and
++ * must be reported through that context's normal command/socket path. */
 +VIRGL_EXPORT bool virgl_renderer_is_render_server_alive(void);
 +
  VIRGL_EXPORT int virgl_renderer_execute(void *execute_args, uint32_t execute_size);

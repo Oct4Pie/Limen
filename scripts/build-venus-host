@@ -8,8 +8,8 @@ tool_dir="$project_dir/build/tools/meson"
 revision=a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
 scanout_patch="$project_dir/patches/virglrenderer/0001-native-metal-scanout-without-egl.patch"
 scanout_patch_sha256=0d0108c9de4fcc171a5734d52f08a6cbeb450a94befdab8d609c94b9c5a22864
-worker_death_patch="$project_dir/patches/virglrenderer/0003-fail-session-on-worker-death.patch"
-worker_death_patch_sha256=9c61ea3ac8e1a94243f97b215f024ea88c8b2fc410d0071d67e99cc56517cf51
+worker_death_patch="$project_dir/patches/virglrenderer/0003-export-render-server-health.patch"
+worker_death_patch_sha256=ae51d1181d2452bf3124ce94b8b8cafd020d12daec407860b56165b57e619af4
 fatal_ring_patch="$project_dir/patches/virglrenderer/0004-exit-worker-on-fatal-venus-ring.patch"
 fatal_ring_patch_sha256=0fc3402160b7e75166ec243280f2c79615246927bb1212761dd414405088a08d
 stream_proxy_eof_patch="$project_dir/patches/virglrenderer/0005-detect-stream-proxy-eof.patch"
@@ -71,7 +71,7 @@ test "$actual_patch_sha256" = "$scanout_patch_sha256" || {
 }
 actual_worker_death_patch_sha256=$(shasum -a 256 "$worker_death_patch" | awk '{print $1}')
 test "$actual_worker_death_patch_sha256" = "$worker_death_patch_sha256" || {
-    printf '%s\n' "renderer worker-death patch checksum mismatch: $actual_worker_death_patch_sha256" >&2
+    printf '%s\n' "renderer server-health patch checksum mismatch: $actual_worker_death_patch_sha256" >&2
     exit 1
 }
 actual_fatal_ring_patch_sha256=$(shasum -a 256 "$fatal_ring_patch" | awk '{print $1}')
