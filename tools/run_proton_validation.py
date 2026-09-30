@@ -270,6 +270,17 @@ def bundled_host_artifacts(bundle: Path) -> HostLaunchArtifacts:
 def validation_backend(name: str) -> ValidationBackend:
     return VALIDATION_BACKENDS[name]
 
+
+def supports_i386_nonlegacy(backend_name: str, mode: str) -> bool:
+    """Return whether a backend has a deterministic non-legacy PE32 fixture."""
+    supported = {
+        "dxvk-moltenvk": {"smoke"},
+        "dxvk-kosmickrisp": {"smoke", "window"},
+        "dxmt": {"smoke", "window"},
+    }
+    return mode in supported.get(backend_name, set())
+
+
 HOST_FAILURE_PATTERNS = {
     "host:renderer-fence-timeout": re.compile(r"renderer fence \d+ timed out"),
     "host:neptune-dispatch-error": re.compile(r"npt: dispatch error"),
@@ -1181,12 +1192,12 @@ def main() -> int:
     if (
         args.workload_abi == "i386"
         and not args.legacy_api
-        and args.mode != "smoke"
-        and not (args.backend == "dxmt" and args.mode == "window")
+        and not supports_i386_nonlegacy(args.backend, args.mode)
     ):
-        parser.error("--workload-abi i386 currently supports smoke, plus the qualified DXMT window lane")
-    if args.workload_abi == "i386" and not args.legacy_api and args.backend not in {"dxvk-moltenvk", "dxmt"}:
-        parser.error("--workload-abi i386 is currently available only with --backend dxvk-moltenvk or dxmt outside the legacy WineD3D lane")
+        parser.error(
+            "--workload-abi i386 supports smoke on dxvk-moltenvk, plus smoke/window "
+            "on dxvk-kosmickrisp and dxmt outside the legacy WineD3D lane"
+        )
     if args.workload_abi == "i386" and args.dxvk_compat:
         parser.error("--workload-abi i386 cannot use the x86-64-only --dxvk-compat overlay")
     if args.legacy_d3d9 and args.workload_abi != "i386":
@@ -1284,7 +1295,7 @@ def main() -> int:
                     ]
                 )
         elif args.workload_abi == "i386":
-            if args.mode == "window" and backend.dxmt:
+            if args.mode == "window" and supports_i386_nonlegacy(args.backend, "window"):
                 legacy_dir = ROOT / "build/runtime/legacy-compat"
                 paths.extend(
                     [

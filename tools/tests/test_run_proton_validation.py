@@ -225,6 +225,16 @@ class ValidationLogTests(unittest.TestCase):
         self.assertIn('ASTERION_PROTON_DXVK_I386_ABI:i386-pe', source)
         self.assertIn('ASTERION_PROTON_D3D11_I386_OK', source)
 
+    def test_i386_nonlegacy_matrix_includes_kosmickrisp_window(self):
+        self.assertTrue(MODULE.supports_i386_nonlegacy("dxvk-moltenvk", "smoke"))
+        self.assertFalse(MODULE.supports_i386_nonlegacy("dxvk-moltenvk", "window"))
+        self.assertTrue(MODULE.supports_i386_nonlegacy("dxvk-kosmickrisp", "smoke"))
+        self.assertTrue(MODULE.supports_i386_nonlegacy("dxvk-kosmickrisp", "window"))
+        self.assertTrue(MODULE.supports_i386_nonlegacy("dxmt", "smoke"))
+        self.assertTrue(MODULE.supports_i386_nonlegacy("dxmt", "window"))
+        self.assertFalse(MODULE.supports_i386_nonlegacy("dxvk-lavapipe", "smoke"))
+        self.assertFalse(MODULE.supports_i386_nonlegacy("dxvk-kosmickrisp", "benchmark"))
+
     def test_legacy_d3d9_is_a_separate_i386_dxvk_probe(self):
         source = MODULE.Path(MODULE.__file__).read_text()
         self.assertIn('"--legacy-d3d9"', source)
