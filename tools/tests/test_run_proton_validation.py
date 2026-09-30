@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "run_proton_validation.py"
@@ -14,6 +15,22 @@ SPEC.loader.exec_module(MODULE)
 
 
 class ValidationLogTests(unittest.TestCase):
+    def test_all_pe32_window_backends_require_host_input(self):
+        for backend in ("dxmt", "dxvk-moltenvk", "dxvk-kosmickrisp", "dxvk-lavapipe"):
+            with self.subTest(backend=backend):
+                self.assertTrue(MODULE.uses_host_window_fixture(SimpleNamespace(
+                    backend=backend, workload_abi="i386", mode="window", legacy_api=None,
+                )))
+
+    def test_self_driven_fixtures_do_not_receive_host_window_input(self):
+        for abi, mode, legacy in (("x86_64", "window", None),
+                                  ("i386", "smoke", None),
+                                  ("i386", "window", "d3d10")):
+            with self.subTest(abi=abi, mode=mode, legacy=legacy):
+                self.assertFalse(MODULE.uses_host_window_fixture(SimpleNamespace(
+                    workload_abi=abi, mode=mode, legacy_api=legacy,
+                )))
+
     def test_candidate_runtime_paths_are_isolated_from_the_baseline(self):
         baseline_disk, baseline_venus = MODULE.development_runtime_paths("baseline")
         candidate_disk, candidate_venus = MODULE.development_runtime_paths("mesa-26.2.3")

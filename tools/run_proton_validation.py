@@ -381,6 +381,15 @@ def bundle_processes_seen(process_path: Path, artifacts: HostLaunchArtifacts) ->
     ]
 
 
+def uses_host_window_fixture(arguments) -> bool:
+    """Match the guest's proton_window32 --host-test selection."""
+    return (
+        arguments.workload_abi == "i386"
+        and arguments.mode == "window"
+        and not arguments.legacy_api
+    )
+
+
 def run_one(
     arguments,
     result_dir: Path,
@@ -538,7 +547,9 @@ def run_one(
         env["ASTERION_PRESENTATION_TRACE"] = "1"
     else:
         env.pop("ASTERION_PRESENTATION_TRACE", None)
-    pe32_host_window = backend.dxmt and arguments.workload_abi == "i386" and mode == "window"
+    # The guest selects --host-test for every non-legacy PE32 window, not
+    # just Neptune. Without host input DXVK keeps presenting until timeout.
+    pe32_host_window = uses_host_window_fixture(arguments)
     if pe32_host_window:
         env["ASTERION_INPUT_TRACE"] = "1"
     else:
@@ -869,15 +880,15 @@ def run_one(
                 "ASTERION_WINDOW_BENCHMARK_OK:frames=600"
                 if arguments.window_benchmark
                 else "ASTERION_WINDOW_OK:frames="
-                if backend.dxmt and arguments.workload_abi == "i386"
+                if pe32_host_window
                 else "ASTERION_WINDOW_OK:frames=180"
             )
             if not arguments.graphics_debug:
                 required.append("ASTERION_PROTON_WINDOW_OK")
-            if backend.dxmt and arguments.workload_abi == "i386":
+            if pe32_host_window:
                 required.append("ASTERION_WINDOW_HOST_INPUT_OK:frames=")
     pe32_window_failure = None
-    if backend.dxmt and arguments.workload_abi == "i386" and arguments.mode == "window":
+    if pe32_host_window:
         match = re.search(
             r"ASTERION_WINDOW_HOST_INPUT_OK:frames=(\d+) keys=(\d+) host_resizes=(\d+) "
             r"size1=(\d+)x(\d+) size2=(\d+)x(\d+)",
@@ -1496,9 +1507,7 @@ def main() -> int:
                     or args.window_benchmark
                     or args.legacy_api
                     or (
-                        backend.dxmt
-                        and args.workload_abi == "i386"
-                        and args.mode == "window"
+                        uses_host_window_fixture(args)
                     )
                 )
                 else ["cold"]
