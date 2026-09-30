@@ -1516,6 +1516,7 @@ def main() -> int:
                 ["cold", "warm"]
                 if (
                     args.mode == "benchmark"
+                    or args.d3d12_candidate
                     or args.window_benchmark
                     or args.legacy_api
                     or (
