@@ -244,7 +244,7 @@ class ValidationLogTests(unittest.TestCase):
 
     def test_i386_nonlegacy_matrix_includes_kosmickrisp_window(self):
         self.assertTrue(MODULE.supports_i386_nonlegacy("dxvk-moltenvk", "smoke"))
-        self.assertFalse(MODULE.supports_i386_nonlegacy("dxvk-moltenvk", "window"))
+        self.assertTrue(MODULE.supports_i386_nonlegacy("dxvk-moltenvk", "window"))
         self.assertTrue(MODULE.supports_i386_nonlegacy("dxvk-kosmickrisp", "smoke"))
         self.assertTrue(MODULE.supports_i386_nonlegacy("dxvk-kosmickrisp", "window"))
         self.assertTrue(MODULE.supports_i386_nonlegacy("dxmt", "smoke"))

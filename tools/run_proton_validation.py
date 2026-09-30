@@ -284,7 +284,7 @@ def validation_backend(name: str) -> ValidationBackend:
 def supports_i386_nonlegacy(backend_name: str, mode: str) -> bool:
     """Return whether a backend has a deterministic non-legacy PE32 fixture."""
     supported = {
-        "dxvk-moltenvk": {"smoke"},
+        "dxvk-moltenvk": {"smoke", "window"},
         "dxvk-kosmickrisp": {"smoke", "window"},
         "dxmt": {"smoke", "window"},
     }
@@ -597,6 +597,12 @@ def run_one(
                     "schema_version": 1,
                     "actions": [
                         {"action": "wait-window", "timeout_ms": 20000},
+                        *([
+                            # Reviewed clear-only fixture image, before any
+                            # keys. A black boot frame becoming magenta is
+                            # readiness, not a response to Space.
+                            {"action": "wait-visual-state", "checkpoint": "pe32-ready", "dhash": "5858585858000000", "ahash": "00f8f8f8f0000000", "max_distance": 2, "max_ahash_distance": 2, "timeout_ms": 25000},
+                        ] if backend.translator == "dxvk" else []),
                         {"action": "focus-window"},
                         {"action": "pointer-move", "x_milli": 250, "y_milli": 250},
                         {"action": "pointer-click", "button": "left", "count": 1},
@@ -612,6 +618,8 @@ def run_one(
                         {"action": "key-release", "key": "r"},
                         {"action": "delay", "duration_ms": 5000},
                         {"action": "capture", "checkpoint": "pe32-after-resize"},
+                        {"action": "focus-window"},
+                        {"action": "pointer-click", "button": "left", "count": 1},
                         {"action": "key-press", "key": "escape"},
                         {"action": "key-release", "key": "escape"},
                     ],
@@ -1216,8 +1224,8 @@ def main() -> int:
         and not supports_i386_nonlegacy(args.backend, args.mode)
     ):
         parser.error(
-            "--workload-abi i386 supports smoke on dxvk-moltenvk, plus smoke/window "
-            "on dxvk-kosmickrisp and dxmt outside the legacy WineD3D lane"
+            "--workload-abi i386 supports smoke/window on dxvk-moltenvk, "
+            "dxvk-kosmickrisp and dxmt outside the legacy WineD3D lane"
         )
     if args.workload_abi == "i386" and args.dxvk_compat:
         parser.error("--workload-abi i386 cannot use the x86-64-only --dxvk-compat overlay")
