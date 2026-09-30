@@ -39,6 +39,9 @@ patch12_sha256=d84a341c69ea79d1f0c363d5c80312e7619cd8478f9bde5f4d44bc117af1abf1
 patch13="$project_dir/patches/kosmickrisp/0013-dynamic-rendering-unused-attachments.patch"
 patch13_name=0013-dynamic-rendering-unused-attachments.patch
 patch13_sha256=71e7a175bae1379b399e8509ba87feaa722dacb2c10af0a490f52a7e6fefedea
+patch30="$project_dir/patches/kosmickrisp/0030-host-transfer-device-local-images.patch"
+patch30_name=0030-host-transfer-device-local-images.patch
+patch30_sha256=cbc371bd14482bd2444e3caa075077c56c7b103d40fd27d51396310ea5eb4dd2
 expected_changed_files='src/kosmickrisp/bridge/mtl_compiler.m
 src/kosmickrisp/bridge/mtl_device.h
 src/kosmickrisp/bridge/mtl_device.m
@@ -108,7 +111,7 @@ checkout() {
 "$project_dir/scripts/build-vulkan-loader-host"
 "$project_dir/scripts/build-kosmickrisp-toolchain"
 checkout "$source_dir" https://gitlab.freedesktop.org/mesa/mesa.git "$mesa_revision"
-for patch_record in "$patch1|$patch1_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256" "$patch12|$patch12_sha256" "$patch13|$patch13_sha256"; do
+for patch_record in "$patch1|$patch1_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256" "$patch12|$patch12_sha256" "$patch13|$patch13_sha256" "$patch30|$patch30_sha256"; do
     patch_path=${patch_record%%|*}
     expected_sha256=${patch_record#*|}
     test -f "$patch_path" || { printf '%s\n' "missing KosmicKrisp patch: $patch_path" >&2; exit 1; }
@@ -139,7 +142,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
-for patch_path in "$patch1" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10" "$patch11" "$patch12" "$patch13"; do
+for patch_path in "$patch1" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10" "$patch11" "$patch12" "$patch13" "$patch30"; do
     git -C "$build_source_dir" apply --check "$patch_path"
     git -C "$build_source_dir" apply "$patch_path"
 done
@@ -234,7 +237,7 @@ codesign --verify --strict "$final_driver"
 
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
-    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name"
+    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch30_name"
     printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"
     printf 'kosmickrisp_triangle_line_patch_sha256=%s\n' "$patch3_sha256"
     printf 'kosmickrisp_polygon_point_patch_sha256=%s\n' "$patch4_sha256"
@@ -246,6 +249,7 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_transform_feedback_patch_sha256=%s\n' "$patch11_sha256"
     printf 'kosmickrisp_pipeline_statistics_query_patch_sha256=%s\n' "$patch12_sha256"
     printf 'kosmickrisp_dynamic_rendering_unused_attachments_patch_sha256=%s\n' "$patch13_sha256"
+    printf 'kosmickrisp_host_transfer_device_local_images_patch_sha256=%s\n' "$patch30_sha256"
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
     printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a
