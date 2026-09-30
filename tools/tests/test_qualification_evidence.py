@@ -175,9 +175,9 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
             [
                 "app-kit-accepted",
                 "application-state-changed",
-                "asterion-translated",
                 "guest-consumed",
                 "host-event-generated",
+                "limen-translated",
                 "virtio-input-queued",
             ],
         )

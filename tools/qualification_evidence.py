@@ -234,7 +234,10 @@ def input_stage_evidence(host_text: str, interaction_trace: Path | None = None) 
         stages.add("guest-consumed")
     mappings = {
         "appkit-accepted": "app-kit-accepted",
-        "asterion-translated": "asterion-translated",
+        # Native trace markers retain the historical executable name, while
+        # the persisted enum follows the product name.
+        "asterion-translated": "limen-translated",
+        "limen-translated": "limen-translated",
         "virtio-input-queued": "virtio-input-queued",
         # `virtio-input-delivered` means the device placed the event on the
         # guest's used ring. It is stronger than queued, but is not evidence
