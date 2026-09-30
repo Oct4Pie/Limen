@@ -1380,8 +1380,9 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     fi
     if test "$status" = 0 && test "$d3d12_candidate" = 1; then
         if test -f "$proton_log" &&
-           grep -Eiq 'trace:loaddll:build_module Loaded L"C:\\windows\\system32\\d3d12\.dll"' "$proton_log" &&
-           grep -Eiq 'trace:loaddll:build_module Loaded L"C:\\windows\\system32\\d3d12core\.dll"' "$proton_log"; then
+           grep -Eiq 'trace:loaddll:build_module Loaded .*[\\/]d3d12\.dll".*: native$' "$proton_log" &&
+           grep -Eiq 'trace:loaddll:build_module Loaded .*[\\/]d3d12core\.dll".*: native$' "$proton_log" &&
+           grep -Eiq 'trace:loaddll:build_module Loaded .*[\\/]dxgi\.dll".*: native$' "$proton_log"; then
             echo ASTERION_VKD3D_CANDIDATE_LOADED:1
         else
             echo ASTERION_VKD3D_CANDIDATE_NOT_OBSERVED

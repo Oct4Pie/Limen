@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 
@@ -31,6 +32,38 @@ printf 'WINEDLLOVERRIDES=%s\n' "${{WINEDLLOVERRIDES-}}"
 
 
 class GraphicsProfileEnvironmentTests(unittest.TestCase):
+    def test_candidate_observation_accepts_wine_paths_and_requires_native_pairing(self):
+        source = (ROOT / "guest/runtime/asterion-runtime-init").read_text()
+        start = source.index('    if test "$status" = 0 && test "$d3d12_candidate" = 1; then')
+        end = source.index('    if test "$status" = 0 && test "$wine_vkd3d" = 1;', start)
+        script = 'status=0; d3d12_candidate=1; proton_log=$1\n' + source[start:end]
+        script += '\nexit "$status"\n'
+        native = '\n'.join(
+            '0024:trace:loaddll:build_module Loaded L"C:\\\\windows\\\\system32\\\\'
+            + dll + '.dll" at 00006FFFFB000000: native'
+            for dll in ("d3d12", "d3d12core", "dxgi")
+        ) + '\n'
+        cases = (
+            (native, True),
+            (native.replace('\\\\', '\\'), True),
+            (native.replace('dxgi.dll" at 00006FFFFB000000: native',
+                            'dxgi.dll" at 00006FFFFB000000: builtin'), False),
+            (native.replace('d3d12core.dll', 'other.dll'), False),
+            (native.replace('d3d12.dll', 'faked3d12.dll'), False),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "proton.log"
+            for content, accepted in cases:
+                with self.subTest(accepted=accepted, content=content):
+                    log.write_text(content)
+                    result = subprocess.run(
+                        ("/bin/sh", "-c", script, "observation-test", str(log)),
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 0 if accepted else 125)
+                    self.assertIn("ASTERION_VKD3D_CANDIDATE_LOADED:1" if accepted
+                                  else "ASTERION_VKD3D_CANDIDATE_NOT_OBSERVED", result.stdout)
+
     def test_vkd3d_candidate_selects_native_dxgi_and_explicit_vulkan_route(self):
         result = run_profile("moltenvk", "1")
         self.assertEqual(result.returncode, 0, result.stderr)
