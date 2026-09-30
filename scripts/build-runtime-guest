@@ -185,8 +185,8 @@ install_venus_guest() {
 install_zink_guest() {
     zink_runtime="$project_dir/build/runtime/zink-guest"
     (
-        cd "$zink_runtime"
-        shasum -a 256 -c artifacts.sha256 >/dev/null
+        cd "$zink_runtime/root"
+        shasum -a 256 -c ../artifacts.sha256 >/dev/null
     )
     test -f "$zink_runtime/build.lock" || {
         printf '%s\n' "Zink build identity is missing: $zink_runtime/build.lock" >&2
