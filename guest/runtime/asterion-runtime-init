@@ -627,8 +627,28 @@ if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
     if grep -qw asterion.vulkan_window_interactive=1 /proc/cmdline; then
         vulkan_window_frames=1200
     fi
+    vulkan_window_timeout_seconds=$(kernel_parameter asterion.vulkan_window_timeout_seconds || printf '%s' 30)
+    case "$vulkan_window_timeout_seconds" in
+        ''|*[!0-9]*)
+            echo "ASTERION_VULKAN_WINDOW_FAILED:invalid-timeout:$vulkan_window_timeout_seconds"
+            kill "$display_pid" 2>/dev/null || true
+            wait "$display_pid" 2>/dev/null || true
+            sync
+            /bin/busybox poweroff -f
+            exit 2
+            ;;
+    esac
+    if test "$vulkan_window_timeout_seconds" -lt 5 || test "$vulkan_window_timeout_seconds" -gt 600; then
+        echo "ASTERION_VULKAN_WINDOW_FAILED:invalid-timeout:$vulkan_window_timeout_seconds"
+        kill "$display_pid" 2>/dev/null || true
+        wait "$display_pid" 2>/dev/null || true
+        sync
+        /bin/busybox poweroff -f
+        exit 2
+    fi
     echo "ASTERION_VULKAN_WINDOW_FRAMES:$vulkan_window_frames"
-    if timeout -k 5 30 vkcube --wsi xcb --c "$vulkan_window_frames" --width 640 --height 360; then
+    echo "ASTERION_VULKAN_WINDOW_TIMEOUT_SECONDS:$vulkan_window_timeout_seconds"
+    if timeout -k 5 "$vulkan_window_timeout_seconds" vkcube --wsi xcb --c "$vulkan_window_frames" --width 640 --height 360; then
         status=0
         echo ASTERION_VULKAN_WINDOW_OK
     else
@@ -650,7 +670,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     proton=/opt/asterion/proton
     workload_dir=/opt/asterion/workloads
     d3d12_candidate=0
-    if grep -qw asterion.proton_d3d12smoke=1 /proc/cmdline; then
+    if grep -qw asterion.graphics_profile=vkd3d-moltenvk-candidate /proc/cmdline; then
         d3d12_candidate=1
     fi
     d3d11_driver="$proton/files/lib/wine/dxvk/aarch64-windows/d3d11.dll"
@@ -867,6 +887,22 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         export WINEDLLOVERRIDES='d3d12,d3d12core=n'
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
     fi
+    wine_vkd3d=0
+    case "$graphics_profile" in
+        wine-vkd3d-moltenvk|wine-vkd3d-kosmickrisp)
+            wine_vkd3d=1
+            wine_d3d12_root="$proton/files/lib/wine/aarch64-windows"
+            for component in d3d12.dll d3d12core.dll dxgi.dll; do
+                test -f "$wine_d3d12_root/$component" || {
+                    echo "$failure_marker:wine-vkd3d-missing:$component"
+                    sync
+                    /bin/busybox poweroff -f
+                    exit 1
+                }
+            done
+            echo ASTERION_WINE_VKD3D_SELECTED:built-in
+            ;;
+    esac
     if test "$graphics_profile" = wined3d-gl ||
        test "$graphics_profile" = wined3d-llvmpipe ||
        test "$graphics_profile" = wined3d-zink-kosmickrisp; then
@@ -912,13 +948,16 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     export DISPLAY=:99
     mkdir -p /tmp/.X11-unix
     chmod 1777 /tmp/.X11-unix
-    if grep -Eqw 'asterion\.proton_(window|window32|legacy_window|game)=1' /proc/cmdline; then
+    if grep -Eqw 'asterion\.proton_(d3d12smoke|window|window32|legacy_window|game)=1' /proc/cmdline; then
         display_log="$PROTON_LOG_DIR/xorg.log"
         prepare_desktop_devices
         if test "$graphics_profile" = wined3d-zink-kosmickrisp; then
             # Keep the desktop/Xorg path on the already-qualified VirGL lane.
             # The Wine process retains this profile's Zink/Venus environment,
             # so application GL is independent of the X server's glamor GL.
+            # Drop the pinned-Zink search paths so glamor loads the system
+            # virtio_gpu driver.
+            env -u LD_LIBRARY_PATH -u LIBGL_DRIVERS_PATH \
             MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu \
             GALLIUM_DRIVER=virgl \
             VK_DRIVER_FILES= \
@@ -1059,6 +1098,14 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             echo "ASTERION_PROTON_VKD3D_D3D12CORE_SHA256:$(sha256sum "$d3d12core_driver" | cut -d' ' -f1)"
             echo ASTERION_PROTON_VKD3D_ABI:arm64ec-chpe
             ;;
+        wine-vkd3d-moltenvk|wine-vkd3d-kosmickrisp)
+            wine_d3d12_root="$proton/files/lib/wine/aarch64-windows"
+            echo "ASTERION_PROTON_WINE_VKD3D_D3D12:$(file -b "$wine_d3d12_root/d3d12.dll")"
+            echo "ASTERION_PROTON_WINE_VKD3D_D3D12_SHA256:$(sha256sum "$wine_d3d12_root/d3d12.dll" | cut -d' ' -f1)"
+            echo "ASTERION_PROTON_WINE_VKD3D_D3D12CORE_SHA256:$(sha256sum "$wine_d3d12_root/d3d12core.dll" | cut -d' ' -f1)"
+            echo "ASTERION_PROTON_WINE_VKD3D_DXGI_SHA256:$(sha256sum "$wine_d3d12_root/dxgi.dll" | cut -d' ' -f1)"
+            echo ASTERION_PROTON_WINE_VKD3D_ABI:aarch64-wine-builtin
+            ;;
         dxmt)
             if test "$workload_abi" = i386; then
                 d3d11_driver=/opt/asterion/neptune/i386-windows/d3d11.dll
@@ -1119,6 +1166,12 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     case "$graphics_profile" in
         vkd3d-moltenvk-candidate)
             echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk
+            ;;
+        wine-vkd3d-moltenvk)
+            echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wine-vkd3d-venus-moltenvk
+            ;;
+        wine-vkd3d-kosmickrisp)
+            echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wine-vkd3d-venus-kosmickrisp
             ;;
         dxmt)
             if test "$workload_abi" = i386; then
@@ -1324,6 +1377,23 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             echo ASTERION_VKD3D_CANDIDATE_LOADED:1
         else
             echo ASTERION_VKD3D_CANDIDATE_NOT_OBSERVED
+            status=125
+        fi
+    fi
+    if test "$status" = 0 && test "$wine_vkd3d" = 1; then
+        if test -f "$proton_log" &&
+           grep -Eiq 'trace:loaddll:build_module Loaded .*d3d12\.dll".*: builtin$' "$proton_log" &&
+           grep -Eiq 'trace:loaddll:build_module Loaded .*dxgi\.dll".*: builtin$' "$proton_log" &&
+           grep -Eq '^vkd3d:[0-9a-f]+:(trace|warn|err):' "$proton_log"; then
+            echo ASTERION_WINE_VKD3D_LOADED:1
+            echo ASTERION_WINE_VKD3D_COMPONENTS:d3d12.dll,dxgi.dll
+            if grep -Eiq 'trace:loaddll:build_module Loaded .*d3d12core\.dll".*: builtin$' "$proton_log"; then
+                echo ASTERION_WINE_VKD3D_D3D12CORE_LOADED:1
+            else
+                echo ASTERION_WINE_VKD3D_D3D12CORE_UNUSED
+            fi
+        else
+            echo ASTERION_WINE_VKD3D_NOT_OBSERVED
             status=125
         fi
     fi

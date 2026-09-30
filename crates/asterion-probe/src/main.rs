@@ -110,6 +110,9 @@ fn verify_runtime_manifest_signature_with_trust(
 
 fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
     let standalone_fex = probe_standalone_fex();
+    let active_vulkan_lane = fs::read_to_string("/proc/cmdline")
+        .ok()
+        .and_then(|cmdline| kernel_parameter(&cmdline, "asterion.vulkan_lane").map(str::to_owned));
     let mut diagnostics = manifest
         .components
         .iter()
@@ -194,6 +197,7 @@ fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
                     probed.available = false;
                     probed.diagnostics.push(diagnostic.clone());
                 }
+                enforce_host_vulkan_lane(*backend, active_vulkan_lane.as_deref(), &mut probed);
                 probed
             } else {
                 probe_installed_backend(install, None)
@@ -225,6 +229,24 @@ fn probe_installed_backend(
     }
 }
 
+fn enforce_host_vulkan_lane(
+    backend: GraphicsBackend,
+    active_vulkan_lane: Option<&str>,
+    probed: &mut BackendCapabilities,
+) {
+    let Some(required_lane) = backend_host_vulkan_lane(backend) else {
+        return;
+    };
+    if active_vulkan_lane == Some(required_lane) {
+        return;
+    }
+    probed.available = false;
+    probed.diagnostics.push(format!(
+        "backend requires host Vulkan lane {required_lane}, boot selected {}",
+        active_vulkan_lane.unwrap_or("unreported")
+    ));
+}
+
 /// These lanes need a guest-visible Vulkan feature/extension probe. The probe
 /// still does not infer that a host ICD was selected: that comes from the
 /// launch record and the backend's verified artifacts.
@@ -237,6 +259,26 @@ fn backend_uses_vulkan(backend: GraphicsBackend) -> bool {
             | GraphicsBackend::ZinkVenusKosmicKrisp
             | GraphicsBackend::Lavapipe
     )
+}
+
+fn backend_host_vulkan_lane(backend: GraphicsBackend) -> Option<&'static str> {
+    match backend {
+        GraphicsBackend::VenusMoltenVk | GraphicsBackend::ZinkVenusMoltenVk => Some("moltenvk"),
+        GraphicsBackend::VenusKosmicKrisp | GraphicsBackend::ZinkVenusKosmicKrisp => {
+            Some("kosmickrisp")
+        }
+        GraphicsBackend::NeptuneDxmt
+        | GraphicsBackend::VirglAngle
+        | GraphicsBackend::LlvmPipe
+        | GraphicsBackend::Lavapipe => None,
+    }
+}
+
+fn kernel_parameter<'a>(cmdline: &'a str, name: &str) -> Option<&'a str> {
+    cmdline.split_ascii_whitespace().find_map(|parameter| {
+        let (key, value) = parameter.split_once('=')?;
+        (key == name).then_some(value)
+    })
 }
 
 fn is_cpu_vulkan_device(capabilities: &VulkanCapabilities) -> bool {
@@ -712,6 +754,30 @@ mod tests {
         assert!(!backend_uses_vulkan(GraphicsBackend::VirglAngle));
         assert!(!backend_uses_vulkan(GraphicsBackend::LlvmPipe));
         assert!(!backend_uses_vulkan(GraphicsBackend::NeptuneDxmt));
+    }
+
+    #[test]
+    fn maps_host_specific_vulkan_backends_to_the_boot_lane() {
+        assert_eq!(
+            backend_host_vulkan_lane(GraphicsBackend::VenusMoltenVk),
+            Some("moltenvk")
+        );
+        assert_eq!(
+            backend_host_vulkan_lane(GraphicsBackend::ZinkVenusKosmicKrisp),
+            Some("kosmickrisp")
+        );
+        assert_eq!(backend_host_vulkan_lane(GraphicsBackend::Lavapipe), None);
+    }
+
+    #[test]
+    fn extracts_exact_kernel_parameter_without_prefix_matches() {
+        let cmdline =
+            "root=/dev/vda asterion.vulkan_lane=kosmickrisp asterion.vulkan_lane_old=moltenvk";
+        assert_eq!(
+            kernel_parameter(cmdline, "asterion.vulkan_lane"),
+            Some("kosmickrisp")
+        );
+        assert_eq!(kernel_parameter(cmdline, "asterion.missing"), None);
     }
 
     #[test]

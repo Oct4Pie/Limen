@@ -64,12 +64,16 @@ docker run --rm --read-only --platform linux/arm64 --entrypoint sh \
     '
 
 install -d "$root/opt/asterion/zink/bin" \
-    "$root/opt/asterion/zink/lib/aarch64-linux-gnu" \
+    "$root/opt/asterion/zink/lib/aarch64-linux-gnu/dri" \
     "$root/opt/asterion/zink/share"
 install -m 0755 "$build_dir/src/glx/libGL.so.1.2.0" \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1"
 install -m 0755 "$build_dir/src/gallium/targets/dri/libgallium-26.1.2.so" \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.1.2.so"
+install -m 0755 "$build_dir/src/gallium/targets/dril/libdril_dri.so" \
+    "$root/opt/asterion/zink/lib/aarch64-linux-gnu/dri/libdril_dri.so"
+ln -s libdril_dri.so \
+    "$root/opt/asterion/zink/lib/aarch64-linux-gnu/dri/zink_dri.so"
 install -m 0755 \
     "$build_dir/src/gallium/drivers/zink/check_requirements/zink_check_requirements" \
     "$root/opt/asterion/zink/bin/zink_check_requirements"
@@ -117,5 +121,9 @@ EOF
     cd "$root"
     find opt/asterion/zink -type f -print0 | LC_ALL=C sort -z \
         | xargs -0 shasum -a 256
+    # Record the loader alias explicitly. `find -type f` deliberately omits
+    # symlinks, while sha256 verification follows this one and therefore also
+    # proves that the expected pinned entry point exists.
+    shasum -a 256 opt/asterion/zink/lib/aarch64-linux-gnu/dri/zink_dri.so
 ) > "$runtime_dir/artifacts.sha256"
 shasum -a 256 "$runtime_dir/build.lock" "$runtime_dir/artifacts.sha256"

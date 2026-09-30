@@ -57,6 +57,21 @@ PY
     echo "ASTERION_DXMT_PREFIX_READY:$prefix_marker"
 }
 
+asterion_select_zink() {
+    zink_root=/opt/asterion/zink
+    test -r "$zink_root/artifacts.sha256" &&
+        (cd / && sha256sum -c "$zink_root/artifacts.sha256") || {
+        echo "ASTERION_GRAPHICS_PROFILE_REJECTED:$ASTERION_GRAPHICS_PROFILE:zink-artifact-provenance" >&2
+        return 2
+    }
+    export LD_LIBRARY_PATH="$zink_root/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LIBGL_DRIVERS_PATH="$zink_root/lib/aarch64-linux-gnu/dri"
+    export MESA_LOADER_DRIVER_OVERRIDE=zink
+    export GALLIUM_DRIVER=zink
+    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+    echo "ASTERION_ZINK_COMPONENT:$zink_root"
+}
+
 case "$ASTERION_GRAPHICS_PROFILE" in
     dxmt)
         # Prepare the prefix without Proton copying DXVK. The caller then
@@ -87,6 +102,26 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
         export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
+        ;;
+    wine-vkd3d-moltenvk)
+        if test "$ASTERION_VULKAN_LANE" != moltenvk ||
+           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-moltenvk:vulkan-lane-unqualified' >&2
+            return 2
+        fi
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        export WINEDLLOVERRIDES='d3d12,d3d12core,dxgi=b'
+        export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
+        ;;
+    wine-vkd3d-kosmickrisp)
+        if test "$ASTERION_VULKAN_LANE" != kosmickrisp ||
+           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-kosmickrisp:vulkan-lane-unqualified' >&2
+            return 2
+        fi
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        export WINEDLLOVERRIDES='d3d12,d3d12core,dxgi=b'
+        export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
     vkd3d-moltenvk-candidate)
         # Developer-only D3D12 qualification path. The runtime installs the
@@ -120,19 +155,6 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         ASTERION_XORG_CONFIG=/etc/asterion/xorg/software.conf
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
-    wined3d-zink-kosmickrisp)
-        if test "$ASTERION_VULKAN_LANE" != kosmickrisp ||
-           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:wined3d-zink-kosmickrisp:vulkan-lane-unqualified' >&2
-            return 2
-        fi
-        export PROTON_USE_WINED3D=1
-        export WINEDLLOVERRIDES='d3d8,d3d9,d3d10,d3d10_1,d3d10core,d3d11,dxgi,wined3d=b'
-        export MESA_LOADER_DRIVER_OVERRIDE=zink
-        export GALLIUM_DRIVER=zink
-        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
-        export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
-        ;;
     opengl-virgl)
         export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
         export GALLIUM_DRIVER=virgl
@@ -152,19 +174,20 @@ case "$ASTERION_GRAPHICS_PROFILE" in
             echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:opengl-zink-moltenvk:vulkan-lane-unqualified' >&2
             return 2
         fi
-        export MESA_LOADER_DRIVER_OVERRIDE=zink
-        export GALLIUM_DRIVER=zink
-        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        asterion_select_zink || return $?
         ;;
-    opengl-zink-kosmickrisp)
+    opengl-zink-kosmickrisp|wined3d-zink-kosmickrisp)
         if test "$ASTERION_VULKAN_LANE" != kosmickrisp ||
            test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:opengl-zink-kosmickrisp:vulkan-lane-unqualified' >&2
+            echo "ASTERION_GRAPHICS_PROFILE_REJECTED:$ASTERION_GRAPHICS_PROFILE:vulkan-lane-unqualified" >&2
             return 2
         fi
-        export MESA_LOADER_DRIVER_OVERRIDE=zink
-        export GALLIUM_DRIVER=zink
-        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        asterion_select_zink || return $?
+        if test "$ASTERION_GRAPHICS_PROFILE" = wined3d-zink-kosmickrisp; then
+            export PROTON_USE_WINED3D=1
+            export WINEDLLOVERRIDES='d3d8,d3d9,d3d10,d3d10_1,d3d10core,d3d11,dxgi,wined3d=b'
+            export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
+        fi
         ;;
     *)
         echo "ASTERION_GRAPHICS_PROFILE_REJECTED:$ASTERION_GRAPHICS_PROFILE:unknown-profile" >&2

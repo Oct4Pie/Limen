@@ -870,16 +870,16 @@ mod tests {
     #[test]
     fn picker_selects_only_catalogue_stacks() {
         let (mut model, _root) = model();
-        assert_eq!(model.graphics_stack_labels().len(), 6);
-        model.select_graphics_stack(2).unwrap();
-        assert_eq!(model.selected_graphics_stack().unwrap().id, "dxmt");
+        assert_eq!(model.graphics_stack_labels().len(), 9);
         model.select_graphics_stack(4).unwrap();
+        assert_eq!(model.selected_graphics_stack().unwrap().id, "dxmt");
+        model.select_graphics_stack(7).unwrap();
         assert_eq!(
             model.selected_graphics_stack().unwrap().id,
             "wined3d-llvmpipe"
         );
         assert!(model.selected_drawable_depth_index().is_err());
-        assert!(model.select_graphics_stack(6).is_err());
+        assert!(model.select_graphics_stack(9).is_err());
     }
 
     #[test]

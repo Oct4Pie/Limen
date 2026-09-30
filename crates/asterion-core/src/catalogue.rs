@@ -395,7 +395,18 @@ mod tests {
     fn parses_the_shared_user_facing_catalogue() {
         let catalogue = GraphicsCatalogue::from_toml(CATALOGUE).unwrap();
         assert_eq!(catalogue.default_stack, "dxvk-moltenvk");
-        assert_eq!(catalogue.stacks.len(), 6);
+        assert_eq!(catalogue.stacks.len(), 9);
+        assert!(catalogue.stacks.iter().any(|stack| {
+            stack.id == "wine-vkd3d-kosmickrisp"
+                && stack.translator == ApiTranslator::WineVkd3d
+                && stack.status == GraphicsStackStatus::Experimental
+        }));
+        assert!(
+            catalogue
+                .stacks
+                .iter()
+                .any(|stack| stack.id == "wined3d-zink-kosmickrisp")
+        );
         assert!(
             catalogue
                 .stacks
@@ -488,9 +499,14 @@ mod tests {
         };
         let report = catalogue.availability(&capabilities);
         assert!(report.stacks[0].selectable);
-        assert!(!report.stacks[2].selectable);
+        let unreported = report
+            .stacks
+            .iter()
+            .find(|stack| stack.id == "dxmt")
+            .unwrap();
+        assert!(!unreported.selectable);
         assert_eq!(
-            report.stacks[2].reasons,
+            unreported.reasons,
             ["backend was not reported by the capability probe"]
         );
     }

@@ -8,10 +8,12 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILE_ENV = ROOT / "guest/runtime/graphics-profile-env"
 
 
-def run_profile(lane: str, qualified: str) -> subprocess.CompletedProcess[str]:
+def run_profile(
+    lane: str, qualified: str, profile: str = "vkd3d-moltenvk-candidate"
+) -> subprocess.CompletedProcess[str]:
     script = f"""
 set -eu
-ASTERION_GRAPHICS_PROFILE=vkd3d-moltenvk-candidate
+ASTERION_GRAPHICS_PROFILE={profile}
 ASTERION_VULKAN_LANE={lane}
 ASTERION_VULKAN_LANE_QUALIFIED={qualified}
 export ASTERION_GRAPHICS_PROFILE ASTERION_VULKAN_LANE ASTERION_VULKAN_LANE_QUALIFIED
@@ -50,6 +52,22 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
     def test_vkd3d_candidate_rejects_other_driver_lane(self):
         result = run_profile("kosmickrisp", "1")
         self.assertNotEqual(result.returncode, 0)
+
+    def test_wine_vkd3d_uses_builtin_dlls_on_matching_lane(self):
+        result = run_profile("kosmickrisp", "1", "wine-vkd3d-kosmickrisp")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=b", result.stdout)
+        self.assertIn(
+            "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json", result.stdout
+        )
+
+    def test_wine_vkd3d_rejects_mismatched_lane(self):
+        result = run_profile("moltenvk", "1", "wine-vkd3d-kosmickrisp")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "ASTERION_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-kosmickrisp:vulkan-lane-unqualified",
+            result.stderr,
+        )
 
 
 if __name__ == "__main__":

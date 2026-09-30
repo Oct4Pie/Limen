@@ -109,6 +109,7 @@ test "$fex_description" = "$fex_expected_description" || {
 }
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
 fex_revision=$(git -C "$source_dir/FEX" rev-parse HEAD)
+wine_revision=$(git -C "$source_dir/wine" rev-parse HEAD)
 
 modified=$(git -C "$source_dir" status --short --untracked-files=no --ignore-submodules=none)
 test -z "$modified" || {
@@ -132,6 +133,7 @@ runtime_lock_matches() {
         grep -Fqx "build_name=$build_name" "$lock" &&
         grep -Fqx "fex_description=$fex_description" "$lock" &&
         grep -Fqx "fex_revision=$fex_revision" "$lock" &&
+        grep -Fqx "wine_revision=$wine_revision" "$lock" &&
         grep -Fqx "fex_effective_tso_patch_sha256=$fex_tso_patch_sha256" "$lock" &&
         grep -Fqx "wine_mono_sha256=$wine_mono_sha256" "$lock" &&
         grep -Fqx "offline_patch_sha256=$offline_patch_sha256" "$lock" &&
@@ -339,6 +341,9 @@ if test "$fex_only" = 1; then
             "$output_dir/files/lib/wine/aarch64-unix/libwow64fex.so" \
             "$output_dir/files/lib/wine/aarch64-windows/libarm64ecfex.dll" \
             "$output_dir/files/lib/wine/aarch64-windows/libwow64fex.dll" \
+            "$output_dir/files/lib/wine/aarch64-windows/d3d12.dll" \
+            "$output_dir/files/lib/wine/aarch64-windows/d3d12core.dll" \
+            "$output_dir/files/lib/wine/aarch64-windows/dxgi.dll" \
             "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll" \
             "$output_dir/files/lib/wine/dxvk/aarch64-windows/dxgi.dll"
     } >"$output_dir/artifacts.lock"
@@ -394,6 +399,26 @@ for artifact in "$vkd3d_d3d12" "$vkd3d_d3d12core"; do
 done
 vkd3d_d3d12_description=$(file -b "$vkd3d_d3d12")
 vkd3d_d3d12core_description=$(file -b "$vkd3d_d3d12core")
+wine_d3d12_dir="$output_dir/files/lib/wine/aarch64-windows"
+wine_d3d12="$wine_d3d12_dir/d3d12.dll"
+wine_d3d12core="$wine_d3d12_dir/d3d12core.dll"
+wine_dxgi="$wine_d3d12_dir/dxgi.dll"
+for artifact in "$wine_d3d12" "$wine_d3d12core" "$wine_dxgi"; do
+    test -f "$artifact" || {
+        printf '%s\n' "missing Wine built-in D3D12 artifact: $artifact" >&2
+        exit 1
+    }
+    case "$(file -b "$artifact")" in
+        *PE32+*Aarch64*|*PE32+*ARM64*) ;;
+        *)
+            printf '%s\n' "Wine built-in D3D12 artifact is not AArch64 PE: $artifact" >&2
+            exit 1
+            ;;
+    esac
+done
+wine_d3d12_description=$(file -b "$wine_d3d12")
+wine_d3d12core_description=$(file -b "$wine_d3d12core")
+wine_dxgi_description=$(file -b "$wine_dxgi")
 case "$wine_description" in
     *ELF*64-bit*AArch64*|*ELF*64-bit*ARM*aarch64*) ;;
     *)
@@ -429,6 +454,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'target_arch=arm64\n'
     printf 'fex_description=%s\n' "$fex_description"
     printf 'fex_revision=%s\n' "$fex_revision"
+    printf 'wine_revision=%s\n' "$wine_revision"
     printf 'fex_effective_tso_patch_sha256=%s\n' "$fex_tso_patch_sha256"
     printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
     printf 'offline_patch_sha256=%s\n' "$offline_patch_sha256"
@@ -441,6 +467,11 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'vkd3d_d3d12=%s\n' "$vkd3d_d3d12_description"
     printf 'vkd3d_d3d12core=%s\n' "$vkd3d_d3d12core_description"
     printf 'vkd3d_abi=arm64ec-chpe\n'
+    printf 'wine_vkd3d_version=2.1\n'
+    printf 'wine_d3d12=%s\n' "$wine_d3d12_description"
+    printf 'wine_d3d12core=%s\n' "$wine_d3d12core_description"
+    printf 'wine_dxgi=%s\n' "$wine_dxgi_description"
+    printf 'wine_vkd3d_abi=aarch64-wine-builtin\n'
 } >"$output_dir/build.lock"
 
 {
@@ -454,6 +485,9 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
         "$output_dir/files/lib/wine/aarch64-unix/libwow64fex.so" \
         "$output_dir/files/lib/wine/aarch64-windows/libarm64ecfex.dll" \
         "$output_dir/files/lib/wine/aarch64-windows/libwow64fex.dll" \
+        "$wine_d3d12" \
+        "$wine_d3d12core" \
+        "$wine_dxgi" \
         "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll" \
         "$output_dir/files/lib/wine/dxvk/aarch64-windows/dxgi.dll" \
         "$vkd3d_d3d12" \

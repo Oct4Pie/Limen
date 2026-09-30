@@ -522,6 +522,66 @@ backend_features = ["vulkan", "virtio-gpu"]
 maxPushConstantsSize = 256
 
 [[stacks]]
+id = "wine-vkd3d-moltenvk"
+label = "Wine vkd3d FL 11_x / Venus / MoltenVK"
+description = "Proton ARM64 + Wine built-in vkd3d experimental FL 11_x path -> Venus -> patched MoltenVK -> Metal"
+status = "experimental"
+backend = "venus-molten-vk"
+translator = "wine-vkd3d"
+translator_label = "Wine built-in vkd3d (experimental FL 11_x)"
+transport = "venus"
+transport_label = "Venus"
+host_target = "moltenvk"
+host_driver = "patched MoltenVK"
+graphics_profile = "wine-vkd3d-moltenvk"
+host_vulkan_lane = "moltenvk"
+launcher_contract = "proton-graphics-v1"
+options = ["drawable-count", "graphics-debug"]
+
+[stacks.requirements]
+api_families = ["d3d12"]
+main_bitness = ["x86-64"]
+helper_bitness = ["x86", "x86-64"]
+installer_bitness = ["x86", "x86-64"]
+minimum_vulkan_api = "1.0"
+vulkan_extensions = [
+  "VK_KHR_maintenance1",
+  "VK_KHR_maintenance2",
+  "VK_KHR_shader_draw_parameters",
+]
+backend_features = ["vulkan", "virtio-gpu"]
+
+[[stacks]]
+id = "wine-vkd3d-kosmickrisp"
+label = "Wine vkd3d FL 11_x / Venus / KosmicKrisp"
+description = "Proton ARM64 + Wine built-in vkd3d experimental FL 11_x path -> Venus -> KosmicKrisp -> Metal"
+status = "experimental"
+backend = "venus-kosmickrisp"
+translator = "wine-vkd3d"
+translator_label = "Wine built-in vkd3d (experimental FL 11_x)"
+transport = "venus"
+transport_label = "Venus"
+host_target = "kosmickrisp"
+host_driver = "KosmicKrisp"
+graphics_profile = "wine-vkd3d-kosmickrisp"
+host_vulkan_lane = "kosmickrisp"
+launcher_contract = "proton-graphics-v1"
+options = ["drawable-count", "graphics-debug"]
+
+[stacks.requirements]
+api_families = ["d3d12"]
+main_bitness = ["x86-64"]
+helper_bitness = ["x86", "x86-64"]
+installer_bitness = ["x86", "x86-64"]
+minimum_vulkan_api = "1.0"
+vulkan_extensions = [
+  "VK_KHR_maintenance1",
+  "VK_KHR_maintenance2",
+  "VK_KHR_shader_draw_parameters",
+]
+backend_features = ["vulkan", "virtio-gpu"]
+
+[[stacks]]
 id = "dxmt"
 label = "Neptune / DXMT"
 description = "Proton ARM64 + ARM64EC Neptune/DXMT -> Metal"
@@ -570,6 +630,31 @@ main_bitness = ["x86", "x86-64"]
 helper_bitness = ["x86", "x86-64"]
 installer_bitness = ["x86", "x86-64"]
 backend_features = ["opengl", "virgl"]
+
+[[stacks]]
+id = "wined3d-zink-kosmickrisp"
+label = "WineD3D / pinned Zink / KosmicKrisp"
+description = "Experimental WineD3D -> source-pinned Zink -> Venus -> KosmicKrisp -> Metal. The desktop X server stays on VirGL; only Wine uses Zink."
+status = "experimental"
+backend = "zink-venus-kosmickrisp"
+translator = "wined3d"
+translator_label = "WineD3D over source-pinned Zink"
+transport = "venus"
+transport_label = "Zink over Venus"
+host_target = "kosmickrisp"
+host_driver = "KosmicKrisp"
+graphics_profile = "wined3d-zink-kosmickrisp"
+host_vulkan_lane = "kosmickrisp"
+launcher_contract = "proton-graphics-v1"
+options = ["drawable-count", "graphics-debug"]
+
+[stacks.requirements]
+api_families = ["d3d8", "d3d9", "d3d10", "d3d11"]
+main_bitness = ["x86", "x86-64"]
+helper_bitness = ["x86", "x86-64"]
+installer_bitness = ["x86", "x86-64"]
+minimum_vulkan_api = "1.0"
+backend_features = ["opengl", "vulkan", "virtio-gpu"]
 
 [[stacks]]
 id = "wined3d-llvmpipe"

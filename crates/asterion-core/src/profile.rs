@@ -48,6 +48,8 @@ pub enum ApiTranslator {
     Dxvk,
     #[serde(rename = "vkd3d-proton")]
     Vkd3dProton,
+    #[serde(rename = "wine-vkd3d")]
+    WineVkd3d,
     #[serde(rename = "wined3d")]
     WineD3d,
     NativeVulkan,
@@ -61,6 +63,7 @@ impl std::fmt::Display for ApiTranslator {
             Self::Dxmt => formatter.write_str("dxmt"),
             Self::Dxvk => formatter.write_str("dxvk"),
             Self::Vkd3dProton => formatter.write_str("vkd3d-proton"),
+            Self::WineVkd3d => formatter.write_str("wine-vkd3d"),
             Self::WineD3d => formatter.write_str("wined3d"),
             Self::NativeVulkan => formatter.write_str("native-vulkan"),
             Self::NativeOpenGl => formatter.write_str("native-opengl"),

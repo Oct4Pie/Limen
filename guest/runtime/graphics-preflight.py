@@ -18,6 +18,7 @@ import sys
 
 
 DRI_DIRECTORY = pathlib.Path("/usr/lib/aarch64-linux-gnu/dri")
+PINNED_ZINK_DRI_DIRECTORY = pathlib.Path("/opt/asterion/zink/lib/aarch64-linux-gnu/dri")
 VIRTIO_ICD = pathlib.Path("/usr/share/vulkan/icd.d/virtio_icd.json")
 LAVAPIPE_ICD = pathlib.Path("/usr/share/vulkan/icd.d/lvp_icd.json")
 WINE_D3D = "/opt/asterion/proton/files/lib/wine/*-windows/wined3d.dll"
@@ -31,6 +32,7 @@ PROFILE_REQUIREMENTS = {
     "vulkan-software": ("lvp_icd.json",),
     "opengl-zink-moltenvk": ("zink_dri.so", "virtio_icd.json"),
     "opengl-zink-kosmickrisp": ("zink_dri.so", "virtio_icd.json"),
+    "wined3d-zink-kosmickrisp": ("zink_dri.so", "virtio_icd.json", "wined3d.dll"),
 }
 
 
@@ -50,6 +52,9 @@ def require_static(profile: str, qualified_lane: str | None) -> None:
                 missing.append(requirement)
         elif requirement == "virtio_icd.json":
             if not VIRTIO_ICD.is_file():
+                missing.append(requirement)
+        elif requirement == "zink_dri.so":
+            if not (PINNED_ZINK_DRI_DIRECTORY / requirement).is_file():
                 missing.append(requirement)
         elif not (DRI_DIRECTORY / requirement).is_file():
             missing.append(requirement)

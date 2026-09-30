@@ -79,14 +79,15 @@ test -x "$e2fs_prefix/sbin/mke2fs" || {
 "$project_dir/scripts/build-neptune-guest"
 ASTERION_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest"
 "$project_dir/scripts/build-d3d11-smoke"
+"$project_dir/scripts/build-d3d12-smoke"
 "$project_dir/scripts/build-device-smoke"
 "$project_dir/scripts/build-legacy-compat"
 "$project_dir/scripts/build-proton-guest"
 "$project_dir/scripts/build-dxvk-compat"
+"$project_dir/scripts/build-zink-guest"
 "$project_dir/scripts/stage-steam-arm64"
 "$project_dir/scripts/build-guest-control"
 if test "$runtime_variant" = vkd3d-3.0.1; then
-    "$project_dir/scripts/build-d3d12-smoke"
     "$project_dir/scripts/build-vkd3d-proton-candidate"
 fi
 
@@ -181,6 +182,26 @@ install_venus_guest() {
     )
 }
 
+install_zink_guest() {
+    zink_runtime="$project_dir/build/runtime/zink-guest"
+    (
+        cd "$zink_runtime"
+        shasum -a 256 -c artifacts.sha256 >/dev/null
+    )
+    test -f "$zink_runtime/build.lock" || {
+        printf '%s\n' "Zink build identity is missing: $zink_runtime/build.lock" >&2
+        exit 1
+    }
+    install -d "$stage/opt/asterion/zink"
+    cp -a "$zink_runtime/root/opt/asterion/zink/." "$stage/opt/asterion/zink/"
+    install -m 0644 "$zink_runtime/build.lock" "$stage/opt/asterion/zink/build.lock"
+    install -m 0644 "$zink_runtime/artifacts.sha256" "$stage/opt/asterion/zink/artifacts.sha256"
+    (
+        cd "$stage"
+        sha256sum -c opt/asterion/zink/artifacts.sha256 >/dev/null
+    )
+}
+
 install_steam_client() {
     # New personal environments already contain the complete pinned ARM64
     # client in the desktop user's mutable Steam location. Do not make the
@@ -246,6 +267,7 @@ install -d "$stage/opt/asterion/x86-rootfs"
 tar -xf "$x86_tar" -C "$stage/opt/asterion/x86-rootfs"
 cp -a "$project_dir/build/runtime/fex/root/." "$stage/"
 install_venus_guest
+install_zink_guest
 install_steam_client
 
 # Debian's wine64 loader resolves PE DLLs through WINEDLLPATH, but prefix
@@ -311,6 +333,11 @@ proton_revision=$(sed -n 's/^proton_revision=//p' "$proton_build_lock")
 proton_fex_version=$(sed -n 's/^fex_description=//p' "$proton_build_lock")
 proton_fex_revision=$(sed -n 's/^fex_revision=//p' "$proton_build_lock")
 vkd3d_revision=$(sed -n 's/^vkd3d_revision=//p' "$proton_build_lock")
+wine_revision=$(awk '$2 == "wine" { print $1; exit }' \
+    "$stage/opt/asterion/proton/submodules.lock" | sed 's/^-//')
+zink_build_lock="$stage/opt/asterion/zink/build.lock"
+zink_revision=$(sed -n 's/^mesa_revision=//p' "$zink_build_lock")
+zink_version=$(sed -n 's/^mesa_version=//p' "$zink_build_lock")
 if test -z "$proton_fex_revision"; then
     proton_fex_revision=$(awk '$2 == "FEX" { print $1; exit }' \
         "$stage/opt/asterion/proton/submodules.lock")
@@ -321,7 +348,8 @@ if test -z "$vkd3d_revision"; then
 fi
 test -n "$proton_version" && test -n "$proton_revision" && \
     test -n "$proton_fex_version" && test -n "$proton_fex_revision" && \
-    test -n "$vkd3d_revision" || {
+    test -n "$vkd3d_revision" && test -n "$wine_revision" && \
+    test -n "$zink_revision" && test -n "$zink_version" || {
     printf '%s\n' 'Proton build metadata is incomplete; rebuild the pinned Proton runtime' >&2
     exit 1
 }
@@ -427,6 +455,21 @@ write_runtime_manifest() {
         'https://github.com/HansKristian-Work/vkd3d-proton' "$vkd3d_revision" \
         /opt/asterion/proton/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12.dll \
         /opt/asterion/proton/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll
+    write_component wine-vkd3d 2.1 \
+        'https://gitlab.winehq.org/wine/wine' "$wine_revision" \
+        /opt/asterion/proton/files/lib/wine/aarch64-windows/d3d12.dll \
+        /opt/asterion/proton/files/lib/wine/aarch64-windows/d3d12core.dll \
+        /opt/asterion/proton/files/lib/wine/aarch64-windows/dxgi.dll
+    write_component zink "$zink_version" \
+        'https://gitlab.freedesktop.org/mesa/mesa' "$zink_revision" \
+        /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
+        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.1.2.so \
+        /opt/asterion/zink/lib/aarch64-linux-gnu/dri/libdril_dri.so \
+        /opt/asterion/zink/lib/aarch64-linux-gnu/dri/zink_dri.so \
+        /opt/asterion/zink/bin/zink_check_requirements \
+        /opt/asterion/zink/share/VP_ZINK_requirements.json \
+        /opt/asterion/zink/build.lock \
+        /opt/asterion/zink/artifacts.sha256
     write_component neptune 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         'https://gitlab.freedesktop.org/mesa/mesa' 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         /opt/asterion/neptune/aarch64-windows/d3d11.dll \
@@ -493,9 +536,25 @@ write_runtime_manifest() {
         /opt/asterion/neptune/aarch64-windows/nptunix.dll \
         /opt/asterion/neptune/aarch64-unix/nptunix.so
     write_backend venus-molten-vk "$venus_revision" \
-        '["dxvk", "vkd3d-proton", "native-vulkan"]' '["vulkan", "virtio-gpu"]' \
+        '["dxvk", "vkd3d-proton", "wine-vkd3d", "native-vulkan"]' '["vulkan", "virtio-gpu"]' \
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json
+    write_backend venus-kosmickrisp "$venus_revision" \
+        '["dxvk", "wine-vkd3d", "native-vulkan"]' '["vulkan", "virtio-gpu"]' \
+        /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
+        /usr/share/vulkan/icd.d/virtio_icd.json
+    write_backend zink-venus-molten-vk "$zink_revision" \
+        '["wined3d", "native-opengl"]' '["opengl", "vulkan", "virtio-gpu"]' \
+        /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
+        /usr/share/vulkan/icd.d/virtio_icd.json \
+        /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
+        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.1.2.so
+    write_backend zink-venus-kosmickrisp "$zink_revision" \
+        '["wined3d", "native-opengl"]' '["opengl", "vulkan", "virtio-gpu"]' \
+        /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
+        /usr/share/vulkan/icd.d/virtio_icd.json \
+        /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
+        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.1.2.so
     write_backend virgl-angle "$project_revision" \
         '["wined3d", "native-opengl"]' '["opengl", "virgl"]' \
         /usr/lib/aarch64-linux-gnu/dri/virtio_gpu_dri.so
@@ -711,12 +770,12 @@ done
 for exe in d3d11-smoke.exe d3d11-loop.exe d3d11-window.exe; do
     install -m 0755 "$project_dir/build/runtime/d3d11-smoke/$exe" "$stage/opt/asterion/dxvk-compat/$exe"
 done
+install -m 0755 "$project_dir/build/runtime/d3d12-smoke/d3d12-smoke.exe" \
+    "$stage/opt/asterion/workloads/d3d12-smoke.exe"
 if test "$runtime_variant" = vkd3d-3.0.1; then
     candidate="$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec"
     install -d "$stage/opt/asterion/vkd3d-candidate"
     cp -a "$candidate/." "$stage/opt/asterion/vkd3d-candidate/"
-    install -m 0755 "$project_dir/build/runtime/d3d12-smoke/d3d12-smoke.exe" \
-        "$stage/opt/asterion/workloads/d3d12-smoke.exe"
 fi
 install -m 0755 "$project_dir/build/runtime/device-smoke/input-smoke" \
     "$stage/opt/asterion/input-smoke"
@@ -788,6 +847,8 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/build/runtime/d3d11-smoke/d3d9-smoke-i386.exe" \
         "$project_dir/build/runtime/d3d11-smoke/d3d11-loop.exe" \
         "$project_dir/build/runtime/d3d11-smoke/ordering-smoke.exe" \
+        "$project_dir/build/runtime/d3d12-smoke/d3d12-smoke.exe" \
+        "$project_dir/build/runtime/d3d12-smoke/build.lock" \
         "$project_dir/build/runtime/legacy-compat/legacy-helper-i386.exe" \
         "$project_dir/build/runtime/legacy-compat/d3d8-window-i386.exe" \
         "$project_dir/build/runtime/legacy-compat/d3d8-window-x86_64.exe" \
@@ -809,8 +870,6 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     if test "$runtime_variant" = vkd3d-3.0.1; then
         printf 'vkd3d_candidate_runtime:\n'
         shasum -a 256 \
-            "$project_dir/build/runtime/d3d12-smoke/d3d12-smoke.exe" \
-            "$project_dir/build/runtime/d3d12-smoke/build.lock" \
             "$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec/build.lock" \
             "$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec/artifacts.sha256" \
             "$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec/VP_D3D12_VKD3D_PROTON_profile.json" \

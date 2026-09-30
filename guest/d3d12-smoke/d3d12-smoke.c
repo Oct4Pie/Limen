@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 
 #include <d3d12.h>
+#include <dxgi1_4.h>
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,6 +28,12 @@ static void release_unknown(IUnknown **object)
         IUnknown_Release(*object);
         *object = NULL;
     }
+}
+
+static LRESULT CALLBACK smoke_window_proc(HWND window, UINT message,
+                                          WPARAM wparam, LPARAM lparam)
+{
+    return DefWindowProcW(window, message, wparam, lparam);
 }
 
 static HRESULT create_buffer(ID3D12Device *device, D3D12_HEAP_TYPE heap_type,
@@ -107,7 +114,18 @@ int main(void)
     ID3D12Resource *gpu = NULL;
     ID3D12Resource *readback = NULL;
     ID3D12Fence *fence = NULL;
+    IDXGIFactory4 *factory = NULL;
+    IDXGISwapChain1 *swapchain = NULL;
     HANDLE fence_event = NULL;
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    HWND window = NULL;
+    const wchar_t window_class_name[] = L"LimenD3D12SmokeWindow";
+    WNDCLASSW window_class = {
+        .lpfnWndProc = smoke_window_proc,
+        .hInstance = instance,
+        .lpszClassName = window_class_name,
+    };
+    ATOM window_class_atom = 0;
     D3D12_COMMAND_QUEUE_DESC queue_desc = {
         .Type = D3D12_COMMAND_LIST_TYPE_DIRECT,
         .Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
@@ -120,6 +138,19 @@ int main(void)
     D3D12_RESOURCE_BARRIER barrier = {
         .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
         .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE,
+    };
+    DXGI_SWAP_CHAIN_DESC1 swapchain_desc = {
+        .Width = 64,
+        .Height = 64,
+        .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+        .Stereo = FALSE,
+        .SampleDesc = { .Count = 1, .Quality = 0 },
+        .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        .BufferCount = 2,
+        .Scaling = DXGI_SCALING_STRETCH,
+        .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        .AlphaMode = DXGI_ALPHA_MODE_IGNORE,
+        .Flags = 0,
     };
     ID3D12CommandList *command_lists[1];
     uint8_t *mapped = NULL;
@@ -151,6 +182,34 @@ int main(void)
     result = ID3D12Device_CreateCommandQueue(
         device, &queue_desc, &IID_ID3D12CommandQueue, (void **)&queue);
     if (failed("CreateCommandQueue", result))
+        goto out;
+
+    window_class_atom = RegisterClassW(&window_class);
+    if (!window_class_atom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        fprintf(stderr, "RegisterClassW failed: %lu\n", GetLastError());
+        goto out;
+    }
+    window = CreateWindowExW(
+        0, window_class_name, L"Limen D3D12 present smoke",
+        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 128, 128,
+        NULL, NULL, instance, NULL);
+    if (!window) {
+        fprintf(stderr, "CreateWindowExW failed: %lu\n", GetLastError());
+        goto out;
+    }
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+    UpdateWindow(window);
+
+    result = CreateDXGIFactory2(0, &IID_IDXGIFactory4, (void **)&factory);
+    if (failed("CreateDXGIFactory2", result))
+        goto out;
+    result = IDXGIFactory4_CreateSwapChainForHwnd(
+        factory, (IUnknown *)queue, window, &swapchain_desc, NULL, NULL,
+        &swapchain);
+    if (failed("CreateSwapChainForHwnd", result))
+        goto out;
+    result = IDXGISwapChain1_Present(swapchain, 0, 0);
+    if (failed("Present", result))
         goto out;
 
     result = ID3D12Device_CreateCommandAllocator(
@@ -243,7 +302,7 @@ int main(void)
     mapped = NULL;
 
     printf("d3d12-smoke feature-level=0x%04x shader-model=0x%02x "
-           "bytes=%u hash=%016" PRIx64 "\n",
+           "present=ok bytes=%u hash=%016" PRIx64 "\n",
            feature_level, shader_model, BUFFER_SIZE, hash);
     status = hash == UINT64_C(0x406208e429e24325) ? 0 : 1;
 
@@ -252,6 +311,12 @@ out:
         ID3D12Resource_Unmap(readback, 0, NULL);
     if (fence_event)
         CloseHandle(fence_event);
+    release_unknown((IUnknown **)&swapchain);
+    release_unknown((IUnknown **)&factory);
+    if (window)
+        DestroyWindow(window);
+    if (window_class_atom)
+        UnregisterClassW(window_class_name, instance);
     release_unknown((IUnknown **)&fence);
     release_unknown((IUnknown **)&readback);
     release_unknown((IUnknown **)&gpu);

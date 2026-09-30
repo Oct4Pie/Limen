@@ -22,7 +22,7 @@ docker run --rm --platform linux/arm64 --cpus 2 --memory 1g \
     "$sdk_image" \
     x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
         -static -o /out/d3d12-smoke.exe /source/d3d12-smoke/d3d12-smoke.c \
-        -ld3d12 -ldxguid -lole32 -luuid
+        -ld3d12 -ldxgi -ldxguid -luser32 -lgdi32 -lole32 -luuid
 
 description=$(file -b "$output_dir/d3d12-smoke.exe")
 case "$description" in
@@ -33,7 +33,7 @@ case "$description" in
         ;;
 esac
 {
-    printf 'workload=d3d12-resource-command-fence-readback\n'
+    printf 'workload=d3d12-device-dxgi-present-resource-command-fence-readback\n'
     printf 'abi=x86_64-pe\n'
     printf 'sdk=%s\n' "$sdk_image"
     printf 'source_date_epoch=%s\n' "$source_date_epoch"

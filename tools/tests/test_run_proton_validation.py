@@ -271,6 +271,20 @@ class ValidationLogTests(unittest.TestCase):
             guest_init,
         )
 
+    def test_wine_vkd3d_runtime_proof_requires_builtin_d3d12_and_vkd3d(self):
+        guest_init = (
+            MODULE.Path(MODULE.__file__).resolve().parents[1]
+            / "guest/runtime/asterion-runtime-init"
+        ).read_text()
+        proof = guest_init.split(
+            'if test "$status" = 0 && test "$wine_vkd3d" = 1; then',
+            1,
+        )[1].split("    fi\n", 1)[0]
+        self.assertIn("Loaded .*d3d12\\.dll\".*: builtin$", proof)
+        self.assertIn("Loaded .*dxgi\\.dll\".*: builtin$", proof)
+        self.assertIn("vkd3d:[0-9a-f]+:(trace|warn|err):", proof)
+        self.assertNotIn("d3d12core\\.dll\".*: builtin$' \"$proton_log\" &&", proof)
+
 
 if __name__ == "__main__":
     unittest.main()
