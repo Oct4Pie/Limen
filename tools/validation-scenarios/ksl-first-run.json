@@ -118,11 +118,7 @@
       "ahash": "00003c3c18181800",
       "max_distance": 4,
       "max_ahash_distance": 2,
-      "timeout_ms": 7000,
-      "qualification_roles": [
-        "gameplay-scene",
-        "rendering-correct"
-      ]
+      "timeout_ms": 7000
     },
     {
       "action": "capture",
@@ -147,8 +143,7 @@
       "action": "wait-visual-transition",
       "checkpoint": "driving-start",
       "timeout_ms": 5000,
-      "min_changed_milli": 10,
-      "qualification_role": "gameplay-input-response"
+      "min_changed_milli": 10
     },
     {
       "action": "capture",

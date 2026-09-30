@@ -124,7 +124,7 @@ class ValidationInteractionTests(unittest.TestCase):
         self.assertEqual(backend._window(), (10, 20, 1280, 720, ""))
         self.assertIsNone(backend._window("Limen"))
 
-    def test_ksl_scenario_encodes_semantic_gameplay_progression(self):
+    def test_ksl_scenario_does_not_qualify_unreviewed_gameplay(self):
         scenario_path = TOOLS / "validation-scenarios/ksl-first-run.json"
         duplicate_path = TOOLS / "validation-scripts/ksl-first-run.json"
         self.assertEqual(scenario_path.read_text(), duplicate_path.read_text())
@@ -160,7 +160,7 @@ class ValidationInteractionTests(unittest.TestCase):
             roles.update(action.parameters.get("qualification_roles", []))
         self.assertEqual(
             roles,
-            {"configuration-completed", "gameplay-scene", "gameplay-input-response", "rendering-correct"},
+            {"configuration-completed"},
         )
         action_kinds = [action.kind for action in script.actions]
         semantic_pointer_targets = [
