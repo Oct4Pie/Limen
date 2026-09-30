@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import importlib.util
 import json
@@ -124,6 +125,36 @@ class HostVulkanLaneTests(unittest.TestCase):
                             ))
                 else:
                     self.assertIn("configure_host_vulkan_environment(env,", source)
+                    tree = ast.parse(source)
+                    for function in (node for node in ast.walk(tree)
+                                     if isinstance(node, ast.FunctionDef)):
+                        selections = [node.lineno for node in ast.walk(function)
+                                      if isinstance(node, ast.Call)
+                                      and isinstance(node.func, ast.Name)
+                                      and node.func.id == "configure_host_vulkan_environment"]
+                        if not selections:
+                            continue
+                        for node in ast.walk(function):
+                            if not isinstance(node, ast.Assign) or node.lineno < min(selections):
+                                continue
+                            if not any(isinstance(target, ast.Subscript)
+                                       and isinstance(target.value, ast.Name)
+                                       and target.value.id == "env"
+                                       and isinstance(target.slice, ast.Constant)
+                                       and target.slice.value == "DYLD_LIBRARY_PATH"
+                                       for target in node.targets):
+                                continue
+                            expression = ast.unparse(node.value)
+                            # After lane selection only a pinned DXMT/bundle
+                            # directory may be prepended, or the lane-first
+                            # inherited list retained by the probe scripts.
+                            self.assertTrue(
+                                expression == "str(host.frameworks)"
+                                or "[str(dxmt_library.parent), env['DYLD_LIBRARY_PATH']]" in expression
+                                or "[str(CACHE / 'runtime/dxmt/lib'), env['DYLD_LIBRARY_PATH']]" in expression
+                                or "dict.fromkeys([*inherited," in expression,
+                                f"unreviewed post-selection path in {path}: {expression}",
+                            )
 
     def test_kosmickrisp_lane_uses_one_exact_app_local_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
