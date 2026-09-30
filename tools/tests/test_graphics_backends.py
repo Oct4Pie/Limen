@@ -73,7 +73,7 @@ class HostVulkanLaneTests(unittest.TestCase):
             root = Path(directory)
             self.make_moltenvk(root)
             environment = {
-                "DYLD_LIBRARY_PATH": "/existing/lib",
+                "DYLD_LIBRARY_PATH": "/opt/homebrew/lib:/existing/lib",
                 "VK_DRIVER_FILES": "/tmp/wrong.json",
                 "VK_ICD_FILENAMES": "/tmp/legacy.json",
             }
@@ -91,6 +91,39 @@ class HostVulkanLaneTests(unittest.TestCase):
                 environment["DYLD_LIBRARY_PATH"].split(os.pathsep)[-1],
                 "/existing/lib",
             )
+            self.assertEqual(
+                environment["DYLD_LIBRARY_PATH"].split(os.pathsep)[0],
+                str((root / lane.library_directories[0]).resolve()),
+            )
+            self.assertNotIn("/opt/homebrew/lib", environment["DYLD_LIBRARY_PATH"])
+
+    def test_launchers_keep_formula_dependencies_after_pinned_vulkan(self):
+        root = MODULE_PATH.parents[1]
+        launchers = [
+            root / "tools" / name for name in
+            ("run_proton_validation.py", "run_proton_game.py", "run_linux.py")
+        ] + [
+            root / "scripts" / name for name in
+            ("run-guest-capability-probe", "run-wine-vkd3d-smoke")
+        ] + sorted((root / "scripts").glob("run-direct-*"))
+        for path in launchers:
+            with self.subTest(launcher=path.name):
+                source = path.read_text()
+                self.assertNotIn("/opt/homebrew/lib", source)
+                if path.name.startswith("run-direct-"):
+                    for line in source.splitlines():
+                        if line.startswith("DYLD_LIBRARY_PATH="):
+                            entries = line.split('"')[1].split(":")
+                            self.assertIn(entries[0], (
+                                "$project_dir/build/runtime/moltenvk",
+                                "$vulkan_runtime_path",
+                            ))
+                            self.assertTrue(all(
+                                entry.startswith("/opt/homebrew/opt/")
+                                for entry in entries if entry.startswith("/opt/homebrew/")
+                            ))
+                else:
+                    self.assertIn("configure_host_vulkan_environment(env,", source)
 
     def test_kosmickrisp_lane_uses_one_exact_app_local_manifest(self):
         with tempfile.TemporaryDirectory() as directory:

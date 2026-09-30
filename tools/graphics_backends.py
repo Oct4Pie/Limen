@@ -170,7 +170,10 @@ def configure_host_vulkan_environment(
         environment["VK_DRIVER_FILES"] = str((root / lane.manifest).resolve())
         environment["MESA_KK_EXPERIMENTAL"] = "custom_border"
 
-    existing = [entry for entry in environment.get("DYLD_LIBRARY_PATH", "").split(os.pathsep) if entry]
+    existing = [
+        entry for entry in environment.get("DYLD_LIBRARY_PATH", "").split(os.pathsep)
+        if entry and Path(entry) != Path("/opt/homebrew/lib")
+    ]
     prepend = [str((root / relative).resolve()) for relative in lane.library_directories]
     environment["DYLD_LIBRARY_PATH"] = os.pathsep.join(
         list(dict.fromkeys([*prepend, *existing]))

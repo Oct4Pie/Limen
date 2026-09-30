@@ -52,7 +52,7 @@ fi
 
 VIRGL_VULKAN_LIBRARY="$vulkan_library" \
 RENDER_SERVER_EXEC_PATH="$server" \
-DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runtime/epoxy-angle/lib:$vulkan_runtime_path:$lib_dir:/opt/homebrew/opt/libslirp/lib:/opt/homebrew/opt/glib/lib:/opt/homebrew/opt/gettext/lib:/opt/homebrew/lib" \
+DYLD_LIBRARY_PATH="$vulkan_runtime_path:$project_dir/build/runtime/angle/lib:$project_dir/build/runtime/epoxy-angle/lib:$lib_dir:/opt/homebrew/opt/libslirp/lib:/opt/homebrew/opt/glib/lib:/opt/homebrew/opt/gettext/lib:/opt/homebrew/opt/pcre2/lib" \
     python3 "$project_dir/tools/run_bounded.py" \
         --timeout 60 \
         --log "$log_dir/run.log" \

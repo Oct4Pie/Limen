@@ -508,6 +508,7 @@ def run_one(
     if mode == "window":
         command.extend(["--display", "--input"])
     env = dict(os.environ)
+    env["DYLD_PRINT_LIBRARIES"] = "1"
     env["RENDER_SERVER_EXEC_PATH"] = str(host.renderer)
     if host.bundle is None:
         renderer = ROOT / "build/upstream/virglrenderer/build-asterion"
@@ -519,7 +520,7 @@ def run_one(
                 "/opt/homebrew/opt/libslirp/lib",
                 "/opt/homebrew/opt/glib/lib",
                 "/opt/homebrew/opt/gettext/lib",
-                "/opt/homebrew/lib",
+            "/opt/homebrew/opt/pcre2/lib",
             ]
         )
         configure_host_vulkan_environment(env, ROOT, backend.host_vulkan_lane)
@@ -529,14 +530,7 @@ def run_one(
         env["VIRGL_VULKAN_LIBRARY"] = str(host.vulkan_library(backend.host_vulkan_lane))
         env.pop("VK_ICD_FILENAMES", None)
         env.pop("VK_DRIVER_FILES", None)
-        inherited = [
-            entry
-            for entry in env.get("DYLD_LIBRARY_PATH", "").split(os.pathsep)
-            if entry
-        ]
-        env["DYLD_LIBRARY_PATH"] = os.pathsep.join(
-            dict.fromkeys([str(host.frameworks), *inherited])
-        )
+        env["DYLD_LIBRARY_PATH"] = str(host.frameworks)
     if backend.dxmt:
         env["NPT_BACKEND"] = "dxmt"
         dxmt_library = (

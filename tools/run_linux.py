@@ -27,6 +27,7 @@ from ext4_image import (  # noqa: E402
 )
 from process_control import spawn_with_disk_lease, wait_for_interactive_shutdown  # noqa: E402
 from vmm_host import ensure_adhoc_signed  # noqa: E402
+from graphics_backends import configure_host_vulkan_environment  # noqa: E402
 CACHE = ROOT / "build"
 E2FS = Path("/opt/homebrew/opt/e2fsprogs/sbin")
 DEBUGFS = E2FS / "debugfs"
@@ -242,10 +243,11 @@ def boot(path: Path, args: argparse.Namespace, disk_lease: DiskLease) -> int:
             "/opt/homebrew/opt/libslirp/lib",
             "/opt/homebrew/opt/glib/lib",
             "/opt/homebrew/opt/gettext/lib",
-            "/opt/homebrew/lib",
+            "/opt/homebrew/opt/pcre2/lib",
         ]
     )
     env["ASTERION_MAX_DRAWABLES"] = str(args.drawable_count)
+    configure_host_vulkan_environment(env, ROOT, "moltenvk")
     command_line = (
         "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw "
         "init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme "
