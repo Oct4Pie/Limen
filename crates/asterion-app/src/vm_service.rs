@@ -169,6 +169,10 @@ pub fn build_bundle_launch_plan(
     );
     if let Some(manifest) = artifacts.vulkan_driver_files {
         environment.insert(OsString::from("VK_DRIVER_FILES"), manifest.into_os_string());
+        environment.insert(
+            OsString::from("MESA_KK_EXPERIMENTAL"),
+            OsString::from("custom_border"),
+        );
     }
     Ok(VmLaunchPlan {
         executable: resources.vmm(),
@@ -576,9 +580,7 @@ mod tests {
     #[allow(clippy::too_many_lines)] // Complete bundle/runtime boundary fixture is intentionally explicit.
     fn bundle_resources_and_disk_store_produce_one_safe_launch_request() {
         let directory = tempdir().unwrap();
-        let executable = directory
-            .path()
-            .join("Limen.app/Contents/MacOS/Limen");
+        let executable = directory.path().join("Limen.app/Contents/MacOS/Limen");
         let contents = executable.parent().unwrap().parent().unwrap();
         for (path, bytes) in [
             (
@@ -682,9 +684,7 @@ mod tests {
     #[test]
     fn kosmickrisp_stack_isolated_to_its_child_vmm_environment() {
         let directory = tempdir().unwrap();
-        let executable = directory
-            .path()
-            .join("Limen.app/Contents/MacOS/Limen");
+        let executable = directory.path().join("Limen.app/Contents/MacOS/Limen");
         let resources = complete_bundle_resources(&executable);
         let catalogue =
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
@@ -711,6 +711,11 @@ mod tests {
         );
         assert_eq!(
             plan.environment
+                .get(&OsString::from("MESA_KK_EXPERIMENTAL")),
+            Some(&OsString::from("custom_border"))
+        );
+        assert_eq!(
+            plan.environment
                 .get(&OsString::from("RENDER_SERVER_EXEC_PATH")),
             Some(&resources.virgl_render_server().into_os_string())
         );
@@ -728,9 +733,7 @@ mod tests {
     #[test]
     fn dxmt_stack_gets_only_its_catalogue_owned_component_paths() {
         let directory = tempdir().unwrap();
-        let executable = directory
-            .path()
-            .join("Limen.app/Contents/MacOS/Limen");
+        let executable = directory.path().join("Limen.app/Contents/MacOS/Limen");
         let resources = complete_bundle_resources(&executable);
         let catalogue =
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))

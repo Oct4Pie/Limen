@@ -168,6 +168,7 @@ def configure_host_vulkan_environment(
         environment.pop("VK_DRIVER_FILES", None)
     else:
         environment["VK_DRIVER_FILES"] = str((root / lane.manifest).resolve())
+        environment["MESA_KK_EXPERIMENTAL"] = "custom_border"
 
     existing = [entry for entry in environment.get("DYLD_LIBRARY_PATH", "").split(os.pathsep) if entry]
     prepend = [str((root / relative).resolve()) for relative in lane.library_directories]

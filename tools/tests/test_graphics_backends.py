@@ -101,6 +101,7 @@ class HostVulkanLaneTests(unittest.TestCase):
                 environment, root, "kosmickrisp"
             )
             self.assertEqual(lane.driver_name, "KosmicKrisp")
+            self.assertEqual(environment["MESA_KK_EXPERIMENTAL"], "custom_border")
             self.assertEqual(
                 environment["VK_DRIVER_FILES"],
                 str((root / lane.manifest).resolve()),
