@@ -17,6 +17,10 @@ state so you don't duplicate or contradict work already underway:
   issues (KosmicKrisp `kk:`, Venus, Zink, `poly`), MoltenVK PRs,
   virglrenderer MRs (including Neptune), DXVK, VKD3D-Proton, Wine and Wine
   vkd3d, DXMT, Proton, and FEX. Use the GitLab API and `gh`, not memory.
+- Read the review discussion, not only an MR's state: a maintainer's NAK or
+  stated direction decides whether to carry a patch. The GitLab API's notes
+  endpoints need a token, but `<project>/-/merge_requests/<iid>/discussions.json`
+  is public on gitlab.freedesktop.org and gitlab.winehq.org.
 - Compare the upstream head with our pin. If upstream has merged or is
   reviewing the change, adopt or rebase onto it rather than writing our own;
   note the MR or PR in the patch header.
