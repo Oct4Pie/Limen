@@ -168,6 +168,13 @@ pub struct DiskHealthEvidence {
     pub result: EvidenceResult,
     pub checked_read_only: bool,
     pub repair_required: bool,
+    /// The shared ext4 verdict record (`tools/ext4_image.py`) for the checked
+    /// image, kept verbatim so the raw e2fsck status stays beside the verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_verdict: Option<serde_json::Value>,
+    /// Required-repair diagnostics found in the e2fsck log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostic_reasons: Vec<String>,
 }
 
 /// Conditions that must match before performance metrics can participate in an
@@ -802,6 +809,25 @@ mod tests {
     }
 
     #[test]
+    fn disk_health_accepts_the_python_verdict_record() {
+        // Shape written by tools/qualification_evidence.py::fsck_evidence.
+        let evidence: DiskHealthEvidence = serde_json::from_str(
+            r#"{"result":"passed","checked_read_only":true,"repair_required":false,
+                "disk_verdict":{"contract_version":1,"clean":true,"raw_exit_status":0},
+                "diagnostic_reasons":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(evidence.result, EvidenceResult::Passed);
+        assert_eq!(evidence.disk_verdict.unwrap()["clean"], true);
+        assert!(
+            serde_json::from_str::<DiskHealthEvidence>(
+                r#"{"checked_read_only":true,"repair_required":false,"surprise":1}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn component_change_invalidates_result_identity() {
         let first = ResolvedStackIdentity::from_manifest(
             &stack(),
@@ -1135,6 +1161,7 @@ mod tests {
                 result: EvidenceResult::Passed,
                 checked_read_only: true,
                 repair_required: false,
+                ..DiskHealthEvidence::default()
             },
             metrics_comparability: None,
             metrics: None,

@@ -1126,6 +1126,7 @@ mod tests {
                     result: crate::EvidenceResult::Passed,
                     checked_read_only: true,
                     repair_required: false,
+                    ..crate::DiskHealthEvidence::default()
                 }
             } else {
                 crate::DiskHealthEvidence::default()
