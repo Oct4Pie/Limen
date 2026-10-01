@@ -3,6 +3,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import subprocess
 
 TOOLS = Path(__file__).resolve().parents[1]
 if str(TOOLS) not in sys.path:
@@ -407,6 +409,98 @@ class ValidationInteractionTests(unittest.TestCase):
                     ],
                 }
             )
+
+
+class NativeHarnessTests(unittest.TestCase):
+    def backend(self, directory):
+        backend = MacOSInteractionBackend.__new__(MacOSInteractionBackend)
+        backend.pid = 123
+        backend.capture_dir = Path(directory)
+        backend.cg = mock.Mock()
+        backend.cf = mock.Mock()
+        backend._require_frontmost = mock.Mock()
+        backend.focus_window = mock.Mock()
+        backend.cg.CGEventSourceFlagsState.return_value = 0
+        backend.cg.CGEventSourceCreate.return_value = 99
+        backend.cg.CGEventCreateKeyboardEvent.return_value = 100
+        backend.cg.CGEventGetFlags.return_value = 0
+        return backend
+
+    def test_private_zero_modifier_key_uses_normal_hid_post(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend.key_event("space", True)
+            backend.cg.CGEventSourceCreate.assert_called_once_with(-1)
+            backend.cg.CGEventCreateKeyboardEvent.assert_called_once_with(99, 49, True)
+            backend.cg.CGEventSetFlags.assert_called_once_with(100, 0)
+            backend.cg.CGEventPost.assert_called_once_with(0, 100)
+            self.assertEqual(backend.cf.CFRelease.call_args_list, [mock.call(100), mock.call(99)])
+
+    def test_held_host_modifier_refuses_key_without_releasing_user_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend.cg.CGEventSourceFlagsState.side_effect = [0, 1 << 19]
+            with self.assertRaisesRegex(InteractionExecutionError, "modifiers are held"):
+                backend.key_event("space", True)
+            backend.cg.CGEventPost.assert_not_called()
+            backend.cg.CGEventSourceCreate.assert_not_called()
+
+    def test_capture_retries_same_owned_window_and_records_stderr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend._native_window_number = lambda: 7
+            backend._native_window_info = lambda: {"window_number": 7, "owner_pid": 123, "onscreen": True}
+            backend.focus_window = mock.Mock()
+            output = Path(directory) / "test.png"
+            def capture(command, **kwargs):
+                if not backend.focus_window.called:
+                    return subprocess.CompletedProcess(command, 1, "", "could not create image from window")
+                output.write_bytes(b"captured image")
+                return subprocess.CompletedProcess(command, 0, "", "")
+            with mock.patch("validation_interaction.subprocess.run", side_effect=capture) as run:
+                backend._capture_exact_window(output)
+            self.assertEqual(run.call_count, 2)
+            self.assertTrue(all("-l7" in row.args[0] for row in run.call_args_list))
+            self.assertIn("could not create image", (Path(directory) / "native-events.jsonl").read_text())
+
+    def test_capture_never_substitutes_a_different_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend._native_window_number = lambda: 7
+            backend._native_window_info = lambda: {"window_number": 8, "owner_pid": 123}
+            with mock.patch("validation_interaction.subprocess.run") as run:
+                with self.assertRaisesRegex(InteractionExecutionError, "no longer belongs"):
+                    backend._capture_exact_window(Path(directory) / "capture.png")
+                run.assert_not_called()
+
+    def test_stale_key_window_trace_cannot_override_current_foreground_pid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend._appkit_script = mock.Mock(return_value="456")
+            backend._trace_reports_key_window = mock.Mock(return_value=True)
+            with self.assertRaisesRegex(InteractionExecutionError, "not frontmost"):
+                MacOSInteractionBackend._require_frontmost(backend)
+            backend._trace_reports_key_window.assert_not_called()
+
+    def test_focus_reactivates_after_a_transient_foreground_miss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend._appkit_script = mock.Mock()
+            backend._applescript = mock.Mock()
+            backend._require_frontmost.side_effect = [InteractionExecutionError("not frontmost"), None]
+            with mock.patch("validation_interaction.time.sleep"):
+                MacOSInteractionBackend.focus_window(backend)
+            self.assertEqual(backend._appkit_script.call_count, 2)
+            self.assertEqual(backend._require_frontmost.call_count, 2)
+
+    def test_pointer_targets_logged_window_bounds_instead_of_ax_window_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend._native_window_bounds = lambda: (100, 200, 640, 392)
+            backend._native_window_number = lambda: 7
+            backend._window = mock.Mock(side_effect=AssertionError("AX window used"))
+            self.assertEqual(backend._point(500, 500), (420, 396))
+            backend._window.assert_not_called()
 
 
 if __name__ == "__main__":

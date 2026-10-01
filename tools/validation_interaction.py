@@ -617,6 +617,23 @@ class MacOSInteractionBackend:
                 )
         self.cf.CFRelease.argtypes = [ctypes.c_void_p]
         self.cf.CFRelease.restype = None
+        self.cg.CGEventSourceCreate.argtypes = [ctypes.c_int32]
+        self.cg.CGEventSourceCreate.restype = ctypes.c_void_p
+        self.cg.CGEventSourceFlagsState.argtypes = [ctypes.c_int32]
+        self.cg.CGEventSourceFlagsState.restype = ctypes.c_uint64
+        self.cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+        self.cg.CGEventSetFlags.restype = None
+        self.cg.CGEventGetFlags.argtypes = [ctypes.c_void_p]
+        self.cg.CGEventGetFlags.restype = ctypes.c_uint64
+        self.cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p]
+        self.cf.CFNumberGetValue.restype = ctypes.c_bool
+        self.cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+        self.cf.CFBooleanGetValue.restype = ctypes.c_bool
+
+    def _record_native(self, stage: str, **details: object) -> None:
+        with (self.capture_dir / "native-events.jsonl").open("a") as stream:
+            stream.write(json.dumps({"stage": stage, "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                                     "monotonic_ns": time.monotonic_ns(), "pid": self.pid, **details}) + "\n")
 
     def _native_window_number(self) -> int:
         if self.host_log is None:
@@ -649,7 +666,7 @@ class MacOSInteractionBackend:
                 f"cannot read Limen host trace log: {error}"
             ) from error
 
-    def _native_window_bounds(self) -> tuple[int, int, int, int] | None:
+    def _native_window_info(self) -> dict[str, object] | None:
         """Read the exact VMM window bounds from WindowServer by its logged ID.
 
         Accessibility can transiently expose the VMM process before its AX
@@ -669,8 +686,24 @@ class MacOSInteractionBackend:
         try:
             if self.cf.CFArrayGetCount(windows) < 1:
                 return None
-            info = self.cf.CFArrayGetValueAtIndex(windows, 0)
-            if not info:
+            def value(info, name):
+                key = ctypes.c_void_p.in_dll(self.cg, name).value
+                return self.cf.CFDictionaryGetValue(info, ctypes.c_void_p(key))
+
+            def number(info, name):
+                result = ctypes.c_int64()
+                entry = value(info, name)
+                if not entry or not self.cf.CFNumberGetValue(entry, 4, ctypes.byref(result)):
+                    return None
+                return result.value
+
+            info = None
+            for index in range(self.cf.CFArrayGetCount(windows)):
+                candidate = self.cf.CFArrayGetValueAtIndex(windows, index)
+                if number(candidate, "kCGWindowNumber") == window_number:
+                    info = candidate
+                    break
+            if info is None or number(info, "kCGWindowOwnerPID") != self.pid:
                 return None
             bounds_key = ctypes.c_void_p.in_dll(self.cg, "kCGWindowBounds").value
             if not bounds_key:
@@ -685,9 +718,16 @@ class MacOSInteractionBackend:
             height = round(rect.size.height)
             if width < 64 or height < 64:
                 return None
-            return round(rect.origin.x), round(rect.origin.y), width, height
+            onscreen = value(info, "kCGWindowIsOnscreen")
+            return {"window_number": window_number, "owner_pid": self.pid,
+                    "onscreen": bool(onscreen and self.cf.CFBooleanGetValue(onscreen)),
+                    "bounds": (round(rect.origin.x), round(rect.origin.y), width, height)}
         finally:
             self.cf.CFRelease(windows)
+
+    def _native_window_bounds(self) -> tuple[int, int, int, int] | None:
+        info = self._native_window_info()
+        return info["bounds"] if info is not None else None
 
     def _guest_geometry(self) -> tuple[int, int]:
         matches = GUEST_GEOMETRY_RE.findall(self._trace_text())
@@ -705,21 +745,30 @@ class MacOSInteractionBackend:
 
     def _capture_exact_window(self, output: Path) -> None:
         window_number = self._native_window_number()
-        subprocess.run(
-            [
-                "/usr/sbin/screencapture",
-                "-x",
-                "-o",
-                f"-l{window_number}",
-                str(output),
-            ],
-            check=True,
-            timeout=10,
-        )
-        if not output.is_file() or output.stat().st_size == 0:
-            raise InteractionExecutionError(
-                f"exact Limen window capture {window_number} produced no image"
-            )
+        for attempt in range(3):
+            info = self._native_window_info()
+            self._record_native("capture-window", attempt=attempt, window=info)
+            if info is None or info["window_number"] != window_number:
+                raise InteractionExecutionError(f"exact Limen window {window_number} no longer belongs to pid {self.pid}")
+            output.unlink(missing_ok=True)
+            if not info["onscreen"]:
+                self.focus_window()
+                time.sleep(0.15)
+                continue
+            result = subprocess.run(["/usr/sbin/screencapture", "-x", "-o", f"-l{window_number}", str(output)],
+                                    capture_output=True, text=True, check=False, timeout=10)
+            after = self._native_window_info()
+            self._record_native("capture-result", attempt=attempt, raw_exit_status=result.returncode,
+                                stderr=result.stderr, window=after)
+            if (result.returncode == 0 and output.is_file() and output.stat().st_size
+                    and after is not None and after["window_number"] == window_number):
+                if not after["onscreen"]:
+                    continue
+                return
+            if attempt < 2:
+                self.focus_window()
+                time.sleep(0.15)
+        raise InteractionExecutionError(f"exact Limen window {window_number} capture failed after 3 attempts; see native-events.jsonl")
 
     def _applescript(self, body: str) -> str:
         result = subprocess.run(
@@ -733,6 +782,13 @@ class MacOSInteractionBackend:
             raise InteractionExecutionError(
                 result.stderr.strip() or "System Events rejected window automation"
             )
+        return result.stdout.strip()
+
+    def _appkit_script(self, body: str) -> str:
+        result = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); ' + body],
+                                check=False, capture_output=True, text=True, timeout=5)
+        if result.returncode:
+            raise InteractionExecutionError(result.stderr.strip() or "AppKit process query failed")
         return result.stdout.strip()
 
     def _window(self, title_contains: str | None = None) -> tuple[int, int, int, int, str] | None:
@@ -775,6 +831,7 @@ end tell'''
         return False
 
     def focus_window(self) -> None:
+        self._appkit_script(f"$.NSRunningApplication.runningApplicationWithProcessIdentifier({self.pid}).activateWithOptions(3)")
         self._applescript(
             f'''tell application "System Events"
 set matches to every process whose unix id is {self.pid}
@@ -785,16 +842,16 @@ tell item 1 of matches
 end tell
 end tell'''
         )
-        time.sleep(0.1)
-        try:
-            self._require_frontmost()
-        except InteractionExecutionError:
-            # Accessibility can report the VMM as non-frontmost while the
-            # presentation window is already live in WindowServer. Do not
-            # turn that AX race into a game failure. The first normal click is
-            # required to produce fresh Limen target_key=true feedback.
-            if self._native_window_bounds() is None:
-                raise
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                self._require_frontmost()
+                return
+            except InteractionExecutionError:
+                if time.monotonic() >= deadline:
+                    raise
+                self._appkit_script(f"$.NSRunningApplication.runningApplicationWithProcessIdentifier({self.pid}).activateWithOptions(3)")
+                time.sleep(0.05)
 
     def _trace_reports_key_window(self, text: str | None = None) -> bool:
         try:
@@ -806,26 +863,23 @@ end tell'''
         return bool(matches) and int(matches[-1]) == window_number
 
     def _require_frontmost(self) -> None:
-        output = self._applescript(
-            f'''tell application "System Events"
-set matches to every process whose unix id is {self.pid}
-if (count of matches) is 0 then return "missing"
-if frontmost of item 1 of matches then return "true"
-return "false"
-end tell'''
-        )
-        if output != "true" and not self._trace_reports_key_window():
+        # System Events returns false for some foreground unbundled VMMs.
+        # NSWorkspace gives the actual current application, not stale input logs.
+        output = self._appkit_script("$.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier")
+        self._record_native("foreground", observed_pid=output)
+        if output != str(self.pid):
             raise InteractionExecutionError(
                 f"Limen VMM pid {self.pid} is not frontmost; refusing to post validation input"
             )
 
     def _point(self, x_milli: int, y_milli: int) -> tuple[float, float]:
-        window = self._window()
+        window = self._native_window_bounds()
         if window is None:
             raise InteractionExecutionError("Limen window is not mapped")
-        x0, y0, width, height, _title = window
+        x0, y0, width, height = window
         x = x0 + min(width - 1, max(0, round(width * x_milli / 1000.0)))
         y = y0 + min(height - 1, max(0, round(height * y_milli / 1000.0)))
+        self._record_native("pointer-target", window_number=self._native_window_number(), bounds=window, point=(x, y))
         return x, y
 
     def _post_mouse(self, event_type: int, point: tuple[float, float], button: int) -> None:
@@ -833,6 +887,7 @@ end tell'''
         if not event:
             raise InteractionExecutionError("CGEventCreateMouseEvent returned null")
         try:
+            self.cg.CGEventSetFlags(event, 0)
             self.cg.CGEventPost(self._HID_EVENT_TAP, event)
         finally:
             self.cf.CFRelease(event)
@@ -906,6 +961,7 @@ end tell'''
         # Limen has reported its exact native window as key, retain the old
         # settle-before-click guard. The following visual checkpoint proves
         # whether the application actually consumed the click.
+        self.focus_window()
         self._require_frontmost()
         if self.current_point is None:
             self.pointer_move(500, 500)
@@ -921,14 +977,33 @@ end tell'''
             self._post_mouse(up, self.current_point, code)
 
     def key_event(self, key: str, pressed: bool) -> None:
+        if pressed:
+            self.focus_window()
         self._require_frontmost()
-        event = self.cg.CGEventCreateKeyboardEvent(None, KEY_CODES[key], pressed)
+        # A null source inherits live desktop modifiers. Alt can turn WM_KEYDOWN
+        # into WM_SYSKEYDOWN; host chords can move/hide the window before capture.
+        session_flags = self.cg.CGEventSourceFlagsState(0)
+        hid_flags = self.cg.CGEventSourceFlagsState(1)
+        modifiers = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
+        self._record_native("key-modifiers", key=key, pressed=pressed,
+                            session_flags=session_flags, hid_flags=hid_flags)
+        if (session_flags | hid_flags) & modifiers:
+            raise InteractionExecutionError("host modifiers are held; refusing ambiguous validation key")
+        source = self.cg.CGEventSourceCreate(-1)  # kCGEventSourceStatePrivate
+        if not source:
+            raise InteractionExecutionError("CGEventSourceCreate returned null")
+        event = self.cg.CGEventCreateKeyboardEvent(source, KEY_CODES[key], pressed)
         if not event:
+            self.cf.CFRelease(source)
             raise InteractionExecutionError("CGEventCreateKeyboardEvent returned null")
         try:
+            self.cg.CGEventSetFlags(event, 0)
+            self._record_native("key-generated", key=key, pressed=pressed, key_code=KEY_CODES[key],
+                                event_flags=self.cg.CGEventGetFlags(event), source_state="private")
             self.cg.CGEventPost(self._HID_EVENT_TAP, event)
         finally:
             self.cf.CFRelease(event)
+            self.cf.CFRelease(source)
 
     def text_input(self, text: str) -> None:
         self._require_frontmost()

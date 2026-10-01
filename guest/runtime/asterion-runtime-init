@@ -1447,6 +1447,9 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         echo "$success_marker"
     elif test -f "$proton_log"; then
         echo ASTERION_PROTON_LOG_BEGIN
+        # Keep application input/present evidence even when Wine's final
+        # exception trace pushes it out of the bounded diagnostic tail.
+        grep '^ASTERION_WINDOW_' "$proton_log" || true
         tail -n 200 "$proton_log"
         echo ASTERION_PROTON_LOG_END
     fi

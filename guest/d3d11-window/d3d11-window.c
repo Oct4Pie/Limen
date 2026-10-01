@@ -47,6 +47,9 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         running = 0;
         return 0;
     case WM_KEYDOWN:
+        printf("ASTERION_WINDOW_KEY:message=WM_KEYDOWN key=%u scan=%u repeat=%u ctrl=%d alt=%d shift=%d keys_before=%u\n",
+               (unsigned)wparam, (unsigned)((lparam >> 16) & 255), (unsigned)(lparam & 65535),
+               GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_MENU) < 0, GetKeyState(VK_SHIFT) < 0, keys);
         if (wparam == VK_ESCAPE)
             running = 0;
         else if (wparam == VK_SPACE)
@@ -57,6 +60,14 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             else
                 SetWindowPos(window, NULL, 0, 0, 960, 540, SWP_NOMOVE | SWP_NOZORDER);
         }
+        return 0;
+    case WM_SYSKEYDOWN:
+    case WM_SYSKEYUP:
+        printf("ASTERION_WINDOW_KEY:message=WM_SYSKEY%s key=%u alt=%d\n",
+               message == WM_SYSKEYDOWN ? "DOWN" : "UP", (unsigned)wparam, GetKeyState(VK_MENU) < 0);
+        return DefWindowProcA(window, message, wparam, lparam);
+    case WM_KEYUP:
+        printf("ASTERION_WINDOW_KEY:message=WM_KEYUP key=%u keys=%u\n", (unsigned)wparam, keys);
         return 0;
     case WM_SIZE:
         if (LOWORD(lparam) && HIWORD(lparam)) {
@@ -116,6 +127,7 @@ int main(int argc, char **argv)
     unsigned start_resizes;
     LARGE_INTEGER frequency = {0};
     setvbuf(stdout, NULL, _IONBF, 0);
+    printf("ASTERION_WINDOW_PROCESS:bits=%u host_test=%d\n", (unsigned)(sizeof(void *) * 8), host_test);
     if (benchmark && (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)) {
         fputs("ASTERION_WINDOW_FAILED:QueryPerformanceFrequency\n", stderr);
         return 1;
@@ -157,8 +169,10 @@ int main(int argc, char **argv)
             goto out;
     }
     resize_pending = 1;
+    unsigned logged_keys = UINT32_MAX;
     while (running && (!(automatic || benchmark) || frames < frame_limit)) {
         MSG msg;
+        unsigned color_keys = keys;
         FLOAT color[4] = {keys % 2 ? 0.0f : 1.0f, keys % 2 ? 1.0f : 0.0f, 1.0f, 1.0f};
         LARGE_INTEGER frame_start = {0};
         LARGE_INTEGER render_end = {0};
@@ -240,6 +254,11 @@ int main(int argc, char **argv)
         }
         if (!check("Present", IDXGISwapChain_Present(swapchain, 1, 0)))
             goto out;
+        if (host_test && logged_keys != color_keys) {
+            printf("ASTERION_WINDOW_PRESENT:frame=%u keys=%u rgba=%.0f,%.0f,%.0f,%.0f\n",
+                   frames, color_keys, color[0] * 255, color[1] * 255, color[2] * 255, color[3] * 255);
+            logged_keys = color_keys;
+        }
         if (benchmark) {
             QueryPerformanceCounter(&present_end);
             render_times_ns[frames] = ticks_to_ns(
