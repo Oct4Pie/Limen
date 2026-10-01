@@ -9,6 +9,18 @@ builder_image='registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha2
 worktree="$project_dir/build/build/mesa-zink-source"
 build_dir="$project_dir/build/build/mesa-zink-guest"
 runtime_dir="$project_dir/build/runtime/zink-guest"
+desktop=${ASTERION_ZINK_DESKTOP:-0}
+case "$desktop" in
+    0) platforms=x11; egl=disabled; gbm=disabled; gles2=disabled ;;
+    1)
+        # labwc renders through GBM; XWayland glamor uses the X11 platform.
+        platforms=x11; egl=enabled; gbm=enabled; gles2=enabled
+        worktree="$project_dir/build/build/mesa-zink-desktop-source"
+        build_dir="$project_dir/build/build/mesa-zink-desktop-guest"
+        runtime_dir="$project_dir/build/runtime/zink-desktop-guest"
+        ;;
+    *) echo 'ASTERION_ZINK_DESKTOP must be 0 or 1' >&2; exit 2 ;;
+esac
 root="$runtime_dir/root"
 
 test -d "$mesa_source/.git" || {
@@ -39,6 +51,8 @@ docker run --rm --read-only --platform linux/arm64 --entrypoint sh \
     --tmpfs /tmp:rw,size=512m \
     -e CCACHE_DISABLE=1 -e CC=/usr/bin/gcc -e CXX=/usr/bin/g++ \
     -e XDG_CACHE_HOME=/tmp/cache \
+    -e ZINK_PLATFORMS="$platforms" -e ZINK_EGL="$egl" \
+    -e ZINK_GBM="$gbm" -e ZINK_GLES2="$gles2" \
     -v "$worktree:/src" -v "$build_dir:/build" \
     "$builder_image" -ec '
         meson setup /build /src \
@@ -46,15 +60,15 @@ docker run --rm --read-only --platform linux/arm64 --entrypoint sh \
             --prefix=/opt/asterion/zink \
             -Dgallium-drivers=zink \
             -Dvulkan-drivers= \
-            -Dplatforms=x11 \
+            -Dplatforms="$ZINK_PLATFORMS" \
             -Dglx=dri \
-            -Degl=disabled \
-            -Dgbm=disabled \
+            -Degl="$ZINK_EGL" \
+            -Dgbm="$ZINK_GBM" \
             -Dllvm=disabled \
             -Dshared-glapi=enabled \
             -Dopengl=true \
             -Dgles1=disabled \
-            -Dgles2=disabled \
+            -Dgles2="$ZINK_GLES2" \
             -Dvideo-codecs= \
             -Dbuild-tests=false \
             -Db_lto=false \
@@ -68,6 +82,13 @@ install -d "$root/opt/asterion/zink/bin" \
     "$root/opt/asterion/zink/share"
 install -m 0755 "$build_dir/src/glx/libGL.so.1.2.0" \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1"
+if test "$desktop" = 1; then
+    install -m 0755 "$build_dir/src/egl/libEGL.so.1.0.0" "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libEGL.so.1"
+    install -m 0755 "$build_dir/src/gbm/libgbm.so.1.0.0" "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libgbm.so.1"
+    install -m 0755 "$build_dir/src/mesa/glapi/es2api/libGLESv2.so.2.0.0" "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libGLESv2.so.2"
+    install -d "$root/opt/asterion/zink/lib/aarch64-linux-gnu/gbm"
+    install -m 0755 "$build_dir/src/gbm/backends/dri/dri_gbm.so" "$root/opt/asterion/zink/lib/aarch64-linux-gnu/gbm/dri_gbm.so"
+fi
 install -m 0755 "$build_dir/src/gallium/targets/dri/libgallium-26.2.3.so" \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.2.3.so"
 install -m 0755 "$build_dir/src/gallium/targets/dril/libdril_dri.so" \
@@ -96,19 +117,19 @@ install -m 0644 "$worktree/src/gallium/drivers/zink/VP_ZINK_requirements.json" \
         printf "flex=%s\n" "$(flex --version | sed -n "1s/.* //p")"
         printf "vulkan_headers=%s\n" "$(pkg-config --modversion vulkan)"
     '
-    cat <<'EOF'
+    cat <<EOF
 meson_buildtype=release
 meson_gallium_drivers=zink
 meson_vulkan_drivers=
-meson_platforms=x11
+meson_platforms=$platforms
 meson_glx=dri
-meson_egl=disabled
-meson_gbm=disabled
+meson_egl=$egl
+meson_gbm=$gbm
 meson_llvm=disabled
 meson_shared_glapi=enabled
 meson_opengl=true
 meson_gles1=disabled
-meson_gles2=disabled
+meson_gles2=$gles2
 meson_video_codecs=
 meson_build_tests=false
 meson_b_lto=false

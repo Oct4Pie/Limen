@@ -5,13 +5,19 @@ set -eu
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 . "$project_dir/scripts/lib/cargo-cache-env"
 
-if test "$#" != 3; then
-    echo 'usage: run-labwc-preview SOURCE_DISK RESULT_DIR SCALE(1|2)' >&2
+if test "$#" -lt 3 || test "$#" -gt 4; then
+    echo 'usage: run-labwc-preview SOURCE_DISK RESULT_DIR SCALE(1|2) [virgl|gles2|vulkan]' >&2
     exit 2
 fi
 source_disk=$1
 result_dir=$2
 scale=$3
+renderer=${4:-virgl}
+case "$renderer" in
+    virgl) profile=opengl-virgl ;;
+    gles2|vulkan) profile=opengl-zink-kosmickrisp ;;
+    *) echo 'renderer must be virgl, gles2 or vulkan' >&2; exit 2 ;;
+esac
 case "$scale" in 1|2) ;; *) echo 'scale must be 1 or 2' >&2; exit 2 ;; esac
 case "$result_dir" in
     "$project_dir"/build/results/*) ;;
@@ -23,28 +29,70 @@ test ! -e "$result_dir" || { echo 'result dir already exists' >&2; exit 2; }
 kernel="$project_dir/build/boot/linux-6.18.52-4k/Image"
 initrd="$project_dir/build/boot/alpine-3.24.2/initramfs-asterion"
 binary="$CARGO_TARGET_DIR/release/asterion-vmm"
-renderer_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
+renderer_dir=${ASTERION_VENUS_HOST_BUILD_DIR:-"$project_dir/build/upstream/virglrenderer/build-asterion"}
 for file in "$kernel" "$initrd" "$binary" \
     "$renderer_dir/server/virgl_render_server" \
-    "$project_dir/build/runtime/moltenvk/libMoltenVK.dylib"; do
+    "$project_dir/build/runtime/kosmickrisp/lib/libvulkan_kosmickrisp.dylib"; do
     test -s "$file" || { echo "required artifact is missing: $file" >&2; exit 1; }
 done
+PYTHONPATH="$project_dir/tools" python3 - "$project_dir" "$renderer_dir" <<'PY'
+import hashlib, pathlib, re, sys
+from graphics_backends import verify_host_vulkan_lane
+root, renderer = map(pathlib.Path, sys.argv[1:])
+verify_host_vulkan_lane(root, "kosmickrisp")
+identity = (renderer / "asterion-artifacts.lock").read_text()
+builder = (root / "scripts/build-venus-host").read_text()
+if "virglrenderer_revision=a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e" not in identity:
+    raise SystemExit("renderer pin differs; rebuild it before probing")
+for expected in re.findall(r"\w+_patch_sha256=([0-9a-f]{64})", builder):
+    if expected not in identity:
+        raise SystemExit("renderer patch identity differs; rebuild it before probing")
+for path in [renderer / "src/libvirglrenderer.1.dylib", renderer / "server/virgl_render_server"]:
+    if hashlib.sha256(path.read_bytes()).hexdigest() not in identity:
+        raise SystemExit(f"renderer artifact differs from its identity: {path}")
+PY
 
 mkdir -p "$result_dir/frames"
 disk="$result_dir/runtime.ext4"
-cp -c "$source_disk" "$disk" 2>/dev/null || cp "$source_disk" "$disk"
+PYTHONPATH="$project_dir/tools" python3 - "$source_disk" "$disk" <<'PY'
+import pathlib, subprocess, sys
+from disk_lease import DiskLease
+with DiskLease(pathlib.Path(sys.argv[1])):
+    subprocess.run(["cp", "-c", sys.argv[1], sys.argv[2]], check=True)
+PY
+"$project_dir/build/runtime/ext4-tools/bin/e2fsck" -fn "$disk" > "$result_dir/fsck-before.log" 2>&1
+python3 - "$result_dir/fsck-before.log" <<'PY'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+if any(message in text for message in ["skipping journal recovery", "Fix? no", "Clear? no"]):
+    raise SystemExit("filesystem diagnostics reject boot despite checker exit zero")
+PY
 
 export ASTERION_PRESENTATION_TRACE=1
 export ASTERION_PRESENTATION_CAPTURE_DIR="$result_dir/frames"
-export VIRGL_VULKAN_LIBRARY="$project_dir/build/runtime/moltenvk/libMoltenVK.dylib"
+export DYLD_PRINT_LIBRARIES=1
+export VIRGL_VULKAN_LIBRARY="$project_dir/build/runtime/kosmickrisp/loader/lib/libvulkan.1.dylib"
+export VK_DRIVER_FILES="$project_dir/build/runtime/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json"
+unset VK_ICD_FILENAMES
+export MESA_KK_EXPERIMENTAL=custom_border
 export RENDER_SERVER_EXEC_PATH="$renderer_dir/server/virgl_render_server"
-export DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runtime/epoxy-angle/lib:$project_dir/build/runtime/moltenvk:$renderer_dir/src:/opt/homebrew/opt/libslirp/lib:/opt/homebrew/opt/glib/lib:/opt/homebrew/opt/gettext/lib:/opt/homebrew/lib"
+export DYLD_LIBRARY_PATH="$project_dir/build/runtime/kosmickrisp/lib:$project_dir/build/runtime/kosmickrisp/loader/lib:$project_dir/build/runtime/angle/lib:$project_dir/build/runtime/epoxy-angle/lib:$renderer_dir/src:/opt/homebrew/opt/libslirp/lib:/opt/homebrew/opt/glib/lib:/opt/homebrew/opt/gettext/lib:/opt/homebrew/opt/pcre2/lib"
+printf 'renderer=%s\nprofile=%s\nVK_DRIVER_FILES=%s\n' "$renderer" "$profile" "$VK_DRIVER_FILES" > "$result_dir/probe.env"
+shasum -a 256 "$binary" "$kernel" "$initrd" \
+    "$renderer_dir/src/libvirglrenderer.1.dylib" "$renderer_dir/server/virgl_render_server" \
+    "$project_dir/build/runtime/kosmickrisp/lib/libvulkan_kosmickrisp.dylib" \
+    "$project_dir/build/runtime/kosmickrisp/lib/libSPIRV-Tools.dylib" \
+    "$project_dir/scripts/run-labwc-preview" > "$result_dir/artifacts.sha256"
+probe_parameters=
+if test "${ASTERION_DESKTOP_PROBE:-0}" = 1; then
+    probe_parameters='asterion.desktop_probe=1 asterion.linux_shell_test=1'
+fi
 
 exec "$binary" hvf-boot \
     --kernel "$kernel" --initrd "$initrd" --disk "$disk" \
     --control --keep-control-session \
     --gpu --graphics --display --input --internet \
     --display-width 1280 --display-height 720 --cpus 4 --memory-mib 4096 \
-    --command-line "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.linux_shell=1 asterion.desktop=labwc asterion.desktop_scale=$scale asterion.control=1 asterion.internet=1 asterion.graphics_profile=opengl-virgl" \
+    --command-line "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.linux_shell=1 asterion.desktop=labwc asterion.desktop_scale=$scale asterion.control=1 asterion.internet=1 asterion.graphics_profile=$profile asterion.vulkan_lane=kosmickrisp asterion.vulkan_lane_qualified=1 asterion.labwc_renderer=$renderer $probe_parameters" \
     --success-marker ASTERION_RUNTIME_COMPLETE --wait-for-poweroff \
     > "$result_dir/run.log" 2> "$result_dir/host.log"

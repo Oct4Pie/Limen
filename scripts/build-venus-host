@@ -2,7 +2,7 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir="$project_dir/build/upstream/virglrenderer"
+source_dir=${ASTERION_VENUS_HOST_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer"}
 build_dir="$source_dir/build-asterion"
 tool_dir="$project_dir/build/tools/meson"
 revision=a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e

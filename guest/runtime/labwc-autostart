@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+# Keep library diagnostics in the compositor/XWayland log, not client terminals.
+unset LD_DEBUG
 
 log_dir="${XDG_CACHE_HOME:-$HOME/.cache}/asterion/log"
 mkdir -p "$log_dir"
@@ -44,6 +46,13 @@ wlr-randr > "$log_dir/display-wayland.log" 2>&1
 printf 'ASTERION_DESKTOP_READY:labwc,xwayland,waybar,desktop-icons,dimmer\n'
 
 if grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
+    if grep -qw asterion.desktop_probe=1 /proc/cmdline; then
+        vulkaninfo --summary > "$log_dir/vulkan-probe.log" 2>&1 &
+        # Force the normally lazy XWayland server and its glamor allocation.
+        xterm -title 'Limen XWayland allocation probe' -e /bin/sh -c \
+            'i=0; while test "$i" -lt 70; do printf "\rXWayland frame %s" "$i"; i=$((i+1)); sleep 0.1; done; sleep 3' \
+            > "$log_dir/xwayland-probe.log" 2>&1 &
+    fi
     foot --title='Limen Linux Test' /bin/sh -c '
         count=0
         while test "$count" -lt 50; do

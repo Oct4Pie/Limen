@@ -155,12 +155,14 @@ RUN cd /build && apt-get source plank=0.11.89-6 \
 # Build both exact upstream release archives together so the bundled binary
 # does not depend on Debian's older libwlroots-0.18 ABI.
 FROM desktop-base AS labwc-build
+ARG LIMEN_LABWC_RENDERERS=gles2
 RUN sed 's/^Types: deb$/Types: deb-src/' /etc/apt/sources.list.d/debian.sources \
         > /etc/apt/sources.list.d/labwc-source.sources \
     && apt-get update \
     && apt-get install -y --no-install-recommends libgbm-dev=26.1.2-1~bpo13+1 \
     && apt-get build-dep -y --no-install-recommends labwc wlroots \
     && apt-get install -y --no-install-recommends curl meson ninja-build pkg-config \
+        libvulkan-dev=1.4.309.0-1 glslang-tools=15.1.0+1.4.309.0-1 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
@@ -176,7 +178,7 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && cd /build/labwc-0.9.8 \
     && meson setup build --prefix=/usr --wrap-mode=nodownload --force-fallback-for=wlroots \
         -Dxwayland=enabled -Dicon=disabled \
-        -Dwlroots:renderers=gles2 -Dwlroots:backends=drm,libinput \
+        -Dwlroots:renderers=$LIMEN_LABWC_RENDERERS -Dwlroots:backends=drm,libinput \
         -Dwlroots:allocators=gbm -Dwlroots:session=enabled \
         -Dwlroots:xwayland=enabled \
     && meson compile -C build \
@@ -184,6 +186,7 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && cp /build/labwc-0.9.8.tar.gz /build/wlroots-0.19.0.tar.gz \
         /out/usr/share/doc/labwc/limen-build/ \
     && dpkg-query -W > /out/usr/share/doc/labwc/limen-build/builder-packages.lock \
+    && printf 'wlroots_renderers=%s\n' "$LIMEN_LABWC_RENDERERS" > /out/usr/share/doc/labwc/limen-build/renderers.lock \
     && cd /out/usr/share/doc/labwc/limen-build \
     && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz > source.sha256
 

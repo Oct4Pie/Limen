@@ -38,9 +38,28 @@ ASTERION_DESKTOP_SCALE=1
 for argument in $(cat /proc/cmdline); do
     case "$argument" in
         asterion.desktop_scale=2) ASTERION_DESKTOP_SCALE=2 ;;
+        asterion.labwc_renderer=gles2|asterion.labwc_renderer=virgl)
+            export WLR_RENDERER=gles2 ;;
+        asterion.labwc_renderer=vulkan) export WLR_RENDERER=vulkan ;;
+        asterion.desktop_probe=1)
+            export VK_INSTANCE_LAYERS=VK_LAYER_LIMEN_desktop_image
+            export VK_LAYER_PATH=/opt/asterion/desktop-probe
+            export VK_LOADER_DEBUG=driver
+            export VN_DEBUG=init,result,wsi
+            export LD_DEBUG=libs
+            ;;
     esac
 done
 export ASTERION_DESKTOP_SCALE
+if grep -qw asterion.desktop_probe=1 /proc/cmdline; then
+    python3 /opt/asterion/desktop-probe/cpu.py > "$log.cpu-sampler" 2>&1 &
+    sampler_pid=$!
+    cleanup_probe_sampler() {
+        kill "$sampler_pid" 2>/dev/null || true
+        wait "$sampler_pid" 2>/dev/null || true
+    }
+    trap cleanup_probe_sampler EXIT
+fi
 # Native Wayland clients receive output scale from labwc. Forcing toolkit
 # scale as well would make controls 4x on a 2x output.
 unset GDK_SCALE QT_SCALE_FACTOR
@@ -56,7 +75,7 @@ cd "$HOME"
 restart_count=0
 restart_window=$(date +%s)
 while :; do
-    if labwc -C /etc/xdg/labwc >> "$log" 2>&1; then
+    if labwc -d -C /etc/xdg/labwc >> "$log" 2>&1; then
         status=0
     else
         status=$?
@@ -65,6 +84,10 @@ while :; do
     if test -e "$shutdown_request" || test -e /run/asterion/control.shutdown; then
         echo ASTERION_DESKTOP_SHUTDOWN_REQUESTED
         exit 0
+    fi
+    if grep -qw asterion.desktop_probe=1 /proc/cmdline; then
+        echo "ASTERION_DESKTOP_FAILED:labwc-probe-exit:status=$status" >&2
+        exit 1
     fi
     now=$(date +%s)
     if test $((now - restart_window)) -ge 60; then
