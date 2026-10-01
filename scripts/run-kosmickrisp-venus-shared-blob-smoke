@@ -132,7 +132,7 @@ test ! -e "$disk.asterion-unclean" || {
 }
 
 set +e
-"$e2fsck" -fn "$disk" >"$fsck_log" 2>&1
+python3 "$project_dir/tools/ext4_image.py" "$disk" --e2fsck "$e2fsck" --log "$fsck_log"
 fsck_status=$?
 set -e
 if test "$fsck_status" -ne 0; then

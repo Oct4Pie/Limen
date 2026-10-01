@@ -716,7 +716,7 @@ write_runtime_manifest
     -U 6d7a3033-b97a-49d6-b59b-270f86be6d67 \
     -d "$stage" "$disk_temporary" "$user_disk_blocks"
 set_guest_user_ownership "$disk_temporary"
-"$e2fs_prefix/sbin/e2fsck" -fn "$disk_temporary" >/dev/null
+python3 "$project_dir/tools/ext4_image.py" "$disk_temporary" --e2fsck "$e2fs_prefix/sbin/e2fsck" --log "$disk_temporary.fsck.log"
 mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
 
 # Everything below is developer-only and lands solely in the dev disk. The dev
@@ -779,7 +779,7 @@ install -m 0755 "$project_dir/build/runtime/device-smoke/input-smoke" \
     -U 6d7a3033-b97a-49d6-b59b-270f86be6d68 \
     -d "$stage" "$dev_disk_temporary" "$disk_blocks"
 set_guest_user_ownership "$dev_disk_temporary"
-"$e2fs_prefix/sbin/e2fsck" -fn "$dev_disk_temporary" >/dev/null
+python3 "$project_dir/tools/ext4_image.py" "$dev_disk_temporary" --e2fsck "$e2fs_prefix/sbin/e2fsck" --log "$dev_disk_temporary.fsck.log"
 mv "$dev_disk_temporary" "$guest_dir/runtime-dev.ext4"
 
 # Verify exactly what entered ext4, including symlink targets. A successful

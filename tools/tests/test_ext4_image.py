@@ -17,7 +17,9 @@ from disk_lease import DiskLease, dirty_marker_path  # noqa: E402
 
 
 def check_result(status: int, text: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["e2fsck"], status, text, "")
+    result = subprocess.CompletedProcess(["e2fsck"], status, text, "")
+    result.verdict = {"clean": status == 0, "raw_exit_status": status}
+    return result
 
 
 class Ext4ImageTests(unittest.TestCase):

@@ -25,6 +25,7 @@ from ext4_image import (  # noqa: E402
     repair_preserved_image,
     repair_status_allows_verification,
     write_check_log,
+    verified_clean,
 )
 
 
@@ -146,7 +147,8 @@ def _inspection(lease: DiskLease) -> dict[str, Any]:
     lease.assert_owns(lease.disk)
     check = read_only_check(lease.disk)
     result["fsck_status"] = check.returncode
-    result["repair_appears_necessary"] = 1 <= check.returncode <= 7
+    result["disk_verdict"] = check.verdict
+    result["repair_appears_necessary"] = not verified_clean(check)
     return result
 
 
@@ -168,6 +170,7 @@ def preserve_disk(disk: Path, recovery_dir: Path | None = None) -> dict[str, Any
                 record["pre_repair_fsck_error"] = str(error)
             else:
                 record["pre_repair_fsck_status"] = precheck.returncode
+                record["pre_repair_disk_verdict"] = precheck.verdict
                 _write_process_log(precheck, artifacts / f"{attempt}-pre-fsck.log")
             _write_record(record_path, record)
             backup = preserve_recovery_copy(
@@ -200,12 +203,14 @@ def repair_disk(disk: Path, recovery_dir: Path | None = None) -> dict[str, Any]:
             lease.assert_owns(lease.disk)
             precheck = read_only_check(lease.disk)
             record["pre_repair_fsck_status"] = precheck.returncode
+            record["pre_repair_disk_verdict"] = precheck.verdict
             _write_process_log(precheck, artifacts / f"{attempt}-pre-fsck.log")
             _write_record(record_path, record)
 
-            if precheck.returncode == 0 and not marker_was_present:
+            if verified_clean(precheck) and not marker_was_present:
                 record["outcome"] = "not-needed"
                 record["post_repair_fsck_status"] = 0
+                record["post_repair_disk_verdict"] = precheck.verdict
                 _write_record(record_path, record)
                 return {**record, "record_path": str(record_path)}
 
@@ -219,8 +224,8 @@ def repair_disk(disk: Path, recovery_dir: Path | None = None) -> dict[str, Any]:
             record["outcome"] = "preserved"
             _write_record(record_path, record)
 
-            if precheck.returncode != 0:
-                if not 1 <= precheck.returncode <= 7:
+            if not verified_clean(precheck):
+                if not 0 <= precheck.returncode <= 7:
                     raise RecoveryError(
                         "read-only filesystem inspection failed operationally with status "
                         f"{precheck.returncode}; refusing write-capable repair"
@@ -245,9 +250,10 @@ def repair_disk(disk: Path, recovery_dir: Path | None = None) -> dict[str, Any]:
             lease.assert_owns(lease.disk)
             postcheck = read_only_check(lease.disk)
             record["post_repair_fsck_status"] = postcheck.returncode
+            record["post_repair_disk_verdict"] = postcheck.verdict
             _write_process_log(postcheck, artifacts / f"{attempt}-post-fsck.log")
             _write_record(record_path, record)
-            if postcheck.returncode != 0:
+            if not verified_clean(postcheck):
                 raise RecoveryError(
                     f"post-recovery read-only fsck failed with status {postcheck.returncode}"
                 )

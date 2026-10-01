@@ -79,7 +79,7 @@ if test -e "$disk.asterion-unclean"; then
     printf '%s\n' 'native Vulkan WSI left an unclean-disk marker' >&2
     exit 1
 fi
-"$e2fsck" -fn "$disk" >"$log_dir/e2fsck.log" 2>&1
+python3 "$project_dir/tools/ext4_image.py" "$disk" --e2fsck "$e2fsck" --log "$log_dir/e2fsck.log"
 if test "$source_sha256" != "$(shasum -a 256 "$source_disk" | awk '{print $1}')"; then
     printf '%s\n' 'native Vulkan WSI unexpectedly modified its source disk' >&2
     exit 1

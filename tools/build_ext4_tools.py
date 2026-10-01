@@ -22,6 +22,7 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 import ext4_tools  # noqa: E402
+from ext4_image import read_only_check, verified_clean  # noqa: E402
 
 
 LOCK_FILE = PROJECT_ROOT / "config/ext4-tools-host.lock.toml"
@@ -242,14 +243,8 @@ def relocation_smoke(stage: Path) -> None:
                 str(image),
             ]
         )
-        check = subprocess.run(
-            [str(relocated / "bin/e2fsck"), "-fn", str(image)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
-        if check.returncode != 0:
+        check = read_only_check(image, e2fsck=relocated / "bin/e2fsck")
+        if not verified_clean(check):
             raise BuildError(
                 f"relocated e2fsck smoke failed with status {check.returncode}:\n{check.stdout}{check.stderr}"
             )

@@ -311,7 +311,7 @@ ASTERION_RUNTIME_MANIFEST_SIGNING_KEY="$runtime_manifest_signing_key" \
 "$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L asterion-root \
     -U 8d476ec0-5f2d-4b3f-b31e-c9aab8215934 \
     -d "$root_stage" "$disk_temporary" "$disk_blocks"
-"$e2fs_prefix/sbin/e2fsck" -fn "$disk_temporary" >/dev/null
+python3 "$project_dir/tools/ext4_image.py" "$disk_temporary" --e2fsck "$e2fs_prefix/sbin/e2fsck" --log "$disk_temporary.fsck.log"
 
 (
     cd "$init_stage"

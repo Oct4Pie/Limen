@@ -60,13 +60,7 @@ from disk_lease import DiskLease
 with DiskLease(pathlib.Path(sys.argv[1])):
     subprocess.run(["cp", "-c", sys.argv[1], sys.argv[2]], check=True)
 PY
-"$project_dir/build/runtime/ext4-tools/bin/e2fsck" -fn "$disk" > "$result_dir/fsck-before.log" 2>&1
-python3 - "$result_dir/fsck-before.log" <<'PY'
-import pathlib, sys
-text = pathlib.Path(sys.argv[1]).read_text()
-if any(message in text for message in ["skipping journal recovery", "Fix? no", "Clear? no"]):
-    raise SystemExit("filesystem diagnostics reject boot despite checker exit zero")
-PY
+python3 "$project_dir/tools/ext4_image.py" "$disk" --log "$result_dir/fsck-before.log"
 
 export ASTERION_PRESENTATION_TRACE=1
 export ASTERION_PRESENTATION_CAPTURE_DIR="$result_dir/frames"

@@ -263,18 +263,21 @@ def fsck_evidence(path: Path) -> dict[str, object]:
     if not path.is_file():
         return {"result": "not-observed", "checked_read_only": False, "repair_required": False}
     text = path.read_text(errors="replace")
-    bad = any(
-        marker in text
-        for marker in (
-            "UNEXPECTED INCONSISTENCY",
-            "FILE SYSTEM WAS MODIFIED",
-            "Filesystem still has errors",
-        )
-    )
+    from ext4_image import diagnostic_reasons
+    verdict_path = path.with_suffix(path.suffix + ".verdict.json")
+    try:
+        verdict = json.loads(verdict_path.read_text())
+    except (OSError, ValueError):
+        verdict = {}
+    reasons = diagnostic_reasons(text.replace(str(verdict.get("image", "\x00")), "[image]"))
+    # A historical log alone can't prove the superblock of the checked image.
+    bad = bool(reasons) or verdict.get("clean") is not True or verdict.get("raw_exit_status") != 0
     return {
         "result": "failed" if bad else "passed",
         "checked_read_only": True,
         "repair_required": bad,
+        "disk_verdict": verdict,
+        "diagnostic_reasons": reasons,
     }
 
 

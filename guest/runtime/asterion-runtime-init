@@ -424,14 +424,18 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     done
     if test "$desktop_ready" != 1; then
         echo ASTERION_LINUX_SHELL_FAILED:desktop-startup
-        kill "$desktop_session_pid" 2>/dev/null || true
+        stop_desktop_account
         test -z "$display_pid" || kill "$display_pid" 2>/dev/null || true
         test -z "$seatd_pid" || kill "$seatd_pid" 2>/dev/null || true
         wait "$desktop_session_pid" 2>/dev/null || true
         test -z "$display_pid" || wait "$display_pid" 2>/dev/null || true
         test -z "$seatd_pid" || wait "$seatd_pid" 2>/dev/null || true
         sync
-        mount -o remount,ro / || true
+        if mount -o remount,ro /; then
+            echo ASTERION_RUNTIME_ROOT_READONLY
+        else
+            echo ASTERION_LINUX_SHELL_FAILED:root-remount-failed
+        fi
         /bin/busybox poweroff -f
         exit 1
     fi
@@ -600,12 +604,14 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     test -z "$seatd_pid" || kill "$seatd_pid" 2>/dev/null || true
     test -z "$seatd_pid" || wait "$seatd_pid" 2>/dev/null || true
     sync
-    if test "$status" = 0 && mount -o remount,ro /; then
+    if mount -o remount,ro /; then
         echo ASTERION_RUNTIME_ROOT_READONLY
-        echo ASTERION_RUNTIME_COMPLETE
+        if test "$status" = 0; then echo ASTERION_RUNTIME_COMPLETE; fi
     else
-        echo "ASTERION_LINUX_SHELL_FAILED:$status"
+        echo ASTERION_LINUX_SHELL_FAILED:root-remount-failed
+        status=1
     fi
+    if test "$status" != 0; then echo "ASTERION_LINUX_SHELL_FAILED:$status"; fi
     /bin/busybox poweroff -f
     exit "$status"
 fi
@@ -672,9 +678,12 @@ if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
     kill "$display_pid" 2>/dev/null || true
     wait "$display_pid" 2>/dev/null || true
     sync
-    if test "$status" = 0 && mount -o remount,ro /; then
+    if mount -o remount,ro /; then
         echo ASTERION_RUNTIME_ROOT_READONLY
-        echo ASTERION_RUNTIME_COMPLETE
+        if test "$status" = 0; then echo ASTERION_RUNTIME_COMPLETE; fi
+    else
+        echo ASTERION_VULKAN_WINDOW_FAILED:root-remount-failed
+        status=1
     fi
     /bin/busybox poweroff -f
     exit "$status"

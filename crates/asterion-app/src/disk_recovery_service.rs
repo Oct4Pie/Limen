@@ -7,12 +7,12 @@
 use crate::{bundle_resources::BundleResources, disk_recovery::VmDiskRecoveryTarget};
 use anyhow::{Context, Result, bail};
 use asterion_disk_lease::{DiskRecoverySession, DiskReuseState, disk_reuse_state};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::os::unix::fs::PermissionsExt;
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Output},
     sync::{
@@ -26,6 +26,108 @@ use std::{
 
 const RECOVERY_RECORD_SCHEMA_VERSION: u32 = 1;
 static ATTEMPT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Shared with `tools/ext4_image.py`. A zero e2fsck status alone isn't a verdict:
+/// read-only checks can decline summary repairs and skip journal replay at zero.
+#[derive(Deserialize)]
+struct VerdictContract {
+    version: u32,
+    superblock_offset: u64,
+    superblock_size: usize,
+    fields: Vec<VerdictField>,
+    passes: Vec<String>,
+    reject: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct VerdictField {
+    name: String,
+    offset: usize,
+    width: usize,
+    required: u32,
+    forbidden: u32,
+    allowed: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DiskVerdict {
+    contract_version: u32,
+    raw_exit_status: Option<i32>,
+    clean: bool,
+    reasons: Vec<String>,
+    superblock: std::collections::BTreeMap<String, u32>,
+}
+
+fn disk_verdict(disk: &Path, output: &Output) -> DiskVerdict {
+    let contract: VerdictContract =
+        serde_json::from_str(include_str!("../../../tools/ext4_verdict.json"))
+            .expect("embedded disk verdict contract");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = text.replace(disk.to_string_lossy().as_ref(), "[image]");
+    let lower = text.to_lowercase();
+    let mut reasons = Vec::new();
+    for marker in &contract.reject {
+        if lower.contains(marker) {
+            reasons.push(format!("diagnostic: {marker}"));
+        }
+    }
+    let mut position = 0;
+    for heading in &contract.passes {
+        if let Some(found) = text[position..].find(heading) {
+            position += found + heading.len();
+        } else {
+            reasons.push(format!("incomplete check: {heading}"));
+            break;
+        }
+    }
+    if !text[position..]
+        .lines()
+        .any(|line| line.contains(" files (") && line.contains("), ") && line.ends_with(" blocks"))
+    {
+        reasons.push("missing final filesystem summary".to_owned());
+    }
+    if output.status.code() != Some(0) {
+        reasons.push(format!("e2fsck exit status: {:?}", output.status.code()));
+    }
+    let mut superblock = std::collections::BTreeMap::new();
+    let read = (|| -> std::io::Result<Vec<u8>> {
+        let mut file = fs::File::open(disk)?;
+        file.seek(SeekFrom::Start(contract.superblock_offset))?;
+        let mut block = vec![0; contract.superblock_size];
+        file.read_exact(&mut block)?;
+        Ok(block)
+    })();
+    match read {
+        Ok(block) => {
+            for field in &contract.fields {
+                let mut bytes = [0; 4];
+                bytes[..field.width]
+                    .copy_from_slice(&block[field.offset..field.offset + field.width]);
+                let value = u32::from_le_bytes(bytes);
+                superblock.insert(field.name.clone(), value);
+                if value & field.required != field.required
+                    || value & field.forbidden != 0
+                    || value & !field.allowed != 0
+                    || (field.name == "magic" && value != field.required)
+                {
+                    reasons.push(format!("superblock {}: 0x{value:x}", field.name));
+                }
+            }
+        }
+        Err(error) => reasons.push(format!("superblock unreadable: {error}")),
+    }
+    DiskVerdict {
+        contract_version: contract.version,
+        raw_exit_status: output.status.code(),
+        clean: reasons.is_empty(),
+        reasons,
+        superblock,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -230,6 +332,7 @@ impl DiskRecoveryService {
         progress(DiskRecoveryStage::InspectingFilesystem);
         recovery.verify_identity_and_quarantine()?;
         let check = self.run_e2fsck(recovery.disk_path(), false)?;
+        recovery.verify_identity_and_quarantine()?;
         let status = check.status.code();
         Ok(DiskRecoveryResult {
             operation: DiskRecoveryOperation::Inspect,
@@ -237,7 +340,9 @@ impl DiskRecoveryService {
             recovery_copy: None,
             record_path: None,
             pre_check_status: status,
-            repair_required: status.and_then(precheck_repair_required),
+            repair_required: status.and_then(|status| {
+                precheck_repair_required(status, disk_verdict(recovery.disk_path(), &check).clean)
+            }),
             repair_ran: false,
             repair_status: None,
             post_check_status: None,
@@ -261,7 +366,9 @@ impl DiskRecoveryService {
         recovery.verify_identity_and_quarantine()?;
         let precheck = match self.run_e2fsck(recovery.disk_path(), false) {
             Ok(check) => {
+                recovery.verify_identity_and_quarantine()?;
                 record.pre_check_status = check.status.code();
+                record.pre_disk_verdict = Some(disk_verdict(recovery.disk_path(), &check));
                 Some(check)
             }
             Err(error) => {
@@ -295,7 +402,15 @@ impl DiskRecoveryService {
             recovery_copy: Some(copy),
             record_path: Some(paths.record),
             pre_check_status: record.pre_check_status,
-            repair_required: record.pre_check_status.and_then(precheck_repair_required),
+            repair_required: record.pre_check_status.and_then(|status| {
+                precheck_repair_required(
+                    status,
+                    record
+                        .pre_disk_verdict
+                        .as_ref()
+                        .is_some_and(|verdict| verdict.clean),
+                )
+            }),
             repair_ran: false,
             repair_status: None,
             post_check_status: None,
@@ -323,6 +438,8 @@ impl DiskRecoveryService {
             Err(error) => return Self::fail_record(&paths.record, &mut record, error),
         };
         record.pre_check_status = precheck.status.code();
+        recovery.verify_identity_and_quarantine()?;
+        record.pre_disk_verdict = Some(disk_verdict(recovery.disk_path(), &precheck));
         progress(DiskRecoveryStage::PersistingRecord);
         write_record(&paths.record, &record)?;
         if let Err(error) = write_process_log(&paths.pre_log, &precheck) {
@@ -362,7 +479,15 @@ impl DiskRecoveryService {
             recovery_copy: Some(copy),
             record_path: Some(paths.record),
             pre_check_status: record.pre_check_status,
-            repair_required: record.pre_check_status.and_then(precheck_repair_required),
+            repair_required: record.pre_check_status.and_then(|status| {
+                precheck_repair_required(
+                    status,
+                    record
+                        .pre_disk_verdict
+                        .as_ref()
+                        .is_some_and(|verdict| verdict.clean),
+                )
+            }),
             repair_ran: record.repair_ran,
             repair_status: record.repair_status,
             post_check_status: record.post_check_status,
@@ -380,10 +505,14 @@ impl DiskRecoveryService {
         record: &mut RecoveryRecord,
         progress: &mut impl FnMut(DiskRecoveryStage),
     ) -> Result<()> {
-        if pre_status == 0 {
+        if record
+            .pre_disk_verdict
+            .as_ref()
+            .is_some_and(|verdict| verdict.clean)
+        {
             return Ok(());
         }
-        if !(1..=7).contains(&pre_status) {
+        if !(0..=7).contains(&pre_status) {
             return Self::fail_record(
                 &paths.record,
                 record,
@@ -445,6 +574,8 @@ impl DiskRecoveryService {
             Err(error) => return Self::fail_record(&paths.record, record, error),
         };
         record.post_check_status = postcheck.status.code();
+        recovery.verify_identity_and_quarantine()?;
+        record.post_disk_verdict = Some(disk_verdict(recovery.disk_path(), &postcheck));
         write_record(&paths.record, record)?;
         if let Err(error) = write_process_log(&paths.post_log, &postcheck) {
             return Self::fail_record(&paths.record, record, error);
@@ -456,11 +587,21 @@ impl DiskRecoveryService {
                 anyhow::anyhow!("final e2fsck verification terminated without an exit status"),
             );
         };
-        if post_status != 0 {
+        if !record
+            .post_disk_verdict
+            .as_ref()
+            .is_some_and(|verdict| verdict.clean)
+        {
             return Self::fail_record(
                 &paths.record,
                 record,
-                anyhow::anyhow!("post-recovery read-only fsck failed with status {post_status}"),
+                anyhow::anyhow!(
+                    "post-recovery read-only fsck failed with status {post_status}: {:?}",
+                    record
+                        .post_disk_verdict
+                        .as_ref()
+                        .map(|verdict| &verdict.reasons)
+                ),
             );
         }
         Ok(())
@@ -509,6 +650,8 @@ impl DiskRecoveryService {
     fn run_e2fsck(&self, disk: &Path, repair: bool) -> Result<Output> {
         let flag = if repair { "-fy" } else { "-fn" };
         Command::new(&self.e2fsck)
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
             .arg(flag)
             .arg(disk)
             .output()
@@ -742,10 +885,12 @@ struct RecoveryRecord {
     recovery_copy_path: Option<PathBuf>,
     record_path: PathBuf,
     pre_check_status: Option<i32>,
+    pre_disk_verdict: Option<DiskVerdict>,
     pre_check_error: Option<String>,
     repair_ran: bool,
     repair_status: Option<i32>,
     post_check_status: Option<i32>,
+    post_disk_verdict: Option<DiskVerdict>,
     quarantine_cleared: bool,
     outcome: String,
     failure_reason: Option<String>,
@@ -765,10 +910,12 @@ impl RecoveryRecord {
             recovery_copy_path: None,
             record_path: record_path.to_owned(),
             pre_check_status: None,
+            pre_disk_verdict: None,
             pre_check_error: None,
             repair_ran: false,
             repair_status: None,
             post_check_status: None,
+            post_disk_verdict: None,
             quarantine_cleared: false,
             outcome: "started".to_owned(),
             failure_reason: None,
@@ -780,10 +927,9 @@ fn target_source(record: &RecoveryRecord) -> PathBuf {
     record.canonical_source_disk.clone()
 }
 
-fn precheck_repair_required(status: i32) -> Option<bool> {
+fn precheck_repair_required(status: i32, clean: bool) -> Option<bool> {
     match status {
-        0 => Some(false),
-        1..=7 => Some(true),
+        0..=7 => Some(!clean),
         _ => None,
     }
 }
@@ -894,6 +1040,101 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use tempfile::tempdir;
 
+    #[derive(Deserialize)]
+    struct RealCase {
+        name: String,
+        commands: Vec<String>,
+        clean: bool,
+        status: i32,
+    }
+
+    #[test]
+    fn real_ext4_verdict_and_native_recovery_share_python_fixtures() {
+        let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/runtime/ext4-tools");
+        if !runtime.join("dev-bin/mke2fs").is_file() {
+            eprintln!("real ext4 fixtures unavailable; run scripts/build-ext4-tools-host");
+            return;
+        }
+        let cases: Vec<RealCase> = serde_json::from_str(include_str!(
+            "../../../tools/tests/fixtures/ext4_cases.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let directory = tempdir().unwrap();
+            let disk = directory.path().join(format!("{}.ext4", case.name));
+            fs::File::create(&disk)
+                .unwrap()
+                .set_len(32 * 1024 * 1024)
+                .unwrap();
+            let formatted = Command::new(runtime.join("dev-bin/mke2fs"))
+                .args(["-q", "-F", "-t", "ext4", "-O", "^metadata_csum"])
+                .arg(&disk)
+                .output()
+                .unwrap();
+            assert!(formatted.status.success());
+            for command in case.commands {
+                let changed = Command::new(runtime.join("dev-bin/debugfs"))
+                    .args(["-w", "-R", &command])
+                    .arg(&disk)
+                    .output()
+                    .unwrap();
+                assert!(changed.status.success());
+            }
+            let before = fs::read(&disk).unwrap();
+            quarantine(&disk);
+            let service = DiskRecoveryService::new_for_test(
+                runtime.join("bin/e2fsck"),
+                RecoveryDestinationPolicy::app_owned(directory.path().join("recovery")).unwrap(),
+            )
+            .unwrap();
+            let check = service.run_e2fsck(&disk, false).unwrap();
+            assert_eq!(check.status.code(), Some(case.status), "{}", case.name);
+            assert_eq!(
+                disk_verdict(&disk, &check).clean,
+                case.clean,
+                "{}",
+                case.name
+            );
+            assert_eq!(fs::read(&disk).unwrap(), before);
+            let result = service
+                .run(
+                    DiskRecoveryOperation::Recover,
+                    &VmDiskRecoveryTarget::new(disk.clone()),
+                    |_| {},
+                )
+                .unwrap();
+            assert_eq!(result.repair_ran, !case.clean, "{}", case.name);
+            assert_eq!(fs::read(result.recovery_copy.unwrap()).unwrap(), before);
+            assert!(result.quarantine_cleared);
+            assert!(disk_verdict(&disk, &service.run_e2fsck(&disk, false).unwrap()).clean);
+        }
+    }
+
+    #[test]
+    fn status_zero_with_dirty_superblock_never_clears_quarantine() {
+        let directory = tempdir().unwrap();
+        let disk = disk(directory.path());
+        let mut bytes = fs::read(&disk).unwrap();
+        bytes[1120..1124].copy_from_slice(&4_u32.to_le_bytes());
+        fs::write(&disk, bytes).unwrap();
+        let result = service(directory.path(), &[0, 0, 0]).run(
+            DiskRecoveryOperation::Recover,
+            &VmDiskRecoveryTarget::new(disk.clone()),
+            |_| {},
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            disk_reuse_state(&disk).unwrap(),
+            DiskReuseState::Quarantined
+        );
+        assert_eq!(
+            fs::read_to_string(directory.path().join("counter"))
+                .unwrap()
+                .trim(),
+            "3"
+        );
+    }
+
     fn quarantine(path: &Path) {
         let mut session = DiskSession::acquire(path, DiskAccess::Writable).unwrap();
         session.activate_mutable().unwrap();
@@ -908,10 +1149,16 @@ mod tests {
             .map(i32::to_string)
             .collect::<Vec<_>>()
             .join(" ");
+        let contract: VerdictContract =
+            serde_json::from_str(include_str!("../../../tools/ext4_verdict.json")).unwrap();
+        let transcript = format!(
+            "{}\nfixture: 12/8192 files (0.0% non-contiguous), 6970/32768 blocks",
+            contract.passes.join("\n")
+        );
         fs::write(
             &path,
             format!(
-                "#!/bin/sh\nset -- {statuses}\nn=0\n[ -f '{}' ] && n=$(cat '{}')\nn=$((n+1))\necho $n > '{}'\neval status=\\${{$n}}\nexit $status\n",
+                "#!/bin/sh\nset -- {statuses}\nn=0\n[ -f '{}' ] && n=$(cat '{}')\nn=$((n+1))\necho $n > '{}'\neval status=\\${{$n}}\nprintf '%s\\n' '{transcript}'\nexit $status\n",
                 counter.display(), counter.display(), counter.display()
             ),
         )
@@ -933,7 +1180,10 @@ mod tests {
 
     fn disk(root: &Path) -> PathBuf {
         let disk = root.join("runtime.ext4");
-        fs::write(&disk, vec![7_u8; 4096]).unwrap();
+        let mut bytes = vec![0_u8; 4096];
+        bytes[1080..1082].copy_from_slice(&0xef53_u16.to_le_bytes());
+        bytes[1082..1084].copy_from_slice(&1_u16.to_le_bytes());
+        fs::write(&disk, bytes).unwrap();
         quarantine(&disk);
         disk
     }

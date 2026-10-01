@@ -22,7 +22,9 @@ from ext4_tools import DEFAULT_RUNTIME_ROOT  # noqa: E402
 
 
 def fsck_result(status: int, text: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["e2fsck"], status, text, "")
+    result = subprocess.CompletedProcess(["e2fsck"], status, text, "")
+    result.verdict = {"clean": status == 0, "raw_exit_status": status}
+    return result
 
 
 def fake_preserve(image: Path, recovery_dir: Path, label: str, *, lease: DiskLease) -> Path:
@@ -42,7 +44,7 @@ class RecoveryWorkflowTests(unittest.TestCase):
         return disk
 
     def only_record(self, recovery: Path) -> dict[str, object]:
-        records = list(recovery.glob("*.json"))
+        records = [path for path in recovery.glob("*.json") if not path.name.endswith(".verdict.json")]
         self.assertEqual(len(records), 1, records)
         return json.loads(records[0].read_text())
 

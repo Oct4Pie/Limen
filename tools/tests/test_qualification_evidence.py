@@ -48,7 +48,10 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
     @staticmethod
     def clean_fsck(directory: str) -> Path:
         path = Path(directory) / "fsck.log"
-        path.write_text("Pass 1\nPass 5\ne2fsck 1.47\n")
+        from ext4_image import VERDICT_CONTRACT
+        path.write_text("\n".join(VERDICT_CONTRACT["passes"]) +
+                        "\nfixture: 12/8192 files (0.0% non-contiguous), 6970/32768 blocks\n")
+        path.with_suffix(".log.verdict.json").write_text(json.dumps({"clean": True, "raw_exit_status": 0}))
         return path
 
     @staticmethod
@@ -259,7 +262,7 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
             path = Path(temporary) / "fsck.log"
             path.write_text("e2fsck 1.47\nUNEXPECTED INCONSISTENCY; RUN fsck MANUALLY.\n")
             self.assertEqual(fsck_evidence(path)["result"], "failed")
-            path.write_text("Pass 1\nPass 5\ne2fsck 1.47\n")
+            self.clean_fsck(temporary)
             self.assertEqual(fsck_evidence(path)["result"], "passed")
 
     def test_legacy_window_evidence_preserves_bitness_and_synthetic_scope(self):

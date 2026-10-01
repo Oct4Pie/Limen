@@ -150,7 +150,7 @@ int main(void) {
         self.assertIn("KosmicKrisp manifest names MoltenVK; refusing fallback", text)
         self.assertIn("ASTERION_VENUS_SHARED_BLOB_ROOT_READONLY", text)
         self.assertIn("runtime.ext4.asterion-unclean", text.replace("$disk", "runtime.ext4"))
-        self.assertIn('"$e2fsck" -fn "$disk"', text)
+        self.assertIn('python3 "$project_dir/tools/ext4_image.py" "$disk" --e2fsck "$e2fsck" --log "$fsck_log"', text)
         self.assertNotIn("grep -Fq '^ASTERION_VENUS_SHARED_BLOB_", text)
 
 
