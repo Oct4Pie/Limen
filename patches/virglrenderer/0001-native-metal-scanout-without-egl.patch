@@ -1,3 +1,5 @@
+Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1618 (related Metal scanout; local EGL-independent helper)
+
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
 index 09c204c3..1d299095 100644
 --- a/src/virglrenderer.c

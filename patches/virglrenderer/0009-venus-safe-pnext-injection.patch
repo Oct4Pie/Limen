@@ -1,3 +1,6 @@
+Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/b1fd28f2b68f894dd08fcfd372fb7b973dec321d
+Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/8ea55ed204d378b2cdbf7c6a05da8d69dd84db8b
+
 From: Asterion backport
 Subject: [PATCH] vkr: safely walk and rewrite pNext chains
 
