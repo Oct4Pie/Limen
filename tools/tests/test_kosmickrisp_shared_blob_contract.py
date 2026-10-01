@@ -19,6 +19,69 @@ SHARED_BLOB_RUNNER = ROOT / "scripts/run-kosmickrisp-venus-shared-blob-smoke"
 
 
 class KosmicKrispSharedBlobContractTests(unittest.TestCase):
+    def test_linear_modifier_queries_preserve_flags2_and_capacity(self) -> None:
+        compiler = shutil.which("cc")
+        if not compiler:
+            self.skipTest("C compiler unavailable")
+        patch = (ROOT / "patches/virglrenderer/0012-honest-linear-capabilities.patch").read_text()
+        helper_hunk = patch.split("vkr_physical_device_emulate_drm_props(void *chain", 1)[1].split("@@", 1)[0]
+        helper = "static void\nvkr_physical_device_emulate_drm_props(void *chain" + helper_hunk.split("\n", 1)[0] + "\n{\n"
+        helper += "\n".join(line[1:] for line in helper_hunk.splitlines()[1:] if line.startswith("+")) + "\n}\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "test.c").write_text('''
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef uint64_t VkFormatFeatureFlags2;
+typedef uint32_t VkFormatFeatureFlags;
+#define DRM_FORMAT_MOD_LINEAR 0
+#define VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT 1
+#define VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT 2
+typedef struct { uint64_t drmFormatModifier; uint32_t drmFormatModifierPlaneCount;
+   uint32_t drmFormatModifierTilingFeatures; } VkDrmFormatModifierPropertiesEXT;
+typedef struct { uint64_t drmFormatModifier; uint32_t drmFormatModifierPlaneCount;
+   uint64_t drmFormatModifierTilingFeatures; } VkDrmFormatModifierProperties2EXT;
+typedef struct { uint32_t sType; void *pNext; uint32_t drmFormatModifierCount;
+   VkDrmFormatModifierPropertiesEXT *pDrmFormatModifierProperties;
+} VkDrmFormatModifierPropertiesListEXT;
+typedef struct { uint32_t sType; void *pNext; uint32_t drmFormatModifierCount;
+   VkDrmFormatModifierProperties2EXT *pDrmFormatModifierProperties;
+} VkDrmFormatModifierPropertiesList2EXT;
+struct chain { uint32_t sType; void *pNext; };
+static void *vkr_find_struct(void *p, uint32_t type) {
+   for (struct chain *c = p; c; c = c->pNext) if (c->sType == type) return c;
+   return NULL;
+}
+''' + helper + '''
+int main(void) {
+   VkDrmFormatModifierPropertiesEXT out = {9, 9, 9};
+   VkDrmFormatModifierProperties2EXT out2 = {9, 9, 9};
+   VkDrmFormatModifierPropertiesList2EXT list2 = {2, NULL, 0, &out2};
+   VkDrmFormatModifierPropertiesListEXT list = {1, &list2, 0, &out};
+   uint64_t features = (UINT64_C(1) << 40) | 3;
+   vkr_physical_device_emulate_drm_props(&list, features);
+   assert(out.drmFormatModifierTilingFeatures == 9);
+   assert(out2.drmFormatModifierTilingFeatures == 9);
+   assert(!list.drmFormatModifierCount && !list2.drmFormatModifierCount);
+   list.drmFormatModifierCount = list2.drmFormatModifierCount = 2;
+   vkr_physical_device_emulate_drm_props(&list, features);
+   assert(list.drmFormatModifierCount == 1 && list2.drmFormatModifierCount == 1);
+   assert(out.drmFormatModifier == 0 && out2.drmFormatModifier == 0);
+   assert(out.drmFormatModifierTilingFeatures == 3);
+   assert(out2.drmFormatModifierTilingFeatures == features);
+   list.pDrmFormatModifierProperties = NULL;
+   list2.pDrmFormatModifierProperties = NULL;
+   list.drmFormatModifierCount = list2.drmFormatModifierCount = 0;
+   vkr_physical_device_emulate_drm_props(&list, 0);
+   assert(list.drmFormatModifierCount == 1 && list2.drmFormatModifierCount == 1);
+   return 0;
+}
+''')
+            subprocess.run([compiler, "-Wall", "-Wextra", "-Werror", str(root / "test.c"),
+                            "-o", str(root / "test")], check=True, capture_output=True, text=True)
+            subprocess.run([str(root / "test")], check=True, capture_output=True)
+
     def test_host_backing_alignment_overflow_and_export_lifetime(self) -> None:
         compiler = shutil.which("cc")
         if not compiler:
