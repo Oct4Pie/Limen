@@ -1,8 +1,14 @@
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use std::collections::BTreeSet;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use std::rc::Rc;
 use std::{
     collections::{BTreeMap, VecDeque},
     ffi::c_void,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -204,6 +210,66 @@ pub(crate) struct PresentationReceipt {
     pub(crate) enqueued_after: Duration,
 }
 
+/// Completion of the GPU read from guest-owned scanout backing. This is
+/// deliberately independent of renderer fences and drawable presentation.
+#[derive(Clone)]
+pub(crate) struct SourceReadCompletion {
+    state: Arc<AtomicU8>,
+    wakeup: SourceReadWakeup,
+}
+
+#[derive(Clone, Default)]
+struct SourceReadWakeup(Arc<Mutex<Option<CompletionCallback>>>);
+
+type CompletionCallback = Box<dyn Fn() + Send + Sync>;
+
+impl SourceReadWakeup {
+    fn wake(&self) {
+        if let Some(wakeup) = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            wakeup();
+        }
+    }
+}
+
+impl SourceReadCompletion {
+    #[cfg(any(test, all(target_os = "macos", feature = "venus")))]
+    fn new(wakeup: SourceReadWakeup) -> Self {
+        Self {
+            state: Arc::new(AtomicU8::new(0)),
+            wakeup,
+        }
+    }
+
+    pub(crate) fn finish(&self, success: bool) {
+        if self
+            .state
+            .compare_exchange(
+                0,
+                if success { 1 } else { 2 },
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.wakeup.wake();
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "macos", feature = "venus")))]
+    fn result(&self) -> Option<bool> {
+        match self.state.load(Ordering::Acquire) {
+            0 => None,
+            1 => Some(true),
+            _ => Some(false),
+        }
+    }
+}
+
 pub(crate) struct CursorFrame<'a> {
     pub(crate) pixels: &'a [u8],
     pub(crate) width: u32,
@@ -235,6 +301,17 @@ pub(crate) trait FrameSink {
     fn present_cpu(&mut self, frame: CpuFrame<'_>) -> Result<PresentationReceipt>;
     #[allow(dead_code)]
     fn present_metal(&mut self, frame: MetalFrame) -> Result<PresentationReceipt>;
+    /// A successful enqueue must eventually finish `completion`, including
+    /// GPU errors. The encoder must retain its source texture/backing through
+    /// that completion even if the device is reset in the meantime.
+    #[allow(dead_code)]
+    fn present_metal_with_release(
+        &mut self,
+        _frame: MetalFrame,
+        _completion: SourceReadCompletion,
+    ) -> Result<PresentationReceipt> {
+        bail!("presentation sink has no scanout source-release contract")
+    }
     fn update_cursor(&mut self, frame: CursorFrame<'_>) -> Result<()>;
     fn move_cursor(&mut self, position: CursorPosition) -> Result<()>;
     fn clear_cursor(&mut self) -> Result<()>;
@@ -274,6 +351,16 @@ impl FrameSink for NullFrameSink {
 
     fn present_metal(&mut self, _frame: MetalFrame) -> Result<PresentationReceipt> {
         Ok(self.receipt())
+    }
+
+    fn present_metal_with_release(
+        &mut self,
+        frame: MetalFrame,
+        completion: SourceReadCompletion,
+    ) -> Result<PresentationReceipt> {
+        let receipt = self.present_metal(frame)?;
+        completion.finish(true);
+        Ok(receipt)
     }
 
     fn update_cursor(&mut self, _frame: CursorFrame<'_>) -> Result<()> {
@@ -386,6 +473,14 @@ pub(crate) struct GpuDevice {
     queue_service_pending: [bool; 2],
     #[cfg(all(target_os = "macos", feature = "venus"))]
     pending_renderer_completions: VecDeque<PendingRendererCompletion>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pending_presenter_completion: Option<PendingPresenterCompletion>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    cancelled_source_reads: Vec<SourceRead>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    source_read_wakeup: SourceReadWakeup,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    blob_scanout_generation: u64,
     /// One popped command held at a resource/presentation dependency. Later
     /// commands must not pass it, even if they would otherwise be pipelined.
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -484,18 +579,21 @@ struct BlobScanout {
     offset: u32,
     byte_len: usize,
     source: BlobScanoutSource,
+    generation: u64,
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
 enum BlobScanoutSource {
     Guest,
-    Metal(MetalScanoutHandle),
+    Metal(Rc<MetalScanoutHandle>),
 }
 
 enum ChainCompletion {
     Immediate(u32),
     #[cfg(all(target_os = "macos", feature = "venus"))]
     PendingRenderer(Box<PendingRendererCompletion>),
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    PendingPresenter(Box<PendingPresenterCompletion>),
     #[cfg(all(target_os = "macos", feature = "venus"))]
     Blocked,
 }
@@ -508,9 +606,32 @@ struct PendingClassicPresentation {
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
-struct DeferredRendererWork {
-    retirement: FenceRetirement,
-    presentation: Option<PendingClassicPresentation>,
+enum DeferredRendererWork {
+    Renderer {
+        retirement: FenceRetirement,
+        presentation: Option<PendingClassicPresentation>,
+    },
+    Presenter(SourceRead),
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct SourceRead {
+    completion: SourceReadCompletion,
+    resource_id: u32,
+    generation: u64,
+    started: Instant,
+    // Production reads always retain a handle. Unit controls can exercise the
+    // queue contract without allocating a native renderer resource.
+    _handle: Option<Rc<MetalScanoutHandle>>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct PendingPresenterCompletion {
+    read: SourceRead,
+    head: u16,
+    writable: Vec<Descriptor>,
+    response: Vec<u8>,
+    error_response: Vec<u8>,
 }
 
 #[cfg(not(all(target_os = "macos", feature = "venus")))]
@@ -570,6 +691,14 @@ impl GpuDevice {
             queue_service_pending: [false; 2],
             #[cfg(all(target_os = "macos", feature = "venus"))]
             pending_renderer_completions: VecDeque::new(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            pending_presenter_completion: None,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            cancelled_source_reads: Vec::new(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            source_read_wakeup: SourceReadWakeup::default(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            blob_scanout_generation: 0,
             #[cfg(all(target_os = "macos", feature = "venus"))]
             blocked_control_chain: None,
             #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -680,6 +809,19 @@ impl GpuDevice {
     #[allow(clippy::unnecessary_wraps, clippy::unused_self, unused_variables)]
     pub(crate) fn check_graphics_health(&self) -> Result<()> {
         #[cfg(all(target_os = "macos", feature = "venus"))]
+        if let Some(pending) = &self.pending_presenter_completion
+            && pending.read.completion.result().is_none()
+            && pending.read.started.elapsed() > Duration::from_secs(2)
+        {
+            // Use the existing controlled graphics-failure shutdown path.
+            // Timing out does not mean the GPU released the source backing.
+            bail!(
+                "Metal scanout source read timed out: resource={}, generation={}",
+                pending.read.resource_id,
+                pending.read.generation
+            );
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
         if let Some(graphics) = self.graphics.as_ref() {
             graphics.renderer.check_worker_health()?;
         }
@@ -743,6 +885,8 @@ impl GpuDevice {
             #[cfg(all(target_os = "macos", feature = "venus"))]
             {
                 !self.pending_renderer_completions.is_empty()
+                    || self.pending_presenter_completion.is_some()
+                    || !self.cancelled_source_reads.is_empty()
             }
             #[cfg(not(all(target_os = "macos", feature = "venus")))]
             {
@@ -753,8 +897,17 @@ impl GpuDevice {
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     pub(crate) fn set_renderer_wakeup(&self, wakeup: Option<Box<dyn Fn() + Send + Sync>>) {
+        let enabled = wakeup.is_some();
+        *self
+            .source_read_wakeup
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = wakeup;
         if let Some(graphics) = &self.graphics {
-            graphics.renderer.set_completion_wakeup(wakeup);
+            let signal = self.source_read_wakeup.clone();
+            graphics.renderer.set_completion_wakeup(
+                enabled.then(|| Box::new(move || signal.wake()) as Box<dyn Fn() + Send + Sync>),
+            );
         }
     }
 
@@ -764,6 +917,8 @@ impl GpuDevice {
     ) -> Result<()> {
         #[cfg(all(target_os = "macos", feature = "venus"))]
         self.service_renderer_completions(memory)?;
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.service_presenter_completion(memory)?;
 
         if self.queue_service_pending[usize::from(CONTROL_QUEUE)] {
             self.service_queue(CONTROL_QUEUE, memory)?;
@@ -805,6 +960,8 @@ impl GpuDevice {
 
     #[allow(clippy::unnecessary_wraps, unused_variables)]
     fn reset(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.cancel_presenter_response();
         self.resources.clear();
         self.scanout = None;
         #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -830,6 +987,8 @@ impl GpuDevice {
 
     #[allow(clippy::unnecessary_wraps, clippy::unused_self, unused_variables)]
     pub(crate) fn shutdown(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.cancel_presenter_response();
         self.frame_sink.clear()?;
         #[cfg(all(target_os = "macos", feature = "venus"))]
         {
@@ -893,6 +1052,12 @@ impl GpuDevice {
                     self.pending_renderer_completions.push_back(*pending);
                 }
                 #[cfg(all(target_os = "macos", feature = "venus"))]
+                ChainCompletion::PendingPresenter(pending) => {
+                    debug_assert_eq!(queue_index, CONTROL_QUEUE);
+                    debug_assert!(self.pending_presenter_completion.is_none());
+                    self.pending_presenter_completion = Some(*pending);
+                }
+                #[cfg(all(target_os = "macos", feature = "venus"))]
                 ChainCompletion::Blocked => {
                     debug_assert_eq!(queue_index, CONTROL_QUEUE);
                     self.blocked_control_chain = Some(chain);
@@ -920,6 +1085,7 @@ impl GpuDevice {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn process_chain(
         &mut self,
         queue_index: u16,
@@ -967,18 +1133,30 @@ impl GpuDevice {
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if let Some(deferred) = execution.deferred_renderer_work {
             let (command, header) = parse_header(&request)?;
-            return Ok(ChainCompletion::PendingRenderer(Box::new(
-                PendingRendererCompletion {
+            return Ok(match deferred {
+                DeferredRendererWork::Presenter(read) => {
+                    ChainCompletion::PendingPresenter(Box::new(PendingPresenterCompletion {
+                        read,
+                        head: chain.head,
+                        writable: writable.to_vec(),
+                        error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+                        response,
+                    }))
+                }
+                DeferredRendererWork::Renderer {
+                    retirement,
+                    presentation,
+                } => ChainCompletion::PendingRenderer(Box::new(PendingRendererCompletion {
                     command,
                     header,
                     head: chain.head,
                     writable: writable.to_vec(),
                     error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
                     response,
-                    retirement: deferred.retirement,
-                    presentation: deferred.presentation,
-                },
-            )));
+                    retirement,
+                    presentation,
+                })),
+            });
         }
 
         // A fenced virtqueue response is the guest-visible completion point.
@@ -1029,6 +1207,9 @@ impl GpuDevice {
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn control_command_blocked(&self, request: &[u8]) -> bool {
+        if self.pending_presenter_completion.is_some() {
+            return true;
+        }
         if self.pending_renderer_completions.is_empty() || self.can_pipeline_request(request) {
             return false;
         }
@@ -1763,7 +1944,7 @@ impl GpuDevice {
                 stride,
                 offset,
             ) {
-                Ok(handle) => BlobScanoutSource::Metal(handle),
+                Ok(handle) => BlobScanoutSource::Metal(Rc::new(handle)),
                 Err(error) => {
                     eprintln!("virtio-gpu could not create Metal scanout: {error:#}");
                     return RESP_ERR_UNSPEC;
@@ -1771,7 +1952,9 @@ impl GpuDevice {
             }
         };
         self.scanout = None;
+        self.blob_scanout_generation = self.blob_scanout_generation.saturating_add(1);
         self.blob_scanout = Some(BlobScanout {
+            generation: self.blob_scanout_generation,
             resource_id,
             rectangle,
             width,
@@ -1789,11 +1972,13 @@ impl GpuDevice {
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[allow(clippy::too_many_lines)]
     fn flush_blob(
         &mut self,
         memory: &impl GuestAddressSpace,
         request: &[u8],
         resource_id: u32,
+        deferred_renderer_work: &mut Option<DeferredRendererWork>,
     ) -> u32 {
         let Some(rectangle) = parse_rectangle(request, 24) else {
             return RESP_ERR_INVALID_PARAMETER;
@@ -1832,6 +2017,7 @@ impl GpuDevice {
             return RESP_ERR_INVALID_PARAMETER;
         }
         let started = Instant::now();
+        let mut source_read = None;
         let presentation = match &scanout.source {
             BlobScanoutSource::Guest => {
                 let mut pixels = vec![0_u8; scanout.byte_len];
@@ -1863,19 +2049,37 @@ impl GpuDevice {
             }
             BlobScanoutSource::Metal(handle) => {
                 self.last_frame_checksum = None;
-                self.frame_sink.present_metal(MetalFrame {
-                    texture: handle.as_ptr(),
-                    width: scanout.width,
-                    height: scanout.height,
-                    source: scanout.rectangle.into(),
-                    flush_received_at: started,
-                    path: MetalFramePath::Direct,
-                    source_generation: 0,
-                })
+                let completion = SourceReadCompletion::new(self.source_read_wakeup.clone());
+                source_read = Some(SourceRead {
+                    completion: completion.clone(),
+                    resource_id,
+                    generation: scanout.generation,
+                    started,
+                    _handle: Some(Rc::clone(handle)),
+                });
+                self.frame_sink.present_metal_with_release(
+                    MetalFrame {
+                        texture: handle.as_ptr(),
+                        width: scanout.width,
+                        height: scanout.height,
+                        source: scanout.rectangle.into(),
+                        flush_received_at: started,
+                        path: MetalFramePath::Direct,
+                        source_generation: scanout.generation,
+                    },
+                    completion,
+                )
             }
         };
         match presentation {
             Ok(receipt) => {
+                if let Some(read) = source_read {
+                    eprintln!(
+                        "virtio-gpu blob source read queued: resource={}, generation={}",
+                        read.resource_id, read.generation
+                    );
+                    *deferred_renderer_work = Some(DeferredRendererWork::Presenter(read));
+                }
                 self.flush_count = self.flush_count.saturating_add(1);
                 self.note_presentation();
                 eprintln!(
@@ -2060,6 +2264,51 @@ impl GpuDevice {
                 index += 1;
             }
         }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn cancel_presenter_response(&mut self) {
+        if let Some(pending) = self.pending_presenter_completion.take() {
+            // Reset cancels the guest descriptor, not the Metal read. Keep the
+            // source handle alive until its callback reports completion.
+            self.cancelled_source_reads.push(pending.read);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn service_presenter_completion(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        self.cancelled_source_reads
+            .retain(|read| read.completion.result().is_none());
+        let Some(pending) = self.pending_presenter_completion.as_ref() else {
+            return Ok(());
+        };
+        let Some(success) = pending.read.completion.result() else {
+            // Health checking routes a timeout through controlled shutdown;
+            // it never grants reuse of memory the GPU might still be reading.
+            return Ok(());
+        };
+        let pending = self
+            .pending_presenter_completion
+            .take()
+            .expect("observed source read");
+        let response = if success {
+            &pending.response
+        } else {
+            &pending.error_response
+        };
+        write_descriptors(memory, &pending.writable, response)?;
+        let written = response
+            .len()
+            .try_into()
+            .context("presenter response length exceeds u32")?;
+        self.complete_chain(CONTROL_QUEUE, pending.head, written, memory)?;
+        eprintln!(
+            "virtio-gpu blob source released: resource={}, generation={}, source_read_us={}, success={success}",
+            pending.read.resource_id,
+            pending.read.generation,
+            pending.read.started.elapsed().as_micros()
+        );
         Ok(())
     }
 
@@ -2707,7 +2956,7 @@ impl GpuDevice {
         match self.begin_classic_rendering_retirement() {
             Ok(Some(retirement)) => {
                 debug_assert!(deferred_renderer_work.is_none());
-                *deferred_renderer_work = Some(DeferredRendererWork {
+                *deferred_renderer_work = Some(DeferredRendererWork::Renderer {
                     retirement,
                     presentation: Some(PendingClassicPresentation {
                         resource_id,
@@ -2795,7 +3044,7 @@ impl GpuDevice {
             .as_ref()
             .is_some_and(|graphics| graphics.resources.contains_key(&resource_id))
         {
-            return self.flush_blob(memory, request, resource_id);
+            return self.flush_blob(memory, request, resource_id, deferred_renderer_work);
         }
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if self.has_classic_resource(resource_id) {
@@ -3065,7 +3314,9 @@ fn requires_renderer_fence(command: u32) -> bool {
     // Most accelerated commands mutate renderer bookkeeping synchronously and
     // are complete when their API call returns. Only submissions and 3D
     // transfers can leave work queued on a renderer context and therefore
-    // need a callback-backed virtqueue completion.
+    // need a callback-backed virtqueue completion. Blob RESOURCE_FLUSH uses
+    // the presenter's source-read completion instead: a renderer fence added
+    // after the flush cannot signal when Metal stopped reading shared backing.
     matches!(
         command,
         CMD_SUBMIT_3D | CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D
@@ -3235,6 +3486,143 @@ fn read_config(config: &[u8], offset: u64, size: usize) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_completion_signals_once_and_keeps_the_first_result() {
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wakeup = SourceReadWakeup::default();
+        let count = Arc::clone(&wakes);
+        *wakeup.0.lock().unwrap() = Some(Box::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        }));
+        let completion = SourceReadCompletion::new(wakeup);
+        assert_eq!(completion.result(), None);
+        completion.finish(true);
+        completion.finish(false);
+        assert_eq!(completion.result(), Some(true));
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn source_completion_reports_gpu_failure() {
+        let completion = SourceReadCompletion::new(SourceReadWakeup::default());
+        completion.finish(false);
+        assert_eq!(completion.result(), Some(false));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn pending_presenter(gpu: &mut GpuDevice) -> SourceReadCompletion {
+        let queue = gpu.transport.queue_mut(CONTROL_QUEUE).unwrap();
+        queue.set_size(8).unwrap();
+        queue.set_descriptor_low(0x3000).unwrap();
+        queue.set_driver_low(0x4000).unwrap();
+        queue.set_device_low(0x5000).unwrap();
+        queue.set_ready(1).unwrap();
+        let completion = SourceReadCompletion::new(gpu.source_read_wakeup.clone());
+        let header = ControlHeader {
+            flags: FLAG_FENCE,
+            fence_id: 41,
+            context_id: 0,
+            ring_index: 0,
+        };
+        gpu.pending_presenter_completion = Some(PendingPresenterCompletion {
+            read: SourceRead {
+                completion: completion.clone(),
+                resource_id: 11,
+                generation: 8,
+                started: Instant::now(),
+                _handle: None,
+            },
+            head: 3,
+            writable: vec![Descriptor {
+                address: MEMORY_BASE,
+                length: 24,
+                writable: true,
+            }],
+            response: response_header(RESP_OK_NODATA, Some(header)),
+            error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+        });
+        completion
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn presenter_response_and_resource_mutation_wait_for_source_read() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.has_pending_work());
+        assert!(memory.0.iter().all(|byte| *byte == 0));
+        for command in [
+            CMD_SUBMIT_3D,
+            CMD_RESOURCE_UNREF,
+            CMD_RESOURCE_DETACH_BACKING,
+            CMD_SET_SCANOUT_BLOB,
+            CMD_RESOURCE_FLUSH,
+        ] {
+            assert!(gpu.control_command_blocked(&request(command, 96)));
+        }
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(get_u32(&memory.0, 0), Some(RESP_OK_NODATA));
+        assert_eq!(get_u32(&memory.0, 4), Some(FLAG_FENCE));
+        assert_eq!(get_u64(&memory.0, 8), Some(41));
+        let mut used = [0; 12];
+        memory.read(0x5000, &mut used).unwrap();
+        assert_eq!(u16::from_le_bytes([used[2], used[3]]), 1);
+        assert_eq!(get_u32(&used, 4), Some(3));
+        assert!(!gpu.has_pending_work());
+        assert!(!gpu.control_command_blocked(&request(CMD_SUBMIT_3D, 32)));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn presenter_failure_returns_an_error_instead_of_success() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        completion.finish(false);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(get_u32(&memory.0, 0), Some(RESP_ERR_UNSPEC));
+        assert_eq!(get_u64(&memory.0, 8), Some(41));
+        assert!(gpu.pending_presenter_completion.is_none());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn reset_cancels_guest_response_and_retains_source_until_callback() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        gpu.reset(&mut memory).unwrap();
+        assert!(gpu.pending_presenter_completion.is_none());
+        assert_eq!(gpu.cancelled_source_reads.len(), 1);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(gpu.cancelled_source_reads.len(), 1);
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.cancelled_source_reads.is_empty());
+        assert!(memory.0.iter().all(|byte| *byte == 0));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn source_timeout_keeps_backing_and_response_pending() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        gpu.pending_presenter_completion
+            .as_mut()
+            .unwrap()
+            .read
+            .started = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.check_graphics_health().is_err());
+        assert!(gpu.pending_presenter_completion.is_some());
+        assert_eq!(completion.result(), None);
+        assert!(memory.0.iter().all(|byte| *byte == 0));
+    }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn pending(context_id: u32, ring_index: u8, fence_id: u64) -> PendingRendererCompletion {

@@ -31,6 +31,7 @@ use crate::{
     virtio::{
         CpuFrame, CursorFrame, CursorPosition, FrameSink, HostInputEvent, HostPresentationEvent,
         MetalFrame, MetalFramePath, PresentationReceipt, PresentationRectangle,
+        SourceReadCompletion,
     },
 };
 
@@ -219,10 +220,12 @@ impl EmbeddedPresentationSink {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn enqueue_copy(
         &mut self,
         source: &ProtocolObject<dyn MTLTexture>,
         source_rect: PresentationRectangle,
+        source_read: Option<SourceReadCompletion>,
     ) -> Result<PresentationReceipt> {
         if source_rect.width == 0 || source_rect.height == 0 {
             bail!("cannot publish an empty embedded frame");
@@ -235,6 +238,10 @@ impl EmbeddedPresentationSink {
         }
 
         let Some(index) = self.select_slot()? else {
+            if let Some(completion) = source_read {
+                // A skipped sample never reads the guest's backing.
+                completion.finish(true);
+            }
             self.frame_count = self.frame_count.saturating_add(1);
             return Ok(PresentationReceipt {
                 frame_number: self.frame_count,
@@ -257,6 +264,9 @@ impl EmbeddedPresentationSink {
             .queue
             .commandBuffer()
             .context("Metal could not create an embedded presentation command buffer")?;
+        if source_read.is_some() && !command_buffer.retainedReferences() {
+            bail!("scanout source read requires Metal to retain its backing resources");
+        }
         let encoder = command_buffer
             .blitCommandEncoder()
             .context("Metal could not create an embedded presentation blit encoder")?;
@@ -303,6 +313,11 @@ impl EmbeddedPresentationSink {
         let block = RcBlock::new(
             move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                 let buffer = unsafe { buffer.as_ref() };
+                if let Some(completion) = &source_read {
+                    // The app owns the destination slot. Once this copy ends,
+                    // it can display that slot without reading guest backing.
+                    completion.finish(buffer.status() == MTLCommandBufferStatus::Completed);
+                }
                 let result = if buffer.status() == MTLCommandBufferStatus::Completed {
                     client.frame_ready(&session_id, &configuration_id, slot_id, generation, &frame)
                 } else {
@@ -449,7 +464,7 @@ impl FrameSink for EmbeddedPresentationSink {
                 frame.stride,
             );
         }
-        self.enqueue_copy(&texture, frame.source)
+        self.enqueue_copy(&texture, frame.source, None)
     }
 
     fn present_metal(&mut self, frame: MetalFrame) -> Result<PresentationReceipt> {
@@ -467,7 +482,29 @@ impl FrameSink for EmbeddedPresentationSink {
             return self.present_classic_virgl(frame);
         }
         let texture = unsafe { &*frame.texture.cast::<ProtocolObject<dyn MTLTexture>>() };
-        self.enqueue_copy(texture, frame.source)
+        self.enqueue_copy(texture, frame.source, None)
+    }
+
+    fn present_metal_with_release(
+        &mut self,
+        frame: MetalFrame,
+        completion: SourceReadCompletion,
+    ) -> Result<PresentationReceipt> {
+        if !self.visible {
+            completion.finish(true);
+            self.frame_count = self.frame_count.saturating_add(1);
+            return Ok(PresentationReceipt {
+                frame_number: self.frame_count,
+                enqueued_after: self.epoch.elapsed(),
+            });
+        }
+        if frame.texture.is_null() || frame.path != MetalFramePath::Direct {
+            bail!("source-release presentation requires a native Metal blob texture");
+        }
+        // SAFETY: The VMM retains the source handle until our callback; the
+        // default command buffer also retains its encoded source texture.
+        let texture = unsafe { &*frame.texture.cast::<ProtocolObject<dyn MTLTexture>>() };
+        self.enqueue_copy(texture, frame.source, Some(completion))
     }
 
     fn update_cursor(&mut self, frame: CursorFrame<'_>) -> Result<()> {

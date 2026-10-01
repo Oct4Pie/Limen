@@ -43,6 +43,7 @@ use crate::{
     virtio::{
         CpuFrame, CursorFrame, CursorPosition, FrameSink, HostInputEvent, HostPresentationEvent,
         MetalFrame, MetalFramePath, PresentationPath, PresentationReceipt, PresentationRectangle,
+        SourceReadCompletion,
     },
 };
 
@@ -559,6 +560,7 @@ impl MetalWindowSink {
         source: PresentationRectangle,
         flush_received_at: Instant,
         path: &'static str,
+        source_read: Option<SourceReadCompletion>,
     ) -> Result<(
         PresentationReceipt,
         Retained<ProtocolObject<dyn MTLCommandBuffer>>,
@@ -576,6 +578,9 @@ impl MetalWindowSink {
             .queue
             .commandBuffer()
             .context("Metal could not create a command buffer")?;
+        if source_read.is_some() && !command_buffer.retainedReferences() {
+            bail!("scanout source read requires Metal to retain its backing resources");
+        }
         let encoder = command_buffer
             .blitCommandEncoder()
             .context("Metal could not create a blit encoder")?;
@@ -629,6 +634,18 @@ impl MetalWindowSink {
         // Metal copies it and calls it after the drawable is presented.
         unsafe { metal_drawable.addPresentedHandler(RcBlock::as_ptr(&block)) };
         command_buffer.presentDrawable(metal_drawable);
+        if let Some(completion) = source_read {
+            let block = RcBlock::new(
+                move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                    // SAFETY: Metal retains the command buffer and its referenced
+                    // texture/MTLBuffer until this completion handler finishes.
+                    let buffer = unsafe { buffer.as_ref() };
+                    completion.finish(buffer.status() == MTLCommandBufferStatus::Completed);
+                },
+            );
+            // SAFETY: Metal copies the handler and supplies its command buffer.
+            unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&block)) };
+        }
         command_buffer.commit();
         self.frame_count = frame_number;
         Ok((
@@ -812,6 +829,7 @@ impl MetalWindowSink {
             },
             frame.flush_received_at,
             "virgl-angle-iosurface",
+            None,
         )?;
         self.virgl_surfaces[index].reader = Some(reader);
         Ok(receipt)
@@ -859,7 +877,7 @@ impl FrameSink for MetalWindowSink {
             PresentationPath::TwoDimensional => "2d",
             PresentationPath::GuestBlob => "guest-blob",
         };
-        self.draw_texture(&texture, frame.source, frame.flush_received_at, path)
+        self.draw_texture(&texture, frame.source, frame.flush_received_at, path, None)
             .map(|(receipt, _)| receipt)
     }
 
@@ -881,6 +899,33 @@ impl FrameSink for MetalWindowSink {
             frame.source,
             frame.flush_received_at,
             "native-metal",
+            None,
+        )
+        .map(|(receipt, _)| receipt)
+    }
+
+    fn present_metal_with_release(
+        &mut self,
+        frame: MetalFrame,
+        completion: SourceReadCompletion,
+    ) -> Result<PresentationReceipt> {
+        if frame.texture.is_null() || frame.path != MetalFramePath::Direct {
+            bail!("source-release presentation requires a native Metal blob texture");
+        }
+        // SAFETY: The VMM retains the scanout handle through source completion,
+        // and a default Metal command buffer retains all encoded resources.
+        let texture = unsafe { &*frame.texture.cast::<ProtocolObject<dyn MTLTexture>>() };
+        self.configure_drawable(
+            frame.source.width,
+            frame.source.height,
+            texture.pixelFormat(),
+        );
+        self.draw_texture(
+            texture,
+            frame.source,
+            frame.flush_received_at,
+            "native-metal",
+            Some(completion),
         )
         .map(|(receipt, _)| receipt)
     }

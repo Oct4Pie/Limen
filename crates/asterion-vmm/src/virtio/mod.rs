@@ -18,6 +18,7 @@ pub(crate) use console::ConsoleDevice;
 pub(crate) use gpu::{
     CpuFrame, CursorFrame, CursorPosition, FrameSink, GpuDevice, HostPresentationEvent, MetalFrame,
     MetalFramePath, PresentationPath, PresentationReceipt, PresentationRectangle,
+    SourceReadCompletion,
 };
 pub(crate) use input::{HostInputEvent, InputDevice, InputKind};
 pub(crate) use mmio::{MmioAction, MmioTransport};
