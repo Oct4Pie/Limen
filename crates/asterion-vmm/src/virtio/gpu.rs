@@ -822,6 +822,17 @@ impl GpuDevice {
         self.queue_service_pending[usize::from(queue_index)] = true;
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if queue_index == CONTROL_QUEUE && self.pending_renderer_completion.is_some() {
+            if let Some(pending) = &self.pending_renderer_completion
+                && let Ok((_, header)) = parse_header(&pending.response)
+            {
+                crate::virgl::trace_context_fence(
+                    "queue_held",
+                    header.context_id,
+                    u32::from(header.ring_index),
+                    header.fence_id,
+                    1,
+                );
+            }
             return Ok(());
         }
 
@@ -894,6 +905,18 @@ impl GpuDevice {
             bail!("virtio-gpu request has no readable command descriptor");
         }
         let request = read_descriptors(memory, &chain.descriptors[..first_writable])?;
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if let Ok((command, header)) = parse_header(&request)
+            && header.flags & FLAG_FENCE != 0
+        {
+            crate::virgl::trace_context_fence(
+                "received",
+                header.context_id,
+                u32::from(header.ring_index),
+                header.fence_id,
+                command as usize,
+            );
+        }
         let writable = &chain.descriptors[first_writable..];
         let execution = self.command(queue_index, memory, &request);
         let response = execution.response;
@@ -2036,7 +2059,17 @@ impl GpuDevice {
             .len()
             .try_into()
             .context("virtio-gpu deferred response length exceeds u32")?;
-        self.complete_chain(CONTROL_QUEUE, pending.head, written, memory)
+        self.complete_chain(CONTROL_QUEUE, pending.head, written, memory)?;
+        if let Ok((_, header)) = parse_header(response) {
+            crate::virgl::trace_context_fence(
+                "response",
+                header.context_id,
+                u32::from(header.ring_index),
+                header.fence_id,
+                usize::from(response_failed),
+            );
+        }
+        Ok(())
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]

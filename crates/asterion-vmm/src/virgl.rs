@@ -30,7 +30,7 @@ const VIRGL_RENDERER_FENCE_FLAGS_ORDERED: u32 = 0;
 const FENCE_TIMEOUT: Duration = Duration::from_secs(5);
 const NATIVE_HANDLE_METAL_TEXTURE: i32 = 2;
 
-fn trace_context_fence(
+pub(crate) fn trace_context_fence(
     event: &str,
     context_id: u32,
     ring_index: u32,
