@@ -7,6 +7,11 @@
 : "${ASTERION_VULKAN_LANE:=moltenvk}"
 : "${ASTERION_VULKAN_LANE_QUALIFIED:=0}"
 
+# A game inherits the desktop's process environment. Remove the previous
+# profile's renderer and translator choices before applying this one.
+unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_ALWAYS_SOFTWARE
+unset LIBGL_DRIVERS_PATH PROTON_USE_WINED3D WINEDLLOVERRIDES
+
 ASTERION_XORG_CONFIG=/etc/asterion/xorg/gpu.conf
 
 asterion_install_dxmt_prefix() {

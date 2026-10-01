@@ -141,16 +141,19 @@ impl LibraryModel {
         let Some(capabilities) = capabilities else {
             bail!("the guest has not reported graphics capabilities yet");
         };
-        let availability = self.catalogue.availability(capabilities);
-        let stack = availability
+        let stack = self
+            .catalogue
             .stacks
             .iter()
             .find(|stack| stack.id == stack_id)
             .with_context(|| format!("unknown graphics stack {stack_id:?}"))?;
-        if !stack.selectable {
+        let reasons = self
+            .catalogue
+            .stack_capability_rejections(stack, capabilities);
+        if !reasons.is_empty() {
             bail!(
                 "graphics stack {stack_id:?} is unavailable: {}",
-                stack.reasons.join("; ")
+                reasons.join("; ")
             );
         }
 
@@ -207,17 +210,20 @@ impl LibraryModel {
         let app = self.store.load_app()?;
         let title = self.store.load_title(title_id)?;
         let resolved = resolve_graphics_preferences(&self.catalogue, &app, title.as_ref())?;
-        let availability = self.catalogue.availability(capabilities);
-        let eligible = availability
+        let eligible = self
+            .catalogue
             .stacks
             .iter()
             .find(|stack| stack.id == resolved.stack)
             .with_context(|| format!("resolved graphics stack {:?} is unknown", resolved.stack))?;
-        if !eligible.selectable {
+        let reasons = self
+            .catalogue
+            .stack_capability_rejections(eligible, capabilities);
+        if !reasons.is_empty() {
             bail!(
                 "graphics stack {:?} is unavailable: {}",
                 resolved.stack,
-                eligible.reasons.join("; ")
+                reasons.join("; ")
             );
         }
         let stack = self
@@ -232,7 +238,7 @@ impl LibraryModel {
         // Materialize the shared resolver's result once here rather than
         // teaching the launcher a second title-override merge rule.
         let mut preferences = app;
-        preferences.graphics.stack = Some(resolved.stack);
+        preferences.graphics.launch_override = Some(resolved.stack);
         preferences.graphics.objective = resolved.objective;
         preferences.graphics.option_values = resolved.option_values;
         Ok(TitleLaunchConfiguration {
@@ -247,23 +253,23 @@ impl LibraryModel {
         &self,
         capabilities: Option<&RuntimeCapabilities>,
     ) -> Vec<LibraryGraphicsStack> {
-        let report = capabilities.map(|capabilities| self.catalogue.availability(capabilities));
         self.catalogue
             .stacks
             .iter()
             .map(|stack| {
-                let availability = report
-                    .as_ref()
-                    .and_then(|report| report.stacks.iter().find(|item| item.id == stack.id));
+                let reasons = capabilities.map_or_else(
+                    || vec!["the active guest has not reported capabilities yet".to_owned()],
+                    |capabilities| {
+                        self.catalogue
+                            .stack_capability_rejections(stack, capabilities)
+                    },
+                );
                 LibraryGraphicsStack {
                     id: stack.id.clone(),
                     label: stack.label.clone(),
                     status: stack.status,
-                    selectable: availability.is_some_and(|item| item.selectable),
-                    reasons: availability.map_or_else(
-                        || vec!["the active guest has not reported capabilities yet".to_owned()],
-                        |item| item.reasons.clone(),
-                    ),
+                    selectable: reasons.is_empty(),
+                    reasons,
                 }
             })
             .collect()
@@ -322,6 +328,20 @@ mod tests {
         .unwrap()
     }
 
+    fn capabilities_with_dxmt_abi() -> RuntimeCapabilities {
+        let mut capabilities =
+            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
+                .unwrap()
+                .selection_projection();
+        capabilities
+            .backends
+            .get_mut(&asterion_core::GraphicsBackend::NeptuneDxmt)
+            .unwrap()
+            .features
+            .push("arm64ec".to_owned());
+        capabilities
+    }
+
     #[test]
     fn no_guest_report_never_becomes_an_empty_or_ready_library() {
         let temporary = tempdir().unwrap();
@@ -362,10 +382,7 @@ mod tests {
         let temporary = tempdir().unwrap();
         let root = temporary.path().to_path_buf();
         let model = model(root);
-        let capabilities =
-            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
-                .unwrap()
-                .selection_projection();
+        let capabilities = capabilities_with_dxmt_abi();
 
         model
             .set_title_graphics_stack("steam-480", "dxmt", Some(&capabilities))
@@ -404,10 +421,7 @@ mod tests {
         let temporary = tempdir().unwrap();
         let root = temporary.path().to_path_buf();
         let model = model(root.clone());
-        let capabilities =
-            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
-                .unwrap()
-                .selection_projection();
+        let capabilities = capabilities_with_dxmt_abi();
         model
             .set_title_graphics_stack("steam-480", "dxmt", Some(&capabilities))
             .unwrap();
@@ -417,7 +431,10 @@ mod tests {
             .unwrap();
         assert_eq!(launch.display_name, "Spacewar");
         assert_eq!(launch.stack.id, "dxmt");
-        assert_eq!(launch.preferences.graphics.stack.as_deref(), Some("dxmt"));
+        assert_eq!(
+            launch.preferences.graphics.launch_override.as_deref(),
+            Some("dxmt")
+        );
         assert!(
             model
                 .launch_configuration(Some(&report()), None, "steam-480")

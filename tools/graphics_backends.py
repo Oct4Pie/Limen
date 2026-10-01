@@ -58,6 +58,36 @@ def _load_host_vulkan_lanes() -> dict[str, HostVulkanLane]:
 HOST_VULKAN_LANES = _load_host_vulkan_lanes()
 
 
+def resolve_session_host_vulkan_lane(
+    api_policies: dict[str, str], launch_stack: str
+) -> str:
+    """Validate named API choices against one session-wide host driver.
+
+    This checks catalogue contracts, not live guest qualification. Callers
+    still run the existing API/ABI/capability preflight before app launch.
+    Neutral VirGL, Neptune and CPU stacks don't consume host Vulkan.
+    """
+    catalogue = load_graphics_catalogue(_CATALOGUE_PATH)
+    chosen = []
+    for api, name in api_policies.items():
+        stack = catalogue.backends.get(name)
+        if stack is None or not stack.launchable:
+            raise ValueError(f"no implemented graphics stack: {name}")
+        if api not in stack.requirements.api_families:
+            raise ValueError(f"graphics stack {name} does not support API {api}")
+        chosen.append(stack)
+    launch = catalogue.backends.get(launch_stack)
+    if launch is None or not launch.launchable:
+        raise ValueError(f"no implemented graphics stack: {launch_stack}")
+    chosen.append(launch)
+    consumers = [stack for stack in chosen if stack.transport_id == "venus"]
+    lanes = {stack.host_vulkan_lane for stack in consumers}
+    if len(lanes) > 1:
+        paths = ", ".join(f"{stack.name}: {stack.host_vulkan_lane}" for stack in consumers)
+        raise ValueError(f"conflicting host Vulkan drivers ({paths}); choose one driver per VM")
+    return next(iter(lanes), launch.host_vulkan_lane)
+
+
 def host_vulkan_lane(name: str) -> HostVulkanLane:
     try:
         return HOST_VULKAN_LANES[name]

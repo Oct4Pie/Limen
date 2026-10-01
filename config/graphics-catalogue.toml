@@ -1,6 +1,11 @@
 schema_version = 2
 default_stack = "dxvk-moltenvk"
 
+# Only APIs with a complete product launch contract get an implicit default.
+# Native Vulkan/OpenGL and D3D12 require explicit qualified selection.
+[default_api_stacks]
+d3d11 = "dxvk-moltenvk"
+
 # This is the single user-facing graphics catalogue.  It describes named,
 # complete paths rather than individual component versions.  The runtime
 # manifest records the exact pinned artifacts behind each entry.

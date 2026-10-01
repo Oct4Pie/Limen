@@ -51,7 +51,21 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 # the normal init path. The root-owned validator may opt into a bounded tmpfs
 # namespace before calling Proton.
 export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
-export ASTERION_GRAPHICS_PROFILE="${ASTERION_GRAPHICS_PROFILE:-dxvk-moltenvk}"
+# API metadata comes from the launch resolver, not a new per-title setting.
+# The historical portable-executable adapter still supplies D3D11 implicitly;
+# other APIs require an explicit policy and never borrow that game's desktop.
+case "${ASTERION_GAME_API:-d3d11}" in
+    vulkan) profile=${ASTERION_API_VULKAN_PROFILE:-} ;;
+    opengl|open-gl) profile=${ASTERION_API_OPENGL_PROFILE:-} ;;
+    d3d8) profile=${ASTERION_API_D3D8_PROFILE:-} ;;
+    d3d9) profile=${ASTERION_API_D3D9_PROFILE:-} ;;
+    d3d10) profile=${ASTERION_API_D3D10_PROFILE:-} ;;
+    d3d11) profile=${ASTERION_API_D3D11_PROFILE:-${ASTERION_GAME_GRAPHICS_PROFILE:-dxvk-moltenvk}} ;;
+    d3d12) profile=${ASTERION_API_D3D12_PROFILE:-} ;;
+    *) echo "ASTERION_GAME_PROFILE_REJECTED:unknown-api" >&2; exit 2 ;;
+esac
+test -n "$profile" || { echo 'ASTERION_GAME_PROFILE_REJECTED:no-policy-for-api' >&2; exit 2; }
+export ASTERION_GRAPHICS_PROFILE="$profile"
 export ASTERION_VULKAN_LANE="${ASTERION_VULKAN_LANE:-moltenvk}"
 export ASTERION_VULKAN_LANE_QUALIFIED="${ASTERION_VULKAN_LANE_QUALIFIED:-0}"
 . /usr/local/lib/asterion/graphics-profile-env

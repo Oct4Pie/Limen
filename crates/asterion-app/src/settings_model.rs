@@ -33,9 +33,107 @@ pub struct SettingsModel {
     store: PreferencesStore,
     catalogue: GraphicsCatalogue,
     preferences: AppPreferences,
+    capabilities: Option<asterion_core::RuntimeCapabilities>,
 }
 
 impl SettingsModel {
+    pub fn set_capabilities(&mut self, capabilities: Option<&asterion_core::RuntimeCapabilities>) {
+        self.capabilities = capabilities.cloned();
+    }
+    /// Each picker names a complete implemented path. No API choice modifies
+    /// the desktop; the single available desktop profile remains VirGL/ANGLE.
+    #[must_use]
+    pub fn api_stack_choices(
+        &self,
+        api: asterion_core::GraphicsApiFamily,
+    ) -> Vec<&asterion_core::GraphicsStack> {
+        self.catalogue
+            .stacks
+            .iter()
+            .filter(|stack| {
+                stack.launchable
+                    && stack.requirements.api_families.contains(&api)
+                    && self.capabilities.as_ref().is_some_and(|capabilities| {
+                        self.catalogue
+                            .stack_capability_rejections(stack, capabilities)
+                            .is_empty()
+                    })
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn api_stack_labels(&self, api: asterion_core::GraphicsApiFamily) -> Vec<String> {
+        let choices = self.api_stack_choices(api);
+        if choices.is_empty() {
+            return vec!["No eligible launch path available".to_owned()];
+        }
+        std::iter::once("No explicit policy (use API default when available)".to_owned())
+            .chain(
+                choices
+                    .iter()
+                    .map(|stack| format!("{} ({:?})", stack.label, stack.status)),
+            )
+            .collect()
+    }
+
+    #[must_use]
+    pub fn selected_api_stack_index(&self, api: asterion_core::GraphicsApiFamily) -> usize {
+        let id = self.preferences.graphics.stack_for_api(api);
+        self.api_stack_choices(api)
+            .iter()
+            .position(|stack| Some(stack.id.as_str()) == id)
+            .map_or(0, |index| index + 1)
+    }
+
+    /// # Errors
+    /// Rejects stale picker indices and incompatible session host drivers.
+    pub fn select_api_stack(
+        &mut self,
+        api: asterion_core::GraphicsApiFamily,
+        index: usize,
+    ) -> Result<()> {
+        let id = if index == 0 {
+            None
+        } else {
+            Some(
+                self.api_stack_choices(api)
+                    .get(index - 1)
+                    .context("no implemented stack for this API")?
+                    .id
+                    .clone(),
+            )
+        };
+        let previous = self.preferences.clone();
+        if api == asterion_core::GraphicsApiFamily::D3d11 {
+            self.preferences.graphics.option_values.clear();
+            for legacy in [
+                asterion_core::GraphicsApiFamily::D3d8,
+                asterion_core::GraphicsApiFamily::D3d9,
+                asterion_core::GraphicsApiFamily::D3d10,
+            ] {
+                self.preferences.graphics.api_stacks.remove(&legacy);
+            }
+        }
+        if let Some(id) = id {
+            self.preferences.graphics.api_stacks.insert(api, id);
+        } else {
+            self.preferences.graphics.api_stacks.remove(&api);
+        }
+        let result = self.selected_graphics_stack().and_then(|stack| {
+            asterion_core::resolve_session_host_vulkan_lane(
+                &self.catalogue,
+                &self.preferences,
+                stack,
+            )
+            .map_err(Into::into)
+        });
+        if let Err(error) = result {
+            self.preferences = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
     /// Open global preferences below an absolute Application Support directory.
     ///
     /// # Errors
@@ -57,6 +155,7 @@ impl SettingsModel {
             store,
             catalogue,
             preferences,
+            capabilities: None,
         })
     }
 
@@ -599,7 +698,10 @@ impl SettingsModel {
             .stacks
             .get(index)
             .context("selected graphics stack is no longer in the catalogue")?;
-        self.preferences.graphics.stack = Some(stack.id.clone());
+        self.preferences
+            .graphics
+            .api_stacks
+            .insert(asterion_core::GraphicsApiFamily::D3d11, stack.id.clone());
         self.preferences.graphics.option_values.clear();
         Ok(())
     }
@@ -718,6 +820,11 @@ impl SettingsModel {
     pub fn save(&self) -> Result<()> {
         self.preferences.validate()?;
         resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        asterion_core::resolve_session_host_vulkan_lane(
+            &self.catalogue,
+            &self.preferences,
+            self.selected_graphics_stack()?,
+        )?;
         self.store.save_app(&self.preferences)?;
         Ok(())
     }
@@ -837,6 +944,58 @@ mod tests {
         let root = directory.keep();
         let model = SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
         (model, root)
+    }
+
+    #[test]
+    fn api_picker_requires_guest_capabilities_and_persists_without_a_global_stack() {
+        use asterion_core::{GraphicsApiFamily, RuntimeCapabilities};
+        let (mut model, root) = model();
+        assert!(model.api_stack_choices(GraphicsApiFamily::D3d11).is_empty());
+        let mut capabilities =
+            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
+                .unwrap();
+        model.set_capabilities(Some(&capabilities));
+        assert!(
+            !model
+                .api_stack_choices(GraphicsApiFamily::D3d11)
+                .iter()
+                .any(|stack| stack.id == "dxmt")
+        );
+        capabilities
+            .backends
+            .get_mut(&asterion_core::GraphicsBackend::NeptuneDxmt)
+            .unwrap()
+            .features
+            .push("arm64ec".to_owned());
+        model.set_capabilities(Some(&capabilities));
+        let index = model
+            .api_stack_choices(GraphicsApiFamily::D3d11)
+            .iter()
+            .position(|stack| stack.id == "dxmt")
+            .unwrap()
+            + 1;
+        model
+            .select_api_stack(GraphicsApiFamily::D3d11, index)
+            .unwrap();
+        model.save().unwrap();
+        assert_eq!(
+            model
+                .preferences()
+                .graphics
+                .stack_for_api(GraphicsApiFamily::D3d11),
+            Some("dxmt")
+        );
+        assert_eq!(
+            model.preferences().graphics.desktop,
+            asterion_core::DesktopProfile::VirglAngle
+        );
+        let text = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
+        assert!(!text.contains("\nstack ="));
+        assert!(
+            model
+                .api_stack_choices(GraphicsApiFamily::OpenGl)
+                .is_empty()
+        );
     }
 
     #[test]

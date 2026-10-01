@@ -93,6 +93,6 @@ exec "$binary" hvf-boot \
     --control --keep-control-session \
     --gpu --graphics --display --input --internet \
     --display-width 1280 --display-height 720 --cpus 4 --memory-mib 4096 \
-    --command-line "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.linux_shell=1 asterion.desktop=labwc asterion.desktop_scale=$scale asterion.control=1 asterion.internet=1 asterion.graphics_profile=$profile asterion.vulkan_lane=kosmickrisp asterion.vulkan_lane_qualified=1 asterion.labwc_renderer=$renderer $probe_parameters" \
+    --command-line "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.linux_shell=1 asterion.desktop=labwc asterion.desktop_scale=$scale asterion.control=1 asterion.internet=1 asterion.desktop_profile=$profile asterion.vulkan_lane=kosmickrisp asterion.vulkan_lane_qualified=1 asterion.labwc_renderer=$renderer $probe_parameters" \
     --success-marker ASTERION_RUNTIME_COMPLETE --wait-for-poweroff \
     > "$result_dir/run.log" 2> "$result_dir/host.log"

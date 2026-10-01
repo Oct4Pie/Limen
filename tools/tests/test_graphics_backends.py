@@ -28,6 +28,20 @@ def write_manifest(base: Path, names: list[str]) -> None:
 
 
 class HostVulkanLaneTests(unittest.TestCase):
+    def test_session_conflicts_include_launch_override(self):
+        with self.assertRaisesRegex(ValueError, "conflicting host Vulkan drivers"):
+            MODULE.resolve_session_host_vulkan_lane(
+                {"d3d12": "wine-vkd3d-kosmickrisp"}, "dxvk-moltenvk"
+            )
+        self.assertEqual(MODULE.resolve_session_host_vulkan_lane(
+            {"d3d12": "wine-vkd3d-kosmickrisp"}, "dxmt"
+        ), "kosmickrisp")
+
+    def test_session_rejects_wrong_api_and_unknown_path(self):
+        for policies in ({"open-gl": "dxmt"}, {"d3d11": "missing"}):
+            with self.assertRaises(ValueError):
+                MODULE.resolve_session_host_vulkan_lane(policies, "dxmt")
+
     def make_moltenvk(self, root: Path) -> None:
         base = root / "build/runtime/moltenvk"
         base.mkdir(parents=True)

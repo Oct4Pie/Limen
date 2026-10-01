@@ -40,12 +40,12 @@ pub use measurement::{
     CacheState, MeasurementError, MeasurementRun, MeasurementSummary, ResourceSample, RunFailure,
 };
 pub use preferences::{
-    AppPreferences, ClipboardSharing, DisplayPointSize, DisplayPreferences, FexCachePolicy,
-    GraphicsOptionValue, GraphicsPreferences, PreferencesError, PreferencesStore, ResizePolicy,
-    ResolvedGraphicsPolicy, ResolvedGraphicsPreferences, RetinaScale, SelectionObjective,
-    TitleGraphicsOverrides, TitlePreferences, TitleSelectionPreferences, VmPreferences,
-    resolve_graphics_policy_for_api, resolve_graphics_preferences,
-    resolve_graphics_preferences_for_api,
+    AppPreferences, ClipboardSharing, DesktopProfile, DisplayPointSize, DisplayPreferences,
+    FexCachePolicy, GraphicsOptionValue, GraphicsPreferences, PreferencesError, PreferencesStore,
+    ResizePolicy, ResolvedGraphicsPolicy, ResolvedGraphicsPreferences, RetinaScale,
+    SelectionObjective, TitleGraphicsOverrides, TitlePreferences, TitleSelectionPreferences,
+    VmPreferences, resolve_graphics_policy_for_api, resolve_graphics_preferences,
+    resolve_graphics_preferences_for_api, resolve_session_host_vulkan_lane,
 };
 pub use profile::{
     ApiTranslator, BackendCandidate, BackendRequirements, CandidateStatus, GameIdentity,

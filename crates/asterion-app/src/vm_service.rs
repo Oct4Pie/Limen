@@ -15,7 +15,7 @@ use asterion_core::{
 };
 use objc2_foundation::{NSBundle, NSString};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, process::Command};
+use std::{collections::BTreeMap, ffi::OsString, fmt::Write as _, path::PathBuf, process::Command};
 
 /// Immutable installed Linux runtime locations for one VM start.
 #[derive(Debug, Clone)]
@@ -157,7 +157,8 @@ pub fn build_bundle_launch_plan(
             stack.id
         );
     }
-    let artifacts = resources.graphics_launch_artifacts(&stack.host_vulkan_lane)?;
+    let lane = asterion_core::resolve_session_host_vulkan_lane(&catalogue, preferences, stack)?;
+    let artifacts = resources.graphics_launch_artifacts(&lane)?;
     let mut environment = graphics_environment(stack, &resolved.option_values, &artifacts);
     environment.insert(
         OsString::from("RENDER_SERVER_EXEC_PATH"),
@@ -341,6 +342,10 @@ pub fn build_direct_boot_request_with_steam(
     launch_steam: bool,
 ) -> Result<DirectBootRequest> {
     preferences.validate()?;
+    let catalogue =
+        GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
+    let host_lane =
+        asterion_core::resolve_session_host_vulkan_lane(&catalogue, preferences, stack)?;
     let memory_bytes = u64::from(preferences.vm.memory_mib)
         .checked_mul(1024 * 1024)
         .context("configured VM memory is too large")?;
@@ -348,11 +353,11 @@ pub fn build_direct_boot_request_with_steam(
         "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw \
 init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme \
 asterion.linux_shell=1 asterion.internet={} \
-asterion.graphics_profile={} asterion.vulkan_lane={} \
+asterion.desktop_profile=opengl-virgl asterion.graphics_profile={} asterion.vulkan_lane={} \
 asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} asterion.control=1",
         u8::from(preferences.vm.networking),
         stack.graphics_profile,
-        stack.host_vulkan_lane,
+        host_lane,
         preferences.vm.fex_cache_policy.kernel_value(),
         boot_local_cache_key(preferences, stack)?,
     );
@@ -360,6 +365,7 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         asterion_core::RetinaScale::Standard => " asterion.desktop_scale=1",
         asterion_core::RetinaScale::Retina => " asterion.desktop_scale=2",
     });
+    append_api_profiles(&mut command_line, &catalogue, preferences)?;
     if let Some(desktop) = test_bundle_desktop_backend()? {
         command_line.push_str(match desktop.as_str() {
             "labwc" => " asterion.desktop=labwc",
@@ -374,9 +380,7 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         kernel: artifacts.kernel,
         initrd: artifacts.initrd,
         disk: Some(artifacts.disk),
-        // The native controller owns an interactive VM, not a one-shot smoke.
-        // Keep the guest-control channel available so its Stop action can ask
-        // the unprivileged guest to shut down cleanly.
+        // The controller keeps the control channel open for normal shutdown.
         control: ControlMode::Enabled,
         gpu: true,
         graphics: true,
@@ -394,6 +398,46 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
     };
     request.validate()?;
     Ok(request)
+}
+
+fn append_api_profiles(
+    command_line: &mut String,
+    catalogue: &GraphicsCatalogue,
+    preferences: &AppPreferences,
+) -> Result<()> {
+    for (api, name) in [
+        (asterion_core::GraphicsApiFamily::Vulkan, "vulkan"),
+        (asterion_core::GraphicsApiFamily::OpenGl, "opengl"),
+        (asterion_core::GraphicsApiFamily::D3d8, "d3d8"),
+        (asterion_core::GraphicsApiFamily::D3d9, "d3d9"),
+        (asterion_core::GraphicsApiFamily::D3d10, "d3d10"),
+        (asterion_core::GraphicsApiFamily::D3d11, "d3d11"),
+        (asterion_core::GraphicsApiFamily::D3d12, "d3d12"),
+    ] {
+        let id = preferences
+            .graphics
+            .launch_override
+            .as_deref()
+            .filter(|id| {
+                catalogue.stacks.iter().any(|choice| {
+                    choice.id == *id && choice.requirements.api_families.contains(&api)
+                })
+            })
+            .or_else(|| preferences.graphics.stack_for_api(api));
+        if let Some(id) = id
+            && let Some(choice) = catalogue
+                .stacks
+                .iter()
+                .find(|choice| choice.id == id && choice.requirements.api_families.contains(&api))
+        {
+            write!(
+                command_line,
+                " asterion.api_profile_{name}={}",
+                choice.graphics_profile
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Read the guest desktop selected by an isolated, signed test bundle.
@@ -461,6 +505,34 @@ pub fn presentation_configuration_identity(
 mod tests {
     use super::*;
     use asterion_core::GraphicsCatalogue;
+
+    #[test]
+    fn existing_title_override_wins_at_launch_without_rewriting_api_defaults() {
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.graphics.api_stacks.insert(
+            asterion_core::GraphicsApiFamily::D3d11,
+            "dxvk-moltenvk".to_owned(),
+        );
+        preferences.graphics.launch_override = Some("dxmt".to_owned());
+        let mut command_line = String::new();
+        append_api_profiles(&mut command_line, &catalogue, &preferences).unwrap();
+        assert!(command_line.contains("asterion.api_profile_d3d11=dxmt"));
+        assert!(!command_line.contains("asterion.api_profile_d3d10="));
+        assert_eq!(
+            preferences
+                .graphics
+                .stack_for_api(asterion_core::GraphicsApiFamily::D3d11),
+            Some("dxvk-moltenvk")
+        );
+        assert!(
+            !toml::to_string(&preferences)
+                .unwrap()
+                .contains("launch_override")
+        );
+    }
     use tempfile::tempdir;
 
     #[test]
@@ -487,6 +559,11 @@ mod tests {
                 .contains("asterion.graphics_profile=dxvk-moltenvk")
         );
         assert!(request.command_line.contains("asterion.fex_cache=disabled"));
+        assert!(
+            request
+                .command_line
+                .contains("asterion.desktop_profile=opengl-virgl")
+        );
         assert!(request.command_line.contains("asterion.cache_key=sha256-"));
         assert!(request.command_line.contains("asterion.control=1"));
         assert_eq!(request.control, ControlMode::Enabled);
@@ -697,7 +774,10 @@ mod tests {
         let request = valid_request(directory.path());
 
         let mut preferences = AppPreferences::default();
-        preferences.graphics.stack = Some(stack.id.clone());
+        preferences
+            .graphics
+            .api_stacks
+            .insert(asterion_core::GraphicsApiFamily::D3d11, stack.id.clone());
         let plan = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
 
         assert_eq!(
@@ -744,7 +824,10 @@ mod tests {
             .find(|candidate| candidate.id == "dxmt")
             .unwrap();
         let mut preferences = AppPreferences::default();
-        preferences.graphics.stack = Some(stack.id.clone());
+        preferences
+            .graphics
+            .api_stacks
+            .insert(asterion_core::GraphicsApiFamily::D3d11, stack.id.clone());
         preferences
             .graphics
             .option_values

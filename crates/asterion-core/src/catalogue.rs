@@ -14,6 +14,8 @@ pub struct GraphicsCatalogue {
     pub schema_version: u32,
     pub default_stack: String,
     #[serde(default)]
+    pub default_api_stacks: BTreeMap<GraphicsApiFamily, String>,
+    #[serde(default)]
     pub options: BTreeMap<String, GraphicsOption>,
     #[serde(default)]
     pub host_vulkan_lanes: BTreeMap<String, HostVulkanLaneDefinition>,
@@ -28,6 +30,30 @@ pub struct GraphicsCatalogue {
 }
 
 impl GraphicsCatalogue {
+    /// Hard capability gate for a complete tuple. Unlike installation
+    /// availability, this includes feature bits, limits and implementation.
+    #[must_use]
+    pub fn stack_capability_rejections(
+        &self,
+        stack: &GraphicsStack,
+        capabilities: &RuntimeCapabilities,
+    ) -> Vec<String> {
+        let mut reasons = crate::selection::capability_rejection_reasons(
+            stack.backend,
+            Some(stack.translator),
+            &stack.requirements.capability_requirements(),
+            capabilities,
+        );
+        if !stack.launchable {
+            reasons.push(
+                stack
+                    .unavailable_reason
+                    .clone()
+                    .unwrap_or_else(|| "stack has no implemented launch path".to_owned()),
+            );
+        }
+        reasons
+    }
     /// Parse and validate a graphics catalogue encoded as TOML.
     ///
     /// # Errors
@@ -97,6 +123,7 @@ impl GraphicsCatalogue {
         if !ids.contains(self.default_stack.as_str()) {
             return Err(CatalogueError::UnknownDefault(self.default_stack.clone()));
         }
+        self.validate_api_defaults()?;
         for (id, option) in &self.options {
             if id.trim().is_empty()
                 || option.label().trim().is_empty()
@@ -140,6 +167,17 @@ impl GraphicsCatalogue {
                 })
             {
                 return Err(CatalogueError::InvalidHostVulkanLane(id.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_api_defaults(&self) -> Result<(), CatalogueError> {
+        for (api, id) in &self.default_api_stacks {
+            if !self.stacks.iter().any(|stack| {
+                &stack.id == id && stack.launchable && stack.requirements.api_families.contains(api)
+            }) {
+                return Err(CatalogueError::UnknownDefault(id.clone()));
             }
         }
         Ok(())

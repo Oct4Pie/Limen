@@ -28,7 +28,7 @@ pub struct AppPreferences {
 impl Default for AppPreferences {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             vm: VmPreferences::default(),
             display: DisplayPreferences::default(),
             graphics: GraphicsPreferences::default(),
@@ -43,7 +43,28 @@ impl AppPreferences {
     ///
     /// Returns an error for malformed or unsupported stored preferences.
     pub fn from_toml(source: &str) -> Result<Self, PreferencesError> {
-        let preferences: Self = toml::from_str(source)?;
+        let mut preferences: Self = toml::from_str(source)?;
+        if preferences.schema_version == 1 {
+            let catalogue = GraphicsCatalogue::from_toml(include_str!(
+                "../../../config/graphics-catalogue.toml"
+            ))
+            .map_err(|error| PreferencesError::MigrationCatalogue(error.to_string()))?;
+            if let Some(id) = preferences.graphics.legacy_stack.take() {
+                let stack = catalogue
+                    .stacks
+                    .iter()
+                    .find(|stack| stack.id == id)
+                    .ok_or_else(|| PreferencesError::UnknownStack(id.clone()))?;
+                for api in &stack.requirements.api_families {
+                    preferences
+                        .graphics
+                        .api_stacks
+                        .entry(*api)
+                        .or_insert_with(|| id.clone());
+                }
+            }
+            preferences.schema_version = 2;
+        }
         preferences.validate()?;
         Ok(preferences)
     }
@@ -54,8 +75,11 @@ impl AppPreferences {
     ///
     /// Returns the first invalid global setting.
     pub fn validate(&self) -> Result<(), PreferencesError> {
-        if self.schema_version != 1 {
+        if self.schema_version != 2 {
             return Err(PreferencesError::UnsupportedAppSchema(self.schema_version));
+        }
+        if self.graphics.legacy_stack.is_some() {
+            return Err(PreferencesError::LegacyStackInSchemaTwo);
         }
         self.vm.validate()?;
         self.display.validate()?;
@@ -265,14 +289,23 @@ pub enum ResizePolicy {
     FollowWindow,
 }
 
-/// Global graphics default. A missing stack means "use the catalogue default",
-/// which lets a catalogue migration change its default explicitly rather than
-/// treating an old stored string as an implicit version picker.
+/// Independent API policies and a separately qualified desktop profile.
+/// Missing policies remain automatic in the evidence-aware resolver; manual
+/// adapters may use only defaults declared for the requested API.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GraphicsPreferences {
+    /// Read only during schema-v1 migration. Never written to schema v2.
+    #[serde(default, rename = "stack", skip_serializing)]
+    legacy_stack: Option<String>,
+    /// Materialized existing title override for a single launch. This never
+    /// becomes an app setting or changes the saved API policies.
+    #[serde(skip)]
+    pub launch_override: Option<String>,
     #[serde(default)]
-    pub stack: Option<String>,
+    pub api_stacks: BTreeMap<GraphicsApiFamily, String>,
+    #[serde(default)]
+    pub desktop: DesktopProfile,
     #[serde(default)]
     pub objective: SelectionObjective,
     /// Optional objective override per API family. Stored schema v1 remains
@@ -281,6 +314,32 @@ pub struct GraphicsPreferences {
     pub api_objectives: BTreeMap<GraphicsApiFamily, SelectionObjective>,
     #[serde(default)]
     pub option_values: BTreeMap<String, GraphicsOptionValue>,
+}
+
+/// Desktop choices have their own qualification gates, independent of games.
+/// ADR 0004 has not qualified an alternative yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DesktopProfile {
+    #[default]
+    VirglAngle,
+}
+
+impl GraphicsPreferences {
+    #[must_use]
+    pub fn stack_for_api(&self, api: GraphicsApiFamily) -> Option<&str> {
+        self.api_stacks
+            .get(&api)
+            .or_else(|| {
+                matches!(
+                    api,
+                    GraphicsApiFamily::D3d8 | GraphicsApiFamily::D3d9 | GraphicsApiFamily::D3d10
+                )
+                .then(|| self.api_stacks.get(&GraphicsApiFamily::D3d11))
+                .flatten()
+            })
+            .map(String::as_str)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,15 +506,35 @@ pub fn resolve_graphics_preferences_for_api(
     if let Some(title) = title {
         title.validate()?;
     }
+    let requested_api = api.unwrap_or(GraphicsApiFamily::D3d11);
     let stack = title
         .and_then(|value| value.graphics.stack.as_deref())
-        .or(app.graphics.stack.as_deref())
-        .unwrap_or(&catalogue.default_stack);
+        .or(app.graphics.launch_override.as_deref())
+        .or_else(|| {
+            app.graphics
+                .stack_for_api(api.unwrap_or(GraphicsApiFamily::D3d11))
+        })
+        .or_else(|| {
+            catalogue
+                .default_api_stacks
+                .get(&requested_api)
+                .map(String::as_str)
+        })
+        .or_else(|| api.is_none().then_some(catalogue.default_stack.as_str()))
+        .ok_or(PreferencesError::NoDefaultForApi(requested_api))?;
     let stack_definition = catalogue
         .stacks
         .iter()
         .find(|candidate| candidate.id == stack)
         .ok_or_else(|| PreferencesError::UnknownStack(stack.to_owned()))?;
+    if let Some(api) = api
+        && !stack_definition.requirements.api_families.contains(&api)
+    {
+        return Err(PreferencesError::UnsupportedApi {
+            stack: stack.to_owned(),
+            api,
+        });
+    }
 
     let mut option_values = BTreeMap::new();
     for option_name in &stack_definition.options {
@@ -523,7 +602,12 @@ pub fn resolve_graphics_policy_for_api(
 
     let explicit_stack = title
         .and_then(|value| value.graphics.stack.clone())
-        .or_else(|| app.graphics.stack.clone());
+        .or_else(|| app.graphics.launch_override.clone())
+        .or_else(|| {
+            app.graphics
+                .stack_for_api(api.unwrap_or(GraphicsApiFamily::D3d11))
+                .map(str::to_owned)
+        });
     let stack_definition = if let Some(stack) = explicit_stack.as_deref() {
         Some(
             catalogue
@@ -638,10 +722,34 @@ fn merge_policy_option_values(
 
 #[derive(Debug, Error)]
 pub enum PreferencesError {
+    #[error(
+        "no default launch stack is qualified for API {0:?}; select an eligible complete tuple"
+    )]
+    NoDefaultForApi(GraphicsApiFamily),
+    #[error("could not read the catalogue for preferences migration: {0}")]
+    MigrationCatalogue(String),
+    #[error("schema 2 stores graphics.api_stacks; the single graphics.stack belongs to schema 1")]
+    LegacyStackInSchemaTwo,
     #[error("invalid preferences TOML: {0}")]
     Toml(#[from] toml::de::Error),
-    #[error("app preferences schema {0} is unsupported; expected 1")]
+    #[error("app preferences schema {0} is unsupported; expected 2 (or 1 for migration)")]
     UnsupportedAppSchema(u32),
+    #[error("graphics stack {stack:?} does not support API {api:?}")]
+    UnsupportedApi {
+        stack: String,
+        api: GraphicsApiFamily,
+    },
+    #[error("graphics stack {0:?} has no implemented launch path")]
+    UnimplementedStack(String),
+    #[error(
+        "{first} requires host Vulkan driver {first_lane}, but {second} requires {second_lane}; choose one driver for this VM session"
+    )]
+    ConflictingHostDrivers {
+        first: String,
+        first_lane: String,
+        second: String,
+        second_lane: String,
+    },
     #[error("title preferences schema {0} is unsupported; expected 1")]
     UnsupportedTitleSchema(u32),
     #[error("title selection preferences schema {0} is unsupported; expected 1")]
@@ -681,6 +789,72 @@ pub enum PreferencesError {
     Io(#[from] std::io::Error),
     #[error("failed to serialize preferences TOML: {0}")]
     SerializeToml(#[from] toml::ser::Error),
+}
+
+/// Validate all configured API policies before starting a VM. Neutral `VirGL`,
+/// Neptune and CPU paths do not constrain its Vulkan driver. The launch stack
+/// (including a title override) participates in the same conflict check.
+///
+/// # Errors
+/// Rejects unknown, unimplemented, API-incompatible or conflicting stacks.
+pub fn resolve_session_host_vulkan_lane(
+    catalogue: &GraphicsCatalogue,
+    app: &AppPreferences,
+    launch_stack: &crate::GraphicsStack,
+) -> Result<String, PreferencesError> {
+    app.validate()?;
+    if !catalogue.stacks.iter().any(|stack| stack == launch_stack) {
+        return Err(PreferencesError::UnknownStack(launch_stack.id.clone()));
+    }
+    if !launch_stack.launchable {
+        return Err(PreferencesError::UnimplementedStack(
+            launch_stack.id.clone(),
+        ));
+    }
+    let mut driver: Option<(&str, &str)> = None;
+    for (api, id) in &app.graphics.api_stacks {
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|stack| &stack.id == id)
+            .ok_or_else(|| PreferencesError::UnknownStack(id.clone()))?;
+        if !stack.launchable {
+            return Err(PreferencesError::UnimplementedStack(id.clone()));
+        }
+        if !stack.requirements.api_families.contains(api) {
+            return Err(PreferencesError::UnsupportedApi {
+                stack: id.clone(),
+                api: *api,
+            });
+        }
+    }
+    for stack in app
+        .graphics
+        .api_stacks
+        .values()
+        .filter_map(|id| catalogue.stacks.iter().find(|stack| &stack.id == id))
+        .chain(std::iter::once(launch_stack))
+    {
+        if stack.transport != "venus" {
+            continue;
+        }
+        if let Some((first, lane)) = driver {
+            if lane != stack.host_vulkan_lane {
+                return Err(PreferencesError::ConflictingHostDrivers {
+                    first: first.to_owned(),
+                    first_lane: lane.to_owned(),
+                    second: stack.id.clone(),
+                    second_lane: stack.host_vulkan_lane.clone(),
+                });
+            }
+        } else {
+            driver = Some((&stack.id, &stack.host_vulkan_lane));
+        }
+    }
+    Ok(driver.map_or_else(
+        || launch_stack.host_vulkan_lane.clone(),
+        |(_, lane)| lane.to_owned(),
+    ))
 }
 
 /// App-owned persistence paths under `Application Support/Limen`.
@@ -860,6 +1034,105 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn schema_one_migrates_only_declared_apis_and_keeps_desktop_separate() {
+        let app =
+            AppPreferences::from_toml("schema_version = 1\n[graphics]\nstack = 'dxmt'\n").unwrap();
+        assert_eq!(app.schema_version, 2);
+        assert_eq!(
+            app.graphics.api_stacks,
+            BTreeMap::from([(GraphicsApiFamily::D3d11, "dxmt".to_owned())])
+        );
+        assert_eq!(app.graphics.desktop, DesktopProfile::VirglAngle);
+        assert!(app.graphics.legacy_stack.is_none());
+        let serialized = toml::to_string(&app).unwrap();
+        assert!(!serialized.contains("\nstack ="));
+        assert_eq!(AppPreferences::from_toml(&serialized).unwrap(), app);
+        assert!(
+            AppPreferences::from_toml("schema_version = 1\n[graphics]\nstack = 'missing'\n")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn api_policy_never_treats_d3d11_as_legacy_api_support() {
+        let mut app = AppPreferences::default();
+        app.graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxmt".to_owned());
+        assert!(matches!(
+            resolve_graphics_preferences_for_api(
+                &catalogue(),
+                &app,
+                None,
+                Some(GraphicsApiFamily::D3d9)
+            ),
+            Err(PreferencesError::UnsupportedApi { .. })
+        ));
+        assert_eq!(
+            resolve_graphics_preferences_for_api(
+                &catalogue(),
+                &app,
+                None,
+                Some(GraphicsApiFamily::D3d11)
+            )
+            .unwrap()
+            .stack,
+            "dxmt"
+        );
+    }
+
+    #[test]
+    fn native_api_never_borrows_the_d3d11_default() {
+        for api in [
+            GraphicsApiFamily::Vulkan,
+            GraphicsApiFamily::OpenGl,
+            GraphicsApiFamily::D3d12,
+        ] {
+            assert!(matches!(
+                resolve_graphics_preferences_for_api(
+                    &catalogue(),
+                    &AppPreferences::default(),
+                    None,
+                    Some(api)
+                ),
+                Err(PreferencesError::NoDefaultForApi(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn session_driver_conflicts_include_title_launch_but_ignore_neutral_paths() {
+        let catalogue = catalogue();
+        let find = |id: &str| {
+            catalogue
+                .stacks
+                .iter()
+                .find(|stack| stack.id == id)
+                .unwrap()
+        };
+        let mut app = AppPreferences::default();
+        app.graphics.api_stacks.insert(
+            GraphicsApiFamily::D3d12,
+            "wine-vkd3d-kosmickrisp".to_owned(),
+        );
+        assert!(matches!(
+            resolve_session_host_vulkan_lane(&catalogue, &app, find("dxvk-moltenvk")),
+            Err(PreferencesError::ConflictingHostDrivers { .. })
+        ));
+        assert_eq!(
+            resolve_session_host_vulkan_lane(&catalogue, &app, find("dxmt")).unwrap(),
+            "kosmickrisp"
+        );
+        app.graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::OpenGl, "dxmt".to_owned());
+        assert!(matches!(
+            resolve_session_host_vulkan_lane(&catalogue, &app, find("dxmt")),
+            Err(PreferencesError::UnsupportedApi { .. })
+        ));
+    }
+
+    #[test]
     fn clipboard_defaults_off_for_existing_preferences_and_keeps_directions_distinct() {
         let original = AppPreferences::default();
         let mut legacy = toml::to_string(&original).unwrap();
@@ -884,7 +1157,9 @@ mod tests {
     #[test]
     fn title_override_wins_without_changing_the_app_default() {
         let mut app = AppPreferences::default();
-        app.graphics.stack = Some("dxvk-moltenvk".to_owned());
+        app.graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxvk-moltenvk".to_owned());
         app.graphics
             .option_values
             .insert("drawable-count".to_owned(), GraphicsOptionValue::Integer(2));
@@ -909,7 +1184,10 @@ mod tests {
             resolved.option_values["graphics-debug"],
             GraphicsOptionValue::Boolean(true)
         );
-        assert_eq!(app.graphics.stack.as_deref(), Some("dxvk-moltenvk"));
+        assert_eq!(
+            app.graphics.stack_for_api(GraphicsApiFamily::D3d11),
+            Some("dxvk-moltenvk")
+        );
     }
 
     #[test]
@@ -1074,7 +1352,9 @@ mod tests {
             GraphicsOptionValue::Boolean(true)
         );
 
-        app.graphics.stack = Some("dxmt".to_owned());
+        app.graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxmt".to_owned());
         let explicit = resolve_graphics_policy_for_api(
             &catalogue(),
             &app,

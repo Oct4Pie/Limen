@@ -120,6 +120,7 @@ struct LibraryViews {
 
 struct PreferencePickers {
     graphics_stack: Retained<NSPopUpButton>,
+    api_stacks: Vec<(asterion_core::GraphicsApiFamily, Retained<NSPopUpButton>)>,
     resolution: Retained<NSPopUpButton>,
     retina_scale: Retained<NSPopUpButton>,
     fullscreen: Retained<NSPopUpButton>,
@@ -599,10 +600,21 @@ define_class!(
                 .get()
                 .map_or(-1, |views| views.preferences.graphics_stack.indexOfSelectedItem());
             match usize::try_from(selected).context("no graphics stack was selected") {
-                Ok(index) => self.change(|model| model.select_graphics_stack(index)),
+                Ok(index) => self.change(|model| model.select_api_stack(asterion_core::GraphicsApiFamily::D3d11, index)),
                 Err(error) => {
                     self.refresh(&format!("Could not select graphics stack: {error:#}"));
                 }
+            }
+        }
+
+        #[unsafe(method(selectApiStack:))]
+        fn select_api_stack(&self, sender: &AnyObject) {
+            let choice = self.ivars().settings_views.get().and_then(|views| {
+                views.preferences.api_stacks.iter().find(|(_, picker)| std::ptr::eq(std::ptr::from_ref(&**picker).cast::<AnyObject>(), std::ptr::from_ref(sender)))
+                    .map(|(api, picker)| (*api, picker.indexOfSelectedItem()))
+            });
+            if let Some((api, index)) = choice && let Ok(index) = usize::try_from(index) {
+                self.change(|model| model.select_api_stack(api, index));
             }
         }
 
@@ -2046,7 +2058,7 @@ impl AppDelegate {
             let model = self.ivars().model.borrow();
             let model = model.as_ref().expect("SettingsModel outlives Settings");
             (
-                model.graphics_stack_labels(),
+                model.api_stack_labels(asterion_core::GraphicsApiFamily::D3d11),
                 model.graphics_option_settings().unwrap_or_default(),
             )
         };
@@ -2055,21 +2067,51 @@ impl AppDelegate {
         let graphics_form = SettingsForm::new(
             mtm,
             frame,
-            (98.0 + 64.0 * f64::from(option_count + 1)).max(456.0),
+            (130.0 + 64.0 * f64::from(option_count + 5)).max(456.0),
             "Graphics",
-            "Default renderer for your next session",
+            "Translators apply at next app launch; host drivers at next VM start",
         );
         let group = graphics_form.group(1);
         let graphics_stack = self.bind_settings_choice(
             &graphics_form.choice(
                 &group,
                 0,
-                "Graphics mode",
-                "Used when Limen starts",
+                "Direct3D 8–11",
+                "API and process ABI checked at launch",
                 &stack_labels,
             ),
             sel!(selectGraphicsStack:),
         );
+        let group = graphics_form.group(4);
+        let mut api_stacks = Vec::new();
+        for (index, api, label) in [
+            (0, asterion_core::GraphicsApiFamily::Vulkan, "Vulkan"),
+            (1, asterion_core::GraphicsApiFamily::OpenGl, "OpenGL"),
+            (2, asterion_core::GraphicsApiFamily::D3d12, "Direct3D 12"),
+        ] {
+            let model = self.ivars().model.borrow();
+            let model = model.as_ref().expect("settings model is open");
+            let picker = self.bind_settings_choice(
+                &graphics_form.choice(
+                    &group,
+                    index,
+                    label,
+                    "One host Vulkan driver per VM",
+                    &model.api_stack_labels(api),
+                ),
+                sel!(selectApiStack:),
+            );
+            picker.setEnabled(!model.api_stack_choices(api).is_empty());
+            api_stacks.push((api, picker));
+        }
+        let desktop = graphics_form.choice(
+            &group,
+            3,
+            "Guest desktop",
+            "Separate profile; next VM start",
+            &["VirGL / ANGLE — older GL 2.1 path"],
+        );
+        desktop.picker.setEnabled(false);
         let group = graphics_form.group(option_count.max(1));
         let graphics_options = option_settings
             .into_iter()
@@ -2153,6 +2195,7 @@ impl AppDelegate {
         content.addSubview(&done);
         let preferences = PreferencePickers {
             graphics_stack,
+            api_stacks,
             resolution,
             retina_scale,
             fullscreen,
@@ -2437,6 +2480,9 @@ impl AppDelegate {
 
     #[allow(clippy::too_many_lines)]
     fn refresh(&self, message: &str) {
+        if let Some(model) = self.ivars().model.borrow_mut().as_mut() {
+            model.set_capabilities(self.ivars().controller.borrow().capabilities());
+        }
         self.refresh_home(message);
         self.refresh_recovery();
         let Some(views) = self.ivars().settings_views.get() else {
@@ -2476,9 +2522,23 @@ impl AppDelegate {
                     )));
                 self.refresh_library();
                 if let Some(model) = self.ivars().model.borrow().as_ref()
-                    && let Ok(index) = model.selected_graphics_stack_index()
+                    && let index =
+                        model.selected_api_stack_index(asterion_core::GraphicsApiFamily::D3d11)
                 {
                     Self::select_picker(&views.preferences.graphics_stack, index);
+                    for (api, picker) in std::iter::once(&(
+                        asterion_core::GraphicsApiFamily::D3d11,
+                        views.preferences.graphics_stack.clone(),
+                    ))
+                    .chain(views.preferences.api_stacks.iter())
+                    {
+                        picker.removeAllItems();
+                        for label in model.api_stack_labels(*api) {
+                            picker.addItemWithTitle(&NSString::from_str(&label));
+                        }
+                        picker.setEnabled(!model.api_stack_choices(*api).is_empty());
+                        Self::select_picker(picker, model.selected_api_stack_index(*api));
+                    }
                     Self::select_picker(
                         &views.preferences.resolution,
                         model.selected_resolution_index(),

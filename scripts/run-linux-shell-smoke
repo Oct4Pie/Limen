@@ -25,6 +25,10 @@ case "$graphics_profile" in
         ;;
 esac
 display_width=${ASTERION_LINUX_SHELL_DISPLAY_WIDTH:-1280}
+desktop_profile=$graphics_profile
+if test "$desktop_profile" = wined3d-llvmpipe; then
+    desktop_profile=opengl-software
+fi
 display_height=${ASTERION_LINUX_SHELL_DISPLAY_HEIGHT:-720}
 case "$display_width:$display_height" in
     *[!0-9:]*|:*|*:)
@@ -110,7 +114,7 @@ DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runti
             --gpu --graphics --display --input --internet \
             --display-width "$display_width" --display-height "$display_height" \
             --cpus 4 --memory-mib 4096 \
-            --command-line "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.linux_shell=1 asterion.linux_shell_test=1 asterion.desktop=$desktop_backend asterion.desktop_scale=$desktop_scale asterion.internet=1 asterion.graphics_profile=$graphics_profile" \
+            --command-line "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme asterion.linux_shell=1 asterion.linux_shell_test=1 asterion.desktop=$desktop_backend asterion.desktop_scale=$desktop_scale asterion.internet=1 asterion.desktop_profile=$desktop_profile" \
             --success-marker ASTERION_RUNTIME_COMPLETE \
             --wait-for-poweroff
 

@@ -97,6 +97,7 @@ class GraphicsCatalogue:
     options: dict[str, GraphicsOption]
     host_vulkan_lanes: dict[str, HostVulkanLaneDefinition]
     qualification_contracts: dict[str, QualificationCapabilityContract]
+    default_api_stacks: dict[str, str]
 
 
 def _fail(message: str) -> ValueError:
@@ -314,12 +315,20 @@ def load_graphics_catalogue(path: Path) -> GraphicsCatalogue:
     default_backend = _require_string(data, "default_stack")
     if default_backend not in backends:
         raise _fail("default_stack must name a stack")
+    default_api_stacks = data.get("default_api_stacks", {})
+    if not isinstance(default_api_stacks, dict):
+        raise _fail("default_api_stacks must be a table")
+    for api, name in default_api_stacks.items():
+        stack = backends.get(name) if isinstance(name, str) else None
+        if stack is None or not stack.launchable or api not in stack.requirements.api_families:
+            raise _fail(f"default_api_stacks.{api} must name an implemented compatible stack")
     return GraphicsCatalogue(
         default_backend,
         backends,
         options,
         host_vulkan_lanes,
         qualification_contracts,
+        default_api_stacks,
     )
 
 
