@@ -474,6 +474,20 @@ pub(crate) struct RendererFence {
     deadline: Instant,
 }
 
+#[cfg(test)]
+impl RendererFence {
+    pub(crate) fn test_context(context_id: u32, ring_index: u32, fence_id: u64) -> Self {
+        Self {
+            target: RendererFenceTarget::Context {
+                context_id,
+                ring_index,
+                fence_id,
+            },
+            deadline: Instant::now() + FENCE_TIMEOUT,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RendererFenceStatus {
     Pending,
@@ -485,6 +499,17 @@ pub(crate) enum RendererFenceStatus {
 struct CallbackState {
     legacy_fences: Mutex<Vec<u32>>,
     context_fences: Mutex<ContextFenceState>,
+    completion_wakeup: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+impl CallbackState {
+    fn wake_coordinator(&self) {
+        if let Ok(wakeup) = self.completion_wakeup.lock()
+            && let Some(wakeup) = wakeup.as_ref()
+        {
+            wakeup();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -624,6 +649,7 @@ extern "C" fn write_fence(cookie: *mut c_void, fence: u32) {
     if let Ok(mut fences) = state.legacy_fences.lock() {
         fences.push(fence);
     }
+    state.wake_coordinator();
 }
 
 extern "C" fn write_context_fence(cookie: *mut c_void, context: u32, ring: u32, fence: u64) {
@@ -636,6 +662,7 @@ extern "C" fn write_context_fence(cookie: *mut c_void, context: u32, ring: u32, 
     if let Ok(mut fences) = state.context_fences.lock() {
         retire_context_fences(&mut fences, context, ring, fence);
     }
+    state.wake_coordinator();
 }
 
 pub(crate) struct VirglRenderer {
@@ -647,6 +674,14 @@ pub(crate) struct VirglRenderer {
 
 #[allow(clippy::unused_self)]
 impl VirglRenderer {
+    pub(crate) fn set_completion_wakeup(&self, wakeup: Option<Box<dyn Fn() + Send + Sync>>) {
+        *self
+            .callback_state
+            .completion_wakeup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = wakeup;
+    }
+
     pub(crate) fn initialize() -> Result<Self> {
         let callbacks = Box::new(RendererCallbacks {
             version: CALLBACKS_VERSION,
@@ -1192,12 +1227,20 @@ impl VirglRenderer {
     }
 
     pub(crate) fn reset(&self) {
-        if let Ok(mut backing) = self.backing_iovecs.lock() {
-            backing.clear();
-        }
         // SAFETY: The VMM has stopped exposing every renderer object before
         // resetting the one initialized renderer instance.
         unsafe { virgl_renderer_reset() };
+        // Cancel renderer contexts and join their local callback threads before
+        // releasing host backing or allowing context/fence IDs to be reused.
+        if let Ok(mut backing) = self.backing_iovecs.lock() {
+            backing.clear();
+        }
+        if let Ok(mut fences) = self.callback_state.context_fences.lock() {
+            *fences = ContextFenceState::default();
+        }
+        if let Ok(mut fences) = self.callback_state.legacy_fences.lock() {
+            fences.clear();
+        }
     }
 
     pub(crate) fn check_worker_health(&self) -> Result<()> {
@@ -1435,6 +1478,33 @@ pub(super) fn host_smoke() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fence_callbacks_wake_after_recording_completion() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let mut state = CallbackState::default();
+        let observed = Arc::clone(&wakes);
+        *state.completion_wakeup.lock().unwrap() = Some(Box::new(move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+        }));
+        register_context_fence(&state.context_fences, 7, 1, 90).unwrap();
+        register_context_fence(&state.context_fences, 7, 2, 10).unwrap();
+        let cookie = (&raw mut state).cast::<c_void>();
+        write_context_fence(cookie, 7, 1, 90);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert!(take_context_fence_completion(&state.context_fences, (7, 1, 90)).unwrap());
+        assert!(!take_context_fence_completion(&state.context_fences, (7, 2, 10)).unwrap());
+        write_fence(cookie, 12);
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        assert!(remove_legacy_fence(&state.legacy_fences, 12).unwrap());
+        *state.completion_wakeup.lock().unwrap() = None;
+        write_context_fence(cookie, 7, 2, 10);
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn context_fence_without_ring_flag_uses_context_ring_zero() {

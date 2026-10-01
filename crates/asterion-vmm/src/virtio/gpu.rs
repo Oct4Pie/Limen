@@ -385,7 +385,11 @@ pub(crate) struct GpuDevice {
     frame_sink: Box<dyn FrameSink>,
     queue_service_pending: [bool; 2],
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    pending_renderer_completion: Option<Box<PendingRendererCompletion>>,
+    pending_renderer_completions: VecDeque<PendingRendererCompletion>,
+    /// One popped command held at a resource/presentation dependency. Later
+    /// commands must not pass it, even if they would otherwise be pipelined.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    blocked_control_chain: Option<DescriptorChain>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     blob_scanout: Option<BlobScanout>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -492,6 +496,8 @@ enum ChainCompletion {
     Immediate(u32),
     #[cfg(all(target_os = "macos", feature = "venus"))]
     PendingRenderer(Box<PendingRendererCompletion>),
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    Blocked,
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -518,12 +524,29 @@ struct CommandExecution {
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
 struct PendingRendererCompletion {
+    command: u32,
+    header: ControlHeader,
     head: u16,
     writable: Vec<Descriptor>,
     response: Vec<u8>,
     error_response: Vec<u8>,
     retirement: FenceRetirement,
     presentation: Option<PendingClassicPresentation>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+impl PendingRendererCompletion {
+    fn timeline(&self) -> (u32, u8) {
+        let header = self.header;
+        (
+            header.context_id,
+            if header.flags & FLAG_INFO_RING_INDEX != 0 {
+                header.ring_index
+            } else {
+                0
+            },
+        )
+    }
 }
 
 impl GpuDevice {
@@ -546,7 +569,9 @@ impl GpuDevice {
             frame_sink,
             queue_service_pending: [false; 2],
             #[cfg(all(target_os = "macos", feature = "venus"))]
-            pending_renderer_completion: None,
+            pending_renderer_completions: VecDeque::new(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            blocked_control_chain: None,
             #[cfg(all(target_os = "macos", feature = "venus"))]
             blob_scanout: None,
             #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -717,7 +742,7 @@ impl GpuDevice {
         self.queue_service_pending.iter().any(|pending| *pending) || {
             #[cfg(all(target_os = "macos", feature = "venus"))]
             {
-                self.pending_renderer_completion.is_some()
+                !self.pending_renderer_completions.is_empty()
             }
             #[cfg(not(all(target_os = "macos", feature = "venus")))]
             {
@@ -726,22 +751,21 @@ impl GpuDevice {
         }
     }
 
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pub(crate) fn set_renderer_wakeup(&self, wakeup: Option<Box<dyn Fn() + Send + Sync>>) {
+        if let Some(graphics) = &self.graphics {
+            graphics.renderer.set_completion_wakeup(wakeup);
+        }
+    }
+
     pub(crate) fn service_pending_work(
         &mut self,
         memory: &mut impl GuestAddressSpace,
     ) -> Result<()> {
         #[cfg(all(target_os = "macos", feature = "venus"))]
-        self.service_renderer_completion(memory)?;
+        self.service_renderer_completions(memory)?;
 
         if self.queue_service_pending[usize::from(CONTROL_QUEUE)] {
-            #[cfg(all(target_os = "macos", feature = "venus"))]
-            if self.pending_renderer_completion.is_some() {
-                // Preserve control-queue command/resource ordering until the
-                // guest-visible fence response has actually retired.
-            } else {
-                self.service_queue(CONTROL_QUEUE, memory)?;
-            }
-            #[cfg(not(all(target_os = "macos", feature = "venus")))]
             self.service_queue(CONTROL_QUEUE, memory)?;
         }
         if self.queue_service_pending[usize::from(CURSOR_QUEUE)] {
@@ -796,7 +820,8 @@ impl GpuDevice {
         self.queue_service_pending = [false; 2];
         #[cfg(all(target_os = "macos", feature = "venus"))]
         {
-            self.pending_renderer_completion = None;
+            self.pending_renderer_completions.clear();
+            self.blocked_control_chain = None;
         }
         #[cfg(all(target_os = "macos", feature = "venus"))]
         self.reset_renderer(memory)?;
@@ -807,7 +832,14 @@ impl GpuDevice {
     pub(crate) fn shutdown(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
         self.frame_sink.clear()?;
         #[cfg(all(target_os = "macos", feature = "venus"))]
-        self.reset_renderer(memory)?;
+        {
+            // Teardown cancels responses; it never writes descriptors after
+            // the guest has stopped. Renderer reset joins producer work.
+            self.reset_renderer(memory)?;
+            self.pending_renderer_completions.clear();
+            self.blocked_control_chain = None;
+            self.queue_service_pending = [false; 2];
+        }
         Ok(())
     }
 
@@ -820,31 +852,33 @@ impl GpuDevice {
             bail!("virtio-gpu queue {queue_index} does not exist");
         }
         self.queue_service_pending[usize::from(queue_index)] = true;
-        #[cfg(all(target_os = "macos", feature = "venus"))]
-        if queue_index == CONTROL_QUEUE && self.pending_renderer_completion.is_some() {
-            if let Some(pending) = &self.pending_renderer_completion
-                && let Ok((_, header)) = parse_header(&pending.response)
-            {
-                crate::virgl::trace_context_fence(
-                    "queue_held",
-                    header.context_id,
-                    u32::from(header.ring_index),
-                    header.fence_id,
-                    1,
-                );
-            }
-            return Ok(());
-        }
 
         let started = Instant::now();
         for _ in 0..MAX_QUEUE_CHAINS_PER_SERVICE {
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            if queue_index == CONTROL_QUEUE
+                && self.pending_renderer_completions.len() >= MAX_QUEUE_CHAINS_PER_SERVICE
+            {
+                return Ok(());
+            }
             if started.elapsed() >= QUEUE_SERVICE_BUDGET {
                 return Ok(());
             }
-            let chain = self
-                .transport
-                .queue_mut(queue_index)?
-                .pop_available(memory)?;
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            let held = if queue_index == CONTROL_QUEUE {
+                self.blocked_control_chain.take()
+            } else {
+                None
+            };
+            #[cfg(not(all(target_os = "macos", feature = "venus")))]
+            let held: Option<DescriptorChain> = None;
+            let chain = if held.is_some() {
+                held
+            } else {
+                self.transport
+                    .queue_mut(queue_index)?
+                    .pop_available(memory)?
+            };
             let Some(chain) = chain else {
                 self.queue_service_pending[usize::from(queue_index)] = false;
                 return Ok(());
@@ -856,7 +890,12 @@ impl GpuDevice {
                 #[cfg(all(target_os = "macos", feature = "venus"))]
                 ChainCompletion::PendingRenderer(pending) => {
                     debug_assert_eq!(queue_index, CONTROL_QUEUE);
-                    self.pending_renderer_completion = Some(pending);
+                    self.pending_renderer_completions.push_back(*pending);
+                }
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                ChainCompletion::Blocked => {
+                    debug_assert_eq!(queue_index, CONTROL_QUEUE);
+                    self.blocked_control_chain = Some(chain);
                     return Ok(());
                 }
             }
@@ -906,6 +945,10 @@ impl GpuDevice {
         }
         let request = read_descriptors(memory, &chain.descriptors[..first_writable])?;
         #[cfg(all(target_os = "macos", feature = "venus"))]
+        if queue_index == CONTROL_QUEUE && self.control_command_blocked(&request) {
+            return Ok(ChainCompletion::Blocked);
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
         if let Ok((command, header)) = parse_header(&request)
             && header.flags & FLAG_FENCE != 0
         {
@@ -923,9 +966,11 @@ impl GpuDevice {
 
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if let Some(deferred) = execution.deferred_renderer_work {
-            let (_, header) = parse_header(&request)?;
+            let (command, header) = parse_header(&request)?;
             return Ok(ChainCompletion::PendingRenderer(Box::new(
                 PendingRendererCompletion {
+                    command,
+                    header,
                     head: chain.head,
                     writable: writable.to_vec(),
                     error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
@@ -950,6 +995,8 @@ impl GpuDevice {
                 Ok(retirement) => {
                     return Ok(ChainCompletion::PendingRenderer(Box::new(
                         PendingRendererCompletion {
+                            command,
+                            header,
                             head: chain.head,
                             writable: writable.to_vec(),
                             error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
@@ -978,6 +1025,32 @@ impl GpuDevice {
             .try_into()
             .context("virtio-gpu response length exceeds u32")?;
         Ok(ChainCompletion::Immediate(written))
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn control_command_blocked(&self, request: &[u8]) -> bool {
+        if self.pending_renderer_completions.is_empty() || self.can_pipeline_request(request) {
+            return false;
+        }
+        if let Ok((command, header)) = parse_header(request) {
+            crate::virgl::trace_context_fence(
+                "queue_held",
+                header.context_id,
+                u32::from(header.ring_index),
+                header.fence_id,
+                command as usize,
+            );
+        }
+        true
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn can_pipeline_request(&self, request: &[u8]) -> bool {
+        parse_header(request).is_ok_and(|(command, _)| command == CMD_SUBMIT_3D)
+            && self
+                .pending_renderer_completions
+                .iter()
+                .all(|p| p.command == CMD_SUBMIT_3D && p.presentation.is_none())
     }
 
     fn command(
@@ -1983,10 +2056,36 @@ impl GpuDevice {
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    fn service_renderer_completion(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
-        let Some(pending) = self.pending_renderer_completion.as_ref() else {
-            return Ok(());
-        };
+    fn service_renderer_completions(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        let mut index = 0;
+        while index < self.pending_renderer_completions.len() {
+            if self.response_has_predecessor(index)
+                || !self.service_renderer_completion(index, memory)?
+            {
+                index += 1;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn response_has_predecessor(&self, index: usize) -> bool {
+        let timeline = self.pending_renderer_completions[index].timeline();
+        for earlier in self.pending_renderer_completions.iter().take(index) {
+            if earlier.timeline() == timeline {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn service_renderer_completion(
+        &mut self,
+        index: usize,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<bool> {
+        let pending = &self.pending_renderer_completions[index];
         let expected_policy = if pending.presentation.is_some() {
             FenceRetirementPolicy::PresentationReadiness
         } else {
@@ -2002,7 +2101,7 @@ impl GpuDevice {
 
         let mut response_failed = match pending.retirement.poll(&graphics.renderer) {
             Ok(status) if status.permits_new_presentation() => false,
-            Ok(FenceRetirementStatus::Pending) => return Ok(()),
+            Ok(FenceRetirementStatus::Pending) => return Ok(false),
             Ok(FenceRetirementStatus::TimedOut) => {
                 eprintln!("virtio-gpu renderer fence timed out; returning an error response");
                 true
@@ -2016,9 +2115,9 @@ impl GpuDevice {
             }
         };
 
-        let pending = *self
-            .pending_renderer_completion
-            .take()
+        let pending = self
+            .pending_renderer_completions
+            .remove(index)
             .expect("pending fence was observed above");
         if !response_failed && let Some(presentation) = pending.presentation {
             let waited = presentation.fence_started_at.elapsed();
@@ -2069,7 +2168,7 @@ impl GpuDevice {
                 usize::from(response_failed),
             );
         }
-        Ok(())
+        Ok(true)
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -2078,15 +2177,18 @@ impl GpuDevice {
         let Some(graphics) = self.graphics.as_mut() else {
             return Ok(());
         };
+        // Renderer context cancellation precedes unmapping guest-visible host
+        // storage. Reset/shutdown never acknowledge the cancelled responses.
+        graphics.renderer.reset();
         for resource in graphics.resources.values_mut() {
             if let Some(mapping) = resource.mapping.take() {
                 memory.unmap_external(mapping.guest_address, mapping.length)?;
             }
         }
-        graphics.renderer.reset();
         graphics.resources.clear();
         graphics.classic_resources.clear();
         graphics.contexts.clear();
+        graphics.classic_contexts.clear();
         Ok(())
     }
 
@@ -3116,6 +3218,150 @@ fn read_config(config: &[u8], offset: u64, size: usize) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn pending(context_id: u32, ring_index: u8, fence_id: u64) -> PendingRendererCompletion {
+        let header = ControlHeader {
+            flags: FLAG_FENCE | FLAG_INFO_RING_INDEX,
+            fence_id,
+            context_id,
+            ring_index,
+        };
+        PendingRendererCompletion {
+            command: CMD_SUBMIT_3D,
+            header,
+            head: 0,
+            writable: vec![],
+            response: response_header(RESP_OK_NODATA, Some(header)),
+            error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+            retirement: FenceRetirement::new(
+                crate::virgl::RendererFence::test_context(
+                    context_id,
+                    u32::from(ring_index),
+                    fence_id,
+                ),
+                FenceRetirementPolicy::DeferredGuestResponse,
+            ),
+            presentation: None,
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn pending_responses_retire_in_submission_order_per_context_ring() {
+        let mut gpu = GpuDevice::new();
+        gpu.pending_renderer_completions.extend([
+            pending(7, 1, 90),
+            pending(7, 1, 10),
+            pending(7, 2, 80),
+            pending(8, 1, 20),
+        ]);
+        assert!(!gpu.response_has_predecessor(0));
+        assert!(gpu.response_has_predecessor(1));
+        assert!(!gpu.response_has_predecessor(2));
+        assert!(!gpu.response_has_predecessor(3));
+        gpu.pending_renderer_completions.pop_front();
+        assert!(!gpu.response_has_predecessor(0));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn shutdown_cancels_pending_responses_and_held_dispatch_without_guest_writes() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        gpu.pending_renderer_completions
+            .extend([pending(7, 1, 90), pending(7, 2, 10)]);
+        gpu.blocked_control_chain = Some(DescriptorChain {
+            head: 9,
+            descriptors: vec![],
+        });
+        gpu.queue_service_pending = [true; 2];
+        let before = memory.0.clone();
+        gpu.shutdown(&mut memory).unwrap();
+        assert!(!gpu.has_pending_work());
+        assert!(gpu.pending_renderer_completions.is_empty());
+        assert!(gpu.blocked_control_chain.is_none());
+        assert_eq!(memory.0, before);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn resource_and_scanout_commands_wait_for_pending_renderer_responses() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        gpu.pending_renderer_completions
+            .push_back(pending(7, 1, 90));
+        for command in [
+            CMD_CTX_DESTROY,
+            CMD_CTX_DETACH_RESOURCE,
+            CMD_RESOURCE_UNREF,
+            CMD_RESOURCE_DETACH_BACKING,
+            CMD_RESOURCE_UNMAP_BLOB,
+            CMD_RESOURCE_FLUSH,
+            CMD_SET_SCANOUT_BLOB,
+        ] {
+            let bytes = request(command, 96);
+            memory.write(MEMORY_BASE, &bytes).unwrap();
+            let chain = DescriptorChain {
+                head: 1,
+                descriptors: vec![
+                    Descriptor {
+                        address: MEMORY_BASE,
+                        length: 96,
+                        writable: false,
+                    },
+                    Descriptor {
+                        address: MEMORY_BASE + 0x100,
+                        length: 24,
+                        writable: true,
+                    },
+                ],
+            };
+            assert!(
+                matches!(
+                    gpu.process_chain(CONTROL_QUEUE, &mut memory, &chain)
+                        .unwrap(),
+                    ChainCompletion::Blocked
+                ),
+                "command {command:#x}"
+            );
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn transfers_and_presentations_are_dependencies_even_for_following_submits() {
+        let mut gpu = GpuDevice::new();
+        let submit = request(CMD_SUBMIT_3D, 32);
+        gpu.pending_renderer_completions
+            .push_back(pending(7, 1, 90));
+        assert!(gpu.can_pipeline_request(&submit));
+        gpu.pending_renderer_completions[0].command = CMD_TRANSFER_TO_HOST_3D;
+        assert!(!gpu.can_pipeline_request(&submit));
+        gpu.pending_renderer_completions[0].command = CMD_RESOURCE_FLUSH;
+        assert!(!gpu.can_pipeline_request(&submit));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn pending_response_capacity_stops_consuming_control_descriptors() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        for fence in 0..MAX_QUEUE_CHAINS_PER_SERVICE {
+            gpu.pending_renderer_completions
+                .push_back(pending(7, 1, fence as u64));
+        }
+        gpu.blocked_control_chain = Some(DescriptorChain {
+            head: 9,
+            descriptors: vec![],
+        });
+        gpu.service_queue(CONTROL_QUEUE, &mut memory).unwrap();
+        assert_eq!(
+            gpu.pending_renderer_completions.len(),
+            MAX_QUEUE_CHAINS_PER_SERVICE
+        );
+        assert_eq!(gpu.blocked_control_chain.as_ref().unwrap().head, 9);
+    }
 
     const MEMORY_BASE: u64 = 0x1000;
 

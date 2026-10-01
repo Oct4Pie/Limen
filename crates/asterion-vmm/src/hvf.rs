@@ -1139,6 +1139,8 @@ fn queue_message(
 
 #[derive(Debug)]
 enum CpuEvent {
+    #[cfg(feature = "venus")]
+    RendererCompletion,
     Ready {
         index: usize,
         id: u64,
@@ -1207,6 +1209,19 @@ fn run_vcpus(
     let stopping = Arc::new(AtomicBool::new(false));
     let live_ids = Arc::new(Mutex::new(Vec::with_capacity(cpu_count)));
     let (event_sender, event_receiver) = mpsc::channel();
+    // The callback's weak handle must not keep the CPU event channel alive
+    // after every worker exits; the receiver still detects disconnection.
+    #[cfg(feature = "venus")]
+    let event_sender = Arc::new(event_sender);
+    #[cfg(feature = "venus")]
+    if let Some(gpu) = gpu.as_ref() {
+        let sender = Arc::downgrade(&event_sender);
+        gpu.set_renderer_wakeup(Some(Box::new(move || {
+            if let Some(sender) = sender.upgrade() {
+                let _ = sender.send(CpuEvent::RendererCompletion);
+            }
+        })));
+    }
 
     thread::scope(|scope| -> Result<(u64, &'static str)> {
         let mut command_senders = Vec::with_capacity(cpu_count);
@@ -1244,6 +1259,8 @@ fn run_vcpus(
                     .recv()
                     .context("vCPU workers exited during creation")?
                 {
+                    #[cfg(feature = "venus")]
+                    CpuEvent::RendererCompletion => {}
                     CpuEvent::Ready {
                         index,
                         id,
@@ -1439,6 +1456,13 @@ fn run_vcpus(
                 }
                 if let Some(event) = event {
                     match event {
+                        #[cfg(feature = "venus")]
+                        CpuEvent::RendererCompletion => {
+                            if let Some(gpu) = gpu.as_mut() {
+                                gpu.service_pending_work(memory)?;
+                            }
+                            gpu_pending_wake = GPU_PENDING_WORK_WAKE_MIN;
+                        }
                         CpuEvent::Ready { index, .. } => {
                             bail!("duplicate ready event from vCPU {index}")
                         }
@@ -1549,6 +1573,10 @@ fn run_vcpus(
             ))
         })();
 
+        #[cfg(feature = "venus")]
+        if let Some(gpu) = gpu.as_ref() {
+            gpu.set_renderer_wakeup(None);
+        }
         stopping.store(true, Ordering::Release);
         let live_ids = live_ids
             .lock()
