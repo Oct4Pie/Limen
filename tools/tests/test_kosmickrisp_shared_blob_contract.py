@@ -11,6 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 PNEXT_PATCH = ROOT / "patches/virglrenderer/0009-venus-safe-pnext-injection.patch"
 KOSMIC_PATCH = ROOT / "patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
+KOSMIC_POINTER_PATCH = ROOT / "patches/kosmickrisp/0021-host-pointer-device-local.patch"
 KOSMIC_BUILDER = ROOT / "scripts/build-kosmickrisp-host"
 SHARED_BLOB_SMOKE = (
     ROOT / "guest/venus-shared-blob-smoke/venus-shared-blob-smoke.c"
@@ -173,6 +174,19 @@ int main(void) {
         self.assertIn(
             "pAllocateInfo->memoryTypeIndex != KK_MEMORY_TYPE_HOST_VISIBLE", text
         )
+
+    def test_pointer_import_keeps_device_local_and_optimal_rejection(self) -> None:
+        pointer = KOSMIC_POINTER_PATCH.read_text(encoding="utf-8")
+        self.assertIn("BITFIELD_BIT(KK_MEMORY_TYPE_DEVICE_LOCAL)", pointer)
+        self.assertIn("pAllocateInfo->memoryTypeIndex != KK_MEMORY_TYPE_DEVICE_LOCAL", pointer)
+        memory = KOSMIC_PATCH.read_text(encoding="utf-8")
+        self.assertIn("if (!plane->layout.linear && !mem->bo->mtl_handle)", memory)
+        legacy = (ROOT / "patches/kosmickrisp/0020-legacy-metal-object-export.patch").read_text()
+        self.assertNotIn("kk_ExportMetalObjectsEXT", memory)
+        self.assertIn("kk_ExportMetalObjectsEXT", legacy)
+        builder = KOSMIC_BUILDER.read_text(encoding="utf-8")
+        self.assertIn("kosmickrisp_host_pointer_device_local_patch_sha256", builder)
+        self.assertIn("0030-host-transfer-device-local-images.patch", builder)
 
     def test_rebased_mtlbuffer_patch_uses_upstream_residency_plumbing(self) -> None:
         text = KOSMIC_PATCH.read_text(encoding="utf-8")
