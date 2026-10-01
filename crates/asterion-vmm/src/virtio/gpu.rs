@@ -39,7 +39,7 @@ const DISPLAY_HEIGHT: u32 = 720;
 const MAX_DISPLAY_DIMENSION: u32 = 16_384;
 const EVENT_DISPLAY: u32 = 1;
 const BYTES_PER_PIXEL: usize = 4;
-#[cfg(all(target_os = "macos", feature = "venus"))]
+#[cfg(any(test, all(target_os = "macos", feature = "venus")))]
 const BYTES_PER_PIXEL_U32: u32 = 4;
 
 const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
@@ -1731,25 +1731,23 @@ impl GpuDevice {
                 .y
                 .checked_add(rectangle.height)
                 .is_some_and(|bottom| bottom <= height);
-        let row_bytes = width.checked_mul(BYTES_PER_PIXEL_U32);
-        let required_end = row_bytes.and_then(|row_bytes| {
-            u64::from(height.saturating_sub(1))
-                .checked_mul(u64::from(stride))?
-                .checked_add(u64::from(offset))?
-                .checked_add(u64::from(row_bytes))
-        });
         let Some(graphics) = self.graphics.as_ref() else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
         let Some(resource) = graphics.resources.get(&resource_id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
+        let byte_len = blob_scanout_byte_len(width, height, stride, offset, resource.size);
         if width < 16
             || height < 16
             || !valid_rectangle
             || !SUPPORTED_FORMATS.contains(&format)
-            || row_bytes.is_none_or(|row_bytes| stride < row_bytes)
-            || required_end.is_none_or(|end| end > resource.size)
+            || byte_len.is_none()
+            // Only a single packed plane is supported. Ignoring extra plane
+            // layout would present a different buffer than the guest described.
+            || padding != 0
+            || request[68..80].iter().any(|byte| *byte != 0)
+            || request[84..96].iter().any(|byte| *byte != 0)
         {
             return RESP_ERR_INVALID_PARAMETER;
         }
@@ -1781,10 +1779,7 @@ impl GpuDevice {
             format,
             stride,
             offset,
-            byte_len: usize::try_from(
-                required_end.expect("validated scanout byte range") - u64::from(offset),
-            )
-            .expect("scanout byte range is bounded by host resource size"),
+            byte_len: byte_len.expect("validated scanout byte range"),
             source,
         });
         eprintln!(
@@ -3085,6 +3080,28 @@ fn resource_byte_len(width: u32, height: u32) -> Option<usize> {
     (bytes <= MAX_RESOURCE_BYTES).then_some(bytes)
 }
 
+/// The complete producer pitch, including the final row's padding, must fit
+/// inside the backing. Metal wraps that layout unchanged; the renderer checks
+/// the selected device's linear alignment rather than guessing it here.
+#[cfg(any(test, all(target_os = "macos", feature = "venus")))]
+fn blob_scanout_byte_len(
+    width: u32,
+    height: u32,
+    stride: u32,
+    offset: u32,
+    backing_size: u64,
+) -> Option<usize> {
+    let row_bytes = width.checked_mul(BYTES_PER_PIXEL_U32)?;
+    if width == 0 || height == 0 || stride < row_bytes {
+        return None;
+    }
+    let length = u64::from(height).checked_mul(u64::from(stride))?;
+    let end = u64::from(offset).checked_add(length)?;
+    (end <= backing_size)
+        .then(|| usize::try_from(length).ok())
+        .flatten()
+}
+
 #[cfg(all(target_os = "macos", feature = "venus"))]
 fn align_up(value: usize, alignment: usize) -> Option<usize> {
     debug_assert!(alignment.is_power_of_two());
@@ -3575,6 +3592,43 @@ mod tests {
                 .header(),
             RESP_ERR_INVALID_PARAMETER
         );
+    }
+
+    #[test]
+    fn blob_scanout_preserves_odd_width_pitch_and_offset() {
+        assert_eq!(blob_scanout_byte_len(101, 19, 416, 16, 7920), Some(7904));
+        assert_eq!(
+            blob_scanout_byte_len(1280, 720, 5120, 0, 3_686_400),
+            Some(3_686_400)
+        );
+    }
+
+    #[test]
+    fn blob_scanout_requires_final_row_padding_inside_backing() {
+        // A last-pixel-only check would accept 7908 bytes. The Metal texture
+        // covers the complete 7920-byte pitch/offset footprint instead.
+        assert_eq!(blob_scanout_byte_len(101, 19, 416, 16, 7908), None);
+        assert_eq!(blob_scanout_byte_len(101, 19, 416, 16, 7919), None);
+        assert_eq!(blob_scanout_byte_len(101, 19, 416, 16, 7920), Some(7904));
+    }
+
+    #[test]
+    fn blob_scanout_rejects_empty_and_short_rows() {
+        for (width, height, stride) in [(0, 19, 416), (101, 0, 416), (101, 19, 403), (101, 19, 0)] {
+            assert_eq!(
+                blob_scanout_byte_len(width, height, stride, 0, u64::MAX),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn blob_scanout_checks_size_arithmetic_before_wrapping_texture() {
+        assert_eq!(
+            blob_scanout_byte_len(u32::MAX, 1, u32::MAX, 0, u64::MAX),
+            None
+        );
+        assert_eq!(blob_scanout_byte_len(16, 16, 64, u32::MAX, 1024), None);
     }
 
     impl CommandResponse {
