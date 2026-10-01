@@ -6,9 +6,9 @@
 use anyhow::Result;
 #[cfg(not(target_os = "macos"))]
 use anyhow::bail;
-pub use asterion_core::{ControlMode, DirectBootRequest};
 #[cfg(test)]
 use asterion_core::DisplayPreferences;
+pub use asterion_core::{ControlMode, DirectBootRequest};
 #[cfg(target_os = "macos")]
 use asterion_disk_lease::{DiskAccess, DiskSession};
 
@@ -198,10 +198,22 @@ mod tests {
         let directory = tempdir().unwrap();
         let mut request = request(directory.path());
         request.clipboard = asterion_core::ClipboardSharing::Bidirectional;
-        assert!(request.validate().unwrap_err().to_string().contains("clipboard sharing"));
+        assert!(
+            request
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("clipboard sharing")
+        );
         request.control = ControlMode::Enabled;
         assert!(request.validate().is_ok());
         request.display = None;
-        assert!(request.validate().unwrap_err().to_string().contains("clipboard sharing"));
+        assert!(
+            request
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("clipboard sharing")
+        );
     }
 }

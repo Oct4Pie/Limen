@@ -70,7 +70,13 @@ enum ShortcutAction {
 }
 
 impl CommandShortcutFilter {
-    fn key_down(&mut self, mac_code: u16, linux_code: u16, command: bool, repeat: bool) -> ShortcutAction {
+    fn key_down(
+        &mut self,
+        mac_code: u16,
+        linux_code: u16,
+        command: bool,
+        repeat: bool,
+    ) -> ShortcutAction {
         if self.pressed.contains(&mac_code) {
             // AppKit may omit keyUp across a focus change. A new, nonrepeat
             // physical press is fresh input rather than a stale shortcut.
@@ -82,7 +88,11 @@ impl CommandShortcutFilter {
         }
         if command && is_text_shortcut_key(linux_code) {
             self.pressed.insert(mac_code);
-            return if repeat { ShortcutAction::Suppress } else { ShortcutAction::PressOnce };
+            return if repeat {
+                ShortcutAction::Suppress
+            } else {
+                ShortcutAction::PressOnce
+            };
         }
         ShortcutAction::Forward
     }
@@ -532,17 +542,14 @@ impl HomePresentationHost {
         // labwc currently draws its software cursor into the guest frame.
         // Hide only the Mac pointer over that frame so users see one cursor;
         // the toolbar and window borders retain the normal Mac pointer.
-        let scanout_cursor = if asterion_app::vm_service::test_bundle_desktop_backend()?
-            .as_deref() == Some("labwc")
+        let scanout_cursor = if asterion_app::vm_service::test_bundle_desktop_backend()?.as_deref()
+            == Some("labwc")
         {
             // Use a cursor-sized transparent bitmap, avoiding a 1x1 special
             // case while the guest paints the visible pointer in scanout.
             let image = make_cursor_image(16, 16, &[0; 16 * 16 * 4])?;
-            let image = NSImage::initWithCGImage_size(
-                NSImage::alloc(),
-                &image,
-                NSSize::new(16.0, 16.0),
-            );
+            let image =
+                NSImage::initWithCGImage_size(NSImage::alloc(), &image, NSSize::new(16.0, 16.0));
             Some(NSCursor::initWithImage_hotSpot(
                 NSCursor::alloc(),
                 &image,
@@ -1568,16 +1575,40 @@ mod keyboard_tests {
     #[test]
     fn command_shortcuts_do_not_repeat_or_leak_letters_after_command_release() {
         let mut shortcuts = CommandShortcutFilter::default();
-        assert_eq!(shortcuts.key_down(9, 47, true, false), ShortcutAction::PressOnce);
-        assert_eq!(shortcuts.key_down(9, 47, true, true), ShortcutAction::Suppress);
-        assert_eq!(shortcuts.key_down(9, 47, false, true), ShortcutAction::Suppress);
+        assert_eq!(
+            shortcuts.key_down(9, 47, true, false),
+            ShortcutAction::PressOnce
+        );
+        assert_eq!(
+            shortcuts.key_down(9, 47, true, true),
+            ShortcutAction::Suppress
+        );
+        assert_eq!(
+            shortcuts.key_down(9, 47, false, true),
+            ShortcutAction::Suppress
+        );
         assert!(shortcuts.key_up(9));
-        assert_eq!(shortcuts.key_down(9, 47, false, false), ShortcutAction::Forward);
+        assert_eq!(
+            shortcuts.key_down(9, 47, false, false),
+            ShortcutAction::Forward
+        );
         assert!(!shortcuts.key_up(9));
-        assert_eq!(shortcuts.key_down(8, 46, true, false), ShortcutAction::PressOnce);
+        assert_eq!(
+            shortcuts.key_down(8, 46, true, false),
+            ShortcutAction::PressOnce
+        );
         shortcuts.clear();
-        assert_eq!(shortcuts.key_down(8, 46, false, false), ShortcutAction::Forward);
-        assert_eq!(shortcuts.key_down(9, 47, true, false), ShortcutAction::PressOnce);
-        assert_eq!(shortcuts.key_down(9, 47, false, false), ShortcutAction::Forward);
+        assert_eq!(
+            shortcuts.key_down(8, 46, false, false),
+            ShortcutAction::Forward
+        );
+        assert_eq!(
+            shortcuts.key_down(9, 47, true, false),
+            ShortcutAction::PressOnce
+        );
+        assert_eq!(
+            shortcuts.key_down(9, 47, false, false),
+            ShortcutAction::Forward
+        );
     }
 }

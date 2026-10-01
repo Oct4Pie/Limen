@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, bail};
 
-use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
 #[cfg(target_os = "macos")]
 use super::audio_queue::CoreAudioSink;
+use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
 
 const DEVICE_ID: u32 = 25;
 const CONTROL_QUEUE: u16 = 0;

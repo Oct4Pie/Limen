@@ -43,21 +43,22 @@ mod clipboard_event_tests {
             // checks the native gate without contacting a running VM.
             let status = unsafe {
                 asterion_xpc_presentation_send_event(
-                    ptr::null_mut(), session.as_ptr(), 11, mode, 0, 0,
+                    ptr::null_mut(),
+                    session.as_ptr(),
+                    11,
+                    mode,
+                    0,
+                    0,
                 )
             };
             assert_eq!(status, 2);
         }
         let invalid_mode = unsafe {
-            asterion_xpc_presentation_send_event(
-                ptr::null_mut(), session.as_ptr(), 11, 4, 0, 0,
-            )
+            asterion_xpc_presentation_send_event(ptr::null_mut(), session.as_ptr(), 11, 4, 0, 0)
         };
         assert_eq!(invalid_mode, 4);
         let invalid_kind = unsafe {
-            asterion_xpc_presentation_send_event(
-                ptr::null_mut(), session.as_ptr(), 12, 0, 0, 0,
-            )
+            asterion_xpc_presentation_send_event(ptr::null_mut(), session.as_ptr(), 12, 0, 0, 0)
         };
         assert_eq!(invalid_kind, 4);
     }
@@ -231,7 +232,9 @@ pub enum VmmEvent {
         width: u32,
         height: u32,
     },
-    ClipboardMode { mode: u8 },
+    ClipboardMode {
+        mode: u8,
+    },
     /// Home finished reading one shared presentation slot. This is broker
     /// ownership state, not guest input, and lets the VMM reuse its local slot
     /// without synchronously querying every slot on every frame.
@@ -736,15 +739,14 @@ impl PresentationClient {
                 }
                 return Err("presentation relay returned an oversized response".to_owned());
             }
-            let decoded = serde_json::from_slice::<RelayResponse>(
-                &scratch.response[..response_length],
-            )
-            .map_err(|error| {
-                if !surface.is_null() {
-                    unsafe { asterion_xpc_release_surface(surface) };
-                }
-                format!("could not decode presentation relay response: {error}")
-            })?;
+            let decoded =
+                serde_json::from_slice::<RelayResponse>(&scratch.response[..response_length])
+                    .map_err(|error| {
+                        if !surface.is_null() {
+                            unsafe { asterion_xpc_release_surface(surface) };
+                        }
+                        format!("could not decode presentation relay response: {error}")
+                    })?;
             if let RelayResponse::Error(error) = decoded {
                 if !surface.is_null() {
                     unsafe { asterion_xpc_release_surface(surface) };

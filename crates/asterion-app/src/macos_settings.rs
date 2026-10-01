@@ -1948,13 +1948,7 @@ impl AppDelegate {
             NSSize::new(640.0, content.bounds().size.height - 44.0),
         );
 
-        let general = SettingsForm::new(
-            mtm,
-            frame,
-            456.0,
-            "General",
-            "Hardware and sharing",
-        );
+        let general = SettingsForm::new(mtm, frame, 456.0, "General", "Hardware and sharing");
         let group = general.group(5);
         let vm_resources = self.bind_settings_choice(
             &general.choice(
@@ -2006,13 +2000,7 @@ impl AppDelegate {
             ),
             sel!(selectClipboard:),
         );
-        let display_form = SettingsForm::new(
-            mtm,
-            frame,
-            456.0,
-            "Display",
-            "Screen and window",
-        );
+        let display_form = SettingsForm::new(mtm, frame, 456.0, "Display", "Screen and window");
         let group = display_form.group(4);
         let resolution = self.bind_settings_choice(
             &display_form.choice(
@@ -2024,7 +2012,16 @@ impl AppDelegate {
             ),
             sel!(selectResolution:),
         );
-        let retina_scale = self.bind_settings_choice(&display_form.choice(&group, 1, "Interface scale", "Size of text and controls", &SettingsModel::retina_scale_labels()), sel!(selectRetinaScale:));
+        let retina_scale = self.bind_settings_choice(
+            &display_form.choice(
+                &group,
+                1,
+                "Interface scale",
+                "Size of text and controls",
+                &SettingsModel::retina_scale_labels(),
+            ),
+            sel!(selectRetinaScale:),
+        );
         let fullscreen = self.bind_settings_choice(
             &display_form.choice(
                 &group,
@@ -2035,13 +2032,16 @@ impl AppDelegate {
             ),
             sel!(selectFullscreen:),
         );
-        let resize_policy = self.bind_settings_choice(&display_form.choice(
-            &group,
-            3,
-            "Window resizing",
-            "Match the window after a drag, or keep a fixed resolution",
-            &SettingsModel::resize_policy_labels(),
-        ), sel!(selectResizePolicy:));
+        let resize_policy = self.bind_settings_choice(
+            &display_form.choice(
+                &group,
+                3,
+                "Window resizing",
+                "Match the window after a drag, or keep a fixed resolution",
+                &SettingsModel::resize_policy_labels(),
+            ),
+            sel!(selectResizePolicy:),
+        );
         let (stack_labels, option_settings) = {
             let model = self.ivars().model.borrow();
             let model = model.as_ref().expect("SettingsModel outlives Settings");
@@ -2092,13 +2092,7 @@ impl AppDelegate {
                 }
             })
             .collect();
-        let advanced = SettingsForm::new(
-            mtm,
-            frame,
-            456.0,
-            "Advanced",
-            "Diagnostics",
-        );
+        let advanced = SettingsForm::new(mtm, frame, 456.0, "Advanced", "Diagnostics");
         let group = advanced.group(2);
         let fex_cache_policy = self.bind_settings_choice(
             &advanced.choice(
@@ -2110,7 +2104,16 @@ impl AppDelegate {
             ),
             sel!(selectFexCachePolicy:),
         );
-        let refresh_target = self.bind_settings_choice(&advanced.choice(&group, 1, "Frame-rate target", "Used in performance reports", &SettingsModel::refresh_target_labels()), sel!(selectRefreshTarget:));
+        let refresh_target = self.bind_settings_choice(
+            &advanced.choice(
+                &group,
+                1,
+                "Frame-rate target",
+                "Used in performance reports",
+                &SettingsModel::refresh_target_labels(),
+            ),
+            sel!(selectRefreshTarget:),
+        );
         let vm = advanced.note("", 28.0);
         let display = advanced.note("", 28.0);
         let graphics = advanced.note("", 42.0);
@@ -2127,13 +2130,8 @@ impl AppDelegate {
             pane.setHidden(index != 0);
             content.addSubview(pane);
         }
-        let message = Self::add_multiline_label(
-            &content,
-            mtm,
-            "Changes are saved automatically.",
-            8.0,
-            30.0,
-        );
+        let message =
+            Self::add_multiline_label(&content, mtm, "Changes are saved automatically.", 8.0, 30.0);
         message.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
         message.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
         message.setFrame(NSRect::new(
@@ -2511,7 +2509,10 @@ impl AppDelegate {
                     );
                     Self::select_picker(&views.preferences.audio, model.selected_audio_index());
                     Self::select_picker(&views.preferences.input, model.selected_input_index());
-                    Self::select_picker(&views.preferences.clipboard, model.selected_clipboard_index());
+                    Self::select_picker(
+                        &views.preferences.clipboard,
+                        model.selected_clipboard_index(),
+                    );
                     Self::select_picker(
                         &views.preferences.fex_cache_policy,
                         model.selected_fex_cache_policy_index(),

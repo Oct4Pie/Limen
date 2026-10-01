@@ -71,9 +71,7 @@ mod tests {
     #[test]
     fn uses_existing_application_support_root_without_rediscovery() {
         let temporary = tempdir().unwrap();
-        let application_support = temporary
-            .path()
-            .join("Library/Application Support/Limen");
+        let application_support = temporary.path().join("Library/Application Support/Limen");
         let persistence = QualificationPersistence::open(application_support.clone()).unwrap();
         assert_eq!(
             persistence.root(),

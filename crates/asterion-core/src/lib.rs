@@ -6,10 +6,10 @@
 mod app_state;
 mod capabilities;
 mod catalogue;
+mod launch;
 mod manifest;
 mod manifest_signature;
 mod measurement;
-mod launch;
 mod preferences;
 mod profile;
 mod qualification;
@@ -28,6 +28,7 @@ pub use catalogue::{
     GraphicsOption, GraphicsStack, GraphicsStackAvailability, GraphicsStackRequirements,
     GraphicsStackStatus, HostVulkanLaneDefinition,
 };
+pub use launch::{ControlMode, DirectBootRequest};
 pub use manifest::{
     BackendInstall, ManifestError, RuntimeArtifact, RuntimeComponent, RuntimeManifest, RuntimePatch,
 };
@@ -38,13 +39,13 @@ pub use manifest_signature::{
 pub use measurement::{
     CacheState, MeasurementError, MeasurementRun, MeasurementSummary, ResourceSample, RunFailure,
 };
-pub use launch::{ControlMode, DirectBootRequest};
 pub use preferences::{
-    AppPreferences, ClipboardSharing, DisplayPointSize, DisplayPreferences, FexCachePolicy, GraphicsOptionValue,
-    GraphicsPreferences, PreferencesError, PreferencesStore, ResizePolicy, ResolvedGraphicsPolicy,
-    ResolvedGraphicsPreferences, RetinaScale, SelectionObjective, TitleGraphicsOverrides,
-    TitlePreferences, TitleSelectionPreferences, VmPreferences, resolve_graphics_policy_for_api,
-    resolve_graphics_preferences, resolve_graphics_preferences_for_api,
+    AppPreferences, ClipboardSharing, DisplayPointSize, DisplayPreferences, FexCachePolicy,
+    GraphicsOptionValue, GraphicsPreferences, PreferencesError, PreferencesStore, ResizePolicy,
+    ResolvedGraphicsPolicy, ResolvedGraphicsPreferences, RetinaScale, SelectionObjective,
+    TitleGraphicsOverrides, TitlePreferences, TitleSelectionPreferences, VmPreferences,
+    resolve_graphics_policy_for_api, resolve_graphics_preferences,
+    resolve_graphics_preferences_for_api,
 };
 pub use profile::{
     ApiTranslator, BackendCandidate, BackendRequirements, CandidateStatus, GameIdentity,

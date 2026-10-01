@@ -255,9 +255,7 @@ mod tests {
     #[test]
     fn resolves_only_a_complete_standard_bundle() {
         let directory = tempdir().unwrap();
-        let executable = directory
-            .path()
-            .join("Limen.app/Contents/MacOS/Limen");
+        let executable = directory.path().join("Limen.app/Contents/MacOS/Limen");
         let contents = executable.parent().unwrap().parent().unwrap();
         for path in [
             contents.join("Resources/config/graphics-catalogue.toml"),
@@ -316,9 +314,7 @@ mod tests {
     #[test]
     fn recovery_helper_must_be_executable_and_cannot_be_a_symlink() {
         let directory = tempdir().unwrap();
-        let executable = directory
-            .path()
-            .join("Limen.app/Contents/MacOS/Limen");
+        let executable = directory.path().join("Limen.app/Contents/MacOS/Limen");
         let contents = executable.parent().unwrap().parent().unwrap();
         for path in [
             contents.join("Resources/config/graphics-catalogue.toml"),

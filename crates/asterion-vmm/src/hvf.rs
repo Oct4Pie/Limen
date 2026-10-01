@@ -953,7 +953,10 @@ impl DirectControl {
         let id = self.clipboard_next_id;
         self.clipboard_next_id = self.clipboard_next_id.wrapping_add(1);
         if self.clipboard_mode.allows_mac_to_linux() {
-            let changed = self.clipboard.as_mut().map_or(PasteboardChange::Unchanged, HostClipboard::changed_text);
+            let changed = self
+                .clipboard
+                .as_mut()
+                .map_or(PasteboardChange::Unchanged, HostClipboard::changed_text);
             let text = match changed {
                 PasteboardChange::Text(text) => {
                     self.clipboard_retry_mac_text = None;
@@ -1006,18 +1009,31 @@ impl DirectControl {
         if response.id != expected_id {
             return Ok(false);
         }
-        let pending = self.clipboard_pending.take().expect("matched clipboard request");
+        let pending = self
+            .clipboard_pending
+            .take()
+            .expect("matched clipboard request");
         if self.clipboard_drop_pending_response {
             self.clipboard_drop_pending_response = false;
             return Ok(true);
         }
         match (pending, &response.body) {
-            (ClipboardPending::Set { text, .. }, ResponseBody::Success { payload: ResponsePayload::ClipboardTextSet }) => {
+            (
+                ClipboardPending::Set { text, .. },
+                ResponseBody::Success {
+                    payload: ResponsePayload::ClipboardTextSet,
+                },
+            ) => {
                 self.clipboard_last_guest_text = Some(text.clone());
                 self.clipboard_last_mac_text = Some(text);
                 self.clipboard_error_logged = false;
             }
-            (ClipboardPending::Get { .. }, ResponseBody::Success { payload: ResponsePayload::ClipboardText { text } }) => {
+            (
+                ClipboardPending::Get { .. },
+                ResponseBody::Success {
+                    payload: ResponsePayload::ClipboardText { text },
+                },
+            ) => {
                 self.clipboard_error_logged = false;
                 let first_read = self.clipboard_last_guest_text.is_none();
                 let changed = self.clipboard_last_guest_text.as_ref() != Some(text);
@@ -1307,7 +1323,9 @@ fn run_vcpus(
                                     1 => ClipboardSharing::MacToLinux,
                                     2 => ClipboardSharing::LinuxToMac,
                                     3 => ClipboardSharing::Bidirectional,
-                                    _ => bail!("presentation broker sent an invalid clipboard direction"),
+                                    _ => bail!(
+                                        "presentation broker sent an invalid clipboard direction"
+                                    ),
                                 };
                                 control
                                     .as_mut()
@@ -2865,7 +2883,12 @@ mod tests {
         assert!(control.handle_clipboard_response(&response).unwrap());
         assert_eq!(control.clipboard_last_mac_text.as_deref(), Some("retry me"));
         assert_eq!(
-            control.clipboard.as_ref().unwrap().text_for_test().as_deref(),
+            control
+                .clipboard
+                .as_ref()
+                .unwrap()
+                .text_for_test()
+                .as_deref(),
             Some("retry me")
         );
     }

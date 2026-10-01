@@ -38,15 +38,7 @@ impl SetupView {
         let content = view
             .contentView()
             .expect("native setup card has a content view");
-        let title = label(
-            &content,
-            mtm,
-            "Welcome to Limen",
-            222.0,
-            32.0,
-            23.0,
-            false,
-        );
+        let title = label(&content, mtm, "Welcome to Limen", 222.0, 32.0, 23.0, false);
         let detail = label(
             &content,
             mtm,

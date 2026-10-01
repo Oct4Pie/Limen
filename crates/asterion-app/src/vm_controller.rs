@@ -756,10 +756,14 @@ impl VmController {
         // A failure transition is accepted from every meaningful active state.
         // If the caller made an impossible request before StartRequested, keep
         // the original error rather than hiding it behind a lifecycle error.
-        if self.lifecycle.apply(VmLifecycleEvent::Failed {
-            stage,
-            message: message.clone(),
-        }).is_ok() {
+        if self
+            .lifecycle
+            .apply(VmLifecycleEvent::Failed {
+                stage,
+                message: message.clone(),
+            })
+            .is_ok()
+        {
             self.bump_revision();
         }
         anyhow::anyhow!(message)
@@ -768,10 +772,14 @@ impl VmController {
     fn fail_recovery_required(&mut self, path: PathBuf) -> anyhow::Error {
         let error = anyhow::Error::new(DiskRecoveryRequired::new(path));
         let message = format!("{error:#}");
-        if self.lifecycle.apply(VmLifecycleEvent::Failed {
-            stage: FailureStage::Disk,
-            message,
-        }).is_ok() {
+        if self
+            .lifecycle
+            .apply(VmLifecycleEvent::Failed {
+                stage: FailureStage::Disk,
+                message,
+            })
+            .is_ok()
+        {
             self.bump_revision();
         }
         error

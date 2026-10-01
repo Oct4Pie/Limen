@@ -101,8 +101,9 @@ impl DiskStore {
                 return Ok(None);
             }
             Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("could not inspect machine record {}", path.display()));
+                return Err(error).with_context(|| {
+                    format!("could not inspect machine record {}", path.display())
+                });
             }
             Ok(metadata)
                 if metadata.file_type().is_symlink()

@@ -3,8 +3,8 @@
 use crate::bundle_resources::BundleResources;
 use anyhow::{Context, Result, bail};
 use asterion_core::{
-    AppPreferences, ClipboardSharing, FexCachePolicy, GraphicsCatalogue, GraphicsOption, GraphicsOptionValue,
-    PreferencesStore, ResizePolicy, RetinaScale, resolve_graphics_preferences,
+    AppPreferences, ClipboardSharing, FexCachePolicy, GraphicsCatalogue, GraphicsOption,
+    GraphicsOptionValue, PreferencesStore, ResizePolicy, RetinaScale, resolve_graphics_preferences,
 };
 use std::path::{Path, PathBuf};
 

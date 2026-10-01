@@ -1,6 +1,6 @@
-mod block;
 #[cfg(target_os = "macos")]
 mod audio_queue;
+mod block;
 mod console;
 mod gpu;
 #[cfg(all(target_os = "macos", feature = "venus"))]

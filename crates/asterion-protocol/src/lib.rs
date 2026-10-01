@@ -41,7 +41,9 @@ pub enum RequestCommand {
     GetCapabilities,
     GetSteamLibrary,
     GetClipboardText,
-    SetClipboardText { text: String },
+    SetClipboardText {
+        text: String,
+    },
     Shutdown,
     Ping {
         nonce: u64,
@@ -88,7 +90,9 @@ pub enum ResponsePayload {
     SteamLibrary {
         library: Box<SteamLibraryReport>,
     },
-    ClipboardText { text: String },
+    ClipboardText {
+        text: String,
+    },
     ClipboardTextSet,
     ShutdownAccepted,
     Pong {

@@ -218,12 +218,16 @@ impl RuntimeStore {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("could not inspect runtime root {}", self.root.display()));
+                return Err(error).with_context(|| {
+                    format!("could not inspect runtime root {}", self.root.display())
+                });
             }
         };
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            bail!("runtime root is not a real directory: {}", self.root.display());
+            bail!(
+                "runtime root is not a real directory: {}",
+                self.root.display()
+            );
         }
 
         let mut retired = Vec::new();
@@ -512,11 +516,7 @@ impl RuntimeStore {
             .requirement
             .package_size
             .saturating_add(INSTALL_MARGIN_BYTES);
-        require_available_bytes(
-            &self.root,
-            required,
-            "install the expanded Limen Runtime",
-        )?;
+        require_available_bytes(&self.root, required, "install the expanded Limen Runtime")?;
         if let Some(runtime) = self.installed()? {
             return Ok(runtime);
         }
@@ -740,8 +740,12 @@ fn validate_installed_runtime(root: &Path, requirement: &RuntimeRequirement) -> 
 fn validate_retirable_runtime(root: &Path, version: &str) -> Result<()> {
     validate_extracted_runtime(root, version, false, &SetupControl::default())?;
     let receipt_path = root.join(RECEIPT_NAME);
-    let metadata = fs::symlink_metadata(&receipt_path)
-        .with_context(|| format!("could not inspect runtime receipt {}", receipt_path.display()))?;
+    let metadata = fs::symlink_metadata(&receipt_path).with_context(|| {
+        format!(
+            "could not inspect runtime receipt {}",
+            receipt_path.display()
+        )
+    })?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 4096 {
         bail!("runtime receipt is not a small regular file");
     }
@@ -927,13 +931,11 @@ mod tests {
         let support = directory.path().join("support");
         let cache = directory.path().join("cache");
 
-        let (_package1, requirement1) =
-            package_fixture(&directory.path().join("v1"), "runtime-1");
+        let (_package1, requirement1) = package_fixture(&directory.path().join("v1"), "runtime-1");
         let store1 = RuntimeStore::new(&support, &cache, requirement1).unwrap();
         store1.ensure_installed().unwrap();
 
-        let (_package2, requirement2) =
-            package_fixture(&directory.path().join("v2"), "runtime-2");
+        let (_package2, requirement2) = package_fixture(&directory.path().join("v2"), "runtime-2");
         let store2 = RuntimeStore::new(&support, &cache, requirement2).unwrap();
         store2.ensure_installed().unwrap();
 
@@ -941,10 +943,12 @@ mod tests {
         fs::create_dir_all(&unknown).unwrap();
         fs::write(unknown.join("unreviewed"), b"preserve").unwrap();
 
-        assert!(store2
-            .prune_unreferenced_versions(Some("runtime-1"))
-            .unwrap()
-            .is_empty());
+        assert!(
+            store2
+                .prune_unreferenced_versions(Some("runtime-1"))
+                .unwrap()
+                .is_empty()
+        );
         assert!(support.join("runtime/runtime-1").is_dir());
         assert!(support.join("runtime/runtime-2").is_dir());
 

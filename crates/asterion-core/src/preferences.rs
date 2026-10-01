@@ -864,7 +864,10 @@ mod tests {
         let original = AppPreferences::default();
         let mut legacy = toml::to_string(&original).unwrap();
         legacy = legacy.replace("clipboard = \"off\"\n", "");
-        assert_eq!(AppPreferences::from_toml(&legacy).unwrap().vm.clipboard, ClipboardSharing::Off);
+        assert_eq!(
+            AppPreferences::from_toml(&legacy).unwrap().vm.clipboard,
+            ClipboardSharing::Off
+        );
         assert!(ClipboardSharing::MacToLinux.allows_mac_to_linux());
         assert!(!ClipboardSharing::MacToLinux.allows_linux_to_mac());
         assert!(!ClipboardSharing::LinuxToMac.allows_mac_to_linux());

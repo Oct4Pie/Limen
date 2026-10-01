@@ -12,11 +12,7 @@ unsafe extern "C" {
         channels: u32,
         bits_per_sample: u32,
     ) -> *mut c_void;
-    fn asterion_audio_output_write(
-        output: *mut c_void,
-        bytes: *const u8,
-        length: usize,
-    ) -> i32;
+    fn asterion_audio_output_write(output: *mut c_void, bytes: *const u8, length: usize) -> i32;
     fn asterion_audio_output_free(output: *mut c_void);
 }
 
@@ -58,15 +54,15 @@ impl AudioSink for CoreAudioSink {
                     u32::from(format.bits_per_sample),
                 )
             };
-            self.output = Some(NonNull::new(raw).context(
-                "AudioToolbox could not create Limen's default output queue",
-            )?);
+            self.output = Some(
+                NonNull::new(raw)
+                    .context("AudioToolbox could not create Limen's default output queue")?,
+            );
             self.format = Some(format);
         }
         let output = self.output.context("Limen audio output disappeared")?;
-        let status = unsafe {
-            asterion_audio_output_write(output.as_ptr(), pcm.as_ptr(), pcm.len())
-        };
+        let status =
+            unsafe { asterion_audio_output_write(output.as_ptr(), pcm.as_ptr(), pcm.len()) };
         if status != 0 {
             bail!("AudioToolbox output queue rejected PCM data with status {status}");
         }

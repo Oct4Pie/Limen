@@ -26,11 +26,7 @@ pub(crate) fn available_bytes(path: &Path) -> Result<u64> {
         .context("filesystem free-space value overflowed u64")
 }
 
-pub(crate) fn require_available_bytes(
-    path: &Path,
-    required: u64,
-    phase: &str,
-) -> Result<()> {
+pub(crate) fn require_available_bytes(path: &Path, required: u64, phase: &str) -> Result<()> {
     let available = available_bytes(path)?;
     require_capacity(available, required, phase, path)
 }
@@ -90,9 +86,7 @@ mod tests {
         let directory = tempdir().unwrap();
         assert!(available_bytes(directory.path()).unwrap() > 0);
         assert!(
-            available_bytes(&directory.path().join("future/cache/runtime-downloads"))
-                .unwrap()
-                > 0
+            available_bytes(&directory.path().join("future/cache/runtime-downloads")).unwrap() > 0
         );
     }
 }
