@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 
@@ -16,6 +19,68 @@ SHARED_BLOB_RUNNER = ROOT / "scripts/run-kosmickrisp-venus-shared-blob-smoke"
 
 
 class KosmicKrispSharedBlobContractTests(unittest.TestCase):
+    def test_host_backing_alignment_overflow_and_export_lifetime(self) -> None:
+        compiler = shutil.which("cc")
+        if not compiler:
+            self.skipTest("C compiler unavailable")
+        patch = (ROOT / "patches/virglrenderer/0010-host-memory-import.patch").read_text()
+        header = patch.split("+++ b/src/venus/vkr_host_memory.h\n", 1)[1].split("diff --git", 1)[0]
+        header = "\n".join(line[1:] for line in header.splitlines() if line.startswith("+"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "util").mkdir()
+            (root / "vkr_host_memory.h").write_text(header)
+            (root / "util/anon_file.h").write_text('''
+#include <fcntl.h>
+static int os_create_anonymous_file(size_t size, const char *name) {
+   (void)name;
+   char path[] = "/tmp/limen-shm-test-XXXXXX";
+   int fd = mkstemp(path);
+   if (fd < 0) return -1;
+   unlink(path);
+   if (ftruncate(fd, size)) { close(fd); return -1; }
+   return fd;
+}
+''')
+            (root / "test.c").write_text('''
+#include <assert.h>
+#include <string.h>
+#define MAX2(a,b) ((a) > (b) ? (a) : (b))
+#include "vkr_host_memory.h"
+int main(void) {
+   assert(!vkr_shm_alloc(0, 4096));
+   assert(!vkr_shm_alloc(UINT64_MAX, 4096));
+   assert(!vkr_shm_alloc(INT64_MAX, 4096));
+   assert(!vkr_shm_alloc(1, UINT64_C(1) << 63));
+   assert(!vkr_shm_alloc(1, 65537));
+   const size_t alignments[] = {4096, 16384, 65536, 1048576};
+   for (unsigned i = 0; i < 4; i++) {
+      struct vkr_shm *shm = vkr_shm_alloc(17001, alignments[i]);
+      assert(shm);
+      size_t alignment = MAX2((size_t)getpagesize(), alignments[i]);
+      assert(!((uintptr_t)shm->ptr % alignment));
+      assert(!(shm->size % alignment));
+      assert(shm->size >= 17001);
+      memset(shm->ptr, 0x5a, shm->size);
+      int exported = dup(shm->fd);
+      assert(exported >= 0);
+      size_t size = shm->size;
+      vkr_shm_free(shm);
+      void *map = mmap(NULL, size, PROT_READ, MAP_SHARED, exported, 0);
+      assert(map != MAP_FAILED);
+      assert(((unsigned char *)map)[0] == 0x5a);
+      assert(((unsigned char *)map)[size-1] == 0x5a);
+      munmap(map, size);
+      close(exported);
+   }
+   return 0;
+}
+''')
+            subprocess.run([compiler, "-Wall", "-Wextra", "-Werror", "-I", str(root),
+                            str(root / "test.c"), "-o", str(root / "test")], check=True,
+                           capture_output=True, text=True)
+            subprocess.run([str(root / "test")], check=True, capture_output=True)
+
     def test_pnext_patch_records_exact_upstream_provenance(self) -> None:
         text = PNEXT_PATCH.read_text(encoding="utf-8")
         self.assertIn("b1fd28f2b68f894dd08fcfd372fb7b973dec321d", text)

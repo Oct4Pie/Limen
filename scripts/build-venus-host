@@ -22,7 +22,11 @@ parked_fence_patch="$project_dir/patches/virglrenderer/0008-neptune-bound-parked
 parked_fence_patch_sha256=991046c0324e1af8f844bb2bcb66dff9230fa46b57006e49a036491f1fa1592e
 pnext_patch="$project_dir/patches/virglrenderer/0009-venus-safe-pnext-injection.patch"
 pnext_patch_sha256=67277311218fd4b60ae3df714b4cf6aa964b6640bd1a6120b2bfcec4abd0ce5c
-moltenvk_dir="$project_dir/build/runtime/moltenvk"
+host_memory_patch="$project_dir/patches/virglrenderer/0010-host-memory-import.patch"
+host_memory_cleanup_patch="$project_dir/patches/virglrenderer/0011-remove-metal-memory-path.patch"
+host_memory_patch_sha256=95a8d2f79e509b44ed08ec8f2ea8987e76512a5fd3ae02f4704ea903b64dcb9a
+host_memory_cleanup_patch_sha256=3bfe4c273f09f6180f98260b0c64ff543b7b417a866b2c5505b2a8059a58c480
+moltenvk_dir=${ASTERION_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
 angle_dir="$project_dir/build/runtime/angle"
 epoxy_dir="$project_dir/build/runtime/epoxy-angle"
 moltenvk="$moltenvk_dir/libMoltenVK.dylib"
@@ -99,6 +103,14 @@ test "$actual_shared_blob_map_patch_sha256" = "$shared_blob_map_patch_sha256" ||
     exit 1
 }
 actual_pnext_patch_sha256=$(shasum -a 256 "$pnext_patch" | awk '{print $1}')
+for patch_record in "$host_memory_patch|$host_memory_patch_sha256" "$host_memory_cleanup_patch|$host_memory_cleanup_patch_sha256"; do
+    patch_path=${patch_record%%|*}
+    expected=${patch_record#*|}
+    test "$(shasum -a 256 "$patch_path" | awk '{print $1}')" = "$expected" || {
+        printf '%s\n' "Venus host memory patch checksum mismatch: $patch_path" >&2
+        exit 1
+    }
+done
 test "$actual_pnext_patch_sha256" = "$pnext_patch_sha256" || {
     printf '%s\n' "renderer Venus pNext backport checksum mismatch: $actual_pnext_patch_sha256" >&2
     exit 1
@@ -171,6 +183,14 @@ else
     git -C "$source_dir" apply --check "$pnext_patch"
     git -C "$source_dir" apply "$pnext_patch"
 fi
+if ! git -C "$source_dir" apply --reverse --check "$host_memory_cleanup_patch" 2>/dev/null; then
+    if ! git -C "$source_dir" apply --reverse --check "$host_memory_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --check "$host_memory_patch"
+        git -C "$source_dir" apply "$host_memory_patch"
+    fi
+    git -C "$source_dir" apply --check "$host_memory_cleanup_patch"
+    git -C "$source_dir" apply "$host_memory_cleanup_patch"
+fi
 git -C "$source_dir" diff --check
 
 if test ! -x "$tool_dir/bin/meson"; then
@@ -190,7 +210,7 @@ fatal_ring_patch_actual=$(shasum -a 256 "$fatal_ring_patch" | awk '{print $1}')
 stream_proxy_eof_patch_actual=$(shasum -a 256 "$stream_proxy_eof_patch" | awk '{print $1}')
 dependency_inputs=$(
     {
-        printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes"
+        printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256"
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
     } | shasum -a 256 | awk '{print $1}'
 )
@@ -219,6 +239,8 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/asterion-dependency.inputs"
     printf 'virglrenderer_revision=%s\nmoltenvk_sha256=%s\n' "$revision" "$moltenvk_sha256"
     printf 'epoxy_sha256=%s\nangle_artifacts:\n%s\n' "$epoxy_sha256" "$angle_hashes"
     printf 'platforms=egl\n'
+    printf 'host_memory_upstream_head=99697d77c56bbf2fedbdb974e7cbc0a4f88a941c\n'
+    shasum -a 256 "$host_memory_patch" "$host_memory_cleanup_patch"
     shasum -a 256 "$scanout_patch" "$library_patch" "$worker_death_patch" "$fatal_ring_patch" "$stream_proxy_eof_patch" "$proxy_readability_patch" "$shared_blob_map_patch" "$parked_fence_patch" "$pnext_patch"
     shasum -a 256 "$build_dir/src/libvirglrenderer.1.dylib" "$build_dir/server/virgl_render_server"
 } > "$build_dir/asterion-artifacts.lock"
