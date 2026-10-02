@@ -1,0 +1,73 @@
+#!/bin/sh
+set -eu
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+revision=a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
+epoxy_revision=5014658f79e4d6872a1ad6754da9098ccd9d4fc5
+source_dir=${ASTERION_CGL_RENDERER_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer-cgl"}
+build_dir=${ASTERION_CGL_RENDERER_BUILD_DIR:-"$project_dir/build/build/virgl-cgl"}
+output_dir=${ASTERION_CGL_RENDERER_OUTPUT_DIR:-"$project_dir/build/runtime/virgl-cgl"}
+epoxy_source="$project_dir/build/upstream/libepoxy-utm"
+epoxy_build="$project_dir/build/build/epoxy-cgl"
+epoxy_output="$project_dir/build/runtime/epoxy-cgl"
+patch="$project_dir/patches/virglrenderer-cgl/0001-cgl-core-context.patch"
+patch_sha256=90603cc7c2b021e51f46c5d2b9fca6228d25088c38a97ffa21db8432532e9146
+meson="$project_dir/build/tools/meson/bin/meson"
+test "$(uname -m)" = arm64 || { echo 'CGL host requires native ARM64' >&2; exit 1; }
+test "$(xcrun --show-sdk-version)" = 27.0 || { echo 'CGL host requires SDK 27.0' >&2; exit 1; }
+test "$("$meson" --version)" = 1.12.0 || exit 1
+test "$(shasum -a 256 "$patch" | awk '{print $1}')" = "$patch_sha256" || exit 1
+mkdir -p "$output_dir" "$epoxy_output" "$project_dir/build/build" "$project_dir/build/upstream"
+mkdir "$build_dir.lock" 2>/dev/null || { echo 'CGL host build already active' >&2; exit 1; }
+trap 'rmdir "$build_dir.lock"' EXIT HUP INT TERM
+if test ! -d "$epoxy_source/.git"; then
+    git init -q "$epoxy_source"
+    git -C "$epoxy_source" remote add origin https://github.com/utmapp/libepoxy.git
+    git -C "$epoxy_source" fetch --depth 1 origin "$epoxy_revision"
+    git -C "$epoxy_source" checkout --detach FETCH_HEAD
+fi
+test "$(git -C "$epoxy_source" rev-parse HEAD)" = "$epoxy_revision" || exit 1
+test -z "$(git -C "$epoxy_source" status --porcelain)" || { echo 'epoxy source has local changes' >&2; exit 1; }
+export PATH="$project_dir/build/tools/meson/bin:$PATH"
+if test -f "$epoxy_build/build.ninja"; then reconfigure=--reconfigure; else reconfigure=; fi
+"$meson" setup $reconfigure "$epoxy_build" "$epoxy_source" --buildtype=release \
+    --prefix="$epoxy_output" -Degl=no -Dglx=no -Dx11=false -Dtests=false >"$output_dir/epoxy-configure.log" 2>&1
+"$meson" compile -C "$epoxy_build" -j "${ASTERION_BUILD_JOBS:-4}" >"$output_dir/epoxy-build.log" 2>&1
+"$meson" install -C "$epoxy_build" >"$output_dir/epoxy-install.log" 2>&1
+export PKG_CONFIG_PATH="$epoxy_output/lib/pkgconfig"
+if test ! -d "$source_dir/.git"; then
+    git init -q "$source_dir"
+    git -C "$source_dir" remote add origin https://github.com/utmapp/virglrenderer.git
+    git -C "$source_dir" fetch --depth 1 origin "$revision"
+    git -C "$source_dir" checkout --detach FETCH_HEAD
+fi
+test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || exit 1
+if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
+    test -z "$(git -C "$source_dir" status --porcelain)" || { echo 'unrecorded CGL source changes' >&2; exit 1; }
+    for prerequisite in "$project_dir"/patches/virglrenderer/*.patch; do
+        git -C "$source_dir" apply "$prerequisite"
+    done
+    git -C "$source_dir" apply "$patch"
+fi
+git -C "$source_dir" add -N src/vrend/vrend_cgl.h src/vrend/vrend_cgl.m
+inputs="$output_dir/inputs.next"
+{
+    printf 'revision=%s\nepoxy_revision=%s\nsdk=27.0\nmeson=1.12.0\nplatforms=cgl\nbuildtype=release\n' "$revision" "$epoxy_revision"
+    shasum -a 256 "$0" "$patch" "$project_dir"/patches/virglrenderer/*.patch
+    git -C "$source_dir" diff HEAD | shasum -a 256
+    xcrun clang --version
+} >"$inputs"
+if test -f "$output_dir/build.inputs"; then
+    cmp "$inputs" "$output_dir/build.inputs" || { echo 'CGL inputs changed; use a new named build for review' >&2; exit 1; }
+fi
+if test -f "$build_dir/build.ninja"; then reconfigure=--reconfigure; else reconfigure=; fi
+"$meson" setup $reconfigure "$build_dir" "$source_dir" --buildtype=release \
+    -Dtests=false -Dvtest=false -Dcheck-gl-errors=false -Dvenus=true -Dneptune=true \
+    -Dvulkan-dload=true -Drender-server-mode=process -Dplatforms=[] >"$output_dir/configure.log" 2>&1
+"$meson" compile -C "$build_dir" -j "${ASTERION_BUILD_JOBS:-4}" >"$output_dir/build.log" 2>&1
+for artifact in "$build_dir/src/libvirglrenderer.1.dylib" "$build_dir/server/virgl_render_server" "$epoxy_output/lib/libepoxy.0.dylib"; do
+    test "$(lipo -archs "$artifact")" = arm64 || exit 1
+done
+cp "$inputs" "$output_dir/build.inputs"
+cp "$inputs" "$output_dir/build.lock"
+shasum -a 256 "$build_dir/src/libvirglrenderer.1.dylib" "$build_dir/server/virgl_render_server" "$epoxy_output/lib/libepoxy.0.dylib" >"$output_dir/artifacts.sha256"
+cat "$output_dir/build.lock" "$output_dir/artifacts.sha256"
