@@ -805,9 +805,18 @@ impl MetalWindowSink {
         let surface_ptr = backing.surface.as_ptr();
         let texture = backing.texture.clone();
 
-        let angle_copy = self.angle_copy.get_or_insert(
-            AngleCopy::new().context("ANGLE could not create the VirGL scanout copy session")?,
-        );
+        // get_or_insert evaluates its argument even when the cached session
+        // exists. Context creation is expensive and must happen only once.
+        if self.angle_copy.is_none() {
+            self.angle_copy = Some(
+                AngleCopy::new()
+                    .context("ANGLE could not create the VirGL scanout copy session")?,
+            );
+        }
+        let angle_copy = self
+            .angle_copy
+            .as_mut()
+            .context("ANGLE scanout copy session was not initialized")?;
         if !angle_copy.copy_native_texture_to_iosurface(
             frame.texture,
             frame.source_generation,
