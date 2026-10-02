@@ -1,4 +1,5 @@
-Tracks-upstream: none Upstream-head: 0866ae7085c1c873b7fecdf4df9207cf5e16b93f
+Limen correction: statistics instrumentation adds per-draw reads after shader
+metadata gathering. Mark graphics shaders so draw encoding binds buffer 2.
 
 diff --git a/src/kosmickrisp/libkk/kk_draws.cl b/src/kosmickrisp/libkk/kk_draws.cl
 index 15ac3a5..bb6a6d4 100644
@@ -736,11 +737,15 @@ index 78e3da7..7129982 100644
     nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
  }
  
-@@ -1188,6 +1213,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+@@ -1188,6 +1213,11 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
     }
  
     gather_shader_info(shader, nir, state);
 +   kk_nir_instrument_pipeline_statistics(nir, stage);
++   /* Instrumentation adds a per-draw statistics pointer after the gather. */
++   if (stage == MESA_SHADER_VERTEX || stage == MESA_SHADER_FRAGMENT)
++      shader->info.uses_per_draw_data = true;
++
  
     unsigned num_cull_distances =
        prev_stage ? prev_stage->info.num_cull_distances : 0;
