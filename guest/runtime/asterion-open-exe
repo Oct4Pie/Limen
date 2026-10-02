@@ -39,7 +39,9 @@ user_data_root=${XDG_DATA_HOME:-"$user_home/.local/share"}/asterion
 user_cache_root=${XDG_CACHE_HOME:-"$user_home/.cache"}/asterion
 prefix="$user_data_root/proton-prefixes/$slug-$prefix_key"
 
-log_dir="$user_cache_root/games"
+# Limen.app points this at its log share (/mnt/mac/Shared/LimenLogs) so the
+# logs land on the Mac as they are written.
+log_dir="${ASTERION_GAME_LOG_DIR:-$user_cache_root/games}"
 mkdir -p "$log_dir" "$prefix"
 log="$log_dir/$slug.log"
 
@@ -49,11 +51,12 @@ log="$log_dir/$slug.log"
 # every run its own directory and keep the newest 20 per program.
 proton_log=
 if test -n "${PROTON_LOG:-}" && test "${PROTON_LOG}" != 0; then
-    run_dir="$log_dir/$slug/$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+    proton_base="${PROTON_LOG_DIR:-$log_dir}"
+    run_dir="$proton_base/$slug/$(date -u '+%Y%m%dT%H%M%SZ')-$$"
     mkdir -p "$run_dir"
     export PROTON_LOG_DIR="$run_dir"
     proton_log="$run_dir/steam-${SteamAppId:-480}.log"
-    ls -1d "$log_dir/$slug"/*/ 2>/dev/null | sort | head -n -20 | xargs -r rm -rf
+    ls -1d "$proton_base/$slug"/*/ 2>/dev/null | sort | head -n -20 | xargs -r rm -rf
 fi
 
 {

@@ -394,6 +394,8 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         // own directory, and this is the fallback for Runtime 4 disks.
         command_line.push_str(" PROTON_LOG=1 PROTON_LOG_DIR=");
         command_line.push_str(GAME_LOG_DIR);
+        command_line.push_str(" ASTERION_GAME_LOG_DIR=");
+        command_line.push_str(LAUNCHER_LOG_DIR);
     }
     append_api_profiles(&mut command_line, &catalogue, preferences)?;
     if let Some(desktop) = test_bundle_desktop_backend()? {
@@ -407,6 +409,7 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         command_line.push_str(" asterion.launch_steam=1");
     }
     let live_shares = shared_folders_file(&artifacts.disk);
+    let shared_folders = served_shared_folders(preferences, &artifacts.disk)?;
     let request = DirectBootRequest {
         kernel: artifacts.kernel,
         initrd: artifacts.initrd,
@@ -421,7 +424,7 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         internet: preferences.vm.networking,
         audio: preferences.vm.audio,
         clipboard: preferences.vm.clipboard,
-        shared_folders: preferences.vm.shared_folders.clone(),
+        shared_folders,
         shared_folders_file: Some(live_shares),
         command_line,
         memory_bytes,
@@ -510,8 +513,41 @@ fn identity_preferences(preferences: &AppPreferences) -> AppPreferences {
     preferences
 }
 
-/// Where Proton writes game logs inside Linux when verbose logs are on.
-pub const GAME_LOG_DIR: &str = "/home/limen/build/asterion/proton-logs";
+/// Where Proton writes game logs inside Linux when verbose logs are on: the
+/// Limen log share, so logs reach the Mac as they are written.
+pub const GAME_LOG_DIR: &str = "/mnt/mac/Shared/LimenLogs/proton";
+/// Where the guest launcher (`asterion-open-exe`) writes its own logs.
+pub const LAUNCHER_LOG_DIR: &str = "/mnt/mac/Shared/LimenLogs/launcher";
+
+/// The Mac folder behind the Limen log share: next to the VM's disk.
+#[must_use]
+pub fn game_logs_dir(disk: &std::path::Path) -> std::path::PathBuf {
+    disk.with_file_name("game-logs")
+}
+
+/// The share list a VM serves: the player's folders, plus Limen's log
+/// share when verbose game logs are on (its folder is created here).
+///
+/// # Errors
+///
+/// Returns an error if the log folder cannot be created.
+pub fn served_shared_folders(
+    preferences: &AppPreferences,
+    disk: &std::path::Path,
+) -> Result<Vec<asterion_core::SharedFolder>> {
+    let mut folders = preferences.vm.shared_folders.clone();
+    if preferences.vm.game_logs == asterion_core::GameLogs::Verbose {
+        let logs = game_logs_dir(disk);
+        std::fs::create_dir_all(&logs)
+            .with_context(|| format!("could not create game log folder {}", logs.display()))?;
+        folders.push(asterion_core::SharedFolder {
+            name: asterion_core::GAME_LOGS_SHARE.to_owned(),
+            path: logs,
+            read_only: false,
+        });
+    }
+    Ok(folders)
+}
 
 /// Where a VM's live share list lives: next to its disk.
 #[must_use]
@@ -636,7 +672,20 @@ mod tests {
         assert!(arguments.contains(&OsString::from("--keep-control-session")));
         assert!(arguments.contains(&OsString::from("--clipboard")));
         assert!(arguments.contains(&OsString::from("off")));
-        assert!(!arguments.contains(&OsString::from("--share")));
+        // Verbose game logs (the default) add only Limen's own log share.
+        let share = arguments.iter().position(|a| a == "--share").unwrap();
+        assert!(
+            arguments[share + 1]
+                .to_string_lossy()
+                .starts_with("LimenLogs=")
+        );
+        assert_eq!(arguments.iter().filter(|a| *a == "--share").count(), 1);
+        assert!(request.shared_folders[0].path.is_dir());
+        assert!(
+            request
+                .command_line
+                .contains("PROTON_LOG_DIR=/mnt/mac/Shared/LimenLogs/proton")
+        );
     }
 
     #[test]

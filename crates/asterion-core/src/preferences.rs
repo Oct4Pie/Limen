@@ -154,7 +154,11 @@ pub const SHARED_FOLDERS_TAG: &str = "Shared";
 /// Where the guest sees the shares.
 pub const SHARED_FOLDERS_GUEST_ROOT: &str = "/mnt/mac/Shared";
 
-/// The most folders one VM shares.
+/// The share Limen adds itself so guest logs land on the Mac as they are
+/// written. Users cannot name a folder this.
+pub const GAME_LOGS_SHARE: &str = "LimenLogs";
+
+/// The most folders a user shares (Limen's log share is extra).
 pub const MAX_SHARED_FOLDERS: usize = 8;
 
 /// One Mac folder shared with the guest.
@@ -201,15 +205,17 @@ impl SharedFolder {
             "shared".clone_into(&mut base);
         }
         let in_use = |candidate: &str| {
-            taken
-                .iter()
-                .any(|folder| folder.name.eq_ignore_ascii_case(candidate))
+            candidate.eq_ignore_ascii_case(GAME_LOGS_SHARE)
+                || taken
+                    .iter()
+                    .any(|folder| folder.name.eq_ignore_ascii_case(candidate))
         };
         if !in_use(&base) {
             return base;
         }
-        // One of the first `taken.len() + 1` suffixes is always free.
-        (2..=taken.len() + 2)
+        // One of the first `taken.len() + 2` suffixes is always free (the
+        // reserved log-share name can take one more).
+        (2..=taken.len() + 3)
             .map(|suffix| format!("{base}-{suffix}"))
             .find(|candidate| !in_use(candidate))
             .unwrap_or(base)
@@ -223,7 +229,7 @@ impl SharedFolder {
     ///
     /// Returns an error for an invalid list or a failed write.
     pub fn write_live_list(path: &Path, folders: &[SharedFolder]) -> Result<(), PreferencesError> {
-        Self::validate_all(folders)?;
+        Self::validate_entries(folders)?;
         let parent = path
             .parent()
             .ok_or_else(|| PreferencesError::RelativeSharedFolder(path.to_owned()))?;
@@ -244,7 +250,7 @@ impl SharedFolder {
     /// Returns an error for malformed TOML or an invalid list.
     pub fn parse_live_list(source: &str) -> Result<Vec<SharedFolder>, PreferencesError> {
         let list: LiveSharedFolders = toml::from_str(source)?;
-        Self::validate_all(&list.shared_folders)?;
+        Self::validate_entries(&list.shared_folders)?;
         Ok(list.shared_folders)
     }
 
@@ -273,6 +279,24 @@ impl SharedFolder {
         if folders.len() > MAX_SHARED_FOLDERS {
             return Err(PreferencesError::TooManySharedFolders(folders.len()));
         }
+        if let Some(folder) = folders
+            .iter()
+            .find(|folder| folder.name.eq_ignore_ascii_case(GAME_LOGS_SHARE))
+        {
+            return Err(PreferencesError::ReservedSharedFolderName(
+                folder.name.clone(),
+            ));
+        }
+        Self::validate_entries(folders)
+    }
+
+    /// Validate names, paths and uniqueness of a list the VMM serves, which
+    /// may include Limen's own log share on top of the player's folders.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first invalid name, duplicate, or relative path.
+    pub fn validate_entries(folders: &[SharedFolder]) -> Result<(), PreferencesError> {
         for (index, folder) in folders.iter().enumerate() {
             Self::validate_name(&folder.name)?;
             if !folder.path.is_absolute() {
@@ -934,6 +958,8 @@ pub enum PreferencesError {
         "shared folder name {0:?} must be 1-36 letters, digits, '-', '_' or '.', not starting with '.'"
     )]
     InvalidSharedFolderName(String),
+    #[error("{0:?} is reserved for Limen's log folder; choose another name")]
+    ReservedSharedFolderName(String),
     #[error("two shared folders are named {0:?}; names must be unique")]
     DuplicateSharedFolder(String),
     #[error("{0} shared folders requested; at most 8 are supported")]
@@ -1277,6 +1303,24 @@ mod tests {
             SharedFolder::validate_all(&many),
             Err(PreferencesError::TooManySharedFolders(9))
         ));
+    }
+
+    #[test]
+    fn the_log_share_name_is_reserved_for_limen() {
+        assert!(matches!(
+            SharedFolder::validate_all(&[share("limenlogs", "/a")]),
+            Err(PreferencesError::ReservedSharedFolderName(_))
+        ));
+        // The served list may carry it on top of eight user folders.
+        let mut served: Vec<_> = (0..MAX_SHARED_FOLDERS)
+            .map(|index| share(&format!("s{index}"), "/tmp"))
+            .collect();
+        served.push(share(GAME_LOGS_SHARE, "/logs"));
+        assert!(SharedFolder::validate_entries(&served).is_ok());
+        assert_eq!(
+            SharedFolder::suggested_name(Path::new("/x/LimenLogs"), &[]),
+            "LimenLogs-2"
+        );
     }
 
     #[test]

@@ -2372,12 +2372,16 @@ impl AppDelegate {
     /// Hand the saved share list to a running VM, which rereads it within
     /// half a second; without a VM the next start writes it anyway.
     fn publish_shared_folders(&self) {
+        let disk = self.ivars().disks.default_disk_path();
         let folders = match self.ivars().model.borrow().as_ref() {
-            Some(model) => model.preferences().vm.shared_folders.clone(),
+            // Keep Limen's log share in the served list alongside the player's.
+            Some(model) => {
+                asterion_app::vm_service::served_shared_folders(model.preferences(), &disk)
+                    .unwrap_or_else(|_| model.preferences().vm.shared_folders.clone())
+            }
             None => return,
         };
-        let file =
-            asterion_app::vm_service::shared_folders_file(&self.ivars().disks.default_disk_path());
+        let file = asterion_app::vm_service::shared_folders_file(&disk);
         let running = self.ivars().controller.borrow().owns_process();
         let written = asterion_core::SharedFolder::write_live_list(&file, &folders);
         // With no VM running, the next start writes the list itself.

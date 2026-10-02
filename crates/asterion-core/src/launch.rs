@@ -86,7 +86,7 @@ impl DirectBootRequest {
         if let Some(display) = &self.display {
             display.validate()?;
         }
-        SharedFolder::validate_all(&self.shared_folders)?;
+        SharedFolder::validate_entries(&self.shared_folders)?;
         for folder in &self.shared_folders {
             let metadata = std::fs::metadata(&folder.path).with_context(|| {
                 format!(
