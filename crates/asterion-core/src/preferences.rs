@@ -520,6 +520,7 @@ pub enum DesktopProfile {
     #[default]
     Unselected,
     VirglAngle,
+    VirglCgl,
 }
 
 impl GraphicsPreferences {

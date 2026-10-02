@@ -2178,6 +2178,7 @@ impl AppDelegate {
                 &[
                     "Choose a desktop profile",
                     "VirGL / ANGLE — legacy GL 2.1 fallback",
+                    "VirGL / Apple OpenGL — experimental CGL 4.1",
                 ],
             ),
             sel!(selectDesktopProfile:),

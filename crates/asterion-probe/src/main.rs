@@ -269,6 +269,7 @@ fn backend_host_vulkan_lane(backend: GraphicsBackend) -> Option<&'static str> {
         }
         GraphicsBackend::NeptuneDxmt
         | GraphicsBackend::VirglAngle
+        | GraphicsBackend::VirglCgl
         | GraphicsBackend::LlvmPipe
         | GraphicsBackend::Lavapipe => None,
     }

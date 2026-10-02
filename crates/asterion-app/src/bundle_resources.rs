@@ -227,6 +227,26 @@ impl BundleResources {
             dxmt_library: self.dxmt_library(),
         })
     }
+
+    /// CGL is a separate native component. An older bundle fails explicitly
+    /// rather than loading its ANGLE renderer with CGL preferences.
+    ///
+    /// # Errors
+    /// Returns an error when the selected bundle does not carry CGL artifacts.
+    pub fn cgl_launch_artifacts(&self) -> Result<(PathBuf, PathBuf, PathBuf)> {
+        let vmm = self.contents.join("MacOS/asterion-vmm-cgl");
+        let server = self.contents.join("MacOS/virgl_render_server-cgl");
+        let libraries = self.contents.join("Frameworks/virgl-cgl");
+        for (label, path) in [
+            ("CGL VMM", vmm.clone()),
+            ("CGL render server", server.clone()),
+            ("CGL renderer", libraries.join("libvirglrenderer.1.dylib")),
+            ("CGL epoxy", libraries.join("libepoxy.0.dylib")),
+        ] {
+            ensure_regular_file(&path, label)?;
+        }
+        Ok((vmm, server, libraries))
+    }
 }
 
 fn ensure_regular_file(path: &Path, label: &str) -> Result<()> {
@@ -250,6 +270,30 @@ mod tests {
     fn write_file(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"resource").unwrap();
+    }
+
+    #[test]
+    fn cgl_selection_requires_its_own_complete_artifacts() {
+        let root = tempdir().unwrap();
+        let resources = BundleResources {
+            contents: root.path().to_owned(),
+        };
+        // Existing ANGLE artifacts must not satisfy a CGL selection.
+        write_file(&root.path().join("MacOS/asterion-vmm"));
+        write_file(&root.path().join("Frameworks/libvirglrenderer.1.dylib"));
+        assert!(resources.cgl_launch_artifacts().is_err());
+        for path in [
+            "MacOS/asterion-vmm-cgl",
+            "MacOS/virgl_render_server-cgl",
+            "Frameworks/virgl-cgl/libvirglrenderer.1.dylib",
+            "Frameworks/virgl-cgl/libepoxy.0.dylib",
+        ] {
+            write_file(&root.path().join(path));
+        }
+        let (vmm, server, libraries) = resources.cgl_launch_artifacts().unwrap();
+        assert_eq!(vmm, root.path().join("MacOS/asterion-vmm-cgl"));
+        assert_eq!(server, root.path().join("MacOS/virgl_render_server-cgl"));
+        assert_eq!(libraries, root.path().join("Frameworks/virgl-cgl"));
     }
 
     #[test]

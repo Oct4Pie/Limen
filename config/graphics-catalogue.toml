@@ -767,6 +767,31 @@ backend_features = ["vulkan", "software", "diagnostic"]
 [stacks.requirements.minimum_vulkan_limits]
 maxPushConstantsSize = 256
 
+# CGL is an explicit alternate VirGL host target, never an API default.
+[[stacks]]
+id = "virgl-cgl"
+label = "WineD3D / VirGL / Apple OpenGL"
+description = "Experimental VirGL on Apple's CGL 4.1 core renderer with IOSurface scanout"
+status = "experimental"
+backend = "virgl-cgl"
+translator = "wined3d"
+translator_label = "WineD3D OpenGL"
+transport = "virgl"
+transport_label = "VirGL"
+host_target = "cgl"
+host_driver = "Apple OpenGL.framework"
+graphics_profile = "wined3d-gl"
+host_vulkan_lane = "moltenvk"
+launcher_contract = "proton-graphics-v1"
+options = ["drawable-count", "graphics-debug"]
+
+[stacks.requirements]
+api_families = ["d3d8", "d3d9", "d3d10", "d3d11", "open-gl"]
+main_bitness = ["x86", "x86-64"]
+helper_bitness = ["x86", "x86-64"]
+installer_bitness = ["x86", "x86-64"]
+backend_features = ["opengl", "virgl"]
+
 # Stage F bring-up names are discoverable but fail before disk preparation.
 # Native gfxstream capability queries pass; color export and presentation do not.
 [[stacks]]

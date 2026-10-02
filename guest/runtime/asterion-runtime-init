@@ -1285,10 +1285,15 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk-lavapipe
             ;;
         wined3d-gl)
+            virgl_host_gl=$(kernel_parameter asterion.virgl_host_gl || printf '%s' angle)
+            case "$virgl_host_gl" in
+                angle|cgl) ;;
+                *) echo ASTERION_PROTON_FAILED:unsupported-virgl-host-gl; shutdown_before_game; exit 1 ;;
+            esac
             if test "$workload_abi" = i386; then
-                echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-virgl-angle
+                echo "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-virgl-$virgl_host_gl"
             else
-                echo ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-virgl-angle
+                echo "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-virgl-$virgl_host_gl"
             fi
             ;;
         wined3d-llvmpipe)

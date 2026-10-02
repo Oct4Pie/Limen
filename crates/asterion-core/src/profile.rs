@@ -11,6 +11,7 @@ pub enum GraphicsBackend {
     #[serde(rename = "venus-kosmickrisp")]
     VenusKosmicKrisp,
     VirglAngle,
+    VirglCgl,
     ZinkVenusMoltenVk,
     #[serde(rename = "zink-venus-kosmickrisp")]
     ZinkVenusKosmicKrisp,
@@ -27,6 +28,7 @@ impl std::fmt::Display for GraphicsBackend {
             Self::VenusMoltenVk => formatter.write_str("venus-molten-vk"),
             Self::VenusKosmicKrisp => formatter.write_str("venus-kosmickrisp"),
             Self::VirglAngle => formatter.write_str("virgl-angle"),
+            Self::VirglCgl => formatter.write_str("virgl-cgl"),
             Self::ZinkVenusMoltenVk => formatter.write_str("zink-venus-molten-vk"),
             Self::ZinkVenusKosmicKrisp => formatter.write_str("zink-venus-kosmickrisp"),
             Self::LlvmPipe => formatter.write_str("llvmpipe"),

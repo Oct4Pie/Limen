@@ -64,7 +64,11 @@ impl SettingsModel {
 
     #[must_use]
     pub fn selected_desktop_index(&self) -> usize {
-        usize::from(self.preferences.graphics.desktop == asterion_core::DesktopProfile::VirglAngle)
+        match self.preferences.graphics.desktop {
+            asterion_core::DesktopProfile::Unselected => 0,
+            asterion_core::DesktopProfile::VirglAngle => 1,
+            asterion_core::DesktopProfile::VirglCgl => 2,
+        }
     }
 
     /// # Errors
@@ -73,6 +77,7 @@ impl SettingsModel {
         self.preferences.graphics.desktop = match index {
             0 => asterion_core::DesktopProfile::Unselected,
             1 => asterion_core::DesktopProfile::VirglAngle,
+            2 => asterion_core::DesktopProfile::VirglCgl,
             _ => anyhow::bail!("unknown desktop profile"),
         };
         Ok(())
@@ -1222,8 +1227,10 @@ mod tests {
         model.save().unwrap();
         let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
         assert_eq!(reopened.selected_desktop_index(), 1);
-        assert!(model.select_desktop_profile(2).is_err());
-        assert_eq!(model.selected_desktop_index(), 1);
+        model.select_desktop_profile(2).unwrap();
+        assert_eq!(model.selected_desktop_index(), 2);
+        assert!(model.select_desktop_profile(3).is_err());
+        assert_eq!(model.selected_desktop_index(), 2);
     }
 
     #[test]
@@ -1257,7 +1264,7 @@ mod tests {
     #[test]
     fn picker_selects_only_catalogue_stacks() {
         let (mut model, _root) = model();
-        assert_eq!(model.graphics_stack_labels().len(), 11);
+        assert_eq!(model.graphics_stack_labels().len(), 12);
         model.select_graphics_stack(4).unwrap();
         assert_eq!(model.selected_graphics_stack().unwrap().id, "dxmt");
         model.select_graphics_stack(7).unwrap();
@@ -1266,7 +1273,6 @@ mod tests {
             "wined3d-llvmpipe"
         );
         assert!(model.selected_drawable_depth_index().is_err());
-        assert!(model.select_graphics_stack(9).is_err());
         assert!(model.select_graphics_stack(10).is_err());
         assert!(model.select_graphics_stack(11).is_err());
         assert_eq!(

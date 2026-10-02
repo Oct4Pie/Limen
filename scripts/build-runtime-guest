@@ -553,6 +553,11 @@ write_runtime_manifest() {
     write_backend virgl-angle "$project_revision" \
         '["wined3d", "native-opengl"]' '["opengl", "virgl"]' \
         /usr/lib/aarch64-linux-gnu/dri/virtio_gpu_dri.so
+    # The guest driver is shared; the host launcher selects the separate CGL
+    # renderer/VMM explicitly. This manifest entry ships in the next runtime.
+    write_backend virgl-cgl "$project_revision" \
+        '["wined3d", "native-opengl"]' '["opengl", "virgl"]' \
+        /usr/lib/aarch64-linux-gnu/dri/virtio_gpu_dri.so
     # These are diagnostic CPU renderers, never hardware comparison entries.
     # Keep their Mesa artifacts in the signed manifest so the guest agent can
     # reject a missing or changed software route instead of treating the

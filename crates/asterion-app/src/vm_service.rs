@@ -158,7 +158,15 @@ pub fn build_bundle_launch_plan(
         );
     }
     let lane = asterion_core::resolve_session_host_vulkan_lane(&catalogue, preferences, stack)?;
-    let artifacts = resources.graphics_launch_artifacts(&lane)?;
+    let mut artifacts = resources.graphics_launch_artifacts(&lane)?;
+    let cgl = if stack.host_target == "cgl" {
+        Some(resources.cgl_launch_artifacts()?)
+    } else {
+        None
+    };
+    if let Some((_, server, _)) = &cgl {
+        artifacts.virgl_render_server.clone_from(server);
+    }
     let mut environment = graphics_environment(stack, &resolved.option_values, &artifacts);
     environment.insert(
         OsString::from("RENDER_SERVER_EXEC_PATH"),
@@ -175,8 +183,14 @@ pub fn build_bundle_launch_plan(
             OsString::from("custom_border"),
         );
     }
+    if let Some((_, _, libraries)) = &cgl {
+        environment.insert(
+            OsString::from("DYLD_LIBRARY_PATH"),
+            libraries.as_os_str().to_owned(),
+        );
+    }
     Ok(VmLaunchPlan {
-        executable: resources.vmm(),
+        executable: cgl.map_or_else(|| resources.vmm(), |(vmm, _, _)| vmm),
         arguments: direct_vmm_arguments(request),
         environment,
     })
@@ -359,11 +373,16 @@ pub fn build_direct_boot_request_with_steam(
 ) -> Result<DirectBootRequest> {
     preferences.validate()?;
     anyhow::ensure!(
-        preferences.graphics.desktop == asterion_core::DesktopProfile::VirglAngle,
+        preferences.graphics.desktop != asterion_core::DesktopProfile::Unselected,
         "Zink desktop is not available yet. Choose the explicit VirGL legacy desktop in Settings > Graphics to start this VM."
     );
     let catalogue =
         GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
+    anyhow::ensure!(
+        (preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl)
+            == (stack.host_target == "cgl"),
+        "CGL desktop requires the virgl-cgl stack; mixed CGL/Venus image imports are not qualified"
+    );
     let host_lane =
         asterion_core::resolve_session_host_vulkan_lane(&catalogue, preferences, stack)?;
     let memory_bytes = u64::from(preferences.vm.memory_mib)
@@ -384,6 +403,11 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
     command_line.push_str(match preferences.display.retina_scale {
         asterion_core::RetinaScale::Standard => " asterion.desktop_scale=1",
         asterion_core::RetinaScale::Retina => " asterion.desktop_scale=2",
+    });
+    command_line.push_str(if stack.host_target == "cgl" {
+        " asterion.virgl_host_gl=cgl"
+    } else {
+        " asterion.virgl_host_gl=angle"
     });
     // Unknown `NAME=value` kernel arguments become init's environment and
     // reach every desktop client. Qt 6 on X11 otherwise scales fonts by
@@ -446,6 +470,36 @@ fn append_api_profiles(
     preferences: &AppPreferences,
     host_lane: &str,
 ) -> Result<()> {
+    if preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl {
+        // A CGL desktop cannot import Venus/Zink images yet. Keep the session
+        // on its explicitly selected stack instead of inheriting API defaults.
+        let cgl = catalogue
+            .stacks
+            .iter()
+            .find(|stack| stack.id == "virgl-cgl")
+            .context("CGL stack is missing from the catalogue")?;
+        for (api, name) in [
+            (asterion_core::GraphicsApiFamily::OpenGl, "opengl"),
+            (asterion_core::GraphicsApiFamily::D3d8, "d3d8"),
+            (asterion_core::GraphicsApiFamily::D3d9, "d3d9"),
+            (asterion_core::GraphicsApiFamily::D3d10, "d3d10"),
+            (asterion_core::GraphicsApiFamily::D3d11, "d3d11"),
+        ] {
+            anyhow::ensure!(
+                preferences
+                    .graphics
+                    .stack_for_api(api)
+                    .is_none_or(|id| id == cgl.id),
+                "CGL desktop requires CGL API selections; mixed CGL/Venus image imports are not qualified"
+            );
+            write!(
+                command_line,
+                " asterion.api_profile_{name}={}",
+                cgl.graphics_profile
+            )?;
+        }
+        return Ok(());
+    }
     for (api, name) in [
         (asterion_core::GraphicsApiFamily::Vulkan, "vulkan"),
         (asterion_core::GraphicsApiFamily::OpenGl, "opengl"),
