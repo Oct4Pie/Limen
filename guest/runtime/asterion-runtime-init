@@ -48,6 +48,22 @@ mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777,size=512m tmpfs /dev/shm
 ip link set dev lo up
 hostname limen
 
+# Startup failures must use the same offline-safe teardown as a game exit.
+# This helper is only used before Proton/game processes have been started.
+shutdown_before_game() {
+    if test -n "${display_pid:-}"; then
+        kill "$display_pid" 2>/dev/null || true
+        wait "$display_pid" 2>/dev/null || true
+    fi
+    sync
+    if mount -o remount,ro /; then
+        echo ASTERION_RUNTIME_ROOT_READONLY
+    else
+        echo ASTERION_RUNTIME_SHUTDOWN_FAILED:root-remount-failed
+    fi
+    /bin/busybox poweroff -f
+}
+
 # Shared Mac folders arrive as virtio-fs devices whose tag is the share's
 # name (Limen > Settings > Sharing). Mount each at /mnt/mac/<name>; the files
 # stay on the Mac, nothing is copied into this disk.
@@ -659,8 +675,7 @@ if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
     if test "$display_ready" != 1; then
         cat /var/log/asterion/xorg.log
         echo ASTERION_VULKAN_WINDOW_FAILED:display-unavailable
-        sync
-        /bin/busybox poweroff -f
+        shutdown_before_game
         exit 1
     fi
     echo ASTERION_VULKAN_WINDOW_X11_READY
@@ -1063,8 +1078,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
                         --profile "$graphics_profile" --check-gl \
                         --qualified-vulkan-lane "$ASTERION_VULKAN_LANE"; then
                         echo "$failure_marker:graphics-preflight"
-                        sync
-                        /bin/busybox poweroff -f
+                        shutdown_before_game
                         exit 1
                     fi
                     ;;
@@ -1072,8 +1086,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
                     if ! timeout -k 3 20 python3 /opt/asterion/graphics-preflight.py \
                         --profile "$graphics_profile" --check-gl; then
                         echo "$failure_marker:graphics-preflight"
-                        sync
-                        /bin/busybox poweroff -f
+                        shutdown_before_game
                         exit 1
                     fi
                     ;;
@@ -1083,8 +1096,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             if ! timeout -k 3 20 python3 /opt/asterion/graphics-preflight.py \
                 --profile "$graphics_profile"; then
                 echo "$failure_marker:graphics-preflight"
-                sync
-                /bin/busybox poweroff -f
+                shutdown_before_game
                 exit 1
             fi
             ;;
@@ -1215,8 +1227,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             wined3d_driver="$proton/files/lib/wine/$wined3d_arch/wined3d.dll"
             if ! test -f "$wined3d_api_driver" || ! test -f "$wined3d_driver"; then
                 echo "$failure_marker:missing-wined3d-component:$workload_api:$workload_abi"
-                sync
-                /bin/busybox poweroff -f
+                shutdown_before_game
                 exit 1
             fi
             echo "ASTERION_PROTON_WINED3D_API:$workload_api"
