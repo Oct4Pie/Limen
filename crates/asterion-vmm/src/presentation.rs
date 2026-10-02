@@ -453,6 +453,12 @@ impl MetalWindowSink {
             .filter(|count| matches!(count, 2 | 3))
             .unwrap_or(3);
         layer.setMaximumDrawableCount(maximum_drawable_count);
+        if std::env::var_os("ASTERION_PRESENTATION_DIAGNOSTIC_UNSYNC")
+            .is_some_and(|value| value == "1")
+        {
+            layer.setDisplaySyncEnabled(false);
+            eprintln!("presentation diagnostic: display synchronization explicitly disabled");
+        }
         eprintln!("Metal presentation drawable count: {maximum_drawable_count}");
         if crate::profiling::enabled() {
             eprintln!(
