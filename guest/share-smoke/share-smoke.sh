@@ -25,8 +25,9 @@ for tag_file in /sys/fs/virtiofs/*/tag; do
     check mount -t virtiofs "$tag" "/mnt/mac/$tag"
 done
 
-rw=/mnt/mac/rw
-ro=/mnt/mac/ro
+rw=/mnt/mac/Shared/rw
+ro=/mnt/mac/Shared/ro
+echo "ASTERION_SHARE_LIST:$(ls /mnt/mac/Shared | tr '\n' ' ')"
 echo "ASTERION_SHARE_INPUT_SHA256:$(sha256sum "$rw/input.bin" | cut -d' ' -f1)"
 echo "ASTERION_SHARE_RO_TEXT:$(cat "$ro/readme.txt")"
 ls -la "$rw" "$ro"
@@ -71,7 +72,20 @@ find "$rw/tree" -type f | wc -l | sed 's/^/ASTERION_SHARE_TREE_FILES:/'
 end=$(now_ms)
 echo "ASTERION_SHARE_WALK_MS:$((end - start))"
 
-umount "$rw" "$ro" && echo ASTERION_SHARE_UNMOUNTED
+# Live change: the host rewrites the share list (ro removed, late added).
+echo ASTERION_SHARE_WAITING_FOR_LIVE_CHANGE
+i=0
+while test "$i" -lt 60; do
+    if test -f /mnt/mac/Shared/late/hello.txt && ! test -e "$ro"; then
+        echo "ASTERION_SHARE_LIVE_OK:$(cat /mnt/mac/Shared/late/hello.txt)"
+        break
+    fi
+    sleep 0.5
+    i=$((i + 1))
+done
+echo "ASTERION_SHARE_LIST_AFTER:$(ls /mnt/mac/Shared | tr '\n' ' ')"
+
+umount /mnt/mac/Shared && echo ASTERION_SHARE_UNMOUNTED
 echo ASTERION_SHARE_SMOKE_DONE
 sync
 poweroff -f

@@ -57,6 +57,12 @@ export GDK_SCALE=$ASTERION_DESKTOP_SCALE
 export GDK_DPI_SCALE=1
 export QT_SCALE_FACTOR=$ASTERION_DESKTOP_SCALE
 export QT_AUTO_SCREEN_SCALE_FACTOR=0
+# Qt 6 on X11 also scales fonts by Xft.dpi (192 at 2x) while
+# QT_SCALE_FACTOR already doubles everything, so Qt windows such as the file
+# manager came out 4x (wider than the screen). Pin Qt's font DPI to 96 so
+# QT_SCALE_FACTOR is the only scale. Limen.app also passes this on the kernel
+# command line for images whose session predates this line.
+export QT_FONT_DPI=96
 if test "$ASTERION_DESKTOP_SCALE" = 2; then export GDK_DPI_SCALE=0.5; fi
 printf 'Xft.dpi: %s\nXcursor.theme: Adwaita\nXcursor.size: %s\n' \
     "$((96 * ASTERION_DESKTOP_SCALE))" "$((24 * ASTERION_DESKTOP_SCALE))" | xrdb -merge

@@ -1066,8 +1066,8 @@ mod tests {
         assert_eq!(
             model.shared_folder_labels(),
             [
-                "/mnt/mac/LimenTestGames — /Volumes/Games/LimenTestGames",
-                "/mnt/mac/LimenTestGames-2 — /Volumes/Other/LimenTestGames (read only)",
+                "/mnt/mac/Shared/LimenTestGames — /Volumes/Games/LimenTestGames",
+                "/mnt/mac/Shared/LimenTestGames-2 — /Volumes/Other/LimenTestGames (read only)",
             ]
         );
         model.save().unwrap();

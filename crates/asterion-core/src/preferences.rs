@@ -102,7 +102,7 @@ pub struct VmPreferences {
     #[serde(default)]
     pub fex_cache_policy: FexCachePolicy,
     /// Mac folders passed through to the guest with virtio-fs. The guest
-    /// mounts each one at `/mnt/mac/<name>`; nothing is copied.
+    /// sees each one at `/mnt/mac/Shared/<name>`; nothing is copied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_folders: Vec<SharedFolder>,
 }
@@ -122,7 +122,20 @@ impl Default for VmPreferences {
     }
 }
 
-/// The most folders one VM shares; each one is its own virtio-fs device.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveSharedFolders {
+    #[serde(default)]
+    shared_folders: Vec<SharedFolder>,
+}
+
+/// The virtio-fs tag of the one device that carries every share. The guest
+/// mounts each tag at `/mnt/mac/<tag>`, so shares live beneath this.
+pub const SHARED_FOLDERS_TAG: &str = "Shared";
+/// Where the guest sees the shares.
+pub const SHARED_FOLDERS_GUEST_ROOT: &str = "/mnt/mac/Shared";
+
+/// The most folders one VM shares.
 pub const MAX_SHARED_FOLDERS: usize = 8;
 
 /// One Mac folder shared with the guest.
@@ -139,10 +152,10 @@ pub struct SharedFolder {
 }
 
 impl SharedFolder {
-    /// The guest directory this folder is mounted at.
+    /// The guest directory this folder appears at.
     #[must_use]
     pub fn guest_path(&self) -> String {
-        format!("/mnt/mac/{}", self.name)
+        format!("{SHARED_FOLDERS_GUEST_ROOT}/{}", self.name)
     }
 
     /// Derive a valid share name from a folder's file name, falling back to
@@ -181,6 +194,39 @@ impl SharedFolder {
             .map(|suffix| format!("{base}-{suffix}"))
             .find(|candidate| !in_use(candidate))
             .unwrap_or(base)
+    }
+
+    /// Write the live share list a running VM watches. The VMM rereads the
+    /// file when it changes, so Settings edits reach the guest without a
+    /// restart. The file is replaced atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid list or a failed write.
+    pub fn write_live_list(path: &Path, folders: &[SharedFolder]) -> Result<(), PreferencesError> {
+        Self::validate_all(folders)?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| PreferencesError::RelativeSharedFolder(path.to_owned()))?;
+        let source = toml::to_string_pretty(&LiveSharedFolders {
+            shared_folders: folders.to_vec(),
+        })?;
+        let mut temporary = NamedTempFile::new_in(parent)?;
+        temporary.write_all(source.as_bytes())?;
+        temporary.flush()?;
+        temporary.persist(path).map_err(|error| error.error)?;
+        Ok(())
+    }
+
+    /// Parse a live share list written by [`SharedFolder::write_live_list`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed TOML or an invalid list.
+    pub fn parse_live_list(source: &str) -> Result<Vec<SharedFolder>, PreferencesError> {
+        let list: LiveSharedFolders = toml::from_str(source)?;
+        Self::validate_all(&list.shared_folders)?;
+        Ok(list.shared_folders)
     }
 
     fn validate_name(name: &str) -> Result<(), PreferencesError> {
@@ -1169,6 +1215,24 @@ mod tests {
         }];
         let source = toml::to_string_pretty(&app).unwrap();
         assert_eq!(AppPreferences::from_toml(&source).unwrap(), app);
+    }
+
+    #[test]
+    fn live_share_list_round_trips_through_its_file() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("shared-folders.toml");
+        let folders = vec![share("games", "/Users/limen/Games")];
+        SharedFolder::write_live_list(&path, &folders).unwrap();
+        let source = fs::read_to_string(&path).unwrap();
+        assert_eq!(SharedFolder::parse_live_list(&source).unwrap(), folders);
+        SharedFolder::write_live_list(&path, &[]).unwrap();
+        assert!(
+            SharedFolder::parse_live_list(&fs::read_to_string(&path).unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(SharedFolder::parse_live_list("shared_folders = 3").is_err());
+        assert_eq!(folders[0].guest_path(), "/mnt/mac/Shared/games");
     }
 
     #[test]

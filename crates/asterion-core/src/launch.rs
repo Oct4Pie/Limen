@@ -34,8 +34,12 @@ pub struct DirectBootRequest {
     pub internet: bool,
     pub audio: bool,
     pub clipboard: ClipboardSharing,
-    /// Mac folders exposed as virtio-fs devices, one per entry.
+    /// Mac folders shared with the guest at boot.
     pub shared_folders: Vec<SharedFolder>,
+    /// A share list the VMM watches while running; edits to it add and
+    /// remove shares live. With it the share device is attached even when
+    /// no folder is shared yet.
+    pub shared_folders_file: Option<PathBuf>,
     pub command_line: String,
     pub memory_bytes: u64,
     pub cpus: usize,

@@ -1,11 +1,19 @@
-//! virtio-fs device: shares one Mac folder with the guest as a FUSE
+//! virtio-fs device: shares Mac folders with the guest as a FUSE
 //! passthrough filesystem.
 //!
 //! The guest kernel's `virtiofs` driver sends FUSE requests over the request
-//! queue; this device answers them against the host folder. Requests are
+//! queue; this device answers them against the host folders. Requests are
 //! served synchronously on the device-model thread, like virtio-blk.
 //!
-//! Containment: every node is a path relative to the canonical share root.
+//! One device carries every share. Its root is a synthetic, read-only
+//! directory with one entry per share, so shares are added and removed while
+//! the guest runs by replacing the table (`FsDevice::set_shares`); the guest
+//! sees the change once its one-second entry cache expires. Nothing can be
+//! created, removed or renamed in that root, so the guest can never delete a
+//! shared Mac folder itself.
+//!
+//! Containment: every node is `<share>/<path>`, resolved against the share's
+//! canonical root.
 //! Before touching a path, the server opens its parent directory with macOS
 //! `O_NOFOLLOW_ANY`, so no component may be a symlink and a guest cannot
 //! reach outside the share through a link it created (or through a stale
@@ -19,7 +27,7 @@
 //! share clears the write bits it reports.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ffi::{OsStr, OsString},
     fs::{self, DirBuilder, File, OpenOptions},
     io,
@@ -28,10 +36,11 @@ use std::{
         fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
+use asterion_core::{SHARED_FOLDERS_TAG, SharedFolder};
 
 use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
 
@@ -120,6 +129,7 @@ const ENOENT: i32 = 2;
 const EIO: i32 = 5;
 const EBADF: i32 = 9;
 const EEXIST: i32 = 17;
+const EXDEV: i32 = 18;
 const EINVAL: i32 = 22;
 const EROFS: i32 = 30;
 const ENOSYS: i32 = 38;
@@ -134,25 +144,37 @@ pub(crate) struct FsDevice {
 }
 
 impl FsDevice {
-    /// Share `root` under `tag`. The folder must exist; it is canonicalized
-    /// once so containment checks never depend on symlinks above the share.
-    pub(crate) fn new(tag: &str, root: &Path, read_only: bool) -> Result<Self> {
-        if tag.is_empty() || tag.len() > TAG_BYTES {
-            bail!("virtio-fs tag {tag:?} must be 1-{TAG_BYTES} bytes");
+    /// Share `folders` under the one shared-folders tag. Every folder must
+    /// exist at boot; each is canonicalized so containment checks never
+    /// depend on symlinks above a share.
+    pub(crate) fn new(folders: &[SharedFolder]) -> Result<Self> {
+        let (shares, problems) = resolve_shares(folders);
+        if let Some(problem) = problems.first() {
+            bail!("{problem}");
         }
-        let root = fs::canonicalize(root)
-            .with_context(|| format!("shared folder {} is not available", root.display()))?;
-        if !root.is_dir() {
-            bail!("shared folder {} is not a directory", root.display());
-        }
+        let tag = SHARED_FOLDERS_TAG.as_bytes();
         let mut config = [0_u8; TAG_BYTES + 4];
-        config[..tag.len()].copy_from_slice(tag.as_bytes());
+        config[..tag.len()].copy_from_slice(tag);
         config[TAG_BYTES..].copy_from_slice(&1_u32.to_le_bytes());
+        let mut server = FuseServer::new();
+        server.set_shares(shares);
         Ok(Self {
             transport: MmioTransport::new(DEVICE_ID, 0, &[HIPRIO_QUEUE_SIZE, REQUEST_QUEUE_SIZE]),
             config,
-            server: FuseServer::new(root, read_only),
+            server,
         })
+    }
+
+    /// Replace the share table while the guest runs. A folder that is
+    /// missing now is left out (and logged) rather than failing the VM.
+    pub(crate) fn set_shares(&mut self, folders: &[SharedFolder]) {
+        let (shares, problems) = resolve_shares(folders);
+        for problem in problems {
+            eprintln!("shared folders: {problem}; leaving it out");
+        }
+        let names: Vec<_> = shares.keys().map(|name| name.to_string_lossy()).collect();
+        eprintln!("shared folders now: [{}]", names.join(", "));
+        self.server.set_shares(shares);
     }
 
     pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u64> {
@@ -295,8 +317,89 @@ fn write_descriptors(
     Ok(())
 }
 
+/// Watches the share-list file Limen.app rewrites when Settings change and
+/// applies it to the running device. Checked at most twice a second from
+/// the device-model thread; a bad or missing file is logged and ignored.
+pub(crate) struct ShareListWatcher {
+    path: PathBuf,
+    seen: Option<(SystemTime, u64)>,
+    last_check: Instant,
+}
+
+impl ShareListWatcher {
+    const INTERVAL: Duration = Duration::from_millis(500);
+
+    pub(crate) fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            seen: Self::stamp(path),
+            last_check: Instant::now(),
+        }
+    }
+
+    fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+        let metadata = fs::metadata(path).ok()?;
+        Some((metadata.modified().ok()?, metadata.len()))
+    }
+
+    pub(crate) fn poll(&mut self, device: &mut FsDevice) {
+        if self.last_check.elapsed() < Self::INTERVAL {
+            return;
+        }
+        self.last_check = Instant::now();
+        let stamp = Self::stamp(&self.path);
+        if stamp.is_none() || stamp == self.seen {
+            return;
+        }
+        self.seen = stamp;
+        match fs::read_to_string(&self.path)
+            .map_err(|error| error.to_string())
+            .and_then(|source| {
+                SharedFolder::parse_live_list(&source).map_err(|error| error.to_string())
+            }) {
+            Ok(folders) => device.set_shares(&folders),
+            Err(error) => eprintln!("shared folders: ignoring {}: {error}", self.path.display()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Share {
+    root: PathBuf,
+    read_only: bool,
+}
+
+fn resolve_shares(folders: &[SharedFolder]) -> (BTreeMap<OsString, Share>, Vec<String>) {
+    let mut shares = BTreeMap::new();
+    let mut problems = Vec::new();
+    for folder in folders {
+        match fs::canonicalize(&folder.path) {
+            Ok(root) if root.is_dir() => {
+                shares.insert(
+                    OsString::from(&folder.name),
+                    Share {
+                        root,
+                        read_only: folder.read_only,
+                    },
+                );
+            }
+            Ok(_) => problems.push(format!(
+                "shared folder {:?} is not a directory: {}",
+                folder.name,
+                folder.path.display()
+            )),
+            Err(error) => problems.push(format!(
+                "shared folder {:?} is not available at {}: {error}",
+                folder.name,
+                folder.path.display()
+            )),
+        }
+    }
+    (shares, problems)
+}
+
 struct Node {
-    /// Path relative to the share root; empty for the root itself.
+    /// `<share>/<path>`; empty for the synthetic root.
     path: PathBuf,
     lookups: u64,
     /// Set when the name was removed; the node then only serves open handles.
@@ -315,8 +418,9 @@ enum Handle {
 }
 
 struct FuseServer {
-    root: PathBuf,
-    read_only: bool,
+    shares: BTreeMap<OsString, Share>,
+    /// Changes whenever the share list does, so the guest refreshes the root.
+    root_mtime: SystemTime,
     nodes: HashMap<u64, Node>,
     by_path: HashMap<PathBuf, u64>,
     next_node: u64,
@@ -370,10 +474,10 @@ impl<'a> Body<'a> {
 }
 
 impl FuseServer {
-    fn new(root: PathBuf, read_only: bool) -> Self {
+    fn new() -> Self {
         let mut server = Self {
-            root,
-            read_only,
+            shares: BTreeMap::new(),
+            root_mtime: SystemTime::now(),
             nodes: HashMap::new(),
             by_path: HashMap::new(),
             next_node: ROOT_NODE + 1,
@@ -397,6 +501,32 @@ impl FuseServer {
             },
         );
         self.by_path.insert(PathBuf::new(), ROOT_NODE);
+    }
+
+    fn set_shares(&mut self, shares: BTreeMap<OsString, Share>) {
+        // Nodes of a share that is gone or now points elsewhere must not
+        // reach the new folder: detach them (open handles keep working).
+        let changed: Vec<OsString> = self
+            .shares
+            .iter()
+            .filter(|(name, share)| shares.get(*name) != Some(*share))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in changed {
+            let stale: Vec<PathBuf> = self
+                .by_path
+                .keys()
+                .filter(|path| path.iter().next() == Some(name.as_os_str()))
+                .cloned()
+                .collect();
+            for path in stale {
+                self.detach(&path);
+            }
+        }
+        if shares != self.shares {
+            self.root_mtime = SystemTime::now();
+        }
+        self.shares = shares;
     }
 
     /// Serve one request; `None` means the opcode takes no reply.
@@ -456,7 +586,7 @@ impl FuseServer {
             }),
             FLUSH | FSYNCDIR | SYNCFS => Ok(Vec::new()),
             FSYNC => self.fsync(&mut body),
-            STATFS => self.statfs(),
+            STATFS => self.statfs(node),
             OPENDIR => self.opendir(node),
             READDIR => self.readdir(&mut body),
             ACCESS => self.access(node, &mut body),
@@ -532,19 +662,32 @@ impl FuseServer {
         Ok(&entry.path)
     }
 
-    /// Absolute host path for a share-relative path, after proving that no
-    /// component of its parent is a symlink.
+    /// The share a `<share>/<path>` node belongs to and the path inside it.
+    /// The synthetic root has no share.
+    fn split<'p>(&self, relative: &'p Path) -> std::result::Result<(&Share, &'p Path), i32> {
+        let mut components = relative.iter();
+        let name = components.next().ok_or(EPERM)?;
+        let share = self.shares.get(name).ok_or(ENOENT)?;
+        Ok((share, components.as_path()))
+    }
+
+    /// Absolute host path for a node path, after proving that no component
+    /// of its parent inside the share is a symlink.
     fn host_path(&self, relative: &Path) -> std::result::Result<PathBuf, i32> {
-        if let Some(parent) = relative.parent()
+        let (share, inner) = self.split(relative)?;
+        if let Some(parent) = inner.parent()
             && !parent.as_os_str().is_empty()
         {
             OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
-                .open(self.root.join(parent))
+                .open(share.root.join(parent))
                 .map_err(|error| errno(&error))?;
         }
-        Ok(self.root.join(relative))
+        if inner.as_os_str().is_empty() {
+            return Ok(share.root.clone());
+        }
+        Ok(share.root.join(inner))
     }
 
     fn child(&self, parent: u64, name: &OsStr) -> std::result::Result<(PathBuf, PathBuf), i32> {
@@ -553,14 +696,43 @@ impl FuseServer {
         Ok((relative, host))
     }
 
+    /// Like `child`, for creating, removing or renaming an entry: refused in
+    /// the synthetic root (whose entries are the shares themselves) and in
+    /// a read-only share.
+    fn child_to_change(
+        &self,
+        parent: u64,
+        name: &OsStr,
+    ) -> std::result::Result<(PathBuf, PathBuf), i32> {
+        if self.node_path(parent)?.as_os_str().is_empty() {
+            return Err(EPERM);
+        }
+        let (relative, host) = self.child(parent, name)?;
+        self.require_writable(&relative)?;
+        Ok((relative, host))
+    }
+
+    fn share_name(relative: &Path) -> Option<&OsStr> {
+        relative.iter().next()
+    }
+
     fn open_options() -> OpenOptions {
         let mut options = OpenOptions::new();
         options.custom_flags(libc::O_NOFOLLOW_ANY);
         options
     }
 
-    fn require_writable(&self) -> std::result::Result<(), i32> {
-        if self.read_only { Err(EROFS) } else { Ok(()) }
+    fn require_writable(&self, relative: &Path) -> std::result::Result<(), i32> {
+        let (share, _) = self.split(relative).map_err(|error| {
+            // The synthetic root is read-only.
+            if error == EPERM { EROFS } else { error }
+        })?;
+        if share.read_only { Err(EROFS) } else { Ok(()) }
+    }
+
+    fn read_only(&self, relative: &Path) -> bool {
+        self.split(relative)
+            .map_or(true, |(share, _)| share.read_only)
     }
 
     /// Return the node for `relative`, adding one lookup reference.
@@ -588,6 +760,7 @@ impl FuseServer {
 
     fn entry(&mut self, relative: PathBuf, host: &Path) -> Reply {
         let metadata = fs::symlink_metadata(host).map_err(|error| errno(&error))?;
+        let read_only = self.read_only(&relative);
         let node = self.remember(relative);
         let mut out = Vec::with_capacity(128);
         out.extend_from_slice(&node.to_le_bytes());
@@ -596,22 +769,55 @@ impl FuseServer {
         out.extend_from_slice(&TTL.as_secs().to_le_bytes());
         out.extend_from_slice(&TTL.subsec_nanos().to_le_bytes());
         out.extend_from_slice(&TTL.subsec_nanos().to_le_bytes());
-        self.push_attr(&mut out, &metadata);
+        Self::push_attr(&mut out, &metadata, read_only);
         Ok(out)
     }
 
-    fn attr_reply(&self, metadata: &fs::Metadata) -> Vec<u8> {
+    fn attr_header() -> Vec<u8> {
         let mut out = Vec::with_capacity(104);
         out.extend_from_slice(&TTL.as_secs().to_le_bytes());
         out.extend_from_slice(&TTL.subsec_nanos().to_le_bytes());
         out.extend_from_slice(&0_u32.to_le_bytes());
-        self.push_attr(&mut out, metadata);
         out
     }
 
-    fn push_attr(&self, out: &mut Vec<u8>, metadata: &fs::Metadata) {
+    fn attr_reply(metadata: &fs::Metadata, read_only: bool) -> Vec<u8> {
+        let mut out = Self::attr_header();
+        Self::push_attr(&mut out, metadata, read_only);
+        out
+    }
+
+    /// Attributes of the synthetic root: a read-only directory whose mtime
+    /// moves whenever the share list changes.
+    fn root_attr_reply(&self) -> Vec<u8> {
+        let since = self
+            .root_mtime
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let mut out = Self::attr_header();
+        out.extend_from_slice(&ROOT_NODE.to_le_bytes()); // ino
+        out.extend_from_slice(&0_u64.to_le_bytes()); // size
+        out.extend_from_slice(&0_u64.to_le_bytes()); // blocks
+        for _ in 0..3 {
+            out.extend_from_slice(&since.as_secs().to_le_bytes());
+        }
+        for _ in 0..3 {
+            out.extend_from_slice(&since.subsec_nanos().to_le_bytes());
+        }
+        out.extend_from_slice(&(0o040_000_u32 | 0o555).to_le_bytes());
+        let links = u32::try_from(self.shares.len() + 2).unwrap_or(u32::MAX);
+        out.extend_from_slice(&links.to_le_bytes());
+        out.extend_from_slice(&GUEST_OWNER.to_le_bytes());
+        out.extend_from_slice(&GUEST_OWNER.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes()); // rdev
+        out.extend_from_slice(&4096_u32.to_le_bytes()); // blksize
+        out.extend_from_slice(&0_u32.to_le_bytes()); // flags
+        out
+    }
+
+    fn push_attr(out: &mut Vec<u8>, metadata: &fs::Metadata, read_only: bool) {
         let mut mode = metadata.mode();
-        if self.read_only {
+        if read_only {
             mode &= !0o222;
         }
         let seconds = |value: i64| u64::try_from(value).unwrap_or(0);
@@ -663,6 +869,10 @@ impl FuseServer {
         let flags = body.u32().unwrap_or(0);
         body.skip(4).ok();
         let handle = body.u64().unwrap_or(0);
+        let relative = self.node_path(node)?.to_owned();
+        if relative.as_os_str().is_empty() {
+            return Ok(self.root_attr_reply());
+        }
         let metadata = if flags & FUSE_GETATTR_FH != 0 && self.file_handle(handle).is_ok() {
             self.file_handle(handle)?
                 .metadata()
@@ -670,7 +880,7 @@ impl FuseServer {
         } else {
             self.metadata(node)?
         };
-        Ok(self.attr_reply(&metadata))
+        Ok(Self::attr_reply(&metadata, self.read_only(&relative)))
     }
 
     fn setattr(&mut self, node: u64, body: &mut Body<'_>) -> Reply {
@@ -689,10 +899,18 @@ impl FuseServer {
         // Ownership changes (FATTR_UID/GID) are accepted and ignored.
         let touches =
             FATTR_MODE | FATTR_SIZE | FATTR_ATIME | FATTR_MTIME | FATTR_ATIME_NOW | FATTR_MTIME_NOW;
-        if valid & touches != 0 {
-            self.require_writable()?;
+        let relative = self.node_path(node)?.to_owned();
+        if relative.as_os_str().is_empty() {
+            return if valid & touches == 0 {
+                Ok(self.root_attr_reply())
+            } else {
+                Err(EROFS)
+            };
         }
-        let host = self.host_path(self.node_path(node)?)?;
+        if valid & touches != 0 {
+            self.require_writable(&relative)?;
+        }
+        let host = self.host_path(&relative)?;
         let is_link =
             fs::symlink_metadata(&host).is_ok_and(|metadata| metadata.file_type().is_symlink());
         if valid & FATTR_MODE != 0 && !is_link {
@@ -732,7 +950,7 @@ impl FuseServer {
                 .map_err(|error| errno(&error))?;
         }
         let metadata = fs::symlink_metadata(&host).map_err(|error| errno(&error))?;
-        Ok(self.attr_reply(&metadata))
+        Ok(Self::attr_reply(&metadata, self.read_only(&relative)))
     }
 
     fn readlink(&mut self, node: u64) -> Reply {
@@ -742,25 +960,23 @@ impl FuseServer {
     }
 
     fn symlink(&mut self, parent: u64, body: &mut Body<'_>) -> Reply {
-        self.require_writable()?;
         let name = body.name()?;
         let target = OsStr::from_bytes(body.bytes_until_nul()?);
-        let (relative, host) = self.child(parent, name)?;
+        let (relative, host) = self.child_to_change(parent, name)?;
         std::os::unix::fs::symlink(target, &host).map_err(|error| errno(&error))?;
         self.entry(relative, &host)
     }
 
     fn mknod(&mut self, parent: u64, body: &mut Body<'_>) -> Reply {
-        self.require_writable()?;
         let mode = body.u32()?;
         body.skip(4)?; // rdev
         let umask = body.u32()?;
         body.skip(4)?;
         let name = body.name()?;
+        let (relative, host) = self.child_to_change(parent, name)?;
         if mode & S_IFMT != S_IFREG {
             return Err(EPERM);
         }
-        let (relative, host) = self.child(parent, name)?;
         Self::open_options()
             .write(true)
             .create_new(true)
@@ -771,11 +987,10 @@ impl FuseServer {
     }
 
     fn mkdir(&mut self, parent: u64, body: &mut Body<'_>) -> Reply {
-        self.require_writable()?;
         let mode = body.u32()?;
         let umask = body.u32()?;
         let name = body.name()?;
-        let (relative, host) = self.child(parent, name)?;
+        let (relative, host) = self.child_to_change(parent, name)?;
         DirBuilder::new()
             .mode(mode & !umask & 0o7777)
             .create(&host)
@@ -792,8 +1007,7 @@ impl FuseServer {
     }
 
     fn remove(&mut self, parent: u64, name: &OsStr, directory: bool) -> Reply {
-        self.require_writable()?;
-        let (relative, host) = self.child(parent, name)?;
+        let (relative, host) = self.child_to_change(parent, name)?;
         if directory {
             fs::remove_dir(&host)
         } else {
@@ -805,7 +1019,6 @@ impl FuseServer {
     }
 
     fn rename(&mut self, parent: u64, body: &mut Body<'_>, with_flags: bool) -> Reply {
-        self.require_writable()?;
         let new_parent = body.u64()?;
         let flags = if with_flags {
             let flags = body.u32()?;
@@ -820,8 +1033,11 @@ impl FuseServer {
             // RENAME_EXCHANGE and RENAME_WHITEOUT are not offered.
             return Err(EINVAL);
         }
-        let (old_relative, old_host) = self.child(parent, old_name)?;
-        let (new_relative, new_host) = self.child(new_parent, new_name)?;
+        let (old_relative, old_host) = self.child_to_change(parent, old_name)?;
+        let (new_relative, new_host) = self.child_to_change(new_parent, new_name)?;
+        if Self::share_name(&old_relative) != Self::share_name(&new_relative) {
+            return Err(EXDEV);
+        }
         if flags & RENAME_NOREPLACE != 0 && fs::symlink_metadata(&new_host).is_ok() {
             return Err(EEXIST);
         }
@@ -858,11 +1074,14 @@ impl FuseServer {
     }
 
     fn link(&mut self, parent: u64, body: &mut Body<'_>) -> Reply {
-        self.require_writable()?;
         let source = body.u64()?;
         let name = body.name()?;
-        let source_host = self.host_path(self.node_path(source)?)?;
-        let (relative, host) = self.child(parent, name)?;
+        let source_relative = self.node_path(source)?.to_owned();
+        let source_host = self.host_path(&source_relative)?;
+        let (relative, host) = self.child_to_change(parent, name)?;
+        if Self::share_name(&source_relative) != Self::share_name(&relative) {
+            return Err(EXDEV);
+        }
         fs::hard_link(&source_host, &host).map_err(|error| errno(&error))?;
         self.entry(relative, &host)
     }
@@ -878,15 +1097,15 @@ impl FuseServer {
         out
     }
 
-    fn options_for(&self, flags: u32) -> std::result::Result<OpenOptions, i32> {
+    fn options_for(&self, relative: &Path, flags: u32) -> std::result::Result<OpenOptions, i32> {
         let mut options = Self::open_options();
         match flags & LINUX_O_ACCMODE {
             LINUX_O_WRONLY => {
-                self.require_writable()?;
+                self.require_writable(relative)?;
                 options.write(true);
             }
             LINUX_O_RDWR => {
-                self.require_writable()?;
+                self.require_writable(relative)?;
                 options.read(true).write(true);
             }
             _ => {
@@ -898,9 +1117,10 @@ impl FuseServer {
 
     fn open(&mut self, node: u64, body: &mut Body<'_>) -> Reply {
         let flags = body.u32()?;
-        let host = self.host_path(self.node_path(node)?)?;
+        let relative = self.node_path(node)?.to_owned();
+        let host = self.host_path(&relative)?;
         let file = self
-            .options_for(flags)?
+            .options_for(&relative, flags)?
             .open(&host)
             .map_err(|error| errno(&error))?;
         if flags & LINUX_O_TRUNC != 0 {
@@ -912,14 +1132,13 @@ impl FuseServer {
     }
 
     fn create(&mut self, parent: u64, body: &mut Body<'_>) -> Reply {
-        self.require_writable()?;
         let flags = body.u32()?;
         let mode = body.u32()?;
         let umask = body.u32()?;
         body.skip(4)?; // open_flags
         let name = body.name()?;
-        let (relative, host) = self.child(parent, name)?;
-        let mut options = self.options_for(flags)?;
+        let (relative, host) = self.child_to_change(parent, name)?;
+        let mut options = self.options_for(&relative, flags)?;
         if flags & LINUX_O_ACCMODE == 0 {
             // O_CREAT|O_RDONLY still has to create the file.
             options.write(true);
@@ -985,8 +1204,18 @@ impl FuseServer {
         Ok(Vec::new())
     }
 
-    fn statfs(&mut self) -> Reply {
-        let stats = host_statvfs(&self.root).map_err(|error| errno(&error))?;
+    fn statfs(&mut self, node: u64) -> Reply {
+        // The synthetic root reports the first share's volume.
+        let relative = self.node_path(node)?;
+        let root = match self.split(relative) {
+            Ok((share, _)) => share.root.clone(),
+            Err(_) => self
+                .shares
+                .values()
+                .next()
+                .map_or_else(|| PathBuf::from("/"), |share| share.root.clone()),
+        };
+        let stats = host_statvfs(&root).map_err(|error| errno(&error))?;
         let mut out = Vec::with_capacity(80);
         for value in [
             stats.blocks,
@@ -1006,6 +1235,22 @@ impl FuseServer {
 
     fn opendir(&mut self, node: u64) -> Reply {
         let relative = self.node_path(node)?.to_owned();
+        let dot = |name: &str| DirectoryEntry {
+            name: OsString::from(name),
+            ino: 0,
+            kind: 4,
+        };
+        if relative.as_os_str().is_empty() {
+            let entries = [dot("."), dot("..")]
+                .into_iter()
+                .chain(self.shares.keys().map(|name| DirectoryEntry {
+                    name: name.clone(),
+                    ino: 0,
+                    kind: 4,
+                }))
+                .collect();
+            return Ok(self.open_reply(Handle::Directory(entries), false));
+        }
         let host = self.host_path(&relative)?;
         // Prove the directory itself is not a symlink before listing it.
         OpenOptions::new()
@@ -1013,18 +1258,7 @@ impl FuseServer {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
             .open(&host)
             .map_err(|error| errno(&error))?;
-        let mut entries = vec![
-            DirectoryEntry {
-                name: OsString::from("."),
-                ino: 0,
-                kind: 4,
-            },
-            DirectoryEntry {
-                name: OsString::from(".."),
-                ino: 0,
-                kind: 4,
-            },
-        ];
+        let mut entries = vec![dot("."), dot("..")];
         for entry in fs::read_dir(&host).map_err(|error| errno(&error))? {
             let entry = entry.map_err(|error| errno(&error))?;
             let kind = entry.file_type().map_or(0, |kind| {
@@ -1082,8 +1316,12 @@ impl FuseServer {
 
     fn access(&mut self, node: u64, body: &mut Body<'_>) -> Reply {
         let mask = body.u32()?;
-        if mask & LINUX_W_OK != 0 && self.read_only {
+        let relative = self.node_path(node)?.to_owned();
+        if mask & LINUX_W_OK != 0 && self.read_only(&relative) {
             return Err(EROFS);
+        }
+        if relative.as_os_str().is_empty() {
+            return Ok(Vec::new());
         }
         // Existence is the check; the host enforces permissions on use, and
         // the guest kernel checks execute bits itself.
@@ -1215,16 +1453,29 @@ mod tests {
         body
     }
 
-    fn server(read_only: bool) -> (tempfile::TempDir, FuseServer) {
+    /// A server with one share named `s`; returns its node and Mac folder.
+    fn server(read_only: bool) -> (tempfile::TempDir, FuseServer, u64, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(directory.path()).unwrap().join("share");
         fs::create_dir(&root).unwrap();
-        (directory, FuseServer::new(root, read_only))
+        let mut server = FuseServer::new();
+        server.set_shares(BTreeMap::from([(
+            OsString::from("s"),
+            Share {
+                root: root.clone(),
+                read_only,
+            },
+        )]));
+        let share = u64_at(
+            &call(&mut server, LOOKUP, ROOT_NODE, &name("s")).unwrap(),
+            0,
+        );
+        (directory, server, share, root)
     }
 
     #[test]
     fn negotiates_init_within_the_guest_version() {
-        let (_directory, mut server) = server(false);
+        let (_directory, mut server, _share, _root) = server(false);
         let mut body = Vec::new();
         for value in [
             7_u32,
@@ -1247,8 +1498,8 @@ mod tests {
 
     #[test]
     fn creates_writes_reads_and_lists_files() {
-        let (_directory, mut server) = server(false);
-        let (node, handle) = create(&mut server, ROOT_NODE, "save.dat");
+        let (_directory, mut server, share, root) = server(false);
+        let (node, handle) = create(&mut server, share, "save.dat");
         let mut write = io_body(handle, 0, 5);
         write.extend_from_slice(b"hello");
         let out = call(&mut server, WRITE, node, &write).unwrap();
@@ -1257,19 +1508,19 @@ mod tests {
             call(&mut server, READ, node, &io_body(handle, 1, 64)).unwrap(),
             b"ello"
         );
-        assert_eq!(fs::read(server.root.join("save.dat")).unwrap(), b"hello");
+        assert_eq!(fs::read(root.join("save.dat")).unwrap(), b"hello");
 
         let mut mkdir = Vec::new();
         mkdir.extend_from_slice(&0o755_u32.to_le_bytes());
         mkdir.extend_from_slice(&0o022_u32.to_le_bytes());
         mkdir.extend_from_slice(&name("Saves"));
-        call(&mut server, MKDIR, ROOT_NODE, &mkdir).unwrap();
+        call(&mut server, MKDIR, share, &mkdir).unwrap();
 
-        let opened = call(&mut server, OPENDIR, ROOT_NODE, &[0; 8]).unwrap();
+        let opened = call(&mut server, OPENDIR, share, &[0; 8]).unwrap();
         let listing = call(
             &mut server,
             READDIR,
-            ROOT_NODE,
+            share,
             &io_body(u64_at(&opened, 0), 0, 4096),
         )
         .unwrap();
@@ -1290,7 +1541,7 @@ mod tests {
             call(
                 &mut server,
                 READDIR,
-                ROOT_NODE,
+                share,
                 &io_body(u64_at(&opened, 0), 4, 4096)
             )
             .unwrap()
@@ -1300,42 +1551,39 @@ mod tests {
 
     #[test]
     fn rename_moves_nodes_beneath_the_renamed_directory() {
-        let (_directory, mut server) = server(false);
-        fs::create_dir_all(server.root.join("game/data")).unwrap();
-        fs::write(server.root.join("game/data/level.pak"), b"pak").unwrap();
-        let game = u64_at(
-            &call(&mut server, LOOKUP, ROOT_NODE, &name("game")).unwrap(),
-            0,
-        );
+        let (_directory, mut server, share, root) = server(false);
+        fs::create_dir_all(root.join("game/data")).unwrap();
+        fs::write(root.join("game/data/level.pak"), b"pak").unwrap();
+        let game = u64_at(&call(&mut server, LOOKUP, share, &name("game")).unwrap(), 0);
         let data = u64_at(&call(&mut server, LOOKUP, game, &name("data")).unwrap(), 0);
         let level = u64_at(
             &call(&mut server, LOOKUP, data, &name("level.pak")).unwrap(),
             0,
         );
 
-        let mut rename = ROOT_NODE.to_le_bytes().to_vec();
+        let mut rename = share.to_le_bytes().to_vec();
         rename.extend_from_slice(&name("game"));
         rename.extend_from_slice(&name("renamed"));
-        call(&mut server, RENAME, ROOT_NODE, &rename).unwrap();
+        call(&mut server, RENAME, share, &rename).unwrap();
 
         let attr = call(&mut server, GETATTR, level, &[0; 16]).unwrap();
         assert_eq!(u64_at(&attr, 16 + 8), 3, "size of the moved file");
         assert_eq!(
             server.nodes[&level].path,
-            Path::new("renamed/data/level.pak")
+            Path::new("s/renamed/data/level.pak")
         );
     }
 
     #[test]
     fn refuses_to_follow_symlinks_out_of_the_share() {
-        let (directory, mut server) = server(false);
+        let (directory, mut server, share, _root) = server(false);
         let outside = fs::canonicalize(directory.path()).unwrap().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("secret"), b"x").unwrap();
 
         let mut symlink = name("escape");
         symlink.extend_from_slice(&name(outside.to_str().unwrap()));
-        let link = u64_at(&call(&mut server, SYMLINK, ROOT_NODE, &symlink).unwrap(), 0);
+        let link = u64_at(&call(&mut server, SYMLINK, share, &symlink).unwrap(), 0);
         assert_eq!(
             call(&mut server, READLINK, link, &[]).unwrap(),
             outside.as_os_str().as_bytes()
@@ -1345,38 +1593,32 @@ mod tests {
         assert_eq!(call(&mut server, OPEN, link, &[0; 8]), Err(40));
         assert_eq!(call(&mut server, OPENDIR, link, &[0; 8]), Err(40));
         for bad in ["..", ".", "a/b"] {
-            assert_eq!(
-                call(&mut server, LOOKUP, ROOT_NODE, &name(bad)),
-                Err(EINVAL)
-            );
+            assert_eq!(call(&mut server, LOOKUP, share, &name(bad)), Err(EINVAL));
         }
     }
 
     #[test]
     fn a_replaced_parent_directory_cannot_redirect_a_stale_node() {
-        let (directory, mut server) = server(false);
-        fs::create_dir(server.root.join("dir")).unwrap();
-        fs::write(server.root.join("dir/file"), b"x").unwrap();
-        let dir = u64_at(
-            &call(&mut server, LOOKUP, ROOT_NODE, &name("dir")).unwrap(),
-            0,
-        );
+        let (directory, mut server, share, root) = server(false);
+        fs::create_dir(root.join("dir")).unwrap();
+        fs::write(root.join("dir/file"), b"x").unwrap();
+        let dir = u64_at(&call(&mut server, LOOKUP, share, &name("dir")).unwrap(), 0);
         let file = u64_at(&call(&mut server, LOOKUP, dir, &name("file")).unwrap(), 0);
         // The host side swaps the directory for a symlink to elsewhere.
         let outside = fs::canonicalize(directory.path()).unwrap().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("file"), b"secret").unwrap();
-        fs::rename(server.root.join("dir"), server.root.join("old")).unwrap();
-        std::os::unix::fs::symlink(&outside, server.root.join("dir")).unwrap();
+        fs::rename(root.join("dir"), root.join("old")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("dir")).unwrap();
         assert_eq!(call(&mut server, GETATTR, file, &[0; 16]), Err(40));
         assert_eq!(call(&mut server, OPEN, file, &[0; 8]), Err(40));
     }
 
     #[test]
     fn read_only_shares_refuse_changes_and_report_no_write_bits() {
-        let (_directory, mut server) = server(true);
-        fs::write(server.root.join("game.exe"), b"MZ").unwrap();
-        let entry = call(&mut server, LOOKUP, ROOT_NODE, &name("game.exe")).unwrap();
+        let (_directory, mut server, share, root) = server(true);
+        fs::write(root.join("game.exe"), b"MZ").unwrap();
+        let entry = call(&mut server, LOOKUP, share, &name("game.exe")).unwrap();
         let mode = u32::from_le_bytes(entry[40 + 60..40 + 64].try_into().unwrap());
         assert_eq!(mode & 0o222, 0);
         let node = u64_at(&entry, 0);
@@ -1386,7 +1628,7 @@ mod tests {
         );
         assert!(call(&mut server, OPEN, node, &[0; 8]).is_ok());
         assert_eq!(
-            call(&mut server, UNLINK, ROOT_NODE, &name("game.exe")),
+            call(&mut server, UNLINK, share, &name("game.exe")),
             Err(EROFS)
         );
         let mut access = LINUX_W_OK.to_le_bytes().to_vec();
@@ -1396,12 +1638,12 @@ mod tests {
 
     #[test]
     fn forget_releases_nodes_and_unlink_detaches_them() {
-        let (_directory, mut server) = server(false);
-        let (node, _) = create(&mut server, ROOT_NODE, "temp");
-        call(&mut server, UNLINK, ROOT_NODE, &name("temp")).unwrap();
+        let (_directory, mut server, share, _root) = server(false);
+        let (node, _) = create(&mut server, share, "temp");
+        call(&mut server, UNLINK, share, &name("temp")).unwrap();
         assert_eq!(call(&mut server, GETATTR, node, &[0; 16]), Err(ENOENT));
         // A new file with the same name is a different node.
-        let (fresh, _) = create(&mut server, ROOT_NODE, "temp");
+        let (fresh, _) = create(&mut server, share, "temp");
         assert_ne!(fresh, node);
         assert!(
             server
@@ -1421,16 +1663,137 @@ mod tests {
     }
 
     #[test]
-    fn exposes_the_tag_and_one_request_queue_in_config_space() {
-        let directory = tempfile::tempdir().unwrap();
-        let device = FsDevice::new("LimenTestGames", directory.path(), false).unwrap();
+    fn exposes_the_shared_tag_and_one_request_queue_in_config_space() {
+        let device = FsDevice::new(&[]).unwrap();
         assert_eq!(device.read(0x008, 4).unwrap(), u64::from(DEVICE_ID));
         let tag: Vec<u8> = (0..TAG_BYTES as u64)
             .map(|index| u8::try_from(device.read(0x100 + index, 1).unwrap()).unwrap())
             .take_while(|&byte| byte != 0)
             .collect();
-        assert_eq!(tag, b"LimenTestGames");
+        assert_eq!(tag, SHARED_FOLDERS_TAG.as_bytes());
         assert_eq!(device.read(0x100 + TAG_BYTES as u64, 4).unwrap(), 1);
-        assert!(FsDevice::new(&"x".repeat(37), directory.path(), false).is_err());
+        let missing = SharedFolder {
+            name: "gone".to_owned(),
+            path: PathBuf::from("/nonexistent/limen-share"),
+            read_only: false,
+        };
+        assert!(FsDevice::new(&[missing]).is_err());
+    }
+
+    fn list(server: &mut FuseServer, node: u64) -> Vec<String> {
+        let opened = call(server, OPENDIR, node, &[0; 8]).unwrap();
+        let listing = call(server, READDIR, node, &io_body(u64_at(&opened, 0), 0, 4096)).unwrap();
+        let mut names = Vec::new();
+        let mut offset = 0;
+        while offset < listing.len() {
+            let length =
+                u32::from_le_bytes(listing[offset + 16..offset + 20].try_into().unwrap()) as usize;
+            names.push(
+                String::from_utf8(listing[offset + 24..offset + 24 + length].to_vec()).unwrap(),
+            );
+            offset += (24 + length).next_multiple_of(8);
+        }
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_root_lists_shares_and_refuses_changes() {
+        let (_directory, mut server, share, root) = server(false);
+        assert_eq!(list(&mut server, ROOT_NODE), [".", "..", "s"]);
+        let attr = call(&mut server, GETATTR, ROOT_NODE, &[0; 16]).unwrap();
+        let mode = u32::from_le_bytes(attr[16 + 60..16 + 64].try_into().unwrap());
+        assert_eq!(mode, 0o040_555);
+        // Removing or renaming a share entry must never touch the Mac folder.
+        assert_eq!(call(&mut server, RMDIR, ROOT_NODE, &name("s")), Err(EPERM));
+        let mut mkdir = 0o755_u32.to_le_bytes().to_vec();
+        mkdir.extend_from_slice(&0_u32.to_le_bytes());
+        mkdir.extend_from_slice(&name("new"));
+        assert_eq!(call(&mut server, MKDIR, ROOT_NODE, &mkdir), Err(EPERM));
+        let mut rename = ROOT_NODE.to_le_bytes().to_vec();
+        rename.extend_from_slice(&name("s"));
+        rename.extend_from_slice(&name("t"));
+        assert_eq!(call(&mut server, RENAME, ROOT_NODE, &rename), Err(EPERM));
+        assert!(root.is_dir());
+        assert_eq!(
+            call(&mut server, LOOKUP, ROOT_NODE, &name("other")),
+            Err(ENOENT)
+        );
+        assert!(call(&mut server, GETATTR, share, &[0; 16]).is_ok());
+    }
+
+    #[test]
+    fn shares_appear_and_disappear_live() {
+        let (directory, mut server, share, root) = server(false);
+        fs::write(root.join("save.dat"), b"old").unwrap();
+        let file = u64_at(
+            &call(&mut server, LOOKUP, share, &name("save.dat")).unwrap(),
+            0,
+        );
+        let (_, handle) = create(&mut server, share, "open.dat");
+
+        let other = fs::canonicalize(directory.path()).unwrap().join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("save.dat"), b"new").unwrap();
+        server.set_shares(BTreeMap::from([(
+            OsString::from("t"),
+            Share {
+                root: other.clone(),
+                read_only: true,
+            },
+        )]));
+        assert_eq!(list(&mut server, ROOT_NODE), [".", "..", "t"]);
+        // The removed share's nodes are gone; an open file still works.
+        assert_eq!(call(&mut server, GETATTR, file, &[0; 16]), Err(ENOENT));
+        assert_eq!(
+            call(&mut server, LOOKUP, ROOT_NODE, &name("s")),
+            Err(ENOENT)
+        );
+        let mut write = io_body(handle, 0, 2);
+        write.extend_from_slice(b"ok");
+        assert!(call(&mut server, WRITE, share, &write).is_ok());
+
+        // Re-pointing a name at another folder never reuses its old nodes.
+        server.set_shares(BTreeMap::from([(
+            OsString::from("s"),
+            Share {
+                root: other,
+                read_only: false,
+            },
+        )]));
+        let share = u64_at(
+            &call(&mut server, LOOKUP, ROOT_NODE, &name("s")).unwrap(),
+            0,
+        );
+        let fresh = u64_at(
+            &call(&mut server, LOOKUP, share, &name("save.dat")).unwrap(),
+            0,
+        );
+        assert_ne!(fresh, file);
+    }
+
+    #[test]
+    fn renames_and_links_stay_inside_one_share() {
+        let (directory, mut server, share, _root) = server(false);
+        let other = fs::canonicalize(directory.path()).unwrap().join("other");
+        fs::create_dir(&other).unwrap();
+        let mut shares = server.shares.clone();
+        shares.insert(
+            OsString::from("t"),
+            Share {
+                root: other,
+                read_only: false,
+            },
+        );
+        server.set_shares(shares);
+        let target = u64_at(
+            &call(&mut server, LOOKUP, ROOT_NODE, &name("t")).unwrap(),
+            0,
+        );
+        create(&mut server, share, "file");
+        let mut rename = target.to_le_bytes().to_vec();
+        rename.extend_from_slice(&name("file"));
+        rename.extend_from_slice(&name("moved"));
+        assert_eq!(call(&mut server, RENAME, share, &rename), Err(EXDEV));
     }
 }

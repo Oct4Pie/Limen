@@ -722,6 +722,7 @@ define_class!(
                     model.select_shared_folder_access(folder, access)
                 },
             );
+            self.publish_shared_folders();
         }
 
         #[unsafe(method(addSharedFolder:))]
@@ -736,6 +737,9 @@ define_class!(
                 Self::select_picker(&views.preferences.shared_folders, index);
             }
             self.refresh_shared_folders();
+            if added.is_some() {
+                self.publish_shared_folders();
+            }
         }
 
         #[unsafe(method(removeSharedFolder:))]
@@ -745,6 +749,7 @@ define_class!(
                 SettingsModel::remove_shared_folder,
             );
             self.refresh_shared_folders();
+            self.publish_shared_folders();
         }
 
         #[unsafe(method(selectFexCachePolicy:))]
@@ -2195,7 +2200,7 @@ impl AppDelegate {
                 &group,
                 0,
                 "Shared folders",
-                "Seen in Linux at /mnt/mac and ~/Mac",
+                "In Linux at /mnt/mac/Shared and ~/Mac/Shared",
                 &["No shared folders"],
             ),
             sel!(selectSharedFolder:),
@@ -2228,8 +2233,9 @@ impl AppDelegate {
         let remove_shared_folder = buttons[1].clone();
         sharing.note(
             "Files stay on your Mac and are used in place, so nothing is copied into the \
-             Linux disk. Changes apply the next time you start Limen. Read only keeps Linux \
-             and games from changing a folder.",
+             Linux disk. Adding, removing or changing a folder takes effect in a running \
+             Linux within a second (refresh an open file-manager window). Read only keeps \
+             Linux and games from changing a folder.",
             56.0,
         );
         let advanced = SettingsForm::new(mtm, frame, 456.0, "Advanced", "Diagnostics");
@@ -2344,6 +2350,30 @@ impl AppDelegate {
         }
         let url = panel.URLs().firstObject()?;
         url.path().map(|path| PathBuf::from(path.to_string()))
+    }
+
+    /// Hand the saved share list to a running VM, which rereads it within
+    /// half a second; without a VM the next start writes it anyway.
+    fn publish_shared_folders(&self) {
+        let folders = match self.ivars().model.borrow().as_ref() {
+            Some(model) => model.preferences().vm.shared_folders.clone(),
+            None => return,
+        };
+        let file =
+            asterion_app::vm_service::shared_folders_file(&self.ivars().disks.default_disk_path());
+        let running = self.ivars().controller.borrow().owns_process();
+        let written = asterion_core::SharedFolder::write_live_list(&file, &folders);
+        // With no VM running, the next start writes the list itself.
+        let message = match (written, running) {
+            (Ok(()), true) => {
+                "Saved. Linux sees the change in /mnt/mac/Shared within a second.".to_owned()
+            }
+            (_, false) => "Saved. Shared folders apply when Limen starts.".to_owned(),
+            (Err(error), true) => format!("Saved, but could not update the running VM: {error}"),
+        };
+        if let Some(views) = self.ivars().settings_views.get() {
+            views.message.setStringValue(&NSString::from_str(&message));
+        }
     }
 
     /// Rebuild the folder list and the selected folder's access choice.

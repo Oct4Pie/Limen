@@ -16,7 +16,7 @@ mod sound;
 
 pub(crate) use block::BlockDevice;
 pub(crate) use console::ConsoleDevice;
-pub(crate) use fs::FsDevice;
+pub(crate) use fs::{FsDevice, ShareListWatcher};
 pub(crate) use gpu::{
     CpuFrame, CursorFrame, CursorPosition, FrameSink, GpuDevice, HostPresentationEvent, MetalFrame,
     MetalFramePath, PresentationPath, PresentationReceipt, PresentationRectangle,

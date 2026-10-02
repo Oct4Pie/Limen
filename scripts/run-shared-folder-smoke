@@ -1,7 +1,8 @@
 #!/bin/sh
-# Boot a disposable copy of the dev runtime disk with two virtio-fs shares (one
-# read-write, one read-only), run guest/share-smoke/share-smoke.sh as PID 1,
-# and check the results from the Mac side. No GPU or display is attached.
+# Boot a disposable copy of the dev runtime disk with two shares (one
+# read-write, one read-only) on the shared-folders virtio-fs device, run
+# guest/share-smoke/share-smoke.sh as PID 1, change the share list while the
+# guest runs, and check the results from the Mac side. No GPU or display.
 #
 # The guest script is written into the disposable disk only; the source disk
 # is never modified.
@@ -28,7 +29,11 @@ cargo build --locked -p asterion-vmm --bin asterion-vmm
 binary="$CARGO_TARGET_DIR/debug/asterion-vmm"
 codesign --force --sign - --entitlements "$project_dir/config/asterion-vmm.entitlements" "$binary" >/dev/null
 
-mkdir -p "$result_dir/rw/tree" "$result_dir/ro"
+mkdir -p "$result_dir/rw/tree" "$result_dir/ro" "$result_dir/late"
+printf 'live\n' > "$result_dir/late/hello.txt"
+shares_file="$result_dir/shared-folders.toml"
+printf '[[shared_folders]]\nname = "rw"\npath = "%s"\n\n[[shared_folders]]\nname = "ro"\npath = "%s"\nread_only = true\n' \
+    "$result_dir/rw" "$result_dir/ro" > "$shares_file"
 rw="$result_dir/rw"
 ro="$result_dir/ro"
 head -c 33554432 /dev/urandom > "$rw/input.bin"
@@ -58,6 +63,19 @@ EOF
     exit 1
 }
 
+# Once the guest reports it is waiting, swap ro for late, the way
+# Limen.app rewrites the list when Settings change.
+(
+    i=0
+    while test "$i" -lt 600 && ! grep -q ASTERION_SHARE_WAITING_FOR_LIVE_CHANGE "$result_dir/guest.log" 2>/dev/null; do
+        sleep 0.2
+        i=$((i + 1))
+    done
+    printf '[[shared_folders]]\nname = "rw"\npath = "%s"\n\n[[shared_folders]]\nname = "late"\npath = "%s"\n' \
+        "$result_dir/rw" "$result_dir/late" > "$shares_file.new"
+    mv "$shares_file.new" "$shares_file"
+) &
+
 python3 "$project_dir/tools/run_bounded.py" \
     --timeout 180 \
     --log "$result_dir/guest.log" \
@@ -69,6 +87,7 @@ python3 "$project_dir/tools/run_bounded.py" \
         --cpus 2 --memory-mib 2048 \
         --share "rw=$rw" \
         --share-read-only "ro=$ro" \
+        --shared-folders-file "$shares_file" \
         --command-line "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw init=/usr/sbin/asterion-share-smoke" \
         --success-marker ASTERION_SHARE_SMOKE_DONE \
     || true
@@ -87,8 +106,9 @@ host_check() {
     if eval "$1"; then printf 'ok   %s\n' "$2"; else printf 'FAIL %s\n' "$2"; failures=$((failures + 1)); fi
 }
 expect ASTERION_SHARE_VIRTIOFS_REGISTERED "guest kernel has virtiofs"
-expect 'ASTERION_SHARE_TAG:rw' "rw share is visible by tag"
-expect 'ASTERION_SHARE_TAG:ro' "ro share is visible by tag"
+expect 'ASTERION_SHARE_TAG:Shared' "the shared-folders device is visible by tag"
+expect 'ASTERION_SHARE_LIST:ro rw' "both shares are listed in /mnt/mac/Shared"
+expect 'ASTERION_SHARE_LIVE_OK:live' "a share added live appears and a removed one disappears"
 expect "ASTERION_SHARE_INPUT_SHA256:$expected_sha" "guest reads the Mac file byte-for-byte"
 expect 'ASTERION_SHARE_RO_TEXT:read-only text' "guest reads the read-only share"
 expect ASTERION_SHARE_CHECK_OK:ro-create-refused "read-only share refuses new files"

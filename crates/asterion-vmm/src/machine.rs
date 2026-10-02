@@ -29,21 +29,11 @@ pub(super) const VIRTIO_NET_SPI_OFFSET: u32 = 38;
 pub(super) const VIRTIO_SOUND_START: u64 = 0x0c00_7000;
 pub(super) const VIRTIO_SOUND_SIZE: u64 = 0x1000;
 pub(super) const VIRTIO_SOUND_SPI_OFFSET: u32 = 39;
-// One virtio-fs device per shared folder, after the absolute pointer at
-// 0x0c00_8000/SPI 40.
-pub(super) const VIRTIO_FS_STARTS: [u64; asterion_core::MAX_SHARED_FOLDERS] = [
-    0x0c00_9000,
-    0x0c00_a000,
-    0x0c00_b000,
-    0x0c00_c000,
-    0x0c00_d000,
-    0x0c00_e000,
-    0x0c00_f000,
-    0x0c01_0000,
-];
+// The one virtio-fs device that carries every shared folder, after the
+// absolute pointer at 0x0c00_8000/SPI 40.
+pub(super) const VIRTIO_FS_START: u64 = 0x0c00_9000;
 pub(super) const VIRTIO_FS_SIZE: u64 = 0x1000;
-pub(super) const VIRTIO_FS_SPI_OFFSETS: [u32; asterion_core::MAX_SHARED_FOLDERS] =
-    [41, 42, 43, 44, 45, 46, 47, 48];
+pub(super) const VIRTIO_FS_SPI_OFFSET: u32 = 41;
 
 const GIC_PHANDLE: u32 = 1;
 const CLOCK_PHANDLE: u32 = 2;
@@ -63,7 +53,7 @@ pub(super) struct DeviceTree<'a> {
     pub(super) has_input_devices: bool,
     pub(super) has_network_device: bool,
     pub(super) has_sound_device: bool,
-    pub(super) shared_folder_count: usize,
+    pub(super) has_shared_folders_device: bool,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -211,15 +201,11 @@ pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
         fdt.end_node(sound)?;
     }
 
-    for (start, interrupt) in VIRTIO_FS_STARTS
-        .into_iter()
-        .zip(VIRTIO_FS_SPI_OFFSETS)
-        .take(config.shared_folder_count)
-    {
-        let share = fdt.begin_node(&format!("virtio_mmio@{start:x}"))?;
+    if config.has_shared_folders_device {
+        let share = fdt.begin_node(&format!("virtio_mmio@{VIRTIO_FS_START:x}"))?;
         fdt.property_string("compatible", "virtio,mmio")?;
-        fdt.property_array_u64("reg", &[start, VIRTIO_FS_SIZE])?;
-        fdt.property_array_u32("interrupts", &[0, interrupt, 4])?;
+        fdt.property_array_u64("reg", &[VIRTIO_FS_START, VIRTIO_FS_SIZE])?;
+        fdt.property_array_u32("interrupts", &[0, VIRTIO_FS_SPI_OFFSET, 4])?;
         fdt.end_node(share)?;
     }
 
@@ -246,7 +232,7 @@ mod tests {
             has_input_devices: true,
             has_network_device: true,
             has_sound_device: true,
-            shared_folder_count: 2,
+            has_shared_folders_device: true,
         })
         .expect("device tree should build");
 

@@ -288,6 +288,9 @@ fn direct_vmm_arguments(request: &DirectBootRequest) -> Vec<OsString> {
         arguments.push(OsString::from("--audio"));
     }
     push_argument(&mut arguments, "--clipboard", request.clipboard.cli_value());
+    if let Some(file) = &request.shared_folders_file {
+        push_path_argument(&mut arguments, "--shared-folders-file", file);
+    }
     for folder in &request.shared_folders {
         let mut value = OsString::from(format!("{}=", folder.name));
         value.push(folder.path.as_os_str());
@@ -378,6 +381,12 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         asterion_core::RetinaScale::Standard => " asterion.desktop_scale=1",
         asterion_core::RetinaScale::Retina => " asterion.desktop_scale=2",
     });
+    // Unknown `NAME=value` kernel arguments become init's environment and
+    // reach every desktop client. Qt 6 on X11 otherwise scales fonts by
+    // Xft.dpi on top of QT_SCALE_FACTOR, making Qt windows (the file manager)
+    // 4x at the 2x desktop. Runtime 4 sessions predate the guest-side fix in
+    // asterion-desktop-session, so the host supplies it; 96 is right at 1x too.
+    command_line.push_str(" QT_FONT_DPI=96");
     append_api_profiles(&mut command_line, &catalogue, preferences)?;
     if let Some(desktop) = test_bundle_desktop_backend()? {
         command_line.push_str(match desktop.as_str() {
@@ -389,6 +398,7 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
     if launch_steam {
         command_line.push_str(" asterion.launch_steam=1");
     }
+    let live_shares = shared_folders_file(&artifacts.disk);
     let request = DirectBootRequest {
         kernel: artifacts.kernel,
         initrd: artifacts.initrd,
@@ -404,6 +414,7 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         audio: preferences.vm.audio,
         clipboard: preferences.vm.clipboard,
         shared_folders: preferences.vm.shared_folders.clone(),
+        shared_folders_file: Some(live_shares),
         command_line,
         memory_bytes,
         cpus: usize::from(preferences.vm.cpus),
@@ -481,8 +492,24 @@ pub fn test_bundle_desktop_backend() -> Result<Option<String>> {
 /// diagnostic cache. It includes all saved launch settings and the complete
 /// selected stack, so two incompatible requested launches never share a tmpfs
 /// cache inside a boot. The guest discards that namespace at shutdown.
+/// The preferences that identify a launch. Shared folders change live and
+/// say nothing about graphics, so they never alter cache or presentation
+/// identity.
+fn identity_preferences(preferences: &AppPreferences) -> AppPreferences {
+    let mut preferences = preferences.clone();
+    preferences.vm.shared_folders.clear();
+    preferences
+}
+
+/// Where a VM's live share list lives: next to its disk.
+#[must_use]
+pub fn shared_folders_file(disk: &std::path::Path) -> std::path::PathBuf {
+    disk.with_file_name("shared-folders.toml")
+}
+
 fn boot_local_cache_key(preferences: &AppPreferences, stack: &GraphicsStack) -> Result<String> {
-    let preferences = toml::to_string(preferences).context("could not serialize cache identity")?;
+    let preferences = toml::to_string(&identity_preferences(preferences))
+        .context("could not serialize cache identity")?;
     let mut hasher = Sha256::new();
     hasher.update(b"asterion-fex-cache-v1\0");
     hasher.update(stack.id.as_bytes());
@@ -505,8 +532,8 @@ pub fn presentation_configuration_identity(
     preferences: &AppPreferences,
     stack: &GraphicsStack,
 ) -> Result<String> {
-    let preferences =
-        toml::to_string(preferences).context("could not serialize presentation identity")?;
+    let preferences = toml::to_string(&identity_preferences(preferences))
+        .context("could not serialize presentation identity")?;
     let mut hasher = Sha256::new();
     hasher.update(b"asterion-presentation-v1\0");
     hasher.update(stack.id.as_bytes());
@@ -580,6 +607,7 @@ mod tests {
         );
         assert!(request.command_line.contains("asterion.cache_key=sha256-"));
         assert!(request.command_line.contains("asterion.control=1"));
+        assert!(request.command_line.contains(" QT_FONT_DPI=96"));
         assert_eq!(request.control, ControlMode::Enabled);
         let arguments = direct_vmm_arguments(&request);
         assert!(arguments.contains(&OsString::from("--control")));

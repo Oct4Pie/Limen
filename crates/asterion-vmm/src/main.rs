@@ -176,13 +176,18 @@ enum Command {
         clipboard: String,
 
         /// Share a Mac folder with the guest as NAME=PATH (virtio-fs). The
-        /// guest mounts it at /mnt/mac/NAME. Repeatable.
+        /// guest sees it at /mnt/mac/Shared/NAME. Repeatable.
         #[arg(long = "share", value_name = "NAME=PATH")]
         shares: Vec<String>,
 
         /// Like --share, but the guest cannot change the folder.
         #[arg(long = "share-read-only", value_name = "NAME=PATH")]
         read_only_shares: Vec<String>,
+
+        /// Watch this share-list file (written by Limen.app) and add or
+        /// remove shares while the guest runs.
+        #[arg(long, value_name = "PATH")]
+        shared_folders_file: Option<PathBuf>,
 
         /// Ask the guest to power off after reporting capabilities.
         #[arg(long, requires = "control", conflicts_with = "keep_control_session")]
@@ -350,6 +355,7 @@ fn main() -> Result<()> {
             clipboard,
             shares,
             read_only_shares,
+            shared_folders_file,
             shutdown_after_probe,
             keep_control_session,
             command_line,
@@ -408,6 +414,7 @@ fn main() -> Result<()> {
                 audio,
                 clipboard: parse_clipboard(&clipboard),
                 shared_folders: parse_shares(&shares, &read_only_shares)?,
+                shared_folders_file,
                 command_line,
                 memory_bytes,
                 cpus,

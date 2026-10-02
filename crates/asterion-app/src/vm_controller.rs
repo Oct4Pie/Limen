@@ -290,6 +290,16 @@ impl VmController {
             Ok(prepared) => prepared,
             Err(error) => return Err(self.fail(FailureStage::Disk, &error)),
         };
+        // The VMM watches this file for Settings changes while it runs; start
+        // it from the same list the boot request carries.
+        if let Some(file) = &prepared.request.shared_folders_file
+            && let Err(error) =
+                asterion_core::SharedFolder::write_live_list(file, &prepared.request.shared_folders)
+        {
+            let error =
+                anyhow::Error::from(error).context("could not write the shared-folder list");
+            return Err(self.fail(FailureStage::Disk, &error));
+        }
         if let Some((session, configuration, _)) = presentation {
             if session.is_empty() || configuration.is_empty() {
                 let error = anyhow::anyhow!("embedded presentation launch metadata is empty");
