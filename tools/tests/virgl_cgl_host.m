@@ -33,6 +33,15 @@ int main(int argc, char **argv)
     void *caps = calloc(1, size);
     if (!caps) return 2;
     virgl_renderer_fill_caps(2, version, caps);
+    union virgl_caps *virgl = caps;
+    GLint tcs_components = 0, tes_components = 0;
+    glGetIntegerv(GL_MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS, &tcs_components);
+    glGetIntegerv(GL_MAX_TESS_EVALUATION_OUTPUT_COMPONENTS, &tes_components);
+    printf("tessellation outputs: capset tcs=%u tes=%u host components tcs=%d tes=%d\n",
+        virgl->v2.max_tcs_outputs, virgl->v2.max_tes_outputs, tcs_components, tes_components);
+    if (!virgl->v2.max_tcs_outputs || !virgl->v2.max_tes_outputs ||
+        virgl->v2.max_tcs_outputs != (unsigned)tcs_components/4 ||
+        virgl->v2.max_tes_outputs != (unsigned)tes_components/4) return 9;
     if (argc == 2) {
         FILE *output = fopen(argv[1], "wb");
         if (!output || fwrite(caps, 1, size, output) != size || fclose(output)) return 2;
