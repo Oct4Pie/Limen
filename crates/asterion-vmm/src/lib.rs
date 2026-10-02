@@ -29,6 +29,8 @@ mod png;
 #[cfg(target_os = "macos")]
 mod presentation;
 #[cfg(target_os = "macos")]
+mod profiling;
+#[cfg(target_os = "macos")]
 mod shutdown;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 mod virgl;
@@ -62,7 +64,9 @@ pub fn boot_direct(request: &DirectBootRequest) -> Result<BootReport> {
                 Ok::<_, anyhow::Error>(session)
             })
             .transpose()?;
-        let report = hvf::boot(request)?;
+        let outcome = hvf::boot(request);
+        profiling::flush();
+        let report = outcome?;
         if request.wait_for_poweroff
             && let Some(session) = disk_session.take()
         {

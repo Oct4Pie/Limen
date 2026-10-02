@@ -471,6 +471,7 @@ pub(crate) struct GpuDevice {
     display_height: u32,
     frame_sink: Box<dyn FrameSink>,
     queue_service_pending: [bool; 2],
+    profile_queue_notified: [Option<Instant>; 2],
     #[cfg(all(target_os = "macos", feature = "venus"))]
     pending_renderer_completions: VecDeque<PendingRendererCompletion>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -645,6 +646,7 @@ struct CommandExecution {
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
 struct PendingRendererCompletion {
+    profile_started: Option<Instant>,
     command: u32,
     header: ControlHeader,
     head: u16,
@@ -689,6 +691,7 @@ impl GpuDevice {
             display_height: DISPLAY_HEIGHT,
             frame_sink,
             queue_service_pending: [false; 2],
+            profile_queue_notified: [None; 2],
             #[cfg(all(target_os = "macos", feature = "venus"))]
             pending_renderer_completions: VecDeque::new(),
             #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -882,6 +885,11 @@ impl GpuDevice {
         if !matches!(queue_index, CONTROL_QUEUE | CURSOR_QUEUE) {
             bail!("virtio-gpu queue {queue_index} does not exist");
         }
+        if crate::profiling::enabled()
+            && self.profile_queue_notified[usize::from(queue_index)].is_none()
+        {
+            self.profile_queue_notified[usize::from(queue_index)] = Some(Instant::now());
+        }
         self.queue_service_pending[usize::from(queue_index)] = true;
         Ok(())
     }
@@ -981,6 +989,7 @@ impl GpuDevice {
         self.last_frame_checksum = None;
         self.last_presentation_at = None;
         self.queue_service_pending = [false; 2];
+        self.profile_queue_notified = [None; 2];
         #[cfg(all(target_os = "macos", feature = "venus"))]
         {
             self.pending_renderer_completions.clear();
@@ -1013,8 +1022,12 @@ impl GpuDevice {
         queue_index: u16,
         memory: &mut impl GuestAddressSpace,
     ) -> Result<()> {
+        let _profile = crate::profiling::span("gpu.queue_service", 0);
         if !matches!(queue_index, CONTROL_QUEUE | CURSOR_QUEUE) {
             bail!("virtio-gpu queue {queue_index} does not exist");
+        }
+        if let Some(notified) = self.profile_queue_notified[usize::from(queue_index)].take() {
+            crate::profiling::observe("gpu.notify_to_service", notified.elapsed(), 0);
         }
         self.queue_service_pending[usize::from(queue_index)] = true;
 
@@ -1153,6 +1166,7 @@ impl GpuDevice {
                     retirement,
                     presentation,
                 } => ChainCompletion::PendingRenderer(Box::new(PendingRendererCompletion {
+                    profile_started: crate::profiling::enabled().then(Instant::now),
                     command,
                     header,
                     head: chain.head,
@@ -1179,6 +1193,7 @@ impl GpuDevice {
                 Ok(retirement) => {
                     return Ok(ChainCompletion::PendingRenderer(Box::new(
                         PendingRendererCompletion {
+                            profile_started: crate::profiling::enabled().then(Instant::now),
                             command,
                             header,
                             head: chain.head,
@@ -1255,6 +1270,21 @@ impl GpuDevice {
             };
         };
         let trace = *TRACE.get_or_init(|| std::env::var_os("ASTERION_GRAPHICS_TRACE").is_some());
+        let _profile = crate::profiling::span(
+            match command {
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                CMD_SUBMIT_3D => "gpu.submit_3d",
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                CMD_RESOURCE_MAP_BLOB => "gpu.map_blob",
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                CMD_RESOURCE_UNMAP_BLOB => "gpu.unmap_blob",
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                CMD_RESOURCE_CREATE_BLOB => "gpu.create_blob",
+                CMD_RESOURCE_FLUSH => "gpu.resource_flush",
+                _ => "gpu.other_command",
+            },
+            request.len() as u64,
+        );
         let started = Instant::now();
         if trace {
             eprintln!(
@@ -2371,6 +2401,9 @@ impl GpuDevice {
             .pending_renderer_completions
             .remove(index)
             .expect("pending fence was observed above");
+        if let Some(started) = pending.profile_started {
+            crate::profiling::observe("renderer.deferred_fence_retirement", started.elapsed(), 0);
+        }
         if !response_failed && let Some(presentation) = pending.presentation {
             let waited = presentation.fence_started_at.elapsed();
             self.record_classic_fence_wait(waited);
@@ -2868,6 +2901,7 @@ impl GpuDevice {
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn record_classic_fence_wait(&mut self, waited: Duration) {
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        crate::profiling::observe("present.classic_producer_fence", waited, 0);
         if waited >= SCANOUT_FENCE_STALL_THRESHOLD {
             self.scanout_fence_stalls = self.scanout_fence_stalls.saturating_add(1);
             self.scanout_fence_stall_us = self
@@ -3658,6 +3692,7 @@ mod tests {
             ring_index,
         };
         PendingRendererCompletion {
+            profile_started: None,
             command: CMD_SUBMIT_3D,
             header,
             head: 0,

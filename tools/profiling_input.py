@@ -1,0 +1,68 @@
+"""Profiling controls through the existing host input path, window-only capture."""
+from __future__ import annotations
+import ctypes
+from pathlib import Path
+import subprocess
+import time
+from validation_interaction import MacOSInteractionBackend, KEY_CODES
+
+
+def backend(pid: int, directory: Path) -> MacOSInteractionBackend:
+    directory.mkdir(parents=True, exist_ok=True)
+    query = '''import CoreGraphics
+for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String:Any]] {
+ if w[kCGWindowOwnerPID as String] as? Int == %d,
+    w[kCGWindowName as String] as? String == "Limen" {
+  print(w[kCGWindowNumber as String]!); break
+ }
+}''' % pid
+    window = subprocess.check_output(["swift", "-e", query], text=True).strip()
+    if not window.isdecimal():
+        raise RuntimeError("no named Limen window belonging to the owned VMM")
+    identity = directory / "window.txt"
+    identity.write_text("target_window=" + window + "\n")
+    return MacOSInteractionBackend(pid, directory, identity)
+
+
+def key(b: MacOSInteractionBackend, name: str) -> None:
+    KEY_CODES["f9"] = 101
+    b.focus_window()
+    try:
+        b.key_event(name, True)
+        time.sleep(.1)
+    finally:
+        b.key_event(name, False)
+
+
+def close(b: MacOSInteractionBackend) -> None:
+    """Alt-F4 needs FlagsChanged; putting an Option flag on F4 is insufficient."""
+    b.focus_window()
+    b._require_frontmost()
+    modifiers = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
+    if (b.cg.CGEventSourceFlagsState(0) | b.cg.CGEventSourceFlagsState(1)) & modifiers:
+        raise RuntimeError("physical modifier held; refusing close input")
+    b.cg.CGEventSetType.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    b.cg.CGEventSetType.restype = None
+    source = b.cg.CGEventSourceCreate(-1)
+    if not source:
+        raise RuntimeError("could not create private input source")
+    def post(code: int, down: bool, flags: int, event_type: int) -> None:
+        event = b.cg.CGEventCreateKeyboardEvent(source, code, down)
+        if not event:
+            raise RuntimeError("could not create keyboard event")
+        try:
+            b.cg.CGEventSetType(event, event_type)
+            b.cg.CGEventSetFlags(event, flags)
+            b.cg.CGEventPost(b._HID_EVENT_TAP, event)
+        finally:
+            b.cf.CFRelease(event)
+        time.sleep(.15)
+    try:
+        post(58, True, 1 << 19, 12)
+        post(118, True, 1 << 19, 10)
+        post(118, False, 1 << 19, 11)
+    finally:
+        try:
+            post(58, False, 0, 12)
+        finally:
+            b.cf.CFRelease(source)

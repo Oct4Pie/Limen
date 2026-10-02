@@ -63,7 +63,7 @@ struct GlContextParameters {
 
 #[cfg(not(feature = "virgl-cgl"))]
 mod angle {
-    use super::*;
+    use super::{GlContext, GlContextParameters, OnceLock, c_void, ptr};
 
     type EglDisplay = *mut c_void;
     type EglConfig = *mut c_void;
@@ -805,6 +805,7 @@ impl VirglRenderer {
     }
 
     pub(crate) fn submit(&self, context_id: u32, bytes: &[u8]) -> Result<()> {
+        let _profile = crate::profiling::span("renderer.submit_call", bytes.len() as u64);
         if !bytes.len().is_multiple_of(4) {
             bail!("renderer submission length must be a multiple of four");
         }
@@ -1069,6 +1070,7 @@ impl VirglRenderer {
     }
 
     pub(crate) fn map_resource(&self, resource_id: u32) -> Result<RendererMapping> {
+        let _profile = crate::profiling::span("renderer.map_call", 0);
         let mut address = ptr::null_mut();
         let mut length = 0_u64;
         // SAFETY: Both output pointers are valid and initialized.
@@ -1095,6 +1097,7 @@ impl VirglRenderer {
     }
 
     pub(crate) fn unmap_resource(&self, resource_id: u32) -> Result<()> {
+        let _profile = crate::profiling::span("renderer.unmap_call", 0);
         // SAFETY: Device bookkeeping guarantees this resource is currently
         // mapped once through this renderer instance.
         let status = unsafe { virgl_renderer_resource_unmap(resource_id) };

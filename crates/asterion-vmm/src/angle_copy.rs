@@ -923,6 +923,7 @@ impl AngleCopySession {
             // read, so wait for it here. Replacing this with an MTLSharedEvent
             // shared between ANGLE and the presentation queue is the
             // optimization to make once the pipeline is proven correct.
+            let _profile = crate::profiling::span("present.angle_gl_finish", 0);
             (self.gl_finish)();
         }
 

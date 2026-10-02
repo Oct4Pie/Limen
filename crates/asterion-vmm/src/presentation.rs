@@ -80,6 +80,7 @@ impl VirglPresentationSurface {
             return false;
         };
         let blocked = reader.status() != MTLCommandBufferStatus::Completed;
+        let _profile = crate::profiling::span("present.surface_reader_wait", 0);
         reader.waitUntilCompleted();
         blocked
     }
@@ -453,6 +454,12 @@ impl MetalWindowSink {
             .unwrap_or(3);
         layer.setMaximumDrawableCount(maximum_drawable_count);
         eprintln!("Metal presentation drawable count: {maximum_drawable_count}");
+        if crate::profiling::enabled() {
+            eprintln!(
+                "presentation policy: display_sync_enabled={}, maximum_drawable_count={maximum_drawable_count}",
+                layer.displaySyncEnabled()
+            );
+        }
         layer.setContentsScale(match configuration.retina_scale {
             asterion_core::RetinaScale::Standard => 1.0,
             asterion_core::RetinaScale::Retina => 2.0,
@@ -568,10 +575,12 @@ impl MetalWindowSink {
         if source.width == 0 || source.height == 0 {
             bail!("cannot present an empty Metal region");
         }
+        let acquire_profile = crate::profiling::span("present.drawable_acquire", 0);
         let drawable = self
             .layer
             .nextDrawable()
             .context("CAMetalLayer has no drawable available")?;
+        drop(acquire_profile);
         self.layer.as_super().setHidden(false);
         let destination = drawable.texture();
         let command_buffer = self
@@ -614,6 +623,11 @@ impl MetalWindowSink {
         let presented = Arc::clone(&self.presented);
         let block = RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
             let callback_at = Instant::now();
+            crate::profiling::observe(
+                "present.flush_to_callback",
+                callback_at.duration_since(flush_received_at),
+                0,
+            );
             // SAFETY: Metal supplies the callback argument and retains the
             // drawable for the duration of the callback.
             let drawable = unsafe { drawable.as_ref() };
@@ -838,6 +852,7 @@ impl MetalWindowSink {
 
 impl FrameSink for MetalWindowSink {
     fn present_cpu(&mut self, frame: CpuFrame<'_>) -> Result<PresentationReceipt> {
+        let _profile = crate::profiling::span("present.cpu_upload", 0);
         let pixel_format = metal_pixel_format(frame.format)?;
         self.configure_drawable(frame.source.width, frame.source.height, pixel_format);
         // SAFETY: Dimensions and format were validated by virtio-gpu and the
@@ -882,6 +897,7 @@ impl FrameSink for MetalWindowSink {
     }
 
     fn present_metal(&mut self, frame: MetalFrame) -> Result<PresentationReceipt> {
+        let _profile = crate::profiling::span("present.metal_encode", 0);
         if frame.texture.is_null() {
             bail!("renderer returned a null Metal scanout texture");
         }
