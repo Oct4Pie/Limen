@@ -14,7 +14,7 @@ case "$desktop" in
     0) platforms=x11; egl=disabled; gbm=disabled; gles2=disabled ;;
     1)
         # labwc renders through GBM; XWayland glamor uses the X11 platform.
-        platforms=x11; egl=enabled; gbm=enabled; gles2=enabled
+        platforms=x11,wayland; egl=enabled; gbm=enabled; gles2=enabled
         worktree="$project_dir/build/build/mesa-zink-desktop-source"
         build_dir="$project_dir/build/build/mesa-zink-desktop-guest"
         runtime_dir="$project_dir/build/runtime/zink-desktop-guest"
@@ -47,10 +47,32 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
+desktop_patch="$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch"
+if test "$desktop" = 1; then
+    git -C "$worktree" apply --check "$desktop_patch"
+    git -C "$worktree" apply "$desktop_patch"
+    # The Steam SDK has Wayland 1.23.1 but omits its header-only backend
+    # interface. Restore that exact upstream header and pkg-config interface;
+    # no substitute Wayland library is linked or installed in the guest.
+    mkdir -p "$build_dir/wayland-egl/include" "$build_dir/wayland-egl/pkgconfig"
+    curl -fL --retry 2 \
+        https://gitlab.freedesktop.org/wayland/wayland/-/raw/1.23.1/egl/wayland-egl-backend.h \
+        -o "$build_dir/wayland-egl/include/wayland-egl-backend.h"
+    printf '%s  %s\n' 67c2d417bed6020ce80ddc1c0e76eaf8f1f0e13b2103e9549188034324104824 \
+        "$build_dir/wayland-egl/include/wayland-egl-backend.h" | shasum -a 256 -c -
+    cat > "$build_dir/wayland-egl/pkgconfig/wayland-egl-backend.pc" <<'EOF'
+Name: wayland-egl-backend
+Description: Backend wayland-egl interface
+Version: 3
+Cflags: -I/build/wayland-egl/include
+EOF
+fi
+
 docker run --rm --read-only --platform linux/arm64 --entrypoint sh \
     --tmpfs /tmp:rw,size=512m \
     -e CCACHE_DISABLE=1 -e CC=/usr/bin/gcc -e CXX=/usr/bin/g++ \
     -e XDG_CACHE_HOME=/tmp/cache \
+    -e PKG_CONFIG_PATH=/build/wayland-egl/pkgconfig \
     -e ZINK_PLATFORMS="$platforms" -e ZINK_EGL="$egl" \
     -e ZINK_GBM="$gbm" -e ZINK_GLES2="$gles2" \
     -v "$worktree:/src" -v "$build_dir:/build" \
@@ -110,6 +132,12 @@ install -m 0644 "$worktree/src/gallium/drivers/zink/VP_ZINK_requirements.json" \
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'mesa_version=26.2.3\n'
+    if test "$desktop" = 1; then
+        printf 'desktop_patch_sha256=%s\n' "$(shasum -a 256 "$desktop_patch" | cut -d ' ' -f 1)"
+        printf 'wayland_protocols_revision=%s\n' "$(sed -n 's/^directory = //p' "$worktree/subprojects/wayland-protocols.wrap")"
+        printf 'wayland_protocols_sha256=%s\n' "$(sed -n 's/^source_hash = //p' "$worktree/subprojects/wayland-protocols.wrap")"
+        printf 'wayland_egl_backend_source_version=1.23.1\nwayland_egl_backend_sha256=67c2d417bed6020ce80ddc1c0e76eaf8f1f0e13b2103e9549188034324104824\n'
+    fi
     printf 'vulkan_profiles_revision=%s\n' \
         "$(sed -n 's/^directory = Vulkan-Profiles-//p' "$worktree/subprojects/Vulkan-Profiles.wrap")"
     printf 'builder_image=%s\n' "$builder_image"
