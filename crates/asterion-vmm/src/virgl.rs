@@ -61,279 +61,289 @@ struct GlContextParameters {
     compatibility_context: i32,
 }
 
-type EglDisplay = *mut c_void;
-type EglConfig = *mut c_void;
-type EglSurface = *mut c_void;
-type EglContext = *mut c_void;
-type EglBoolean = u32;
-type EglInt = i32;
-type EglEnum = u32;
+#[cfg(not(feature = "virgl-cgl"))]
+mod angle {
+    use super::*;
 
-type EglGetPlatformDisplayExt =
-    unsafe extern "C" fn(EglEnum, *mut c_void, *const EglInt) -> EglDisplay;
+    type EglDisplay = *mut c_void;
+    type EglConfig = *mut c_void;
+    type EglSurface = *mut c_void;
+    type EglContext = *mut c_void;
+    type EglBoolean = u32;
+    type EglInt = i32;
+    type EglEnum = u32;
 
-const EGL_FALSE: EglBoolean = 0;
-const EGL_NONE: EglInt = 0x3038;
-const EGL_OPENGL_ES_API: EglEnum = 0x30A0;
-const EGL_PLATFORM_ANGLE_ANGLE: EglEnum = 0x3202;
-const EGL_PLATFORM_ANGLE_TYPE_ANGLE: EglInt = 0x3203;
-const EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE: EglInt = 0x3489;
-const EGL_SURFACE_TYPE: EglInt = 0x3033;
-const EGL_PBUFFER_BIT: EglInt = 0x0001;
-const EGL_RENDERABLE_TYPE: EglInt = 0x3040;
-const EGL_OPENGL_ES2_BIT: EglInt = 0x0004;
-const EGL_RED_SIZE: EglInt = 0x3024;
-const EGL_GREEN_SIZE: EglInt = 0x3023;
-const EGL_BLUE_SIZE: EglInt = 0x3022;
-const EGL_ALPHA_SIZE: EglInt = 0x3021;
-const EGL_WIDTH: EglInt = 0x3057;
-const EGL_HEIGHT: EglInt = 0x3056;
-const EGL_CONTEXT_CLIENT_VERSION: EglInt = 0x3098;
+    type EglGetPlatformDisplayExt =
+        unsafe extern "C" fn(EglEnum, *mut c_void, *const EglInt) -> EglDisplay;
 
-#[link(name = "EGL")]
-unsafe extern "C" {
-    fn eglGetProcAddress(name: *const i8) -> *const c_void;
-    fn eglGetError() -> EglInt;
-    fn eglInitialize(display: EglDisplay, major: *mut EglInt, minor: *mut EglInt) -> EglBoolean;
-    fn eglBindAPI(api: EglEnum) -> EglBoolean;
-    fn eglChooseConfig(
-        display: EglDisplay,
-        attributes: *const EglInt,
-        configs: *mut EglConfig,
-        config_size: EglInt,
-        config_count: *mut EglInt,
-    ) -> EglBoolean;
-    fn eglCreatePbufferSurface(
+    const EGL_FALSE: EglBoolean = 0;
+    const EGL_NONE: EglInt = 0x3038;
+    const EGL_OPENGL_ES_API: EglEnum = 0x30A0;
+    const EGL_PLATFORM_ANGLE_ANGLE: EglEnum = 0x3202;
+    const EGL_PLATFORM_ANGLE_TYPE_ANGLE: EglInt = 0x3203;
+    const EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE: EglInt = 0x3489;
+    const EGL_SURFACE_TYPE: EglInt = 0x3033;
+    const EGL_PBUFFER_BIT: EglInt = 0x0001;
+    const EGL_RENDERABLE_TYPE: EglInt = 0x3040;
+    const EGL_OPENGL_ES2_BIT: EglInt = 0x0004;
+    const EGL_RED_SIZE: EglInt = 0x3024;
+    const EGL_GREEN_SIZE: EglInt = 0x3023;
+    const EGL_BLUE_SIZE: EglInt = 0x3022;
+    const EGL_ALPHA_SIZE: EglInt = 0x3021;
+    const EGL_WIDTH: EglInt = 0x3057;
+    const EGL_HEIGHT: EglInt = 0x3056;
+    const EGL_CONTEXT_CLIENT_VERSION: EglInt = 0x3098;
+
+    #[link(name = "EGL")]
+    unsafe extern "C" {
+        fn eglGetProcAddress(name: *const i8) -> *const c_void;
+        fn eglGetError() -> EglInt;
+        fn eglInitialize(display: EglDisplay, major: *mut EglInt, minor: *mut EglInt)
+        -> EglBoolean;
+        fn eglBindAPI(api: EglEnum) -> EglBoolean;
+        fn eglChooseConfig(
+            display: EglDisplay,
+            attributes: *const EglInt,
+            configs: *mut EglConfig,
+            config_size: EglInt,
+            config_count: *mut EglInt,
+        ) -> EglBoolean;
+        fn eglCreatePbufferSurface(
+            display: EglDisplay,
+            config: EglConfig,
+            attributes: *const EglInt,
+        ) -> EglSurface;
+        fn eglCreateContext(
+            display: EglDisplay,
+            config: EglConfig,
+            share_context: EglContext,
+            attributes: *const EglInt,
+        ) -> EglContext;
+        fn eglDestroyContext(display: EglDisplay, context: EglContext) -> EglBoolean;
+        fn eglMakeCurrent(
+            display: EglDisplay,
+            draw: EglSurface,
+            read: EglSurface,
+            context: EglContext,
+        ) -> EglBoolean;
+    }
+
+    #[derive(Clone, Copy)]
+    struct AngleGlobals {
         display: EglDisplay,
         config: EglConfig,
-        attributes: *const EglInt,
-    ) -> EglSurface;
-    fn eglCreateContext(
-        display: EglDisplay,
-        config: EglConfig,
+        surface: EglSurface,
         share_context: EglContext,
-        attributes: *const EglInt,
-    ) -> EglContext;
-    fn eglDestroyContext(display: EglDisplay, context: EglContext) -> EglBoolean;
-    fn eglMakeCurrent(
-        display: EglDisplay,
-        draw: EglSurface,
-        read: EglSurface,
-        context: EglContext,
-    ) -> EglBoolean;
-}
-
-#[derive(Clone, Copy)]
-struct AngleGlobals {
-    display: EglDisplay,
-    config: EglConfig,
-    surface: EglSurface,
-    share_context: EglContext,
-}
-
-// ANGLE's EGL handles are process-global opaque handles. Access is serialized
-// by EGL/virglrenderer, and these values remain live until renderer teardown.
-unsafe impl Send for AngleGlobals {}
-unsafe impl Sync for AngleGlobals {}
-
-static ANGLE_GLOBALS: OnceLock<std::result::Result<AngleGlobals, EglInt>> = OnceLock::new();
-
-fn angle_globals() -> Option<AngleGlobals> {
-    ANGLE_GLOBALS
-        .get()
-        .and_then(|result| result.as_ref().ok().copied())
-}
-
-fn angle_initialize() -> std::result::Result<AngleGlobals, EglInt> {
-    let proc_name = b"eglGetPlatformDisplayEXT\0";
-    // SAFETY: ANGLE returns either a valid function address for the named EGL
-    // extension entry point or null.
-    let proc = unsafe { eglGetProcAddress(proc_name.as_ptr().cast()) };
-    if proc.is_null() {
-        eprintln!("ANGLE: eglGetPlatformDisplayEXT is unavailable");
-        return Err(-1);
-    }
-    // SAFETY: The symbol is the EGL extension function named above.
-    let get_platform_display: EglGetPlatformDisplayExt = unsafe { std::mem::transmute(proc) };
-    let display_attributes = [
-        EGL_PLATFORM_ANGLE_TYPE_ANGLE,
-        EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE,
-        EGL_NONE,
-    ];
-    // SAFETY: ANGLE accepts a null native display for its Metal backend and a
-    // zero-terminated attribute list.
-    let display = unsafe {
-        get_platform_display(
-            EGL_PLATFORM_ANGLE_ANGLE,
-            ptr::null_mut(),
-            display_attributes.as_ptr(),
-        )
-    };
-    if display.is_null() {
-        return Err(unsafe { eglGetError() });
     }
 
-    let mut major = 0;
-    let mut minor = 0;
-    if unsafe { eglInitialize(display, &raw mut major, &raw mut minor) } == EGL_FALSE {
-        return Err(unsafe { eglGetError() });
-    }
-    if unsafe { eglBindAPI(EGL_OPENGL_ES_API) } == EGL_FALSE {
-        return Err(unsafe { eglGetError() });
+    // ANGLE's EGL handles are process-global opaque handles. Access is serialized
+    // by EGL/virglrenderer, and these values remain live until renderer teardown.
+    unsafe impl Send for AngleGlobals {}
+    unsafe impl Sync for AngleGlobals {}
+
+    static ANGLE_GLOBALS: OnceLock<std::result::Result<AngleGlobals, EglInt>> = OnceLock::new();
+
+    fn angle_globals() -> Option<AngleGlobals> {
+        ANGLE_GLOBALS
+            .get()
+            .and_then(|result| result.as_ref().ok().copied())
     }
 
-    let config_attributes = [
-        EGL_SURFACE_TYPE,
-        EGL_PBUFFER_BIT,
-        EGL_RENDERABLE_TYPE,
-        EGL_OPENGL_ES2_BIT,
-        EGL_RED_SIZE,
-        8,
-        EGL_GREEN_SIZE,
-        8,
-        EGL_BLUE_SIZE,
-        8,
-        EGL_ALPHA_SIZE,
-        8,
-        EGL_NONE,
-    ];
-    let mut config = ptr::null_mut();
-    let mut config_count = 0;
-    if unsafe {
-        eglChooseConfig(
-            display,
-            config_attributes.as_ptr(),
-            &raw mut config,
-            1,
-            &raw mut config_count,
-        )
-    } == EGL_FALSE
-        || config_count < 1
-        || config.is_null()
-    {
-        return Err(unsafe { eglGetError() });
-    }
+    fn angle_initialize() -> std::result::Result<AngleGlobals, EglInt> {
+        let proc_name = b"eglGetPlatformDisplayEXT\0";
+        // SAFETY: ANGLE returns either a valid function address for the named EGL
+        // extension entry point or null.
+        let proc = unsafe { eglGetProcAddress(proc_name.as_ptr().cast()) };
+        if proc.is_null() {
+            eprintln!("ANGLE: eglGetPlatformDisplayEXT is unavailable");
+            return Err(-1);
+        }
+        // SAFETY: The symbol is the EGL extension function named above.
+        let get_platform_display: EglGetPlatformDisplayExt = unsafe { std::mem::transmute(proc) };
+        let display_attributes = [
+            EGL_PLATFORM_ANGLE_TYPE_ANGLE,
+            EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE,
+            EGL_NONE,
+        ];
+        // SAFETY: ANGLE accepts a null native display for its Metal backend and a
+        // zero-terminated attribute list.
+        let display = unsafe {
+            get_platform_display(
+                EGL_PLATFORM_ANGLE_ANGLE,
+                ptr::null_mut(),
+                display_attributes.as_ptr(),
+            )
+        };
+        if display.is_null() {
+            return Err(unsafe { eglGetError() });
+        }
 
-    let surface_attributes = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
-    let surface = unsafe { eglCreatePbufferSurface(display, config, surface_attributes.as_ptr()) };
-    if surface.is_null() {
-        return Err(unsafe { eglGetError() });
-    }
+        let mut major = 0;
+        let mut minor = 0;
+        if unsafe { eglInitialize(display, &raw mut major, &raw mut minor) } == EGL_FALSE {
+            return Err(unsafe { eglGetError() });
+        }
+        if unsafe { eglBindAPI(EGL_OPENGL_ES_API) } == EGL_FALSE {
+            return Err(unsafe { eglGetError() });
+        }
 
-    let context_attributes = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
-    let share_context = unsafe {
-        eglCreateContext(
+        let config_attributes = [
+            EGL_SURFACE_TYPE,
+            EGL_PBUFFER_BIT,
+            EGL_RENDERABLE_TYPE,
+            EGL_OPENGL_ES2_BIT,
+            EGL_RED_SIZE,
+            8,
+            EGL_GREEN_SIZE,
+            8,
+            EGL_BLUE_SIZE,
+            8,
+            EGL_ALPHA_SIZE,
+            8,
+            EGL_NONE,
+        ];
+        let mut config = ptr::null_mut();
+        let mut config_count = 0;
+        if unsafe {
+            eglChooseConfig(
+                display,
+                config_attributes.as_ptr(),
+                &raw mut config,
+                1,
+                &raw mut config_count,
+            )
+        } == EGL_FALSE
+            || config_count < 1
+            || config.is_null()
+        {
+            return Err(unsafe { eglGetError() });
+        }
+
+        let surface_attributes = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
+        let surface =
+            unsafe { eglCreatePbufferSurface(display, config, surface_attributes.as_ptr()) };
+        if surface.is_null() {
+            return Err(unsafe { eglGetError() });
+        }
+
+        let context_attributes = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
+        let share_context = unsafe {
+            eglCreateContext(
+                display,
+                config,
+                ptr::null_mut(),
+                context_attributes.as_ptr(),
+            )
+        };
+        if share_context.is_null() {
+            return Err(unsafe { eglGetError() });
+        }
+
+        eprintln!("ANGLE: initialized EGL {major}.{minor} Metal backend for VirGL/DRI3");
+        Ok(AngleGlobals {
             display,
             config,
-            ptr::null_mut(),
-            context_attributes.as_ptr(),
-        )
-    };
-    if share_context.is_null() {
-        return Err(unsafe { eglGetError() });
+            surface,
+            share_context,
+        })
     }
 
-    eprintln!("ANGLE: initialized EGL {major}.{minor} Metal backend for VirGL/DRI3");
-    Ok(AngleGlobals {
-        display,
-        config,
-        surface,
-        share_context,
-    })
-}
-
-fn require_angle_globals() -> Option<AngleGlobals> {
-    match ANGLE_GLOBALS.get_or_init(angle_initialize) {
-        Ok(globals) => Some(*globals),
-        Err(status) => {
-            eprintln!("ANGLE: initialization failed with EGL error {status:#x}");
-            None
+    fn require_angle_globals() -> Option<AngleGlobals> {
+        match ANGLE_GLOBALS.get_or_init(angle_initialize) {
+            Ok(globals) => Some(*globals),
+            Err(status) => {
+                eprintln!("ANGLE: initialization failed with EGL error {status:#x}");
+                None
+            }
         }
     }
+
+    pub(super) extern "C" fn create_gl_context(
+        _cookie: *mut c_void,
+        scanout: i32,
+        parameters: *mut GlContextParameters,
+    ) -> GlContext {
+        let Some(globals) = require_angle_globals() else {
+            return ptr::null_mut();
+        };
+        let (major, requested_shared) = if parameters.is_null() {
+            (3, true)
+        } else {
+            // SAFETY: virglrenderer passes a live callback parameter struct for the
+            // duration of this synchronous call.
+            let parameters = unsafe { &*parameters };
+            (
+                if parameters.major_version > 0 {
+                    parameters.major_version.min(3)
+                } else {
+                    3
+                },
+                parameters.shared,
+            )
+        };
+        let attributes = [EGL_CONTEXT_CLIENT_VERSION, major, EGL_NONE];
+        // Always share with the persistent context. The UTM Metal bridge requires
+        // shared objects for transfer/synchronization across virgl contexts.
+        let context = unsafe {
+            eglCreateContext(
+                globals.display,
+                globals.config,
+                globals.share_context,
+                attributes.as_ptr(),
+            )
+        };
+        if context.is_null() {
+            eprintln!(
+                "ANGLE: context creation failed: scanout={scanout}, requested_shared={requested_shared}, error={:#x}",
+                unsafe { eglGetError() }
+            );
+        }
+        context
+    }
+
+    pub(super) extern "C" fn destroy_gl_context(_cookie: *mut c_void, context: GlContext) {
+        if context.is_null() {
+            return;
+        }
+        if let Some(globals) = angle_globals()
+            && unsafe { eglDestroyContext(globals.display, context) } == EGL_FALSE
+        {
+            eprintln!("ANGLE: context destruction failed: error={:#x}", unsafe {
+                eglGetError()
+            });
+        }
+    }
+
+    pub(super) extern "C" fn make_gl_context_current(
+        _cookie: *mut c_void,
+        _scanout: i32,
+        context: GlContext,
+    ) -> i32 {
+        let Some(globals) = angle_globals() else {
+            return -1;
+        };
+        let (draw, read) = if context.is_null() {
+            (ptr::null_mut(), ptr::null_mut())
+        } else {
+            (globals.surface, globals.surface)
+        };
+        if unsafe { eglMakeCurrent(globals.display, draw, read, context) } == EGL_FALSE {
+            eprintln!("ANGLE: eglMakeCurrent failed: error={:#x}", unsafe {
+                eglGetError()
+            });
+            -1
+        } else {
+            0
+        }
+    }
+
+    pub(super) extern "C" fn get_egl_display(_cookie: *mut c_void) -> *mut c_void {
+        require_angle_globals().map_or(ptr::null_mut(), |globals| globals.display)
+    }
 }
 
-extern "C" fn create_gl_context(
-    _cookie: *mut c_void,
-    scanout: i32,
-    parameters: *mut GlContextParameters,
-) -> GlContext {
-    let Some(globals) = require_angle_globals() else {
-        return ptr::null_mut();
-    };
-    let (major, requested_shared) = if parameters.is_null() {
-        (3, true)
-    } else {
-        // SAFETY: virglrenderer passes a live callback parameter struct for the
-        // duration of this synchronous call.
-        let parameters = unsafe { &*parameters };
-        (
-            if parameters.major_version > 0 {
-                parameters.major_version.min(3)
-            } else {
-                3
-            },
-            parameters.shared,
-        )
-    };
-    let attributes = [EGL_CONTEXT_CLIENT_VERSION, major, EGL_NONE];
-    // Always share with the persistent context. The UTM Metal bridge requires
-    // shared objects for transfer/synchronization across virgl contexts.
-    let context = unsafe {
-        eglCreateContext(
-            globals.display,
-            globals.config,
-            globals.share_context,
-            attributes.as_ptr(),
-        )
-    };
-    if context.is_null() {
-        eprintln!(
-            "ANGLE: context creation failed: scanout={scanout}, requested_shared={requested_shared}, error={:#x}",
-            unsafe { eglGetError() }
-        );
-    }
-    context
-}
-
-extern "C" fn destroy_gl_context(_cookie: *mut c_void, context: GlContext) {
-    if context.is_null() {
-        return;
-    }
-    if let Some(globals) = angle_globals()
-        && unsafe { eglDestroyContext(globals.display, context) } == EGL_FALSE
-    {
-        eprintln!("ANGLE: context destruction failed: error={:#x}", unsafe {
-            eglGetError()
-        });
-    }
-}
-
-extern "C" fn make_gl_context_current(
-    _cookie: *mut c_void,
-    _scanout: i32,
-    context: GlContext,
-) -> i32 {
-    let Some(globals) = angle_globals() else {
-        return -1;
-    };
-    let (draw, read) = if context.is_null() {
-        (ptr::null_mut(), ptr::null_mut())
-    } else {
-        (globals.surface, globals.surface)
-    };
-    if unsafe { eglMakeCurrent(globals.display, draw, read, context) } == EGL_FALSE {
-        eprintln!("ANGLE: eglMakeCurrent failed: error={:#x}", unsafe {
-            eglGetError()
-        });
-        -1
-    } else {
-        0
-    }
-}
-
-extern "C" fn get_egl_display(_cookie: *mut c_void) -> *mut c_void {
-    require_angle_globals().map_or(ptr::null_mut(), |globals| globals.display)
-}
+#[cfg(not(feature = "virgl-cgl"))]
+use angle::{create_gl_context, destroy_gl_context, get_egl_display, make_gl_context_current};
 
 #[repr(C)]
 struct RendererCallbacks {
@@ -686,13 +696,25 @@ impl VirglRenderer {
         let callbacks = Box::new(RendererCallbacks {
             version: CALLBACKS_VERSION,
             write_fence: Some(write_fence),
+            #[cfg(not(feature = "virgl-cgl"))]
             create_gl_context: Some(create_gl_context),
+            #[cfg(feature = "virgl-cgl")]
+            create_gl_context: None,
+            #[cfg(not(feature = "virgl-cgl"))]
             destroy_gl_context: Some(destroy_gl_context),
+            #[cfg(feature = "virgl-cgl")]
+            destroy_gl_context: None,
+            #[cfg(not(feature = "virgl-cgl"))]
             make_current: Some(make_gl_context_current),
+            #[cfg(feature = "virgl-cgl")]
+            make_current: None,
             get_drm_fd: None,
             write_context_fence: Some(write_context_fence),
             get_server_fd: None,
+            #[cfg(not(feature = "virgl-cgl"))]
             get_egl_display: Some(get_egl_display),
+            #[cfg(feature = "virgl-cgl")]
+            get_egl_display: None,
         });
         let mut callback_state = Box::<CallbackState>::default();
         let cookie = (&raw mut *callback_state).cast::<c_void>();

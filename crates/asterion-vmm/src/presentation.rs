@@ -885,7 +885,7 @@ impl FrameSink for MetalWindowSink {
         if frame.texture.is_null() {
             bail!("renderer returned a null Metal scanout texture");
         }
-        if frame.path == MetalFramePath::ClassicVirgl {
+        if frame.path == MetalFramePath::ClassicVirgl && !cfg!(feature = "virgl-cgl") {
             return self.present_classic_virgl(frame);
         }
 
@@ -894,14 +894,29 @@ impl FrameSink for MetalWindowSink {
         let texture = unsafe { &*frame.texture.cast::<ProtocolObject<dyn MTLTexture>>() };
         let pixel_format = texture.pixelFormat();
         self.configure_drawable(frame.source.width, frame.source.height, pixel_format);
-        self.draw_texture(
+        let (receipt, reader) = self.draw_texture(
             texture,
             frame.source,
             frame.flush_received_at,
-            "native-metal",
+            if cfg!(feature = "virgl-cgl") && frame.path == MetalFramePath::ClassicVirgl {
+                "virgl-cgl-iosurface"
+            } else {
+                "native-metal"
+            },
             None,
-        )
-        .map(|(receipt, _)| receipt)
+        )?;
+        if cfg!(feature = "virgl-cgl") && frame.path == MetalFramePath::ClassicVirgl {
+            // CGL and Metal share this IOSurface. The classic retirement fence
+            // orders GL writes before this read; block the device dispatcher
+            // until Metal finishes reading before accepting new GL writes.
+            // This CPU wait is explicit bring-up synchronization, not a claim
+            // of asynchronous cross-API fencing or zero synchronization cost.
+            reader.waitUntilCompleted();
+            if reader.status() != MTLCommandBufferStatus::Completed {
+                bail!("CGL IOSurface Metal presentation failed");
+            }
+        }
+        Ok(receipt)
     }
 
     fn present_metal_with_release(

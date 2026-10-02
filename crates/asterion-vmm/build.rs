@@ -36,7 +36,7 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=virglrenderer");
     println!("cargo:rustc-link-arg=-Wl,-rpath,{directory}");
 
-    if is_macos {
+    if is_macos && std::env::var_os("CARGO_FEATURE_VIRGL_CGL").is_none() {
         let angle_directory = std::env::var("ASTERION_ANGLE_LIB_DIR").unwrap_or_else(|_| {
             PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set"))
                 .join("../../build/runtime/angle/lib")

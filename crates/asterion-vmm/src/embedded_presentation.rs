@@ -337,6 +337,16 @@ impl EmbeddedPresentationSink {
         unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&block)) };
         command_buffer.commit();
 
+        if cfg!(feature = "virgl-cgl") {
+            // The CGL producer may reuse its IOSurface after this call. Until
+            // cross-API GPU fences are available, complete Metal's source read
+            // before allowing the device dispatcher to accept another write.
+            command_buffer.waitUntilCompleted();
+            if command_buffer.status() != MTLCommandBufferStatus::Completed {
+                bail!("CGL IOSurface embedded Metal copy failed");
+            }
+        }
+
         self.frame_count = self.frame_count.saturating_add(1);
         Ok(PresentationReceipt {
             frame_number: self.frame_count,
@@ -478,7 +488,7 @@ impl FrameSink for EmbeddedPresentationSink {
         if frame.texture.is_null() {
             bail!("renderer returned a null Metal scanout texture");
         }
-        if frame.path == MetalFramePath::ClassicVirgl {
+        if frame.path == MetalFramePath::ClassicVirgl && !cfg!(feature = "virgl-cgl") {
             return self.present_classic_virgl(frame);
         }
         let texture = unsafe { &*frame.texture.cast::<ProtocolObject<dyn MTLTexture>>() };

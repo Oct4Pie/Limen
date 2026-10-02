@@ -10,6 +10,7 @@ build = "build.rs"
 default = []
 venus = []
 neptune = ["venus"]
+virgl-cgl = ["venus"]
 
 [[bin]]
 name = "asterion-vmm"
