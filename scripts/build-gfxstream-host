@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+revision=5c7c013f7d7beae997b6bb7ce9ec2fec0045ff33
+source_dir=${ASTERION_GFXSTREAM_SOURCE_DIR:-"$project_dir/build/upstream/gfxstream-host"}
+build_dir="$project_dir/build/build/gfxstream-host"
+output_dir="$project_dir/build/runtime/gfxstream"
+meson="$project_dir/build/tools/meson/bin/meson"
+jobs=${ASTERION_BUILD_JOBS:-4}
+case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be positive' >&2; exit 2;; esac
+test "$(uname -m)" = arm64 || { echo 'gfxstream requires a native ARM64 host' >&2; exit 1; }
+test "$(xcrun --show-sdk-version)" = 27.0 || { echo 'gfxstream host requires the pinned macOS 27.0 SDK' >&2; exit 1; }
+test "$("$meson" --version)" = 1.12.0 || { echo 'gfxstream requires Meson 1.12.0' >&2; exit 1; }
+mkdir -p "$project_dir/build/upstream" "$project_dir/build/build" "$output_dir"
+mkdir "$build_dir.lock" 2>/dev/null || { echo 'gfxstream host build already active' >&2; exit 1; }
+trap 'rmdir "$build_dir.lock"' EXIT HUP INT TERM
+if test ! -d "$source_dir/.git"; then
+    git init -q "$source_dir"
+    git -C "$source_dir" remote add origin https://github.com/google/gfxstream.git
+    git -C "$source_dir" fetch --depth 1 origin "$revision"
+    git -C "$source_dir" -c advice.detachedHead=false checkout --detach FETCH_HEAD
+fi
+test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || { echo 'gfxstream source revision mismatch' >&2; exit 1; }
+test -z "$(git -C "$source_dir" status --porcelain)" || { echo 'gfxstream source has local changes' >&2; exit 1; }
+export PATH="$project_dir/build/tools/meson/bin:$PATH"
+# Vulkan-only currently references the absent gles_compat.h. Compile both
+# decoder families, but the transport initializes with USE_VK only. Composer
+# supplies render-control decoding; omitting it leaves unresolved symbols on
+# macOS because upstream links with -undefined dynamic_lookup.
+if test -f "$build_dir/build.ninja"; then
+    "$meson" setup --reconfigure "$build_dir" "$source_dir" \
+        --buildtype=release --prefix="$output_dir" \
+        -Ddefault_library=shared -Ddecoders=gles,vulkan,composer >"$output_dir/configure.log" 2>&1
+else
+    "$meson" setup "$build_dir" "$source_dir" \
+        --buildtype=release --prefix="$output_dir" \
+        -Ddefault_library=shared -Ddecoders=gles,vulkan,composer >"$output_dir/configure.log" 2>&1
+fi
+"$meson" compile -C "$build_dir" -j "$jobs" >"$output_dir/build.log" 2>&1
+"$meson" install -C "$build_dir" >"$output_dir/install.log" 2>&1
+library="$output_dir/lib/libgfxstream_backend.0.dylib"
+test "$(lipo -archs "$library")" = arm64 || { echo 'gfxstream artifact is not ARM64-only' >&2; exit 1; }
+nm -C "$library" | rg ' T gfxstream::renderControl_decoder_context_t::decode' >/dev/null || { echo 'gfxstream render-control decoder is not linked' >&2; exit 1; }
+otool -L "$library" >"$output_dir/linked-libraries.txt"
+{
+    printf 'schema=1\nrevision=%s\narchitecture=arm64\nbuildtype=release\ndecoders=gles,vulkan,composer\n' "$revision"
+    printf 'sdk=27.0\nmeson=1.12.0\n'
+    xcrun clang --version
+    ninja --version
+    shasum -a 256 "$0"
+} >"$output_dir/build.lock"
+(cd "$output_dir" && shasum -a 256 lib/libgfxstream_backend.0.dylib >artifacts.sha256)
+cat "$output_dir/build.lock" "$output_dir/artifacts.sha256"
