@@ -95,6 +95,12 @@ install -m 0755 "$build_dir/src/gallium/targets/dril/libdril_dri.so" \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/dri/libdril_dri.so"
 ln -s libdril_dri.so \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/dri/zink_dri.so"
+# Mesa reads its per-application workarounds (driconf) from
+# <prefix>/share/drirc.d. Without this file none apply here, e.g. Unigine
+# Heaven's allow_glsl_extension_directive_midshader, and its GLSL fails.
+install -d "$root/opt/asterion/zink/share/drirc.d"
+install -m 0644 "$worktree/src/util/00-mesa-defaults.conf" \
+    "$root/opt/asterion/zink/share/drirc.d/00-mesa-defaults.conf"
 install -m 0755 \
     "$build_dir/src/gallium/drivers/zink/check_requirements/zink_check_requirements" \
     "$root/opt/asterion/zink/bin/zink_check_requirements"
