@@ -57,7 +57,11 @@ patch16_sha256=1def8e93e72d7332c75f57258b129a0aacd63f55509267121505b0d6fd32c420
 patch30="$project_dir/patches/kosmickrisp/0030-host-transfer-device-local-images.patch"
 patch30_name=0030-host-transfer-device-local-images.patch
 patch30_sha256=cbc371bd14482bd2444e3caa075077c56c7b103d40fd27d51396310ea5eb4dd2
-expected_changed_files='src/kosmickrisp/bridge/mtl_command_queue.h
+patch31="$project_dir/patches/kosmickrisp/0031-pad-dual-source-blend-color.patch"
+patch31_name=0031-pad-dual-source-blend-color.patch
+patch31_sha256=841b90b3ca166aa83da1ca7349a9b534ccfd7ddb0d3711a33db32126833a95a9
+expected_changed_files='src/compiler/nir/nir_lower_blend.c
+src/kosmickrisp/bridge/mtl_command_queue.h
 src/kosmickrisp/bridge/mtl_command_queue.m
 src/kosmickrisp/bridge/mtl_compiler.m
 src/kosmickrisp/bridge/mtl_device.h
@@ -113,6 +117,13 @@ llvm_prefix=/opt/homebrew/opt/llvm
 spirv_tools_prefix=/opt/homebrew/opt/spirv-tools
 jobs=${ASTERION_BUILD_JOBS:-2}
 case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
+# NIR validation is compiled out of release builds. Keep an explicit diagnostic
+# build mode so real-game compiler failures can identify the first invalid pass.
+build_type=${ASTERION_KOSMICKRISP_BUILD_TYPE:-release}
+case "$build_type" in
+    release|debugoptimized) ;;
+    *) echo 'ASTERION_KOSMICKRISP_BUILD_TYPE must be release or debugoptimized' >&2; exit 2 ;;
+esac
 
 test "$(uname -m)" = arm64 || { printf '%s\n' 'KosmicKrisp requires an ARM64 macOS host' >&2; exit 1; }
 command -v git >/dev/null 2>&1 || { printf '%s\n' 'missing required command: git' >&2; exit 1; }
@@ -138,7 +149,7 @@ checkout() {
 "$project_dir/scripts/build-vulkan-loader-host"
 "$project_dir/scripts/build-kosmickrisp-toolchain"
 checkout "$source_dir" https://gitlab.freedesktop.org/mesa/mesa.git "$mesa_revision"
-for patch_record in "$patch1|$patch1_sha256" "$patch20|$patch20_sha256" "$patch21|$patch21_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256" "$patch12|$patch12_sha256" "$patch13|$patch13_sha256" "$patch14|$patch14_sha256" "$patch15|$patch15_sha256" "$patch16|$patch16_sha256" "$patch30|$patch30_sha256"; do
+for patch_record in "$patch1|$patch1_sha256" "$patch20|$patch20_sha256" "$patch21|$patch21_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256" "$patch12|$patch12_sha256" "$patch13|$patch13_sha256" "$patch14|$patch14_sha256" "$patch15|$patch15_sha256" "$patch16|$patch16_sha256" "$patch30|$patch30_sha256" "$patch31|$patch31_sha256"; do
     patch_path=${patch_record%%|*}
     expected_sha256=${patch_record#*|}
     test -f "$patch_path" || { printf '%s\n' "missing KosmicKrisp patch: $patch_path" >&2; exit 1; }
@@ -169,7 +180,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
-for patch_path in "$patch1" "$patch20" "$patch21" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10" "$patch11" "$patch12" "$patch13" "$patch14" "$patch15" "$patch16" "$patch30"; do
+for patch_path in "$patch1" "$patch20" "$patch21" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10" "$patch11" "$patch12" "$patch13" "$patch14" "$patch15" "$patch16" "$patch30" "$patch31"; do
     git -C "$build_source_dir" apply --check "$patch_path"
     git -C "$build_source_dir" apply "$patch_path"
 done
@@ -206,7 +217,7 @@ fi
 
 mkdir -p "$output_dir"
 meson setup "$build_dir" "$build_source_dir" \
-    --buildtype=release -Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
+    --buildtype="$build_type" -Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
     -Dgallium-drivers= -Dopengl=false -Dzstd=disabled --prefer-static \
     --prefix "$stage_dir"
 meson compile -C "$build_dir" -j "$jobs"
@@ -264,7 +275,8 @@ codesign --verify --strict "$final_driver"
 
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
-    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch20_name" "$patch21_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch14_name" "$patch15_name" "$patch16_name" "$patch30_name"
+    printf 'meson_buildtype=%s\n' "$build_type"
+    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch20_name" "$patch21_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch14_name" "$patch15_name" "$patch16_name" "$patch30_name" "$patch31_name"
     printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"
     printf 'kosmickrisp_legacy_metal_export_patch_sha256=%s\n' "$patch20_sha256"
     printf 'kosmickrisp_host_pointer_device_local_patch_sha256=%s\n' "$patch21_sha256"
@@ -282,6 +294,7 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_single_texel_alignment_patch_sha256=%s\n' "$patch15_sha256"
     printf 'kosmickrisp_sparse_texel_buffers_patch_sha256=%s\n' "$patch16_sha256"
     printf 'kosmickrisp_host_transfer_device_local_images_patch_sha256=%s\n' "$patch30_sha256"
+    printf 'kosmickrisp_pad_dual_source_blend_color_patch_sha256=%s\n' "$patch31_sha256"
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
     printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a
