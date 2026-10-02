@@ -12,10 +12,13 @@ epoxy_output="$project_dir/build/runtime/epoxy-cgl"
 patch="$project_dir/patches/virglrenderer-cgl/0001-cgl-core-context.patch"
 patch_sha256=90603cc7c2b021e51f46c5d2b9fca6228d25088c38a97ffa21db8432532e9146
 meson="$project_dir/build/tools/meson/bin/meson"
+clip_patch="$project_dir/patches/virglrenderer-cgl/0002-clip-distance-without-cull.patch"
+clip_patch_sha256=793be5a5cc1193d9bc63739de580afa209efe50f9be0e2726262b115f1c78ff6
 test "$(uname -m)" = arm64 || { echo 'CGL host requires native ARM64' >&2; exit 1; }
 test "$(xcrun --show-sdk-version)" = 27.0 || { echo 'CGL host requires SDK 27.0' >&2; exit 1; }
 test "$("$meson" --version)" = 1.12.0 || exit 1
 test "$(shasum -a 256 "$patch" | awk '{print $1}')" = "$patch_sha256" || exit 1
+test "$(shasum -a 256 "$clip_patch" | awk '{print $1}')" = "$clip_patch_sha256" || exit 1
 mkdir -p "$output_dir" "$epoxy_output" "$project_dir/build/build" "$project_dir/build/upstream"
 mkdir "$build_dir.lock" 2>/dev/null || { echo 'CGL host build already active' >&2; exit 1; }
 trap 'rmdir "$build_dir.lock"' EXIT HUP INT TERM
@@ -48,11 +51,14 @@ if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
     done
     git -C "$source_dir" apply "$patch"
 fi
+if ! git -C "$source_dir" apply --reverse --check "$clip_patch" 2>/dev/null; then
+    git -C "$source_dir" apply "$clip_patch"
+fi
 git -C "$source_dir" add -N src/vrend/vrend_cgl.h src/vrend/vrend_cgl.m
 inputs="$output_dir/inputs.next"
 {
     printf 'revision=%s\nepoxy_revision=%s\nsdk=27.0\nmeson=1.12.0\nplatforms=cgl\nbuildtype=release\n' "$revision" "$epoxy_revision"
-    shasum -a 256 "$0" "$patch" "$project_dir"/patches/virglrenderer/*.patch
+    shasum -a 256 "$0" "$patch" "$clip_patch" "$project_dir"/patches/virglrenderer/*.patch
     git -C "$source_dir" diff HEAD | shasum -a 256
     xcrun clang --version
 } >"$inputs"
