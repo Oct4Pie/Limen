@@ -358,6 +358,10 @@ pub fn build_direct_boot_request_with_steam(
     launch_steam: bool,
 ) -> Result<DirectBootRequest> {
     preferences.validate()?;
+    anyhow::ensure!(
+        preferences.graphics.desktop == asterion_core::DesktopProfile::VirglAngle,
+        "Zink desktop is not available yet. Choose the explicit VirGL legacy desktop in Settings > Graphics to start this VM."
+    );
     let catalogue =
         GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
     let host_lane =
@@ -397,7 +401,7 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         command_line.push_str(" ASTERION_GAME_LOG_DIR=");
         command_line.push_str(LAUNCHER_LOG_DIR);
     }
-    append_api_profiles(&mut command_line, &catalogue, preferences)?;
+    append_api_profiles(&mut command_line, &catalogue, preferences, &host_lane)?;
     if let Some(desktop) = test_bundle_desktop_backend()? {
         command_line.push_str(match desktop.as_str() {
             "labwc" => " asterion.desktop=labwc",
@@ -440,6 +444,7 @@ fn append_api_profiles(
     command_line: &mut String,
     catalogue: &GraphicsCatalogue,
     preferences: &AppPreferences,
+    host_lane: &str,
 ) -> Result<()> {
     for (api, name) in [
         (asterion_core::GraphicsApiFamily::Vulkan, "vulkan"),
@@ -459,7 +464,20 @@ fn append_api_profiles(
                     choice.id == *id && choice.requirements.api_families.contains(&api)
                 })
             })
-            .or_else(|| preferences.graphics.stack_for_api(api));
+            .or_else(|| preferences.graphics.stack_for_api(api))
+            .or_else(|| {
+                catalogue
+                    .default_api_stacks
+                    .get(&api)
+                    .map(String::as_str)
+                    .filter(|id| {
+                        catalogue.stacks.iter().any(|choice| {
+                            choice.id == *id
+                                && (choice.transport != "venus"
+                                    || choice.host_vulkan_lane == host_lane)
+                        })
+                    })
+            });
         if let Some(id) = id
             && let Some(choice) = catalogue
                 .stacks
@@ -596,18 +614,52 @@ mod tests {
     use asterion_core::GraphicsCatalogue;
 
     #[test]
+    fn api_defaults_are_scoped_to_the_session_driver() {
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let preferences = AppPreferences::default();
+        let mut command_line = String::new();
+        append_api_profiles(&mut command_line, &catalogue, &preferences, "kosmickrisp").unwrap();
+        assert!(command_line.contains("asterion.api_profile_opengl=wined3d-zink-kosmickrisp"));
+        assert!(!command_line.contains("asterion.api_profile_d3d11="));
+        command_line.clear();
+        append_api_profiles(&mut command_line, &catalogue, &preferences, "moltenvk").unwrap();
+        assert!(command_line.contains("asterion.api_profile_d3d11=dxvk-moltenvk"));
+        assert!(!command_line.contains("asterion.api_profile_opengl="));
+    }
+
+    #[test]
+    fn fresh_preferences_cannot_silently_start_a_virgl_desktop() {
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let error = build_direct_boot_request(
+            &AppPreferences::default(),
+            &catalogue.stacks[0],
+            RuntimeArtifacts {
+                kernel: "/missing/Image".into(),
+                initrd: "/missing/initrd".into(),
+                disk: "/missing/disk".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("explicit VirGL legacy desktop"));
+    }
+
+    #[test]
     fn existing_title_override_wins_at_launch_without_rewriting_api_defaults() {
         let catalogue =
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
                 .unwrap();
-        let mut preferences = AppPreferences::default();
+        let mut preferences = preferences_with_legacy_desktop();
         preferences.graphics.api_stacks.insert(
             asterion_core::GraphicsApiFamily::D3d11,
             "dxvk-moltenvk".to_owned(),
         );
         preferences.graphics.launch_override = Some("dxmt".to_owned());
         let mut command_line = String::new();
-        append_api_profiles(&mut command_line, &catalogue, &preferences).unwrap();
+        append_api_profiles(&mut command_line, &catalogue, &preferences, "moltenvk").unwrap();
         assert!(command_line.contains("asterion.api_profile_d3d11=dxmt"));
         assert!(!command_line.contains("asterion.api_profile_d3d10="));
         assert_eq!(
@@ -623,6 +675,12 @@ mod tests {
         );
     }
     use tempfile::tempdir;
+
+    fn preferences_with_legacy_desktop() -> AppPreferences {
+        let mut preferences = AppPreferences::default();
+        preferences.graphics.desktop = asterion_core::DesktopProfile::VirglAngle;
+        preferences
+    }
 
     #[test]
     fn app_preferences_become_one_validated_direct_vmm_request() {
@@ -641,8 +699,12 @@ mod tests {
         let stack = catalogue.stacks.first().unwrap();
         let artifacts_for_quiet = artifacts.clone();
         let request =
-            build_direct_boot_request(&AppPreferences::default(), stack, artifacts).unwrap();
-        assert_eq!(request.display, Some(AppPreferences::default().display));
+            build_direct_boot_request(&preferences_with_legacy_desktop(), stack, artifacts)
+                .unwrap();
+        assert_eq!(
+            request.display,
+            Some(preferences_with_legacy_desktop().display)
+        );
         assert!(
             request
                 .command_line
@@ -662,7 +724,7 @@ mod tests {
                 .command_line
                 .contains(" PROTON_LOG=1 PROTON_LOG_DIR=")
         );
-        let mut quiet = AppPreferences::default();
+        let mut quiet = preferences_with_legacy_desktop();
         quiet.vm.game_logs = asterion_core::GameLogs::Minimal;
         let quiet_request = build_direct_boot_request(&quiet, stack, artifacts_for_quiet).unwrap();
         assert!(!quiet_request.command_line.contains("PROTON_LOG"));
@@ -705,7 +767,7 @@ mod tests {
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
                 .unwrap();
         let stack = catalogue.stacks.first().unwrap();
-        let mut preferences = AppPreferences::default();
+        let mut preferences = preferences_with_legacy_desktop();
         preferences.vm.shared_folders = vec![
             asterion_core::SharedFolder {
                 name: "games".to_owned(),
@@ -754,7 +816,7 @@ mod tests {
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
                 .unwrap();
         let request = build_direct_boot_request_with_steam(
-            &AppPreferences::default(),
+            &preferences_with_legacy_desktop(),
             catalogue.stacks.first().unwrap(),
             artifacts,
             true,
@@ -769,7 +831,7 @@ mod tests {
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
                 .unwrap();
         let stack = catalogue.stacks.first().unwrap();
-        let mut preferences = AppPreferences::default();
+        let mut preferences = preferences_with_legacy_desktop();
         preferences.vm.fex_cache_policy = asterion_core::FexCachePolicy::EphemeralBounded;
         let first = boot_local_cache_key(&preferences, stack).unwrap();
         let second = boot_local_cache_key(&preferences, stack).unwrap();
@@ -795,7 +857,7 @@ mod tests {
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
                 .unwrap();
         let stack = catalogue.stacks.first().unwrap();
-        let disabled = AppPreferences::default();
+        let disabled = preferences_with_legacy_desktop();
         let mut bounded = disabled.clone();
         bounded.vm.fex_cache_policy = asterion_core::FexCachePolicy::EphemeralBounded;
 
@@ -906,7 +968,7 @@ mod tests {
             &resources,
             &runtime,
             &disks,
-            &AppPreferences::default(),
+            &preferences_with_legacy_desktop(),
             catalogue.stacks.first().unwrap(),
         )
         .unwrap();
@@ -938,7 +1000,7 @@ mod tests {
             .unwrap();
         let request = valid_request(directory.path());
 
-        let mut preferences = AppPreferences::default();
+        let mut preferences = preferences_with_legacy_desktop();
         preferences
             .graphics
             .api_stacks
@@ -988,7 +1050,7 @@ mod tests {
             .iter()
             .find(|candidate| candidate.id == "dxmt")
             .unwrap();
-        let mut preferences = AppPreferences::default();
+        let mut preferences = preferences_with_legacy_desktop();
         preferences
             .graphics
             .api_stacks
@@ -1077,7 +1139,7 @@ mod tests {
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
                 .unwrap();
         build_direct_boot_request(
-            &AppPreferences::default(),
+            &preferences_with_legacy_desktop(),
             catalogue.stacks.first().unwrap(),
             artifacts,
         )

@@ -41,7 +41,7 @@ impl SettingsModel {
         self.capabilities = capabilities.cloned();
     }
     /// Each picker names a complete implemented path. No API choice modifies
-    /// the desktop; the single available desktop profile remains VirGL/ANGLE.
+    /// the separately selected desktop profile.
     #[must_use]
     pub fn api_stack_choices(
         &self,
@@ -60,6 +60,22 @@ impl SettingsModel {
                     })
             })
             .collect()
+    }
+
+    #[must_use]
+    pub fn selected_desktop_index(&self) -> usize {
+        usize::from(self.preferences.graphics.desktop == asterion_core::DesktopProfile::VirglAngle)
+    }
+
+    /// # Errors
+    /// Rejects unknown desktop choices. Zink glamor is not qualified yet.
+    pub fn select_desktop_profile(&mut self, index: usize) -> Result<()> {
+        self.preferences.graphics.desktop = match index {
+            0 => asterion_core::DesktopProfile::Unselected,
+            1 => asterion_core::DesktopProfile::VirglAngle,
+            _ => anyhow::bail!("unknown desktop profile"),
+        };
+        Ok(())
     }
 
     #[must_use]
@@ -1151,7 +1167,7 @@ mod tests {
         );
         assert_eq!(
             model.preferences().graphics.desktop,
-            asterion_core::DesktopProfile::VirglAngle
+            asterion_core::DesktopProfile::Unselected
         );
         let text = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
         assert!(!text.contains("\nstack ="));
@@ -1160,6 +1176,40 @@ mod tests {
                 .api_stack_choices(GraphicsApiFamily::OpenGl)
                 .is_empty()
         );
+        let vulkan = capabilities.backends[&asterion_core::GraphicsBackend::VenusMoltenVk]
+            .vulkan
+            .clone();
+        let zink = capabilities
+            .backends
+            .get_mut(&asterion_core::GraphicsBackend::ZinkVenusKosmicKrisp)
+            .unwrap();
+        zink.available = true;
+        zink.features = vec![
+            "opengl".to_owned(),
+            "vulkan".to_owned(),
+            "virtio-gpu".to_owned(),
+        ];
+        zink.vulkan = vulkan;
+        zink.translators = vec![asterion_core::ApiTranslator::WineD3d];
+        model.set_capabilities(Some(&capabilities));
+        assert!(
+            model
+                .api_stack_choices(GraphicsApiFamily::OpenGl)
+                .iter()
+                .any(|stack| stack.id == "wined3d-zink-kosmickrisp")
+        );
+    }
+
+    #[test]
+    fn legacy_desktop_requires_an_explicit_saved_choice() {
+        let (mut model, root) = model();
+        assert_eq!(model.selected_desktop_index(), 0);
+        model.select_desktop_profile(1).unwrap();
+        model.save().unwrap();
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.selected_desktop_index(), 1);
+        assert!(model.select_desktop_profile(2).is_err());
+        assert_eq!(model.selected_desktop_index(), 1);
     }
 
     #[test]

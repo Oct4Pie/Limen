@@ -2,9 +2,10 @@ schema_version = 2
 default_stack = "dxvk-moltenvk"
 
 # Only APIs with a complete product launch contract get an implicit default.
-# Native Vulkan/OpenGL and D3D12 require explicit qualified selection.
+# Native Vulkan and D3D12 require explicit qualified selection.
 [default_api_stacks]
 d3d11 = "dxvk-moltenvk"
+open-gl = "wined3d-zink-kosmickrisp"
 
 # This is the single user-facing graphics catalogue.  It describes named,
 # complete paths rather than individual component versions.  The runtime
@@ -611,7 +612,7 @@ backend_features = ["d3d11", "arm64ec"]
 [[stacks]]
 id = "wined3d-gl"
 label = "WineD3D / VirGL / ANGLE"
-description = "Proton ARM64 + WineD3D -> VirGL -> ANGLE -> Metal"
+description = "Explicit legacy GL 2.1 fallback: Proton ARM64 + WineD3D or native Windows OpenGL -> VirGL -> ANGLE -> Metal"
 status = "diagnostic"
 backend = "virgl-angle"
 translator = "wined3d"
@@ -626,7 +627,7 @@ launcher_contract = "proton-graphics-v1"
 options = ["drawable-count", "graphics-debug"]
 
 [stacks.requirements]
-api_families = ["d3d8", "d3d9", "d3d10", "d3d11"]
+api_families = ["d3d8", "d3d9", "d3d10", "d3d11", "open-gl"]
 main_bitness = ["x86", "x86-64"]
 helper_bitness = ["x86", "x86-64"]
 installer_bitness = ["x86", "x86-64"]
@@ -635,7 +636,7 @@ backend_features = ["opengl", "virgl"]
 [[stacks]]
 id = "wined3d-zink-kosmickrisp"
 label = "WineD3D / pinned Zink / KosmicKrisp"
-description = "Experimental WineD3D -> source-pinned Zink -> Venus -> KosmicKrisp -> Metal. The desktop X server stays on VirGL; only Wine uses Zink."
+description = "OpenGL through source-pinned Zink -> Venus -> KosmicKrisp -> Metal; native Windows GL and WineD3D. The separately selected legacy X server still uses VirGL."
 status = "experimental"
 backend = "zink-venus-kosmickrisp"
 translator = "wined3d"
@@ -650,7 +651,7 @@ launcher_contract = "proton-graphics-v1"
 options = ["drawable-count", "graphics-debug"]
 
 [stacks.requirements]
-api_families = ["d3d8", "d3d9", "d3d10", "d3d11"]
+api_families = ["d3d8", "d3d9", "d3d10", "d3d11", "open-gl"]
 main_bitness = ["x86", "x86-64"]
 helper_bitness = ["x86", "x86-64"]
 installer_bitness = ["x86", "x86-64"]

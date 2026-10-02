@@ -357,7 +357,11 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     if test "$desktop_backend" = x11; then export DISPLAY=:99; else unset DISPLAY; fi
     export TERM=xterm-256color
     graphics_profile=$(kernel_parameter asterion.desktop_profile || true)
-    : "${graphics_profile:=opengl-virgl}"
+    if test -z "$graphics_profile"; then
+        echo ASTERION_LINUX_SHELL_FAILED:explicit-desktop-profile-required
+        shutdown_before_game
+        exit 1
+    fi
     case "$graphics_profile" in
         opengl-virgl|opengl-software|opengl-zink-moltenvk|opengl-zink-kosmickrisp) ;;
         *) echo "ASTERION_LINUX_SHELL_FAILED:unsupported-desktop-profile:$graphics_profile"; /bin/busybox poweroff -f; exit 1 ;;
@@ -1032,8 +1036,14 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     if grep -Eqw 'asterion\.proton_(d3d12smoke|window|window32|legacy_window|game)=1' /proc/cmdline; then
         display_log="$PROTON_LOG_DIR/xorg.log"
         prepare_desktop_devices
+        if grep -qw asterion.proton_game=1 /proc/cmdline &&
+           test "$(kernel_parameter asterion.desktop_profile || true)" != opengl-virgl; then
+            echo "$failure_marker:explicit-legacy-desktop-required"
+            shutdown_before_game
+            exit 1
+        fi
         if test "$graphics_profile" = wined3d-zink-kosmickrisp; then
-            # Keep the desktop/Xorg path on the already-qualified VirGL lane.
+            # The caller explicitly selected the legacy VirGL desktop.
             # The Wine process retains this profile's Zink/Venus environment,
             # so application GL is independent of the X server's glamor GL.
             # Drop the pinned-Zink search paths so glamor loads the system

@@ -513,11 +513,12 @@ pub struct GraphicsPreferences {
 }
 
 /// Desktop choices have their own qualification gates, independent of games.
-/// ADR 0004 has not qualified an alternative yet.
+/// ADR 0005 requires an explicit legacy choice until Zink glamor is qualified.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DesktopProfile {
     #[default]
+    Unselected,
     VirglAngle,
 }
 
@@ -1348,7 +1349,7 @@ mod tests {
             app.graphics.api_stacks,
             BTreeMap::from([(GraphicsApiFamily::D3d11, "dxmt".to_owned())])
         );
-        assert_eq!(app.graphics.desktop, DesktopProfile::VirglAngle);
+        assert_eq!(app.graphics.desktop, DesktopProfile::Unselected);
         assert!(app.graphics.legacy_stack.is_none());
         let serialized = toml::to_string(&app).unwrap();
         assert!(!serialized.contains("\nstack ="));
@@ -1389,11 +1390,7 @@ mod tests {
 
     #[test]
     fn native_api_never_borrows_the_d3d11_default() {
-        for api in [
-            GraphicsApiFamily::Vulkan,
-            GraphicsApiFamily::OpenGl,
-            GraphicsApiFamily::D3d12,
-        ] {
+        for api in [GraphicsApiFamily::Vulkan, GraphicsApiFamily::D3d12] {
             assert!(matches!(
                 resolve_graphics_preferences_for_api(
                     &catalogue(),
@@ -1404,6 +1401,27 @@ mod tests {
                 Err(PreferencesError::NoDefaultForApi(_))
             ));
         }
+    }
+
+    #[test]
+    fn opengl_has_its_own_zink_default_and_legacy_desktop_is_explicit() {
+        let app = AppPreferences::default();
+        assert_eq!(app.graphics.desktop, DesktopProfile::Unselected);
+        assert_eq!(
+            resolve_graphics_preferences_for_api(
+                &catalogue(),
+                &app,
+                None,
+                Some(GraphicsApiFamily::OpenGl)
+            )
+            .unwrap()
+            .stack,
+            "wined3d-zink-kosmickrisp"
+        );
+        let saved =
+            AppPreferences::from_toml("schema_version = 2\n[graphics]\ndesktop = 'virgl-angle'\n")
+                .unwrap();
+        assert_eq!(saved.graphics.desktop, DesktopProfile::VirglAngle);
     }
 
     #[test]

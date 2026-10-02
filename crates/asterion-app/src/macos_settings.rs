@@ -123,6 +123,7 @@ struct LibraryViews {
 struct PreferencePickers {
     graphics_stack: Retained<NSPopUpButton>,
     api_stacks: Vec<(asterion_core::GraphicsApiFamily, Retained<NSPopUpButton>)>,
+    desktop: Retained<NSPopUpButton>,
     resolution: Retained<NSPopUpButton>,
     retina_scale: Retained<NSPopUpButton>,
     fullscreen: Retained<NSPopUpButton>,
@@ -629,6 +630,11 @@ define_class!(
         #[unsafe(method(selectResolution:))]
         fn select_resolution(&self, _sender: &AnyObject) {
             self.change_selected(|views| &views.preferences.resolution, SettingsModel::select_resolution);
+        }
+
+        #[unsafe(method(selectDesktopProfile:))]
+        fn select_desktop_profile(&self, _sender: &AnyObject) {
+            self.change_selected(|views| &views.preferences.desktop, SettingsModel::select_desktop_profile);
         }
 
         #[unsafe(method(selectRetinaScale:))]
@@ -2163,14 +2169,19 @@ impl AppDelegate {
             picker.setEnabled(!model.api_stack_choices(api).is_empty());
             api_stacks.push((api, picker));
         }
-        let desktop = graphics_form.choice(
-            &group,
-            3,
-            "Guest desktop",
-            "Separate profile; next VM start",
-            &["VirGL / ANGLE — older GL 2.1 path"],
+        let desktop = self.bind_settings_choice(
+            &graphics_form.choice(
+                &group,
+                3,
+                "Guest desktop",
+                "Zink desktop unavailable; select a manual fallback",
+                &[
+                    "Choose a desktop profile",
+                    "VirGL / ANGLE — legacy GL 2.1 fallback",
+                ],
+            ),
+            sel!(selectDesktopProfile:),
         );
-        desktop.picker.setEnabled(false);
         let group = graphics_form.group(option_count.max(1));
         let graphics_options = option_settings
             .into_iter()
@@ -2317,6 +2328,7 @@ impl AppDelegate {
         let preferences = PreferencePickers {
             graphics_stack,
             api_stacks,
+            desktop,
             resolution,
             retina_scale,
             fullscreen,
@@ -2734,6 +2746,7 @@ impl AppDelegate {
                         model.selected_api_stack_index(asterion_core::GraphicsApiFamily::D3d11)
                 {
                     Self::select_picker(&views.preferences.graphics_stack, index);
+                    Self::select_picker(&views.preferences.desktop, model.selected_desktop_index());
                     for (api, picker) in std::iter::once(&(
                         asterion_core::GraphicsApiFamily::D3d11,
                         views.preferences.graphics_stack.clone(),
