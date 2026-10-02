@@ -105,6 +105,24 @@ pub struct VmPreferences {
     /// sees each one at `/mnt/mac/Shared/<name>`; nothing is copied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_folders: Vec<SharedFolder>,
+    /// Turn on Proton's game logging (Wine exceptions and DLL loads, DXVK,
+    /// VKD3D and FEX) for programs started inside Linux. On by default while
+    /// games are being qualified; logs cost little next to a failed run that
+    /// left no trace.
+    #[serde(default)]
+    pub game_logs: GameLogs,
+}
+
+/// How much Proton logs for programs started inside Linux.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GameLogs {
+    /// `PROTON_LOG=1`: Wine exceptions, DLL loads and debug strings, plus
+    /// DXVK, VKD3D and FEX logs.
+    #[default]
+    Verbose,
+    /// Proton's own default, which silences Wine and the translators.
+    Minimal,
 }
 
 impl Default for VmPreferences {
@@ -118,6 +136,7 @@ impl Default for VmPreferences {
             clipboard: ClipboardSharing::Off,
             fex_cache_policy: FexCachePolicy::Disabled,
             shared_folders: Vec::new(),
+            game_logs: GameLogs::Verbose,
         }
     }
 }

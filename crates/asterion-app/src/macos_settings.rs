@@ -134,6 +134,7 @@ struct PreferencePickers {
     input: Retained<NSPopUpButton>,
     clipboard: Retained<NSPopUpButton>,
     fex_cache_policy: Retained<NSPopUpButton>,
+    game_logs: Retained<NSPopUpButton>,
     graphics_options: Vec<GraphicsOptionPicker>,
     shared_folders: Retained<NSPopUpButton>,
     shared_folder_access: Retained<NSPopUpButton>,
@@ -750,6 +751,11 @@ define_class!(
             );
             self.refresh_shared_folders();
             self.publish_shared_folders();
+        }
+
+        #[unsafe(method(selectGameLogs:))]
+        fn select_game_logs(&self, _sender: &AnyObject) {
+            self.change_selected(|views| &views.preferences.game_logs, SettingsModel::select_game_logs);
         }
 
         #[unsafe(method(selectFexCachePolicy:))]
@@ -2238,8 +2244,8 @@ impl AppDelegate {
              Linux and games from changing a folder.",
             56.0,
         );
-        let advanced = SettingsForm::new(mtm, frame, 456.0, "Advanced", "Diagnostics");
-        let group = advanced.group(2);
+        let advanced = SettingsForm::new(mtm, frame, 520.0, "Advanced", "Diagnostics");
+        let group = advanced.group(3);
         let fex_cache_policy = self.bind_settings_choice(
             &advanced.choice(
                 &group,
@@ -2259,6 +2265,16 @@ impl AppDelegate {
                 &SettingsModel::refresh_target_labels(),
             ),
             sel!(selectRefreshTarget:),
+        );
+        let game_logs = self.bind_settings_choice(
+            &advanced.choice(
+                &group,
+                2,
+                "Game logs",
+                "In Linux: ~/build/asterion/proton-logs · next start",
+                &SettingsModel::game_log_labels(),
+            ),
+            sel!(selectGameLogs:),
         );
         let vm = advanced.note("", 28.0);
         let display = advanced.note("", 28.0);
@@ -2312,6 +2328,7 @@ impl AppDelegate {
             input,
             clipboard,
             fex_cache_policy,
+            game_logs,
             graphics_options,
             shared_folders,
             shared_folder_access,
@@ -2763,6 +2780,10 @@ impl AppDelegate {
                     Self::select_picker(
                         &views.preferences.fex_cache_policy,
                         model.selected_fex_cache_policy_index(),
+                    );
+                    Self::select_picker(
+                        &views.preferences.game_logs,
+                        model.selected_game_logs_index(),
                     );
                     if let Ok(options) = model.graphics_option_settings() {
                         for (picker, option) in

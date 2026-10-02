@@ -43,10 +43,24 @@ log_dir="$user_cache_root/games"
 mkdir -p "$log_dir" "$prefix"
 log="$log_dir/$slug.log"
 
+# Limen.app turns on Proton's log (PROTON_LOG=1) unless Settings > Advanced >
+# Game logs is Minimal. Proton names its file after the Steam app id, which
+# is the same for every program here and is deleted at each launch, so give
+# every run its own directory and keep the newest 20 per program.
+proton_log=
+if test -n "${PROTON_LOG:-}" && test "${PROTON_LOG}" != 0; then
+    run_dir="$log_dir/$slug/$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+    mkdir -p "$run_dir"
+    export PROTON_LOG_DIR="$run_dir"
+    proton_log="$run_dir/steam-${SteamAppId:-480}.log"
+    ls -1d "$log_dir/$slug"/*/ 2>/dev/null | sort | head -n -20 | xargs -r rm -rf
+fi
+
 {
     echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') ==="
     echo "program: $target"
     echo "prefix:  $prefix"
+    test -z "$proton_log" || echo "proton log: $proton_log"
     echo
 } >>"$log"
 
@@ -60,7 +74,7 @@ if test "$status" != 0; then
         xterm -geometry 120x34 -title "Limen - $name failed" \
             -fa "DejaVu Sans Mono" -fs 10 -bg '#14171d' -fg '#d7dce5' \
             -cr '#38bdf8' -bd '#303744' -bw 0 \
-            -e /bin/sh -c "echo 'Exit status $status. Last 200 log lines:'; echo; tail -n 200 '$log'; echo; echo 'Full log: $log'; echo 'Press Enter to close.'; read _ignored" \
+            -e /bin/sh -c "echo 'Exit status $status. Last 60 launcher lines:'; echo; tail -n 60 '$log'; if test -n '$proton_log' && test -f '$proton_log'; then echo; echo 'Last 140 Proton/Wine lines:'; echo; tail -n 140 '$proton_log'; fi; echo; echo 'Launcher log: $log'; test -z '$proton_log' || echo 'Proton log:   $proton_log'; echo 'Press Enter to close.'; read _ignored" \
             >/dev/null 2>&1 || true
     fi
 fi

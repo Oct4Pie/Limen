@@ -387,6 +387,14 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
     // 4x at the 2x desktop. Runtime 4 sessions predate the guest-side fix in
     // asterion-desktop-session, so the host supplies it; 96 is right at 1x too.
     command_line.push_str(" QT_FONT_DPI=96");
+    if preferences.vm.game_logs == asterion_core::GameLogs::Verbose {
+        // Proton otherwise sets WINEDEBUG=-all and silences DXVK, VKD3D and
+        // FEX, so a failed launch leaves no trace. PROTON_LOG=1 restores
+        // Proton's standard log; the guest launcher may give each run its
+        // own directory, and this is the fallback for Runtime 4 disks.
+        command_line.push_str(" PROTON_LOG=1 PROTON_LOG_DIR=");
+        command_line.push_str(GAME_LOG_DIR);
+    }
     append_api_profiles(&mut command_line, &catalogue, preferences)?;
     if let Some(desktop) = test_bundle_desktop_backend()? {
         command_line.push_str(match desktop.as_str() {
@@ -493,13 +501,17 @@ pub fn test_bundle_desktop_backend() -> Result<Option<String>> {
 /// selected stack, so two incompatible requested launches never share a tmpfs
 /// cache inside a boot. The guest discards that namespace at shutdown.
 /// The preferences that identify a launch. Shared folders change live and
-/// say nothing about graphics, so they never alter cache or presentation
-/// identity.
+/// game logging says nothing about graphics, so neither alters cache or
+/// presentation identity.
 fn identity_preferences(preferences: &AppPreferences) -> AppPreferences {
     let mut preferences = preferences.clone();
     preferences.vm.shared_folders.clear();
+    preferences.vm.game_logs = asterion_core::GameLogs::default();
     preferences
 }
+
+/// Where Proton writes game logs inside Linux when verbose logs are on.
+pub const GAME_LOG_DIR: &str = "/home/limen/build/asterion/proton-logs";
 
 /// Where a VM's live share list lives: next to its disk.
 #[must_use]
@@ -591,6 +603,7 @@ mod tests {
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
                 .unwrap();
         let stack = catalogue.stacks.first().unwrap();
+        let artifacts_for_quiet = artifacts.clone();
         let request =
             build_direct_boot_request(&AppPreferences::default(), stack, artifacts).unwrap();
         assert_eq!(request.display, Some(AppPreferences::default().display));
@@ -608,6 +621,15 @@ mod tests {
         assert!(request.command_line.contains("asterion.cache_key=sha256-"));
         assert!(request.command_line.contains("asterion.control=1"));
         assert!(request.command_line.contains(" QT_FONT_DPI=96"));
+        assert!(
+            request
+                .command_line
+                .contains(" PROTON_LOG=1 PROTON_LOG_DIR=")
+        );
+        let mut quiet = AppPreferences::default();
+        quiet.vm.game_logs = asterion_core::GameLogs::Minimal;
+        let quiet_request = build_direct_boot_request(&quiet, stack, artifacts_for_quiet).unwrap();
+        assert!(!quiet_request.command_line.contains("PROTON_LOG"));
         assert_eq!(request.control, ControlMode::Enabled);
         let arguments = direct_vmm_arguments(&request);
         assert!(arguments.contains(&OsString::from("--control")));

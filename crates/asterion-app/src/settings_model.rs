@@ -695,6 +695,31 @@ impl SettingsModel {
     /// # Errors
     ///
     /// Returns an error for an unavailable picker index.
+    pub fn select_game_logs(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.game_logs = match index {
+            0 => asterion_core::GameLogs::Verbose,
+            1 => asterion_core::GameLogs::Minimal,
+            _ => bail!("selected game-log level is no longer available"),
+        };
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn game_log_labels() -> [&'static str; 2] {
+        [
+            "Verbose (Proton, Wine, DXVK, VKD3D, FEX)",
+            "Minimal (Proton default)",
+        ]
+    }
+
+    #[must_use]
+    pub fn selected_game_logs_index(&self) -> usize {
+        usize::from(self.preferences.vm.game_logs == asterion_core::GameLogs::Minimal)
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
     pub fn select_fex_cache_policy(&mut self, index: usize) -> Result<()> {
         self.preferences.vm.fex_cache_policy = match index {
             0 => FexCachePolicy::Disabled,
