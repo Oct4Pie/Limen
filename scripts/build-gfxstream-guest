@@ -2,9 +2,11 @@
 set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
-source_dir="$project_dir/build/upstream/mesa-gfxstream-guest"
-build_dir="$project_dir/build/build/gfxstream-guest"
-output_dir="$project_dir/build/runtime/gfxstream-guest"
+source_dir=${ASTERION_GFXSTREAM_GUEST_SOURCE_DIR:-"$project_dir/build/upstream/mesa-gfxstream-guest"}
+build_dir=${ASTERION_GFXSTREAM_GUEST_BUILD_DIR:-"$project_dir/build/build/gfxstream-guest"}
+output_dir=${ASTERION_GFXSTREAM_GUEST_OUTPUT_DIR:-"$project_dir/build/runtime/gfxstream-guest"}
+patch_dir="$project_dir/patches/gfxstream"
+expected_diff=cb50b47f591c96611b4b194c55731eeab9a5c6ea9d9c200c05d9169c68c237ac
 image=asterion-gfxstream-builder:debian-trixie-arm64
 jobs=${ASTERION_BUILD_JOBS:-4}
 case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be positive' >&2; exit 2;; esac
@@ -18,7 +20,21 @@ if test ! -d "$source_dir/.git"; then
     git -C "$source_dir" -c advice.detachedHead=false checkout --detach FETCH_HEAD
 fi
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || { echo 'Mesa gfxstream revision mismatch' >&2; exit 1; }
-test -z "$(git -C "$source_dir" status --porcelain)" || { echo 'Mesa gfxstream source has local changes' >&2; exit 1; }
+while read -r expected filename; do
+    test "$(shasum -a 256 "$patch_dir/$filename" | awk '{print $1}')" = "$expected" || { echo 'Mesa gfxstream patch hash mismatch' >&2; exit 1; }
+done <<'PATCHES'
+927bf6149fcb663191714398cd276ebb94225f0094e44087bc4fa4293fe60316 0002-mesa-44855.patch
+f967e8e39abc76cefe864e42d7070966051e0d41455bca5981fdc5c65b3ed400 0003-mesa-44856.patch
+296a0c7a58cce243dec626519ea41be120da8a2035c878854bf1734dbb7ae5b7 0004-mesa-44853.patch
+d2208da6b7fc18eb402ce7849a0cc640040dda408cc9482eee9bc30438daff11 0005-mesa-44854.patch
+PATCHES
+if test -z "$(git -C "$source_dir" status --porcelain)"; then
+    for patch in "$patch_dir"/000[2-5]-mesa-*.patch; do
+        git -C "$source_dir" apply "$patch"
+    done
+fi
+test -z "$(git -C "$source_dir" ls-files --others --exclude-standard)" || { echo 'untracked Mesa gfxstream source files' >&2; exit 1; }
+test "$(git -C "$source_dir" diff HEAD | shasum -a 256 | awk '{print $1}')" = "$expected_diff" || { echo 'Mesa gfxstream source differs from pinned backports' >&2; exit 1; }
 docker build --platform linux/arm64 --tag "$image" --file "$project_dir/tools/venus-guest-builder.Dockerfile" "$project_dir/tools" >"$output_dir/image.log" 2>&1
 mkdir -p "$build_dir"
 docker run --rm --platform linux/arm64 --volume "$source_dir:/src:ro" \
@@ -51,6 +67,7 @@ file "$output_dir/lib/libvulkan_gfxstream.so" | rg 'ARM aarch64|AArch64' >/dev/n
     printf 'schema=1\nrevision=%s\narchitecture=aarch64-linux-gnu\nbuildtype=release\n' "$revision"
     docker image inspect --format 'builder_image_id={{.Id}}' "$image"
     shasum -a 256 "$0" "$project_dir/tools/venus-guest-builder.Dockerfile" "$project_dir/tools/debian-trixie.sources"
+    shasum -a 256 "$patch_dir"/000[2-5]-mesa-*.patch
 } >"$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 lib/libvulkan_gfxstream.so icd.d/gfxstream_icd.json >artifacts.sha256)
 cat "$output_dir/build.lock" "$output_dir/artifacts.sha256"
