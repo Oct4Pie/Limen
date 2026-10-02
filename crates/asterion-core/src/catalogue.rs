@@ -433,7 +433,23 @@ mod tests {
     fn parses_the_shared_user_facing_catalogue() {
         let catalogue = GraphicsCatalogue::from_toml(CATALOGUE).unwrap();
         assert_eq!(catalogue.default_stack, "dxvk-moltenvk");
-        assert_eq!(catalogue.stacks.len(), 9);
+        assert_eq!(catalogue.stacks.len(), 11);
+        for id in ["dxvk-gfxstream-moltenvk", "dxvk-gfxstream-kosmickrisp"] {
+            let stack = catalogue
+                .stacks
+                .iter()
+                .find(|stack| stack.id == id)
+                .unwrap();
+            assert_eq!(stack.transport, "gfxstream");
+            assert!(!stack.launchable);
+            assert!(
+                stack
+                    .unavailable_reason
+                    .as_ref()
+                    .unwrap()
+                    .contains("no Venus fallback")
+            );
+        }
         assert!(catalogue.stacks.iter().any(|stack| {
             stack.id == "wine-vkd3d-kosmickrisp"
                 && stack.translator == ApiTranslator::WineVkd3d

@@ -29,6 +29,7 @@ restart_required = true
 # Host Vulkan lane metadata is owned here rather than repeated in Python.
 # Exact revisions, patch hashes, toolchains, and artifact hashes remain build /
 # runtime-manifest provenance, not user-facing catalogue identity.
+
 [host_vulkan_lanes.moltenvk]
 driver_name = "patched MoltenVK"
 library = "build/runtime/moltenvk/libMoltenVK.dylib"
@@ -765,3 +766,59 @@ backend_features = ["vulkan", "software", "diagnostic"]
 
 [stacks.requirements.minimum_vulkan_limits]
 maxPushConstantsSize = 256
+
+# Stage F bring-up names are discoverable but fail before disk preparation.
+# Native gfxstream capability queries pass; color export and presentation do not.
+[[stacks]]
+id = "dxvk-gfxstream-moltenvk"
+label = "DXVK / gfxstream / MoltenVK"
+description = "Experimental gfxstream transport; native Metal image sharing is unfinished"
+status = "experimental"
+backend = "venus-molten-vk"
+translator = "dxvk"
+translator_label = "Proton ARM64 / ARM64EC DXVK"
+transport = "gfxstream"
+transport_label = "gfxstream"
+host_target = "moltenvk"
+host_driver = "patched MoltenVK"
+graphics_profile = "dxvk-gfxstream-moltenvk"
+host_vulkan_lane = "moltenvk"
+launcher_contract = "proton-graphics-v1"
+launchable = false
+unavailable_reason = "gfxstream color-buffer export and zero-copy Metal presentation gates have not passed; no Venus fallback"
+options = ["drawable-count", "graphics-debug"]
+
+[stacks.requirements]
+api_families = ["d3d11"]
+main_bitness = ["x86", "x86-64"]
+helper_bitness = ["x86", "x86-64"]
+installer_bitness = ["x86", "x86-64"]
+minimum_vulkan_api = "1.3"
+backend_features = ["vulkan"]
+
+[[stacks]]
+id = "dxvk-gfxstream-kosmickrisp"
+label = "DXVK / gfxstream / KosmicKrisp"
+description = "Experimental gfxstream transport; native Metal image sharing is unfinished"
+status = "experimental"
+backend = "venus-kosmickrisp"
+translator = "dxvk"
+translator_label = "Proton ARM64 / ARM64EC DXVK"
+transport = "gfxstream"
+transport_label = "gfxstream"
+host_target = "kosmickrisp"
+host_driver = "KosmicKrisp"
+graphics_profile = "dxvk-gfxstream-kosmickrisp"
+host_vulkan_lane = "kosmickrisp"
+launcher_contract = "proton-graphics-v1"
+launchable = false
+unavailable_reason = "gfxstream color-buffer export and zero-copy Metal presentation gates have not passed; no Venus fallback"
+options = ["drawable-count", "graphics-debug"]
+
+[stacks.requirements]
+api_families = ["d3d11"]
+main_bitness = ["x86", "x86-64"]
+helper_bitness = ["x86", "x86-64"]
+installer_bitness = ["x86", "x86-64"]
+minimum_vulkan_api = "1.3"
+backend_features = ["vulkan"]

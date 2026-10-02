@@ -260,7 +260,13 @@ impl SettingsModel {
         self.catalogue
             .stacks
             .iter()
-            .map(|stack| format!("{} ({:?})", stack.label, stack.status))
+            .map(|stack| {
+                if stack.launchable {
+                    format!("{} ({:?})", stack.label, stack.status)
+                } else {
+                    format!("{} (unavailable)", stack.label)
+                }
+            })
             .collect()
     }
 
@@ -841,6 +847,14 @@ impl SettingsModel {
             .stacks
             .get(index)
             .context("selected graphics stack is no longer in the catalogue")?;
+        anyhow::ensure!(
+            stack.launchable,
+            "{}",
+            stack
+                .unavailable_reason
+                .as_deref()
+                .unwrap_or("graphics stack has no implemented launch path")
+        );
         self.preferences
             .graphics
             .api_stacks
@@ -1243,7 +1257,7 @@ mod tests {
     #[test]
     fn picker_selects_only_catalogue_stacks() {
         let (mut model, _root) = model();
-        assert_eq!(model.graphics_stack_labels().len(), 9);
+        assert_eq!(model.graphics_stack_labels().len(), 11);
         model.select_graphics_stack(4).unwrap();
         assert_eq!(model.selected_graphics_stack().unwrap().id, "dxmt");
         model.select_graphics_stack(7).unwrap();
@@ -1253,6 +1267,12 @@ mod tests {
         );
         assert!(model.selected_drawable_depth_index().is_err());
         assert!(model.select_graphics_stack(9).is_err());
+        assert!(model.select_graphics_stack(10).is_err());
+        assert!(model.select_graphics_stack(11).is_err());
+        assert_eq!(
+            model.selected_graphics_stack().unwrap().id,
+            "wined3d-llvmpipe"
+        );
     }
 
     #[test]

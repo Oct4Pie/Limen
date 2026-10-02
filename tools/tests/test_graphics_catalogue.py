@@ -16,6 +16,16 @@ CATALOGUE = Path(__file__).resolve().parents[2] / "config/graphics-catalogue.tom
 
 
 class GraphicsCatalogueTests(unittest.TestCase):
+    def test_gfxstream_candidates_cannot_be_selected_as_defaults(self):
+        catalogue = MODULE.load_graphics_catalogue(CATALOGUE)
+        self.assertEqual(catalogue.default_backend, "dxvk-moltenvk")
+        for name in ("dxvk-gfxstream-moltenvk", "dxvk-gfxstream-kosmickrisp"):
+            stack = catalogue.backends[name]
+            self.assertEqual(stack.transport_id, "gfxstream")
+            self.assertFalse(stack.launchable)
+            self.assertIn("no Venus fallback", stack.unavailable_reason)
+            self.assertNotIn(name, catalogue.default_api_stacks.values())
+
     def test_shared_catalogue_owns_host_lanes_and_requirements(self):
         catalogue = MODULE.load_graphics_catalogue(CATALOGUE)
         self.assertEqual(set(catalogue.host_vulkan_lanes), {"moltenvk", "kosmickrisp"})
