@@ -288,6 +288,19 @@ fn direct_vmm_arguments(request: &DirectBootRequest) -> Vec<OsString> {
         arguments.push(OsString::from("--audio"));
     }
     push_argument(&mut arguments, "--clipboard", request.clipboard.cli_value());
+    for folder in &request.shared_folders {
+        let mut value = OsString::from(format!("{}=", folder.name));
+        value.push(folder.path.as_os_str());
+        push_argument(
+            &mut arguments,
+            if folder.read_only {
+                "--share-read-only"
+            } else {
+                "--share"
+            },
+            value,
+        );
+    }
     push_argument(&mut arguments, "--command-line", &request.command_line);
     push_argument(
         &mut arguments,
@@ -390,6 +403,7 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         internet: preferences.vm.networking,
         audio: preferences.vm.audio,
         clipboard: preferences.vm.clipboard,
+        shared_folders: preferences.vm.shared_folders.clone(),
         command_line,
         memory_bytes,
         cpus: usize::from(preferences.vm.cpus),
@@ -572,6 +586,58 @@ mod tests {
         assert!(arguments.contains(&OsString::from("--keep-control-session")));
         assert!(arguments.contains(&OsString::from("--clipboard")));
         assert!(arguments.contains(&OsString::from("off")));
+        assert!(!arguments.contains(&OsString::from("--share")));
+    }
+
+    #[test]
+    fn shared_folders_become_vmm_share_arguments_and_must_exist() {
+        let directory = tempdir().unwrap();
+        let games = directory.path().join("Games Folder");
+        std::fs::create_dir(&games).unwrap();
+        let artifacts = RuntimeArtifacts {
+            kernel: directory.path().join("kernel"),
+            initrd: directory.path().join("initrd"),
+            disk: directory.path().join("disk"),
+        };
+        std::fs::write(&artifacts.kernel, b"kernel").unwrap();
+        std::fs::write(&artifacts.initrd, b"initrd").unwrap();
+        std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue.stacks.first().unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.vm.shared_folders = vec![
+            asterion_core::SharedFolder {
+                name: "games".to_owned(),
+                path: games.clone(),
+                read_only: false,
+            },
+            asterion_core::SharedFolder {
+                name: "media".to_owned(),
+                path: directory.path().to_owned(),
+                read_only: true,
+            },
+        ];
+        let request = build_direct_boot_request(&preferences, stack, artifacts.clone()).unwrap();
+        let arguments = direct_vmm_arguments(&request);
+        let mut games_argument = OsString::from("games=");
+        games_argument.push(&games);
+        let share = arguments.iter().position(|a| a == "--share").unwrap();
+        assert_eq!(arguments[share + 1], games_argument);
+        let read_only = arguments
+            .iter()
+            .position(|a| a == "--share-read-only")
+            .unwrap();
+        assert!(
+            arguments[read_only + 1]
+                .to_string_lossy()
+                .starts_with("media=")
+        );
+
+        std::fs::remove_dir(&games).unwrap();
+        let error = build_direct_boot_request(&preferences, stack, artifacts).unwrap_err();
+        assert!(format!("{error:#}").contains("shared folder \"games\""));
     }
 
     #[test]

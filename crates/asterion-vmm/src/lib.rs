@@ -162,6 +162,7 @@ mod tests {
             internet: true,
             audio: true,
             clipboard: asterion_core::ClipboardSharing::Off,
+            shared_folders: Vec::new(),
             command_line: "console=ttyAMA0".to_owned(),
             memory_bytes: 1024 * 1024 * 1024,
             cpus: 4,

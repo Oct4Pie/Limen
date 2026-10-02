@@ -101,6 +101,10 @@ pub struct VmPreferences {
     pub clipboard: ClipboardSharing,
     #[serde(default)]
     pub fex_cache_policy: FexCachePolicy,
+    /// Mac folders passed through to the guest with virtio-fs. The guest
+    /// mounts each one at `/mnt/mac/<name>`; nothing is copied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_folders: Vec<SharedFolder>,
 }
 
 impl Default for VmPreferences {
@@ -113,7 +117,110 @@ impl Default for VmPreferences {
             input: true,
             clipboard: ClipboardSharing::Off,
             fex_cache_policy: FexCachePolicy::Disabled,
+            shared_folders: Vec::new(),
         }
+    }
+}
+
+/// The most folders one VM shares; each one is its own virtio-fs device.
+pub const MAX_SHARED_FOLDERS: usize = 8;
+
+/// One Mac folder shared with the guest.
+///
+/// `name` is the virtio-fs tag and the guest mount directory name, so it is
+/// limited to a portable file-name alphabet and the 36 bytes a tag can hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedFolder {
+    pub name: String,
+    pub path: PathBuf,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+impl SharedFolder {
+    /// The guest directory this folder is mounted at.
+    #[must_use]
+    pub fn guest_path(&self) -> String {
+        format!("/mnt/mac/{}", self.name)
+    }
+
+    /// Derive a valid share name from a folder's file name, falling back to
+    /// `shared` and adding a numeric suffix until it is unique among `taken`.
+    #[must_use]
+    pub fn suggested_name(path: &Path, taken: &[SharedFolder]) -> String {
+        let mut base: String = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default()
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
+                    character
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .trim_start_matches(['.', '-'])
+            .to_owned();
+        base.truncate(28);
+        if base.is_empty() {
+            "shared".clone_into(&mut base);
+        }
+        let in_use = |candidate: &str| {
+            taken
+                .iter()
+                .any(|folder| folder.name.eq_ignore_ascii_case(candidate))
+        };
+        if !in_use(&base) {
+            return base;
+        }
+        // One of the first `taken.len() + 1` suffixes is always free.
+        (2..=taken.len() + 2)
+            .map(|suffix| format!("{base}-{suffix}"))
+            .find(|candidate| !in_use(candidate))
+            .unwrap_or(base)
+    }
+
+    fn validate_name(name: &str) -> Result<(), PreferencesError> {
+        let valid = !name.is_empty()
+            && name.len() <= 36
+            && !name.starts_with('.')
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+        if valid {
+            Ok(())
+        } else {
+            Err(PreferencesError::InvalidSharedFolderName(name.to_owned()))
+        }
+    }
+
+    /// Validate a list of shares independently of whether the folders exist
+    /// right now; a missing folder is reported when a VM starts.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first invalid name, duplicate, relative path, or an
+    /// over-long list.
+    pub fn validate_all(folders: &[SharedFolder]) -> Result<(), PreferencesError> {
+        if folders.len() > MAX_SHARED_FOLDERS {
+            return Err(PreferencesError::TooManySharedFolders(folders.len()));
+        }
+        for (index, folder) in folders.iter().enumerate() {
+            Self::validate_name(&folder.name)?;
+            if !folder.path.is_absolute() {
+                return Err(PreferencesError::RelativeSharedFolder(folder.path.clone()));
+            }
+            if folders[..index]
+                .iter()
+                .any(|earlier| earlier.name.eq_ignore_ascii_case(&folder.name))
+            {
+                return Err(PreferencesError::DuplicateSharedFolder(folder.name.clone()));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -181,7 +288,7 @@ impl VmPreferences {
         if self.memory_mib < 1024 {
             return Err(PreferencesError::InvalidMemory(self.memory_mib));
         }
-        Ok(())
+        SharedFolder::validate_all(&self.shared_folders)
     }
 }
 
@@ -758,6 +865,16 @@ pub enum PreferencesError {
     InvalidCpuCount(u8),
     #[error("guest memory {0} MiB is below the supported 1024 MiB minimum")]
     InvalidMemory(u32),
+    #[error(
+        "shared folder name {0:?} must be 1-36 letters, digits, '-', '_' or '.', not starting with '.'"
+    )]
+    InvalidSharedFolderName(String),
+    #[error("two shared folders are named {0:?}; names must be unique")]
+    DuplicateSharedFolder(String),
+    #[error("{0} shared folders requested; at most 8 are supported")]
+    TooManySharedFolders(usize),
+    #[error("shared folder path must be absolute: {0}")]
+    RelativeSharedFolder(PathBuf),
     #[error("invalid display resolution {width}x{height}")]
     InvalidResolution { width: u16, height: u16 },
     #[error("display refresh rate must be greater than zero")]
@@ -1032,6 +1149,68 @@ fn remove_if_exists(path: &Path) -> Result<(), PreferencesError> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    fn share(name: &str, path: &str) -> SharedFolder {
+        SharedFolder {
+            name: name.to_owned(),
+            path: PathBuf::from(path),
+            read_only: false,
+        }
+    }
+
+    #[test]
+    fn shared_folders_round_trip_and_stay_absent_when_empty() {
+        let mut app = AppPreferences::default();
+        let source = toml::to_string_pretty(&app).unwrap();
+        assert!(!source.contains("shared_folders"));
+        app.vm.shared_folders = vec![SharedFolder {
+            read_only: true,
+            ..share("LimenTestGames", "/Users/limen/LimenTestGames")
+        }];
+        let source = toml::to_string_pretty(&app).unwrap();
+        assert_eq!(AppPreferences::from_toml(&source).unwrap(), app);
+    }
+
+    #[test]
+    fn shared_folders_reject_bad_names_duplicates_and_relative_paths() {
+        for bad in ["", ".hidden", "a/b", "with space", &"x".repeat(37)] {
+            assert!(matches!(
+                SharedFolder::validate_all(&[share(bad, "/tmp")]),
+                Err(PreferencesError::InvalidSharedFolderName(_))
+            ));
+        }
+        assert!(matches!(
+            SharedFolder::validate_all(&[share("games", "/a"), share("Games", "/b")]),
+            Err(PreferencesError::DuplicateSharedFolder(_))
+        ));
+        assert!(matches!(
+            SharedFolder::validate_all(&[share("games", "relative")]),
+            Err(PreferencesError::RelativeSharedFolder(_))
+        ));
+        let many: Vec<_> = (0..=MAX_SHARED_FOLDERS)
+            .map(|index| share(&format!("s{index}"), "/tmp"))
+            .collect();
+        assert!(matches!(
+            SharedFolder::validate_all(&many),
+            Err(PreferencesError::TooManySharedFolders(9))
+        ));
+    }
+
+    #[test]
+    fn suggested_share_names_are_valid_and_unique() {
+        let taken = [share("Downloads", "/a")];
+        assert_eq!(
+            SharedFolder::suggested_name(Path::new("/Users/limen/Downloads"), &taken),
+            "Downloads-2"
+        );
+        assert_eq!(
+            SharedFolder::suggested_name(Path::new("/Users/limen/My Games!"), &taken),
+            "My-Games-"
+        );
+        assert_eq!(SharedFolder::suggested_name(Path::new("/"), &[]), "shared");
+        let name = SharedFolder::suggested_name(Path::new(&format!("/{}", "a".repeat(80))), &[]);
+        assert!(SharedFolder::validate_all(&[share(&name, "/a")]).is_ok());
+    }
 
     #[test]
     fn schema_one_migrates_only_declared_apis_and_keeps_desktop_separate() {

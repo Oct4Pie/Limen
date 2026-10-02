@@ -2,6 +2,7 @@
 mod audio_queue;
 mod block;
 mod console;
+mod fs;
 mod gpu;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 mod gpu_sync;
@@ -15,6 +16,7 @@ mod sound;
 
 pub(crate) use block::BlockDevice;
 pub(crate) use console::ConsoleDevice;
+pub(crate) use fs::FsDevice;
 pub(crate) use gpu::{
     CpuFrame, CursorFrame, CursorPosition, FrameSink, GpuDevice, HostPresentationEvent, MetalFrame,
     MetalFramePath, PresentationPath, PresentationReceipt, PresentationRectangle,

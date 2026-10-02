@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use asterion_core::{ClipboardSharing, DisplayPreferences, ResizePolicy, RetinaScale};
+use asterion_core::{
+    ClipboardSharing, DisplayPreferences, ResizePolicy, RetinaScale, SharedFolder,
+};
 #[cfg(target_os = "macos")]
 use asterion_disk_lease::{DiskAccess, DiskSession};
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -173,6 +175,15 @@ enum Command {
         #[arg(long, default_value = "off", value_parser = ["off", "mac-to-linux", "linux-to-mac", "bidirectional"])]
         clipboard: String,
 
+        /// Share a Mac folder with the guest as NAME=PATH (virtio-fs). The
+        /// guest mounts it at /mnt/mac/NAME. Repeatable.
+        #[arg(long = "share", value_name = "NAME=PATH")]
+        shares: Vec<String>,
+
+        /// Like --share, but the guest cannot change the folder.
+        #[arg(long = "share-read-only", value_name = "NAME=PATH")]
+        read_only_shares: Vec<String>,
+
         /// Ask the guest to power off after reporting capabilities.
         #[arg(long, requires = "control", conflicts_with = "keep_control_session")]
         shutdown_after_probe: bool,
@@ -337,6 +348,8 @@ fn main() -> Result<()> {
             internet,
             audio,
             clipboard,
+            shares,
+            read_only_shares,
             shutdown_after_probe,
             keep_control_session,
             command_line,
@@ -394,6 +407,7 @@ fn main() -> Result<()> {
                 internet,
                 audio,
                 clipboard: parse_clipboard(&clipboard),
+                shared_folders: parse_shares(&shares, &read_only_shares)?,
                 command_line,
                 memory_bytes,
                 cpus,
@@ -457,6 +471,25 @@ fn parse_clipboard(value: &str) -> ClipboardSharing {
         "bidirectional" => ClipboardSharing::Bidirectional,
         _ => ClipboardSharing::Off,
     }
+}
+
+fn parse_shares(shares: &[String], read_only_shares: &[String]) -> Result<Vec<SharedFolder>> {
+    let parse = |value: &String, read_only: bool| {
+        let (name, path) = value
+            .split_once('=')
+            .with_context(|| format!("--share expects NAME=PATH, got {value:?}"))?;
+        Ok(SharedFolder {
+            name: name.to_owned(),
+            path: std::path::absolute(path)
+                .with_context(|| format!("could not resolve shared folder path {path:?}"))?,
+            read_only,
+        })
+    };
+    shares
+        .iter()
+        .map(|value| parse(value, false))
+        .chain(read_only_shares.iter().map(|value| parse(value, true)))
+        .collect()
 }
 
 fn parse_resize_policy(value: &str) -> ResizePolicy {

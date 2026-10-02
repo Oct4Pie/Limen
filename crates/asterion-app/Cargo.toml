@@ -41,16 +41,18 @@ objc2-app-kit = { version = "0.3", features = [
   "NSImage",
   "NSMenu",
   "NSMenuItem",
+  "NSOpenPanel",
+  "NSPanel",
   "NSPopUpButton",
   "NSProgressIndicator",
   "NSResponder",
+  "NSSavePanel",
   "NSTextField",
   "NSToolbar",
   "NSToolbarItem",
   "NSView",
   "NSWindow",
   "NSWorkspace",
-
 ] }
 objc2-foundation = { version = "0.3", features = [
     "NSArray",
@@ -61,6 +63,7 @@ objc2-foundation = { version = "0.3", features = [
     "NSRunLoop",
     "NSString",
     "NSTimer",
+    "NSURL",
     "std",
 ] }
 objc2-core-foundation = "0.3"

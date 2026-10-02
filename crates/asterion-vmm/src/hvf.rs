@@ -32,15 +32,16 @@ use crate::{
     machine::{
         self, DTB_START, DeviceTree, GICD_START, GICR_START, INITRD_START, RAM_START, UART_SIZE,
         UART_START, VIRTIO_BLOCK_SIZE, VIRTIO_BLOCK_SPI_OFFSET, VIRTIO_BLOCK_START,
-        VIRTIO_CONSOLE_SIZE, VIRTIO_CONSOLE_SPI_OFFSET, VIRTIO_CONSOLE_START, VIRTIO_GPU_SIZE,
-        VIRTIO_GPU_SPI_OFFSET, VIRTIO_GPU_START, VIRTIO_INPUT_SIZE, VIRTIO_INPUT_SPI_OFFSETS,
-        VIRTIO_INPUT_STARTS, VIRTIO_NET_SIZE, VIRTIO_NET_SPI_OFFSET, VIRTIO_NET_START,
-        VIRTIO_SOUND_SIZE, VIRTIO_SOUND_SPI_OFFSET, VIRTIO_SOUND_START,
+        VIRTIO_CONSOLE_SIZE, VIRTIO_CONSOLE_SPI_OFFSET, VIRTIO_CONSOLE_START, VIRTIO_FS_SIZE,
+        VIRTIO_FS_SPI_OFFSETS, VIRTIO_FS_STARTS, VIRTIO_GPU_SIZE, VIRTIO_GPU_SPI_OFFSET,
+        VIRTIO_GPU_START, VIRTIO_INPUT_SIZE, VIRTIO_INPUT_SPI_OFFSETS, VIRTIO_INPUT_STARTS,
+        VIRTIO_NET_SIZE, VIRTIO_NET_SPI_OFFSET, VIRTIO_NET_START, VIRTIO_SOUND_SIZE,
+        VIRTIO_SOUND_SPI_OFFSET, VIRTIO_SOUND_START,
     },
     presentation::MetalWindowSink,
     shutdown::ShutdownCoordinator,
     virtio::{
-        BlockDevice, ConsoleDevice, GpuDevice, GuestAddressSpace, HostInputEvent,
+        BlockDevice, ConsoleDevice, FsDevice, GpuDevice, GuestAddressSpace, HostInputEvent,
         HostPresentationEvent, InputDevice, InputKind, NetDevice, SoundDevice,
     },
 };
@@ -283,6 +284,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         has_input_devices: request.input,
         has_network_device: request.network || request.internet,
         has_sound_device: request.audio,
+        shared_folder_count: request.shared_folders.len(),
     })?;
     validate_boot_layout(
         memory_bytes,
@@ -318,6 +320,19 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         request.network.then(NetDevice::deterministic)
     };
     let mut sound = request.audio.then(SoundDevice::host_output);
+    let mut shares = request
+        .shared_folders
+        .iter()
+        .map(|folder| FsDevice::new(&folder.name, &folder.path, folder.read_only))
+        .collect::<Result<Vec<_>>>()?;
+    for folder in &request.shared_folders {
+        eprintln!(
+            "sharing {} with the guest as {}{}",
+            folder.path.display(),
+            folder.guest_path(),
+            if folder.read_only { " (read-only)" } else { "" }
+        );
+    }
     let mut control = DirectControl::new(request.control, request.clipboard);
     if request.control == ControlMode::Enabled {
         install_graceful_stop_signal_handler()?;
@@ -348,6 +363,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         &mut inputs,
         &mut network,
         &mut sound,
+        &mut shares,
         &mut control,
         &mut serial,
         request.display.is_some(),
@@ -1199,6 +1215,7 @@ fn run_vcpus(
     inputs: &mut Option<[InputDevice; 4]>,
     network: &mut Option<NetDevice>,
     sound: &mut Option<SoundDevice>,
+    shares: &mut [FsDevice],
     control: &mut Option<DirectControl>,
     serial: &mut SerialOutput,
     display: bool,
@@ -1515,6 +1532,7 @@ fn run_vcpus(
                                 inputs,
                                 network,
                                 sound,
+                                shares,
                                 serial,
                             )?;
                             let register = mmio_target_register(exception.syndrome)?;
@@ -1942,6 +1960,7 @@ fn handle_mmio_access(
     inputs: &mut Option<[InputDevice; 4]>,
     network: &mut Option<NetDevice>,
     sound: &mut Option<SoundDevice>,
+    shares: &mut [FsDevice],
     serial: &mut SerialOutput,
 ) -> Result<MmioResult> {
     let syndrome = exception.syndrome;
@@ -1964,6 +1983,10 @@ fn handle_mmio_access(
         && network.is_some();
     let is_sound = (VIRTIO_SOUND_START..VIRTIO_SOUND_START + VIRTIO_SOUND_SIZE).contains(&address)
         && sound.is_some();
+    let share_index = VIRTIO_FS_STARTS
+        .iter()
+        .take(shares.len())
+        .position(|start| (*start..*start + VIRTIO_FS_SIZE).contains(&address));
     if !is_uart
         && !is_block
         && !is_console
@@ -1971,6 +1994,7 @@ fn handle_mmio_access(
         && input_index.is_none()
         && !is_network
         && !is_sound
+        && share_index.is_none()
     {
         bail!("unhandled MMIO at {address:#x}, esr={syndrome:#x}");
     }
@@ -2074,6 +2098,20 @@ fn handle_mmio_access(
             read_value = Some(network.read(offset, size)?);
         }
         set_net_irq(network.interrupt_asserted())?;
+    } else if let Some(index) = share_index {
+        let share = &mut shares[index];
+        let offset = address - VIRTIO_FS_STARTS[index];
+        if is_write {
+            share.write(
+                offset,
+                size,
+                write_value.expect("validated MMIO write value"),
+                memory,
+            )?;
+        } else {
+            read_value = Some(share.read(offset, size)?);
+        }
+        set_share_irq(index, share.interrupt_asserted())?;
     } else {
         let sound = sound
             .as_mut()
@@ -2208,6 +2246,18 @@ fn set_sound_irq(asserted: bool) -> Result<()> {
     // node in the generated FDT.
     check("hv_gic_set_spi", unsafe {
         hv_gic_set_spi(GIC_SPI_BASE + VIRTIO_SOUND_SPI_OFFSET, asserted)
+    })
+}
+
+fn set_share_irq(index: usize, asserted: bool) -> Result<()> {
+    const GIC_SPI_BASE: u32 = 32;
+    let offset = *VIRTIO_FS_SPI_OFFSETS
+        .get(index)
+        .context("virtio-fs IRQ index is out of range")?;
+    // SAFETY: The native GIC is active and this SPI matches the indexed
+    // virtio-fs node in the generated FDT.
+    check("hv_gic_set_spi", unsafe {
+        hv_gic_set_spi(GIC_SPI_BASE + offset, asserted)
     })
 }
 

@@ -1,4 +1,4 @@
-use crate::{ClipboardSharing, DisplayPreferences};
+use crate::{ClipboardSharing, DisplayPreferences, SharedFolder};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -34,6 +34,8 @@ pub struct DirectBootRequest {
     pub internet: bool,
     pub audio: bool,
     pub clipboard: ClipboardSharing,
+    /// Mac folders exposed as virtio-fs devices, one per entry.
+    pub shared_folders: Vec<SharedFolder>,
     pub command_line: String,
     pub memory_bytes: u64,
     pub cpus: usize,
@@ -79,6 +81,23 @@ impl DirectBootRequest {
         }
         if let Some(display) = &self.display {
             display.validate()?;
+        }
+        SharedFolder::validate_all(&self.shared_folders)?;
+        for folder in &self.shared_folders {
+            let metadata = std::fs::metadata(&folder.path).with_context(|| {
+                format!(
+                    "shared folder {:?} is not available at {}",
+                    folder.name,
+                    folder.path.display()
+                )
+            })?;
+            if !metadata.is_dir() {
+                bail!(
+                    "shared folder {:?} is not a directory: {}",
+                    folder.name,
+                    folder.path.display()
+                );
+            }
         }
         Ok(())
     }

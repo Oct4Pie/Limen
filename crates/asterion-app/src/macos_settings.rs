@@ -33,11 +33,12 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
     NSApplicationDelegate, NSApplicationPresentationOptions, NSApplicationTerminateReply,
     NSBackingStoreType, NSButton, NSColor, NSEventModifierFlags, NSFont, NSImage, NSMenu,
-    NSMenuItem, NSPopUpButton, NSRunningApplication, NSScreen, NSScrollView, NSTextField,
-    NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier,
-    NSToolbarItem, NSToolbarItemIdentifier, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
-    NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
+    NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSRunningApplication, NSScreen,
+    NSScrollView, NSTextField, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
+    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemIdentifier, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWindowToolbarStyle, NSWorkspace, NSWorkspaceDidWakeNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint,
@@ -61,7 +62,7 @@ const HOME_TOOLBAR_SETTINGS: &str = "asterion.home.settings";
 const HOME_TOOLBAR_POWER: &str = "asterion.home.power";
 
 const SETTINGS_TOOLBAR: &str = "Limen.Settings.Toolbar";
-const SETTINGS_PANES: [(&str, &str, &str); 4] = [
+const SETTINGS_PANES: [(&str, &str, &str); 5] = [
     (
         "asterion.settings.general",
         "General",
@@ -69,6 +70,7 @@ const SETTINGS_PANES: [(&str, &str, &str); 4] = [
     ),
     ("asterion.settings.display", "Display", "display"),
     ("asterion.settings.graphics", "Graphics", "gamecontroller"),
+    ("asterion.settings.sharing", "Sharing", "folder"),
     ("asterion.settings.advanced", "Advanced", "gearshape.2"),
 ];
 
@@ -133,6 +135,9 @@ struct PreferencePickers {
     clipboard: Retained<NSPopUpButton>,
     fex_cache_policy: Retained<NSPopUpButton>,
     graphics_options: Vec<GraphicsOptionPicker>,
+    shared_folders: Retained<NSPopUpButton>,
+    shared_folder_access: Retained<NSPopUpButton>,
+    remove_shared_folder: Retained<NSButton>,
 }
 
 struct GraphicsOptionPicker {
@@ -425,7 +430,7 @@ define_class!(
         ) -> *mut NSToolbarItem {
             if let Some(index) = SETTINGS_PANES.iter().position(|pane| pane.0 == item_identifier.to_string()) {
                 let (_, label, symbol) = SETTINGS_PANES[index];
-                let actions = [sel!(settingsGeneral:), sel!(settingsDisplay:), sel!(settingsGraphics:), sel!(settingsAdvanced:)];
+                let actions = [sel!(settingsGeneral:), sel!(settingsDisplay:), sel!(settingsGraphics:), sel!(settingsSharing:), sel!(settingsAdvanced:)];
                 return Retained::autorelease_return(self.make_home_toolbar_item(item_identifier, label, symbol, label, actions[index]));
             }
             let item = match item_identifier.to_string().as_str() {
@@ -498,8 +503,10 @@ define_class!(
         fn settings_display(&self, _sender: &AnyObject) { self.show_settings_pane(1); }
         #[unsafe(method(settingsGraphics:))]
         fn settings_graphics(&self, _sender: &AnyObject) { self.show_settings_pane(2); }
+        #[unsafe(method(settingsSharing:))]
+        fn settings_sharing(&self, _sender: &AnyObject) { self.show_settings_pane(3); }
         #[unsafe(method(settingsAdvanced:))]
-        fn settings_advanced(&self, _sender: &AnyObject) { self.show_settings_pane(3); }
+        fn settings_advanced(&self, _sender: &AnyObject) { self.show_settings_pane(4); }
         #[unsafe(method(settingsDone:))]
         fn settings_done(&self, _sender: &AnyObject) {
             if let Some(views) = self.ivars().settings_views.get() {
@@ -697,6 +704,47 @@ define_class!(
             if let Some(views) = self.ivars().settings_views.get() {
                 views.message.setStringValue(&NSString::from_str(&message));
             }
+        }
+
+        #[unsafe(method(selectSharedFolder:))]
+        fn select_shared_folder(&self, _sender: &AnyObject) {
+            self.refresh_shared_folders();
+        }
+
+        #[unsafe(method(selectSharedFolderAccess:))]
+        fn select_shared_folder_access(&self, _sender: &AnyObject) {
+            let Some(views) = self.ivars().settings_views.get() else { return };
+            let folder = views.preferences.shared_folders.indexOfSelectedItem();
+            self.change_selected(
+                |views| &views.preferences.shared_folder_access,
+                |model, access| {
+                    let folder = usize::try_from(folder).context("no shared folder is selected")?;
+                    model.select_shared_folder_access(folder, access)
+                },
+            );
+        }
+
+        #[unsafe(method(addSharedFolder:))]
+        fn add_shared_folder(&self, _sender: &AnyObject) {
+            let Some(path) = self.choose_folder() else { return };
+            let mut added = None;
+            self.change(|model| {
+                added = Some(model.add_shared_folder(path)?);
+                Ok(())
+            });
+            if let (Some(index), Some(views)) = (added, self.ivars().settings_views.get()) {
+                Self::select_picker(&views.preferences.shared_folders, index);
+            }
+            self.refresh_shared_folders();
+        }
+
+        #[unsafe(method(removeSharedFolder:))]
+        fn remove_shared_folder(&self, _sender: &AnyObject) {
+            self.change_selected(
+                |views| &views.preferences.shared_folders,
+                SettingsModel::remove_shared_folder,
+            );
+            self.refresh_shared_folders();
         }
 
         #[unsafe(method(selectFexCachePolicy:))]
@@ -2134,6 +2182,56 @@ impl AppDelegate {
                 }
             })
             .collect();
+        let sharing = SettingsForm::new(
+            mtm,
+            frame,
+            456.0,
+            "Sharing",
+            "Mac folders Linux and its games can use directly",
+        );
+        let group = sharing.group(3);
+        let shared_folders = self.bind_settings_choice(
+            &sharing.choice(
+                &group,
+                0,
+                "Shared folders",
+                "Seen in Linux at /mnt/mac and ~/Mac",
+                &["No shared folders"],
+            ),
+            sel!(selectSharedFolder:),
+        );
+        let shared_folder_access = self.bind_settings_choice(
+            &sharing.choice(
+                &group,
+                1,
+                "Access",
+                "For the selected folder",
+                &SettingsModel::shared_folder_access_labels(),
+            ),
+            sel!(selectSharedFolderAccess:),
+        );
+        let buttons = sharing.buttons(
+            &group,
+            2,
+            "Manage",
+            "Up to 8 folders",
+            &["Add Folder…", "Remove"],
+        );
+        // SAFETY: AppDelegate outlives the Settings buttons, and both
+        // selectors are single-sender actions defined above.
+        unsafe {
+            buttons[0].setTarget(Some(self));
+            buttons[0].setAction(Some(sel!(addSharedFolder:)));
+            buttons[1].setTarget(Some(self));
+            buttons[1].setAction(Some(sel!(removeSharedFolder:)));
+        }
+        let remove_shared_folder = buttons[1].clone();
+        sharing.note(
+            "Files stay on your Mac and are used in place, so nothing is copied into the \
+             Linux disk. Changes apply the next time you start Limen. Read only keeps Linux \
+             and games from changing a folder.",
+            56.0,
+        );
         let advanced = SettingsForm::new(mtm, frame, 456.0, "Advanced", "Diagnostics");
         let group = advanced.group(2);
         let fex_cache_policy = self.bind_settings_choice(
@@ -2166,6 +2264,7 @@ impl AppDelegate {
             general.view,
             display_form.view,
             graphics_form.view,
+            sharing.view,
             advanced.view,
         ];
         for (index, pane) in panes.iter().enumerate() {
@@ -2208,6 +2307,9 @@ impl AppDelegate {
             clipboard,
             fex_cache_policy,
             graphics_options,
+            shared_folders,
+            shared_folder_access,
+            remove_shared_folder,
         };
         let views = self.ivars().settings_views.get_or_init(|| SettingsViews {
             window,
@@ -2221,7 +2323,62 @@ impl AppDelegate {
             message,
         });
         self.show_settings_pane(0);
+        self.refresh_shared_folders();
         views
+    }
+
+    /// Ask for a folder to share. Returns None when the player cancels.
+    fn choose_folder(&self) -> Option<PathBuf> {
+        let mtm = MainThreadMarker::from(self);
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseDirectories(true);
+        panel.setCanChooseFiles(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setCanCreateDirectories(true);
+        panel.setPrompt(Some(&NSString::from_str("Share")));
+        panel.setMessage(Some(&NSString::from_str(
+            "Choose a folder to share with Linux. Its files stay on your Mac.",
+        )));
+        if panel.runModal() != NSModalResponseOK {
+            return None;
+        }
+        let url = panel.URLs().firstObject()?;
+        url.path().map(|path| PathBuf::from(path.to_string()))
+    }
+
+    /// Rebuild the folder list and the selected folder's access choice.
+    fn refresh_shared_folders(&self) {
+        let Some(views) = self.ivars().settings_views.get() else {
+            return;
+        };
+        let model = self.ivars().model.borrow();
+        let Some(model) = model.as_ref() else { return };
+        let pickers = &views.preferences;
+        let labels = model.shared_folder_labels();
+        let count = model.preferences().vm.shared_folders.len();
+        let selected = usize::try_from(pickers.shared_folders.indexOfSelectedItem())
+            .unwrap_or(0)
+            .min(count.saturating_sub(1));
+        let current: Vec<String> = (0..pickers.shared_folders.numberOfItems())
+            .map(|index| pickers.shared_folders.itemTitleAtIndex(index))
+            .map(|title| title.to_string())
+            .collect();
+        if current != labels {
+            pickers.shared_folders.removeAllItems();
+            for label in &labels {
+                pickers
+                    .shared_folders
+                    .addItemWithTitle(&NSString::from_str(label));
+            }
+        }
+        Self::select_picker(&pickers.shared_folders, selected);
+        pickers.shared_folders.setEnabled(count > 0);
+        pickers.shared_folder_access.setEnabled(count > 0);
+        pickers.remove_shared_folder.setEnabled(count > 0);
+        Self::select_picker(
+            &pickers.shared_folder_access,
+            model.shared_folder_access_index(selected),
+        );
     }
 
     fn bind_settings_choice(
@@ -2596,6 +2753,7 @@ impl AppDelegate {
                         }
                     }
                 }
+                self.refresh_shared_folders();
                 // Lifecycle polling must not replace the Settings save notice.
                 // The preferences action owns this footer; live status stays in Home.
             }

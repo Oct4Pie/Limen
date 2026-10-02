@@ -3,8 +3,8 @@
 
 use objc2::{MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBorderType, NSBox, NSBoxType, NSColor, NSFont, NSPopUpButton,
-    NSScrollView, NSTextField, NSTitlePosition, NSView,
+    NSAutoresizingMaskOptions, NSBezelStyle, NSBorderType, NSBox, NSBoxType, NSButton, NSColor,
+    NSFont, NSPopUpButton, NSScrollView, NSTextField, NSTitlePosition, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use std::cell::Cell;
@@ -110,6 +110,58 @@ impl SettingsForm {
         detail: &str,
         values: &[impl AsRef<str>],
     ) -> ChoiceRow {
+        let (top, detail) = self.row(group, index, label, detail);
+        let picker = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(self.mtm),
+            NSRect::new(NSPoint::new(216.0, top - 45.0), NSSize::new(360.0, 28.0)),
+            false,
+        );
+        picker.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        picker.setToolTip(Some(&objc2_foundation::NSString::from_str(label)));
+        for value in values {
+            picker.addItemWithTitle(&objc2_foundation::NSString::from_str(value.as_ref()));
+        }
+        group.addSubview(&picker);
+        ChoiceRow { picker, detail }
+    }
+
+    /// A row of push buttons in the control column, left to right. The
+    /// caller sets each button's target and action.
+    pub fn buttons(
+        &self,
+        group: &NSView,
+        index: u32,
+        label: &str,
+        detail: &str,
+        titles: &[&str],
+    ) -> Vec<Retained<NSButton>> {
+        let (top, _) = self.row(group, index, label, detail);
+        let mut x = 216.0;
+        titles
+            .iter()
+            .map(|title| {
+                let button = NSButton::initWithFrame(
+                    NSButton::alloc(self.mtm),
+                    NSRect::new(NSPoint::new(x, top - 46.0), NSSize::new(130.0, 30.0)),
+                );
+                button.setTitle(&objc2_foundation::NSString::from_str(title));
+                button.setBezelStyle(NSBezelStyle::Push);
+                button.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+                group.addSubview(&button);
+                x += 138.0;
+                button
+            })
+            .collect()
+    }
+
+    /// Draw a row's label, detail and separator; return its top edge.
+    fn row(
+        &self,
+        group: &NSView,
+        index: u32,
+        label: &str,
+        detail: &str,
+    ) -> (f64, Retained<NSTextField>) {
         let top = group.bounds().size.height - f64::from(index) * ROW_HEIGHT;
         self.text(
             group,
@@ -125,17 +177,6 @@ impl SettingsForm {
             10.5,
             true,
         );
-        let picker = NSPopUpButton::initWithFrame_pullsDown(
-            NSPopUpButton::alloc(self.mtm),
-            NSRect::new(NSPoint::new(216.0, top - 45.0), NSSize::new(360.0, 28.0)),
-            false,
-        );
-        picker.setFont(Some(&NSFont::systemFontOfSize(12.0)));
-        picker.setToolTip(Some(&objc2_foundation::NSString::from_str(label)));
-        for value in values {
-            picker.addItemWithTitle(&objc2_foundation::NSString::from_str(value.as_ref()));
-        }
-        group.addSubview(&picker);
         if index > 0 {
             let line = NSBox::initWithFrame(
                 NSBox::alloc(self.mtm),
@@ -144,7 +185,7 @@ impl SettingsForm {
             line.setBoxType(NSBoxType::Separator);
             group.addSubview(&line);
         }
-        ChoiceRow { picker, detail }
+        (top, detail)
     }
 
     pub fn note(&self, text: &str, height: f64) -> Retained<NSTextField> {

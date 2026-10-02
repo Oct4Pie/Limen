@@ -81,6 +81,10 @@ $config --enable SND
 $config --enable SND_PCM
 $config --enable SND_VIRTIO
 $config --enable EXT4_FS
+# Shared Mac folders: FUSE over virtio-fs, built in because the guest loads
+# no modules.
+$config --enable FUSE_FS
+$config --enable VIRTIO_FS
 $config --enable DRM
 $config --enable DRM_VIRTIO_GPU
 $config --enable DRM_FBDEV_EMULATION

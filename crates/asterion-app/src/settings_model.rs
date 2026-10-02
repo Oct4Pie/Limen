@@ -187,13 +187,14 @@ impl SettingsModel {
     pub fn vm_summary(&self) -> String {
         let vm = &self.preferences.vm;
         format!(
-            "{} vCPU · {} MiB RAM · network {} · audio {} · input {} · clipboard {} · FEX cache {}",
+            "{} vCPU · {} MiB RAM · network {} · audio {} · input {} · clipboard {} · shared folders {} · FEX cache {}",
             vm.cpus,
             vm.memory_mib,
             if vm.networking { "on" } else { "off" },
             if vm.audio { "on" } else { "off" },
             if vm.input { "on" } else { "off" },
             Self::clipboard_labels()[self.selected_clipboard_index()],
+            vm.shared_folders.len(),
             vm.fex_cache_policy.kernel_value(),
         )
     }
@@ -572,6 +573,107 @@ impl SettingsModel {
         Ok(())
     }
 
+    /// One line per shared folder for the Sharing picker.
+    #[must_use]
+    pub fn shared_folder_labels(&self) -> Vec<String> {
+        let folders = &self.preferences.vm.shared_folders;
+        if folders.is_empty() {
+            return vec!["No shared folders".to_owned()];
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        folders
+            .iter()
+            .map(|folder| {
+                let path = home
+                    .as_deref()
+                    .and_then(|home| folder.path.strip_prefix(home).ok())
+                    .map_or_else(
+                        || folder.path.display().to_string(),
+                        |relative| format!("~/{}", relative.display()),
+                    );
+                format!(
+                    "{} — {path}{}",
+                    folder.guest_path(),
+                    if folder.read_only { " (read only)" } else { "" }
+                )
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn shared_folder_access_labels() -> [&'static str; 2] {
+        ["Read and write", "Read only"]
+    }
+
+    #[must_use]
+    pub fn shared_folder_access_index(&self, folder: usize) -> usize {
+        self.preferences
+            .vm
+            .shared_folders
+            .get(folder)
+            .map_or(0, |folder| usize::from(folder.read_only))
+    }
+
+    /// Share another Mac folder, named after the folder itself.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a relative path, a folder that is already shared, or a list
+    /// that is already full.
+    pub fn add_shared_folder(&mut self, path: PathBuf) -> Result<usize> {
+        let folders = &self.preferences.vm.shared_folders;
+        if let Some(existing) = folders.iter().find(|folder| folder.path == path) {
+            bail!(
+                "{} is already shared as {}",
+                path.display(),
+                existing.guest_path()
+            );
+        }
+        if folders.len() >= asterion_core::MAX_SHARED_FOLDERS {
+            bail!(
+                "Limen shares at most {} folders",
+                asterion_core::MAX_SHARED_FOLDERS
+            );
+        }
+        let folder = asterion_core::SharedFolder {
+            name: asterion_core::SharedFolder::suggested_name(&path, folders),
+            path,
+            read_only: false,
+        };
+        let mut candidate = folders.clone();
+        candidate.push(folder);
+        asterion_core::SharedFolder::validate_all(&candidate)?;
+        self.preferences.vm.shared_folders = candidate;
+        Ok(self.preferences.vm.shared_folders.len() - 1)
+    }
+
+    /// # Errors
+    /// Rejects a stale picker index.
+    pub fn remove_shared_folder(&mut self, index: usize) -> Result<()> {
+        if index >= self.preferences.vm.shared_folders.len() {
+            bail!("that shared folder is no longer in the list");
+        }
+        self.preferences.vm.shared_folders.remove(index);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Rejects a stale folder or access index.
+    pub fn select_shared_folder_access(&mut self, folder: usize, access: usize) -> Result<()> {
+        let folder = self
+            .preferences
+            .vm
+            .shared_folders
+            .get_mut(folder)
+            .context("that shared folder is no longer in the list")?;
+        folder.read_only = match access {
+            0 => false,
+            1 => true,
+            _ => bail!("selected access is no longer available"),
+        };
+        Ok(())
+    }
+
     /// Select which way plain text may cross the host/guest clipboard.
     ///
     /// # Errors
@@ -944,6 +1046,43 @@ mod tests {
         let root = directory.keep();
         let model = SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
         (model, root)
+    }
+
+    #[test]
+    fn shared_folders_add_name_toggle_remove_and_persist() {
+        let (mut model, root) = model();
+        assert_eq!(model.shared_folder_labels(), ["No shared folders"]);
+        let games = PathBuf::from("/Volumes/Games/LimenTestGames");
+        assert_eq!(model.add_shared_folder(games.clone()).unwrap(), 0);
+        assert!(
+            model.add_shared_folder(games.clone()).is_err(),
+            "duplicate path"
+        );
+        let other = PathBuf::from("/Volumes/Other/LimenTestGames");
+        assert_eq!(model.add_shared_folder(other).unwrap(), 1);
+        assert!(model.add_shared_folder(PathBuf::from("relative")).is_err());
+        model.select_shared_folder_access(1, 1).unwrap();
+        assert_eq!(model.shared_folder_access_index(1), 1);
+        assert_eq!(
+            model.shared_folder_labels(),
+            [
+                "/mnt/mac/LimenTestGames — /Volumes/Games/LimenTestGames",
+                "/mnt/mac/LimenTestGames-2 — /Volumes/Other/LimenTestGames (read only)",
+            ]
+        );
+        model.save().unwrap();
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(
+            reopened.preferences().vm.shared_folders,
+            model.preferences().vm.shared_folders
+        );
+        model.remove_shared_folder(0).unwrap();
+        assert_eq!(
+            model.preferences().vm.shared_folders[0].name,
+            "LimenTestGames-2"
+        );
+        assert!(model.remove_shared_folder(5).is_err());
+        assert!(model.select_shared_folder_access(0, 2).is_err());
     }
 
     #[test]
