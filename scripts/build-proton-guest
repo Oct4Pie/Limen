@@ -24,6 +24,10 @@ dxvk_clear_patch="$project_dir/patches/proton/0002-dxvk-flush-shared-deferred-cl
 dxvk_clear_patch_sha256=$(shasum -a 256 "$dxvk_clear_patch" | awk '{print $1}')
 fex_tso_patch="$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
 fex_tso_patch_sha256=$(shasum -a 256 "$fex_tso_patch" | awk '{print $1}')
+wine_vao_patch="$project_dir/patches/proton/0004-wine-core-gamma-blit-vao.patch"
+wine_vao_patch_sha256=$(shasum -a 256 "$wine_vao_patch" | awk '{print $1}')
+dxvk_query_patch="$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch"
+dxvk_query_patch_sha256=$(shasum -a 256 "$dxvk_query_patch" | awk '{print $1}')
 
 for command in curl docker git gmake patch rsync file shasum tar; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -83,6 +87,9 @@ fi
 if git -C "$source_dir/FEX" apply --reverse --check "$fex_tso_patch" 2>/dev/null; then
     git -C "$source_dir/FEX" apply --reverse "$fex_tso_patch"
 fi
+if git -C "$source_dir/wine" apply --reverse --check "$wine_vao_patch" 2>/dev/null; then
+    git -C "$source_dir/wine" apply --reverse "$wine_vao_patch"
+fi
 # Proton's ARM64 makefile embeds FEX's `git describe` output. A shallow FEX
 # checkout has the right source commit but not the tag objects required to
 # produce that version string. Fetch only FEX's history/tags and explicitly
@@ -138,6 +145,8 @@ runtime_lock_matches() {
         grep -Fqx "wine_mono_sha256=$wine_mono_sha256" "$lock" &&
         grep -Fqx "offline_patch_sha256=$offline_patch_sha256" "$lock" &&
         grep -Fqx "dxvk_shared_clear_patch_sha256=$dxvk_clear_patch_sha256" "$lock" &&
+        grep -Fqx "wine_core_gamma_vao_patch_sha256=$wine_vao_patch_sha256" "$lock" &&
+        grep -Fqx "dxvk_query_feature_patch_sha256=$dxvk_query_patch_sha256" "$lock" &&
         grep -Fqx 'dxvk_shared_clear_abis=arm64ec,i386' "$lock"
 }
 
@@ -157,7 +166,11 @@ ensure_pinned_container_image "$sdk_image"
 
 expected_inputs=$(mktemp /tmp/asterion-proton-inputs.XXXXXX)
 fex_tso_patch_applied=0
+wine_vao_patch_applied=0
 cleanup() {
+    if test "$wine_vao_patch_applied" = 1; then
+        git -C "$source_dir/wine" apply --reverse "$wine_vao_patch" || true
+    fi
     if test "$fex_tso_patch_applied" = 1; then
         git -C "$source_dir/FEX" apply --reverse "$fex_tso_patch" || true
     fi
@@ -168,6 +181,11 @@ trap cleanup EXIT HUP INT TERM
 git -C "$source_dir/FEX" apply --check "$fex_tso_patch"
 git -C "$source_dir/FEX" apply "$fex_tso_patch"
 fex_tso_patch_applied=1
+if test "$fex_only" = 0; then
+    git -C "$source_dir/wine" apply --check "$wine_vao_patch"
+    git -C "$source_dir/wine" apply "$wine_vao_patch"
+    wine_vao_patch_applied=1
+fi
 {
     printf 'project_dir=%s\n' "$project_dir"
     printf 'proton_revision=%s\n' "$revision"
@@ -372,6 +390,11 @@ if patch --batch --forward --dry-run -d "$dxvk_source" -p1 < "$dxvk_clear_patch"
 else
     patch --batch --reverse --dry-run -d "$dxvk_source" -p1 < "$dxvk_clear_patch" >/dev/null
 fi
+if patch --batch --forward --dry-run -d "$dxvk_source" -p1 < "$dxvk_query_patch" >/dev/null 2>&1; then
+    patch --batch --forward -d "$dxvk_source" -p1 < "$dxvk_query_patch"
+else
+    patch --batch --reverse --dry-run -d "$dxvk_source" -p1 < "$dxvk_query_patch" >/dev/null
+fi
 for dxvk_abi in arm64ec i386; do
     case "$dxvk_abi" in
         arm64ec) dxvk_install_arch=aarch64-windows ;;
@@ -467,6 +490,8 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
     printf 'offline_patch_sha256=%s\n' "$offline_patch_sha256"
     printf 'dxvk_shared_clear_patch_sha256=%s\n' "$dxvk_clear_patch_sha256"
+    printf 'wine_core_gamma_vao_patch_sha256=%s\n' "$wine_vao_patch_sha256"
+    printf 'dxvk_query_feature_patch_sha256=%s\n' "$dxvk_query_patch_sha256"
     printf 'dxvk_shared_clear_abis=arm64ec,i386\n'
     printf 'wine=%s\n' "$wine_description"
     printf 'wineserver=%s\n' "$wineserver_description"
@@ -489,6 +514,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
         "$output_dir/files/bin-arm64/wine" \
         "$output_dir/files/bin-arm64/wineserver" \
         "$output_dir/files/lib/wine/aarch64-unix/ntdll.so" \
+        "$output_dir/files/lib/wine/aarch64-unix/win32u.so" \
         "$output_dir/files/lib/wine/aarch64-windows/ntdll.dll" \
         "$output_dir/files/lib/wine/aarch64-unix/libarm64ecfex.so" \
         "$output_dir/files/lib/wine/aarch64-unix/libwow64fex.so" \
