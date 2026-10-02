@@ -60,6 +60,9 @@ patch30_sha256=cbc371bd14482bd2444e3caa075077c56c7b103d40fd27d51396310ea5eb4dd2
 patch31="$project_dir/patches/kosmickrisp/0031-pad-dual-source-blend-color.patch"
 patch31_name=0031-pad-dual-source-blend-color.patch
 patch31_sha256=841b90b3ca166aa83da1ca7349a9b534ccfd7ddb0d3711a33db32126833a95a9
+patch32="$project_dir/patches/kosmickrisp/0032-batch-pipeline-statistics.patch"
+patch32_name=0032-batch-pipeline-statistics.patch
+patch32_sha256=3569d3af986f90b3cd517cccedf905e4e9b5fcc33e3b7ffd56d7693786176812
 expected_changed_files='src/compiler/nir/nir_lower_blend.c
 src/kosmickrisp/bridge/mtl_command_queue.h
 src/kosmickrisp/bridge/mtl_command_queue.m
@@ -149,7 +152,7 @@ checkout() {
 "$project_dir/scripts/build-vulkan-loader-host"
 "$project_dir/scripts/build-kosmickrisp-toolchain"
 checkout "$source_dir" https://gitlab.freedesktop.org/mesa/mesa.git "$mesa_revision"
-for patch_record in "$patch1|$patch1_sha256" "$patch20|$patch20_sha256" "$patch21|$patch21_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256" "$patch12|$patch12_sha256" "$patch13|$patch13_sha256" "$patch14|$patch14_sha256" "$patch15|$patch15_sha256" "$patch16|$patch16_sha256" "$patch30|$patch30_sha256" "$patch31|$patch31_sha256"; do
+for patch_record in "$patch1|$patch1_sha256" "$patch20|$patch20_sha256" "$patch21|$patch21_sha256" "$patch3|$patch3_sha256" "$patch4|$patch4_sha256" "$patch5|$patch5_sha256" "$patch6|$patch6_sha256" "$patch7|$patch7_sha256" "$patch8|$patch8_sha256" "$patch10|$patch10_sha256" "$patch11|$patch11_sha256" "$patch12|$patch12_sha256" "$patch13|$patch13_sha256" "$patch14|$patch14_sha256" "$patch15|$patch15_sha256" "$patch16|$patch16_sha256" "$patch30|$patch30_sha256" "$patch31|$patch31_sha256" "$patch32|$patch32_sha256"; do
     patch_path=${patch_record%%|*}
     expected_sha256=${patch_record#*|}
     test -f "$patch_path" || { printf '%s\n' "missing KosmicKrisp patch: $patch_path" >&2; exit 1; }
@@ -180,7 +183,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 git -C "$source_dir" worktree add --detach "$build_source_dir" "$mesa_revision" >/dev/null
-for patch_path in "$patch1" "$patch20" "$patch21" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10" "$patch11" "$patch12" "$patch13" "$patch14" "$patch15" "$patch16" "$patch30" "$patch31"; do
+for patch_path in "$patch1" "$patch20" "$patch21" "$patch3" "$patch4" "$patch5" "$patch6" "$patch7" "$patch8" "$patch10" "$patch11" "$patch12" "$patch13" "$patch14" "$patch15" "$patch16" "$patch30" "$patch31" "$patch32"; do
     git -C "$build_source_dir" apply --check "$patch_path"
     git -C "$build_source_dir" apply "$patch_path"
 done
@@ -276,7 +279,7 @@ codesign --verify --strict "$final_driver"
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'meson_buildtype=%s\n' "$build_type"
-    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch20_name" "$patch21_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch14_name" "$patch15_name" "$patch16_name" "$patch30_name" "$patch31_name"
+    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch20_name" "$patch21_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch14_name" "$patch15_name" "$patch16_name" "$patch30_name" "$patch31_name" "$patch32_name"
     printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"
     printf 'kosmickrisp_legacy_metal_export_patch_sha256=%s\n' "$patch20_sha256"
     printf 'kosmickrisp_host_pointer_device_local_patch_sha256=%s\n' "$patch21_sha256"
@@ -295,6 +298,7 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_sparse_texel_buffers_patch_sha256=%s\n' "$patch16_sha256"
     printf 'kosmickrisp_host_transfer_device_local_images_patch_sha256=%s\n' "$patch30_sha256"
     printf 'kosmickrisp_pad_dual_source_blend_color_patch_sha256=%s\n' "$patch31_sha256"
+    printf 'kosmickrisp_batch_pipeline_statistics_patch_sha256=%s\n' "$patch32_sha256"
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
     printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a
