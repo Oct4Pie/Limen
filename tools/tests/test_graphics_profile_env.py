@@ -32,6 +32,30 @@ printf 'WINEDLLOVERRIDES=%s\n' "${{WINEDLLOVERRIDES-}}"
 
 
 class GraphicsProfileEnvironmentTests(unittest.TestCase):
+    def test_native_opengl_proof_does_not_require_direct3d_libraries(self):
+        source = (ROOT / "guest/runtime/asterion-runtime-init").read_text()
+        start = source.index('    if test "$status" = 0 && {')
+        end = source.index('    if test "$status" = 0 && test "$d3d12_candidate" = 1;', start)
+        script = 'status=0; graphics_profile=wined3d-zink-kosmickrisp; workload_api=$1; proton_log=$2\n'
+        script += source[start:end] + '\nexit "$status"\n'
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "proton.log"
+            for api, dlls, expected in (
+                ("opengl", ("opengl32",), 0),
+                ("opengl", ("d3d11", "wined3d", "dxgi"), 125),
+                ("d3d11", ("opengl32",), 125),
+                ("d3d11", ("d3d11", "wined3d", "dxgi"), 0),
+            ):
+                for prefix_dir in ("system32", "syswow64"):
+                    with self.subTest(api=api, dlls=dlls, prefix_dir=prefix_dir):
+                        log.write_text('\n'.join(
+                            f'0024:trace:loaddll:build_module Loaded L"C:\\\\windows\\\\{prefix_dir}\\\\{dll}.dll" at 12340000: builtin'
+                            for dll in dlls
+                        ))
+                        result = subprocess.run(("/bin/sh", "-c", script, "proof", api, str(log)),
+                                                capture_output=True, text=True, check=False)
+                        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
     def test_candidate_observation_accepts_wine_paths_and_requires_native_pairing(self):
         source = (ROOT / "guest/runtime/asterion-runtime-init").read_text()
         start = source.index('    if test "$status" = 0 && test "$d3d12_candidate" = 1; then')
