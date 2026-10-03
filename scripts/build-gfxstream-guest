@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
-source_dir=${ASTERION_GFXSTREAM_GUEST_SOURCE_DIR:-"$project_dir/build/upstream/mesa-gfxstream-guest"}
-build_dir=${ASTERION_GFXSTREAM_GUEST_BUILD_DIR:-"$project_dir/build/build/gfxstream-guest"}
+revision=4f554dafa8dcd81048916f1382f561ed134db8ec
+source_dir=${ASTERION_GFXSTREAM_GUEST_SOURCE_DIR:-"$project_dir/build/upstream/mesa-gfxstream-guest-${revision}"}
+build_dir=${ASTERION_GFXSTREAM_GUEST_BUILD_DIR:-"$project_dir/build/build/gfxstream-guest-${revision}"}
 output_dir=${ASTERION_GFXSTREAM_GUEST_OUTPUT_DIR:-"$project_dir/build/runtime/gfxstream-guest"}
 patch_dir="$project_dir/patches/gfxstream"
-expected_diff=239ba8e975c11c9409ce1a7089b13b4420b370790265e4d77442e2b25aedf5bc
+expected_diff=a004452b0f61e6187936e30dd32fd0d132fcd5daf6463ffec637c4d1d151a114
 image=asterion-gfxstream-builder:debian-trixie-arm64
 jobs=${ASTERION_BUILD_JOBS:-4}
 case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be positive' >&2; exit 2;; esac
@@ -23,19 +23,10 @@ test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || { echo 'Mesa gfxs
 while read -r expected filename; do
     test "$(shasum -a 256 "$patch_dir/$filename" | awk '{print $1}')" = "$expected" || { echo 'Mesa gfxstream patch hash mismatch' >&2; exit 1; }
 done <<'PATCHES'
-bc69f919b6213edd292d941b47460179e9cadc4367354eae5c408c3b4094f13c 0002-mesa-44855.patch
-06532a78e0bc746b82b71d67762a5d9ec6edb69182767cd6e8a8a0de9298ca0b 0003-mesa-44856.patch
-40ae1c3688eed2de53e5ea1f78c70bd13a2460f5bcc1939df94e455dd11c920e 0004-mesa-44853.patch
-d122439a8759f94abdd97a925fcb531df05258291f40d0c5cca1ad5951cf27e8 0005-mesa-44854.patch
-c20ccbe8f8168868deb3790e6cfdb8b70edac105bf72eacd9228264c2be1f758 0007-mesa-cross-device-capability.patch
+5b8df529473cb5c0645b9bd59c3ca5439b96c0140cee669ee7f034b87b75c524 0008-mesa-cross-device-rebase.patch
 PATCHES
 if test -z "$(git -C "$source_dir" status --porcelain)"; then
-    for patch in "$patch_dir"/000[2-5]-mesa-*.patch "$patch_dir"/0007-mesa-*.patch; do
-        git -C "$source_dir" apply "$patch"
-    done
-fi
-if test "$(git -C "$source_dir" diff HEAD | shasum -a 256 | awk '{print $1}')" = cb50b47f591c96611b4b194c55731eeab9a5c6ea9d9c200c05d9169c68c237ac; then
-    git -C "$source_dir" apply "$patch_dir/0007-mesa-cross-device-capability.patch"
+    git -C "$source_dir" apply "$patch_dir/0008-mesa-cross-device-rebase.patch"
 fi
 test -z "$(git -C "$source_dir" ls-files --others --exclude-standard)" || { echo 'untracked Mesa gfxstream source files' >&2; exit 1; }
 test "$(git -C "$source_dir" diff HEAD | shasum -a 256 | awk '{print $1}')" = "$expected_diff" || { echo 'Mesa gfxstream source differs from pinned backports' >&2; exit 1; }
@@ -71,7 +62,7 @@ file "$output_dir/lib/libvulkan_gfxstream.so" | rg 'ARM aarch64|AArch64' >/dev/n
     printf 'schema=1\nrevision=%s\narchitecture=aarch64-linux-gnu\nbuildtype=release\n' "$revision"
     docker image inspect --format 'builder_image_id={{.Id}}' "$image"
     shasum -a 256 "$0" "$project_dir/tools/venus-guest-builder.Dockerfile" "$project_dir/tools/debian-trixie.sources"
-    shasum -a 256 "$patch_dir"/000[2-5]-mesa-*.patch "$patch_dir"/0007-mesa-*.patch
+    shasum -a 256 "$patch_dir/0008-mesa-cross-device-rebase.patch"
 } >"$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 lib/libvulkan_gfxstream.so icd.d/gfxstream_icd.json >artifacts.sha256)
 cat "$output_dir/build.lock" "$output_dir/artifacts.sha256"
