@@ -2,7 +2,9 @@
 set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-revision=5c7c013f7d7beae997b6bb7ce9ec2fec0045ff33
+revision=07ee40efb0e7037a9a9b7fe59071e7c4997e7cbe
+patch="$project_dir/patches/gfxstream/0006-macos-shared-color-memory.patch"
+patch_sha256=486e9fd034ca1bca5ce4005878410c453ff5a2164397bd4d4b917feb1c0d71a0
 source_dir=${ASTERION_GFXSTREAM_SOURCE_DIR:-"$project_dir/build/upstream/gfxstream-host"}
 build_dir="$project_dir/build/build/gfxstream-host"
 output_dir="$project_dir/build/runtime/gfxstream"
@@ -22,7 +24,13 @@ if test ! -d "$source_dir/.git"; then
     git -C "$source_dir" -c advice.detachedHead=false checkout --detach FETCH_HEAD
 fi
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || { echo 'gfxstream source revision mismatch' >&2; exit 1; }
-test -z "$(git -C "$source_dir" status --porcelain)" || { echo 'gfxstream source has local changes' >&2; exit 1; }
+test "$(shasum -a 256 "$patch" | awk '{print $1}')" = "$patch_sha256" || { echo 'gfxstream sharing patch checksum mismatch' >&2; exit 1; }
+if test -z "$(git -C "$source_dir" status --porcelain)"; then
+    git -C "$source_dir" apply "$patch"
+fi
+git -C "$source_dir" apply --reverse --check "$patch"
+test "$(git -C "$source_dir" diff | shasum -a 256 | awk '{print $1}')" = 50f470eec8be9404f7bf5a2322bfc2a5f50fc56209da175481482c1c3f22903c || { echo 'gfxstream source differs from pinned patch tree' >&2; exit 1; }
+test -z "$(git -C "$source_dir" ls-files --others --exclude-standard)" || { echo 'gfxstream source has unrecorded files' >&2; exit 1; }
 export PATH="$project_dir/build/tools/meson/bin:$PATH"
 # Vulkan-only currently references the absent gles_compat.h. Compile both
 # decoder families, but the transport initializes with USE_VK only. Composer
@@ -49,6 +57,8 @@ otool -L "$library" >"$output_dir/linked-libraries.txt"
     xcrun clang --version
     ninja --version
     shasum -a 256 "$0"
+    shasum -a 256 "$patch"
+    git -C "$source_dir" diff | shasum -a 256
 } >"$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 lib/libgfxstream_backend.0.dylib >artifacts.sha256)
 cat "$output_dir/build.lock" "$output_dir/artifacts.sha256"

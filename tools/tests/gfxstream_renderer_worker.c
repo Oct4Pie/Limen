@@ -43,6 +43,30 @@ int main(void) {
     result = virgl_renderer_submit_cmd(asg_create, 7, 2);
     printf("asg-create=%d\n", result);
     if (result) return 6;
+    uint32_t color_create[] = {0xa003, 2, 1, 2 | (1u << 22), 16, 16, 1, 1, 0, 0, 0, 0, 27, 0};
+    result = virgl_renderer_submit_cmd(color_create, 7, sizeof(color_create) / 4);
+    printf("color-command=%d\n", result);
+    if (result) return 7;
+    struct virgl_renderer_resource_create_blob_args color = {
+        .res_handle = 12, .ctx_id = 7, .blob_mem = 2, .blob_flags = 6,
+        .blob_id = 27, .size = 16384,
+    };
+    result = virgl_renderer_resource_create_blob(&color);
+    printf("color-blob=%d\n", result);
+    if (result) return 8;
+    virgl_renderer_resource_unref(12);
+    uint32_t buffer_create[] = {0xa003, 0, 64, 1u << 22, 3686400, 1, 1, 1, 0, 0, 0, 0, 28, 0};
+    result = virgl_renderer_submit_cmd(buffer_create, 7, sizeof(buffer_create) / 4);
+    printf("buffer-command=%d\n", result);
+    if (result) return 9;
+    struct virgl_renderer_resource_create_blob_args buffer = {
+        .res_handle = 13, .ctx_id = 7, .blob_mem = 2, .blob_flags = 6,
+        .blob_id = 28, .size = 3686400,
+    };
+    result = virgl_renderer_resource_create_blob(&buffer);
+    printf("buffer-blob=%d\n", result);
+    if (result) return 10;
+    virgl_renderer_resource_unref(13);
     result = virgl_renderer_context_create_fence(7, 0, 1, 123);
     printf("fence=%d\n", result);
     for (int i = 0; i < 2000 && !atomic_load(&signaled); i++) usleep(1000);

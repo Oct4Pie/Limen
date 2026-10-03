@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static atomic_int completed;
@@ -78,8 +80,34 @@ int main(int argc, char **argv) {
             struct stream_renderer_handle color_handle = {-1, 0};
             color_result = stream_renderer_export_blob(12, &color_handle);
             printf("color-export=%d type=%u\n", color_result, color_handle.handle_type);
-            if (!color_result) close((int)color_handle.os_handle);
-            stream_renderer_resource_unref(12);
+            if (!color_result) {
+                struct stat storage;
+                int fd = (int)color_handle.os_handle;
+                if (color_handle.handle_type != STREAM_HANDLE_TYPE_MEM_SHM ||
+                    fstat(fd, &storage) || storage.st_size < 1024) return 7;
+                unsigned char *bytes = mmap(NULL, (size_t)storage.st_size,
+                                            PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                if (bytes == MAP_FAILED) return 7;
+                bytes[0] = 0x37;
+                stream_renderer_resource_unref(12);
+                pid_t child = fork();
+                if (!child) {
+                    munmap(bytes, (size_t)storage.st_size);
+                    unsigned char *consumer = mmap(NULL, (size_t)storage.st_size,
+                                                    PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                    if (consumer == MAP_FAILED || consumer[0] != 0x37) _exit(8);
+                    consumer[1] = 0xa9;
+                    _exit(0);
+                }
+                int status = 0;
+                if (child < 0 || waitpid(child, &status, 0) != child ||
+                    !WIFEXITED(status) || WEXITSTATUS(status) || bytes[1] != 0xa9) return 8;
+                printf("color-cross-process=shared-pages-after-resource-unref\n");
+                munmap(bytes, (size_t)storage.st_size);
+                close(fd);
+            } else {
+                stream_renderer_resource_unref(12);
+            }
         }
     }
     stream_renderer_context_destroy(7);
