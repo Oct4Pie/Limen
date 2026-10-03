@@ -10,6 +10,15 @@ mod setup_view;
 #[cfg(target_os = "macos")]
 fn main() {
     if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--prepare-runtime-in-test-root"))
+    {
+        if let Err(error) = asterion_app::test_runtime_setup::prepare(std::env::args_os().skip(2)) {
+            eprintln!("Isolated runtime preparation failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--xpc-surface-round-trip"))
     {
         match asterion_xpc::round_trip_test_surface() {

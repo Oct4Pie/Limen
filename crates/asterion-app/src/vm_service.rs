@@ -189,6 +189,37 @@ pub fn build_bundle_launch_plan(
             libraries.as_os_str().to_owned(),
         );
     }
+    // Signed automation bundles carry an explicit isolated desktop/root. Keep
+    // loader diagnostics in child workers even when XPC sanitizes parent env.
+    if test_bundle_desktop_backend()?.is_some() {
+        environment.insert("DYLD_PRINT_LIBRARIES".into(), "1".into());
+        let key = NSString::from_str("LimenTestApplicationSupportRoot");
+        let value = NSBundle::mainBundle()
+            .objectForInfoDictionaryKey(&key)
+            .context("isolated desktop requires its signed test root")?;
+        let root = PathBuf::from(
+            value
+                .downcast_ref::<NSString>()
+                .context("invalid signed test root")?
+                .to_string(),
+        );
+        if !root.is_absolute() {
+            bail!("signed test root must be absolute");
+        }
+        environment.insert(
+            "DYLD_PRINT_TO_FILE".into(),
+            root.join("dyld-loader.log").into_os_string(),
+        );
+        if !environment.contains_key(std::ffi::OsStr::new("VK_DRIVER_FILES")) {
+            let manifest = resources
+                .runtime_requirement()
+                .with_file_name("test-moltenvk-icd.json");
+            if !manifest.is_file() {
+                bail!("isolated bundle lacks its single-driver test manifest");
+            }
+            environment.insert("VK_DRIVER_FILES".into(), manifest.into_os_string());
+        }
+    }
     Ok(VmLaunchPlan {
         executable: cgl.map_or_else(|| resources.vmm(), |(vmm, _, _)| vmm),
         arguments: direct_vmm_arguments(request),

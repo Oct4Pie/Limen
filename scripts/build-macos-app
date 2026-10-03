@@ -201,6 +201,9 @@ ln -s 'EGL.framework/Versions/Current/EGL' "$frameworks/libEGL.dylib"
 ln -s 'GLESv2.framework/Versions/Current/GLESv2' "$frameworks/libGLESv2.dylib"
 cp "$project_dir/config/graphics-catalogue.toml" "$resources/config/graphics-catalogue.toml"
 printf '%s\n' "$runtime_requirement_json" > "$resources/config/runtime-requirement.json"
+if test -n "$test_desktop_backend"; then
+    printf '%s\n' '{"file_format_version":"1.0.0","ICD":{"library_path":"../../Frameworks/libMoltenVK.dylib","api_version":"1.4.0"}}' > "$resources/config/test-moltenvk-icd.json"
+fi
 cp "$project_dir/build/runtime/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
     "$resources/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json"
 # The staged manifest names its neighboring build-tree library. In a signed
