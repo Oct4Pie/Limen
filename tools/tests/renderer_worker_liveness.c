@@ -4,21 +4,42 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+
+static uint32_t capset = 4;
 
 static void fence(void *cookie, uint32_t id) { (void)cookie; (void)id; }
 static void context_fence(void *cookie, uint32_t ctx, uint32_t ring, uint64_t id)
 { (void)cookie; (void)ctx; (void)ring; (void)id; }
 
 static int create_context(uint32_t id, const char *name, uint32_t name_len) {
-    return virgl_renderer_context_create_with_flags(id, 4, name_len, name);
+    return virgl_renderer_context_create_with_flags(id, capset, name_len, name);
 }
 
-int main(void) {
+static int check_ring(uint32_t ctx, uint32_t resource) {
+    struct virgl_renderer_resource_create_blob_args args = {
+        .res_handle = resource, .ctx_id = ctx, .blob_mem = 2,
+        .blob_flags = 1, .blob_id = 0, .size = 16384,
+    };
+    if (virgl_renderer_resource_create_blob(&args)) return 1;
+    void *address = NULL;
+    uint64_t length = 0;
+    if (virgl_renderer_resource_map(resource, &address, &length) || !address || length != args.size)
+        return 2;
+    ((unsigned char *)address)[length - 1] = 42;
+    virgl_renderer_resource_unmap(resource);
+    virgl_renderer_resource_unref(resource);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--gfxstream") == 0) capset = 3;
+    else if (argc != 1) return 1;
     int cookie;
     struct virgl_renderer_callbacks callbacks = {
         .version = 4, .write_fence = fence, .write_context_fence = context_fence };
-    const int flags =
-        VIRGL_RENDERER_VENUS | VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_RENDER_SERVER;
+    const int flags = VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_RENDER_SERVER |
+        (capset == 3 ? (1 << 16) : VIRGL_RENDERER_VENUS);
     const char doomed[] = "asterion-worker-doomed";
     const char survivor[] = "asterion-worker-survivor";
     const char replacement[] = "asterion-worker-after-failure";
@@ -26,6 +47,7 @@ int main(void) {
     if (virgl_renderer_init(&cookie, flags, &callbacks)) return 2;
     if (create_context(1, doomed, sizeof(doomed) - 1)) return 3;
     if (create_context(2, survivor, sizeof(survivor) - 1)) return 4;
+    if (capset == 3 && (check_ring(1, 101) || check_ring(2, 102))) return 12;
     if (!virgl_renderer_is_render_server_alive()) return 5;
 
     puts("READY");
@@ -43,6 +65,7 @@ int main(void) {
     /* Prove the server can still create another independent context after the
      * failure, while the pre-existing survivor worker remains owned by it. */
     if (create_context(3, replacement, sizeof(replacement) - 1)) return 10;
+    if (capset == 3 && (check_ring(2, 103) || check_ring(3, 104))) return 13;
     puts("ISOLATED");
     fflush(stdout);
     if (getchar() == EOF) return 11;
