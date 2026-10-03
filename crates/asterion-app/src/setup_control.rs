@@ -6,7 +6,7 @@
 use anyhow::{Context, Result, bail};
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
     process::{Child, Command, Output, Stdio},
     sync::{
@@ -147,6 +147,15 @@ impl SetupControl {
     /// Returns an error on spawn/wait/capture failure, excess output, or user
     /// cancellation. An owned child is killed and reaped on every early return.
     pub fn run(&self, command: &mut Command, download: Option<(&Path, u64)>) -> Result<Output> {
+        self.run_filtered(command, download, |_| false)
+    }
+
+    pub(crate) fn run_filtered(
+        &self,
+        command: &mut Command,
+        download: Option<(&Path, u64)>,
+        ignore_stderr: fn(&str) -> bool,
+    ) -> Result<Output> {
         self.check_cancelled()?;
         let mut stdout = tempfile::tempfile().context("could not allocate setup stdout")?;
         let mut stderr = tempfile::tempfile().context("could not allocate setup stderr")?;
@@ -180,10 +189,9 @@ impl SetupControl {
         stdout.seek(SeekFrom::Start(0))?;
         stderr.seek(SeekFrom::Start(0))?;
         let mut out = Vec::new();
-        let mut err = Vec::new();
         stdout.take(MAX_CAPTURE_BYTES + 1).read_to_end(&mut out)?;
-        stderr.take(MAX_CAPTURE_BYTES + 1).read_to_end(&mut err)?;
-        if out.len() as u64 > MAX_CAPTURE_BYTES || err.len() as u64 > MAX_CAPTURE_BYTES {
+        let err = filtered_capture(stderr, ignore_stderr)?;
+        if out.len() as u64 > MAX_CAPTURE_BYTES {
             bail!("Limen setup utility produced excessive diagnostic output");
         }
         Ok(Output {
@@ -191,6 +199,32 @@ impl SetupControl {
             stdout: out,
             stderr: err,
         })
+    }
+}
+
+fn filtered_capture(input: impl Read, ignore: fn(&str) -> bool) -> Result<Vec<u8>> {
+    let mut reader = BufReader::new(input);
+    let mut result = Vec::new();
+    loop {
+        let mut line = Vec::new();
+        // Bound each line before deciding whether it may be ignored, and keep
+        // the original capture limit for every other diagnostic.
+        let size = reader
+            .by_ref()
+            .take(MAX_CAPTURE_BYTES + 1)
+            .read_until(b'\n', &mut line)?;
+        if size == 0 {
+            return Ok(result);
+        }
+        if size as u64 > MAX_CAPTURE_BYTES {
+            bail!("Limen setup utility produced excessive diagnostic output");
+        }
+        if !std::str::from_utf8(&line).is_ok_and(ignore) {
+            result.extend(line);
+        }
+        if result.len() as u64 > MAX_CAPTURE_BYTES {
+            bail!("Limen setup utility produced excessive diagnostic output");
+        }
     }
 }
 
@@ -208,6 +242,17 @@ impl Drop for SetupChild {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn filtered_capture_keeps_errors_and_bounds_unfiltered_and_single_line_output() {
+        let warnings = "expected warning\n".repeat(10000) + "real error\n";
+        assert_eq!(
+            filtered_capture(warnings.as_bytes(), |s| s == "expected warning\n").unwrap(),
+            b"real error\n"
+        );
+        assert!(filtered_capture(warnings.as_bytes(), |_| false).is_err());
+        assert!(filtered_capture(vec![b'x'; 65537].as_slice(), |_| true).is_err());
+    }
 
     #[test]
     fn late_or_hidden_setup_actions_cannot_restart_an_owned_vm() {

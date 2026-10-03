@@ -124,17 +124,39 @@ fn debug(
     request: &str,
     control: &SetupControl,
 ) -> Result<String> {
-    let output = control.run(
+    let output = control.run_filtered(
         Command::new(&tools.debugfs)
             .arg("-R")
             .arg(request)
-            .arg(disk),
+            .arg(disk)
+            .env("LC_ALL", "C"),
         None,
+        expected_host_ownership_warning,
     )?;
     if !output.status.success() {
         bail!("migration image inspection failed");
     }
+    if (request.starts_with("rdump ") || request.starts_with("dump "))
+        && String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .any(|line| !line.starts_with("debugfs ") && !line.trim().is_empty())
+    {
+        bail!(
+            "runtime extraction reported an error: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     String::from_utf8(output.stdout).context("invalid debugfs inspection output")
+}
+
+fn expected_host_ownership_warning(line: &str) -> bool {
+    // Extracted host files stay owned by the app user. Guest payload ownership
+    // is set explicitly when writing; there is no reason to chown host dumps.
+    ["rdump", "dump_file"].iter().any(|command| {
+        line.starts_with(&format!(
+            "{command}: Operation not permitted while changing ownership of "
+        ))
+    })
 }
 
 fn check(tools: &MigrationTools, disk: &Path, control: &SetupControl) -> Result<()> {
