@@ -22,8 +22,13 @@ runtime_version=${LIMEN_RUNTIME_VERSION:-${ASTERION_RUNTIME_VERSION:-$(tr -d '[:
 runtime_package=${LIMEN_RUNTIME_PACKAGE:-${ASTERION_RUNTIME_PACKAGE:-"$project_dir/build/runtime-package/LimenRuntime-$runtime_version.tar.zst"}}
 runtime_package_url=${LIMEN_RUNTIME_PACKAGE_URL:-${ASTERION_RUNTIME_PACKAGE_URL:-}}
 runtime_requirement=${LIMEN_RUNTIME_REQUIREMENT:-${ASTERION_RUNTIME_REQUIREMENT:-}}
+if test -z "$runtime_requirement" && test -z "${LIMEN_RUNTIME_PACKAGE:-${ASTERION_RUNTIME_PACKAGE:-}}" && \
+    test -z "$runtime_package_url" && test -f "$project_dir/config/runtime-requirement-$runtime_version.json"; then
+    runtime_requirement="$project_dir/config/runtime-requirement-$runtime_version.json"
+fi
 ext4_tools="$project_dir/build/runtime/ext4-tools"
 e2fsck="$ext4_tools/bin/e2fsck"
+debugfs="$ext4_tools/dev-bin/debugfs"
 e2fsprogs_notice="$ext4_tools/licenses/e2fsprogs-NOTICE"
 ext4_tools_provenance="$ext4_tools/provenance.json"
 zstd_host_binary=${LIMEN_ZSTD_HOST_BINARY:-/opt/homebrew/opt/zstd/bin/zstd}
@@ -103,7 +108,7 @@ for artifact in \
     "$project_dir/build/runtime/kosmickrisp/lib/libSPIRV-Tools.dylib" \
     "$project_dir/build/runtime/kosmickrisp/loader/lib/libvulkan.1.dylib" \
     "$project_dir/build/runtime/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
-    "$e2fsck" "$e2fsprogs_notice" "$ext4_tools_provenance" \
+    "$e2fsck" "$debugfs" "$e2fsprogs_notice" "$ext4_tools_provenance" \
     "$zstd_host_binary" "$zstd_host_license"; do
     test -s "$artifact" || {
         printf '%s\n' "missing pinned bundle artifact: $artifact" >&2
@@ -209,6 +214,7 @@ grep -Fq '"../../../Frameworks/libvulkan_kosmickrisp.dylib"' \
     exit 1
 }
 cp "$e2fsck" "$resources/ext4-tools/bin/e2fsck"
+cp "$debugfs" "$resources/ext4-tools/bin/debugfs"
 cp "$e2fsprogs_notice" "$resources/ext4-tools/licenses/e2fsprogs-NOTICE"
 cp "$ext4_tools_provenance" "$resources/ext4-tools/provenance.json"
 cp "$zstd_host_license" "$resources/runtime-tools/licenses/zstd-LICENSE"
@@ -255,7 +261,7 @@ while test "$changed" = 1; do
     changed=0
     for inspected in "$macos/Limen" "$macos/asterion-vmm" "$macos/virgl_render_server" "$macos/zstd" \
         "$macos/asterion-vmm-cgl" "$macos/virgl_render_server-cgl" \
-        "$resources/ext4-tools/bin/e2fsck" "$frameworks"/*.dylib "$frameworks/virgl-cgl"/*.dylib; do
+        "$resources/ext4-tools/bin/e2fsck" "$resources/ext4-tools/bin/debugfs" "$frameworks"/*.dylib "$frameworks/virgl-cgl"/*.dylib; do
         test -f "$inspected" || continue
         dependencies=$(/usr/bin/otool -L "$inspected" | /usr/bin/sed '1d' | /usr/bin/awk '{print $1}')
         for dependency in $dependencies; do

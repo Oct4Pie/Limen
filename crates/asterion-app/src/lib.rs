@@ -9,6 +9,7 @@ pub mod disk_store;
 pub mod library_model;
 pub mod library_presentation;
 pub mod qualification_persistence;
+pub mod runtime_migration;
 pub mod runtime_store;
 pub mod settings_model;
 pub mod setup_control;

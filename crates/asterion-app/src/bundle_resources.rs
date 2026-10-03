@@ -99,6 +99,11 @@ impl BundleResources {
         self.contents.join("Resources/ext4-tools/bin/e2fsck")
     }
 
+    #[must_use]
+    pub fn debugfs(&self) -> PathBuf {
+        self.contents.join("Resources/ext4-tools/bin/debugfs")
+    }
+
     /// Resolve and validate the fixed recovery helper shipped by this bundle.
     ///
     /// The path is never read from preferences or the environment. Symlinks are

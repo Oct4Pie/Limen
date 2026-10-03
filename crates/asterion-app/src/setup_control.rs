@@ -60,6 +60,7 @@ pub enum SetupProgress {
     Verifying,
     Installing,
     CreatingMachine,
+    MigratingMachine,
     Cancelling,
 }
 
@@ -76,6 +77,9 @@ impl SetupProgress {
             Self::Verifying => "Verifying Limen Runtime...".to_owned(),
             Self::Installing => "Installing Limen Runtime...".to_owned(),
             Self::CreatingMachine => "Creating your private environment...".to_owned(),
+            Self::MigratingMachine => {
+                "Upgrading a copy of your environment; keeping Runtime 4 for rollback...".to_owned()
+            }
             Self::Cancelling => "Cancelling setup...".to_owned(),
         }
     }

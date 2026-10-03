@@ -1232,6 +1232,8 @@ impl AppDelegate {
             return Ok("Preparing your Limen environment…".to_owned());
         }
         let runtime_missing = self.ivars().runtime_store.installed()?.is_none();
+        let migration_needed = self.ivars().runtime_store.required_version() == "5"
+            && self.ivars().disks.recorded_runtime_version()?.as_deref() == Some("4");
         let disk_missing = matches!(
             self.ivars()
                 .controller
@@ -1239,7 +1241,7 @@ impl AppDelegate {
                 .default_disk_state(&self.ivars().disks),
             VmDiskState::MissingCanCreate { .. }
         );
-        if runtime_missing || disk_missing {
+        if runtime_missing || disk_missing || migration_needed {
             let disks = self.ivars().disks.clone();
             let runtime_store = self.ivars().runtime_store.clone();
             let (sender, receiver) = sync_channel(1);
@@ -1253,7 +1255,7 @@ impl AppDelegate {
                         runtime.version(),
                         &worker_control,
                     )?;
-                    let machine_runtime = disks.recorded_runtime_version()?;
+                    let machine_runtime = disks.retained_runtime_version()?;
                     runtime_store.prune_unreferenced_versions(machine_runtime.as_deref())?;
                     Ok(prepared)
                 })()

@@ -25,6 +25,8 @@ const MACHINE_RECORD_FORMAT_VERSION: u32 = 1;
 struct MachineRecord {
     format_version: u32,
     source_runtime_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disk_filename: Option<String>,
 }
 
 /// Result of preparing the one app-owned default machine disk.
@@ -71,7 +73,25 @@ impl DiskStore {
 
     #[must_use]
     pub fn default_disk_path(&self) -> PathBuf {
-        self.root.join("machines/default/runtime.ext4")
+        let parent = self.root.join("machines/default");
+        let record_path = parent.join("machine.json");
+        let migrated = fs::symlink_metadata(&record_path)
+            .ok()
+            .filter(|metadata| {
+                metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() <= 4096
+            })
+            .and_then(|_| fs::read(&record_path).ok())
+            .and_then(|bytes| serde_json::from_slice::<MachineRecord>(&bytes).ok())
+            .is_some_and(|record| {
+                record.format_version == 2
+                    && record.source_runtime_version == "5"
+                    && record.disk_filename.as_deref() == Some("runtime-5.ext4")
+            });
+        parent.join(if migrated {
+            "runtime-5.ext4"
+        } else {
+            "runtime.ext4"
+        })
     }
 
     #[must_use]
@@ -119,11 +139,18 @@ impl DiskStore {
                 .with_context(|| format!("could not read machine record {}", path.display()))?,
         )
         .with_context(|| format!("invalid machine record {}", path.display()))?;
-        if record.format_version != MACHINE_RECORD_FORMAT_VERSION {
+        if record.format_version != MACHINE_RECORD_FORMAT_VERSION && record.format_version != 2 {
             bail!(
                 "unsupported Limen machine record format {}",
                 record.format_version
             );
+        }
+        if (record.format_version == 1 && record.disk_filename.is_some())
+            || (record.format_version == 2
+                && (record.source_runtime_version != "5"
+                    || record.disk_filename.as_deref() != Some("runtime-5.ext4")))
+        {
+            bail!("invalid migrated machine selection");
         }
         validate_runtime_version(&record.source_runtime_version)?;
         Ok(Some(record.source_runtime_version))
@@ -219,6 +246,19 @@ impl DiskStore {
         validate_runtime_version(runtime_version)?;
         let destination = self.default_disk_path();
         if let Some(existing) = existing_disk(&destination)? {
+            if runtime_version == "5" && self.recorded_runtime_version()?.as_deref() == Some("4") {
+                let resources = crate::bundle_resources::BundleResources::from_executable(&std::env::current_exe()?)
+                    .context("Runtime 4 -> 5 requires the native bundle migration tools; explicit migration is required")?;
+                return crate::runtime_migration::migrate_4_to_5(
+                    self,
+                    archive,
+                    &crate::runtime_migration::MigrationTools {
+                        debugfs: resources.debugfs(),
+                        e2fsck: resources.e2fsck(),
+                    },
+                    control,
+                );
+            }
             self.verify_machine_runtime(runtime_version)?;
             return Ok(PreparedDisk::Existing(existing));
         }
@@ -316,6 +356,7 @@ impl DiskStore {
             &MachineRecord {
                 format_version: MACHINE_RECORD_FORMAT_VERSION,
                 source_runtime_version: runtime_version.to_owned(),
+                disk_filename: None,
             },
         )
         .context("could not serialize Limen machine record")?;
@@ -336,6 +377,46 @@ impl DiskStore {
             Err(error) => Err(error.error).with_context(|| {
                 format!("could not publish machine record {}", destination.display())
             }),
+        }
+    }
+
+    pub(crate) fn select_migrated_runtime5(&self) -> Result<()> {
+        if self.recorded_runtime_version()?.as_deref() != Some("4") {
+            bail!("machine generation changed while migration was prepared");
+        }
+        let record = self.default_machine_record_path();
+        let parent = record.parent().context("machine record has no directory")?;
+        let backup = parent.join("runtime-4.machine.json");
+        if !backup.try_exists()? {
+            fs::hard_link(&record, &backup)?;
+            fs::File::open(parent)?.sync_all()?;
+        } else if fs::read(&backup)? != fs::read(&record)? {
+            bail!("Runtime-4 rollback record doesn't match this machine");
+        }
+        crate::runtime_migration::write_json(
+            &record,
+            &MachineRecord {
+                format_version: 2,
+                source_runtime_version: "5".into(),
+                disk_filename: Some("runtime-5.ext4".into()),
+            },
+        )
+    }
+
+    /// Keep the rollback runtime installed while its original disk is retained.
+    ///
+    /// # Errors
+    /// Returns an error if the retained record cannot be inspected or the
+    /// currently selected machine has invalid generation metadata.
+    pub fn retained_runtime_version(&self) -> Result<Option<String>> {
+        if self
+            .root
+            .join("machines/default/runtime-4.machine.json")
+            .try_exists()?
+        {
+            Ok(Some("4".into()))
+        } else {
+            self.recorded_runtime_version()
         }
     }
 
@@ -484,7 +565,7 @@ fn parse_verbose_tar_size(line: &str) -> Result<u64> {
     Ok(size)
 }
 
-fn clone_or_copy(source: &Path, destination: &Path) -> Result<()> {
+pub(crate) fn clone_or_copy(source: &Path, destination: &Path) -> Result<()> {
     let output = Command::new("/bin/cp")
         .arg("-c")
         .arg(source)
