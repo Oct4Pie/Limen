@@ -30,6 +30,10 @@ linear_caps_patch="$project_dir/patches/virglrenderer/0012-honest-linear-capabil
 linear_caps_patch_sha256=b0d9b8f89db98af74cf7e3e80d14c5bef299d896a877c84a7b31d0341c4e4ab1
 exact_pitch_patch="$project_dir/patches/virglrenderer/0013-metal-exact-scanout-pitch.patch"
 exact_pitch_patch_sha256=52c133511ea6875038dba6437b898f429f9e7bde62e773fb52c797544ad66bce
+memory_import_details_patch="$project_dir/patches/virglrenderer/0014-memory-import-error-details.patch"
+memory_import_details_patch_sha256=2bb1aebb11d9034dc355172f889cdb8b0de768d4e7b4864fb67b19fbeb470eeb
+shm_import_patch="$project_dir/patches/virglrenderer/0015-import-shm-memory-resources.patch"
+shm_import_patch_sha256=2907c4e277c34f375a21c0a75e50774e71afd1812874ecc14041aa8afe901f99
 moltenvk_dir=${ASTERION_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
 angle_dir="$project_dir/build/runtime/angle"
 epoxy_dir="$project_dir/build/runtime/epoxy-angle"
@@ -132,7 +136,7 @@ test "$actual_revision" = "$revision" || {
 }
 # Later patches change the context of 0009. Peel only these known patches
 # before the existing idempotence checks, then reapply them below.
-for patch_path in "$exact_pitch_patch" "$linear_caps_patch" "$host_memory_cleanup_patch" "$host_memory_patch"; do
+for patch_path in "$shm_import_patch" "$memory_import_details_patch" "$exact_pitch_patch" "$linear_caps_patch" "$host_memory_cleanup_patch" "$host_memory_patch"; do
     if git -C "$source_dir" apply --reverse --check "$patch_path" 2>/dev/null; then
         git -C "$source_dir" apply --reverse "$patch_path"
     fi
@@ -208,6 +212,12 @@ if ! git -C "$source_dir" apply --reverse --check "$linear_caps_patch" 2>/dev/nu
 fi
 git -C "$source_dir" apply --check "$exact_pitch_patch"
 git -C "$source_dir" apply "$exact_pitch_patch"
+test "$(shasum -a 256 "$memory_import_details_patch" | awk '{print $1}')" = "$memory_import_details_patch_sha256" || exit 1
+git -C "$source_dir" apply --check "$memory_import_details_patch"
+git -C "$source_dir" apply "$memory_import_details_patch"
+test "$(shasum -a 256 "$shm_import_patch" | awk '{print $1}')" = "$shm_import_patch_sha256" || exit 1
+git -C "$source_dir" apply --check "$shm_import_patch"
+git -C "$source_dir" apply "$shm_import_patch"
 git -C "$source_dir" diff --check
 
 if test ! -x "$tool_dir/bin/meson"; then
@@ -227,6 +237,8 @@ fatal_ring_patch_actual=$(shasum -a 256 "$fatal_ring_patch" | awk '{print $1}')
 stream_proxy_eof_patch_actual=$(shasum -a 256 "$stream_proxy_eof_patch" | awk '{print $1}')
 dependency_inputs=$(
     {
+        printf '%s\n' "$memory_import_details_patch_sha256"
+        printf '%s\n' "$shm_import_patch_sha256"
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256" "$linear_caps_patch_sha256" "$exact_pitch_patch_sha256"
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
     } | shasum -a 256 | awk '{print $1}'
@@ -256,6 +268,8 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/asterion-dependency.inputs"
     printf 'virglrenderer_revision=%s\nmoltenvk_sha256=%s\n' "$revision" "$moltenvk_sha256"
     printf 'epoxy_sha256=%s\nangle_artifacts:\n%s\n' "$epoxy_sha256" "$angle_hashes"
     printf 'platforms=egl\n'
+    shasum -a 256 "$memory_import_details_patch"
+    shasum -a 256 "$shm_import_patch"
     printf 'host_memory_upstream_head=99697d77c56bbf2fedbdb974e7cbc0a4f88a941c\n'
     shasum -a 256 "$host_memory_patch" "$host_memory_cleanup_patch"
     shasum -a 256 "$linear_caps_patch"
