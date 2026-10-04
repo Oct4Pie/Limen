@@ -122,6 +122,7 @@ unsafe extern "C" {
     fn hv_vcpu_destroy(vcpu: u64) -> i32;
     fn hv_vcpu_get_reg(vcpu: u64, reg: u32, value: *mut u64) -> i32;
     fn hv_vcpu_set_reg(vcpu: u64, reg: u32, value: u64) -> i32;
+    fn hv_vcpu_get_sys_reg(vcpu: u64, reg: u16, value: *mut u64) -> i32;
     fn hv_vcpu_set_sys_reg(vcpu: u64, reg: u16, value: u64) -> i32;
     fn hv_vcpu_run(vcpu: u64) -> i32;
     fn hv_vcpus_exit(vcpus: *mut u64, vcpu_count: u32) -> i32;
@@ -247,6 +248,8 @@ pub(crate) fn mapping_probe() -> Result<()> {
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
+    let hardware_tso =
+        debug_hardware_tso(std::env::var("ASTERION_DEBUG_DISABLE_TSO").ok().as_deref())?;
     let memory_bytes: usize = request
         .memory_bytes
         .try_into()
@@ -374,6 +377,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         request.wait_for_poweroff,
         inject_scripted_input,
         presentation_stall_timeout,
+        hardware_tso,
     );
     let mut cleanup_result = Ok(());
     if let Some(gpu) = gpu.as_mut()
@@ -1227,6 +1231,7 @@ fn run_vcpus(
     wait_for_poweroff: bool,
     inject_scripted_input: bool,
     presentation_stall_timeout: Option<Duration>,
+    hardware_tso: GuestMemoryModel,
 ) -> Result<(u64, &'static str)> {
     let stopping = Arc::new(AtomicBool::new(false));
     let live_ids = Arc::new(Mutex::new(Vec::with_capacity(cpu_count)));
@@ -1261,6 +1266,7 @@ fn run_vcpus(
                     &command_receiver,
                     &stopping,
                     &live_ids,
+                    hardware_tso,
                 );
                 if let Err(error) = &result {
                     let _ = event_sender.send(CpuEvent::Failed {
@@ -1636,6 +1642,7 @@ fn run_vcpu_worker(
     command_receiver: &Receiver<CpuCommand>,
     stopping: &AtomicBool,
     live_ids: &Mutex<Vec<u64>>,
+    hardware_tso: GuestMemoryModel,
 ) -> Result<()> {
     let mut vcpu = VirtualCpu::create()?;
     live_ids
@@ -1644,7 +1651,7 @@ fn run_vcpu_worker(
         .push(vcpu.id);
     let mpidr: u64 = index.try_into().context("vCPU index does not fit MPIDR")?;
     vcpu.set_sys_reg(HV_SYS_REG_MPIDR_EL1, mpidr)?;
-    vcpu.set_sys_reg(HV_SYS_REG_ACTLR_EL1, 1 << 1)?;
+    configure_memory_model(&vcpu, index, hardware_tso)?;
     vcpu.set_reg(HV_REG_CPSR, PSTATE_EL1H_DAIF_MASKED)?;
     let mut redistributor = 0_u64;
     // SAFETY: The GIC exists, the vCPU is live on its owning thread, and its
@@ -1740,6 +1747,41 @@ fn run_vcpu_worker(
     }
 
     vcpu.destroy()
+}
+
+/// Only an explicit diagnostic opt-out may weaken the default memory model.
+/// Reject misspellings instead of producing mislabeled ordering measurements.
+fn debug_hardware_tso(disable: Option<&str>) -> Result<GuestMemoryModel> {
+    match disable {
+        None | Some("0") => Ok(GuestMemoryModel::Tso),
+        Some("1") => Ok(GuestMemoryModel::Weak),
+        Some(value) => bail!("ASTERION_DEBUG_DISABLE_TSO must be 0 or 1, got {value:?}"),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuestMemoryModel {
+    Tso,
+    Weak,
+}
+
+fn configure_memory_model(vcpu: &VirtualCpu, index: usize, mode: GuestMemoryModel) -> Result<()> {
+    let actlr = if mode == GuestMemoryModel::Tso {
+        1 << 1
+    } else {
+        0
+    };
+    vcpu.set_sys_reg(HV_SYS_REG_ACTLR_EL1, actlr)?;
+    let mut actual_actlr = 0;
+    // SAFETY: The vCPU is live and owned by this thread; the output is valid.
+    check("hv_vcpu_get_sys_reg(ACTLR_EL1)", unsafe {
+        hv_vcpu_get_sys_reg(vcpu.id, HV_SYS_REG_ACTLR_EL1, &raw mut actual_actlr)
+    })?;
+    if actual_actlr != actlr {
+        bail!("vCPU {index} ACTLR_EL1 readback {actual_actlr:#x} differs from {actlr:#x}");
+    }
+    eprintln!("vCPU {index}: ACTLR_EL1={actual_actlr:#x} before first guest entry");
+    Ok(())
 }
 
 fn prepare_vcpu_start(vcpu: &VirtualCpu, pc: u64, arguments: [u64; 4]) -> Result<()> {
@@ -2923,6 +2965,23 @@ fn check(operation: &str, result: i32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hardware_tso_requires_explicit_diagnostic_opt_out() {
+        assert_eq!(
+            super::debug_hardware_tso(None).unwrap(),
+            super::GuestMemoryModel::Tso
+        );
+        assert_eq!(
+            super::debug_hardware_tso(Some("0")).unwrap(),
+            super::GuestMemoryModel::Tso
+        );
+        assert_eq!(
+            super::debug_hardware_tso(Some("1")).unwrap(),
+            super::GuestMemoryModel::Weak
+        );
+        assert!(super::debug_hardware_tso(Some("true")).is_err());
+    }
+
     use super::*;
 
     #[test]
