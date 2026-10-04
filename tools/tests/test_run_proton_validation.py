@@ -252,6 +252,11 @@ class ValidationLogTests(unittest.TestCase):
         self.assertFalse(MODULE.supports_i386_nonlegacy("dxvk-lavapipe", "smoke"))
         self.assertFalse(MODULE.supports_i386_nonlegacy("dxvk-kosmickrisp", "benchmark"))
 
+    def test_i386_ordering_is_supported_on_both_venus_host_drivers(self):
+        for backend in ("dxvk-moltenvk", "dxvk-kosmickrisp"):
+            with self.subTest(backend=backend):
+                self.assertTrue(MODULE.supports_i386_nonlegacy(backend, "ordering"))
+
     def test_legacy_d3d9_is_a_separate_i386_dxvk_probe(self):
         source = MODULE.Path(MODULE.__file__).read_text()
         self.assertIn('"--legacy-d3d9"', source)

@@ -69,9 +69,17 @@ docker run --rm --platform linux/arm64 \
     x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
         -static -o /out/ordering-smoke.exe /source/ordering-smoke/ordering-smoke.c
 
+docker run --rm --platform linux/arm64 \
+    --env SOURCE_DATE_EPOCH="$source_date_epoch" \
+    --volume "$project_dir/guest:/source:ro" \
+    --volume "$output_dir:/out" \
+    "$sdk_image" \
+    i686-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
+        -static -o /out/ordering-smoke-i386.exe /source/ordering-smoke/ordering-smoke.c
+
 file "$output_dir/d3d11-smoke.exe" "$output_dir/d3d11-smoke-i386.exe" \
     "$output_dir/d3d9-smoke-i386.exe" "$output_dir/d3d11-loop.exe" \
-    "$output_dir/ordering-smoke.exe"
+    "$output_dir/ordering-smoke.exe" "$output_dir/ordering-smoke-i386.exe"
 i386_description=$(file -b "$output_dir/d3d11-smoke-i386.exe")
 case "$i386_description" in
     *PE32*Intel*80386*) ;;
@@ -90,7 +98,7 @@ case "$d3d9_i386_description" in
 esac
 shasum -a 256 "$output_dir/d3d11-smoke.exe" "$output_dir/d3d11-smoke-i386.exe" \
     "$output_dir/d3d9-smoke-i386.exe" "$output_dir/d3d11-loop.exe" \
-    "$output_dir/ordering-smoke.exe"
+    "$output_dir/ordering-smoke.exe" "$output_dir/ordering-smoke-i386.exe"
 
 docker run --rm --platform linux/arm64 --cpus 2 --memory 1g \
     --env SOURCE_DATE_EPOCH="$source_date_epoch" \

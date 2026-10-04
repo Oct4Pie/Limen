@@ -859,6 +859,10 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         fi
     elif grep -qw asterion.proton_ordering=1 /proc/cmdline; then
         workload="$workload_dir/ordering-smoke.exe"
+        if grep -qw asterion.ordering_abi=i386 /proc/cmdline; then
+            workload="$workload_dir/ordering-smoke-i386.exe"
+            workload_abi=i386
+        fi
         success_marker=ASTERION_FEX_ORDERING_OK
         failure_marker=ASTERION_FEX_ORDERING_FAILED
     elif grep -qw asterion.proton_benchmark=1 /proc/cmdline; then

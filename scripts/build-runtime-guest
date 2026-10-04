@@ -752,6 +752,8 @@ install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-loop.exe" \
     "$stage/opt/asterion/workloads/d3d11-loop.exe"
 install -m 0755 "$project_dir/build/runtime/d3d11-smoke/ordering-smoke.exe" \
     "$stage/opt/asterion/workloads/ordering-smoke.exe"
+install -m 0755 "$project_dir/build/runtime/d3d11-smoke/ordering-smoke-i386.exe" \
+    "$stage/opt/asterion/workloads/ordering-smoke-i386.exe"
 # Proton's ARM64EC D3D11 DLL includes the shared-backbuffer clear fix. The older
 # DXVK overlay remains a separately identified, explicitly requested path.
 install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-window.exe" "$stage/opt/asterion/workloads/d3d11-window.exe"
@@ -847,6 +849,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/build/runtime/d3d11-smoke/d3d9-smoke-i386.exe" \
         "$project_dir/build/runtime/d3d11-smoke/d3d11-loop.exe" \
         "$project_dir/build/runtime/d3d11-smoke/ordering-smoke.exe" \
+        "$project_dir/build/runtime/d3d11-smoke/ordering-smoke-i386.exe" \
         "$project_dir/build/runtime/d3d12-smoke/d3d12-smoke.exe" \
         "$project_dir/build/runtime/d3d12-smoke/build.lock" \
         "$project_dir/build/runtime/legacy-compat/legacy-helper-i386.exe" \

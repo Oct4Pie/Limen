@@ -7,6 +7,7 @@ build_dir="$project_dir/build/build/fex"
 output_dir="$project_dir/build/runtime/fex"
 image=asterion-fex-builder:debian-trixie-arm64
 revision=395b132f346b1a45def246d10c52245edba1ef02
+tso_patch="$project_dir/patches/fex/0001-recognize-already-enabled-hardware-tso.patch"
 
 for command in docker git file shasum; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -19,6 +20,9 @@ if test ! -d "$source_dir/.git"; then
     mkdir -p "$project_dir/build/upstream"
     git clone --filter=blob:none https://github.com/FEX-Emu/FEX.git "$source_dir"
 fi
+if git -C "$source_dir" apply --reverse --check "$tso_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$tso_patch"
+fi
 git -C "$source_dir" checkout --detach "$revision"
 git -C "$source_dir" submodule update --init --recursive --depth 1
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
@@ -26,6 +30,9 @@ test -z "$(git -C "$source_dir" status --short)" || {
     printf '%s\n' 'FEX source tree has uncommitted changes' >&2
     exit 1
 }
+git -C "$source_dir" apply --check "$tso_patch"
+git -C "$source_dir" apply "$tso_patch"
+trap 'git -C "$source_dir" apply --reverse "$tso_patch"' EXIT
 
 docker build --platform linux/arm64 \
     --tag "$image" \
@@ -68,3 +75,5 @@ test -x "$output_dir/root/usr/bin/FEXServerManager"
 file "$output_dir/root/usr/bin/FEXBash" "$output_dir/root/usr/bin/FEX"
 shasum -a 256 "$output_dir/root/usr/bin/FEXBash" "$output_dir/root/usr/bin/FEX"
 printf '%s\n' "FEX revision: $revision"
+printf 'revision=%s\n' "$revision" > "$output_dir/build.lock"
+printf 'already_tso_patch_sha256=%s\n' "$(shasum -a 256 "$tso_patch" | awk '{print $1}')" >> "$output_dir/build.lock"

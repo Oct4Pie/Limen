@@ -284,8 +284,8 @@ def validation_backend(name: str) -> ValidationBackend:
 def supports_i386_nonlegacy(backend_name: str, mode: str) -> bool:
     """Return whether a backend has a deterministic non-legacy PE32 fixture."""
     supported = {
-        "dxvk-moltenvk": {"smoke", "window"},
-        "dxvk-kosmickrisp": {"smoke", "window"},
+        "dxvk-moltenvk": {"smoke", "window", "ordering"},
+        "dxvk-kosmickrisp": {"smoke", "window", "ordering"},
         "dxmt": {"smoke", "window"},
     }
     return mode in supported.get(backend_name, set())
@@ -428,6 +428,8 @@ def run_one(
         if arguments.legacy_api
         else "window32"
         if arguments.workload_abi == "i386" and mode == "window"
+        else "ordering"
+        if mode == "ordering"
         else "smoke32"
         if arguments.workload_abi == "i386"
         else mode
@@ -459,6 +461,8 @@ def run_one(
         f" asterion.fex_cache={arguments.fex_cache_mode}"
         f" asterion.cache_key={configuration_id.removeprefix('sha256-')}"
     )
+    if mode == "ordering":
+        command_line += f" asterion.ordering_abi={arguments.workload_abi}"
     if arguments.legacy_api:
         command_line += (
             f" asterion.legacy_api={arguments.legacy_api}"
@@ -1218,7 +1222,7 @@ def main() -> int:
         and not supports_i386_nonlegacy(args.backend, args.mode)
     ):
         parser.error(
-            "--workload-abi i386 supports smoke/window on dxvk-moltenvk, "
+            "--workload-abi i386 supports smoke/window/ordering on dxvk-moltenvk, "
             "dxvk-kosmickrisp and dxmt outside the legacy WineD3D lane"
         )
     if args.workload_abi == "i386" and args.dxvk_compat:
@@ -1270,6 +1274,7 @@ def main() -> int:
             ROOT / "build/runtime/proton-arm64/artifacts.lock",
             venus_runtime / "lib/libvulkan_virtio.so",
             ROOT / "build/runtime/d3d11-smoke/ordering-smoke.exe",
+            ROOT / "build/runtime/d3d11-smoke/ordering-smoke-i386.exe",
             venus_runtime / "icd.d/virtio_icd.json",
             venus_runtime / "build.lock",
             venus_runtime / "artifacts.sha256",
