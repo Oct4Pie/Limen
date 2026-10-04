@@ -487,11 +487,26 @@ class NativeHarnessTests(unittest.TestCase):
             backend = self.backend(directory)
             backend._appkit_script = mock.Mock()
             backend._applescript = mock.Mock()
-            backend._require_frontmost.side_effect = [InteractionExecutionError("not frontmost"), None]
+            backend._require_frontmost.side_effect = [
+                InteractionExecutionError("not frontmost"),
+                InteractionExecutionError("not frontmost"),
+                None,
+            ]
             with mock.patch("validation_interaction.time.sleep"):
                 MacOSInteractionBackend.focus_window(backend)
             self.assertEqual(backend._appkit_script.call_count, 2)
-            self.assertEqual(backend._require_frontmost.call_count, 2)
+            self.assertEqual(backend._require_frontmost.call_count, 3)
+
+    def test_focus_does_not_reactivate_an_already_frontmost_vmm(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend._appkit_script = mock.Mock()
+            backend._applescript = mock.Mock()
+
+            MacOSInteractionBackend.focus_window(backend)
+
+            backend._appkit_script.assert_not_called()
+            backend._applescript.assert_not_called()
 
     def test_pointer_targets_logged_window_bounds_instead_of_ax_window_one(self):
         with tempfile.TemporaryDirectory() as directory:

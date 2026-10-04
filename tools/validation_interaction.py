@@ -831,6 +831,11 @@ end tell'''
         return False
 
     def focus_window(self) -> None:
+        try:
+            self._require_frontmost()
+            return
+        except InteractionExecutionError:
+            pass
         self._appkit_script(f"$.NSRunningApplication.runningApplicationWithProcessIdentifier({self.pid}).activateWithOptions(3)")
         self._applescript(
             f'''tell application "System Events"
