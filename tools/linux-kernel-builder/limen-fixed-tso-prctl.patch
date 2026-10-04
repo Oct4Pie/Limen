@@ -1,6 +1,8 @@
 Limen fixed-TSO discovery for Linux 6.18.52 (local experimental patch).
 
-FEX already consumes the Asahi ABI; no translator changes are required.
+Proton's Windows FEX bridges already consume the Asahi ABI. Standalone Linux FEX
+also needs patches/fex/0001-recognize-already-enabled-hardware-tso.patch to accept
+GET=TSO instead of only a DEFAULT-to-TSO transition.
 https://github.com/FEX-Emu/FEX/pull/5613
 https://lists.infradead.org/pipermail/linux-arm-kernel/2024-April/919154.html
 https://lists.infradead.org/pipermail/linux-arm-kernel/2024-May/926375.html
