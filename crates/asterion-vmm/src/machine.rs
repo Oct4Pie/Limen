@@ -44,6 +44,7 @@ pub(super) struct DeviceTree<'a> {
     pub(super) cpu_count: usize,
     pub(super) memory_size: u64,
     pub(super) command_line: &'a str,
+    pub(super) always_on_tso: bool,
     pub(super) initrd: Option<(u64, u64)>,
     pub(super) gicd_size: u64,
     pub(super) gicr_size: u64,
@@ -73,6 +74,9 @@ pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
 
     let chosen = fdt.begin_node("chosen")?;
     fdt.property_string("bootargs", config.command_line)?;
+    if config.always_on_tso {
+        fdt.property_null("asterion,always-on-tso-v1")?;
+    }
     fdt.property_string("stdout-path", "serial0:115200n8")?;
     if let Some((start, end)) = config.initrd {
         fdt.property_u64("linux,initrd-start", start)?;
@@ -217,12 +221,12 @@ pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn creates_flattened_device_tree() {
-        let tree = build_device_tree(&DeviceTree {
+    fn configuration() -> DeviceTree<'static> {
+        DeviceTree {
             cpu_count: 4,
             memory_size: 256 * 1024 * 1024,
             command_line: "console=ttyAMA0",
+            always_on_tso: false,
             initrd: Some((INITRD_START, INITRD_START + 4096)),
             gicd_size: 64 * 1024,
             gicr_size: 128 * 1024,
@@ -233,10 +237,30 @@ mod tests {
             has_network_device: true,
             has_sound_device: true,
             has_shared_folders_device: true,
-        })
-        .expect("device tree should build");
+        }
+    }
+
+    #[test]
+    fn creates_flattened_device_tree() {
+        let tree = build_device_tree(&configuration()).expect("device tree should build");
 
         assert_eq!(&tree[..4], &0xd00d_feed_u32.to_be_bytes());
         assert!(tree.len() > 512);
+    }
+
+    #[test]
+    fn omits_fixed_tso_signal_without_explicit_guarantee() {
+        let tree = build_device_tree(&configuration()).unwrap();
+        let signal = b"asterion,always-on-tso-v1";
+        assert!(!tree.windows(signal.len()).any(|part| part == signal));
+    }
+
+    #[test]
+    fn includes_versioned_fixed_tso_signal_when_guaranteed() {
+        let mut config = configuration();
+        config.always_on_tso = true;
+        let tree = build_device_tree(&config).unwrap();
+        let signal = b"asterion,always-on-tso-v1";
+        assert!(tree.windows(signal.len()).any(|part| part == signal));
     }
 }

@@ -68,6 +68,7 @@ const HV_REG_PC: u32 = 31;
 const HV_REG_CPSR: u32 = 34;
 const HV_SYS_REG_MPIDR_EL1: u16 = 0xc005;
 const HV_SYS_REG_ACTLR_EL1: u16 = 0xc081;
+const HV_SYS_REG_SCTLR_EL1: u16 = 0xc080;
 const PSTATE_EL1H_DAIF_MASKED: u64 = 0x3c5;
 const ESR_EC_HVC_AARCH64: u64 = 0x16;
 const CONTROL_READY_MARKER: &[u8] = b"ASTERION_CONTROL_READY";
@@ -250,6 +251,12 @@ pub(crate) fn mapping_probe() -> Result<()> {
 pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     let hardware_tso =
         debug_hardware_tso(std::env::var("ASTERION_DEBUG_DISABLE_TSO").ok().as_deref())?;
+    let advertise_tso = experimental_tso_abi(
+        std::env::var("ASTERION_EXPERIMENTAL_TSO_ABI")
+            .ok()
+            .as_deref(),
+        hardware_tso,
+    )?;
     let memory_bytes: usize = request
         .memory_bytes
         .try_into()
@@ -278,6 +285,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         cpu_count: request.cpus,
         memory_size: request.memory_bytes,
         command_line: &request.command_line,
+        always_on_tso: advertise_tso,
         initrd: Some((INITRD_START, initrd_end)),
         gicd_size: gic.distributor_size as u64,
         gicr_size: advertised_gicr_size,
@@ -1652,6 +1660,7 @@ fn run_vcpu_worker(
     let mpidr: u64 = index.try_into().context("vCPU index does not fit MPIDR")?;
     vcpu.set_sys_reg(HV_SYS_REG_MPIDR_EL1, mpidr)?;
     configure_memory_model(&vcpu, index, hardware_tso)?;
+    let reset_sctlr = vcpu.get_sys_reg(HV_SYS_REG_SCTLR_EL1)?;
     vcpu.set_reg(HV_REG_CPSR, PSTATE_EL1H_DAIF_MASKED)?;
     let mut redistributor = 0_u64;
     // SAFETY: The GIC exists, the vCPU is live on its owning thread, and its
@@ -1681,7 +1690,8 @@ fn run_vcpu_worker(
                 CpuCommand::Start { .. } => unreachable!(),
             }
         };
-        prepare_vcpu_start(&vcpu, pc, arguments)?;
+        configure_memory_model(&vcpu, index, hardware_tso)?;
+        prepare_vcpu_start(&vcpu, index, pc, arguments, reset_sctlr)?;
 
         loop {
             vcpu.run()?;
@@ -1765,6 +1775,15 @@ enum GuestMemoryModel {
     Weak,
 }
 
+fn experimental_tso_abi(enable: Option<&str>, mode: GuestMemoryModel) -> Result<bool> {
+    match enable {
+        None | Some("0") => Ok(false),
+        Some("1") if mode == GuestMemoryModel::Tso => Ok(true),
+        Some("1") => bail!("cannot advertise the TSO ABI with EnTSO disabled"),
+        Some(value) => bail!("ASTERION_EXPERIMENTAL_TSO_ABI must be 0 or 1, got {value:?}"),
+    }
+}
+
 fn configure_memory_model(vcpu: &VirtualCpu, index: usize, mode: GuestMemoryModel) -> Result<()> {
     let actlr = if mode == GuestMemoryModel::Tso {
         1 << 1
@@ -1784,7 +1803,21 @@ fn configure_memory_model(vcpu: &VirtualCpu, index: usize, mode: GuestMemoryMode
     Ok(())
 }
 
-fn prepare_vcpu_start(vcpu: &VirtualCpu, pc: u64, arguments: [u64; 4]) -> Result<()> {
+fn prepare_vcpu_start(
+    vcpu: &VirtualCpu,
+    index: usize,
+    pc: u64,
+    arguments: [u64; 4],
+    reset_sctlr: u64,
+) -> Result<()> {
+    eprintln!(
+        "vCPU {index}: start pc={pc:#x}, SCTLR_EL1={:#x} -> {reset_sctlr:#x}",
+        vcpu.get_sys_reg(HV_SYS_REG_SCTLR_EL1)?
+    );
+    // PSCI CPU_ON re-enters a physical Linux secondary entry point. CPU_OFF
+    // parked this same HVF vCPU with the kernel's MMU still enabled. Restore
+    // the creation-time SCTLR before entry; keep the independent EnTSO mode.
+    vcpu.set_sys_reg(HV_SYS_REG_SCTLR_EL1, reset_sctlr)?;
     vcpu.set_reg(HV_REG_CPSR, PSTATE_EL1H_DAIF_MASKED)?;
     vcpu.set_reg(HV_REG_PC, pc)?;
     for (register, value) in arguments.into_iter().enumerate() {
@@ -2868,6 +2901,15 @@ struct VirtualCpu {
 }
 
 impl VirtualCpu {
+    fn get_sys_reg(&self, register: u16) -> Result<u64> {
+        let mut value = 0;
+        // SAFETY: The live vCPU belongs to this thread and output is valid.
+        check("hv_vcpu_get_sys_reg", unsafe {
+            hv_vcpu_get_sys_reg(self.id, register, &raw mut value)
+        })?;
+        Ok(value)
+    }
+
     fn create() -> Result<Self> {
         let mut id = 0_u64;
         let mut exit_state = ptr::null_mut();
@@ -2965,6 +3007,16 @@ fn check(operation: &str, result: i32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn experimental_tso_abi_requires_enabled_hardware_and_explicit_opt_in() {
+        use super::GuestMemoryModel::{Tso, Weak};
+        assert!(!super::experimental_tso_abi(None, Tso).unwrap());
+        assert!(!super::experimental_tso_abi(Some("0"), Tso).unwrap());
+        assert!(super::experimental_tso_abi(Some("1"), Tso).unwrap());
+        assert!(super::experimental_tso_abi(Some("1"), Weak).is_err());
+        assert!(super::experimental_tso_abi(Some("true"), Tso).is_err());
+    }
+
     #[test]
     fn hardware_tso_requires_explicit_diagnostic_opt_out() {
         assert_eq!(

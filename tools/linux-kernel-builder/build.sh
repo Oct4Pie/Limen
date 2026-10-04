@@ -21,10 +21,11 @@ source_dir="/build/linux-$version"
 build_dir="/build/linux-$version-build-$page_size"
 output_dir="/workspace/build/boot/linux-$version-$page_size"
 virtgpu_patch="/workspace/tools/linux-kernel-builder/virtio-gpu-host-visible-16k.patch"
+tso_patch="/workspace/tools/linux-kernel-builder/limen-fixed-tso-prctl.patch"
 source_patch_stamp="$source_dir/.asterion-virtgpu-patch.sha256"
 
 test -f "$archive"
-patch_hash=$(sha256sum "$virtgpu_patch" | awk '{print $1}')
+patch_hash=$(sha256sum "$virtgpu_patch" "$tso_patch" | sha256sum | awk '{print $1}')
 if test -f "$source_dir/Makefile" \
     && { test ! -f "$source_patch_stamp" \
         || test "$(cat "$source_patch_stamp")" != "$patch_hash"; }; then
@@ -39,6 +40,9 @@ if ! grep -q ASTERION_HOST_VISIBLE_ALIGNMENT "$virtgpu_source"; then
         < "$virtgpu_patch"
 fi
 printf '%s\n' "$patch_hash" > "$source_patch_stamp"
+if ! grep -q 'asterion,always-on-tso-v1' "$source_dir/kernel/sys.c"; then
+    patch --directory "$source_dir" --strip 1 < "$tso_patch"
+fi
 mkdir -p "$build_dir"
 
 export ARCH=arm64
