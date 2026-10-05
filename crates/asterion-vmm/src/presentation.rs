@@ -51,6 +51,17 @@ const MAX_HOST_EVENTS_PER_PUMP: usize = 64;
 const HOST_EVENT_PUMP_BUDGET: Duration = Duration::from_millis(2);
 const MAX_PRESENTED_TIMINGS_PER_PUMP: usize = 64;
 
+fn diagnostic_release_delay(value: Option<&str>) -> Result<Duration> {
+    let milliseconds = value
+        .unwrap_or("0")
+        .parse::<u64>()
+        .context("invalid diagnostic source-release delay")?;
+    if milliseconds > 1000 {
+        bail!("diagnostic source-release delay exceeds 1000 ms");
+    }
+    Ok(Duration::from_millis(milliseconds))
+}
+
 // Relative-pointer capture. While the pointer is captured, macOS stops moving
 // the on-screen cursor but keeps delivering motion deltas, so guest pointer
 // motion is unbounded instead of stopping at the window edge. Capture never
@@ -294,6 +305,7 @@ pub(crate) struct MetalWindowSink {
     presentation_depth: usize,
     capture: Option<FrameCapture>,
     pointer_captured: bool,
+    diagnostic_release_delay: Duration,
     epoch: Instant,
     frame_count: u64,
     presented: Arc<Mutex<VecDeque<PresentedTiming>>>,
@@ -403,6 +415,17 @@ impl MetalWindowSink {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn create(configuration: &DisplayPreferences) -> Result<Box<dyn FrameSink>> {
         configuration.validate()?;
+        let release_delay = diagnostic_release_delay(
+            std::env::var("ASTERION_PRESENTATION_DIAGNOSTIC_RELEASE_DELAY_MS")
+                .ok()
+                .as_deref(),
+        )?;
+        if !release_delay.is_zero() {
+            eprintln!(
+                "presentation source-release diagnostic enabled: delay_ms={}",
+                release_delay.as_millis()
+            );
+        }
         let main_thread =
             MainThreadMarker::new().context("display must be created on the main thread")?;
         let application = NSApplication::sharedApplication(main_thread);
@@ -556,6 +579,7 @@ impl MetalWindowSink {
             presentation_depth: maximum_drawable_count,
             capture: FrameCapture::from_environment(),
             pointer_captured: false,
+            diagnostic_release_delay: release_delay,
             epoch: Instant::now(),
             frame_count: 0,
             presented: Arc::new(Mutex::new(VecDeque::new())),
@@ -655,12 +679,24 @@ impl MetalWindowSink {
         unsafe { metal_drawable.addPresentedHandler(RcBlock::as_ptr(&block)) };
         command_buffer.presentDrawable(metal_drawable);
         if let Some(completion) = source_read {
+            let release_delay = self.diagnostic_release_delay;
             let block = RcBlock::new(
                 move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                     // SAFETY: Metal retains the command buffer and its referenced
                     // texture/MTLBuffer until this completion handler finishes.
                     let buffer = unsafe { buffer.as_ref() };
-                    completion.finish(buffer.status() == MTLCommandBufferStatus::Completed);
+                    let success = buffer.status() == MTLCommandBufferStatus::Completed;
+                    if !release_delay.is_zero() {
+                        // A diagnostic holds the *notification*, never reports
+                        // a read complete early. Metal and the VMM retain the
+                        // source backing throughout the delay. Default is zero.
+                        eprintln!(
+                            "presentation source-release diagnostic: frame={frame_number}, gpu_complete={success}, delay_ms={}",
+                            release_delay.as_millis()
+                        );
+                        std::thread::sleep(release_delay);
+                    }
+                    completion.finish(success);
                 },
             );
             // SAFETY: Metal copies the handler and supplies its command buffer.
@@ -1561,9 +1597,33 @@ fn metal_pixel_format(format: u32) -> Result<MTLPixelFormat> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PresentedTiming, StatsOverlay, has_rgb, parse_rgb, should_forward_event_type};
+    use super::{
+        PresentedTiming, StatsOverlay, diagnostic_release_delay, has_rgb, parse_rgb,
+        should_forward_event_type,
+    };
     use objc2_app_kit::NSEventType;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn source_release_delay_is_off_by_default() {
+        assert_eq!(diagnostic_release_delay(None).unwrap(), Duration::ZERO);
+    }
+
+    #[test]
+    fn source_release_delay_stays_below_the_health_deadline() {
+        assert_eq!(
+            diagnostic_release_delay(Some("1000")).unwrap(),
+            Duration::from_secs(1)
+        );
+        assert!(diagnostic_release_delay(Some("1001")).is_err());
+    }
+
+    #[test]
+    fn invalid_source_release_delay_is_rejected() {
+        for value in ["-1", "invalid", ""] {
+            assert!(diagnostic_release_delay(Some(value)).is_err());
+        }
+    }
 
     fn earlier(delta: Duration) -> Instant {
         Instant::now()
