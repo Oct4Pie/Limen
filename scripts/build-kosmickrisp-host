@@ -66,6 +66,9 @@ patch32_sha256=3569d3af986f90b3cd517cccedf905e4e9b5fcc33e3b7ffd56d7693786176812
 patch33="$project_dir/patches/kosmickrisp/0033-rgb32-uniform-texel-buffers.patch"
 patch33_name=0033-rgb32-uniform-texel-buffers.patch
 patch33_sha256=486ec31926c56f0a019ce6dde5fe60b038dbff1b3e6b15a4bc267ad8d95b149e
+patch34="$project_dir/patches/kosmickrisp/0034-command-pool-large-bo-reuse.patch"
+patch34_name=0034-command-pool-large-bo-reuse.patch
+patch34_sha256=a9b28a95884f1c7c63134f0b5a71ba362ec02e16368c1f06fe6090172795cdde
 expected_changed_files='src/compiler/nir/nir_lower_blend.c
 src/kosmickrisp/bridge/mtl_command_queue.h
 src/kosmickrisp/bridge/mtl_command_queue.m
@@ -92,6 +95,8 @@ src/kosmickrisp/vulkan/kk_buffer_view.h
 src/kosmickrisp/vulkan/kk_cmd_buffer.c
 src/kosmickrisp/vulkan/kk_cmd_buffer.h
 src/kosmickrisp/vulkan/kk_cmd_draw.c
+src/kosmickrisp/vulkan/kk_cmd_pool.c
+src/kosmickrisp/vulkan/kk_cmd_pool.h
 src/kosmickrisp/vulkan/kk_descriptor_set.c
 src/kosmickrisp/vulkan/kk_descriptor_types.h
 src/kosmickrisp/vulkan/kk_device.c
@@ -198,6 +203,12 @@ test "$(shasum -a 256 "$patch33" | awk '{print $1}')" = "$patch33_sha256" || {
 }
 git -C "$build_source_dir" apply --check "$patch33"
 git -C "$build_source_dir" apply "$patch33"
+test "$(shasum -a 256 "$patch34" | awk '{print $1}')" = "$patch34_sha256" || {
+    printf '%s\n' 'KosmicKrisp large BO reuse patch checksum mismatch' >&2
+    exit 1
+}
+git -C "$build_source_dir" apply --check "$patch34"
+git -C "$build_source_dir" apply "$patch34"
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(
     {
@@ -290,7 +301,7 @@ codesign --verify --strict "$final_driver"
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'meson_buildtype=%s\n' "$build_type"
-    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch20_name" "$patch21_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch14_name" "$patch15_name" "$patch16_name" "$patch30_name" "$patch31_name" "$patch32_name" "$patch33_name"
+    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch20_name" "$patch21_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch14_name" "$patch15_name" "$patch16_name" "$patch30_name" "$patch31_name" "$patch32_name" "$patch33_name" "$patch34_name"
     printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"
     printf 'kosmickrisp_legacy_metal_export_patch_sha256=%s\n' "$patch20_sha256"
     printf 'kosmickrisp_host_pointer_device_local_patch_sha256=%s\n' "$patch21_sha256"
@@ -311,6 +322,7 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_pad_dual_source_blend_color_patch_sha256=%s\n' "$patch31_sha256"
     printf 'kosmickrisp_batch_pipeline_statistics_patch_sha256=%s\n' "$patch32_sha256"
     printf 'kosmickrisp_rgb32_uniform_texel_buffers_patch_sha256=%s\n' "$patch33_sha256"
+    printf 'kosmickrisp_large_bo_reuse_patch_sha256=%s\n' "$patch34_sha256"
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
     printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a

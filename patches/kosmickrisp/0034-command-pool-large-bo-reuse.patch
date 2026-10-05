@@ -1,0 +1,225 @@
+Limen private local patch: bounded command-pool large-output BO reuse. Base:
+Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus builder patches through
+0033. No matching KosmicKrisp large-output BO cache found.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44786
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41480
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/37969 Private
+biblioklept review copy. Opt in with KK_LARGE_BO_CACHE=1 until real-game and
+GPU lifetime qualification finish. Retain at most 64 MiB/32 BOs per command
+pool. Best fit, at most 2x requested size, aligned addresses. Only recycle at
+command-buffer reset/destruction: Vulkan requires application buffers no
+longer pending; internal replay buffers reset in Metal completion feedback
+under the queue mutex. Never recycle at submit/encoder boundaries. Keep
+cached heaps resident; trim/release-resources reset/destroy frees them.
+Device-memory allocation failure trims free large BOs before one retry. No
+poly heap growth, shader changes, per-draw wait or new encoder break.
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 0fdefb1..a5d83db 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -38,8 +38,9 @@ kk_descriptor_state_fini(struct kk_cmd_buffer *cmd,
+ }
+ 
+ static void
+-kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
++kk_cmd_release_resources(struct kk_cmd_buffer *cmd)
+ {
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
+    struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
+ 
+    kk_cmd_release_dynamic_ds_state(cmd);
+@@ -50,7 +51,7 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+ 
+    /* Release all BOs used as descriptor buffers for submissions */
+    util_dynarray_foreach(&cmd->large_bos, struct kk_bo *, bo) {
+-      kk_destroy_bo(dev, *bo);
++      kk_cmd_pool_free_large_bo(pool, *bo);
+    }
+    util_dynarray_clear(&cmd->large_bos);
+ 
+@@ -98,9 +99,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+    mtl_release(cmd->argument_table);
+ 
+    vk_command_buffer_finish(&cmd->vk);
+-   struct kk_device *dev = kk_cmd_buffer_device(cmd);
+-
+-   kk_cmd_release_resources(dev, cmd);
++   kk_cmd_release_resources(cmd);
+    util_dynarray_fini(&cmd->large_bos);
+    util_dynarray_fini(&cmd->transient_allocations);
+    util_dynarray_fini(&cmd->post_render_writes);
+@@ -171,11 +170,9 @@ alloc_fail:
+ static void
+ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+ {
+-   struct kk_device *dev = kk_cmd_buffer_device(cmd);
+-
+    /* Ensure closed command buffer so we can start it again */
+    end_recording(cmd);
+-   kk_cmd_release_resources(dev, cmd);
++   kk_cmd_release_resources(cmd);
+ 
+    cmd->uploader.bo = NULL;
+    cmd->uploader.offset = 0;
+@@ -703,7 +700,6 @@ kk_cmd_buffer_alloc_bo(struct kk_cmd_buffer *cmd, struct kk_cmd_bo **bo_out)
+ struct kk_ptr
+ kk_pool_alloc(struct kk_cmd_buffer *cmd, uint32_t size_B, uint32_t alignment_B)
+ {
+-   struct kk_device *dev = kk_cmd_buffer_device(cmd);
+    struct kk_uploader *uploader = &cmd->uploader;
+ 
+    /* Specially handle large allocations owned by the command buffer, e.g. used
+@@ -712,7 +708,8 @@ kk_pool_alloc(struct kk_cmd_buffer *cmd, uint32_t size_B, uint32_t alignment_B)
+    if (size_B > KK_CMD_BO_SIZE) {
+       struct kk_bo *buffer = NULL;
+       const VkResult result =
+-         kk_alloc_bo(dev, &cmd->vk.base, size_B, alignment_B, &buffer);
++         kk_cmd_pool_alloc_large_bo(kk_cmd_buffer_pool(cmd), size_B,
++                                    alignment_B, &buffer);
+       if (result != VK_SUCCESS) {
+          vk_command_buffer_set_error(&cmd->vk, result);
+          return (struct kk_ptr){0};
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.c b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+index e2c2fc8..c02c60c 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_pool.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+@@ -14,6 +14,66 @@
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ 
+ #include "vk_common_entrypoints.h"
++#include "util/u_debug.h"
++
++#define KK_LARGE_BO_CACHE_BYTES (64ull * 1024 * 1024)
++#define KK_LARGE_BO_CACHE_COUNT 32
++
++static void
++kk_cmd_pool_destroy_large_bos(struct kk_cmd_pool *pool)
++{
++   util_dynarray_foreach(&pool->free_large_bos, struct kk_bo *, bo)
++      kk_destroy_bo(kk_cmd_pool_device(pool), *bo);
++   util_dynarray_clear(&pool->free_large_bos);
++   pool->free_large_bo_bytes = 0;
++}
++
++VkResult
++kk_cmd_pool_alloc_large_bo(struct kk_cmd_pool *pool, uint32_t size_B,
++                           uint32_t alignment_B, struct kk_bo **bo_out)
++{
++   struct kk_bo **best = NULL;
++   util_dynarray_foreach(&pool->free_large_bos, struct kk_bo *, bo) {
++      if ((*bo)->size_B < size_B || (*bo)->size_B > 2ull * size_B ||
++          (alignment_B && ((*bo)->gpu % alignment_B ||
++                           (uintptr_t)(*bo)->cpu % alignment_B)))
++         continue;
++      if (!best || (*bo)->size_B < (*best)->size_B)
++         best = bo;
++   }
++
++   if (best) {
++      struct kk_bo *bo = *best;
++      pool->free_large_bo_bytes -= bo->size_B;
++      *best = util_dynarray_pop(&pool->free_large_bos, struct kk_bo *);
++      *bo_out = bo;
++      return VK_SUCCESS;
++   }
++
++   VkResult result = kk_alloc_bo(kk_cmd_pool_device(pool), &pool->vk.base,
++                                  size_B, alignment_B, bo_out);
++   if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
++       pool->free_large_bo_bytes > 0) {
++      kk_cmd_pool_destroy_large_bos(pool);
++      result = kk_alloc_bo(kk_cmd_pool_device(pool), &pool->vk.base, size_B,
++                            alignment_B, bo_out);
++   }
++   return result;
++}
++
++void
++kk_cmd_pool_free_large_bo(struct kk_cmd_pool *pool, struct kk_bo *bo)
++{
++   if (pool->large_bo_cache_enabled &&
++       bo->size_B <= KK_LARGE_BO_CACHE_BYTES - pool->free_large_bo_bytes &&
++       util_dynarray_num_elements(&pool->free_large_bos, struct kk_bo *) <
++          KK_LARGE_BO_CACHE_COUNT) {
++      util_dynarray_append(&pool->free_large_bos, bo);
++      pool->free_large_bo_bytes += bo->size_B;
++   } else {
++      kk_destroy_bo(kk_cmd_pool_device(pool), bo);
++   }
++}
+ 
+ static VkResult
+ kk_cmd_bo_create(struct kk_cmd_pool *pool, struct kk_cmd_bo **bo_out)
+@@ -51,6 +111,7 @@ kk_cmd_pool_destroy_bos(struct kk_cmd_pool *pool)
+       kk_cmd_bo_destroy(pool, bo);
+ 
+    list_inithead(&pool->free_bos);
++   pool->num_free_bos = 0;
+ }
+ 
+ VkResult
+@@ -148,6 +209,11 @@ kk_CreateCommandPool(VkDevice _device,
+    pool->metal.free_cmd_bufs = UTIL_DYNARRAY_INIT;
+ 
+    list_inithead(&pool->free_bos);
++   pool->num_free_bos = 0;
++   pool->free_large_bos = UTIL_DYNARRAY_INIT;
++   pool->free_large_bo_bytes = 0;
++   pool->large_bo_cache_enabled =
++      debug_get_bool_option("KK_LARGE_BO_CACHE", false);
+ 
+    *pCmdPool = kk_cmd_pool_to_handle(pool);
+ 
+@@ -183,6 +249,8 @@ kk_DestroyCommandPool(VkDevice _device, VkCommandPool commandPool,
+    vk_command_pool_finish(&pool->vk);
+    kk_cmd_pool_destroy_bos(pool);
+    kk_cmd_pool_release_mtl_objects(pool);
++   kk_cmd_pool_destroy_large_bos(pool);
++   util_dynarray_fini(&pool->free_large_bos);
+    util_dynarray_fini(&pool->metal.free_allocators);
+    util_dynarray_fini(&pool->metal.free_cmd_bufs);
+    vk_free2(&device->vk.alloc, pAllocator, pool);
+@@ -200,6 +268,7 @@ kk_ResetCommandPool(VkDevice _device, VkCommandPool commandPool,
+ 
+    if (flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) {
+       kk_cmd_pool_release_mtl_objects(pool);
++      kk_cmd_pool_destroy_large_bos(pool);
+    }
+ 
+    return VK_SUCCESS;
+@@ -213,6 +282,7 @@ kk_TrimCommandPool(VkDevice device, VkCommandPool commandPool,
+ 
+    vk_command_pool_trim(&pool->vk, flags);
+    kk_cmd_pool_destroy_bos(pool);
++   kk_cmd_pool_destroy_large_bos(pool);
+ }
+ 
+ void
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.h b/src/kosmickrisp/vulkan/kk_cmd_pool.h
+index 479e70e..f9aacda 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_pool.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_pool.h
+@@ -32,6 +32,10 @@ struct kk_cmd_pool {
+    struct list_head free_bos;
+    uint32_t num_free_bos;
+ 
++   struct util_dynarray free_large_bos;
++   uint64_t free_large_bo_bytes;
++   bool large_bo_cache_enabled;
++
+    struct {
+       struct util_dynarray free_allocators;
+       struct util_dynarray free_cmd_bufs;
+@@ -52,6 +56,10 @@ VkResult kk_cmd_pool_alloc_bo(struct kk_cmd_pool *pool,
+ 
+ void kk_cmd_pool_free_bo_list(struct kk_cmd_pool *pool, struct list_head *bos);
+ 
++VkResult kk_cmd_pool_alloc_large_bo(struct kk_cmd_pool *pool, uint32_t size_B,
++                                   uint32_t alignment_B, struct kk_bo **bo_out);
++void kk_cmd_pool_free_large_bo(struct kk_cmd_pool *pool, struct kk_bo *bo);
++
+ mtl_command_allocator *kk_cmd_pool_get_allocator(struct kk_cmd_pool *pool);
+ void kk_cmd_pool_return_allocator(struct kk_cmd_pool *pool,
+                                   mtl_command_allocator *allocator);
