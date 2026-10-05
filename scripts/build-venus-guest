@@ -114,7 +114,7 @@ expected_inputs=$(mktemp /tmp/asterion-venus-inputs.XXXXXX)
     printf '%s\n' \
         'buildtype=release' \
         'vulkan-drivers=virtio' \
-        'platforms=x11' \
+        'platforms=x11,wayland' \
         'gallium-drivers=' \
         'opengl=false' \
         'present_wait=disabled-fail-closed' \
@@ -164,7 +164,7 @@ docker run --rm --platform linux/arm64 \
         if test -f /build/build.ninja; then
             meson setup --reconfigure /build /src \
                 --buildtype=release --prefix=/usr \
-                -Dvulkan-drivers=virtio -Dgallium-drivers= -Dplatforms=x11 \
+                -Dvulkan-drivers=virtio -Dgallium-drivers= -Dplatforms=x11,wayland \
                 -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled \
                 -Dshared-glapi=disabled -Dopengl=false \
                 -Dgles1=disabled -Dgles2=disabled -Dvideo-codecs= \
@@ -172,7 +172,7 @@ docker run --rm --platform linux/arm64 \
         else
             meson setup /build /src \
                 --buildtype=release --prefix=/usr \
-                -Dvulkan-drivers=virtio -Dgallium-drivers= -Dplatforms=x11 \
+                -Dvulkan-drivers=virtio -Dgallium-drivers= -Dplatforms=x11,wayland \
                 -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled \
                 -Dshared-glapi=disabled -Dopengl=false \
                 -Dgles1=disabled -Dgles2=disabled -Dvideo-codecs= \
@@ -223,6 +223,7 @@ PY
     printf 'mesa_revision=%s\n' "$actual_revision"
     printf 'builder_image_id=%s\n' "$builder_id"
     printf 'architecture=aarch64-linux-gnu\n'
+    printf 'platforms=x11,wayland\n'
     printf 'present_wait=disabled-fail-closed\n'
     printf 'wsi_throttle_fence=%s\n' "$wsi_fence_strategy"
     printf 'driver=%s\n' "$description"

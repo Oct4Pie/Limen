@@ -9,6 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     g++=4:14.2.0-1 \
     libdrm-dev=2.4.124-2 \
     libexpat1-dev=2.8.3-1~deb13u1 \
+    libwayland-dev=1.23.1-3 \
     libx11-xcb-dev=2:1.8.12-1 \
     libxcb-dri3-dev=1.17.0-2+b1 \
     libxcb-present-dev=1.17.0-2+b1 \
@@ -23,6 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config=1.8.1-4 \
     python3-mako=1.3.9-1 \
     python3-yaml=6.0.2-1+b2 \
+    wayland-protocols=1.44-1 \
     zlib1g-dev=1:1.3.dfsg+really1.3.1-1+b1 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
