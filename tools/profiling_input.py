@@ -31,6 +31,9 @@ def key(b: MacOSInteractionBackend, name: str) -> None:
         b.key_event(name, True)
         time.sleep(.1)
     finally:
+        # Focus can change during the hold. Reacquire the owned window before
+        # releasing, rather than leaving its key held or sending to another app.
+        b.focus_window()
         b.key_event(name, False)
 
 
