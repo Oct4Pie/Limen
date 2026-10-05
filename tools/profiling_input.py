@@ -50,6 +50,8 @@ def close(b: MacOSInteractionBackend) -> None:
     if not source:
         raise RuntimeError("could not create private input source")
     def post(code: int, down: bool, flags: int, event_type: int) -> None:
+        b.focus_window()
+        b._require_frontmost()
         event = b.cg.CGEventCreateKeyboardEvent(source, code, down)
         if not event:
             raise RuntimeError("could not create keyboard event")
