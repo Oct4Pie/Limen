@@ -29,6 +29,7 @@ input_hash=$(
         "$project_dir/tools/linux-kernel-builder/debian.sources" \
         "$project_dir/tools/linux-kernel-builder/build.sh" \
         "$project_dir/tools/linux-kernel-builder/limen-fixed-tso-prctl.patch" \
+        "$project_dir/tools/linux-kernel-builder/limen-scanout-release.patch" \
         "$project_dir/tools/linux-kernel-builder/virtio-gpu-host-visible-16k.patch"; \
       printf '%s\n' 'page-size=4k'; } \
         | shasum -a 256 | awk '{print $1}'
