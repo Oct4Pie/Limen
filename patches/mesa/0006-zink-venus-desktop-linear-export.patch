@@ -11,9 +11,10 @@ asynchronous release or desktop performance. Imported images acquire into an
 optimal shadow once per batch and publish only after local writes; the
 linear modifier remains a real layout, while GL rendering uses the shadow.
 Four uncompressed 8-bit RGB(A) formats plus RGBA16F/RGBX16F are the
-experimental scope. The native Wayland producer control exposes RGBA16F
-import failures in the compositor when attachment usage leaks into the
-linear backing image.
+experimental scope. Bound sampler imports acquire once per batch even when
+their cached layout does not need an ordinary barrier. The native Wayland
+producer control exposes RGBA16F import failures in the compositor when
+attachment usage leaks into the linear backing image.
 
 ---
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
@@ -93,7 +94,7 @@ index aa29cab..24da5f8 100644
     bool full_clear = 0 >= box->x && u_minify(pres->width0, level) >= box->width &&
                       0 >= box->y && u_minify(pres->height0, level) >= box->height &&
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index e178150..a091563 100644
+index e178150..4724e75 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -4765,6 +4765,26 @@ zink_memory_barrier(struct pipe_context *pctx, unsigned flags)
@@ -146,7 +147,28 @@ index e178150..a091563 100644
     if (res->obj->dt) {
        if (zink_kopper_acquired(res->obj->dt, res->obj->dt_idx) && (!ctx->clears_enabled || !res->fb_bind_count)) {
           zink_batch_no_rp_safe(ctx);
-@@ -6344,6 +6380,7 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+@@ -6334,6 +6370,20 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+                      struct pipe_resource *index, struct pipe_resource *indirect, struct pipe_resource *indirect_draw_count)
+ {
+    assert(!ctx->blitting);
++   for (unsigned stage = 0; stage < MESA_SHADER_MESH_STAGES; stage++) {
++      if ((stage == MESA_SHADER_COMPUTE) != is_compute)
++         continue;
++      for (unsigned i = 0; i < ctx->di.num_sampler_views[stage]; i++) {
++         struct pipe_sampler_view *view = ctx->sampler_views[stage][i];
++         if (!view || !view->texture)
++            continue;
++         struct zink_resource *res = zink_resource(view->texture);
++         if (res->desktop_import && !res->desktop_acquired) {
++            zink_desktop_acquire(ctx, res);
++            _mesa_set_add(ctx->need_barriers[is_compute], res);
++         }
++      }
++   }
+    if (!ctx->need_barriers[is_compute]->entries)
+       return;
+    struct set *need_barriers = ctx->need_barriers[is_compute];
+@@ -6344,6 +6394,7 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
     set_foreach(need_barriers, he) {
        struct zink_resource *res = (struct zink_resource *)he->key;
        if (res->bind_count[is_compute]) {
@@ -154,7 +176,7 @@ index e178150..a091563 100644
           VkPipelineStageFlagBits pipeline = is_compute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : res->gfx_barrier;
           if (res->base.b.target == PIPE_BUFFER) {
              zink_screen(ctx->base.screen)->buffer_barrier(ctx, res, res->barrier_access[is_compute], pipeline);
-@@ -6354,7 +6391,7 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+@@ -6354,7 +6405,7 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
              bool is_feedback = is_compute ? false : add_implicit_feedback_loop(ctx, res);
              VkImageLayout layout = zink_descriptor_util_image_layout_eval(ctx, res, is_compute);
              /* GENERAL is only used for feedback loops and storage image binds */

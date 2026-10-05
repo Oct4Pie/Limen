@@ -66,7 +66,7 @@ if test "$desktop" = 1; then
     git -C "$worktree" apply "$desktop_patch"
     if test "$desktop_shadow" = 1; then
         shadow_patch="$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch"
-        shadow_patch_sha256=42bff997c9b1c8459e09868cea1a9890c6a9de0afa828ee5c492f23461606357
+        shadow_patch_sha256=194b83920abcaf785e0e0a597c0f773252f00b4a7e474740ba59dc340effa39f
         printf '%s  %s\n' "$shadow_patch_sha256" "$shadow_patch" | shasum -a 256 -c -
         git -C "$worktree" apply --check "$shadow_patch"
         git -C "$worktree" apply "$shadow_patch"
