@@ -1,21 +1,20 @@
-Limen private local patch: bounded command-pool large-output BO reuse. Base:
-Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus builder patches through
-0033. No matching KosmicKrisp large-output BO cache found.
+Limen private local patch: bounded command-pool large-output BO reuse. Base: Mesa
+f5cb8ee032adabef599ae892ec4e42d796b84da9 plus builder patches through 0033. No
+matching KosmicKrisp large-output BO cache found.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44786
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41480
-https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/37969 Private
-biblioklept review copy. Opt in with KK_LARGE_BO_CACHE=1 until real-game and
-GPU lifetime qualification finish. Retain at most 64 MiB/32 BOs per command
-pool. Best fit, at most 2x requested size, aligned addresses. Only recycle at
-command-buffer reset/destruction: Vulkan requires application buffers no
-longer pending; internal replay buffers reset in Metal completion feedback
-under the queue mutex. Never recycle at submit/encoder boundaries. Keep
-cached heaps resident; trim/release-resources reset/destroy frees them.
-Device-memory allocation failure trims free large BOs before one retry.
-Optional KK_LARGE_BO_CACHE_STATS=1 reports hits/misses/discards/peak bytes
-once per pool at destruction; no per-draw I/O. No poly heap growth, shader
-changes, per-draw wait or new encoder break.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/37969 Private biblioklept
+review copy. Opt in with KK_LARGE_BO_CACHE=1 until real-game and GPU lifetime
+qualification finish. Retain at most 64 MiB/128 BOs per command pool. Best fit, at
+most 2x requested size, aligned addresses. Only recycle at command-buffer
+reset/destruction: Vulkan requires application buffers no longer pending; internal
+replay buffers reset in Metal completion feedback under the queue mutex. Never recycle
+at submit/encoder boundaries. Keep cached heaps resident; trim/release-resources
+reset/destroy frees them. Device-memory allocation failure trims free large BOs before
+one retry. Optional KK_LARGE_BO_CACHE_STATS=1 reports hits/misses/discards/peak bytes
+once per pool at destruction; no per-draw I/O. No poly heap growth, shader changes,
+per-draw wait or new encoder break.
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index 0fdefb1..a5d83db 100644
@@ -84,7 +83,7 @@ index 0fdefb1..a5d83db 100644
           vk_command_buffer_set_error(&cmd->vk, result);
           return (struct kk_ptr){0};
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.c b/src/kosmickrisp/vulkan/kk_cmd_pool.c
-index e2c2fc8..b38e9b1 100644
+index e2c2fc8..3e747ed 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_pool.c
 @@ -14,6 +14,75 @@
@@ -94,7 +93,7 @@ index e2c2fc8..b38e9b1 100644
 +#include "util/u_debug.h"
 +
 +#define KK_LARGE_BO_CACHE_BYTES (64ull * 1024 * 1024)
-+#define KK_LARGE_BO_CACHE_COUNT 32
++#define KK_LARGE_BO_CACHE_COUNT 128
 +
 +static void
 +kk_cmd_pool_destroy_large_bos(struct kk_cmd_pool *pool)

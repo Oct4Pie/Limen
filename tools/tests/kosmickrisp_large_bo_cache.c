@@ -15,7 +15,7 @@ struct kk_bo {
 };
 
 struct util_dynarray {
-    struct kk_bo *entries[32];
+    struct kk_bo *entries[128];
     unsigned count;
 };
 
@@ -157,13 +157,13 @@ static void
 test_object_budget_releases_excess(void)
 {
     struct kk_cmd_pool pool = {.large_bo_cache_enabled = true};
-    struct kk_bo *buffers[33];
-    for (unsigned i = 0; i < 33; i++)
+    struct kk_bo *buffers[129];
+    for (unsigned i = 0; i < 129; i++)
         buffers[i] = allocate(&pool, 256 * 1024, 4);
     unsigned before = destructions;
-    for (unsigned i = 0; i < 33; i++)
+    for (unsigned i = 0; i < 129; i++)
         kk_cmd_pool_free_large_bo(&pool, buffers[i]);
-    assert(pool.free_large_bos.count == 32);
+    assert(pool.free_large_bos.count == 128);
     assert(destructions == before + 1);
     kk_cmd_pool_destroy_large_bos(&pool);
 }
