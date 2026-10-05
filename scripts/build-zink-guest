@@ -12,6 +12,12 @@ worktree="$project_dir/build/build/mesa-zink-source"
 build_dir="$project_dir/build/build/mesa-zink-guest"
 runtime_dir="$project_dir/build/runtime/zink-guest"
 desktop=${ASTERION_ZINK_DESKTOP:-0}
+desktop_shadow=${ASTERION_ZINK_DESKTOP_SHADOW:-0}
+case "$desktop_shadow:$desktop" in
+    0:*) ;;
+    1:1) ;;
+    *) echo 'ASTERION_ZINK_DESKTOP_SHADOW requires ASTERION_ZINK_DESKTOP=1 and accepts only 0 or 1' >&2; exit 2 ;;
+esac
 case "$desktop" in
     0) platforms=x11; egl=disabled; gbm=disabled; gles2=disabled ;;
     1)
@@ -55,8 +61,16 @@ git -C "$worktree" apply "$vertex_patch"
 
 desktop_patch="$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch"
 if test "$desktop" = 1; then
+    printf '%s  %s\n' 766af5fd3842d08bc7730e75bfe9df3b3fe0e22fe7421837927ca6b43371b79b "$desktop_patch" | shasum -a 256 -c -
     git -C "$worktree" apply --check "$desktop_patch"
     git -C "$worktree" apply "$desktop_patch"
+    if test "$desktop_shadow" = 1; then
+        shadow_patch="$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch"
+        shadow_patch_sha256=9c741c929b3d41916ace0d83424b1e231e658d43ab948049e7b2498e297186e1
+        printf '%s  %s\n' "$shadow_patch_sha256" "$shadow_patch" | shasum -a 256 -c -
+        git -C "$worktree" apply --check "$shadow_patch"
+        git -C "$worktree" apply "$shadow_patch"
+    fi
     # The Steam SDK has Wayland 1.23.1 but omits its header-only backend
     # interface. Restore that exact upstream header and pkg-config interface;
     # no substitute Wayland library is linked or installed in the guest.
@@ -102,6 +116,7 @@ docker run --rm --read-only --platform linux/arm64 --entrypoint sh \
             -Db_lto=false \
             -Dtools=zink \
             -Dglvnd=disabled
+        ninja -C /build -j 2 src/gallium/drivers/zink/libzink.a
         meson compile -C /build -j 2
     '
 
@@ -178,6 +193,10 @@ meson_tools=zink
 meson_glvnd=disabled
 EOF
 } > "$runtime_dir/build.lock"
+printf 'desktop_shadow=%s\n' "$desktop_shadow" >> "$runtime_dir/build.lock"
+if test "$desktop_shadow" = 1; then
+    printf 'desktop_shadow_patch_sha256=%s\n' "$shadow_patch_sha256" >> "$runtime_dir/build.lock"
+fi
 
 (
     cd "$root"
