@@ -102,6 +102,12 @@ state so you don't duplicate or contradict work already underway:
   In the guest image `/sbin` is a symlink to `/usr/sbin`, so edit files with
   `debugfs` in their real directory. Run `e2fsck -fn` before booting an edited
   image.
+- Keep only a disk an open diagnosis still needs, or one quarantined after a
+  failed filesystem check, and record why. `scripts/profile-pathway` does
+  this automatically; one-off `hvf-boot` or launcher runs must do it by
+  hand. Check `df -h /System/Volumes/Data` first, and do not start a VM with
+  less than 100 GiB free. APFS clones make `du` overcount, so check free
+  space with `df`.
 
 ## Verification that matches the claim
 
