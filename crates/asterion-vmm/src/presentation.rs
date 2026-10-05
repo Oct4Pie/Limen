@@ -29,8 +29,8 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLOrigin,
-    MTLPixelFormat, MTLRegion, MTLSize, MTLTexture, MTLTextureDescriptor,
+    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLEvent, MTLOrigin,
+    MTLPixelFormat, MTLRegion, MTLSharedEvent, MTLSize, MTLTexture, MTLTextureDescriptor,
 };
 use objc2_quartz_core::{
     CALayer, CAMetalDrawable, CAMetalLayer, CATextLayer, CATransaction, kCAFilterNearest,
@@ -60,6 +60,13 @@ fn diagnostic_release_delay(value: Option<&str>) -> Result<Duration> {
         bail!("diagnostic source-release delay exceeds 1000 ms");
     }
     Ok(Duration::from_millis(milliseconds))
+}
+
+fn validate_diagnostic_delay_budget(release: Duration, gpu_read: Duration) -> Result<()> {
+    if release + gpu_read > Duration::from_millis(1000) {
+        bail!("combined presentation diagnostic delays exceed 1000 ms");
+    }
+    Ok(())
 }
 
 // Relative-pointer capture. While the pointer is captured, macOS stops moving
@@ -306,6 +313,7 @@ pub(crate) struct MetalWindowSink {
     capture: Option<FrameCapture>,
     pointer_captured: bool,
     diagnostic_release_delay: Duration,
+    diagnostic_gpu_read_delay: Duration,
     epoch: Instant,
     frame_count: u64,
     presented: Arc<Mutex<VecDeque<PresentedTiming>>>,
@@ -420,6 +428,12 @@ impl MetalWindowSink {
                 .ok()
                 .as_deref(),
         )?;
+        let gpu_read_delay = diagnostic_release_delay(
+            std::env::var("ASTERION_PRESENTATION_DIAGNOSTIC_GPU_READ_DELAY_MS")
+                .ok()
+                .as_deref(),
+        )?;
+        validate_diagnostic_delay_budget(release_delay, gpu_read_delay)?;
         if !release_delay.is_zero() {
             eprintln!(
                 "presentation source-release diagnostic enabled: delay_ms={}",
@@ -580,6 +594,7 @@ impl MetalWindowSink {
             capture: FrameCapture::from_environment(),
             pointer_captured: false,
             diagnostic_release_delay: release_delay,
+            diagnostic_gpu_read_delay: gpu_read_delay,
             epoch: Instant::now(),
             frame_count: 0,
             presented: Arc::new(Mutex::new(VecDeque::new())),
@@ -620,6 +635,9 @@ impl MetalWindowSink {
         if source_read.is_some() && !command_buffer.retainedReferences() {
             bail!("scanout source read requires Metal to retain its backing resources");
         }
+        let frame_number = self.frame_count.saturating_add(1);
+        let delayed_read_event =
+            self.diagnostic_read_wait(&command_buffer, source_read.is_some())?;
         let encoder = command_buffer
             .blitCommandEncoder()
             .context("Metal could not create a blit encoder")?;
@@ -649,7 +667,6 @@ impl MetalWindowSink {
         }
         encoder.endEncoding();
         let metal_drawable: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
-        let frame_number = self.frame_count.saturating_add(1);
         let presented = Arc::clone(&self.presented);
         let block = RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
             let callback_at = Instant::now();
@@ -702,7 +719,7 @@ impl MetalWindowSink {
             // SAFETY: Metal copies the handler and supplies its command buffer.
             unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&block)) };
         }
-        command_buffer.commit();
+        self.commit_presenter_buffer(&command_buffer, delayed_read_event, frame_number)?;
         self.frame_count = frame_number;
         Ok((
             PresentationReceipt {
@@ -711,6 +728,55 @@ impl MetalWindowSink {
             },
             command_buffer,
         ))
+    }
+
+    fn diagnostic_read_wait(
+        &self,
+        command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+        has_source_read: bool,
+    ) -> Result<Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>> {
+        if !has_source_read || self.diagnostic_gpu_read_delay.is_zero() {
+            return Ok(None);
+        }
+        let event = self
+            .device
+            .newSharedEvent()
+            .context("Metal could not create diagnostic GPU event")?;
+        let metal_event: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*event);
+        command_buffer.encodeWaitForEvent_value(metal_event, 1);
+        Ok(Some(event))
+    }
+
+    fn commit_presenter_buffer(
+        &self,
+        command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+        delayed_read_event: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
+        frame_number: u64,
+    ) -> Result<()> {
+        if let Some(event) = delayed_read_event {
+            let delay = self.diagnostic_gpu_read_delay;
+            // The event and queued command buffer own their references. This
+            // bounded diagnostic stalls the GPU before the source read; it
+            // never signals source completion or blocks the host event loop.
+            // Spawn before commit so a failed spawn cannot strand a GPU wait.
+            std::thread::Builder::new()
+                .name("presentation-gpu-read-probe".into())
+                .spawn(move || {
+                    std::thread::sleep(delay);
+                    eprintln!("presentation GPU-read diagnostic signal: frame={frame_number}");
+                    event.setSignaledValue(1);
+                })
+                .context("cannot start diagnostic GPU-read signal thread")?;
+            command_buffer.commit();
+            eprintln!(
+                "presentation GPU-read diagnostic pending: frame={frame_number}, delay_ms={}, command_status={:?}",
+                delay.as_millis(),
+                command_buffer.status()
+            );
+        } else {
+            command_buffer.commit();
+        }
+        Ok(())
     }
 
     fn capture_pointer(&mut self) {
@@ -1599,7 +1665,7 @@ fn metal_pixel_format(format: u32) -> Result<MTLPixelFormat> {
 mod tests {
     use super::{
         PresentedTiming, StatsOverlay, diagnostic_release_delay, has_rgb, parse_rgb,
-        should_forward_event_type,
+        should_forward_event_type, validate_diagnostic_delay_budget,
     };
     use objc2_app_kit::NSEventType;
     use std::time::{Duration, Instant};
@@ -1623,6 +1689,24 @@ mod tests {
         for value in ["-1", "invalid", ""] {
             assert!(diagnostic_release_delay(Some(value)).is_err());
         }
+    }
+
+    #[test]
+    fn two_diagnostics_share_one_bounded_delay_budget() {
+        assert!(
+            validate_diagnostic_delay_budget(
+                Duration::from_millis(500),
+                Duration::from_millis(500)
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_diagnostic_delay_budget(
+                Duration::from_millis(500),
+                Duration::from_millis(501)
+            )
+            .is_err()
+        );
     }
 
     fn earlier(delta: Duration) -> Instant {
