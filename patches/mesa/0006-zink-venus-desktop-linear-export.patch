@@ -10,7 +10,10 @@ synchronous producer wait is a diagnostic baseline, not qualification of
 asynchronous release or desktop performance. Imported images acquire into an
 optimal shadow once per batch and publish only after local writes; the
 linear modifier remains a real layout, while GL rendering uses the shadow.
-Four uncompressed 8-bit RGB(A) formats are the experimental scope.
+Four uncompressed 8-bit RGB(A) formats plus RGBA16F/RGBX16F are the
+experimental scope. The native Wayland producer control exposes RGBA16F
+import failures in the compositor when attachment usage leaks into the
+linear backing image.
 
 ---
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
@@ -327,7 +330,7 @@ index 6f26602..1a98ad9 100644
     /* if this requires an actual image barrier, send it through to the image barrier handlers */
     if (res->obj->needs_zs_evaluate || res->layout != new_layout ||
 diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
-index 9c461cf..65e7f6e 100644
+index 9c461cf..cbc8ec5 100644
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
 @@ -645,6 +645,7 @@ struct zink_batch_state {
@@ -350,7 +353,7 @@ index 9c461cf..65e7f6e 100644
     struct zink_resource *transient; //for msrtt without EXT_multisampled_render_to_single_sampled and format view shadowing
     uint32_t queue;
     union {
-@@ -1337,6 +1343,13 @@ struct zink_resource {
+@@ -1337,6 +1343,14 @@ struct zink_resource {
  #endif
  };
  
@@ -358,7 +361,8 @@ index 9c461cf..65e7f6e 100644
 +zink_desktop_shadow_format(enum pipe_format format)
 +{
 +   return format == PIPE_FORMAT_B8G8R8A8_UNORM || format == PIPE_FORMAT_B8G8R8X8_UNORM ||
-+          format == PIPE_FORMAT_R8G8B8A8_UNORM || format == PIPE_FORMAT_R8G8B8X8_UNORM;
++          format == PIPE_FORMAT_R8G8B8A8_UNORM || format == PIPE_FORMAT_R8G8B8X8_UNORM ||
++          format == PIPE_FORMAT_R16G16B16A16_FLOAT || format == PIPE_FORMAT_R16G16B16X16_FLOAT;
 +}
 +
  static inline struct zink_resource *
