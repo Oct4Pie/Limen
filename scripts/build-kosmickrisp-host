@@ -68,7 +68,7 @@ patch33_name=0033-rgb32-uniform-texel-buffers.patch
 patch33_sha256=486ec31926c56f0a019ce6dde5fe60b038dbff1b3e6b15a4bc267ad8d95b149e
 patch34="$project_dir/patches/kosmickrisp/0034-command-pool-large-bo-reuse.patch"
 patch34_name=0034-command-pool-large-bo-reuse.patch
-patch34_sha256=a9b28a95884f1c7c63134f0b5a71ba362ec02e16368c1f06fe6090172795cdde
+patch34_sha256=93f2168c73732a3cebcd24d5f304012c5fd1bdd93baafb2d62e07edc4539d1db
 expected_changed_files='src/compiler/nir/nir_lower_blend.c
 src/kosmickrisp/bridge/mtl_command_queue.h
 src/kosmickrisp/bridge/mtl_command_queue.m

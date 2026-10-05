@@ -24,6 +24,11 @@ struct kk_cmd_pool {
     struct util_dynarray free_large_bos;
     uint64_t free_large_bo_bytes;
     bool large_bo_cache_enabled;
+    bool large_bo_cache_stats;
+    uint64_t large_bo_cache_hits;
+    uint64_t large_bo_cache_misses;
+    uint64_t large_bo_cache_discards;
+    uint64_t large_bo_cache_peak_bytes;
 };
 
 #define util_dynarray_foreach(a, type, it) \
@@ -32,6 +37,7 @@ struct kk_cmd_pool {
 #define util_dynarray_pop(a, type) ((a)->entries[--(a)->count])
 #define util_dynarray_num_elements(a, type) ((a)->count)
 #define util_dynarray_append(a, value) ((a)->entries[(a)->count++] = (value))
+#define MAX2(a, b) ((a) > (b) ? (a) : (b))
 
 static unsigned allocations;
 static unsigned destructions;
@@ -83,12 +89,17 @@ allocate(struct kk_cmd_pool *pool, uint32_t size, uint32_t alignment)
 static void
 test_active_buffers_are_not_reused(void)
 {
-    struct kk_cmd_pool pool = {.large_bo_cache_enabled = true};
+    struct kk_cmd_pool pool = {
+        .large_bo_cache_enabled = true,
+        .large_bo_cache_stats = true,
+    };
     struct kk_bo *first = allocate(&pool, 256 * 1024, 4);
     struct kk_bo *second = allocate(&pool, 256 * 1024, 4);
     assert(first != second);
     kk_cmd_pool_free_large_bo(&pool, first);
     assert(allocate(&pool, 256 * 1024, 4) == first);
+    assert(pool.large_bo_cache_hits == 1);
+    assert(pool.large_bo_cache_misses == 2);
     kk_cmd_pool_free_large_bo(&pool, first);
     kk_cmd_pool_free_large_bo(&pool, second);
     kk_cmd_pool_destroy_large_bos(&pool);

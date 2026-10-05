@@ -90,6 +90,7 @@ parse_topology(const char *s)
 int
 main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc < 7 || argc > 9) {
         fprintf(stderr, "usage: %s VERT.spv GEOM.spv FRAG.spv TOPOLOGY VERTEX_COUNT EXPECT_NONZERO [LAYERS] [VIEWPORTS]\n", argv[0]);
         return 2;
@@ -102,6 +103,13 @@ main(int argc, char **argv)
         return 2;
     }
     const VkDeviceSize readback_bytes = (VkDeviceSize)IMAGE_BYTES * layers;
+    const char *rounds_env = getenv("ASTERION_GEOMETRY_REUSE_ROUNDS");
+    uint32_t rounds = rounds_env ? (uint32_t)strtoul(rounds_env, NULL, 0) : 1;
+    if (!rounds || rounds > 64) {
+        fprintf(stderr, "reuse rounds must be between one and 64\n");
+        return 2;
+    }
+    uint64_t reference_hash = 0;
 
     int exit_code = 1;
     VkInstance instance = VK_NULL_HANDLE;
@@ -391,86 +399,114 @@ main(int argc, char **argv)
         .commandBufferCount = 1,
     };
     VK_OK(vkAllocateCommandBuffers(device, &cai, &cmd));
-    VkCommandBufferBeginInfo cbi = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    };
-    VK_OK(vkBeginCommandBuffer(cmd, &cbi));
-    VkClearValue clear = {.color = {.float32 = {0, 0, 0, 0}}};
-    VkRenderPassBeginInfo rbi = {
-        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = render_pass, .framebuffer = framebuffer,
-        .renderArea = {{0, 0}, {WIDTH, HEIGHT}},
-        .clearValueCount = 1, .pClearValues = &clear,
-    };
-    vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    vkCmdDraw(cmd, (uint32_t)strtoul(argv[5], NULL, 0), 1, 0, 0);
-    vkCmdEndRenderPass(cmd);
-
-    VkBufferImageCopy copy = {
-        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers},
-        .imageExtent = {WIDTH, HEIGHT, 1},
-    };
-    vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           readback, 1, &copy);
-    VkMemoryBarrier barrier = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
-    };
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier,
-                         0, NULL, 0, NULL);
-    VK_OK(vkEndCommandBuffer(cmd));
-    VkSubmitInfo submit = {
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .commandBufferCount = 1, .pCommandBuffers = &cmd,
-    };
-    VK_OK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
-    VK_OK(vkQueueWaitIdle(queue));
-
-    void *mapped = NULL;
-    VK_OK(vkMapMemory(device, readback_mem, 0, readback_bytes, 0, &mapped));
-    VkMappedMemoryRange range = {
-        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-        .memory = readback_mem, .offset = 0, .size = VK_WHOLE_SIZE,
-    };
-    vkInvalidateMappedMemoryRanges(device, 1, &range);
-    const uint8_t *pixels = mapped;
-    uint32_t nonzero = 0;
-    uint32_t red = 0, green = 0, blue = 0, white = 0;
-    uint32_t layer_nonzero[2] = {0, 0};
-    uint32_t left_nonzero = 0, right_nonzero = 0;
-    for (uint32_t i = 0; i < WIDTH * HEIGHT * layers; ++i) {
-        const uint8_t *p = pixels + i * 4;
-        if (p[0] || p[1] || p[2] || p[3]) {
-            ++nonzero;
-            ++layer_nonzero[i / (WIDTH * HEIGHT)];
-            if ((i % WIDTH) < WIDTH / 2)
-                ++left_nonzero;
-            else
-                ++right_nonzero;
+    for (uint32_t round = 0; round < rounds; round++) {
+        if (round) {
+            VkCommandPoolResetFlags flags = (round % 8 == 0)
+                ? VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT : 0;
+            VK_OK(vkResetCommandPool(device, pool, flags));
+            if (round % 12 == 0)
+                vkTrimCommandPool(device, pool, 0);
         }
-        if (p[0] > 200 && p[1] < 40 && p[2] < 40) ++red;
-        if (p[1] > 200 && p[0] < 40 && p[2] < 40) ++green;
-        if (p[2] > 200 && p[0] < 40 && p[1] < 40) ++blue;
-        if (p[0] > 200 && p[1] > 200 && p[2] > 200) ++white;
-    }
-    uint8_t center[4];
-    memcpy(center, pixels + (HEIGHT / 2 * WIDTH + WIDTH / 2) * 4,
-           sizeof(center));
-    vkUnmapMemory(device, readback_mem);
-    printf("nonzero=%u red=%u green=%u blue=%u white=%u center=%u,%u,%u,%u layer0=%u layer1=%u left=%u right=%u\n",
-           nonzero, red, green, blue, white,
-           center[0], center[1], center[2], center[3],
-           layer_nonzero[0], layer_nonzero[1], left_nonzero, right_nonzero);
+        VkCommandBufferBeginInfo cbi = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags = rounds > 1 ? 0 : VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        };
+        VK_OK(vkBeginCommandBuffer(cmd, &cbi));
+        VkClearValue clear = {.color = {.float32 = {0, 0, 0, 0}}};
+        VkRenderPassBeginInfo rbi = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = render_pass, .framebuffer = framebuffer,
+            .renderArea = {{0, 0}, {WIDTH, HEIGHT}},
+            .clearValueCount = 1, .pClearValues = &clear,
+        };
+        vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        uint32_t instances = rounds > 1 ? (round % 2 ? 4096 : 2048) : 1;
+        vkCmdDraw(cmd, (uint32_t)strtoul(argv[5], NULL, 0), instances, 0, 0);
+        vkCmdEndRenderPass(cmd);
 
-    bool expect_nonzero = strtoul(argv[6], NULL, 0) != 0;
-    if ((nonzero != 0) != expect_nonzero) {
-        fprintf(stderr, "readback expectation failed: nonzero=%u expected_nonzero=%u\n",
-                nonzero, expect_nonzero);
-        goto fail;
+        VkBufferImageCopy copy = {
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers},
+            .imageExtent = {WIDTH, HEIGHT, 1},
+        };
+        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               readback, 1, &copy);
+        VkMemoryBarrier barrier = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier,
+                             0, NULL, 0, NULL);
+        VK_OK(vkEndCommandBuffer(cmd));
+        VkSubmitInfo submit = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1, .pCommandBuffers = &cmd,
+        };
+        VK_OK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
+        VK_OK(vkQueueWaitIdle(queue));
+        if (rounds > 1) {
+            VK_OK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
+            VK_OK(vkQueueWaitIdle(queue));
+        }
+
+        void *mapped = NULL;
+        VK_OK(vkMapMemory(device, readback_mem, 0, readback_bytes, 0, &mapped));
+        VkMappedMemoryRange range = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = readback_mem, .offset = 0, .size = VK_WHOLE_SIZE,
+        };
+        vkInvalidateMappedMemoryRanges(device, 1, &range);
+        const uint8_t *pixels = mapped;
+        uint64_t hash = UINT64_C(14695981039346656037);
+        for (VkDeviceSize i = 0; i < readback_bytes; i++)
+            hash = (hash ^ pixels[i]) * UINT64_C(1099511628211);
+        if (!round)
+            reference_hash = hash;
+        else if (hash != reference_hash) {
+            fprintf(stderr, "reuse round %u changed image hash: %016llx != %016llx\n",
+                    round, (unsigned long long)hash,
+                    (unsigned long long)reference_hash);
+            vkUnmapMemory(device, readback_mem);
+            goto fail;
+        }
+        uint32_t nonzero = 0;
+        uint32_t red = 0, green = 0, blue = 0, white = 0;
+        uint32_t layer_nonzero[2] = {0, 0};
+        uint32_t left_nonzero = 0, right_nonzero = 0;
+        for (uint32_t i = 0; i < WIDTH * HEIGHT * layers; ++i) {
+            const uint8_t *p = pixels + i * 4;
+            if (p[0] || p[1] || p[2] || p[3]) {
+                ++nonzero;
+                ++layer_nonzero[i / (WIDTH * HEIGHT)];
+                if ((i % WIDTH) < WIDTH / 2)
+                    ++left_nonzero;
+                else
+                    ++right_nonzero;
+            }
+            if (p[0] > 200 && p[1] < 40 && p[2] < 40) ++red;
+            if (p[1] > 200 && p[0] < 40 && p[2] < 40) ++green;
+            if (p[2] > 200 && p[0] < 40 && p[1] < 40) ++blue;
+            if (p[0] > 200 && p[1] > 200 && p[2] > 200) ++white;
+        }
+        uint8_t center[4];
+        memcpy(center, pixels + (HEIGHT / 2 * WIDTH + WIDTH / 2) * 4,
+               sizeof(center));
+        vkUnmapMemory(device, readback_mem);
+        printf("nonzero=%u red=%u green=%u blue=%u white=%u center=%u,%u,%u,%u layer0=%u layer1=%u left=%u right=%u\n",
+               nonzero, red, green, blue, white,
+               center[0], center[1], center[2], center[3],
+               layer_nonzero[0], layer_nonzero[1], left_nonzero, right_nonzero);
+
+        bool expect_nonzero = strtoul(argv[6], NULL, 0) != 0;
+        if ((nonzero != 0) != expect_nonzero) {
+            fprintf(stderr, "readback expectation failed: nonzero=%u expected_nonzero=%u\n",
+                    nonzero, expect_nonzero);
+            goto fail;
+        }
+        printf("reuse_round=%u instances=%u image_hash=%016llx\n", round,
+               instances, (unsigned long long)hash);
     }
     puts("KOSMICKRISP_GEOMETRY_SHADER_RENDER_OK");
     exit_code = 0;
