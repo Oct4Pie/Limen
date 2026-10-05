@@ -2,6 +2,7 @@
 #include <gfxstream/virtio-gpu-gfxstream-renderer.h>
 #include <gfxstream/virtio-gpu-gfxstream-renderer-unstable.h>
 #include <inttypes.h>
+#include <fcntl.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,40 @@ static void fence(void *cookie, struct stream_renderer_fence *value) {
     (void)cookie;
     printf("fence=%" PRIu64 " context=%u ring=%u\n", value->fence_id, value->ctx_id, value->ring_idx);
     completed = value->fence_id == 123;
+}
+
+/* The source FD belongs to the caller on both success and failure. */
+static int check_receiver_blob(int fd, uint64_t size) {
+    if (stream_renderer_context_create(8, 8, "receiver", 3)) return 1;
+    struct stream_renderer_create_blob args = {
+        .blob_mem = STREAM_BLOB_MEM_GUEST,
+        .blob_flags = STREAM_BLOB_FLAG_CREATE_GUEST_HANDLE,
+        .blob_id = 111,
+        .size = size,
+    };
+    struct stream_renderer_handle handle = {fd, STREAM_HANDLE_TYPE_MEM_SHM};
+    int result = stream_renderer_create_blob(8, 111, &args, NULL, 0, &handle);
+    printf("receiver-blob=%d\n", result);
+    if (result || fcntl(fd, F_GETFD) < 0) return 1;
+
+    args.blob_id = 112;
+    args.size = size + 16384;
+    result = stream_renderer_create_blob(8, 112, &args, NULL, 0, &handle);
+    printf("receiver-oversized=%d\n", result);
+    if (!result || fcntl(fd, F_GETFD) < 0) return 1;
+
+    args.blob_id = 111;
+    args.size = size;
+    result = stream_renderer_create_blob(8, 113, &args, NULL, 0, &handle);
+    printf("receiver-duplicate=%d\n", result);
+    if (!result) return 1;
+    stream_renderer_resource_unref(111);
+    result = stream_renderer_create_blob(8, 114, &args, NULL, 0, &handle);
+    printf("receiver-reuse-after-unref=%d\n", result);
+    if (result) return 1;
+    stream_renderer_resource_unref(114);
+    stream_renderer_context_destroy(8);
+    return fcntl(fd, F_GETFD) < 0;
 }
 int main(int argc, char **argv) {
     struct stream_renderer_param params[] = {
@@ -61,6 +96,7 @@ int main(int argc, char **argv) {
     if (mapping == MAP_FAILED) { perror("mmap ring"); return 5; }
     memset(mapping, 0, (size_t)blob.size);
     printf("shared-map=success length=%" PRIu64 "\n", blob.size);
+    if (check_receiver_blob((int)handle.os_handle, blob.size)) return 9;
     munmap(mapping, (size_t)blob.size);
     close((int)handle.os_handle);
     struct stream_renderer_fence f = {STREAM_RENDERER_FLAG_FENCE, 123, 0, 0};

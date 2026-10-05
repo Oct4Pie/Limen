@@ -5,9 +5,11 @@ project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 revision=07ee40efb0e7037a9a9b7fe59071e7c4997e7cbe
 patch="$project_dir/patches/gfxstream/0006-macos-shared-color-memory.patch"
 patch_sha256=486e9fd034ca1bca5ce4005878410c453ff5a2164397bd4d4b917feb1c0d71a0
+receiver_patch="$project_dir/patches/gfxstream/0009-macos-receiver-shm-blobs.patch"
+receiver_patch_sha256=afc6973c1cca8c4934af479f40a860b8501e5a1187564c9af91ca0e743d4f699
 source_dir=${ASTERION_GFXSTREAM_SOURCE_DIR:-"$project_dir/build/upstream/gfxstream-host"}
-build_dir="$project_dir/build/build/gfxstream-host"
-output_dir="$project_dir/build/runtime/gfxstream"
+build_dir=${ASTERION_GFXSTREAM_BUILD_DIR:-"$project_dir/build/build/gfxstream-host"}
+output_dir=${ASTERION_GFXSTREAM_OUTPUT_DIR:-"$project_dir/build/runtime/gfxstream"}
 meson="$project_dir/build/tools/meson/bin/meson"
 jobs=${ASTERION_BUILD_JOBS:-4}
 case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be positive' >&2; exit 2;; esac
@@ -25,11 +27,14 @@ if test ! -d "$source_dir/.git"; then
 fi
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || { echo 'gfxstream source revision mismatch' >&2; exit 1; }
 test "$(shasum -a 256 "$patch" | awk '{print $1}')" = "$patch_sha256" || { echo 'gfxstream sharing patch checksum mismatch' >&2; exit 1; }
+test "$(shasum -a 256 "$receiver_patch" | awk '{print $1}')" = "$receiver_patch_sha256" || { echo 'gfxstream receiver patch checksum mismatch' >&2; exit 1; }
 if test -z "$(git -C "$source_dir" status --porcelain)"; then
     git -C "$source_dir" apply "$patch"
+    git -C "$source_dir" apply "$receiver_patch"
 fi
 git -C "$source_dir" apply --reverse --check "$patch"
-test "$(git -C "$source_dir" diff | shasum -a 256 | awk '{print $1}')" = 50f470eec8be9404f7bf5a2322bfc2a5f50fc56209da175481482c1c3f22903c || { echo 'gfxstream source differs from pinned patch tree' >&2; exit 1; }
+git -C "$source_dir" apply --reverse --check "$receiver_patch"
+test "$(git -C "$source_dir" diff | shasum -a 256 | awk '{print $1}')" = b83b0e3a144c3de96c7721112eaf17fd9734cb081b29fa04d1bbfa5327e3df28 || { echo 'gfxstream source differs from pinned patch tree' >&2; exit 1; }
 test -z "$(git -C "$source_dir" ls-files --others --exclude-standard)" || { echo 'gfxstream source has unrecorded files' >&2; exit 1; }
 export PATH="$project_dir/build/tools/meson/bin:$PATH"
 # Vulkan-only currently references the absent gles_compat.h. Compile both
@@ -58,6 +63,7 @@ otool -L "$library" >"$output_dir/linked-libraries.txt"
     ninja --version
     shasum -a 256 "$0"
     shasum -a 256 "$patch"
+    shasum -a 256 "$receiver_patch"
     git -C "$source_dir" diff | shasum -a 256
 } >"$output_dir/build.lock"
 (cd "$output_dir" && shasum -a 256 lib/libgfxstream_backend.0.dylib >artifacts.sha256)

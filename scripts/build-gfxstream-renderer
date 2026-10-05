@@ -7,18 +7,23 @@ build_dir=${ASTERION_GFXSTREAM_RENDERER_BUILD_DIR:-"$project_dir/build/build/gfx
 output_dir=${ASTERION_GFXSTREAM_RENDERER_OUTPUT_DIR:-"$project_dir/build/runtime/gfxstream-renderer"}
 patch="$project_dir/patches/gfxstream/0001-virgl-isolated-context.patch"
 patch_sha256=cf40af5beed451e2e6c0c579123f0d884ef6fd54306f674888452d27d17b8067
+receiver_patch="$project_dir/patches/gfxstream/0010-virgl-receiver-shm-blobs.patch"
+receiver_patch_sha256=052df548224cc9df8ef007f46ec71c69c9c0ce6fe9819e47693b8fe71846bbb8
+host_runtime=${ASTERION_GFXSTREAM_HOST_RUNTIME:-"$project_dir/build/runtime/gfxstream"}
 meson="$project_dir/build/tools/meson/bin/meson"
 jobs=${ASTERION_BUILD_JOBS:-4}
 case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be positive' >&2; exit 2;; esac
 test "$(shasum -a 256 "$patch" | awk '{print $1}')" = "$patch_sha256" || { echo 'gfxstream bridge patch checksum mismatch' >&2; exit 1; }
+test "$(shasum -a 256 "$receiver_patch" | awk '{print $1}')" = "$receiver_patch_sha256" || { echo 'gfxstream receiver bridge checksum mismatch' >&2; exit 1; }
 test "$(uname -m)" = arm64 || { echo 'gfxstream renderer requires ARM64' >&2; exit 1; }
 mkdir -p "$project_dir/build/upstream" "$project_dir/build/build" "$output_dir"
 mkdir "$build_dir.lock" 2>/dev/null || { echo 'gfxstream renderer build already active' >&2; exit 1; }
 trap 'rmdir "$build_dir.lock"' EXIT HUP INT TERM
-test -f "$project_dir/build/runtime/gfxstream/artifacts.sha256" || { echo 'run scripts/build-gfxstream-host first' >&2; exit 1; }
-(cd "$project_dir/build/runtime/gfxstream" && shasum -a 256 -c artifacts.sha256)
+test -f "$host_runtime/artifacts.sha256" || { echo 'run scripts/build-gfxstream-host first' >&2; exit 1; }
+(cd "$host_runtime" && shasum -a 256 -c artifacts.sha256)
+rg -q 'afc6973c1cca8c4934af479f40a860b8501e5a1187564c9af91ca0e743d4f699' "$host_runtime/build.lock" || { echo 'host runtime lacks the pinned receiver SHM patch' >&2; exit 1; }
 export PATH="$project_dir/build/tools/meson/bin:$PATH"
-export PKG_CONFIG_PATH="$project_dir/build/runtime/gfxstream/lib/pkgconfig:$project_dir/build/runtime/epoxy-angle/lib/pkgconfig:$project_dir/build/runtime/angle/lib/pkgconfig"
+export PKG_CONFIG_PATH="$host_runtime/lib/pkgconfig:$project_dir/build/runtime/epoxy-angle/lib/pkgconfig:$project_dir/build/runtime/angle/lib/pkgconfig"
 if test ! -d "$source_dir/.git"; then
     git init -q "$source_dir"
     git -C "$source_dir" remote add origin https://github.com/utmapp/virglrenderer.git
@@ -29,8 +34,8 @@ test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || { echo 'gfxstream
 inputs="$output_dir/inputs.next"
 {
     printf 'revision=%s\nbuildtype=release\n' "$revision"
-    shasum -a 256 "$0" "$patch" "$project_dir"/patches/virglrenderer/*.patch
-    cat "$project_dir/build/runtime/gfxstream/build.lock" "$project_dir/build/runtime/gfxstream/artifacts.sha256"
+    shasum -a 256 "$0" "$patch" "$receiver_patch" "$project_dir"/patches/virglrenderer/*.patch
+    cat "$host_runtime/build.lock" "$host_runtime/artifacts.sha256"
     cat "$project_dir/build/runtime/angle/artifacts.sha256" "$project_dir/build/runtime/epoxy-angle/artifacts.sha256"
     xcrun clang --version
     xcrun --show-sdk-version
@@ -45,6 +50,7 @@ else
         git -C "$source_dir" apply "$prerequisite"
     done
     git -C "$source_dir" apply "$patch"
+    git -C "$source_dir" apply "$receiver_patch"
     git -C "$source_dir" add -N src/gfxstream_bridge.c src/gfxstream_bridge.h
     git -C "$source_dir" diff HEAD | shasum -a 256 | awk '{print $1}' >"$output_dir/source.diff.sha256"
     cp "$inputs" "$output_dir/build.inputs"

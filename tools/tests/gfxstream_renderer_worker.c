@@ -6,10 +6,12 @@
 #include <unistd.h>
 
 static atomic_int signaled;
+static atomic_int receiver_signaled;
 static void retire(void *cookie, uint32_t ctx, uint32_t ring, uint64_t fence) {
     (void)cookie;
     printf("context-fence=%u:%llu:%llu\n", ctx, (unsigned long long)ring, (unsigned long long)fence);
-    atomic_store(&signaled, ctx == 7 && ring == 1 && fence == 123);
+    if (ctx == 7 && ring == 1 && fence == 123) atomic_store(&signaled, 1);
+    if (ctx == 8 && ring == 1 && fence == 124) atomic_store(&receiver_signaled, 1);
 }
 int main(void) {
     struct virgl_renderer_callbacks cb = {.version = 4, .write_context_fence = retire};
@@ -54,6 +56,18 @@ int main(void) {
     result = virgl_renderer_resource_create_blob(&color);
     printf("color-blob=%d\n", result);
     if (result) return 8;
+    result = virgl_renderer_context_create_with_flags(8, 3, 8, "receiver");
+    printf("receiver-context=%d\n", result);
+    if (result) return 11;
+    virgl_renderer_ctx_attach_resource(8, 12);
+    result = virgl_renderer_context_create_fence(8, 0, 1, 124);
+    printf("receiver-fence=%d\n", result);
+    if (result) return 12;
+    for (int i = 0; i < 2000 && !atomic_load(&receiver_signaled); i++) usleep(1000);
+    if (!atomic_load(&receiver_signaled)) return 13;
+    printf("receiver-worker=alive-after-import\n");
+    virgl_renderer_ctx_detach_resource(8, 12);
+    virgl_renderer_context_destroy(8);
     virgl_renderer_resource_unref(12);
     uint32_t buffer_create[] = {0xa003, 0, 64, 1u << 22, 3686400, 1, 1, 1, 0, 0, 0, 0, 28, 0};
     result = virgl_renderer_submit_cmd(buffer_create, 7, sizeof(buffer_create) / 4);
