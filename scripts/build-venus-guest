@@ -32,6 +32,23 @@ case "$variant" in
         exit 2
         ;;
 esac
+desktop_wsi=${ASTERION_VENUS_DESKTOP_WSI:-0}
+case "$desktop_wsi" in
+    0) ;;
+    1)
+        desktop_patch="$project_dir/patches/mesa/0007-venus-wsi-renderable-modifiers.patch"
+        test "$(shasum -a 256 "$desktop_patch" | awk '{print $1}')" = \
+            682919c6efc216d0ecacb652f701150a08f27808050f6f1c5952d9d4e0b49b72 || {
+            printf '%s\n' 'desktop WSI patch hash mismatch' >&2
+            exit 1
+        }
+        patches="$patches $desktop_patch"
+        expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+            src/vulkan/wsi/wsi_common.c src/vulkan/wsi/wsi_common_drm.c \
+            src/vulkan/wsi/wsi_common_private.h | LC_ALL=C sort)
+        ;;
+    *) printf '%s\n' 'ASTERION_VENUS_DESKTOP_WSI must be 0 or 1' >&2; exit 2 ;;
+esac
 patched_source_dir="$build_root/source"
 meson_build_dir="$build_root/meson"
 lock_dir="$build_root.lock"
@@ -108,6 +125,7 @@ expected_inputs=$(mktemp /tmp/asterion-venus-inputs.XXXXXX)
 {
     printf 'schema=2\n'
     printf 'variant=%s\n' "$variant"
+    printf 'desktop_wsi_experiment=%s\n' "$desktop_wsi"
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'base_image=%s\n' "$base_digest"
     printf 'builder_image_id=%s\n' "$builder_id"
@@ -220,6 +238,8 @@ PY
 {
     printf 'schema=2\n'
     printf 'variant=%s\n' "$variant"
+    printf 'desktop_wsi_experiment=%s\n' "$desktop_wsi"
+    shasum -a 256 $patches
     printf 'mesa_revision=%s\n' "$actual_revision"
     printf 'builder_image_id=%s\n' "$builder_id"
     printf 'architecture=aarch64-linux-gnu\n'
