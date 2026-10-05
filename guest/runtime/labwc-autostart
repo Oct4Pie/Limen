@@ -49,7 +49,7 @@ if grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
     if grep -qw asterion.desktop_probe=1 /proc/cmdline; then
         vulkaninfo --summary > "$log_dir/vulkan-probe.log" 2>&1 &
         # Force the normally lazy XWayland server and its glamor allocation.
-        xterm -title 'Limen XWayland allocation probe' -e /bin/sh -c \
+        xterm -fa 'DejaVu Sans Mono' -fs 12 -title 'Limen XWayland allocation probe' -e /bin/sh -c \
             'i=0; while test "$i" -lt 70; do printf "\rXWayland frame %s" "$i"; i=$((i+1)); sleep 0.1; done; sleep 3' \
             > "$log_dir/xwayland-probe.log" 2>&1 &
     fi
