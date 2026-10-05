@@ -42,11 +42,13 @@ for argument in $(cat /proc/cmdline); do
             export WLR_RENDERER=gles2 ;;
         asterion.labwc_renderer=vulkan) export WLR_RENDERER=vulkan ;;
         asterion.desktop_probe=1)
-            export VK_INSTANCE_LAYERS=VK_LAYER_LIMEN_desktop_image
-            export VK_LAYER_PATH=/opt/asterion/desktop-probe
             export VK_LOADER_DEBUG=driver
             export VN_DEBUG=init,result,wsi
             export LD_DEBUG=libs
+            ;;
+        asterion.desktop_image_trace=1)
+            export VK_INSTANCE_LAYERS=VK_LAYER_LIMEN_desktop_image
+            export VK_LAYER_PATH=/opt/asterion/desktop-probe
             ;;
     esac
 done
