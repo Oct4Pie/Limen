@@ -222,12 +222,12 @@ diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Comman
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
-@@ -3184,6 +3184,7 @@
+@@ -3184,7 +3184,8 @@
  				opt.draw_info_index,
  				opt.xfb_buffer_index,
  				opt.xfb_counter_buffer_index,
 +				opt.xfb_capacity_buffer_index,
  				opt.texture_offset_buffer_index,
+ 				opt.reversed_depth_viewport_buffer_index,
  				opt.shader_input_wg_index,
  				opt.device_index,
-

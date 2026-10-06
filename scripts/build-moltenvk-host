@@ -7,8 +7,10 @@ source_dir=${ASTERION_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk
 output_dir=${ASTERION_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
 wrapper_dir=${ASTERION_MOLTENVK_WRAPPER_DIR:-"$project_dir/build/tools/moltenvk-arm64"}
 revision=ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384
-depth_clip_patch="$project_dir/patches/moltenvk/0001-depth-clip-enable.patch"
-depth_clip_upstream_pr=5620bb7410b83dc6f0cc8688d98e66cfe6684460
+depth_clip_patch="$project_dir/patches/moltenvk/0001-upstream-depth-clip-enable.patch"
+depth_clip_upstream_pr=a81425051d171ddd4fa683398b78e5c752738d59
+depth_clip_msl_patch="$project_dir/patches/moltenvk/0000-upstream-depth-clip-msl.patch"
+depth_clip_msl_sha256=$(shasum -a 256 "$depth_clip_msl_patch" | awk '{print $1}')
 geometry_patch="$project_dir/patches/moltenvk/0002-geometry-inline-shader-modules.patch"
 geometry_xfb_patch="$project_dir/patches/moltenvk/0003-geometry-transform-feedback-msl.patch"
 geometry_xfb_runtime_patch="$project_dir/patches/moltenvk/0004-transform-feedback-mesh-capture.patch"
@@ -80,6 +82,9 @@ if test -d "$source_dir/.git"; then
     if git -C "$source_dir" apply --reverse --check "$semaphore_lifetime_patch" 2>/dev/null; then
         git -C "$source_dir" apply --reverse "$semaphore_lifetime_patch"
     fi
+    if git -C "$source_dir" apply --reverse --check "$depth_clip_msl_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$depth_clip_msl_patch"
+    fi
     if git -C "$source_dir" apply --reverse --check "$geometry_xfb_order_patch" 2>/dev/null; then
         git -C "$source_dir" apply --reverse "$geometry_xfb_order_patch"
     fi
@@ -122,6 +127,7 @@ if test -d "$source_dir/.git"; then
 fi
 checkout "$source_dir" https://github.com/utmapp/MoltenVK.git "$revision"
 patches_applied=0
+depth_clip_msl_applied=0
 residency_retirement_applied=0
 host_pointer_applied=0
 argument_buffer_hazard_applied=0
@@ -147,6 +153,10 @@ cleanup_patches() {
     if test "$residency_retirement_applied" = 1; then
         git -C "$source_dir" apply --reverse "$residency_retirement_patch" || true
     fi
+    if test "$depth_clip_msl_applied" = 1; then
+        git -C "$source_dir" apply --reverse "$depth_clip_msl_patch" || true
+    fi
+    depth_clip_msl_applied=0
     if test "$patches_applied" -ge 13; then
         git -C "$source_dir" apply --reverse "$semaphore_lifetime_patch" || true
     fi
@@ -234,7 +244,7 @@ if test -n "$extra_patch"; then
 else
     extra_patch_sha256=none
 fi
-inputs=$(printf '%s\n' "$revision" "$depth_clip_upstream_pr" "$depth_clip_patch_sha256" "$geometry_patch_sha256" "$geometry_xfb_patch_sha256" "$geometry_xfb_runtime_patch_sha256" "$geometry_xfb_emit_patch_sha256" "$geometry_payload_layout_patch_sha256" "$geometry_xfb_counter_patch_sha256" "$geometry_gl_in_payload_patch_sha256" "$geometry_builtin_payload_layout_patch_sha256" "$geometry_xfb_indirect_byte_count_patch_sha256" "$geometry_xfb_capacity_patch_sha256" "$geometry_xfb_order_patch_sha256" "$semaphore_lifetime_patch_sha256" "$residency_retirement_patch_sha256" "$argument_buffer_hazard_patch_sha256" "$texture_view_residency_patch_sha256" "$extra_patch_sha256" "$(xcodebuild -version)" "$(xcrun --sdk macosx --show-sdk-version)" 'arm64 Release deployment=26.0'; shasum -a 256 "$0")
+inputs=$(printf '%s\n' "$revision" "$depth_clip_upstream_pr" "$depth_clip_msl_sha256" "$depth_clip_patch_sha256" "$geometry_patch_sha256" "$geometry_xfb_patch_sha256" "$geometry_xfb_runtime_patch_sha256" "$geometry_xfb_emit_patch_sha256" "$geometry_payload_layout_patch_sha256" "$geometry_xfb_counter_patch_sha256" "$geometry_gl_in_payload_patch_sha256" "$geometry_builtin_payload_layout_patch_sha256" "$geometry_xfb_indirect_byte_count_patch_sha256" "$geometry_xfb_capacity_patch_sha256" "$geometry_xfb_order_patch_sha256" "$semaphore_lifetime_patch_sha256" "$residency_retirement_patch_sha256" "$argument_buffer_hazard_patch_sha256" "$texture_view_residency_patch_sha256" "$extra_patch_sha256" "$(xcodebuild -version)" "$(xcrun --sdk macosx --show-sdk-version)" 'arm64 Release deployment=26.0'; shasum -a 256 "$0")
 inputs=$(printf '%s\n' "$inputs" "$host_pointer_patch_sha256" "$mesh_no_fragment_patch_sha256")
 if test -f "$output_dir/build.inputs" && test -f "$output_dir/libMoltenVK.dylib" &&
    test "$(cat "$output_dir/build.inputs")" = "$inputs" &&
@@ -308,6 +318,9 @@ patches_applied=11
 git -C "$source_dir" apply --check "$geometry_xfb_order_patch"
 git -C "$source_dir" apply "$geometry_xfb_order_patch"
 patches_applied=12
+git -C "$source_dir" apply --check "$depth_clip_msl_patch"
+git -C "$source_dir" apply "$depth_clip_msl_patch"
+depth_clip_msl_applied=1
 git -C "$source_dir" apply --check "$semaphore_lifetime_patch"
 git -C "$source_dir" apply "$semaphore_lifetime_patch"
 patches_applied=13
@@ -374,6 +387,7 @@ cp "$source_dir/LICENSE" "$output_dir/LICENSE"
 {
     printf 'moltenvk_revision=%s\n' "$revision"
     printf 'depth_clip_upstream_pr=%s\ndepth_clip_patch_sha256=%s\n' "$depth_clip_upstream_pr" "$depth_clip_patch_sha256"
+    printf 'depth_clip_msl_patch_sha256=%s\n' "$depth_clip_msl_sha256"
     printf 'geometry_patch_sha256=%s\n' "$geometry_patch_sha256"
     printf 'geometry_xfb_patch_sha256=%s\n' "$geometry_xfb_patch_sha256"
     printf 'geometry_xfb_runtime_patch_sha256=%s\n' "$geometry_xfb_runtime_patch_sha256"
