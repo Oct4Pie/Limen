@@ -851,14 +851,14 @@ define_class!(
                     &runtime,
                     &launch.preferences,
                     &launch.stack,
-                    true,
+                    Some(&launch.title_id),
                 )?;
                 let disk = match prepared.disk {
                     PreparedDisk::Created(_) => "created a new private guest disk",
                     PreparedDisk::Existing(_) => "reopened the existing private guest disk",
                 };
                 Ok(format!(
-                    "Starting {} with {}. In Steam, select Limen Proton under the game's Properties > Compatibility before Play. Limen {disk}.",
+                    "Requesting {} in Steam with {}. Steam may ask for sign-in or compatibility setup. Limen {disk}.",
                     launch.display_name, launch.stack.label
                 ))
             })();
@@ -1372,7 +1372,7 @@ impl AppDelegate {
                 model.selected_graphics_stack()?.clone(),
             )
         };
-        let prepared = self.start_embedded_session(&runtime, &preferences, &stack, false)?;
+        let prepared = self.start_embedded_session(&runtime, &preferences, &stack, None)?;
         let disk = match prepared.disk {
             PreparedDisk::Created(_) => "created your private environment",
             PreparedDisk::Existing(_) => "opened your existing environment",
@@ -1388,7 +1388,7 @@ impl AppDelegate {
         runtime: &asterion_app::runtime_store::RuntimeResources,
         preferences: &asterion_core::AppPreferences,
         stack: &asterion_core::GraphicsStack,
-        launch_steam: bool,
+        title_id: Option<&str>,
     ) -> Result<asterion_app::vm_service::PreparedDirectBoot> {
         // Refuse duplicate starts before begin_session can replace the live
         // presentation relay. The controller's later disk/process guard alone
@@ -1408,16 +1408,17 @@ impl AppDelegate {
         let presentation = home
             .presentation
             .begin_session(&preferences.display, configuration_id)?;
-        let result = if launch_steam {
+        let result = if let Some(title_id) = title_id {
             self.ivars()
                 .controller
                 .borrow_mut()
-                .prepare_and_start_steam_embedded(
+                .prepare_and_start_title_embedded(
                     &self.ivars().resources,
                     runtime,
                     &self.ivars().disks,
                     preferences,
                     stack,
+                    title_id,
                     &presentation.session_id,
                     &presentation.configuration_id,
                     &presentation.relay,
@@ -1761,12 +1762,26 @@ impl AppDelegate {
         );
         unsafe { fullscreen.setTarget(Some(self)) };
         view_menu.addItem(&fullscreen);
+        let library = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Library…"),
+                Some(sel!(showLibrary:)),
+                &NSString::from_str("l"),
+            )
+        };
+        // SAFETY: this retained delegate implements showLibrary:.
+        unsafe { library.setTarget(Some(self)) };
+        view_menu.addItem(&library);
         view_item.setSubmenu(Some(&view_menu));
         main_menu.addItem(&view_item);
         main_menu
     }
 
     fn create_home_window(&self, mtm: MainThreadMarker) -> &HomeViews {
+        if let Some(views) = self.ivars().home_views.get() {
+            return views;
+        }
         let display_preferences = self
             .ivars()
             .model
@@ -2514,7 +2529,7 @@ impl AppDelegate {
                 self,
                 &content,
                 mtm,
-                "Open Steam with Selected Stack",
+                "Launch Selected Game",
                 76.0,
                 sel!(startSelectedGame:),
             );
@@ -3225,6 +3240,87 @@ fn one_decimal_unit(bytes: u64, unit: u64) -> String {
     let whole = bytes / unit;
     let tenth = bytes % unit * 10 / unit;
     format!("{whole}.{tenth}")
+}
+
+/// Exercise the production view factories without launch, activation, timers,
+/// a singleton lease, XPC, a guest disk or any access to the player's data
+/// root.
+pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
+    let mtm = MainThreadMarker::new().context("offscreen checks require the main thread")?;
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    let root = tempfile::tempdir()?;
+    let resources = BundleResources::from_executable(bundle_executable)?;
+    let requirement = RuntimeRequirement::load_bundle(&resources.runtime_requirement())?;
+    let model = SettingsModel::open(root.path().to_owned(), &resources.graphics_catalogue())?;
+    let runtime = RuntimeStore::new(root.path(), &root.path().join("cache"), requirement)?;
+    let disks = DiskStore::new(root.path().to_owned())?;
+    let recovery = Arc::new(DiskRecoveryService::new(
+        &resources,
+        RecoveryDestinationPolicy::app_owned(root.path().join("recovery"))?,
+    )?);
+    let delegate = AppDelegate::new(
+        mtm,
+        model,
+        resources,
+        runtime,
+        disks,
+        root.path().to_owned(),
+        recovery,
+    );
+    let home = delegate.create_home_window(mtm);
+    let settings = delegate.create_settings_window(mtm);
+    let library = delegate.create_library_window(mtm);
+    anyhow::ensure!(
+        std::ptr::eq(home, delegate.create_home_window(mtm)),
+        "Home factory created a second window"
+    );
+    anyhow::ensure!(
+        !home.window.isVisible() && !settings.window.isVisible() && !library.window.isVisible(),
+        "offscreen views became visible"
+    );
+    anyhow::ensure!(
+        std::ptr::eq(settings, delegate.create_settings_window(mtm)),
+        "Settings factory created a second owner"
+    );
+    anyhow::ensure!(
+        std::ptr::eq(library, delegate.create_library_window(mtm)),
+        "Library factory created a second window"
+    );
+    let content = home.window.contentView().context("Home has no content")?;
+    // SAFETY: all view objects and their retained parent are on this main thread.
+    let parent =
+        unsafe { home.presentation.view().superview() }.context("presenter is detached")?;
+    anyhow::ensure!(
+        std::ptr::eq(&raw const *parent, &raw const *content),
+        "presenter is outside Home"
+    );
+    anyhow::ensure!(
+        home.presentation.view().layer().is_some(),
+        "Home has no presentation layer"
+    );
+    let menu = delegate.create_main_menu(mtm);
+    let view = menu
+        .itemAtIndex(1)
+        .and_then(|item| item.submenu())
+        .context("View menu absent")?;
+    anyhow::ensure!(
+        view.itemWithTitle(&NSString::from_str("Library…"))
+            .is_some(),
+        "Library is unreachable"
+    );
+    anyhow::ensure!(
+        !delegate.ivars().controller.borrow().owns_process(),
+        "offscreen check started a child"
+    );
+    anyhow::ensure!(
+        !delegate.ivars().disks.default_disk_path().exists(),
+        "offscreen check created a guest disk"
+    );
+    println!(
+        "Home embeds its presentation layer; Settings and Library reuse one window each; Library menu is reachable; no windows ordered and no VM/disk created"
+    );
+    Ok(())
 }
 
 pub fn run() -> Result<()> {

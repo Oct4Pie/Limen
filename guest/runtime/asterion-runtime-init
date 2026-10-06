@@ -593,17 +593,17 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     else
         sleep 0.4
         # A title-specific session selects its complete graphics stack before
-        # Xorg and the desktop start. Open only the native ARM64 Steam client
+        # Xorg and the desktop start.  Open only the native ARM64 Steam client
         # after that session is ready; do not rewrite Steam's per-title
         # compatibility mapping or inject a backend into an already-running
-        # game. The player still owns Steam sign-in and the Play action.
+        # game. Steam handles the selected AppID, sign-in and compatibility.
         if test "$desktop_backend" = x11 && grep -qw asterion.launch_steam=1 /proc/cmdline; then
             echo ASTERION_STEAM_LAUNCH_REQUESTED
             /bin/busybox setsid su -s /bin/sh "$desktop_user" -c '
                 export DISPLAY=:99
                 export HOME=/home/limen
                 export USER=limen
-                exec dbus-launch --exit-with-session /usr/local/bin/asterion-steam
+                exec dbus-launch --exit-with-session /usr/local/bin/asterion-steam-autostart
             ' </dev/null > "$desktop_home/build/asterion/steam-launch.log" 2>&1 &
             steam_pid=$!
         fi

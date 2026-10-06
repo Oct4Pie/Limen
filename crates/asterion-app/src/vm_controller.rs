@@ -165,7 +165,16 @@ impl VmController {
         preferences: &AppPreferences,
         stack: &GraphicsStack,
     ) -> Result<PreparedDirectBoot> {
-        self.prepare_and_start_with(resources, runtime, disks, preferences, stack, false, None)
+        self.prepare_and_start_with(
+            resources,
+            runtime,
+            disks,
+            preferences,
+            stack,
+            false,
+            None,
+            None,
+        )
     }
 
     /// Start the ordinary desktop through Home's app-owned presentation
@@ -194,6 +203,7 @@ impl VmController {
             preferences,
             stack,
             false,
+            None,
             Some((
                 presentation_session,
                 presentation_configuration,
@@ -218,7 +228,16 @@ impl VmController {
         preferences: &AppPreferences,
         stack: &GraphicsStack,
     ) -> Result<PreparedDirectBoot> {
-        self.prepare_and_start_with(resources, runtime, disks, preferences, stack, true, None)
+        self.prepare_and_start_with(
+            resources,
+            runtime,
+            disks,
+            preferences,
+            stack,
+            true,
+            None,
+            None,
+        )
     }
 
     /// Start the Steam-first desktop through Home's embedded presentation
@@ -246,6 +265,41 @@ impl VmController {
             preferences,
             stack,
             true,
+            None,
+            Some((
+                presentation_session,
+                presentation_configuration,
+                presentation_relay,
+            )),
+        )
+    }
+
+    /// Start a guest-observed title through Home with an explicit next-session stack.
+    ///
+    /// # Errors
+    /// Rejects invalid IDs and duplicate starts before acquiring disk or presenter state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_and_start_title_embedded(
+        &mut self,
+        resources: &BundleResources,
+        runtime: &RuntimeResources,
+        disks: &DiskStore,
+        preferences: &AppPreferences,
+        stack: &GraphicsStack,
+        title_id: &str,
+        presentation_session: &str,
+        presentation_configuration: &str,
+        presentation_relay: &PresentationRelay,
+    ) -> Result<PreparedDirectBoot> {
+        crate::vm_service::steam_app_id(title_id)?;
+        self.prepare_and_start_with(
+            resources,
+            runtime,
+            disks,
+            preferences,
+            stack,
+            true,
+            Some(title_id),
             Some((
                 presentation_session,
                 presentation_configuration,
@@ -263,6 +317,7 @@ impl VmController {
         preferences: &AppPreferences,
         stack: &GraphicsStack,
         launch_steam: bool,
+        title_id: Option<&str>,
         presentation: Option<(&str, &str, &PresentationRelay)>,
     ) -> Result<PreparedDirectBoot> {
         self.ensure_stopped()?;
@@ -282,7 +337,16 @@ impl VmController {
                 return Err(self.fail(FailureStage::Disk, &error));
             }
         };
-        let mut prepared = match if launch_steam {
+        let mut prepared = match if let Some(title_id) = title_id {
+            crate::vm_service::prepare_title_direct_boot(
+                resources,
+                runtime,
+                disks,
+                preferences,
+                stack,
+                title_id,
+            )
+        } else if launch_steam {
             prepare_steam_direct_boot(resources, runtime, disks, preferences, stack)
         } else {
             prepare_default_direct_boot(resources, runtime, disks, preferences, stack)

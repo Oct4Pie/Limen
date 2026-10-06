@@ -93,6 +93,55 @@ pub fn prepare_steam_direct_boot(
     prepare_direct_boot(resources, runtime, disks, preferences, stack, true)
 }
 
+/// Prepare an installed Steam title in a fresh session with its resolved stack.
+///
+/// # Errors
+/// Rejects malformed title IDs before preparing any mutable disk state.
+pub fn prepare_title_direct_boot(
+    resources: &BundleResources,
+    runtime: &RuntimeResources,
+    disks: &DiskStore,
+    preferences: &AppPreferences,
+    stack: &GraphicsStack,
+    title_id: &str,
+) -> Result<PreparedDirectBoot> {
+    let app_id = steam_app_id(title_id)?;
+    let mut prepared = prepare_steam_direct_boot(resources, runtime, disks, preferences, stack)?;
+    let output = Command::new(resources.debugfs())
+        .args(["-R", "cat /usr/local/bin/asterion-steam-autostart"])
+        .arg(disks.default_disk_path())
+        .output()
+        .context("could not inspect the offline title-launch helper")?;
+    anyhow::ensure!(
+        output.status.success()
+            && output.stdout == include_bytes!("../../../guest/runtime/asterion-steam-autostart"),
+        "this guest lacks the current title-launch helper; rebuild or migrate the developer guest before launching from Library"
+    );
+    prepared
+        .request
+        .command_line
+        .push_str(" asterion.steam_app_id=");
+    prepared.request.command_line.push_str(&app_id.to_string());
+    prepared.launch = build_bundle_launch_plan(resources, preferences, stack, &prepared.request)?;
+    Ok(prepared)
+}
+
+/// Convert a guest-observed title ID into a bounded Steam `AppID`.
+///
+/// # Errors
+/// Rejects non-Steam IDs, zero, noncanonical numbers and values outside u32.
+pub fn steam_app_id(title_id: &str) -> Result<u32> {
+    let value = title_id
+        .strip_prefix("steam-")
+        .context("expected a Steam title ID")?;
+    let app_id: u32 = value.parse().context("invalid Steam AppID")?;
+    anyhow::ensure!(
+        app_id != 0 && value == app_id.to_string(),
+        "invalid Steam AppID"
+    );
+    Ok(app_id)
+}
+
 fn prepare_direct_boot(
     resources: &BundleResources,
     runtime: &RuntimeResources,
@@ -769,6 +818,25 @@ pub fn presentation_configuration_identity(
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn steam_title_ids_are_canonical_nonzero_app_ids() {
+        assert_eq!(super::steam_app_id("steam-480").unwrap(), 480);
+        assert_eq!(super::steam_app_id("steam-4294967295").unwrap(), u32::MAX);
+        for invalid in [
+            "steam-0",
+            "steam-0480",
+            "steam-+480",
+            "steam-4294967296",
+            "steam-480 x",
+            "game-480",
+        ] {
+            assert!(
+                super::steam_app_id(invalid).is_err(),
+                "accepted {invalid:?}"
+            );
+        }
+    }
     use super::*;
     use asterion_core::GraphicsCatalogue;
 
@@ -1281,6 +1349,57 @@ mod tests {
                 .get(&OsString::from("VIRGL_VULKAN_LIBRARY")),
             Some(&resources.moltenvk_library().into_os_string())
         );
+        let before = std::fs::read(disks.default_disk_path()).unwrap();
+        assert!(
+            prepare_title_direct_boot(
+                &resources,
+                &runtime,
+                &disks,
+                &preferences_with_legacy_desktop(),
+                catalogue.stacks.first().unwrap(),
+                "steam-480",
+            )
+            .is_err()
+        );
+        // This launch-plan fixture contains a small fake disk, not ext4.
+        // Supply the offline inspector's exact helper bytes after checking
+        // that missing inspection support refuses the launch.
+        let helper = directory.path().join("title-helper");
+        std::fs::write(
+            &helper,
+            include_bytes!("../../../guest/runtime/asterion-steam-autostart"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(resources.debugfs().parent().unwrap()).unwrap();
+        std::fs::write(
+            resources.debugfs(),
+            format!("#!/bin/sh\nexec /bin/cat '{}'\n", helper.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(resources.debugfs(), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let title = prepare_title_direct_boot(
+            &resources,
+            &runtime,
+            &disks,
+            &preferences_with_legacy_desktop(),
+            catalogue.stacks.first().unwrap(),
+            "steam-480",
+        )
+        .unwrap();
+        assert!(matches!(title.disk, PreparedDisk::Existing(_)));
+        assert_eq!(std::fs::read(disks.default_disk_path()).unwrap(), before);
+        assert!(
+            title
+                .request
+                .command_line
+                .contains("asterion.launch_steam=1 asterion.steam_app_id=480")
+        );
+        assert!(title.launch.arguments.iter().any(|argument| {
+            argument
+                .to_string_lossy()
+                .contains("asterion.steam_app_id=480")
+        }));
     }
 
     #[test]

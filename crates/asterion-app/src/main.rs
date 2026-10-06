@@ -9,6 +9,18 @@ mod setup_view;
 
 #[cfg(target_os = "macos")]
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--offscreen-ui-check")) {
+        let result = (|| -> anyhow::Result<()> {
+            let arguments: Vec<_> = std::env::args_os().skip(2).collect();
+            anyhow::ensure!(arguments.len() == 1, "provide a test bundle executable");
+            macos_settings::check_offscreen(std::path::Path::new(&arguments[0]))
+        })();
+        if let Err(error) = result {
+            eprintln!("Offscreen UI check failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--prepare-runtime-in-test-root"))
     {

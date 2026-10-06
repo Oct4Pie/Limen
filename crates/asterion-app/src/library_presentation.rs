@@ -21,7 +21,7 @@ impl LibraryPresentation {
     pub fn from_snapshot(snapshot: &LibrarySnapshot) -> Self {
         match snapshot {
             LibrarySnapshot::NotReported => Self {
-                summary: "Start Limen, wait for the desktop, then choose Refresh Library."
+                summary: "Start Limen, wait for the desktop, then choose Refresh Library. Stop the desktop before launching a title with its selected stack."
                     .to_owned(),
                 graphics_stacks: Vec::new(),
                 titles: Vec::new(),
@@ -125,7 +125,7 @@ mod tests {
     fn reports_guest_readiness_instead_of_claiming_an_unreported_library_is_empty() {
         assert_eq!(
             LibraryPresentation::from_snapshot(&LibrarySnapshot::NotReported).summary,
-            "Start Limen, wait for the desktop, then choose Refresh Library."
+            "Start Limen, wait for the desktop, then choose Refresh Library. Stop the desktop before launching a title with its selected stack."
         );
     }
 

@@ -65,7 +65,7 @@ if grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
         > "$log_dir/foot-smoke.log" 2>&1 &
 fi
 if grep -qw asterion.launch_steam=1 /proc/cmdline; then
-    /usr/local/bin/asterion-steam > "$log_dir/steam-autostart.log" 2>&1 &
+    /usr/local/bin/asterion-steam-autostart > "$log_dir/steam-autostart.log" 2>&1 &
 fi
 if grep -qw asterion.linux_browser=1 /proc/cmdline; then
     firefox-esr --no-remote https://example.com > "$log_dir/firefox-autostart.log" 2>&1 &

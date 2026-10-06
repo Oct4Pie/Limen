@@ -546,6 +546,7 @@ write_runtime_manifest() {
         /etc/skel/.config/picom/picom.conf \
         /etc/skel/.config/pcmanfm/asterion/desktop-items-0.conf \
         /usr/local/bin/asterion-steam \
+        /usr/local/bin/asterion-steam-autostart \
         /usr/local/lib/asterion/graphics-profile-env \
         /etc/asterion/xorg/gpu.conf \
         /etc/asterion/xorg/software.conf
@@ -659,6 +660,8 @@ install -m 0755 "$project_dir/guest/runtime/asterion-desktop-smoke" \
     "$stage/usr/local/bin/asterion-desktop-smoke"
 install -m 0755 "$project_dir/guest/runtime/asterion-steam" \
     "$stage/usr/local/bin/asterion-steam"
+install -m 0755 "$project_dir/guest/runtime/asterion-steam-autostart" \
+    "$stage/usr/local/bin/asterion-steam-autostart"
 install -m 0755 "$project_dir/guest/runtime/asterion-terminal" \
     "$stage/usr/local/bin/asterion-terminal"
 install -m 0644 "$project_dir/guest/runtime/pcmanfm-desktop.conf" \
@@ -936,6 +939,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/tools/plank-window-position-refresh.patch" \
         "$project_dir/tools/plank-gio-theme-attributes.patch" \
         "$project_dir/guest/runtime/asterion-steam" \
+        "$project_dir/guest/runtime/asterion-steam-autostart" \
         "$project_dir/guest/runtime/asterion-terminal" \
         "$project_dir/guest/runtime/pcmanfm-desktop.conf" \
         "$project_dir/guest/runtime/pcmanfm-qt-settings.conf" \
