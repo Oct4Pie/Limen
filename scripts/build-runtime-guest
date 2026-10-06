@@ -8,6 +8,18 @@ cargo_target_dir=$CARGO_TARGET_DIR
 # Venus artifact and every generated disk/lock live below a named variant root,
 # so a smoke run can only mutate its disposable copy of that image.
 runtime_variant=${ASTERION_RUNTIME_GUEST_VARIANT:-baseline}
+desktop_zink=${ASTERION_RUNTIME_DESKTOP_ZINK:-0}
+case "$desktop_zink" in
+    0) labwc_renderers=gles2 ;;
+    1)
+        labwc_renderers=gles2,vulkan
+        test -n "${ASTERION_RUNTIME_OUTPUT_ROOT:-}" || {
+            echo 'Experimental desktop build requires a fresh ASTERION_RUNTIME_OUTPUT_ROOT' >&2
+            exit 2
+        }
+        ;;
+    *) echo 'ASTERION_RUNTIME_DESKTOP_ZINK must be 0 or 1' >&2; exit 2 ;;
+esac
 case "$runtime_variant" in
     baseline)
         runtime_dir="$project_dir/build/runtime/linux-guest"
@@ -77,14 +89,14 @@ test -x "$e2fs_prefix/sbin/mke2fs" || {
 
 "$project_dir/scripts/build-fex-guest"
 "$project_dir/scripts/build-neptune-guest"
-ASTERION_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest"
+ASTERION_VENUS_DESKTOP_WSI="$desktop_zink" ASTERION_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest"
 "$project_dir/scripts/build-d3d11-smoke"
 "$project_dir/scripts/build-d3d12-smoke"
 "$project_dir/scripts/build-device-smoke"
 "$project_dir/scripts/build-legacy-compat"
 "$project_dir/scripts/build-proton-guest"
 "$project_dir/scripts/build-dxvk-compat"
-"$project_dir/scripts/build-zink-guest"
+ASTERION_ZINK_DESKTOP="$desktop_zink" ASTERION_ZINK_DESKTOP_SHADOW="$desktop_zink" "$project_dir/scripts/build-zink-guest"
 "$project_dir/scripts/stage-steam-arm64"
 "$project_dir/scripts/build-guest-control"
 if test "$runtime_variant" = vkd3d-3.0.1; then
@@ -124,11 +136,13 @@ test -d "$steam_runtime/steamrtarm64" || {
 
 docker build --platform linux/arm64 \
     --target user \
+    --build-arg "LIMEN_LABWC_RENDERERS=$labwc_renderers" \
     --tag "$arm_user_image" \
     --file "$project_dir/tools/runtime-arm64.Dockerfile" \
     "$project_dir/tools"
 docker build --platform linux/arm64 \
     --target dev \
+    --build-arg "LIMEN_LABWC_RENDERERS=$labwc_renderers" \
     --tag "$arm_dev_image" \
     --file "$project_dir/tools/runtime-arm64.Dockerfile" \
     "$project_dir/tools"
@@ -184,6 +198,9 @@ install_venus_guest() {
 
 install_zink_guest() {
     zink_runtime="$project_dir/build/runtime/zink-guest"
+    if test "$desktop_zink" = 1; then
+        zink_runtime="$project_dir/build/runtime/zink-desktop-guest"
+    fi
     (
         cd "$zink_runtime/root"
         shasum -a 256 -c ../artifacts.sha256 >/dev/null
@@ -470,6 +487,14 @@ write_runtime_manifest() {
         /opt/asterion/zink/share/VP_ZINK_requirements.json \
         /opt/asterion/zink/build.lock \
         /opt/asterion/zink/artifacts.sha256
+    if test "$desktop_zink" = 1; then
+        write_component zink-desktop "$zink_version" \
+            'https://gitlab.freedesktop.org/mesa/mesa' "$zink_revision" \
+            /opt/asterion/zink/lib/aarch64-linux-gnu/libEGL.so.1 \
+            /opt/asterion/zink/lib/aarch64-linux-gnu/libgbm.so.1 \
+            /opt/asterion/zink/lib/aarch64-linux-gnu/libGLESv2.so.2 \
+            /opt/asterion/zink/lib/aarch64-linux-gnu/gbm/dri_gbm.so
+    fi
     write_component neptune 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         'https://gitlab.freedesktop.org/mesa/mesa' 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         /opt/asterion/neptune/aarch64-windows/d3d11.dll \
@@ -495,6 +520,10 @@ write_runtime_manifest() {
                 "$project_dir/patches/mesa/0003-venus-26.2.3-disable-unreliable-x11-present-wait.patch"
             ;;
     esac
+    if test "$desktop_zink" = 1; then
+        write_component_patches venus \
+            "$project_dir/patches/mesa/0007-venus-wsi-renderable-modifiers.patch"
+    fi
     write_component desktop "$control_version" \
         'https://github.com/example/asterion' "$project_revision" \
         /usr/local/bin/proton-run \

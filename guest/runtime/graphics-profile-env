@@ -64,6 +64,16 @@ PY
 
 asterion_select_zink() {
     zink_root=/opt/asterion/zink
+    if test "${ASTERION_REQUIRE_ZINK_DESKTOP:-0}" = 1; then
+        if ! grep -qx 'desktop_shadow=1' "$zink_root/build.lock" ||
+           ! grep -qx 'desktop_wsi_experiment=1' /opt/asterion/venus-guest/build.lock ||
+           test ! -r "$zink_root/lib/aarch64-linux-gnu/libEGL.so.1" ||
+           test ! -r "$zink_root/lib/aarch64-linux-gnu/libgbm.so.1" ||
+           test ! -r "$zink_root/lib/aarch64-linux-gnu/libGLESv2.so.2"; then
+            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:desktop-zink-artifacts-required' >&2
+            return 2
+        fi
+    fi
     test -r "$zink_root/artifacts.sha256" &&
         (cd / && sha256sum -c "$zink_root/artifacts.sha256") || {
         echo "ASTERION_GRAPHICS_PROFILE_REJECTED:$ASTERION_GRAPHICS_PROFILE:zink-artifact-provenance" >&2

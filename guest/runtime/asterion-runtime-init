@@ -376,6 +376,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     export ASTERION_API_D3D11_PROFILE="$(kernel_parameter asterion.api_profile_d3d11 || printf '%s' "$ASTERION_GAME_GRAPHICS_PROFILE")"
     export ASTERION_API_D3D12_PROFILE="$(kernel_parameter asterion.api_profile_d3d12 || true)"
     export ASTERION_GRAPHICS_PROFILE="$graphics_profile"
+    export ASTERION_REQUIRE_ZINK_DESKTOP="$(kernel_parameter asterion.require_zink_desktop || printf '%s' 0)"
     export ASTERION_VULKAN_LANE="$(kernel_parameter asterion.vulkan_lane || printf '%s' moltenvk)"
     export ASTERION_VULKAN_LANE_QUALIFIED="$(kernel_parameter asterion.vulkan_lane_qualified || printf '%s' 0)"
     if ! . /usr/local/lib/asterion/graphics-profile-env; then

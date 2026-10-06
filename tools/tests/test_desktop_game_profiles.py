@@ -9,6 +9,28 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DesktopGameProfileTests(unittest.TestCase):
+    def test_app_zink_desktop_rejects_a_game_only_guest_component(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = (ROOT / 'guest/runtime/graphics-profile-env').read_text()
+            profile = root / 'graphics-profile-env'
+            profile.write_text(source.replace('/opt/asterion', str(root)))
+            result = subprocess.run(
+                ['sh', '-c', '. "$1"', 'profile-test', str(profile)],
+                capture_output=True,
+                text=True,
+                env={
+                    'PATH': os.environ['PATH'],
+                    'ASTERION_GRAPHICS_PROFILE': 'opengl-zink-kosmickrisp',
+                    'ASTERION_VULKAN_LANE': 'kosmickrisp',
+                    'ASTERION_VULKAN_LANE_QUALIFIED': '1',
+                    'ASTERION_REQUIRE_ZINK_DESKTOP': '1',
+                },
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('desktop-zink-artifacts-required', result.stderr)
+            self.assertNotIn('ASTERION_ZINK_COMPONENT:', result.stdout)
+
     def test_game_child_clears_desktop_renderer_without_mutating_parent(self):
         result = subprocess.run(
             ["sh", "-c", '''
