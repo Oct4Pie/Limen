@@ -105,6 +105,18 @@ fn prepare_direct_boot(
     let disk_path = match &disk {
         PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path.clone(),
     };
+    if preferences.graphics.desktop == asterion_core::DesktopProfile::ZinkVenusKosmickrisp {
+        let output = Command::new(resources.debugfs())
+            .args(["-R", "cat /usr/local/share/asterion/runtime-manifest.toml"])
+            .arg(&disk_path)
+            .output()
+            .context("could not inspect the offline Zink desktop guest manifest")?;
+        anyhow::ensure!(
+            output.status.success(),
+            "could not read Zink desktop guest manifest"
+        );
+        validate_zink_desktop_manifest(std::str::from_utf8(&output.stdout)?)?;
+    }
     let request = build_direct_boot_request_with_steam(
         preferences,
         stack,
@@ -121,6 +133,36 @@ fn prepare_direct_boot(
         request,
         launch,
     })
+}
+
+fn validate_zink_desktop_manifest(source: &str) -> Result<()> {
+    // The VMM verifies the signature and artifact hashes before executing guest
+    // code. This earlier capability check also rejects guests whose init predates
+    // the required-desktop flag and would otherwise ignore it.
+    let manifest = asterion_core::RuntimeManifest::from_toml(source)
+        .context("Zink desktop requires a desktop-capable Runtime 5 candidate")?;
+    let desktop = manifest.components.get("zink-desktop");
+    let complete = desktop.is_some_and(|component| {
+        [
+            "libEGL.so.1",
+            "libgbm.so.1",
+            "libGLESv2.so.2",
+            "gbm/dri_gbm.so",
+        ]
+        .iter()
+        .all(|name| {
+            let required = format!("/opt/asterion/zink/lib/aarch64-linux-gnu/{name}");
+            component
+                .artifacts
+                .iter()
+                .any(|artifact| artifact.path == std::path::Path::new(&required))
+        })
+    });
+    anyhow::ensure!(
+        complete,
+        "Zink desktop requires a desktop-capable Runtime 5 candidate; no VirGL fallback"
+    );
+    Ok(())
 }
 
 /// Bind one selected named graphics stack to its bundle-owned VMM command.
@@ -885,6 +927,57 @@ mod tests {
                 .stack_for_api(asterion_core::GraphicsApiFamily::OpenGl),
             Some("wined3d-gl")
         );
+    }
+
+    fn desktop_component_manifest(names: &[&str]) -> String {
+        let component = asterion_core::RuntimeComponent {
+            version: "test".into(),
+            source_repository: "https://example.com/mesa".into(),
+            source_revision: "test-revision".into(),
+            patches: Vec::new(),
+            artifacts: names
+                .iter()
+                .map(|name| asterion_core::RuntimeArtifact {
+                    path: format!("/opt/asterion/zink/lib/aarch64-linux-gnu/{name}").into(),
+                    sha256: "0".repeat(64),
+                })
+                .collect(),
+        };
+        toml::to_string(&asterion_core::RuntimeManifest {
+            schema_version: 1,
+            id: "desktop-test".into(),
+            components: BTreeMap::from([("zink-desktop".into(), component)]),
+            backends: BTreeMap::new(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn zink_desktop_rejects_an_older_guest_manifest_before_boot() {
+        let source = "schema_version = 1\nid = 'older-runtime'\n";
+
+        let error = validate_zink_desktop_manifest(source).unwrap_err();
+
+        assert!(error.to_string().contains("desktop-capable Runtime 5"));
+    }
+
+    #[test]
+    fn zink_desktop_rejects_a_partial_desktop_component() {
+        let source = desktop_component_manifest(&["libEGL.so.1"]);
+
+        assert!(validate_zink_desktop_manifest(&source).is_err());
+    }
+
+    #[test]
+    fn zink_desktop_accepts_the_complete_desktop_component() {
+        let source = desktop_component_manifest(&[
+            "libEGL.so.1",
+            "libgbm.so.1",
+            "libGLESv2.so.2",
+            "gbm/dri_gbm.so",
+        ]);
+
+        validate_zink_desktop_manifest(&source).unwrap();
     }
 
     #[test]
