@@ -403,17 +403,9 @@ pub fn build_direct_boot_request_with_steam(
     launch_steam: bool,
 ) -> Result<DirectBootRequest> {
     preferences.validate()?;
-    anyhow::ensure!(
-        preferences.graphics.desktop != asterion_core::DesktopProfile::Unselected,
-        "Zink desktop is not available yet. Choose the explicit VirGL legacy desktop in Settings > Graphics to start this VM."
-    );
     let catalogue =
         GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
-    anyhow::ensure!(
-        (preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl)
-            == (stack.host_target == "cgl"),
-        "CGL desktop requires the virgl-cgl stack; mixed CGL/Venus image imports are not qualified"
-    );
+    let zink_desktop = validate_desktop_stack(preferences, stack, &catalogue)?;
     let host_lane =
         asterion_core::resolve_session_host_vulkan_lane(&catalogue, preferences, stack)?;
     let memory_bytes = u64::from(preferences.vm.memory_mib)
@@ -423,11 +415,17 @@ pub fn build_direct_boot_request_with_steam(
         "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw \
 init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme \
 asterion.linux_shell=1 asterion.internet={} \
-asterion.desktop_profile=opengl-virgl asterion.graphics_profile={} asterion.vulkan_lane={} \
-asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} asterion.control=1",
+asterion.desktop_profile={} asterion.graphics_profile={} asterion.vulkan_lane={} \
+asterion.vulkan_lane_qualified={} asterion.fex_cache={} asterion.cache_key={} asterion.control=1",
         u8::from(preferences.vm.networking),
+        if zink_desktop {
+            "opengl-zink-kosmickrisp"
+        } else {
+            "opengl-virgl"
+        },
         stack.graphics_profile,
         host_lane,
+        u8::from(zink_desktop),
         preferences.vm.fex_cache_policy.kernel_value(),
         boot_local_cache_key(preferences, stack)?,
     );
@@ -457,7 +455,13 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
         command_line.push_str(LAUNCHER_LOG_DIR);
     }
     append_api_profiles(&mut command_line, &catalogue, preferences, &host_lane)?;
-    if let Some(desktop) = test_bundle_desktop_backend()? {
+    if zink_desktop {
+        anyhow::ensure!(
+            test_bundle_desktop_backend()?.is_none_or(|desktop| desktop == "labwc"),
+            "experimental Zink desktop requires labwc, not the isolated X11 override"
+        );
+        command_line.push_str(" asterion.desktop=labwc asterion.labwc_renderer=gles2 asterion.require_zink_desktop=1 ASTERION_VENUS_WSI_RENDERABLE_MODIFIERS=1");
+    } else if let Some(desktop) = test_bundle_desktop_backend()? {
         command_line.push_str(match desktop.as_str() {
             "labwc" => " asterion.desktop=labwc",
             "x11" => " asterion.desktop=x11",
@@ -493,6 +497,34 @@ asterion.vulkan_lane_qualified=0 asterion.fex_cache={} asterion.cache_key={} ast
     };
     request.validate()?;
     Ok(request)
+}
+
+fn validate_desktop_stack(
+    preferences: &AppPreferences,
+    stack: &GraphicsStack,
+    catalogue: &GraphicsCatalogue,
+) -> Result<bool> {
+    anyhow::ensure!(
+        preferences.graphics.desktop != asterion_core::DesktopProfile::Unselected,
+        "Choose an explicit desktop profile in Settings > Graphics to start this VM."
+    );
+    anyhow::ensure!(
+        (preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl)
+            == (stack.host_target == "cgl"),
+        "CGL desktop requires the virgl-cgl stack; mixed CGL/Venus image imports are not qualified"
+    );
+    let zink = preferences.graphics.desktop == asterion_core::DesktopProfile::ZinkVenusKosmickrisp;
+    if zink {
+        anyhow::ensure!(
+            stack.transport == "venus"
+                && preferences.graphics.api_stacks.values().all(|id| catalogue
+                    .stacks
+                    .iter()
+                    .any(|choice| choice.id == *id && choice.transport == "venus")),
+            "Zink desktop requires Venus API selections; choose a KosmicKrisp/Venus stack for this session"
+        );
+    }
+    Ok(zink)
 }
 
 fn append_api_profiles(
@@ -729,7 +761,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(error.to_string().contains("explicit VirGL legacy desktop"));
+        assert!(error.to_string().contains("explicit desktop profile"));
     }
 
     #[test]
@@ -765,6 +797,66 @@ mod tests {
         let mut preferences = AppPreferences::default();
         preferences.graphics.desktop = asterion_core::DesktopProfile::VirglAngle;
         preferences
+    }
+
+    #[test]
+    fn zink_desktop_boot_selects_labwc_and_one_kosmickrisp_lane() {
+        let directory = tempdir().unwrap();
+        let artifacts = RuntimeArtifacts {
+            kernel: directory.path().join("Image"),
+            initrd: directory.path().join("initrd"),
+            disk: directory.path().join("runtime.ext4"),
+        };
+        std::fs::write(&artifacts.kernel, b"kernel").unwrap();
+        std::fs::write(&artifacts.initrd, b"initrd").unwrap();
+        std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|stack| stack.id == "dxvk-kosmickrisp")
+            .unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.graphics.desktop = asterion_core::DesktopProfile::ZinkVenusKosmickrisp;
+        let request =
+            build_direct_boot_request_with_steam(&preferences, stack, artifacts, true).unwrap();
+        let arguments: Vec<_> = request.command_line.split_whitespace().collect();
+        for expected in [
+            "asterion.desktop_profile=opengl-zink-kosmickrisp",
+            "asterion.desktop=labwc",
+            "asterion.labwc_renderer=gles2",
+            "asterion.vulkan_lane=kosmickrisp",
+            "asterion.vulkan_lane_qualified=1",
+            "asterion.require_zink_desktop=1",
+            "ASTERION_VENUS_WSI_RENDERABLE_MODIFIERS=1",
+            "asterion.launch_steam=1",
+        ] {
+            assert!(arguments.contains(&expected), "missing {expected}");
+        }
+        assert!(!arguments.contains(&"asterion.desktop_profile=opengl-virgl"));
+    }
+
+    #[test]
+    fn zink_desktop_rejects_an_explicit_moltenvk_launch() {
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|stack| stack.id == "dxvk-moltenvk")
+            .unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.graphics.desktop = asterion_core::DesktopProfile::ZinkVenusKosmickrisp;
+        let artifacts = RuntimeArtifacts {
+            kernel: "unused".into(),
+            initrd: "unused".into(),
+            disk: "unused".into(),
+        };
+        let error = build_direct_boot_request(&preferences, stack, artifacts).unwrap_err();
+        assert!(error.to_string().contains("choose one driver"));
     }
 
     #[test]

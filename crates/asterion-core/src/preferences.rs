@@ -521,6 +521,7 @@ pub enum DesktopProfile {
     Unselected,
     VirglAngle,
     VirglCgl,
+    ZinkVenusKosmickrisp,
 }
 
 impl GraphicsPreferences {
@@ -1021,7 +1022,9 @@ pub fn resolve_session_host_vulkan_lane(
             launch_stack.id.clone(),
         ));
     }
-    let mut driver: Option<(&str, &str)> = None;
+    let mut driver: Option<(&str, &str)> = (app.graphics.desktop
+        == DesktopProfile::ZinkVenusKosmickrisp)
+        .then_some(("Zink desktop", "kosmickrisp"));
     for (api, id) in &app.graphics.api_stacks {
         let stack = catalogue
             .stacks

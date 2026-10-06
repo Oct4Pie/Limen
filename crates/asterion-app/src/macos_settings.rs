@@ -2176,11 +2176,12 @@ impl AppDelegate {
                 &group,
                 3,
                 "Guest desktop",
-                "Zink desktop unavailable; select a manual fallback",
+                "Experimental Zink requires a KosmicKrisp/Venus session and desktop guest build",
                 &[
                     "Choose a desktop profile",
                     "VirGL / ANGLE — legacy GL 2.1 fallback",
                     "VirGL / Apple OpenGL — experimental CGL 4.1",
+                    "Zink / Venus / KosmicKrisp — experimental labwc",
                 ],
             ),
             sel!(selectDesktopProfile:),

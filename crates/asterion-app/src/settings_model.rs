@@ -68,6 +68,7 @@ impl SettingsModel {
             asterion_core::DesktopProfile::Unselected => 0,
             asterion_core::DesktopProfile::VirglAngle => 1,
             asterion_core::DesktopProfile::VirglCgl => 2,
+            asterion_core::DesktopProfile::ZinkVenusKosmickrisp => 3,
         }
     }
 
@@ -78,6 +79,7 @@ impl SettingsModel {
             0 => asterion_core::DesktopProfile::Unselected,
             1 => asterion_core::DesktopProfile::VirglAngle,
             2 => asterion_core::DesktopProfile::VirglCgl,
+            3 => asterion_core::DesktopProfile::ZinkVenusKosmickrisp,
             _ => anyhow::bail!("unknown desktop profile"),
         };
         Ok(())
@@ -1229,8 +1231,36 @@ mod tests {
         assert_eq!(reopened.selected_desktop_index(), 1);
         model.select_desktop_profile(2).unwrap();
         assert_eq!(model.selected_desktop_index(), 2);
-        assert!(model.select_desktop_profile(3).is_err());
+        assert!(model.select_desktop_profile(4).is_err());
         assert_eq!(model.selected_desktop_index(), 2);
+    }
+
+    #[test]
+    fn experimental_zink_desktop_round_trips_without_changing_api_choices() {
+        let (mut model, root) = model();
+        model.preferences.graphics.api_stacks.insert(
+            asterion_core::GraphicsApiFamily::D3d11,
+            "dxvk-kosmickrisp".to_owned(),
+        );
+        let api_choices = model.preferences.graphics.api_stacks.clone();
+        model.select_desktop_profile(3).unwrap();
+        model.save().unwrap();
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.selected_desktop_index(), 3);
+        assert_eq!(reopened.preferences.graphics.api_stacks, api_choices);
+    }
+
+    #[test]
+    fn zink_desktop_conflict_does_not_rewrite_or_save_moltenvk_choices() {
+        let (mut model, root) = model();
+        model.select_desktop_profile(3).unwrap();
+        assert!(model.save().is_err());
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.selected_desktop_index(), 0);
+        assert_eq!(
+            reopened.preferences.graphics.api_stacks,
+            model.preferences.graphics.api_stacks
+        );
     }
 
     #[test]
