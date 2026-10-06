@@ -16,8 +16,11 @@ let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .bu
 window.title = "Limen owned occlusion control"
 window.backgroundColor = .darkGray
 window.isReleasedWhenClosed = false
-window.makeKeyAndOrderFront(nil)
-app.activate(ignoringOtherApps: true)
+// Cover the test app without taking its keyboard focus. An activating helper
+// would invalidate a foreground-guarded run because of the harness itself.
+window.level = .floating
+window.ignoresMouseEvents = true
+window.orderFrontRegardless()
 print("owned_occluder_pid=\(ProcessInfo.processInfo.processIdentifier)")
 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
     window.close()

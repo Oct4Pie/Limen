@@ -10,6 +10,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import profiling_input
 
 
+class OwnedWindowResolutionTests(unittest.TestCase):
+    def setUp(self):
+        self.bounds = [50, 75, 1280, 720]
+        self.home = dict(id=7, pid=42, layer=0, bounds=self.bounds)
+
+    def test_exact_owned_home_bounds_select_the_window(self):
+        settings = dict(id=8, pid=42, layer=0, bounds=[100, 100, 600, 400])
+        window = profiling_input.owned_window_at_bounds([settings, self.home], 42, self.bounds)
+        self.assertEqual(window, 7)
+
+    def test_another_process_at_the_same_bounds_is_rejected(self):
+        other = dict(self.home, pid=99)
+        with self.assertRaisesRegex(RuntimeError, 'no unique owned'):
+            profiling_input.owned_window_at_bounds([other], 42, self.bounds)
+
+    def test_two_owned_windows_at_the_same_bounds_are_rejected(self):
+        duplicate = dict(self.home, id=9)
+        with self.assertRaisesRegex(RuntimeError, 'no unique owned'):
+            profiling_input.owned_window_at_bounds([self.home, duplicate], 42, self.bounds)
+
+    def test_a_nonstandard_layer_is_rejected(self):
+        overlay = dict(self.home, layer=1)
+        with self.assertRaisesRegex(RuntimeError, 'no unique owned'):
+            profiling_input.owned_window_at_bounds([overlay], 42, self.bounds)
+
+
 class NonvisualDiagnosticTests(unittest.TestCase):
     def test_skipped_capture_records_the_missing_visual_evidence(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -23,6 +23,16 @@ class NoWindowCapture:
                                          reason='explicit background nonvisual diagnostic')) + '\n')
 
 
+def owned_window_at_bounds(windows: list[dict], pid: int, bounds: list[int]) -> int:
+    """Match the exact AX Home window when CG hides its title for privacy."""
+    matches = [window['id'] for window in windows
+               if window['pid'] == pid and window['layer'] == 0
+               and window['bounds'] == bounds]
+    if len(matches) != 1:
+        raise RuntimeError('no unique owned CG window at the AX Limen bounds')
+    return matches[0]
+
+
 def backend(pid: int, directory: Path) -> MacOSInteractionBackend:
     directory.mkdir(parents=True, exist_ok=True)
     query = '''import CoreGraphics
@@ -34,7 +44,38 @@ for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String:
 }''' % pid
     window = subprocess.check_output(["swift", "-e", query], text=True).strip()
     if not window.isdecimal():
-        raise RuntimeError("no named Limen window belonging to the owned VMM")
+        # CG hides other processes' titles without screen-recording access.
+        # AX can still identify Home by title. Never guess the largest window
+        # or capture an arbitrary window from this app (Settings can be open).
+        result = subprocess.check_output(['osascript', '-e', f'''
+tell application "System Events"
+tell first process whose unix id is {pid}
+set home to first window whose name is "Limen"
+return (position of home) & (size of home)
+end tell
+end tell'''], text=True).strip()
+        bounds = [int(value.strip()) for value in result.split(',')]
+        if len(bounds) != 4:
+            raise RuntimeError('AX Limen window has no usable bounds')
+        query = '''import CoreGraphics
+import Foundation
+var owned: [[String: Any]] = []
+for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String:Any]] {
+ if w[kCGWindowOwnerPID as String] as? Int == %d,
+    let b = w[kCGWindowBounds as String] as? [String: Double] {
+  owned.append(["pid": %d, "id": w[kCGWindowNumber as String]!,
+    "layer": w[kCGWindowLayer as String]!,
+    "bounds": [b["X"]!, b["Y"]!, b["Width"]!, b["Height"]!].map { Int($0.rounded()) }])
+ }
+}
+print(String(data: try! JSONSerialization.data(withJSONObject: owned), encoding: .utf8)!)
+''' % (pid, pid)
+        windows = json.loads(subprocess.check_output(['swift', '-e', query], text=True))
+        window = str(owned_window_at_bounds(windows, pid, bounds))
+        (directory / 'window-resolution.json').write_text(json.dumps({
+            'method': 'exact owned CG bounds of AX window named Limen',
+            'pid': pid, 'window': int(window), 'bounds': bounds,
+        }, indent=2) + '\n')
     identity = directory / "window.txt"
     identity.write_text("target_window=" + window + "\n")
     return MacOSInteractionBackend(pid, directory, identity)
