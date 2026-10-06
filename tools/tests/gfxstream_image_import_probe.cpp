@@ -19,6 +19,7 @@ struct Probe {
     VkImage image{};
     VkDeviceMemory memory{};
     VkQueue queue{};
+    VkQueue boxedQueue{};
     uint32_t family{};
     bool initializedLayout = false;
     VkSemaphore pendingSemaphore{};
@@ -43,6 +44,15 @@ int limen_native_image_probe(uint32_t ctx, const uint32_t* words) {
     if (operation == 0 || operation == 4 || operation == 5) {
         if (stream_renderer_resource_get_image_layout(resource, &p.layout))
             return fail("layout", VK_ERROR_INITIALIZATION_FAILED);
+        if (operation == 0 && ctx == 9) {
+            const char *directory = getenv("LIMEN_NATIVE_PROBE_DIRECTORY");
+            if (!directory) return fail("metadata-directory", VK_ERROR_UNKNOWN);
+            FILE *metadata = fopen((std::string(directory) + "/metal-layout").c_str(), "wb");
+            if (!metadata) return fail("metadata-open", VK_ERROR_UNKNOWN);
+            const size_t written = fwrite(&p.layout, 1, sizeof(p.layout), metadata);
+            fclose(metadata);
+            if (written != sizeof(p.layout)) return fail("metadata-write", VK_ERROR_UNKNOWN);
+        }
         static thread_local std::unique_ptr<RenderThreadInfoVk> threadInfo;
         if (!RenderThreadInfoVk::get()) threadInfo = std::make_unique<RenderThreadInfoVk>();
         RenderThreadInfoVk::get()->ctx_id = ctx;
@@ -78,6 +88,7 @@ int limen_native_image_probe(uint32_t ctx, const uint32_t* words) {
         if (result) return fail("device", result);
         auto* vk = dispatch_VkDevice(p.device);
         vk->vkGetDeviceQueue(unbox_VkDevice(p.device), p.family, 0, &p.queue);
+        decoder->on_vkGetDeviceQueue(&pool, 0, p.device, p.family, 0, &p.boxedQueue);
         VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
         external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -159,18 +170,30 @@ int limen_native_image_probe(uint32_t ctx, const uint32_t* words) {
     auto* vk = dispatch_VkDevice(p.device);
     const VkDevice device = unbox_VkDevice(p.device);
     const VkImage image = unbox_VkImage(p.image);
+    if (operation == 9) {
+        uint64_t value = UINT64_MAX;
+        const VkResult semaphore = vk->vkGetSemaphoreCounterValue(device, unbox_VkSemaphore(p.pendingSemaphore), &value);
+        const VkResult fence = vk->vkGetFenceStatus(device, unbox_VkFence(p.pendingFence));
+        fprintf(stderr, "native-image ctx=%u release-audit fence-status=%d semaphore-status=%d value=%llu\n",
+            ctx, fence, semaphore, (unsigned long long)value);
+        return 0;
+    }
     if (operation == 7) {
-        if (!p.pendingFence || vk->vkGetFenceStatus(device, p.pendingFence) != VK_NOT_READY)
+        if (!p.pendingFence || vk->vkGetFenceStatus(device, unbox_VkFence(p.pendingFence)) != VK_NOT_READY)
             return fail("not-pending", VK_ERROR_UNKNOWN);
         VkSemaphoreSignalInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
-        signal.semaphore = p.pendingSemaphore;
+        signal.semaphore = unbox_VkSemaphore(p.pendingSemaphore);
         signal.value = 1;
-        VkResult result = vk->vkSignalSemaphore(device, &signal);
+        VkResult result = decoder->on_vkSignalSemaphore(&pool, 0, p.device, &signal);
         if (result) return fail("signal-semaphore", result);
-        result = vk->vkWaitForFences(device, 1, &p.pendingFence, VK_TRUE, 10000000000ull);
-        if (result) return fail("delayed-GPU-completion", result);
-        vk->vkDestroyFence(device, p.pendingFence, nullptr);
-        vk->vkDestroySemaphore(device, p.pendingSemaphore, nullptr);
+        fprintf(stderr, "native-image ctx=%u GPU-signal-without-wait\n", ctx);
+        return 0;
+    }
+    if (operation == 8) {
+        if (!p.pendingFence || vk->vkGetFenceStatus(device, unbox_VkFence(p.pendingFence)) != VK_SUCCESS)
+            return fail("release-not-complete", VK_ERROR_UNKNOWN);
+        decoder->on_vkDestroyFence(&pool, 0, p.device, unbox_VkFence(p.pendingFence), nullptr);
+        decoder->on_vkDestroySemaphore(&pool, 0, p.device, unbox_VkSemaphore(p.pendingSemaphore), nullptr);
         vk->vkDestroyCommandPool(device, p.pendingPool, nullptr);
         p.pendingFence = VK_NULL_HANDLE;
         p.initializedLayout = true;
@@ -260,7 +283,8 @@ int limen_native_image_probe(uint32_t ctx, const uint32_t* words) {
     if (result) return fail("end", result);
     VkFence fence{};
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    result = vk->vkCreateFence(device, &fci, nullptr, &fence);
+    result = operation == 6 ? decoder->on_vkCreateFence(&pool, 0, p.device, &fci, nullptr, &fence) :
+        vk->vkCreateFence(device, &fci, nullptr, &fence);
     if (result) return fail("fence", result);
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
@@ -268,27 +292,40 @@ int limen_native_image_probe(uint32_t ctx, const uint32_t* words) {
     VkTimelineSemaphoreSubmitInfo timeline{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
     const uint64_t waitValue = 1;
     const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSemaphore nativeWait{};
     if (operation == 6) {
         VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
         type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
         VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         sci.pNext = &type;
-        result = vk->vkCreateSemaphore(device, &sci, nullptr, &p.pendingSemaphore);
+        result = decoder->on_vkCreateSemaphore(&pool, 0, p.device, &sci, nullptr, &p.pendingSemaphore);
         if (result) return fail("timeline", result);
         timeline.waitSemaphoreValueCount = 1;
         timeline.pWaitSemaphoreValues = &waitValue;
         submit.pNext = &timeline;
         submit.waitSemaphoreCount = 1;
-        submit.pWaitSemaphores = &p.pendingSemaphore;
+        nativeWait = unbox_VkSemaphore(p.pendingSemaphore);
+        submit.pWaitSemaphores = &nativeWait;
         submit.pWaitDstStageMask = &waitStage;
     }
-    result = vk->vkQueueSubmit(p.queue, 1, &submit, fence);
+    result = operation == 6 ? decoder->on_vkQueueSubmit(&pool, 0, p.boxedQueue, 1, &submit, unbox_VkFence(fence)) :
+        vk->vkQueueSubmit(p.queue, 1, &submit, fence);
     if (result) return fail("submit", result);
     if (operation == 6) {
-        if (vk->vkGetFenceStatus(device, fence) != VK_NOT_READY)
+        if (vk->vkGetFenceStatus(device, unbox_VkFence(fence)) != VK_NOT_READY)
             return fail("pending-fence", VK_ERROR_UNKNOWN);
         p.pendingFence = fence;
         p.pendingPool = commandPool;
+        const uint64_t deviceId = reinterpret_cast<uintptr_t>(p.device);
+        const uint64_t fenceId = reinterpret_cast<uintptr_t>(fence);
+        uint32_t release[] = {0xa000, uint32_t(deviceId), uint32_t(deviceId >> 32),
+                              uint32_t(fenceId), uint32_t(fenceId >> 32)};
+        stream_renderer_command command{};
+        command.ctx_id = ctx;
+        command.cmd = reinterpret_cast<uint8_t*>(release);
+        command.cmd_size = sizeof(release);
+        result = VkResult(stream_renderer_submit_cmd(&command));
+        if (result) return fail("normal-export-sync", VkResult(result));
         fprintf(stderr, "native-image ctx=%u GPU-pending before IPC acknowledgement\n", ctx);
         return 0;
     }

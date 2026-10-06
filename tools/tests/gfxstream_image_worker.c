@@ -6,13 +6,17 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <signal.h>
+#include <sys/wait.h>
+#include <fcntl.h>
 
 static atomic_int signaled;
 static atomic_int receiver_signaled;
 static atomic_uint completed;
+static atomic_int gpu_release;
 static void retire(void *cookie, uint32_t ctx, uint32_t ring, uint64_t fence) {
     (void)cookie;
-    atomic_store(&completed, (unsigned)fence);
+    if (ring == 1) atomic_store(&completed, (unsigned)fence);
+    if (ctx == 9 && ring == 0 && fence == 350) atomic_store(&gpu_release, 1);
     printf("context-fence=%u:%llu:%llu\n", ctx, (unsigned long long)ring, (unsigned long long)fence);
     if (ctx == 7 && ring == 1 && fence == 123) atomic_store(&signaled, 1);
     if (ctx == 8 && ring == 1 && fence == 124) atomic_store(&receiver_signaled, 1);
@@ -23,6 +27,23 @@ static int probe(unsigned ctx, unsigned op, unsigned res, unsigned cb, unsigned 
     if (virgl_renderer_context_create_fence(ctx, 0, 1, fence)) return 2;
     for (int i = 0; i < 10000 && atomic_load(&completed) != fence; i++) usleep(1000);
     return atomic_load(&completed) != fence;
+}
+static int metal_read(int fd, const char *metal) {
+    pid_t child = fork();
+    if (child == 0) {
+        char descriptor[32], metadata[4096];
+        snprintf(descriptor, sizeof(descriptor), "%d", fd);
+        snprintf(metadata, sizeof(metadata), "%s/metal-layout", getenv("LIMEN_NATIVE_PROBE_DIRECTORY"));
+        fcntl(fd, F_SETFD, 0);
+        execl(metal, metal, descriptor, metadata, NULL);
+        _exit(41);
+    }
+    int status = 0;
+    if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status)) {
+        fprintf(stderr, "Metal consumer failed: wait-status=%d\n", status);
+        return 42;
+    }
+    return 0;
 }
 int main(void) {
     struct virgl_renderer_callbacks cb = {.version = 4, .write_context_fence = retire};
@@ -72,8 +93,42 @@ int main(void) {
     virgl_renderer_ctx_attach_resource(9, 12);
     if (probe(9, 0, 12, 12, 101)) return 20;
     if (probe(9, 6, 12, 12, 102)) return 21;
+    if (virgl_renderer_context_create_fence(9, 0, 0, 350)) return 36;
     usleep(200000);
+    if (atomic_load(&gpu_release)) return 37;
+    printf("normal-GPU-release=held-after-context-ack\n");
+    if (getenv("LIMEN_NATIVE_RELEASE_FAILURE")) {
+        /* Never signal the semaphore. The strict export must fail its worker,
+         * not report a successful GPU wait. Imports need a typed cancellation,
+         * independently of ordinary guest-fence retirement on worker death. */
+        for (int i = 0; i < 10000 && !atomic_load(&gpu_release); ++i) usleep(1000);
+        (void)probe(9, 9, 12, 12, 111);
+        if (!probe(9, 7, 12, 12, 109)) return 44;
+        if (!virgl_renderer_is_render_server_alive()) return 45;
+        printf("failed-worker-GPU-retirement=%d import-needs-typed-cancellation\n", atomic_load(&gpu_release));
+        virgl_renderer_context_destroy(9);
+        virgl_renderer_context_destroy(7);
+        virgl_renderer_resource_unref(12);
+        virgl_renderer_resource_unmap(11);
+        virgl_renderer_resource_unref(11);
+        virgl_renderer_cleanup(NULL);
+        printf("release-failure=contained no-consumer-submission\n");
+        /* A positive acknowledgement for never-signalled work is a failing
+         * dependency check, even if the context subsequently disconnects. */
+        return atomic_load(&gpu_release) ? 46 : 0;
+    }
     if (probe(9, 7, 12, 12, 109)) return 33;
+    for (int i = 0; i < 10000 && !atomic_load(&gpu_release); ++i) usleep(1000);
+    if (!atomic_load(&gpu_release)) return 38;
+    printf("normal-GPU-release=complete-without-producer-CPU-wait\n");
+    if (probe(9, 8, 12, 12, 110)) return 39;
+    const char *metal = getenv("LIMEN_NATIVE_METAL_CONSUMER");
+    int metal_fd = -1;
+    if (metal) {
+        uint32_t type = 0;
+        if (virgl_renderer_resource_export_blob(12, &type, &metal_fd) || metal_fd < 0) return 40;
+        if (metal_read(metal_fd, metal)) return 42;
+    }
     result = virgl_renderer_context_create_with_flags(8, 3, 8, "receiver");
     printf("receiver-context=%d\n", result);
     if (result) return 11;
@@ -111,6 +166,11 @@ int main(void) {
     virgl_renderer_context_destroy(7);
     virgl_renderer_resource_unref(12);
     if (probe(8, 2, 12, 12, 106)) return 25;
+    if (metal) {
+        if (metal_read(metal_fd, metal)) return 42;
+        close(metal_fd);
+        printf("Metal source survives producer/owner exit and parent unref\n");
+    }
     if (probe(8, 3, 12, 12, 107)) return 26;
     result = virgl_renderer_context_create_fence(8, 0, 1, 124);
     printf("receiver-fence=%d\n", result);
