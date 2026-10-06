@@ -278,6 +278,65 @@ capture_controlled_game_shutdown_diagnostics() {
     echo ASTERION_PROTON_STALL_DIAGNOSTICS_END
 }
 
+configure_graphics_cache() {
+    graphics_cache_mode=$(kernel_parameter asterion.graphics_cache || true)
+    : "${graphics_cache_mode:=driver-default}"
+    case "$graphics_cache_mode" in
+        driver-default)
+            echo ASTERION_GRAPHICS_CACHE:driver-default:unbounded
+            ;;
+        disabled)
+            export MESA_SHADER_CACHE_DISABLE=true
+            export DXVK_SHADER_CACHE=0
+            export VKD3D_SHADER_CACHE_PATH=0
+            echo ASTERION_GRAPHICS_CACHE:disabled
+            ;;
+        ephemeral-bounded)
+            graphics_cache_key=$(kernel_parameter asterion.cache_key || true)
+            graphics_cache_key=${graphics_cache_key#sha256-}
+            case "$graphics_cache_key" in
+                ''|*[!0-9a-f]*)
+                    echo ASTERION_GRAPHICS_CACHE_FAILED:invalid-key
+                    return 1
+                    ;;
+            esac
+            if test "${#graphics_cache_key}" != 64; then
+                echo ASTERION_GRAPHICS_CACHE_FAILED:invalid-key
+                return 1
+            fi
+            graphics_cache_path="/run/asterion/graphics-cache/$graphics_cache_key"
+            mkdir -p "$graphics_cache_path" || return 1
+            if ! mount -t tmpfs -o mode=0755,size=256m tmpfs "$graphics_cache_path"; then
+                echo ASTERION_GRAPHICS_CACHE_FAILED:mount
+                return 1
+            fi
+            # The desktop is UID 1000, while diagnostic Proton launches can
+            # be root. Only shader directories belong here, never XDG profile
+            # state, saves or the Windows prefix.
+            install -d -m 0700 -o 1000 -g 1000 \
+                "$graphics_cache_path/mesa" "$graphics_cache_path/dxvk" \
+                "$graphics_cache_path/vkd3d" || return 1
+            export MESA_SHADER_CACHE_DISABLE=false
+            export MESA_SHADER_CACHE_MAX_SIZE=256M
+            export MESA_SHADER_CACHE_DIR="$graphics_cache_path/mesa"
+            export DXVK_SHADER_CACHE=1
+            export DXVK_SHADER_CACHE_PATH="$graphics_cache_path/dxvk"
+            export VKD3D_SHADER_CACHE_PATH="$graphics_cache_path/vkd3d"
+            echo "ASTERION_GRAPHICS_CACHE:ephemeral-bounded:size_mib=256:key=$graphics_cache_key"
+            ;;
+        *)
+            echo "ASTERION_GRAPHICS_CACHE_FAILED:unsupported-mode=$graphics_cache_mode"
+            return 1
+            ;;
+    esac
+}
+
+if ! configure_graphics_cache; then
+    sync
+    /bin/busybox poweroff -f
+    exit 1
+fi
+
 configure_fex_cache() {
     # FEX's disk cache has no upstream size limit. Keep it off unless a
     # measurement explicitly asks for the bounded, boot-local diagnostic mode.
