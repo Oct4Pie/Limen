@@ -24,7 +24,7 @@ pub fn prepare(arguments: impl IntoIterator<Item = OsString>) -> Result<()> {
     );
     let root = checked_root(Path::new(&arguments[0]))?;
     let resources = BundleResources::from_executable(&std::env::current_exe()?)?;
-    let requirement = RuntimeRequirement::load(&resources.runtime_requirement())?;
+    let requirement = RuntimeRequirement::load_bundle(&resources.runtime_requirement())?;
     let store = RuntimeStore::new(&root, &root.join("cache"), requirement)?;
     let runtime = store.ensure_installed()?;
     let disks = DiskStore::new(root)?;

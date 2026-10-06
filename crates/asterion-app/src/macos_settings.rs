@@ -3256,7 +3256,7 @@ pub fn run() -> Result<()> {
     let support = application_support_root()?;
     let executable = std::env::current_exe().context("could not locate Limen executable")?;
     let resources = BundleResources::from_executable(&executable)?;
-    let requirement = RuntimeRequirement::load(&resources.runtime_requirement())?;
+    let requirement = RuntimeRequirement::load_bundle(&resources.runtime_requirement())?;
     let cache = application_cache_root(&support)?;
     let runtime_store = RuntimeStore::new(&support, &cache, requirement)?;
     let model = SettingsModel::open(support.clone(), &resources.graphics_catalogue())?;

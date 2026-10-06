@@ -384,6 +384,36 @@ class BundleTests(unittest.TestCase):
         result = gate.inspect_bundle(self.app)
         self.assertIn("Contents/MacOS/Limen", result["mach_o_files"])
 
+    def make_embedded_package(self):
+        stage = self.root / 'stage'
+        payloads = {name: b'test payload' for name in gate.PAYLOAD_MEMBERS}
+        for name, data in payloads.items():
+            path = stage / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        (stage / 'manifest.json').write_text(json.dumps(manifest('5', payloads)))
+        package = self.app / 'Contents/Resources/runtime-package.tar.zst'
+        gate.pack_stage(stage, package)
+        record = requirement('5')
+        record['package_size'] = package.stat().st_size
+        record['package_sha256'] = gate.sha256_file(package)
+        lock = self.app / 'Contents/Resources/config/runtime-requirement.json'
+        lock.write_text(json.dumps(record))
+        return lock, record
+
+    @unittest.skipUnless(shutil.which('zstd'), 'zstd required')
+    def test_exact_embedded_package_passes_with_matching_requirement(self):
+        self.make_embedded_package()
+        self.assertEqual(gate.inspect_bundle(self.app)['runtime_version'], '5')
+
+    @unittest.skipUnless(shutil.which('zstd'), 'zstd required')
+    def test_embedded_package_rejects_mismatched_hash(self):
+        lock, record = self.make_embedded_package()
+        record['package_sha256'] = '0' * 64
+        lock.write_text(json.dumps(record))
+        with self.assertRaisesRegex(gate.GateError, 'checksum mismatch'):
+            gate.inspect_bundle(self.app)
+
     def test_bundle_rejects_ext4_payload(self):
         path = self.app / "Contents/Resources/runtime-root.ext4"
         path.write_bytes(b"x")

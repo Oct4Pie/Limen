@@ -52,6 +52,44 @@ impl RuntimeRequirement {
         Ok(requirement)
     }
 
+    /// Prefer the signed bundle's optional package, retaining its pinned hash.
+    /// Package verification still runs in the installation worker before extraction.
+    ///
+    /// # Errors
+    /// Returns an error for invalid requirements or a nonregular embedded package.
+    pub fn load_bundle(path: &Path) -> Result<Self> {
+        let mut requirement = Self::load(path)?;
+        let resources = path
+            .parent()
+            .and_then(Path::parent)
+            .context("runtime requirement has no Resources directory")?;
+        let package = resources.join("runtime-package.tar.zst");
+        match fs::symlink_metadata(&package) {
+            Ok(metadata) => {
+                if !metadata.is_file() || metadata.file_type().is_symlink() {
+                    bail!("embedded runtime package is not a regular file");
+                }
+                let absolute = package.canonicalize()?;
+                let value = absolute
+                    .to_str()
+                    .context("embedded package path is not UTF-8")?;
+                let mut url = String::from("file://");
+                for byte in value.bytes() {
+                    if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+                        url.push(char::from(byte));
+                    } else {
+                        use std::fmt::Write;
+                        write!(&mut url, "%{byte:02X}")?;
+                    }
+                }
+                requirement.package_url = url;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(requirement)
+    }
+
     fn validate(&self) -> Result<()> {
         if self.format_version != RUNTIME_FORMAT_VERSION {
             bail!(
@@ -890,6 +928,53 @@ mod tests {
             package_size: fs::metadata(&package).unwrap().len(),
         };
         (package, requirement)
+    }
+
+    #[test]
+    fn embedded_package_installs_after_bundle_move_with_spaces() {
+        let directory = tempdir().unwrap();
+        let (package, requirement) = package_fixture(directory.path(), "5");
+        let resources = directory.path().join("Moved Limen.app/Contents/Resources");
+        fs::create_dir_all(resources.join("config")).unwrap();
+        fs::copy(package, resources.join("runtime-package.tar.zst")).unwrap();
+        let path = resources.join("config/runtime-requirement.json");
+        fs::write(&path, serde_json::to_vec(&requirement).unwrap()).unwrap();
+        let loaded = RuntimeRequirement::load_bundle(&path).unwrap();
+        assert!(loaded.package_url.contains("Moved%20Limen.app"));
+        assert_eq!(loaded.package_sha256, requirement.package_sha256);
+        let store = RuntimeStore::new(
+            &directory.path().join("support"),
+            &directory.path().join("cache"),
+            loaded,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(store.ensure_installed().unwrap().kernel()).unwrap(),
+            b"kernel"
+        );
+    }
+
+    #[test]
+    fn embedded_package_rejects_symlinks() {
+        let directory = tempdir().unwrap();
+        let (package, requirement) = package_fixture(directory.path(), "5");
+        let resources = directory.path().join("Contents/Resources");
+        fs::create_dir_all(resources.join("config")).unwrap();
+        std::os::unix::fs::symlink(package, resources.join("runtime-package.tar.zst")).unwrap();
+        let path = resources.join("config/runtime-requirement.json");
+        fs::write(&path, serde_json::to_vec(&requirement).unwrap()).unwrap();
+        assert!(RuntimeRequirement::load_bundle(&path).is_err());
+    }
+
+    #[test]
+    fn requirement_without_embedded_package_retains_external_url() {
+        let directory = tempdir().unwrap();
+        let (_, requirement) = package_fixture(directory.path(), "5");
+        let resources = directory.path().join("Contents/Resources");
+        fs::create_dir_all(resources.join("config")).unwrap();
+        let path = resources.join("config/runtime-requirement.json");
+        fs::write(&path, serde_json::to_vec(&requirement).unwrap()).unwrap();
+        assert_eq!(RuntimeRequirement::load_bundle(&path).unwrap(), requirement);
     }
 
     #[test]

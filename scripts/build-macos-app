@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build the ARM64-only macOS host application from pinned local artifacts.
-# Linux runtime data is a separate versioned package; this bundle contains only
-# host executables/libraries plus the tiny signed runtime requirement record.
+# Linux runtime data remains a sealed versioned package. It can be included
+# explicitly for a self-contained local bundle or distributed separately.
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -21,6 +21,8 @@ cgl_bundle_vmm="$project_dir/build/build/cgl-bundle/asterion-vmm"
 runtime_version=${LIMEN_RUNTIME_VERSION:-${ASTERION_RUNTIME_VERSION:-$(tr -d '[:space:]' < "$project_dir/config/runtime-version")}}
 runtime_package=${LIMEN_RUNTIME_PACKAGE:-${ASTERION_RUNTIME_PACKAGE:-"$project_dir/build/runtime-package/LimenRuntime-$runtime_version.tar.zst"}}
 runtime_package_url=${LIMEN_RUNTIME_PACKAGE_URL:-${ASTERION_RUNTIME_PACKAGE_URL:-}}
+embed_runtime=${LIMEN_EMBED_RUNTIME_PACKAGE:-0}
+case "$embed_runtime" in 0|1) ;; *) echo 'LIMEN_EMBED_RUNTIME_PACKAGE must be 0 or 1' >&2; exit 2 ;; esac
 runtime_requirement=${LIMEN_RUNTIME_REQUIREMENT:-${ASTERION_RUNTIME_REQUIREMENT:-}}
 if test -z "$runtime_requirement" && test -z "${LIMEN_RUNTIME_PACKAGE:-${ASTERION_RUNTIME_PACKAGE:-}}" && \
     test -z "$runtime_package_url" && test -f "$project_dir/config/runtime-requirement-$runtime_version.json"; then
@@ -82,6 +84,10 @@ fi
 release_build=${LIMEN_RELEASE_BUILD:-${ASTERION_RELEASE_BUILD:-0}}
 if test "$release_build" = 1; then set -- "$@" --release; fi
 runtime_requirement_json=$(python3 "$project_dir/tools/runtime_requirement.py" "$@")
+if test "$embed_runtime" = 1 && test -n "$runtime_requirement"; then
+    echo 'Embedding requires an explicit runtime package, not a requirement-only build' >&2
+    exit 2
+fi
 if test "$release_build" = 1; then
     release_url=$(printf '%s' "$runtime_requirement_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["package_url"])')
     python3 "$project_dir/tools/runtime_release_gate.py" release-config \
@@ -201,6 +207,36 @@ ln -s 'EGL.framework/Versions/Current/EGL' "$frameworks/libEGL.dylib"
 ln -s 'GLESv2.framework/Versions/Current/GLESv2' "$frameworks/libGLESv2.dylib"
 cp "$project_dir/config/graphics-catalogue.toml" "$resources/config/graphics-catalogue.toml"
 printf '%s\n' "$runtime_requirement_json" > "$resources/config/runtime-requirement.json"
+if test "$embed_runtime" = 1; then
+    cp "$runtime_package" "$resources/runtime-package.tar.zst"
+fi
+python3 - "$project_dir" "$resources/config/host-build-provenance.json" "$bundle_cgl" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+names = [
+    'build/runtime/moltenvk/build.inputs',
+    'build/runtime/dxmt/build.lock',
+    'build/runtime/kosmickrisp/build.lock',
+    'build/runtime/kosmickrisp/loader/build.lock',
+    'build/runtime/angle/build.lock',
+    'build/runtime/epoxy-angle/build.lock',
+    'build/upstream/virglrenderer/build-asterion/asterion-artifacts.lock',
+    'build/upstream/virglrenderer/build-asterion/asterion-dependency.inputs',
+]
+if sys.argv[3] == '1':
+    names += ['build/runtime/virgl-cgl/build.lock']
+records = {}
+for name in names:
+    data = (root / name).read_bytes()
+    records[name] = {'sha256': hashlib.sha256(data).hexdigest(),
+                     'ordered_text': data.decode('utf-8')}
+Path(sys.argv[2]).write_text(json.dumps({'schema_version': 1, 'build_metadata': records},
+                                    indent=2, sort_keys=True) + '\n')
+PY
 if test -n "$test_desktop_backend"; then
     printf '%s\n' '{"file_format_version":"1.0.0","ICD":{"library_path":"../../Frameworks/libMoltenVK.dylib","api_version":"1.4.0"}}' > "$resources/config/test-moltenvk-icd.json"
 fi

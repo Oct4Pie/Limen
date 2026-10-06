@@ -469,7 +469,7 @@ def inspect_bundle(app: Path) -> dict:
 
             if rel.startswith("Contents/Resources/runtime/"):
                 raise GateError(f"Linux runtime directory embedded in host app: {rel}")
-            if rel.endswith(".ext4") or rel.endswith(".tar.zst"):
+            if rel.endswith(".ext4") or (rel.endswith(".tar.zst") and rel != "Contents/Resources/runtime-package.tar.zst"):
                 raise GateError(f"Linux runtime payload embedded in host app: {rel}")
             if path.name in {"Image", "initramfs-asterion"}:
                 raise GateError(f"Linux boot payload embedded in host app: {rel}")
@@ -495,6 +495,14 @@ def inspect_bundle(app: Path) -> dict:
         runtime_requirement.validate_record(requirement, version, False)
     except ValueError as exc:
         raise GateError(str(exc)) from exc
+
+    embedded = contents / 'Resources/runtime-package.tar.zst'
+    if embedded.exists() or embedded.is_symlink():
+        if embedded.is_symlink() or embedded.stat().st_size != requirement['package_size']:
+            raise GateError('embedded runtime package size/type mismatch')
+        if sha256_file(embedded) != requirement['package_sha256']:
+            raise GateError('embedded runtime package checksum mismatch')
+        inspect_package(embedded, version=version)
 
     return {
         "path": str(app),
