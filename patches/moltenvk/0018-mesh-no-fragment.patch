@@ -1,5 +1,5 @@
 From: Limen contributors
-Subject: [LOCAL CANDIDATE] Supply a no-output fragment function for mesh pipelines
+Subject: [LOCAL] Supply a no-output fragment function for mesh pipelines
 
 Base: utmapp/MoltenVK ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384 (config
 pin; after Limen patches 0001-0017). Draft PR 2812 at
@@ -9,15 +9,17 @@ and reviews (no technical review or alternative fix).
 https://github.com/KhronosGroup/MoltenVK/pull/2812
 
 Vulkan permits an absent fragment stage; color outputs are undefined while
-depth/stencil operations still apply. Metal mesh pipelines require a fragment
-function. Supply an empty function from the existing per-device library, with
+depth/stencil operations still apply. Metal rejects a nil fragment function in
+this rasterizing/color-attachment mesh path. Supply an empty function from the
+existing per-device library, with
 color writes disabled. Do not discard fragments or skip draws.
 https://docs.vulkan.org/spec/latest/chapters/pipelines.html
 
-Candidate only: use ASTERION_MOLTENVK_EXTRA_PATCH. Not a default builder patch.
+Included by build-moltenvk-host after native and real-game verification.
 Native no-fragment pipeline creation aborts without it and succeeds with it;
-the triangle XFB/counter regression passes. Full depth/stencil conformance and
-real-game qualification remain separate.
+the triangle XFB/counter regression passes. Superposition completes cold and
+retained-prefix warm scored runs with textured window captures, normal game
+exit and clean offline fsck. Full depth/stencil conformance remains separate.
 
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h b/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
