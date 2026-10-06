@@ -8,7 +8,8 @@ build_dir="$project_dir/build/build/libepoxy-angle"
 output_dir="$project_dir/build/runtime/epoxy-angle"
 angle_dir="$project_dir/build/runtime/angle"
 tool_dir="$project_dir/build/tools/meson"
-patch="$project_dir/patches/libepoxy/0001-macos-angle-dylib-loader.patch"
+patch="$project_dir/patches/libepoxy/0001-upstream-47d975d-apple-library-names.patch"
+loader_upstream=47d975d726ece5747333ccd9c96d2d76ac753924
 revision=5014658f79e4d6872a1ad6754da9098ccd9d4fc5
 jobs=${ASTERION_BUILD_JOBS:-2}
 case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
@@ -93,6 +94,7 @@ PY
 {
     printf 'libepoxy_revision=%s\n' "$revision"
     printf 'loader_patch_sha256=%s\n' "$patch_sha256"
+    printf 'loader_upstream=%s\n' "$loader_upstream"
     printf 'angle_artifacts:\n%s\n' "$angle_hashes"
     printf 'architecture=arm64\negl=true\nglx=false\n'
 } > "$temp/build.lock"
