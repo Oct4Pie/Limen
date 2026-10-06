@@ -413,7 +413,12 @@ struct DirectoryEntry {
 }
 
 enum Handle {
-    File(File),
+    File {
+        file: File,
+        share_name: OsString,
+        share_root: PathBuf,
+        read_only: bool,
+    },
     Directory(Vec<DirectoryEntry>),
 }
 
@@ -504,6 +509,22 @@ impl FuseServer {
     }
 
     fn set_shares(&mut self, shares: BTreeMap<OsString, Share>) {
+        // Existing descriptors retain their inode and last policy when a
+        // share disappears or is re-pointed. A permission change for their
+        // original folder must also apply to subsequent handle-based writes.
+        for handle in self.handles.values_mut() {
+            if let Handle::File {
+                share_name,
+                share_root,
+                read_only,
+                ..
+            } = handle
+                && let Some(share) = shares.get(share_name)
+                && share.root == *share_root
+            {
+                *read_only = share.read_only;
+            }
+        }
         // Nodes of a share that is gone or now points elsewhere must not
         // reach the new folder: detach them (open handles keep working).
         let changed: Vec<OsString> = self
@@ -860,9 +881,29 @@ impl FuseServer {
 
     fn file_handle(&self, handle: u64) -> std::result::Result<&File, i32> {
         match self.handles.get(&handle) {
-            Some(Handle::File(file)) => Ok(file),
+            Some(Handle::File { file, .. }) => Ok(file),
             _ => Err(EBADF),
         }
+    }
+
+    fn writable_file_handle(&self, handle: u64) -> std::result::Result<&File, i32> {
+        match self.handles.get(&handle) {
+            Some(Handle::File {
+                read_only: true, ..
+            }) => Err(EROFS),
+            Some(Handle::File { file, .. }) => Ok(file),
+            _ => Err(EBADF),
+        }
+    }
+
+    fn new_file_handle(&self, file: File, relative: &Path) -> std::result::Result<Handle, i32> {
+        let (share, _) = self.split(relative)?;
+        Ok(Handle::File {
+            file,
+            share_name: relative.iter().next().ok_or(EPERM)?.to_owned(),
+            share_root: share.root.clone(),
+            read_only: share.read_only,
+        })
     }
 
     fn getattr(&mut self, node: u64, body: &mut Body<'_>) -> Reply {
@@ -919,7 +960,7 @@ impl FuseServer {
         }
         if valid & FATTR_SIZE != 0 {
             let result = if valid & FATTR_FH != 0 && self.file_handle(handle).is_ok() {
-                self.file_handle(handle)?.set_len(size)
+                self.writable_file_handle(handle)?.set_len(size)
             } else {
                 Self::open_options()
                     .write(true)
@@ -1128,7 +1169,7 @@ impl FuseServer {
         }
         // FUSE_AUTO_INVAL_DATA drops cached pages when the file's mtime or
         // size changes, so keeping the page cache across opens is safe.
-        Ok(self.open_reply(Handle::File(file), true))
+        Ok(self.open_reply(self.new_file_handle(file, &relative)?, true))
     }
 
     fn create(&mut self, parent: u64, body: &mut Body<'_>) -> Reply {
@@ -1152,8 +1193,9 @@ impl FuseServer {
             .mode(mode & !umask & 0o7777)
             .open(&host)
             .map_err(|error| errno(&error))?;
+        let handle = self.new_file_handle(file, &relative)?;
         let mut out = self.entry(relative, &host)?;
-        out.extend_from_slice(&self.open_reply(Handle::File(file), true));
+        out.extend_from_slice(&self.open_reply(handle, true));
         Ok(out)
     }
 
@@ -1182,7 +1224,7 @@ impl FuseServer {
         let size = body.u32()? as usize;
         body.skip(4 + 8 + 4 + 4)?; // write_flags, lock_owner, flags, padding
         let data = body.take(size)?;
-        let file = self.file_handle(handle)?;
+        let file = self.writable_file_handle(handle)?;
         file.write_all_at(data, offset)
             .map_err(|error| errno(&error))?;
         let mut out = Vec::with_capacity(8);
@@ -1770,6 +1812,65 @@ mod tests {
             0,
         );
         assert_ne!(fresh, file);
+    }
+
+    #[test]
+    fn read_only_flip_blocks_an_existing_writer_without_losing_reads() {
+        let (_directory, mut server, share, root) = server(false);
+        let (_file, handle) = create(&mut server, share, "open.dat");
+        fs::write(root.join("open.dat"), b"old").unwrap();
+        server.set_shares(BTreeMap::from([(
+            OsString::from("s"),
+            Share {
+                root: root.clone(),
+                read_only: true,
+            },
+        )]));
+        let mut write = io_body(handle, 0, 3);
+        write.extend_from_slice(b"new");
+        assert_eq!(call(&mut server, WRITE, share, &write), Err(EROFS));
+        assert_eq!(fs::read(root.join("open.dat")).unwrap(), b"old");
+        assert_eq!(
+            call(&mut server, READ, share, &io_body(handle, 0, 3)).unwrap(),
+            b"old"
+        );
+        server.set_shares(BTreeMap::new());
+        assert_eq!(call(&mut server, WRITE, share, &write), Err(EROFS));
+        server.set_shares(BTreeMap::from([(
+            OsString::from("s"),
+            Share {
+                root: root.clone(),
+                read_only: false,
+            },
+        )]));
+        assert!(call(&mut server, WRITE, share, &write).is_ok());
+        assert_eq!(fs::read(root.join("open.dat")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn repointing_a_share_does_not_restore_an_old_handles_write_permission() {
+        let (directory, mut server, share, root) = server(false);
+        let (_, handle) = create(&mut server, share, "open.dat");
+        server.set_shares(BTreeMap::from([(
+            OsString::from("s"),
+            Share {
+                root: root.clone(),
+                read_only: true,
+            },
+        )]));
+        let other = directory.path().join("other");
+        fs::create_dir(&other).unwrap();
+        server.set_shares(BTreeMap::from([(
+            OsString::from("s"),
+            Share {
+                root: other,
+                read_only: false,
+            },
+        )]));
+        let mut write = io_body(handle, 0, 3);
+        write.extend_from_slice(b"new");
+        assert_eq!(call(&mut server, WRITE, share, &write), Err(EROFS));
+        assert!(fs::read(root.join("open.dat")).unwrap().is_empty());
     }
 
     #[test]

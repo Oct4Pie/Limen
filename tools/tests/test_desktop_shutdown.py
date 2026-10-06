@@ -1,9 +1,11 @@
 """Execute the actual failed-desktop branches with mount/process stubs."""
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 INIT = (Path(__file__).resolve().parents[2] / "guest/runtime/asterion-runtime-init").read_text()
+SESSION = Path(__file__).resolve().parents[2] / "guest/runtime/asterion-desktop-session"
 STUBS = """
 stop_desktop_account() { echo stopped-whole-account; }
 kill() { :; }
@@ -16,6 +18,50 @@ seatd_pid=
 desktop_ready=0
 controlled_shutdown=0
 """
+
+
+class WindowManagerRestartTests(unittest.TestCase):
+    def run_supervisor(self, shutdown_requested=False):
+        source = SESSION.read_text().split("wm_restart_window=$(date +%s)", 1)[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / "shutdown"
+            if shutdown_requested:
+                marker.touch()
+            # Run the production loop, replacing processes and time rather
+            # than opening a display or waiting through real restart delays.
+            source = source.replace("/run/asterion/control.shutdown", str(root / "control"))
+            stubs = f'''
+shutdown_request="{marker}"
+log_dir="{root}"
+openbox_pid=123
+wm_restart_window=100
+date() {{ echo 100; }}
+sleep() {{ :; }}
+wait() {{ return 7; }}
+openbox() {{ :; }}
+log_session_event() {{ printf '%s\\n' "$1"; }}
+'''
+            return subprocess.run(
+                ["/bin/sh", "-c", stubs + source],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+
+    def test_unexpected_wm_exit_restarts_three_times_then_fails(self):
+        result = self.run_supervisor()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout.count("ASTERION_DESKTOP_WM_RESTART:"), 3)
+        self.assertIn("window-manager-restart-limit:status=7", result.stdout)
+        self.assertNotIn("ASTERION_DESKTOP_SHUTDOWN_REQUESTED", result.stdout)
+
+    def test_explicit_shutdown_does_not_restart_the_window_manager(self):
+        result = self.run_supervisor(shutdown_requested=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ASTERION_DESKTOP_SHUTDOWN_REQUESTED", result.stdout)
+        self.assertNotIn("ASTERION_DESKTOP_WM_RESTART:", result.stdout)
 
 
 class FailedDesktopShutdownTests(unittest.TestCase):
