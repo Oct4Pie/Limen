@@ -120,8 +120,13 @@ static void create_readback(VkPhysicalDevice physical,
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        fprintf(stderr, "usage: %s vertex.spv fragment.spv\n", argv[0]);
+    int restart = argc == 4 && strcmp(argv[3], "--adjacency-indirect-restart") == 0;
+    int negative_base = argc == 4 && strcmp(argv[3], "--adjacency-indirect-negative-base") == 0;
+    int multi_draw = argc == 4 && strcmp(argv[3], "--adjacency-indirect-multi-draw") == 0;
+    int adjacency_indirect = restart || negative_base || multi_draw ||
+        (argc == 4 && strcmp(argv[3], "--adjacency-indirect") == 0);
+    if (argc != 3 && !adjacency_indirect) {
+        fprintf(stderr, "usage: %s vertex.spv fragment.spv [--adjacency-indirect]\n", argv[0]);
         return 2;
     }
 
@@ -169,6 +174,9 @@ int main(int argc, char **argv) {
         .synchronization2 = VK_TRUE,
     };
     const char *extensions[] = { "VK_KHR_portability_subset" };
+    VkPhysicalDeviceFeatures enabled_features = {
+        .geometryShader = adjacency_indirect, .multiDrawIndirect = multi_draw,
+    };
     VkDeviceCreateInfo device_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = &sync2,
@@ -176,6 +184,7 @@ int main(int argc, char **argv) {
         .pQueueCreateInfos = &queue_info,
         .enabledExtensionCount = 1,
         .ppEnabledExtensionNames = extensions,
+        .pEnabledFeatures = &enabled_features,
     };
     VkDevice device = VK_NULL_HANDLE;
     CHECK(vkCreateDevice(physical, &device_info, NULL, &device));
@@ -306,7 +315,9 @@ int main(int argc, char **argv) {
     };
     VkPipelineInputAssemblyStateCreateInfo input_assembly = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+        .topology = restart ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY :
+            adjacency_indirect ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+        .primitiveRestartEnable = restart,
     };
     VkViewport viewport = { .x = 0, .y = 0, .width = WIDTH, .height = HEIGHT, .minDepth = 0, .maxDepth = 1 };
     VkRect2D scissor = { .offset = {0, 0}, .extent = {WIDTH, HEIGHT} };
@@ -393,6 +404,26 @@ int main(int argc, char **argv) {
     create_readback(physical, device, &readback, &readback_memory, &pixels);
     memset(pixels, 0, WIDTH * HEIGHT * 4);
 
+    VkBuffer draw_data = VK_NULL_HANDLE;
+    VkDeviceMemory draw_memory = VK_NULL_HANDLE;
+    if (adjacency_indirect) {
+        VkBufferCreateInfo info = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = 128,
+            .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+        };
+        CHECK(vkCreateBuffer(device, &info, NULL, &draw_data));
+        VkMemoryRequirements requirements;
+        vkGetBufferMemoryRequirements(device, draw_data, &requirements);
+        VkMemoryAllocateInfo allocation = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize = requirements.size,
+            .memoryTypeIndex = memory_type(physical, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+        };
+        CHECK(vkAllocateMemory(device, &allocation, NULL, &draw_memory));
+        CHECK(vkBindBufferMemory(device, draw_data, draw_memory, 0));
+    }
+
     VkCommandPoolCreateInfo command_pool_info = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
@@ -410,6 +441,31 @@ int main(int argc, char **argv) {
     CHECK(vkAllocateCommandBuffers(device, &command_allocate, &command_buffer));
     VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     CHECK(vkBeginCommandBuffer(command_buffer, &begin));
+
+    if (adjacency_indirect) {
+        // The destination arguments/indices are produced on the GPU. The
+        // driver must not inspect their pre-submission CPU contents.
+        VkDrawIndexedIndirectCommand draw = {restart ? 10u : 6u, 1, 2, negative_base ? -5 : 5, 0};
+        const uint32_t indices[] = {99, 99, negative_base ? 10u : 0u, 33,
+            negative_base ? 11u : 1u, 33, negative_base ? 12u : 2u, 33};
+        const uint32_t restarted_indices[] = {99, 99, 33, 33, 33, UINT32_MAX, 0, 33, 1, 33, 2, 33};
+        vkCmdUpdateBuffer(command_buffer, draw_data, 0, sizeof(draw), &draw);
+        if (multi_draw) {
+            VkDrawIndexedIndirectCommand empty = {0, 1, 0, 0, 0};
+            vkCmdUpdateBuffer(command_buffer, draw_data, 0, sizeof(empty), &empty);
+            vkCmdUpdateBuffer(command_buffer, draw_data, 32, sizeof(draw), &draw);
+        }
+        vkCmdUpdateBuffer(command_buffer, draw_data, 64,
+            restart ? sizeof(restarted_indices) : sizeof(indices), restart ? restarted_indices : indices);
+        VkMemoryBarrier barrier = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT,
+        };
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+            0, 1, &barrier, 0, NULL, 0, NULL);
+    }
 
     VkImageMemoryBarrier source_to_transfer = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -450,7 +506,13 @@ int main(int argc, char **argv) {
     vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             pipeline_layout, 0, 1, &descriptor_set, 0, NULL);
-    vkCmdDraw(command_buffer, 3, 1, 0, 0);
+    if (adjacency_indirect) {
+        vkCmdBindIndexBuffer(command_buffer, draw_data, 64, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirect(command_buffer, draw_data, 0, multi_draw ? 2 : 1,
+            multi_draw ? 32 : sizeof(VkDrawIndexedIndirectCommand));
+    } else {
+        vkCmdDraw(command_buffer, 3, 1, 0, 0);
+    }
     vkCmdEndRenderPass(command_buffer);
 
     VkBufferImageCopy copy = {
@@ -490,10 +552,13 @@ int main(int argc, char **argv) {
     CHECK(vkQueueWaitIdle(queue));
 
     const size_t center = ((HEIGHT / 2) * WIDTH + (WIDTH / 2)) * 4;
-    if (pixels[center + 0] > 3 || pixels[center + 1] > 3 ||
-        pixels[center + 2] < 252 || pixels[center + 3] < 252) {
+    const size_t begin_pixel = adjacency_indirect ? 0 : center;
+    const size_t end_pixel = adjacency_indirect ? WIDTH * HEIGHT * 4 : center + 4;
+    for (size_t offset = begin_pixel; offset < end_pixel; offset += 4) {
+        if (pixels[offset] <= 3 && pixels[offset + 1] <= 3 &&
+            pixels[offset + 2] >= 252 && pixels[offset + 3] >= 252) continue;
         fprintf(stderr, "unexpected swizzled pixel: %u %u %u %u\n",
-                pixels[center], pixels[center + 1], pixels[center + 2], pixels[center + 3]);
+                pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3]);
         return 1;
     }
 
@@ -502,6 +567,8 @@ int main(int argc, char **argv) {
     vkUnmapMemory(device, readback_memory);
     vkDestroyBuffer(device, readback, NULL);
     vkFreeMemory(device, readback_memory, NULL);
+    if (draw_data) vkDestroyBuffer(device, draw_data, NULL);
+    if (draw_memory) vkFreeMemory(device, draw_memory, NULL);
     vkDestroyDescriptorPool(device, descriptor_pool, NULL);
     vkDestroyPipeline(device, pipeline, NULL);
     vkDestroyShaderModule(device, fragment, NULL);
@@ -519,6 +586,7 @@ int main(int argc, char **argv) {
     vkFreeMemory(device, source_memory, NULL);
     vkDestroyDevice(device, NULL);
     vkDestroyInstance(instance, NULL);
-    puts("PASS: swizzled argument-buffer texture view rendered correctly");
+    puts(adjacency_indirect ? "PASS: GPU-produced indexed indirect adjacency rendered all pixels correctly" :
+         "PASS: swizzled argument-buffer texture view rendered correctly");
     return 0;
 }

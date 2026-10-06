@@ -42,15 +42,21 @@ for mode in point triangle builtin; do
         fi
     done
 done
-python3 - "$output_dir/point.cache" "$output_dir/old-schema.cache" <<'PY'
+python3 - "$output_dir/point.cache" "$output_dir/old-schema.cache" \
+    "${ASTERION_MOLTENVK_CACHE_SCHEMA_TAG:-4c4d0001}" \
+    "${ASTERION_MOLTENVK_PREVIOUS_CACHE_SCHEMA_TAG:-00000000}" <<'PY'
 import pathlib
 import sys
 
 data = bytearray(pathlib.Path(sys.argv[1]).read_bytes())
 # Vulkan's 32-byte header: the UUID starts at 16; its last word is our tag.
-if data[28:32] != bytes.fromhex("4c4d0001"):
+expected_tag = bytes.fromhex(sys.argv[3])
+previous_tag = bytes.fromhex(sys.argv[4])
+if len(expected_tag) != 4 or len(previous_tag) != 4 or expected_tag == previous_tag:
+    raise SystemExit("cache schema tags must name two different four-byte versions")
+if data[28:32] != expected_tag:
     raise SystemExit("pipeline cache does not contain the qualified schema tag")
-data[28:32] = bytes(4)
+data[28:32] = previous_tag
 pathlib.Path(sys.argv[2]).write_bytes(data)
 PY
 pmset -g > "$output_dir/old-schema-power.txt"

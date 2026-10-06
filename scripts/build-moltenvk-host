@@ -36,6 +36,8 @@ mesh_buffer_array_patch="$project_dir/patches/moltenvk/0022-mesh-buffer-array-ar
 argument_buffer_hazard_patch=${ASTERION_MOLTENVK_ARGUMENT_BUFFER_HAZARD_PATCH:-}
 texture_view_residency_patch=${ASTERION_MOLTENVK_TEXTURE_VIEW_RESIDENCY_PATCH:-}
 extra_patch=${ASTERION_MOLTENVK_EXTRA_PATCH:-}
+# Optional, hashed diagnostic applied after the canonical patch sequence.
+post_patch=${ASTERION_MOLTENVK_POST_PATCH:-}
 jobs=${ASTERION_BUILD_JOBS:-2}
 case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
 export ASTERION_BUILD_JOBS="$jobs"
@@ -65,6 +67,9 @@ checkout() {
 # before enforcing the clean pinned source boundary; any unrelated source edit
 # will still make checkout() fail closed.
 if test -d "$source_dir/.git"; then
+    if test -n "$post_patch" && git -C "$source_dir" apply --reverse --check "$post_patch" 2>/dev/null; then
+        git -C "$source_dir" apply --reverse "$post_patch"
+    fi
     for local_patch in "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch"; do
         if git -C "$source_dir" apply --reverse --check "$local_patch" 2>/dev/null; then
             git -C "$source_dir" apply --reverse "$local_patch"
@@ -142,8 +147,12 @@ host_pointer_applied=0
 argument_buffer_hazard_applied=0
 texture_view_residency_applied=0
 extra_patch_applied=0
+post_patch_applied=0
 mesh_no_fragment_applied=0
 cleanup_patches() {
+    if test "$post_patch_applied" = 1; then
+        git -C "$source_dir" apply --reverse "$post_patch" || true
+    fi
     for local_patch in "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch"; do
         if git -C "$source_dir" apply --reverse --check "$local_patch" 2>/dev/null; then
             git -C "$source_dir" apply --reverse "$local_patch"
@@ -264,6 +273,12 @@ reserved_types_patch_sha256=$(shasum -a 256 "$reserved_types_patch" | awk '{prin
 inputs=$(printf '%s\n' "$inputs" "$reserved_types_patch_sha256")
 mesh_buffer_array_patch_sha256=$(shasum -a 256 "$mesh_buffer_array_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$mesh_buffer_array_patch_sha256")
+if test -n "$post_patch"; then
+    post_patch_sha256=$(shasum -a 256 "$post_patch" | awk '{print $1}')
+else
+    post_patch_sha256=none
+fi
+inputs=$(printf '%s\n' "$inputs" "$post_patch_sha256")
 if test -f "$output_dir/build.inputs" && test -f "$output_dir/libMoltenVK.dylib" &&
    test "$(cat "$output_dir/build.inputs")" = "$inputs" &&
    (cd "$output_dir" && shasum -a 256 -c artifacts.sha256 >/dev/null 2>&1); then
@@ -368,6 +383,11 @@ for local_patch in "$geometry_adjacency_patch" "$mesh_no_fragment_patch" "$pipel
     git -C "$source_dir" apply "$local_patch"
 done
 mesh_no_fragment_applied=1
+if test -n "$post_patch"; then
+    git -C "$source_dir" apply --check "$post_patch"
+    git -C "$source_dir" apply "$post_patch"
+    post_patch_applied=1
+fi
 rg -q 'payload\.primitiveIndex = positionInGrid\.x' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
 rg -q 'spvPrimitiveIndex' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
 rg -q 'spvXfbBaseBuffer' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
@@ -436,6 +456,7 @@ cp "$source_dir/LICENSE" "$output_dir/LICENSE"
     printf 'argument_buffer_hazard_patch_sha256=%s\n' "$argument_buffer_hazard_patch_sha256"
     printf 'texture_view_residency_patch_sha256=%s\n' "$texture_view_residency_patch_sha256"
     printf 'extra_patch_sha256=%s\n' "$extra_patch_sha256"
+    printf 'post_patch_sha256=%s\n' "$post_patch_sha256"
     printf 'architecture=arm64\nconfiguration=Release\nminimum_macos=26.0\n'
     for pin in "$source_dir"/ExternalRevisions/*_repo_revision; do
         printf '%s=%s\n' "$(basename "$pin")" "$(cat "$pin")"
