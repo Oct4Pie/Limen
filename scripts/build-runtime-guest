@@ -448,7 +448,7 @@ write_runtime_manifest() {
         /opt/asterion/proton/files/lib/wine/aarch64-windows/libwow64fex.dll
     write_component_patches proton \
         "$project_dir/patches/proton/0001-add-offline-prefix-verb.patch" \
-        "$project_dir/patches/proton/0002-dxvk-flush-shared-deferred-clears.patch"
+        "$project_dir/patches/proton/0002-upstream-8438318967-shared-image-clears.patch"
     write_component_patches proton-fex \
         "$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
     write_component vkd3d-proton "$vkd3d_revision" \

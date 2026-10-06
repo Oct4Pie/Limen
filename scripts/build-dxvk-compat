@@ -8,7 +8,8 @@ output_dir="$project_dir/build/runtime/dxvk-compat"
 revision=b1a1c99ab52b687cf950d62c88bc2fa316b41663
 version=3.1.1
 sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
-shared_clear_patch="$project_dir/patches/proton/0002-dxvk-flush-shared-deferred-clears.patch"
+shared_clear_upstream=84383189679b3922ffd0d22da68d1be346ef31df
+shared_clear_patch="$project_dir/patches/proton/0002-upstream-8438318967-shared-image-clears.patch"
 cross_file="$project_dir/tools/dxvk-arm64ec.ini"
 jobs=${ASTERION_BUILD_JOBS:-2}
 case "$jobs" in ''|*[!0-9]*|0) echo 'invalid ASTERION_BUILD_JOBS' >&2; exit 2;; esac
@@ -81,6 +82,7 @@ done
     printf 'source_date_epoch=%s\n' "$source_date_epoch"
     printf 'build_inputs_sha256=%s\n' "$build_inputs"
     printf 'shared_clear_patch_sha256=%s\n' "$shared_clear_patch_sha256"
+    printf 'shared_clear_upstream=%s\n' "$shared_clear_upstream"
     printf 'cross_file_sha256=%s\n' "$cross_file_sha256"
     printf 'builder_sha256=%s\n' "$builder_sha256"
     git -C "$source_dir" submodule status --recursive

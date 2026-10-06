@@ -20,7 +20,8 @@ wine_mono_archive="wine-mono-$wine_mono_version-x86.tar.xz"
 wine_mono_url="https://github.com/madewokherd/wine-mono/releases/download/wine-mono-$wine_mono_version/$wine_mono_archive"
 offline_patch="$project_dir/patches/proton/0001-add-offline-prefix-verb.patch"
 offline_patch_sha256=$(shasum -a 256 "$offline_patch" | awk '{print $1}')
-dxvk_clear_patch="$project_dir/patches/proton/0002-dxvk-flush-shared-deferred-clears.patch"
+dxvk_clear_upstream=84383189679b3922ffd0d22da68d1be346ef31df
+dxvk_clear_patch="$project_dir/patches/proton/0002-upstream-8438318967-shared-image-clears.patch"
 dxvk_clear_patch_sha256=$(shasum -a 256 "$dxvk_clear_patch" | awk '{print $1}')
 fex_tso_patch="$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
 fex_tso_patch_sha256=$(shasum -a 256 "$fex_tso_patch" | awk '{print $1}')
@@ -145,6 +146,7 @@ runtime_lock_matches() {
         grep -Fqx "wine_mono_sha256=$wine_mono_sha256" "$lock" &&
         grep -Fqx "offline_patch_sha256=$offline_patch_sha256" "$lock" &&
         grep -Fqx "dxvk_shared_clear_patch_sha256=$dxvk_clear_patch_sha256" "$lock" &&
+        grep -Fqx "dxvk_shared_clear_upstream=$dxvk_clear_upstream" "$lock" &&
         grep -Fqx "wine_core_gamma_vao_patch_sha256=$wine_vao_patch_sha256" "$lock" &&
         grep -Fqx "dxvk_query_feature_patch_sha256=$dxvk_query_patch_sha256" "$lock" &&
         grep -Fqx 'dxvk_shared_clear_abis=arm64ec,i386' "$lock"
@@ -385,6 +387,10 @@ patch --directory "$output_dir" --strip 1 <"$offline_patch"
 # untouched. Rebuild both D3D11 ABIs used by the guest: PE32 WoW64 shares
 # external backbuffers too, so shipping its original DLL leaves clears black.
 dxvk_source="$build_dir/src-dxvk"
+# Regenerate the owned source copy before applying the selected backports.
+# This removes previous builder variants without editing Proton's gitlink.
+# Retain generated version.h.in, which Proton's source rule produces.
+rsync -a --exclude=.git --exclude=version.h.in "$source_dir/dxvk/" "$dxvk_source/"
 if patch --batch --forward --dry-run -d "$dxvk_source" -p1 < "$dxvk_clear_patch" >/dev/null 2>&1; then
     patch --batch --forward -d "$dxvk_source" -p1 < "$dxvk_clear_patch"
 else
@@ -490,6 +496,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
     printf 'offline_patch_sha256=%s\n' "$offline_patch_sha256"
     printf 'dxvk_shared_clear_patch_sha256=%s\n' "$dxvk_clear_patch_sha256"
+    printf 'dxvk_shared_clear_upstream=%s\n' "$dxvk_clear_upstream"
     printf 'wine_core_gamma_vao_patch_sha256=%s\n' "$wine_vao_patch_sha256"
     printf 'dxvk_query_feature_patch_sha256=%s\n' "$dxvk_query_patch_sha256"
     printf 'dxvk_shared_clear_abis=arm64ec,i386\n'
