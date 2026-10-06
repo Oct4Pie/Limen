@@ -7,6 +7,7 @@ build_dir="$source_dir/build-asterion"
 install_dir="$project_dir/build/runtime/dxmt"
 tool_dir="$project_dir/build/tools/meson"
 revision=bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6
+staging_patch="$project_dir/patches/dxmt/0001-staging-texture-updates.patch"
 nvapi_revision=d08488fcc82eef313b0464db37d2955709691e94
 directx_headers_revision=9df86f2341616ef1888ae59919feaa6d4fad693d
 llvm_prefix=/opt/homebrew/opt/llvm@15
@@ -53,11 +54,18 @@ test "$actual_directx_headers" = "$directx_headers_revision" || {
     printf '%s\n' "DXMT DirectX headers are at $actual_directx_headers, expected $directx_headers_revision" >&2
     exit 1
 }
+# Only remove our exact known patch before checking the pinned source. Refuse
+# unrelated edits instead of resetting a shared dependency checkout.
+if git -C "$source_dir" apply --reverse --check "$staging_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$staging_patch"
+fi
 test -z "$(git -C "$source_dir" status --short)" || {
     printf '%s\n' 'DXMT source tree has uncommitted changes' >&2
     git -C "$source_dir" status --short >&2
     exit 1
 }
+git -C "$source_dir" apply --check "$staging_patch"
+git -C "$source_dir" apply "$staging_patch"
 
 if test ! -x "$tool_dir/bin/meson"; then
     python3 -m venv "$tool_dir"
@@ -97,3 +105,18 @@ printf '%s\n' "DXMT revision: $actual_revision"
 printf '%s\n' "LLVM version: $llvm_version"
 file "$artifact"
 shasum -a 256 "$artifact"
+python3 - "$install_dir/build.lock" "$revision" "$staging_patch" "$artifact" "$llvm_version" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+output, revision, patch, artifact, llvm = sys.argv[1:]
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+Path(output).write_text(json.dumps({
+    'source': 'https://github.com/utmapp/dxmt', 'revision': revision,
+    'patch': Path(patch).name, 'patch_sha256': sha(patch),
+    'architecture': 'arm64', 'llvm': llvm,
+    'artifact_sha256': sha(artifact),
+}, indent=2) + '\n')
+PY
