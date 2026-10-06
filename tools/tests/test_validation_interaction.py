@@ -511,6 +511,36 @@ class NativeHarnessTests(unittest.TestCase):
                     backend._capture_exact_window(Path(directory) / "capture.png")
                 run.assert_not_called()
 
+    def test_background_capture_failure_never_activates_the_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend.allow_capture_focus = False
+            backend._native_window_number = lambda: 7
+            backend._native_window_info = lambda: {
+                'window_number': 7, 'owner_pid': 123, 'onscreen': True,
+            }
+            backend.focus_window = mock.Mock()
+            failed = subprocess.CompletedProcess([], 1, '', 'window disappeared')
+            with mock.patch('validation_interaction.subprocess.run', return_value=failed):
+                with self.assertRaisesRegex(InteractionExecutionError, 'focus retry disabled'):
+                    backend._capture_exact_window(Path(directory) / 'capture.png')
+            backend.focus_window.assert_not_called()
+
+    def test_background_capture_never_raises_an_offscreen_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend.allow_capture_focus = False
+            backend._native_window_number = lambda: 7
+            backend._native_window_info = lambda: {
+                'window_number': 7, 'owner_pid': 123, 'onscreen': False,
+            }
+            backend.focus_window = mock.Mock()
+            with mock.patch('validation_interaction.subprocess.run') as capture:
+                with self.assertRaisesRegex(InteractionExecutionError, 'refused to raise'):
+                    backend._capture_exact_window(Path(directory) / 'capture.png')
+                capture.assert_not_called()
+            backend.focus_window.assert_not_called()
+
     def test_stale_key_window_trace_cannot_override_current_foreground_pid(self):
         with tempfile.TemporaryDirectory() as directory:
             backend = self.backend(directory)

@@ -752,6 +752,8 @@ class MacOSInteractionBackend:
                 raise InteractionExecutionError(f"exact Limen window {window_number} no longer belongs to pid {self.pid}")
             output.unlink(missing_ok=True)
             if not info["onscreen"]:
+                if not getattr(self, 'allow_capture_focus', True):
+                    raise InteractionExecutionError('background capture refused to raise an offscreen window')
                 self.focus_window()
                 time.sleep(0.15)
                 continue
@@ -766,6 +768,8 @@ class MacOSInteractionBackend:
                     continue
                 return
             if attempt < 2:
+                if not getattr(self, 'allow_capture_focus', True):
+                    raise InteractionExecutionError('background capture failed; focus retry disabled')
                 self.focus_window()
                 time.sleep(0.15)
         raise InteractionExecutionError(f"exact Limen window {window_number} capture failed after 3 attempts; see native-events.jsonl")

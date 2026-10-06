@@ -540,9 +540,14 @@ impl MetalWindowSink {
         layer.addSublayer(&stats_layer);
         view.setLayer(Some(layer.as_super()));
         window.setContentView(Some(&view));
-        window.makeKeyAndOrderFront(None);
-        application.activate();
-        if configuration.fullscreen {
+        let background = std::env::var_os("ASTERION_BACKGROUND_WINDOW").is_some();
+        if background {
+            window.orderBack(None);
+        } else {
+            window.makeKeyAndOrderFront(None);
+            application.activate();
+        }
+        if configuration.fullscreen && !background {
             window.toggleFullScreen(None);
         }
 
