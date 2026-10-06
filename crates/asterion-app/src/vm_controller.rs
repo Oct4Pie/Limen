@@ -760,13 +760,31 @@ impl VmController {
     fn apply_log_lines(&mut self, lines: Vec<VmLogLine>) -> Result<()> {
         for line in lines {
             let mut visible_change = false;
+            if let Some(failure) = asterion_core::GraphicsSessionFailure::from_log_line(&line.line)
+                && line.stream == VmLogStream::StandardError
+                && !matches!(
+                    self.lifecycle.state(),
+                    VmLifecycleState::Failed {
+                        stage: FailureStage::Renderer | FailureStage::Display,
+                        ..
+                    }
+                )
+            {
+                self.lifecycle.apply(VmLifecycleEvent::Failed {
+                    stage: failure.stage,
+                    message: failure.message,
+                })?;
+                visible_change = true;
+            }
             if line.line == "ASTERION_LINUX_SHELL_READY"
                 && matches!(self.lifecycle.state(), VmLifecycleState::Booting)
             {
                 self.lifecycle.apply(VmLifecycleEvent::DesktopReady)?;
                 visible_change = true;
             }
-            if line.line.starts_with("ASTERION_LINUX_SHELL_FAILED:") {
+            if line.line.starts_with("ASTERION_LINUX_SHELL_FAILED:")
+                && !matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. })
+            {
                 self.lifecycle.apply(VmLifecycleEvent::Failed {
                     stage: FailureStage::Guest,
                     message: line.line.clone(),
@@ -961,6 +979,32 @@ mod tests {
                 observation @ VmProcessObservation::Exited(_) => return observation,
             }
         }
+    }
+
+    #[test]
+    fn renderer_failure_survives_guest_failure_and_successful_child_exit() {
+        let mut controller = booting_controller();
+        controller.start_plan(&shell_plan(
+            "printf '%s\\n' 'ASTERION_GRAPHICS_SESSION_FAILED:{\"stage\":\"renderer\",\"message\":\"worker 42 died\"}' >&2; printf '%s\\n' 'ASTERION_LINUX_SHELL_FAILED:shutdown'; exit 0",
+        )).unwrap();
+        poll_until_exit(&mut controller);
+        assert_eq!(
+            controller.lifecycle(),
+            &VmLifecycleState::Failed {
+                stage: FailureStage::Renderer,
+                message: "worker 42 died".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn guest_output_cannot_claim_a_host_renderer_failure() {
+        let mut controller = booting_controller();
+        controller.start_plan(&shell_plan(
+            "printf '%s\\n' 'ASTERION_GRAPHICS_SESSION_FAILED:{\"stage\":\"renderer\",\"message\":\"not a host event\"}'; exit 0",
+        )).unwrap();
+        poll_until_exit(&mut controller);
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
     }
 
     #[test]

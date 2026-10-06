@@ -259,11 +259,17 @@ fn is_control_log_line(line: &str) -> bool {
         || line.starts_with("ASTERION_LINUX_SHELL_FAILED:")
         || line.starts_with("ASTERION_STEAM_LIBRARY_REPORT:")
         || line.starts_with("ASTERION_CAPABILITIES_REPORT:")
+        || line.starts_with(asterion_core::GRAPHICS_FAILURE_PREFIX)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphics_failure_is_never_classified_as_discardable_noise() {
+        assert!(is_control_log_line("ASTERION_GRAPHICS_SESSION_FAILED:{}"));
+    }
     use std::{
         fmt::Write as _,
         io::Cursor,
@@ -308,6 +314,21 @@ mod tests {
             line.line.starts_with("ASTERION_CAPABILITIES_REPORT:")
                 && line.line.len() > MAX_LOG_LINE_BYTES
         }));
+    }
+
+    #[test]
+    fn post_exit_drain_preserves_renderer_failure_after_stderr_noise() {
+        let mut source = String::new();
+        for index in 0..2_000 {
+            writeln!(source, "noise-{index}").unwrap();
+        }
+        let failure =
+            "ASTERION_GRAPHICS_SESSION_FAILED:{\"stage\":\"renderer\",\"message\":\"worker died\"}";
+        writeln!(source, "{failure}").unwrap();
+        let mut ingress = VmOutputIngress::new(Cursor::new(Vec::<u8>::new()), Cursor::new(source));
+        let lines = ingress.drain_after_process_exit();
+        assert!(lines.iter().any(|line| line.line == failure));
+        assert!(ingress.pumps_finished());
     }
 
     #[test]

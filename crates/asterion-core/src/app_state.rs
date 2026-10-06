@@ -1,6 +1,29 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Host-only failure record; independent of the guest game's exit status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphicsSessionFailure {
+    pub stage: FailureStage,
+    pub message: String,
+}
+
+pub const GRAPHICS_FAILURE_PREFIX: &str = "ASTERION_GRAPHICS_SESSION_FAILED:";
+
+impl GraphicsSessionFailure {
+    /// Decode a supported host failure, rejecting empty or unrelated stages.
+    #[must_use]
+    pub fn from_log_line(line: &str) -> Option<Self> {
+        let failure: Self =
+            serde_json::from_str(line.strip_prefix(GRAPHICS_FAILURE_PREFIX)?).ok()?;
+        (matches!(
+            failure.stage,
+            FailureStage::Renderer | FailureStage::Display
+        ) && !failure.message.trim().is_empty())
+        .then_some(failure)
+    }
+}
+
 ///
 /// This deliberately contains no process handles, disk paths, or renderer
 /// objects. The macOS controller owns those resources; the state machine keeps
@@ -148,6 +171,35 @@ pub enum LifecycleError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphics_failure_round_trip_preserves_multiline_diagnostics() {
+        let failure = GraphicsSessionFailure {
+            stage: FailureStage::Renderer,
+            message: "worker died\nMetal error: \"InvalidResource\"".to_owned(),
+        };
+        let line = format!(
+            "{GRAPHICS_FAILURE_PREFIX}{}",
+            serde_json::to_string(&failure).unwrap()
+        );
+        assert_eq!(GraphicsSessionFailure::from_log_line(&line), Some(failure));
+    }
+
+    #[test]
+    fn graphics_failure_rejects_malformed_empty_and_unrelated_events() {
+        for source in [
+            "not-json",
+            r#"{"stage":"renderer","message":" "}"#,
+            r#"{"stage":"game","message":"failed"}"#,
+        ] {
+            assert!(
+                GraphicsSessionFailure::from_log_line(&format!(
+                    "{GRAPHICS_FAILURE_PREFIX}{source}"
+                ))
+                .is_none()
+            );
+        }
+    }
 
     #[test]
     fn separates_a_live_desktop_from_a_running_game_and_clean_shutdown() {

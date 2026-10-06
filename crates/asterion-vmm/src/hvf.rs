@@ -20,6 +20,17 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
 use asterion_core::{ClipboardSharing, DisplayPreferences};
+
+fn report_graphics_failure(stage: asterion_core::FailureStage, message: &str) {
+    let failure = asterion_core::GraphicsSessionFailure {
+        stage,
+        message: message.to_owned(),
+    };
+    // Serialize before teardown: cleanup errors must not erase the first cause.
+    if let Ok(json) = serde_json::to_string(&failure) {
+        eprintln!("{}{json}", asterion_core::GRAPHICS_FAILURE_PREFIX);
+    }
+}
 use asterion_protocol::{
     AgentFeature, FrameDecoder, Message, PROTOCOL_VERSION, Request, RequestCommand, Response,
     ResponseBody, ResponsePayload, encode_message,
@@ -1516,6 +1527,12 @@ fn run_vcpus(
                                 }
                             }
                             Err(error) => {
+                                report_graphics_failure(
+                                    asterion_core::FailureStage::Display,
+                                    &format!(
+                                        "host presentation event processing failed: {error:#}"
+                                    ),
+                                );
                                 if control.is_none() || console.is_none() {
                                     return Err(error)
                                         .context("host presentation event processing failed");
@@ -1535,6 +1552,10 @@ fn run_vcpus(
                     if shutdown.terminal_failure().is_none()
                         && let Err(error) = gpu.check_graphics_health()
                     {
+                        report_graphics_failure(
+                            asterion_core::FailureStage::Renderer,
+                            &format!("{error:#}"),
+                        );
                         if control.is_none() || console.is_none() {
                             return Err(error).context("accelerated graphics session failed");
                         }
@@ -1558,7 +1579,8 @@ fn run_vcpus(
                         eprintln!(
                             "graphics session failed; requesting controlled guest shutdown: {error}"
                         );
-                        if shutdown.request_graphics_failure(error, Instant::now()) {
+                        if shutdown.request_graphics_failure(error.clone(), Instant::now()) {
+                            report_graphics_failure(asterion_core::FailureStage::Display, &error);
                             gpu.fail_graphics_session()?;
                         }
                     }
