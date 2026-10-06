@@ -56,7 +56,7 @@ static void *buffer(VkPhysicalDevice physical, VkDevice device, VkBufferUsageFla
 }
 
 int main(int argc, char **argv) {
-    if (argc < 4 || argc > 12) return 2;
+    if (argc < 4 || argc > 14) return 2;
     int draw = 0;
     int triangles = 0;
     int separate_inputs = 0;
@@ -65,8 +65,12 @@ int main(int argc, char **argv) {
     int separate_counters = 0;
     int capacity = 0;
     int indirect_byte_count = 0;
+    const char *cache_save = NULL;
+    const char *cache_load = NULL;
     for (int argument = 4; argument < argc; ++argument) {
-        if (!strcmp(argv[argument], "--draw")) draw = 1;
+        if (!strncmp(argv[argument], "--cache-save=", 13)) cache_save = argv[argument] + 13;
+        else if (!strncmp(argv[argument], "--cache-load=", 13)) cache_load = argv[argument] + 13;
+        else if (!strcmp(argv[argument], "--draw")) draw = 1;
         else if (!strcmp(argv[argument], "--triangles")) triangles = 1;
         else if (!strcmp(argv[argument], "--separate-inputs")) separate_inputs = 1;
         else if (!strcmp(argv[argument], "--geometry-only")) geometry_only = 1;
@@ -87,6 +91,11 @@ int main(int argc, char **argv) {
         else return 2;
     }
     if (triangles && !draw) return 2;
+    if (cache_save && cache_load) return 2;
+    if (cache_save || cache_load) {
+        if (!draw || indirect_byte_count) return 2;
+        geometry_only = 1;
+    }
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = "asterion-geometry-xfb-regression", .apiVersion = VK_API_VERSION_1_2 };
     VkInstanceCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -119,10 +128,10 @@ int main(int argc, char **argv) {
     VkDeviceQueueCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &priority };
     const char *exts[] = { "VK_KHR_portability_subset", VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
-        VK_KHR_MAINTENANCE_5_EXTENSION_NAME };
+        VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME };
     VkDeviceCreateInfo di = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = &features, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi,
-        .enabledExtensionCount = 3, .ppEnabledExtensionNames = exts };
+        .enabledExtensionCount = (cache_save || cache_load) ? 4 : 3, .ppEnabledExtensionNames = exts };
     VkDevice device;
     CHECK(vkCreateDevice(physical, &di, NULL, &device));
     VkQueue queue;
@@ -170,7 +179,45 @@ int main(int argc, char **argv) {
         .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
         .layout = layout, .renderPass = pass };
     VkPipeline pipeline;
-    CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pi, NULL, &pipeline));
+    VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
+    VkPipelineCacheCreateInfo cache_info = { .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+    void *cache_bytes = NULL;
+    if (cache_load) {
+        FILE *file = fopen(cache_load, "rb");
+        if (!file || fseek(file, 0, SEEK_END)) return 2;
+        long length = ftell(file);
+        if (length <= 32 || fseek(file, 0, SEEK_SET)) return 2;
+        cache_bytes = malloc((size_t)length);
+        if (!cache_bytes || fread(cache_bytes, 1, (size_t)length, file) != (size_t)length) return 2;
+        if (fclose(file)) return 2;
+        cache_info.initialDataSize = (size_t)length;
+        cache_info.pInitialData = cache_bytes;
+    }
+    VkPipelineCreationFeedback stage_feedback[2] = {{0}, {0}};
+    VkPipelineCreationFeedback pipeline_feedback = {0};
+    VkPipelineCreationFeedbackCreateInfo feedback_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO,
+        .pPipelineCreationFeedback = &pipeline_feedback,
+        .pipelineStageCreationFeedbackCount = 2,
+        .pPipelineStageCreationFeedbacks = stage_feedback };
+    if (cache_save || cache_load) {
+        CHECK(vkCreatePipelineCache(device, &cache_info, NULL, &pipeline_cache));
+        pi.pNext = &feedback_info;
+    }
+    free(cache_bytes);
+    CHECK(vkCreateGraphicsPipelines(device, pipeline_cache, 1, &pi, NULL, &pipeline));
+    if (cache_load) {
+        const VkPipelineCreationFeedbackFlags required =
+            VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT |
+            VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT;
+        for (int stage = 0; stage < 2; ++stage) {
+            printf("cache reload stage %d feedback flags: 0x%x\n", stage, stage_feedback[stage].flags);
+            if ((stage_feedback[stage].flags & required) != required) {
+                fprintf(stderr, "cache reload recompiled stage %d; round-trip not verified\n", stage);
+                return 1;
+            }
+        }
+    }
     puts("ordinary-module geometry pipeline compiled");
     if (!geometry_only) {
         for (int i = 0; i < 2; ++i) {
@@ -426,6 +473,19 @@ int main(int argc, char **argv) {
             vkFreeMemory(device, seen_mem, NULL);
         }
     }
+    if (cache_save && !status) {
+        size_t size = 0;
+        CHECK(vkGetPipelineCacheData(device, pipeline_cache, &size, NULL));
+        if (size <= 32) return 1;
+        void *data = malloc(size);
+        if (!data) return 2;
+        CHECK(vkGetPipelineCacheData(device, pipeline_cache, &size, data));
+        FILE *file = fopen(cache_save, "wb");
+        if (!file || fwrite(data, 1, size, file) != size || fclose(file)) return 2;
+        free(data);
+        printf("serialized populated pipeline cache: %zu bytes\n", size);
+    }
+    if (pipeline_cache) vkDestroyPipelineCache(device, pipeline_cache, NULL);
     vkDestroyPipeline(device, pipeline, NULL);
     vkDestroyRenderPass(device, pass, NULL);
     vkDestroyPipelineLayout(device, layout, NULL);

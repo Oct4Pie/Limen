@@ -26,6 +26,8 @@ semaphore_lifetime_patch=${ASTERION_MOLTENVK_SEMAPHORE_LIFETIME_PATCH:-"$project
 residency_retirement_patch="$project_dir/patches/moltenvk/0016-residency-set-retirement.patch"
 host_pointer_patch="$project_dir/patches/moltenvk/0017-host-pointer-device-local.patch"
 mesh_no_fragment_patch="$project_dir/patches/moltenvk/0018-mesh-no-fragment.patch"
+geometry_adjacency_patch="$project_dir/patches/moltenvk/0019-geometry-adjacency.patch"
+pipeline_cache_patch="$project_dir/patches/moltenvk/0020-pipeline-cache-completeness.patch"
 # Driftline lifetime candidates are deliberately opt-in until each has a
 # failing-before/passing-after regression. They are not part of the canonical
 # production baseline merely because they address a plausible upstream gap.
@@ -61,6 +63,11 @@ checkout() {
 # before enforcing the clean pinned source boundary; any unrelated source edit
 # will still make checkout() fail closed.
 if test -d "$source_dir/.git"; then
+    for local_patch in "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch"; do
+        if git -C "$source_dir" apply --reverse --check "$local_patch" 2>/dev/null; then
+            git -C "$source_dir" apply --reverse "$local_patch"
+        fi
+    done
     if git -C "$source_dir" apply --reverse --check "$mesh_no_fragment_patch" 2>/dev/null; then
         git -C "$source_dir" apply --reverse "$mesh_no_fragment_patch"
     fi
@@ -135,9 +142,11 @@ texture_view_residency_applied=0
 extra_patch_applied=0
 mesh_no_fragment_applied=0
 cleanup_patches() {
-    if test "$mesh_no_fragment_applied" = 1; then
-        git -C "$source_dir" apply --reverse "$mesh_no_fragment_patch" || true
-    fi
+    for local_patch in "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch"; do
+        if git -C "$source_dir" apply --reverse --check "$local_patch" 2>/dev/null; then
+            git -C "$source_dir" apply --reverse "$local_patch"
+        fi
+    done
     if test "$host_pointer_applied" = 1; then
         git -C "$source_dir" apply --reverse "$host_pointer_patch" || true
     fi
@@ -246,6 +255,9 @@ else
 fi
 inputs=$(printf '%s\n' "$revision" "$depth_clip_upstream_pr" "$depth_clip_msl_sha256" "$depth_clip_patch_sha256" "$geometry_patch_sha256" "$geometry_xfb_patch_sha256" "$geometry_xfb_runtime_patch_sha256" "$geometry_xfb_emit_patch_sha256" "$geometry_payload_layout_patch_sha256" "$geometry_xfb_counter_patch_sha256" "$geometry_gl_in_payload_patch_sha256" "$geometry_builtin_payload_layout_patch_sha256" "$geometry_xfb_indirect_byte_count_patch_sha256" "$geometry_xfb_capacity_patch_sha256" "$geometry_xfb_order_patch_sha256" "$semaphore_lifetime_patch_sha256" "$residency_retirement_patch_sha256" "$argument_buffer_hazard_patch_sha256" "$texture_view_residency_patch_sha256" "$extra_patch_sha256" "$(xcodebuild -version)" "$(xcrun --sdk macosx --show-sdk-version)" 'arm64 Release deployment=26.0'; shasum -a 256 "$0")
 inputs=$(printf '%s\n' "$inputs" "$host_pointer_patch_sha256" "$mesh_no_fragment_patch_sha256")
+geometry_adjacency_patch_sha256=$(shasum -a 256 "$geometry_adjacency_patch" | awk '{print $1}')
+pipeline_cache_patch_sha256=$(shasum -a 256 "$pipeline_cache_patch" | awk '{print $1}')
+inputs=$(printf '%s\n' "$inputs" "$geometry_adjacency_patch_sha256" "$pipeline_cache_patch_sha256")
 if test -f "$output_dir/build.inputs" && test -f "$output_dir/libMoltenVK.dylib" &&
    test "$(cat "$output_dir/build.inputs")" = "$inputs" &&
    (cd "$output_dir" && shasum -a 256 -c artifacts.sha256 >/dev/null 2>&1); then
@@ -345,8 +357,10 @@ if test -n "$extra_patch"; then
     git -C "$source_dir" apply "$extra_patch"
     extra_patch_applied=1
 fi
-git -C "$source_dir" apply --check "$mesh_no_fragment_patch"
-git -C "$source_dir" apply "$mesh_no_fragment_patch"
+for local_patch in "$geometry_adjacency_patch" "$mesh_no_fragment_patch" "$pipeline_cache_patch"; do
+    git -C "$source_dir" apply --check "$local_patch"
+    git -C "$source_dir" apply "$local_patch"
+done
 mesh_no_fragment_applied=1
 rg -q 'payload\.primitiveIndex = positionInGrid\.x' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
 rg -q 'spvPrimitiveIndex' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
@@ -404,6 +418,8 @@ cp "$source_dir/LICENSE" "$output_dir/LICENSE"
     printf 'host_pointer_upstream_head=2c8ec932c183f00ddc8324a295de6d4b1b93d980\n'
     printf 'host_pointer_patch_sha256=%s\n' "$host_pointer_patch_sha256"
     printf 'mesh_no_fragment_patch_sha256=%s\n' "$mesh_no_fragment_patch_sha256"
+    printf 'geometry_adjacency_patch_sha256=%s\n' "$geometry_adjacency_patch_sha256"
+    printf 'pipeline_cache_patch_sha256=%s\n' "$pipeline_cache_patch_sha256"
     printf 'argument_buffer_hazard_patch_sha256=%s\n' "$argument_buffer_hazard_patch_sha256"
     printf 'texture_view_residency_patch_sha256=%s\n' "$texture_view_residency_patch_sha256"
     printf 'extra_patch_sha256=%s\n' "$extra_patch_sha256"
