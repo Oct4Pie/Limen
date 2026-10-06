@@ -110,3 +110,15 @@ docker run --rm --platform linux/arm64 --cpus 2 --memory 1g \
         -ld3d11 -ldxgi -lole32 -luuid
 file "$output_dir/d3d11-window.exe"
 shasum -a 256 "$output_dir/d3d11-window.exe"
+
+# Nullable output regression for the ARM64EC Neptune real-game path.
+docker run --rm --platform linux/arm64 \
+    --env SOURCE_DATE_EPOCH="$source_date_epoch" \
+    --volume "$project_dir/guest:/source:ro" \
+    --volume "$output_dir:/out" \
+    "$sdk_image" \
+    x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
+        -static -o /out/nullable-rtv.exe /source/d3d11-window/nullable-rtv.c \
+        -ld3d11 -ldxgi -lole32 -luuid
+file "$output_dir/nullable-rtv.exe"
+shasum -a 256 "$output_dir/nullable-rtv.exe"

@@ -21,6 +21,7 @@ wsi_patch="$project_dir/patches/neptune/0002-wsi-validation-and-retirement.patch
 wsi_sessions_patch="$project_dir/patches/neptune/0003-multi-swapchain-wsi-sessions.patch"
 wow64_patch="$project_dir/patches/neptune/0004-pe32-wow64-unixlib.patch"
 lowva_patch="$project_dir/patches/neptune/0005-pe32-lowva-mappings.patch"
+nullable_rtv_patch="$project_dir/patches/neptune/0006-null-render-target-outputs.patch"
 jobs=${ASTERION_BUILD_JOBS:-2}
 
 for command in docker git shasum file python3 cmp; do
@@ -68,7 +69,7 @@ test "$actual_revision" = "$mesa_revision" || {
 patch_index=$(mktemp /tmp/asterion-neptune-index.XXXXXX)
 rm -f "$patch_index"
 GIT_INDEX_FILE="$patch_index" git -C "$source_dir" read-tree HEAD
-for patch in "$arm64ec_patch" "$wsi_patch" "$wsi_sessions_patch" "$wow64_patch" "$lowva_patch"; do
+for patch in "$arm64ec_patch" "$wsi_patch" "$wsi_sessions_patch" "$wow64_patch" "$lowva_patch" "$nullable_rtv_patch"; do
     test -f "$patch" || {
         printf '%s\n' "missing required Neptune patch: $patch" >&2
         exit 1
@@ -108,6 +109,7 @@ expected_inputs=$(mktemp /tmp/asterion-neptune-inputs.XXXXXX)
         "$wsi_sessions_patch" \
         "$wow64_patch" \
         "$lowva_patch" \
+        "$nullable_rtv_patch" \
         "$project_dir/tools/neptune-build-arm64ec.ini" \
         "$project_dir/tools/neptune-build-i686.ini" \
         "$project_dir/tools/neptune-native-aarch64.ini"
@@ -131,6 +133,7 @@ if ! test -f "$patched_source_dir/.git"; then
     git -C "$patched_source_dir" apply "$wsi_sessions_patch"
     git -C "$patched_source_dir" apply "$wow64_patch"
     git -C "$patched_source_dir" apply "$lowva_patch"
+    git -C "$patched_source_dir" apply "$nullable_rtv_patch"
 fi
 patch_index=$(mktemp /tmp/asterion-neptune-verify-index.XXXXXX)
 rm -f "$patch_index"
@@ -141,7 +144,7 @@ GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" add -f \
     src/virtio/neptune/nptunix/npt_unix_wow64.h \
     src/virtio/neptune/nptunix/npt_unix_lowva.c \
     src/virtio/neptune/nptunix/npt_unix_lowva.h
-for patch in "$lowva_patch" "$wow64_patch" "$wsi_sessions_patch" "$wsi_patch" "$arm64ec_patch"; do
+for patch in "$nullable_rtv_patch" "$lowva_patch" "$wow64_patch" "$wsi_sessions_patch" "$wsi_patch" "$arm64ec_patch"; do
     GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" \
         apply --cached --reverse "$patch" || {
         printf '%s\n' "Neptune source snapshot does not contain expected ordered patch: $patch" >&2
@@ -313,6 +316,7 @@ cmp "$output_dir/nptunix.so" "$pe32_output_dir/nptunix.so" || {
     printf 'windows_abi=arm64ec-chpe\n'
     printf 'unix_abi=aarch64-linux-gnu\n'
     printf 'patch_0005_sha256=%s\n' "$(shasum -a 256 "$lowva_patch" | awk '{print $1}')"
+    printf 'patch_0006_sha256=%s\n' "$(shasum -a 256 "$nullable_rtv_patch" | awk '{print $1}')"
     printf 'd3d11=%s\n' "$(file -b "$output_dir/d3d11.dll")"
     printf 'dxgi=%s\n' "$(file -b "$output_dir/dxgi.dll")"
     printf 'nptunix_dll=%s\n' "$(file -b "$output_dir/nptunix.dll")"
@@ -335,6 +339,7 @@ shasum -a 256 \
     printf 'patch_0003_sha256=%s\n' "$(shasum -a 256 "$wsi_sessions_patch" | awk '{print $1}')"
     printf 'patch_0004_sha256=%s\n' "$(shasum -a 256 "$wow64_patch" | awk '{print $1}')"
     printf 'patch_0005_sha256=%s\n' "$(shasum -a 256 "$lowva_patch" | awk '{print $1}')"
+    printf 'patch_0006_sha256=%s\n' "$(shasum -a 256 "$nullable_rtv_patch" | awk '{print $1}')"
     printf 'd3d11=%s\n' "$(file -b "$pe32_output_dir/d3d11.dll")"
     printf 'dxgi=%s\n' "$(file -b "$pe32_output_dir/dxgi.dll")"
     printf 'nptunix_dll=%s\n' "$(file -b "$pe32_output_dir/nptunix.dll")"
