@@ -860,6 +860,34 @@ mod tests {
     }
 
     #[test]
+    fn zink_desktop_rejects_an_explicit_virgl_api_selection() {
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|stack| stack.id == "dxvk-kosmickrisp")
+            .unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.graphics.desktop = asterion_core::DesktopProfile::ZinkVenusKosmickrisp;
+        preferences.graphics.api_stacks.insert(
+            asterion_core::GraphicsApiFamily::OpenGl,
+            "wined3d-gl".into(),
+        );
+
+        let error = validate_desktop_stack(&preferences, stack, &catalogue).unwrap_err();
+
+        assert!(error.to_string().contains("requires Venus API selections"));
+        assert_eq!(
+            preferences
+                .graphics
+                .stack_for_api(asterion_core::GraphicsApiFamily::OpenGl),
+            Some("wined3d-gl")
+        );
+    }
+
+    #[test]
     fn app_preferences_become_one_validated_direct_vmm_request() {
         let directory = tempdir().unwrap();
         let artifacts = RuntimeArtifacts {
