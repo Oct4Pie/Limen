@@ -26,6 +26,7 @@ for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String:
 
 def key(b: MacOSInteractionBackend, name: str) -> None:
     KEY_CODES["f1"] = 122
+    KEY_CODES["f2"] = 120
     KEY_CODES["f9"] = 101
     b.focus_window()
     try:
