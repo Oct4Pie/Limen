@@ -872,6 +872,35 @@ end tell'''
         # NSWorkspace gives the actual current application, not stale input logs.
         output = self._appkit_script("$.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier")
         self._record_native("foreground", observed_pid=output)
+        if output == str(self.pid):
+            self._foreground_last_interruption_pid = None
+        elif output != getattr(self, '_foreground_last_interruption_pid', None):
+            # Metadata only: never capture the other application's pixels.
+            details = self._appkit_script('''JSON.stringify((function () {
+var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+return {pid: Number(app.processIdentifier), name: ObjC.unwrap(app.localizedName),
+bundle_id: app.bundleIdentifier ? ObjC.unwrap(app.bundleIdentifier) : null};
+})())''')
+            try:
+                application = json.loads(details)
+            except ValueError:
+                application = {"unavailable": details}
+            try:
+                window = self._applescript('''tell application "System Events"
+set targets to every process whose frontmost is true
+if (count of targets) is 1 then
+tell item 1 of targets
+if (count of windows) > 0 then return name of front window
+end tell
+end if
+return ""
+end tell''')
+            except InteractionExecutionError as error:
+                window = str(error)
+            self._record_native("foreground-interruption", application=application,
+                                window_title_sha256=hashlib.sha256(window.encode()).hexdigest(),
+                                window_title_length=len(window))
+            self._foreground_last_interruption_pid = output
         if output != str(self.pid):
             raise InteractionExecutionError(
                 f"Limen VMM pid {self.pid} is not frontmost; refusing to post validation input"

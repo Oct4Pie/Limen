@@ -482,6 +482,20 @@ class NativeHarnessTests(unittest.TestCase):
                 MacOSInteractionBackend._require_frontmost(backend)
             backend._trace_reports_key_window.assert_not_called()
 
+    def test_focus_loss_records_app_identity_without_publishing_window_title(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend._appkit_script = mock.Mock(side_effect=[
+                '456', '{"pid":456,"name":"Browser","bundle_id":"example.browser"}',
+            ])
+            backend._applescript = mock.Mock(return_value='Private browsing title')
+            with self.assertRaisesRegex(InteractionExecutionError, 'not frontmost'):
+                MacOSInteractionBackend._require_frontmost(backend)
+            text = (Path(directory) / 'native-events.jsonl').read_text()
+            self.assertIn('example.browser', text)
+            self.assertIn('window_title_sha256', text)
+            self.assertNotIn('Private browsing title', text)
+
     def test_focus_reactivates_after_a_transient_foreground_miss(self):
         with tempfile.TemporaryDirectory() as directory:
             backend = self.backend(directory)
