@@ -28,6 +28,8 @@ host_pointer_patch="$project_dir/patches/moltenvk/0017-host-pointer-device-local
 mesh_no_fragment_patch="$project_dir/patches/moltenvk/0018-mesh-no-fragment.patch"
 geometry_adjacency_patch="$project_dir/patches/moltenvk/0019-geometry-adjacency.patch"
 pipeline_cache_patch="$project_dir/patches/moltenvk/0020-pipeline-cache-completeness.patch"
+reserved_types_patch="$project_dir/patches/moltenvk/0021-upstream-msl-reserved-types.patch"
+mesh_buffer_array_patch="$project_dir/patches/moltenvk/0022-mesh-buffer-array-arguments.patch"
 # Driftline lifetime candidates are deliberately opt-in until each has a
 # failing-before/passing-after regression. They are not part of the canonical
 # production baseline merely because they address a plausible upstream gap.
@@ -63,7 +65,7 @@ checkout() {
 # before enforcing the clean pinned source boundary; any unrelated source edit
 # will still make checkout() fail closed.
 if test -d "$source_dir/.git"; then
-    for local_patch in "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch"; do
+    for local_patch in "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch"; do
         if git -C "$source_dir" apply --reverse --check "$local_patch" 2>/dev/null; then
             git -C "$source_dir" apply --reverse "$local_patch"
         fi
@@ -142,7 +144,7 @@ texture_view_residency_applied=0
 extra_patch_applied=0
 mesh_no_fragment_applied=0
 cleanup_patches() {
-    for local_patch in "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch"; do
+    for local_patch in "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch"; do
         if git -C "$source_dir" apply --reverse --check "$local_patch" 2>/dev/null; then
             git -C "$source_dir" apply --reverse "$local_patch"
         fi
@@ -258,6 +260,10 @@ inputs=$(printf '%s\n' "$inputs" "$host_pointer_patch_sha256" "$mesh_no_fragment
 geometry_adjacency_patch_sha256=$(shasum -a 256 "$geometry_adjacency_patch" | awk '{print $1}')
 pipeline_cache_patch_sha256=$(shasum -a 256 "$pipeline_cache_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$geometry_adjacency_patch_sha256" "$pipeline_cache_patch_sha256")
+reserved_types_patch_sha256=$(shasum -a 256 "$reserved_types_patch" | awk '{print $1}')
+inputs=$(printf '%s\n' "$inputs" "$reserved_types_patch_sha256")
+mesh_buffer_array_patch_sha256=$(shasum -a 256 "$mesh_buffer_array_patch" | awk '{print $1}')
+inputs=$(printf '%s\n' "$inputs" "$mesh_buffer_array_patch_sha256")
 if test -f "$output_dir/build.inputs" && test -f "$output_dir/libMoltenVK.dylib" &&
    test "$(cat "$output_dir/build.inputs")" = "$inputs" &&
    (cd "$output_dir" && shasum -a 256 -c artifacts.sha256 >/dev/null 2>&1); then
@@ -357,7 +363,7 @@ if test -n "$extra_patch"; then
     git -C "$source_dir" apply "$extra_patch"
     extra_patch_applied=1
 fi
-for local_patch in "$geometry_adjacency_patch" "$mesh_no_fragment_patch" "$pipeline_cache_patch"; do
+for local_patch in "$geometry_adjacency_patch" "$mesh_no_fragment_patch" "$pipeline_cache_patch" "$reserved_types_patch" "$mesh_buffer_array_patch"; do
     git -C "$source_dir" apply --check "$local_patch"
     git -C "$source_dir" apply "$local_patch"
 done
@@ -390,6 +396,11 @@ rg -Fq 'MVKAddCmd(DrawIndirectByteCount' "$source_dir/MoltenVK/MoltenVK/Vulkan/v
 ) >> "$output_dir/build.log" 2>&1
 
 artifact="$source_dir/Package/Release/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
+# Keep the compiler ABI used for native regressions. Cleanup reverses patches
+# in the source checkout; its headers then no longer match this static library.
+mkdir -p "$output_dir/compiler/include"
+cp "$source_dir/External/SPIRV-Cross/"*.hpp "$source_dir/External/SPIRV-Cross/"*.h "$output_dir/compiler/include/"
+cp "$source_dir/External/build/Release/SPIRVCross.xcframework/macos-arm64/libSPIRVCross.a" "$output_dir/compiler/"
 test "$(lipo -archs "$artifact")" = arm64 || {
     echo 'MoltenVK is not ARM64-only' >&2
     exit 1
@@ -420,6 +431,8 @@ cp "$source_dir/LICENSE" "$output_dir/LICENSE"
     printf 'mesh_no_fragment_patch_sha256=%s\n' "$mesh_no_fragment_patch_sha256"
     printf 'geometry_adjacency_patch_sha256=%s\n' "$geometry_adjacency_patch_sha256"
     printf 'pipeline_cache_patch_sha256=%s\n' "$pipeline_cache_patch_sha256"
+    printf 'reserved_types_upstream_commit=cd3fcb2603ede297edb90ab5a679e4ac814055e2\nreserved_types_patch_sha256=%s\n' "$reserved_types_patch_sha256"
+    printf 'mesh_buffer_array_patch_sha256=%s\n' "$mesh_buffer_array_patch_sha256"
     printf 'argument_buffer_hazard_patch_sha256=%s\n' "$argument_buffer_hazard_patch_sha256"
     printf 'texture_view_residency_patch_sha256=%s\n' "$texture_view_residency_patch_sha256"
     printf 'extra_patch_sha256=%s\n' "$extra_patch_sha256"
