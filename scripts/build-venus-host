@@ -34,6 +34,8 @@ memory_import_details_patch="$project_dir/patches/virglrenderer/0014-memory-impo
 memory_import_details_patch_sha256=2bb1aebb11d9034dc355172f889cdb8b0de768d4e7b4864fb67b19fbeb470eeb
 shm_import_patch="$project_dir/patches/virglrenderer/0015-import-shm-memory-resources.patch"
 shm_import_patch_sha256=2907c4e277c34f375a21c0a75e50774e71afd1812874ecc14041aa8afe901f99
+default_state_patch="$project_dir/patches/virglrenderer/0016-neptune-default-state-aliases.patch"
+default_state_patch_sha256=c0a5994c39addfee03d67ab7e92276c0b9f9f3f8b29c77e94b51a09986a409c6
 moltenvk_dir=${ASTERION_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
 angle_dir="$project_dir/build/runtime/angle"
 epoxy_dir="$project_dir/build/runtime/epoxy-angle"
@@ -218,6 +220,13 @@ git -C "$source_dir" apply "$memory_import_details_patch"
 test "$(shasum -a 256 "$shm_import_patch" | awk '{print $1}')" = "$shm_import_patch_sha256" || exit 1
 git -C "$source_dir" apply --check "$shm_import_patch"
 git -C "$source_dir" apply "$shm_import_patch"
+test "$(shasum -a 256 "$default_state_patch" | awk '{print $1}')" = "$default_state_patch_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$default_state_patch" 2>/dev/null; then
+    :
+else
+    git -C "$source_dir" apply --check "$default_state_patch"
+    git -C "$source_dir" apply "$default_state_patch"
+fi
 git -C "$source_dir" diff --check
 
 if test ! -x "$tool_dir/bin/meson"; then
@@ -239,6 +248,7 @@ dependency_inputs=$(
     {
         printf '%s\n' "$memory_import_details_patch_sha256"
         printf '%s\n' "$shm_import_patch_sha256"
+        printf '%s\n' "$default_state_patch_sha256"
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256" "$linear_caps_patch_sha256" "$exact_pitch_patch_sha256"
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
     } | shasum -a 256 | awk '{print $1}'
@@ -270,6 +280,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/asterion-dependency.inputs"
     printf 'platforms=egl\n'
     shasum -a 256 "$memory_import_details_patch"
     shasum -a 256 "$shm_import_patch"
+    shasum -a 256 "$default_state_patch"
     printf 'host_memory_upstream_head=99697d77c56bbf2fedbdb974e7cbc0a4f88a941c\n'
     shasum -a 256 "$host_memory_patch" "$host_memory_cleanup_patch"
     shasum -a 256 "$linear_caps_patch"
