@@ -212,7 +212,7 @@ pub(crate) fn probe(memory_bytes: usize) -> Result<ProbeReport> {
 
 /// Exercise the exact 4 KiB external-mapping lifecycle that Venus uses.
 ///
-/// This creates no vCPU, guest disk, or renderer process. It checks the live
+/// This creates no guest disk or renderer process. It checks the live
 /// Hypervisor.framework calls for an offset mapping, adjacent mapping,
 /// permission transition, explicit unmap/remap, and destruction of a still
 /// live neighbour mapping.
@@ -235,6 +235,22 @@ pub(crate) fn mapping_probe() -> Result<()> {
         )?;
         guest_memory.protect_external(EXTERNAL_IPA, page, HV_MEMORY_READ)?;
         guest_memory.protect_external(EXTERNAL_IPA, page, HV_MEMORY_READ | HV_MEMORY_WRITE)?;
+        // STR and STP exercise both a decodable scalar abort and an ISV=0
+        // pair-store abort. Neither may be mistaken for MMIO or advance PC.
+        for (name, instruction, words) in [
+            ("str", 0xf900_0001_u32, 1),
+            ("stp", 0xa900_0401, 2),
+            ("stlr", 0xc89f_fc01, 1),
+        ] {
+            probe_protected_store(
+                &mut guest_memory,
+                &host_memory,
+                EXTERNAL_IPA,
+                instruction,
+                words,
+            )?;
+            eprintln!("HVF protected {name}: write fault, unchanged PC, retry wrote exact bytes");
+        }
         guest_memory.unmap_external(EXTERNAL_IPA, page)?;
         guest_memory.map_external(EXTERNAL_IPA, host_memory.address as usize, page)?;
         guest_memory.unmap_external(EXTERNAL_IPA, page)?;
@@ -245,6 +261,68 @@ pub(crate) fn mapping_probe() -> Result<()> {
     result?;
     cleanup?;
     Ok(())
+}
+
+#[cfg(feature = "venus")]
+fn probe_protected_store(
+    memory: &mut GuestMemory,
+    host: &HostMapping,
+    address: u64,
+    instruction: u32,
+    words: usize,
+) -> Result<()> {
+    let page = HVF_IPA_GRANULE_BYTES;
+    let value = 0x0123_4567_89ab_cdef_u64;
+    let mut vcpu = VirtualCpu::create()?;
+    let result = (|| {
+        memory.write(GUEST_RAM_BASE, &instruction.to_le_bytes())?;
+        memory.write(GUEST_RAM_BASE + 4, &0xd400_0002_u32.to_le_bytes())?; // HVC #0
+        // SAFETY: `host` owns at least two mapped pages for the whole probe.
+        unsafe {
+            std::ptr::write_bytes(host.address.cast::<u8>(), 0, page);
+        }
+        let sctlr = vcpu.get_sys_reg(HV_SYS_REG_SCTLR_EL1)?;
+        prepare_vcpu_start(&vcpu, 0, GUEST_RAM_BASE, [address, value, 0, 0], sctlr & !1)?;
+        memory.protect_external(address, page, HV_MEMORY_READ)?;
+        vcpu.run()?;
+        let exit = vcpu.exit()?;
+        if exit.reason != HV_EXIT_REASON_EXCEPTION
+            || !presenter_write_fault(exit.exception.syndrome, exit.exception.physical_address)
+            || vcpu.get_reg(HV_REG_PC)? != GUEST_RAM_BASE
+        {
+            bail!("protected store did not fault before advancing PC: {exit:?}");
+        }
+        eprintln!(
+            "HVF protected store fault: syndrome={:#x}, ISV={}, IPA={:#x}",
+            exit.exception.syndrome,
+            (exit.exception.syndrome >> 24) & 1,
+            exit.exception.physical_address
+        );
+        // SAFETY: The stopped vCPU and probe exclusively own these pages.
+        let before = unsafe { std::slice::from_raw_parts(host.address.cast::<u8>(), words * 8) };
+        if before.iter().any(|byte| *byte != 0) {
+            bail!("protected store partially wrote before its abort");
+        }
+        memory.protect_external(address, page, HV_MEMORY_READ | HV_MEMORY_WRITE)?;
+        vcpu.run()?;
+        let exit = vcpu.exit()?;
+        if exit.reason != HV_EXIT_REASON_EXCEPTION
+            || (exit.exception.syndrome >> 26) & 0x3f != ESR_EC_HVC_AARCH64
+        {
+            bail!("retried protected store did not reach HVC: {exit:?}");
+        }
+        // SAFETY: The owned mapping is live and the vCPU stopped at HVC.
+        let bytes = unsafe { std::slice::from_raw_parts(host.address.cast::<u8>(), words * 8) };
+        for word in bytes.as_chunks::<8>().0 {
+            if *word != value.to_le_bytes() {
+                bail!("retried store changed the wrong bytes");
+            }
+        }
+        Ok(())
+    })();
+    let cleanup = vcpu.destroy();
+    result?;
+    cleanup
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1190,6 +1268,10 @@ enum CpuEvent {
 
 #[derive(Debug)]
 enum CpuExitKind {
+    #[cfg(feature = "venus")]
+    PresenterWrite {
+        address: u64,
+    },
     Hvc {
         function: u64,
         arguments: [u64; 3],
@@ -1198,6 +1280,15 @@ enum CpuExitKind {
         exception: VcpuExitException,
         write_value: Option<u64>,
     },
+}
+
+#[cfg(feature = "venus")]
+fn presenter_write_fault(syndrome: u64, address: u64) -> bool {
+    syndrome & (1 << 6) != 0
+        // HVF can report hv_vm_protect write denial as a translation fault
+        // (observed DFSC=5), not only an architectural permission fault.
+        && matches!(syndrome & 0x3f, 0x04..=0x07 | 0x0c..=0x0f)
+        && GpuDevice::is_blob_mapping_address(address)
 }
 
 #[derive(Debug)]
@@ -1324,6 +1415,8 @@ fn run_vcpus(
                 })
                 .context("could not start boot vCPU")?;
             let mut states = vec![CpuPowerState::Off; cpu_count];
+            #[cfg(feature = "venus")]
+            let mut presenter_writers = vec![None; cpu_count];
             states[0] = CpuPowerState::On;
             let mut completion = None;
             let mut inputs_injected = false;
@@ -1345,6 +1438,28 @@ fn run_vcpus(
                 }
                 if let Some(gpu) = gpu.as_mut() {
                     gpu.service_pending_work(memory)?;
+                    #[cfg(feature = "venus")]
+                    for (index, address) in presenter_writers.iter_mut().enumerate() {
+                        if address.is_some_and(|(address, _)| !gpu.presenter_write_blocked(address))
+                        {
+                            let (write_address, generation) = address.expect("checked writer");
+                            if !memory.external_write_retryable(write_address)
+                                || memory.external_mapping_generation(write_address)
+                                    != Some(generation)
+                            {
+                                bail!(
+                                    "presenter source mapping disappeared while a CPU write was parked"
+                                );
+                            }
+                            command_senders[index]
+                                .send(CpuCommand::Resume {
+                                    register: None,
+                                    advance_pc: false,
+                                })
+                                .context("could not retry presenter source write")?;
+                            *address = None;
+                        }
+                    }
                 }
                 if let (Some(watcher), Some(device)) = (share_watcher.as_mut(), shares.as_mut()) {
                     watcher.poll(device);
@@ -1536,6 +1651,33 @@ fn run_vcpus(
                                 shutdown.guest_powered_off();
                             }
                         }
+                        #[cfg(feature = "venus")]
+                        CpuEvent::Exit {
+                            index,
+                            kind: CpuExitKind::PresenterWrite { address },
+                        } => {
+                            if gpu
+                                .as_ref()
+                                .is_some_and(|gpu| gpu.presenter_write_blocked(address))
+                            {
+                                let generation = memory
+                                    .external_mapping_generation(address)
+                                    .context("presenter writer has no external mapping")?;
+                                presenter_writers[index] = Some((address, generation));
+                            } else {
+                                if !memory.external_write_retryable(address) {
+                                    bail!(
+                                        "untracked write fault in host-visible GPU aperture at {address:#x}"
+                                    );
+                                }
+                                command_senders[index]
+                                    .send(CpuCommand::Resume {
+                                        register: None,
+                                        advance_pc: false,
+                                    })
+                                    .context("could not retry completed presenter write")?;
+                            }
+                        }
                         CpuEvent::Exit {
                             index,
                             kind:
@@ -1644,6 +1786,7 @@ fn run_vcpus(
     })
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_vcpu_worker(
     index: usize,
     event_sender: &Sender<CpuEvent>,
@@ -1708,6 +1851,17 @@ fn run_vcpu_worker(
                         0x18 => {
                             handle_sysreg(&vcpu, syndrome)?;
                             continue;
+                        }
+                        #[cfg(feature = "venus")]
+                        0x24 | 0x25
+                            if presenter_write_fault(syndrome, exit.exception.physical_address) =>
+                        {
+                            // Permission faults may have ISV=0 (SIMD/atomic
+                            // stores). Retry the complete instruction; don't
+                            // decode it as a register-sized MMIO access.
+                            CpuExitKind::PresenterWrite {
+                                address: exit.exception.physical_address,
+                            }
                         }
                         0x24 | 0x25 => CpuExitKind::Mmio {
                             exception: exit.exception,
@@ -2610,6 +2764,7 @@ impl Drop for HostMapping {
 struct ExternalMapping {
     length: usize,
     flags: u64,
+    generation: u64,
 }
 
 #[cfg(feature = "venus")]
@@ -2620,7 +2775,7 @@ struct ExternalMapping {
 /// 4 KiB IPA granule.
 #[cfg(feature = "venus")]
 #[derive(Default)]
-struct ExternalMappings(BTreeMap<u64, ExternalMapping>);
+struct ExternalMappings(BTreeMap<u64, ExternalMapping>, u64);
 
 #[cfg(feature = "venus")]
 impl ExternalMappings {
@@ -2633,7 +2788,18 @@ impl ExternalMappings {
         }) {
             bail!("external guest mapping overlaps an existing mapping");
         }
-        self.0.insert(address, ExternalMapping { length, flags });
+        self.1 = self
+            .1
+            .checked_add(1)
+            .context("external mapping generation exhausted")?;
+        self.0.insert(
+            address,
+            ExternalMapping {
+                length,
+                flags,
+                generation: self.1,
+            },
+        );
         Ok(())
     }
 
@@ -2692,6 +2858,26 @@ fn validate_memory_flags(flags: u64) -> Result<()> {
 }
 
 impl GuestMemory {
+    #[cfg(feature = "venus")]
+    fn external_mapping_generation(&self, address: u64) -> Option<u64> {
+        self.external_mappings
+            .0
+            .range(..=address)
+            .next_back()
+            .and_then(|(&start, mapping)| {
+                (address - start < mapping.length as u64).then_some(mapping.generation)
+            })
+    }
+    #[cfg(feature = "venus")]
+    fn external_write_retryable(&self, address: u64) -> bool {
+        self.external_mappings
+            .0
+            .range(..=address)
+            .next_back()
+            .is_some_and(|(&start, mapping)| {
+                address - start < mapping.length as u64 && mapping.flags & HV_MEMORY_WRITE != 0
+            })
+    }
     fn allocate(size: usize, guest_address: u64) -> Result<Self> {
         if size == 0 {
             bail!("guest memory must not be empty");
@@ -3007,6 +3193,20 @@ fn check(operation: &str, result: i32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "venus")]
+    #[test]
+    fn protected_blob_store_faults_include_hvf_translation_and_isv_zero() {
+        let address = 0xe_0000_1000;
+        assert!(super::presenter_write_fault(0x93c1_8045, address));
+        assert!(super::presenter_write_fault(0x9200_0045, address));
+        assert!(super::presenter_write_fault(0x9200_004f, address));
+        assert!(!super::presenter_write_fault(0x9200_0005, address));
+        assert!(!super::presenter_write_fault(
+            0x9200_0045,
+            super::GUEST_RAM_BASE
+        ));
+        assert!(!super::presenter_write_fault(0x9200_0061, address));
+    }
     #[test]
     fn experimental_tso_abi_requires_enabled_hardware_and_explicit_opt_in() {
         use super::GuestMemoryModel::{Tso, Weak};
@@ -3187,7 +3387,12 @@ mod tests {
         mappings
             .insert(address, page, HV_MEMORY_READ | HV_MEMORY_WRITE)
             .unwrap();
+        let first_generation = mappings.get(address, page).unwrap().generation;
         mappings.protect(address, page, HV_MEMORY_READ).unwrap();
+        assert_eq!(
+            mappings.get(address, page).unwrap().generation,
+            first_generation
+        );
         assert_eq!(mappings.get(address, page).unwrap().flags, HV_MEMORY_READ);
         assert!(
             mappings
@@ -3198,6 +3403,10 @@ mod tests {
         );
         assert_eq!(mappings.remove(address, page).unwrap().length, page);
         mappings.insert(address, page, HV_MEMORY_READ).unwrap();
+        assert_ne!(
+            mappings.get(address, page).unwrap().generation,
+            first_generation
+        );
         assert_eq!(mappings.take_all().len(), 1);
         assert!(mappings.0.is_empty());
     }
