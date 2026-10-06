@@ -103,6 +103,29 @@ static VKAPI_ATTR void VKAPI_CALL destroy_device(VkDevice h, const VkAllocationC
     for (unsigned i=0;i<64;i++) if (devices[i].handle==h) devices[i].handle=NULL;
     pthread_mutex_unlock(&lock);
 }
+static VKAPI_ATTR void VKAPI_CALL format_properties2(VkPhysicalDevice h,
+        VkFormat format, VkFormatProperties2 *out) {
+    Instance ctx = instance((VkInstance)h);
+    ((PFN_vkGetPhysicalDeviceFormatProperties2)ctx.gipa(ctx.handle,
+        "vkGetPhysicalDeviceFormatProperties2"))(h, format, out);
+    flockfile(stderr);
+    fprintf(stderr, "DESKTOP_MODIFIER_TRACE pid=%d format=%d linear=0x%x optimal=0x%x",
+        getpid(), format, out->formatProperties.linearTilingFeatures,
+        out->formatProperties.optimalTilingFeatures);
+    for (VkBaseOutStructure *p = out->pNext; p; p = p->pNext) {
+        if (p->sType != VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT) continue;
+        VkDrmFormatModifierPropertiesListEXT *mods = (void *)p;
+        if (!mods->pDrmFormatModifierProperties) continue;
+        for (uint32_t i = 0; i < mods->drmFormatModifierCount; i++) {
+            VkDrmFormatModifierPropertiesEXT *m = &mods->pDrmFormatModifierProperties[i];
+            fprintf(stderr, " modifier=0x%" PRIx64 " features=0x%x planes=%u",
+                m->drmFormatModifier, m->drmFormatModifierTilingFeatures,
+                m->drmFormatModifierPlaneCount);
+        }
+    }
+    fputc('\n', stderr);
+    funlockfile(stderr);
+}
 static VKAPI_ATTR VkResult VKAPI_CALL image_format2(VkPhysicalDevice h,
         const VkPhysicalDeviceImageFormatInfo2 *info,VkImageFormatProperties2 *out) {
     Instance ctx=instance((VkInstance)h);
@@ -185,6 +208,7 @@ static PFN_vkVoidFunction own(const char *name) {
     ENTRY("vkCreateImage",create_image); ENTRY("vkAllocateMemory",allocate_memory);
     ENTRY("vkCreateImageView",create_view);
     ENTRY("vkGetPhysicalDeviceImageFormatProperties2",image_format2); ENTRY("vkGetPhysicalDeviceImageFormatProperties2KHR",image_format2);
+    ENTRY("vkGetPhysicalDeviceFormatProperties2",format_properties2); ENTRY("vkGetPhysicalDeviceFormatProperties2KHR",format_properties2);
     ENTRY("vkBindImageMemory",bind_image); ENTRY("vkBindImageMemory2",bind_images); ENTRY("vkBindImageMemory2KHR",bind_images);
     return NULL;
 }
