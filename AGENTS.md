@@ -29,6 +29,7 @@ state so you don't duplicate or contradict work already underway:
 - If a local patch duplicates something that later lands upstream, replace
   the patch with the upstream version.
 - Follow each upstream's contribution rules.
+- Never open PRs, MRs, issues or comments.
 
 ## Architecture constraints
 
