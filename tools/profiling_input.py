@@ -76,11 +76,18 @@ end tell''')
 
 def close(b: MacOSInteractionBackend) -> None:
     """Alt-F4 needs FlagsChanged; putting an Option flag on F4 is insufficient."""
+    _guest_alt_chord(b, 118)
+
+
+def cycle_guest_window(b: MacOSInteractionBackend) -> None:
+    """Send Alt-Tab inside the owned guest for an explicit occlusion probe."""
+    _guest_alt_chord(b, 48)
+
+
+def _guest_alt_chord(b: MacOSInteractionBackend, code: int) -> None:
     b.focus_window()
     b._require_frontmost()
-    modifiers = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
-    if (b.cg.CGEventSourceFlagsState(0) | b.cg.CGEventSourceFlagsState(1)) & modifiers:
-        raise RuntimeError("physical modifier held; refusing close input")
+    b.wait_for_clean_modifiers()
     b.cg.CGEventSetType.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     b.cg.CGEventSetType.restype = None
     source = b.cg.CGEventSourceCreate(-1)
@@ -101,8 +108,8 @@ def close(b: MacOSInteractionBackend) -> None:
         time.sleep(.15)
     try:
         post(58, True, 1 << 19, 12)
-        post(118, True, 1 << 19, 10)
-        post(118, False, 1 << 19, 11)
+        post(code, True, 1 << 19, 10)
+        post(code, False, 1 << 19, 11)
     finally:
         try:
             post(58, False, 0, 12)

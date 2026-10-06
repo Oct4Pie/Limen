@@ -18,6 +18,16 @@ def tree_from(body: str) -> ET.ElementTree:
 
 
 class DesktopSetupTests(unittest.TestCase):
+    def test_labwc_binds_forward_and_reverse_window_switching(self):
+        config = ET.parse(ROOT / "guest/runtime/labwc-rc.xml")
+        actions = {
+            binding.attrib["key"]: binding.find("action").attrib["name"]
+            for binding in config.findall("keyboard/keybind")
+        }
+        self.assertEqual(actions["A-Tab"], "NextWindow")
+        self.assertEqual(actions["A-S-Tab"], "PreviousWindow")
+        self.assertEqual(actions["W-a"], "Execute")
+
     def test_first_boot_dock_items_use_current_plank_preferences_group(self):
         setup = (ROOT / "guest/runtime/asterion-desktop-setup").read_text()
         self.assertIn('dest.write_text("[PlankDockItemPreferences]\\n"', setup)

@@ -439,11 +439,49 @@ class NativeHarnessTests(unittest.TestCase):
     def test_held_host_modifier_refuses_key_without_releasing_user_state(self):
         with tempfile.TemporaryDirectory() as directory:
             backend = self.backend(directory)
-            backend.cg.CGEventSourceFlagsState.side_effect = [0, 1 << 19]
-            with self.assertRaisesRegex(InteractionExecutionError, "modifiers are held"):
+            backend.cg.CGEventSourceFlagsState.return_value = 1 << 19
+            with mock.patch("validation_interaction.time.monotonic", side_effect=[0, 6]), self.assertRaisesRegex(
+                InteractionExecutionError, "modifiers are held after 5s"
+            ):
                 backend.key_event("space", True)
             backend.cg.CGEventPost.assert_not_called()
             backend.cg.CGEventSourceCreate.assert_not_called()
+
+    def test_modifier_wait_posts_key_after_user_releases_modifier(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend.cg.CGEventSourceFlagsState.side_effect = [0, 1 << 19, 0, 0]
+            with mock.patch("validation_interaction.time.sleep") as sleep:
+                backend.key_event("space", True)
+            sleep.assert_called_once()
+            backend.cg.CGEventPost.assert_called_once_with(0, 100)
+            events = (Path(directory) / "native-events.jsonl").read_text()
+            self.assertIn('"stage": "modifier-wait-clean"', events)
+
+    def test_modifier_wait_stops_if_owned_window_loses_focus(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            backend.cg.CGEventSourceFlagsState.return_value = 1 << 18
+            backend._require_frontmost.side_effect = [None, InteractionExecutionError("focus lost")]
+            with mock.patch("validation_interaction.time.sleep"), self.assertRaisesRegex(
+                InteractionExecutionError, "focus lost"
+            ):
+                backend.wait_for_clean_modifiers()
+            backend.cg.CGEventPost.assert_not_called()
+
+    def test_guest_window_cycle_uses_private_alt_tab_and_releases_alt(self):
+        from profiling_input import cycle_guest_window
+
+        with tempfile.TemporaryDirectory() as directory:
+            backend = self.backend(directory)
+            with mock.patch("profiling_input.time.sleep"):
+                cycle_guest_window(backend)
+            self.assertEqual(
+                backend.cg.CGEventCreateKeyboardEvent.call_args_list,
+                [mock.call(99, 58, True), mock.call(99, 48, True),
+                 mock.call(99, 48, False), mock.call(99, 58, False)],
+            )
+            self.assertEqual(backend.cg.CGEventPost.call_count, 4)
 
     def test_capture_retries_same_owned_window_and_records_stderr(self):
         with tempfile.TemporaryDirectory() as directory:

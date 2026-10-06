@@ -1010,19 +1010,49 @@ end tell''')
             self._post_mouse(down, self.current_point, code)
             self._post_mouse(up, self.current_point, code)
 
+    def wait_for_clean_modifiers(self, timeout: float = 5.0) -> tuple[int, int]:
+        """Wait for the operator's modifiers to clear without releasing their keys.
+
+        Keep checking ownership while waiting. A timeout is an explicit failed
+        interaction, with the observed flags saved in native-events.jsonl.
+        """
+        if timeout < 0:
+            raise ValueError("modifier timeout must be nonnegative")
+        start = time.monotonic()
+        mask = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
+        waited = False
+        while True:
+            self._require_frontmost()
+            session_flags = self.cg.CGEventSourceFlagsState(0)
+            hid_flags = self.cg.CGEventSourceFlagsState(1)
+            if not (session_flags | hid_flags) & mask:
+                self._record_native("modifier-wait-clean", session_flags=session_flags,
+                                    hid_flags=hid_flags, waited=waited,
+                                    elapsed_seconds=time.monotonic() - start)
+                return session_flags, hid_flags
+            elapsed = time.monotonic() - start
+            if not waited or elapsed >= timeout:
+                self._record_native("modifier-wait", session_flags=session_flags,
+                                    hid_flags=hid_flags, elapsed_seconds=elapsed,
+                                    timeout_seconds=timeout)
+            waited = True
+            if elapsed >= timeout:
+                raise InteractionExecutionError(
+                    f"host modifiers are held after {timeout:g}s; "
+                    f"session_flags={session_flags:#x}, hid_flags={hid_flags:#x}; "
+                    "refusing ambiguous validation key"
+                )
+            time.sleep(min(0.05, timeout - elapsed))
+
     def key_event(self, key: str, pressed: bool) -> None:
         if pressed:
             self.focus_window()
         self._require_frontmost()
         # A null source inherits live desktop modifiers. Alt can turn WM_KEYDOWN
         # into WM_SYSKEYDOWN; host chords can move/hide the window before capture.
-        session_flags = self.cg.CGEventSourceFlagsState(0)
-        hid_flags = self.cg.CGEventSourceFlagsState(1)
-        modifiers = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
+        session_flags, hid_flags = self.wait_for_clean_modifiers()
         self._record_native("key-modifiers", key=key, pressed=pressed,
                             session_flags=session_flags, hid_flags=hid_flags)
-        if (session_flags | hid_flags) & modifiers:
-            raise InteractionExecutionError("host modifiers are held; refusing ambiguous validation key")
         source = self.cg.CGEventSourceCreate(-1)  # kCGEventSourceStatePrivate
         if not source:
             raise InteractionExecutionError("CGEventSourceCreate returned null")
