@@ -58,8 +58,63 @@ impl SettingsModel {
                             .stack_capability_rejections(stack, capabilities)
                             .is_empty()
                     })
+                    && self.api_choice_is_session_compatible(api, stack)
             })
             .collect()
+    }
+
+    fn api_choice_is_session_compatible(
+        &self,
+        api: asterion_core::GraphicsApiFamily,
+        stack: &asterion_core::GraphicsStack,
+    ) -> bool {
+        use asterion_core::DesktopProfile;
+        let desktop = self.preferences.graphics.desktop;
+        if (desktop == DesktopProfile::VirglCgl) != (stack.host_target == "cgl")
+            || (desktop == DesktopProfile::ZinkVenusKosmickrisp && stack.transport != "venus")
+        {
+            return false;
+        }
+        let mut preferences = self.preferences.clone();
+        Self::assign_api_stack(&mut preferences, api, Some(stack.id.clone()));
+        asterion_core::resolve_graphics_preferences(&self.catalogue, &preferences, None)
+            .ok()
+            .and_then(|selection| {
+                self.catalogue
+                    .stacks
+                    .iter()
+                    .find(|s| s.id == selection.stack)
+            })
+            .is_some_and(|launch| {
+                asterion_core::resolve_session_host_vulkan_lane(
+                    &self.catalogue,
+                    &preferences,
+                    launch,
+                )
+                .is_ok()
+            })
+    }
+
+    fn assign_api_stack(
+        preferences: &mut AppPreferences,
+        api: asterion_core::GraphicsApiFamily,
+        id: Option<String>,
+    ) {
+        if api == asterion_core::GraphicsApiFamily::D3d11 {
+            preferences.graphics.option_values.clear();
+            for legacy in [
+                asterion_core::GraphicsApiFamily::D3d8,
+                asterion_core::GraphicsApiFamily::D3d9,
+                asterion_core::GraphicsApiFamily::D3d10,
+            ] {
+                preferences.graphics.api_stacks.remove(&legacy);
+            }
+        }
+        if let Some(id) = id {
+            preferences.graphics.api_stacks.insert(api, id);
+        } else {
+            preferences.graphics.api_stacks.remove(&api);
+        }
     }
 
     #[must_use]
@@ -89,9 +144,21 @@ impl SettingsModel {
     pub fn api_stack_labels(&self, api: asterion_core::GraphicsApiFamily) -> Vec<String> {
         let choices = self.api_stack_choices(api);
         if choices.is_empty() {
-            return vec!["No eligible launch path available".to_owned()];
+            return vec![self.preferences.graphics.stack_for_api(api).map_or_else(
+                || "No eligible launch path available".to_owned(),
+                |id| format!("Saved choice unavailable: {id} (retained)"),
+            )];
         }
-        std::iter::once("No explicit policy (use API default when available)".to_owned())
+        let first = self
+            .preferences
+            .graphics
+            .stack_for_api(api)
+            .filter(|id| !choices.iter().any(|stack| stack.id == *id))
+            .map_or_else(
+                || "No explicit policy (use API default when available)".to_owned(),
+                |id| format!("Saved choice unavailable: {id} (retained)"),
+            );
+        std::iter::once(first)
             .chain(
                 choices
                     .iter()
@@ -128,21 +195,7 @@ impl SettingsModel {
             )
         };
         let previous = self.preferences.clone();
-        if api == asterion_core::GraphicsApiFamily::D3d11 {
-            self.preferences.graphics.option_values.clear();
-            for legacy in [
-                asterion_core::GraphicsApiFamily::D3d8,
-                asterion_core::GraphicsApiFamily::D3d9,
-                asterion_core::GraphicsApiFamily::D3d10,
-            ] {
-                self.preferences.graphics.api_stacks.remove(&legacy);
-            }
-        }
-        if let Some(id) = id {
-            self.preferences.graphics.api_stacks.insert(api, id);
-        } else {
-            self.preferences.graphics.api_stacks.remove(&api);
-        }
+        Self::assign_api_stack(&mut self.preferences, api, id);
         let result = self.selected_graphics_stack().and_then(|stack| {
             asterion_core::resolve_session_host_vulkan_lane(
                 &self.catalogue,
@@ -1218,6 +1271,84 @@ mod tests {
                 .api_stack_choices(GraphicsApiFamily::OpenGl)
                 .iter()
                 .any(|stack| stack.id == "wined3d-zink-kosmickrisp")
+        );
+    }
+
+    #[test]
+    fn api_choices_reject_a_second_host_driver() {
+        use asterion_core::GraphicsApiFamily;
+        let (mut model, _) = model();
+        model
+            .preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxvk-moltenvk".to_owned());
+        let find = |id: &str| model.catalogue.stacks.iter().find(|s| s.id == id).unwrap();
+        assert!(model.api_choice_is_session_compatible(
+            GraphicsApiFamily::D3d12,
+            find("wine-vkd3d-moltenvk"),
+        ));
+        assert!(!model.api_choice_is_session_compatible(
+            GraphicsApiFamily::D3d12,
+            find("wine-vkd3d-kosmickrisp"),
+        ));
+        assert!(!model.api_choice_is_session_compatible(
+            GraphicsApiFamily::OpenGl,
+            find("wined3d-zink-kosmickrisp"),
+        ));
+    }
+
+    #[test]
+    fn zink_desktop_filters_out_moltenvk_and_legacy_gl_choices() {
+        use asterion_core::GraphicsApiFamily;
+        let (mut model, _) = model();
+        model.select_desktop_profile(3).unwrap();
+        let find = |id: &str| model.catalogue.stacks.iter().find(|s| s.id == id).unwrap();
+        assert!(
+            model.api_choice_is_session_compatible(
+                GraphicsApiFamily::D3d11,
+                find("dxvk-kosmickrisp"),
+            )
+        );
+        assert!(
+            !model
+                .api_choice_is_session_compatible(GraphicsApiFamily::D3d11, find("dxvk-moltenvk"),)
+        );
+        assert!(
+            !model.api_choice_is_session_compatible(GraphicsApiFamily::OpenGl, find("wined3d-gl"),)
+        );
+    }
+
+    #[test]
+    fn unavailable_saved_api_choice_is_shown_and_preserved() {
+        use asterion_core::GraphicsApiFamily;
+        let (mut model, _) = model();
+        model.preferences.graphics.api_stacks.insert(
+            GraphicsApiFamily::OpenGl,
+            "wined3d-zink-kosmickrisp".to_owned(),
+        );
+        assert_eq!(
+            model.api_stack_labels(GraphicsApiFamily::OpenGl),
+            ["Saved choice unavailable: wined3d-zink-kosmickrisp (retained)"]
+        );
+        assert_eq!(
+            model
+                .preferences
+                .graphics
+                .stack_for_api(GraphicsApiFamily::OpenGl),
+            Some("wined3d-zink-kosmickrisp")
+        );
+        assert!(
+            model
+                .select_api_stack(GraphicsApiFamily::OpenGl, 1)
+                .is_err()
+        );
+        assert_eq!(
+            model
+                .preferences
+                .graphics
+                .stack_for_api(GraphicsApiFamily::OpenGl),
+            Some("wined3d-zink-kosmickrisp")
         );
     }
 
