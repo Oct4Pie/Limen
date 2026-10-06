@@ -188,6 +188,14 @@ stop_desktop_account() {
     if ps -u "$desktop_user" -o stat= | grep -qv '^[[:space:]]*Z'; then
         echo ASTERION_DESKTOP_STOP_ESCALATED
         pkill -KILL -u "$desktop_user" 2>/dev/null || true
+        # SIGKILL is a request, not proof that each process released its open
+        # files. Wait for exiting clients before remounting their filesystem.
+        for _attempt in $(seq 1 50); do
+            if ! ps -u "$desktop_user" -o stat= | grep -qv '^[[:space:]]*Z'; then
+                break
+            fi
+            sleep 0.1
+        done
     fi
     echo ASTERION_DESKTOP_STOP_END
 }
@@ -458,6 +466,10 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     # not merely a successful fork or an X server answering xdpyinfo.
     desktop_ready=0
     for _attempt in $(seq 1 200); do
+        if test -e "$control_shutdown_request"; then
+            controlled_shutdown=1
+            break
+        fi
         if test -f /run/user/1000/asterion-desktop.ready; then
             desktop_ready=1
             break
@@ -466,7 +478,13 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         sleep 0.1
     done
     if test "$desktop_ready" != 1; then
-        echo ASTERION_LINUX_SHELL_FAILED:desktop-startup
+        status=1
+        if test "$controlled_shutdown" = 1; then
+            echo ASTERION_CONTROL_SHUTDOWN_REQUESTED
+            status=0
+        else
+            echo ASTERION_LINUX_SHELL_FAILED:desktop-startup
+        fi
         stop_desktop_account
         test -z "$display_pid" || kill "$display_pid" 2>/dev/null || true
         test -z "$seatd_pid" || kill "$seatd_pid" 2>/dev/null || true
@@ -476,11 +494,13 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         sync
         if mount -o remount,ro /; then
             echo ASTERION_RUNTIME_ROOT_READONLY
+            if test "$status" = 0; then echo ASTERION_RUNTIME_COMPLETE; fi
         else
             echo ASTERION_LINUX_SHELL_FAILED:root-remount-failed
+            status=1
         fi
         /bin/busybox poweroff -f
-        exit 1
+        exit "$status"
     fi
     echo ASTERION_LINUX_SHELL_READY
     echo "Interactive Linux userspace is open in the Limen window."
@@ -652,6 +672,8 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         if test "$status" = 0; then echo ASTERION_RUNTIME_COMPLETE; fi
     else
         echo ASTERION_LINUX_SHELL_FAILED:root-remount-failed
+        ps -eo pid,ppid,uid,stat,comm
+        fuser -vm / 2>/dev/null || true
         status=1
     fi
     if test "$status" != 0; then echo "ASTERION_LINUX_SHELL_FAILED:$status"; fi
