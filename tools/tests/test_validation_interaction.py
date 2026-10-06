@@ -546,6 +546,7 @@ class NativeHarnessTests(unittest.TestCase):
             backend = self.backend(directory)
             backend._appkit_script = mock.Mock(return_value="456")
             backend._trace_reports_key_window = mock.Mock(return_value=True)
+            backend._applescript = mock.Mock(return_value="Test-owned window")
             with self.assertRaisesRegex(InteractionExecutionError, "not frontmost"):
                 MacOSInteractionBackend._require_frontmost(backend)
             backend._trace_reports_key_window.assert_not_called()
