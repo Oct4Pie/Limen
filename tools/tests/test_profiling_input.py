@@ -60,5 +60,39 @@ class ProfilingCloseTests(unittest.TestCase):
             )
 
 
+class ProfilingResizeTests(unittest.TestCase):
+    def test_resize_restores_the_original_owned_window_dimensions(self):
+        controls = mock.Mock()
+        controls.pid = 123
+        controls._native_window_bounds.return_value = (10, 20, 1280, 748)
+
+        with mock.patch.object(profiling_input.time, "sleep"):
+            profiling_input.check_input_resize(controls, "f1")
+
+        scripts = [call.args[0] for call in controls._applescript.call_args_list]
+        self.assertEqual(len(scripts), 2)
+        self.assertIn('unix id is 123', scripts[0])
+        self.assertIn('whose name is "Limen"', scripts[0])
+        self.assertIn('{1024, 640}', scripts[0])
+        self.assertIn('{1280, 748}', scripts[1])
+        self.assertEqual(
+            controls.capture.call_args_list,
+            [mock.call('input-response'), mock.call('resized'),
+             mock.call('resize-restored')],
+        )
+
+    def test_failed_resized_capture_still_restores_the_window(self):
+        controls = mock.Mock()
+        controls.pid = 123
+        controls._native_window_bounds.return_value = (10, 20, 1280, 748)
+        controls.capture.side_effect = [None, RuntimeError('capture failed')]
+
+        with mock.patch.object(profiling_input.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, 'capture failed'):
+                profiling_input.check_input_resize(controls, "f1")
+
+        self.assertIn('{1280, 748}', controls._applescript.call_args_list[-1].args[0])
+
+
 if __name__ == "__main__":
     unittest.main()

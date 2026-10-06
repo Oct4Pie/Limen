@@ -25,6 +25,7 @@ for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String:
 
 
 def key(b: MacOSInteractionBackend, name: str) -> None:
+    KEY_CODES["f1"] = 122
     KEY_CODES["f9"] = 101
     b.focus_window()
     try:
@@ -35,6 +36,41 @@ def key(b: MacOSInteractionBackend, name: str) -> None:
         # releasing, rather than leaving its key held or sending to another app.
         b.focus_window()
         b.key_event(name, False)
+
+
+def check_input_resize(b: MacOSInteractionBackend, key_name: str) -> None:
+    """Capture input and host-window resize after the timing windows.
+
+    Images still need human review: successful event delivery or an AX resize
+    alone does not prove that the game handled either correctly.
+    """
+    original = b._native_window_bounds()
+    if original is None:
+        raise RuntimeError('owned window disappeared before interaction check')
+    key(b, key_name)
+    time.sleep(2)
+    b.capture('input-response')
+    key(b, key_name)
+
+    def resize(width: int, height: int) -> None:
+        b.focus_window()
+        b._applescript(f'''tell application "System Events"
+set matches to every process whose unix id is {b.pid}
+if (count of matches) is not 1 then error "owned process missing"
+tell item 1 of matches
+set targets to every window whose name is "Limen"
+if (count of targets) is not 1 then error "ambiguous owned window"
+set size of item 1 of targets to {{{width}, {height}}}
+end tell
+end tell''')
+        time.sleep(3)
+
+    try:
+        resize(1024, 640)
+        b.capture('resized')
+    finally:
+        resize(original[2], original[3])
+    b.capture('resize-restored')
 
 
 def close(b: MacOSInteractionBackend) -> None:
