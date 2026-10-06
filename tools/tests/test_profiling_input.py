@@ -1,11 +1,28 @@
 from pathlib import Path
+import json
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import profiling_input
+
+
+class NonvisualDiagnosticTests(unittest.TestCase):
+    def test_skipped_capture_records_the_missing_visual_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            controls = profiling_input.NoWindowCapture(directory)
+            controls.capture('loaded')
+            records = (directory / 'skipped-window-captures.jsonl').read_text().splitlines()
+
+            self.assertFalse(controls.allow_capture_focus)
+            self.assertEqual(len(records), 1)
+            self.assertEqual(json.loads(records[0])['name'], 'loaded')
+            self.assertFalse(json.loads(records[0])['captured'])
+            self.assertEqual(list(directory.glob('*.png')), [])
 
 
 class ProfilingKeyTests(unittest.TestCase):

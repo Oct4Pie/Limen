@@ -488,6 +488,7 @@ pub(crate) struct GpuDevice {
     display_width: u32,
     display_height: u32,
     frame_sink: Box<dyn FrameSink>,
+    graphics_failed: bool,
     queue_service_pending: [bool; 2],
     profile_queue_notified: [Option<Instant>; 2],
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -731,6 +732,7 @@ impl GpuDevice {
             display_width: DISPLAY_WIDTH,
             display_height: DISPLAY_HEIGHT,
             frame_sink,
+            graphics_failed: false,
             queue_service_pending: [false; 2],
             profile_queue_notified: [None; 2],
             #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -1066,6 +1068,19 @@ impl GpuDevice {
             self.queue_service_pending = [false; 2];
         }
         Ok(())
+    }
+
+    /// Stop publishing frames before controlled shutdown. Cancelling a guest
+    /// response never cancels the GPU read or releases its retained backing.
+    pub(crate) fn fail_graphics_session(&mut self) -> Result<()> {
+        self.graphics_failed = true;
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        {
+            self.cancel_presenter_response();
+            self.pending_renderer_completions.clear();
+        }
+        self.frame_sink.clear_cursor()?;
+        self.frame_sink.clear()
     }
 
     fn service_queue(
@@ -1506,7 +1521,9 @@ impl GpuDevice {
         }
         #[allow(unused_mut)]
         let mut deferred_renderer_work = None;
-        let response_type = if queue_index == CURSOR_QUEUE {
+        let response_type = if self.graphics_failed {
+            CommandResponse::Header(RESP_ERR_UNSPEC)
+        } else if queue_index == CURSOR_QUEUE {
             CommandResponse::Header(self.cursor_command(command, request))
         } else {
             self.control_command_with_deferred(
@@ -1573,6 +1590,9 @@ impl GpuDevice {
         request: &[u8],
         deferred_renderer_work: &mut Option<DeferredRendererWork>,
     ) -> CommandResponse {
+        if self.graphics_failed {
+            return CommandResponse::Header(RESP_ERR_UNSPEC);
+        }
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if let Some(graphics) = self.graphics.as_ref() {
             // virglrenderer requires a current host GL context for synchronous
@@ -3904,6 +3924,63 @@ mod tests {
         assert_eq!(completion.result(), Some(false));
     }
 
+    #[test]
+    fn failed_graphics_session_rejects_commands_without_creating_resources() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let mut create = request(CMD_RESOURCE_CREATE_2D, 40);
+        put_u32(&mut create, 24, 7);
+        put_u32(&mut create, 28, 2);
+        put_u32(&mut create, 32, 16);
+        put_u32(&mut create, 36, 16);
+        assert!(
+            gpu.control_command(CMD_RESOURCE_CREATE_2D, &mut memory, &create)
+                .is_success()
+        );
+        gpu.fail_graphics_session().unwrap();
+        put_u32(&mut create, 24, 8);
+        let result = gpu.control_command(CMD_RESOURCE_CREATE_2D, &mut memory, &create);
+        assert!(matches!(result, CommandResponse::Header(RESP_ERR_UNSPEC)));
+        assert_eq!(gpu.resources.len(), 1);
+        assert!(gpu.resources.contains_key(&7));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn graphics_loss_cancels_responses_but_retains_pending_source_reads() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let source = pending_presenter(&mut gpu);
+        gpu.pending_renderer_completions
+            .push_back(pending(7, 1, 90));
+        gpu.fail_graphics_session().unwrap();
+        gpu.fail_graphics_session().unwrap();
+        assert!(gpu.pending_presenter_completions.is_empty());
+        assert!(gpu.pending_renderer_completions.is_empty());
+        assert_eq!(gpu.cancelled_source_reads.len(), 1);
+        assert_eq!(source.result(), None);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(gpu.cancelled_source_reads.len(), 1);
+        source.finish(false);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.cancelled_source_reads.is_empty());
+        assert!(memory.0.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn guest_device_reset_cannot_revive_a_failed_graphics_session() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        gpu.fail_graphics_session().unwrap();
+        gpu.reset(&mut memory).unwrap();
+        let result = gpu.control_command(
+            CMD_GET_DISPLAY_INFO,
+            &mut memory,
+            &request(CMD_GET_DISPLAY_INFO, 24),
+        );
+        assert!(matches!(result, CommandResponse::Header(RESP_ERR_UNSPEC)));
+    }
+
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn pending_presenter(gpu: &mut GpuDevice) -> SourceReadCompletion {
         let queue = gpu.transport.queue_mut(CONTROL_QUEUE).unwrap();
@@ -4607,7 +4684,6 @@ mod tests {
         request
     }
 
-    #[cfg(all(target_os = "macos", feature = "venus"))]
     fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
         bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }

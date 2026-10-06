@@ -1,10 +1,26 @@
 """Profiling controls through the existing host input path, window-only capture."""
 from __future__ import annotations
 import ctypes
+import json
 from pathlib import Path
 import subprocess
 import time
 from validation_interaction import MacOSInteractionBackend, KEY_CODES
+
+
+class NoWindowCapture:
+    """Explicit nonvisual diagnostic; never manufactures a capture or input."""
+
+    allow_capture_focus = False
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+        directory.mkdir(parents=True, exist_ok=True)
+
+    def capture(self, name: str) -> None:
+        with (self.directory / 'skipped-window-captures.jsonl').open('a') as stream:
+            stream.write(json.dumps(dict(name=name, captured=False,
+                                         reason='explicit background nonvisual diagnostic')) + '\n')
 
 
 def backend(pid: int, directory: Path) -> MacOSInteractionBackend:

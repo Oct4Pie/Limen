@@ -1269,6 +1269,9 @@ impl VirglRenderer {
     }
 
     pub(crate) fn check_worker_health(&self) -> Result<()> {
+        if let Some(directory) = std::env::var_os("ASTERION_RENDERER_DEVICE_LOSS_DIR") {
+            check_diagnostic_device_loss(std::path::Path::new(&directory))?;
+        }
         // SAFETY: The native renderer instance remains initialized for the
         // lifetime of this wrapper. The probe only checks the proxy socket;
         // it does not submit work or mutate renderer state.
@@ -1277,6 +1280,29 @@ impl VirglRenderer {
         }
         Ok(())
     }
+}
+
+fn check_diagnostic_device_loss(directory: &std::path::Path) -> Result<()> {
+    for entry in std::fs::read_dir(directory).context("device-loss diagnostic directory")? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_none_or(|extension| extension != "lost")
+            || path
+                .file_stem()
+                .and_then(|pid| pid.to_str())
+                .and_then(|pid| pid.parse::<u32>().ok())
+                .is_none()
+            || !entry.file_type()?.is_file()
+        {
+            continue;
+        }
+        if entry.metadata()?.len() > 1024 {
+            bail!("invalid device-loss diagnostic report");
+        }
+        let report = std::fs::read_to_string(&path)?;
+        bail!("renderer device-loss diagnostic: {}", report.trim());
+    }
+    Ok(())
 }
 
 impl Drop for MetalScanoutHandle {
@@ -1503,6 +1529,28 @@ pub(super) fn host_smoke() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_requests_do_not_report_device_loss() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("12.request"), "submit").unwrap();
+        std::fs::write(directory.path().join("notes.lost"), "unrelated").unwrap();
+        check_diagnostic_device_loss(directory.path()).unwrap();
+    }
+
+    #[test]
+    fn diagnostic_loss_keeps_the_worker_and_original_error_in_the_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("12.lost"),
+            "VK_ERROR_DEVICE_LOST pid=12 point=submit\n",
+        )
+        .unwrap();
+        let error = check_diagnostic_device_loss(directory.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("VK_ERROR_DEVICE_LOST pid=12 point=submit"));
+    }
 
     #[test]
     fn fence_callbacks_wake_after_recording_completion() {

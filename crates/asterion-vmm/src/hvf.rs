@@ -1524,6 +1524,7 @@ fn run_vcpus(
                                     format!("host presentation event processing failed: {error:#}");
                                 if shutdown.request_graphics_failure(error.clone(), Instant::now())
                                 {
+                                    gpu.fail_graphics_session()?;
                                     eprintln!(
                                         "graphics session failed; requesting controlled guest shutdown: {error}"
                                     );
@@ -1539,6 +1540,7 @@ fn run_vcpus(
                         }
                         let error = format!("{error:#}");
                         if shutdown.request_graphics_failure(error.clone(), Instant::now()) {
+                            gpu.fail_graphics_session()?;
                             eprintln!(
                                 "accelerated graphics session failed; requesting controlled guest shutdown: {error}"
                             );
@@ -1556,7 +1558,9 @@ fn run_vcpus(
                         eprintln!(
                             "graphics session failed; requesting controlled guest shutdown: {error}"
                         );
-                        shutdown.request_graphics_failure(error, Instant::now());
+                        if shutdown.request_graphics_failure(error, Instant::now()) {
+                            gpu.fail_graphics_session()?;
+                        }
                     }
                 }
                 if let Some(error) = shutdown.escalation_error(Instant::now()) {
