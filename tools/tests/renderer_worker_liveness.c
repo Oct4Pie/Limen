@@ -49,12 +49,14 @@ int main(int argc, char **argv) {
     if (create_context(2, survivor, sizeof(survivor) - 1)) return 4;
     if (capset == 3 && (check_ring(1, 101) || check_ring(2, 102))) return 12;
     if (!virgl_renderer_is_render_server_alive()) return 5;
+    if (!virgl_renderer_is_context_alive(1) || !virgl_renderer_is_context_alive(2)) return 14;
 
     puts("READY");
     fflush(stdout);
     if (getchar() == EOF) return 6;
 
     if (!virgl_renderer_is_render_server_alive()) return 7;
+    if (virgl_renderer_is_context_alive(1) || !virgl_renderer_is_context_alive(2)) return 15;
 
     /* The dead context must fail through its own command path instead of
      * poisoning the render-server control connection. */
@@ -65,6 +67,7 @@ int main(int argc, char **argv) {
     /* Prove the server can still create another independent context after the
      * failure, while the pre-existing survivor worker remains owned by it. */
     if (create_context(3, replacement, sizeof(replacement) - 1)) return 10;
+    if (!virgl_renderer_is_context_alive(3)) return 16;
     if (capset == 3 && (check_ring(2, 103) || check_ring(3, 104))) return 13;
     puts("ISOLATED");
     fflush(stdout);
@@ -73,6 +76,7 @@ int main(int argc, char **argv) {
     virgl_renderer_context_destroy(1);
     virgl_renderer_context_destroy(2);
     virgl_renderer_context_destroy(3);
+    if (virgl_renderer_is_context_alive(2) || !virgl_renderer_is_render_server_alive()) return 17;
     virgl_renderer_cleanup(&cookie);
     puts("DONE");
     return 0;

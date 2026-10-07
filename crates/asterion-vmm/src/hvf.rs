@@ -84,7 +84,10 @@ const PSTATE_EL1H_DAIF_MASKED: u64 = 0x3c5;
 const ESR_EC_HVC_AARCH64: u64 = 0x16;
 const CONTROL_READY_MARKER: &[u8] = b"ASTERION_CONTROL_READY";
 const INPUT_READY_MARKER: &[u8] = b"ASTERION_INPUT_READY";
-const SHUTDOWN_ESCALATION_TIMEOUT: Duration = Duration::from_secs(15);
+// The guest bounds Wine server termination separately (up to 14 seconds)
+// before display teardown, sync and poweroff. Leave time for those steps,
+// including when a dead renderer has stalled Wine during game shutdown.
+const SHUTDOWN_ESCALATION_TIMEOUT: Duration = Duration::from_secs(60);
 const COORDINATOR_WAKE_INTERVAL: Duration = Duration::from_millis(8);
 const GPU_PENDING_WORK_WAKE_MIN: Duration = Duration::from_micros(100);
 const GPU_PENDING_WORK_WAKE_MAX: Duration = Duration::from_millis(2);

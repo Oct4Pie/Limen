@@ -884,6 +884,9 @@ impl GpuDevice {
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if let Some(graphics) = self.graphics.as_ref() {
             graphics.renderer.check_worker_health()?;
+            for context_id in &graphics.contexts {
+                graphics.renderer.check_context_health(*context_id)?;
+            }
         }
         Ok(())
     }
@@ -1070,15 +1073,11 @@ impl GpuDevice {
         Ok(())
     }
 
-    /// Stop publishing frames before controlled shutdown. Cancelling a guest
-    /// response never cancels the GPU read or releases its retained backing.
+    /// Stop publishing frames before controlled shutdown. Retain descriptors
+    /// so queue service can return failures and unblock guest teardown. Source
+    /// reads still hold backing until their actual completion.
     pub(crate) fn fail_graphics_session(&mut self) -> Result<()> {
         self.graphics_failed = true;
-        #[cfg(all(target_os = "macos", feature = "venus"))]
-        {
-            self.cancel_presenter_response();
-            self.pending_renderer_completions.clear();
-        }
         self.frame_sink.clear_cursor()?;
         self.frame_sink.clear()
     }
@@ -1333,6 +1332,10 @@ impl GpuDevice {
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn control_command_blocked(&self, request: &[u8]) -> bool {
+        if self.graphics_failed {
+            // Failed commands only return an error; they cannot mutate backing.
+            return false;
+        }
         let dependencies = self.command_dependencies(request);
         let writes_resource = !dependencies.read_only;
         if self
@@ -2642,11 +2645,12 @@ impl GpuDevice {
                     Self::release_source_mapping(&pending.read, memory)?;
                     self.pending_presenter_completions.remove(&resource);
                 }
-                let success = pending
-                    .read
-                    .completion
-                    .result()
-                    .expect("observed source read");
+                let success = !self.graphics_failed
+                    && pending
+                        .read
+                        .completion
+                        .result()
+                        .expect("observed source read");
                 let response = if success {
                     &pending.response
                 } else {
@@ -2726,24 +2730,27 @@ impl GpuDevice {
         if pending.retirement.policy() != expected_policy {
             bail!("renderer completion carries a mismatched fence retirement policy");
         }
-        let graphics = self
-            .graphics
-            .as_ref()
-            .context("accelerated renderer disappeared with a pending fence")?;
-
-        let mut response_failed = match pending.retirement.poll(&graphics.renderer) {
-            Ok(status) if status.permits_new_presentation() => false,
-            Ok(FenceRetirementStatus::Pending) => return Ok(false),
-            Ok(FenceRetirementStatus::TimedOut) => {
-                eprintln!("virtio-gpu renderer fence timed out; returning an error response");
-                true
-            }
-            Ok(FenceRetirementStatus::Complete) => {
-                unreachable!("completed renderer fences permit presentation")
-            }
-            Err(error) => {
-                eprintln!("virtio-gpu renderer fence retirement failed: {error:#}");
-                true
+        let mut response_failed = if self.graphics_failed {
+            true
+        } else {
+            let graphics = self
+                .graphics
+                .as_ref()
+                .context("accelerated renderer disappeared with a pending fence")?;
+            match pending.retirement.poll(&graphics.renderer) {
+                Ok(status) if status.permits_new_presentation() => false,
+                Ok(FenceRetirementStatus::Pending) => return Ok(false),
+                Ok(FenceRetirementStatus::TimedOut) => {
+                    eprintln!("virtio-gpu renderer fence timed out; returning an error response");
+                    true
+                }
+                Ok(FenceRetirementStatus::Complete) => {
+                    unreachable!("completed renderer fences permit presentation")
+                }
+                Err(error) => {
+                    eprintln!("virtio-gpu renderer fence retirement failed: {error:#}");
+                    true
+                }
             }
         };
 
@@ -3947,24 +3954,34 @@ mod tests {
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     #[test]
-    fn graphics_loss_cancels_responses_but_retains_pending_source_reads() {
+    fn graphics_loss_returns_errors_without_releasing_pending_source_reads() {
         let mut gpu = GpuDevice::new();
         let mut memory = TestMemory::new();
         let source = pending_presenter(&mut gpu);
-        gpu.pending_renderer_completions
-            .push_back(pending(7, 1, 90));
+        let mut renderer = pending(7, 1, 90);
+        renderer.head = 4;
+        renderer.writable.push(Descriptor {
+            address: MEMORY_BASE + 64,
+            length: 24,
+            writable: true,
+        });
+        gpu.pending_renderer_completions.push_back(renderer);
         gpu.fail_graphics_session().unwrap();
         gpu.fail_graphics_session().unwrap();
-        assert!(gpu.pending_presenter_completions.is_empty());
-        assert!(gpu.pending_renderer_completions.is_empty());
-        assert_eq!(gpu.cancelled_source_reads.len(), 1);
-        assert_eq!(source.result(), None);
-        gpu.service_presenter_completion(&mut memory).unwrap();
-        assert_eq!(gpu.cancelled_source_reads.len(), 1);
-        source.finish(false);
-        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(gpu.pending_presenter_completions.len(), 1);
+        assert_eq!(gpu.pending_renderer_completions.len(), 1);
         assert!(gpu.cancelled_source_reads.is_empty());
-        assert!(memory.0.iter().all(|byte| *byte == 0));
+        assert_eq!(source.result(), None);
+        gpu.service_renderer_completions(&mut memory).unwrap();
+        assert!(gpu.pending_renderer_completions.is_empty());
+        assert_eq!(get_u32(&memory.0, 64), Some(RESP_ERR_UNSPEC));
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(gpu.pending_presenter_completions.len(), 1);
+        assert_eq!(get_u32(&memory.0, 0), Some(0));
+        source.finish(true);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.pending_presenter_completions.is_empty());
+        assert_eq!(get_u32(&memory.0, 0), Some(RESP_ERR_UNSPEC));
     }
 
     #[test]
@@ -3979,6 +3996,32 @@ mod tests {
             &request(CMD_GET_DISPLAY_INFO, 24),
         );
         assert!(matches!(result, CommandResponse::Header(RESP_ERR_UNSPEC)));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn graphics_failure_unblocks_held_mutations_as_errors() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        let mut unref = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut unref, 24, 11);
+        assert!(gpu.control_command_blocked(&unref));
+        gpu.blocked_control_chains.push_back(BlockedControlChain {
+            chain: DescriptorChain {
+                head: 6,
+                descriptors: Vec::new(),
+            },
+            request: unref.clone(),
+        });
+        gpu.fail_graphics_session().unwrap();
+        assert_eq!(gpu.take_ready_control_chain().unwrap().head, 6);
+        assert!(matches!(
+            gpu.control_command(CMD_RESOURCE_UNREF, &mut memory, &unref),
+            CommandResponse::Header(RESP_ERR_UNSPEC)
+        ));
+        assert_eq!(completion.result(), None);
+        assert_eq!(gpu.pending_presenter_completions.len(), 1);
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]

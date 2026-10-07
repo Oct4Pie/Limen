@@ -18,6 +18,8 @@ instance_patch="$project_dir/patches/virglrenderer-cgl/0003-core-instance-id.pat
 instance_patch_sha256=e9b8a6b235e6ba0ebb30761d1048e4da633c832e8ddd00a2b2777ce755a50088
 tess_patch="$project_dir/patches/virglrenderer-cgl/0004-tessellation-limits-without-atomics.patch"
 tess_patch_sha256=996ab17fc194cba5f37a4940aa5b907babcfd9f800fa0494fe2c20612f0cd529
+context_health_patch="$project_dir/patches/virglrenderer/0020-context-worker-health.patch"
+context_health_patch_sha256=38eefcf12332420a322b076be784f81d4e3edb621ffad7193ffec813bb17a10d
 test "$(uname -m)" = arm64 || { echo 'CGL host requires native ARM64' >&2; exit 1; }
 test "$(xcrun --show-sdk-version)" = 27.0 || { echo 'CGL host requires SDK 27.0' >&2; exit 1; }
 test "$("$meson" --version)" = 1.12.0 || exit 1
@@ -25,6 +27,7 @@ test "$(shasum -a 256 "$patch" | awk '{print $1}')" = "$patch_sha256" || exit 1
 test "$(shasum -a 256 "$clip_patch" | awk '{print $1}')" = "$clip_patch_sha256" || exit 1
 test "$(shasum -a 256 "$instance_patch" | awk '{print $1}')" = "$instance_patch_sha256" || exit 1
 test "$(shasum -a 256 "$tess_patch" | awk '{print $1}')" = "$tess_patch_sha256" || exit 1
+test "$(shasum -a 256 "$context_health_patch" | awk '{print $1}')" = "$context_health_patch_sha256" || exit 1
 mkdir -p "$output_dir" "$epoxy_output" "$project_dir/build/build" "$project_dir/build/upstream"
 mkdir "$build_dir.lock" 2>/dev/null || { echo 'CGL host build already active' >&2; exit 1; }
 trap 'rmdir "$build_dir.lock"' EXIT HUP INT TERM
@@ -65,6 +68,12 @@ if ! git -C "$source_dir" apply --reverse --check "$instance_patch" 2>/dev/null;
 fi
 if ! git -C "$source_dir" apply --reverse --check "$tess_patch" 2>/dev/null; then
     git -C "$source_dir" apply "$tess_patch"
+fi
+# Existing CGL checkouts already have the CGL patch, so their initial
+# prerequisite loop doesn't run when a new private renderer API is added.
+if ! git -C "$source_dir" apply --reverse --check "$context_health_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --check "$context_health_patch"
+    git -C "$source_dir" apply "$context_health_patch"
 fi
 git -C "$source_dir" add -N src/vrend/vrend_cgl.h src/vrend/vrend_cgl.m
 inputs="$output_dir/inputs.next"

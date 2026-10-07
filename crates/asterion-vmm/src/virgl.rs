@@ -636,6 +636,7 @@ unsafe extern "C" {
     fn virgl_renderer_poll();
     fn virgl_renderer_reset();
     fn virgl_renderer_is_render_server_alive() -> bool;
+    fn virgl_renderer_is_context_alive(context_id: u32) -> bool;
     fn virgl_renderer_create_handle_for_scanout(
         resource_id: u32,
         width: u32,
@@ -1277,6 +1278,15 @@ impl VirglRenderer {
         // it does not submit work or mutate renderer state.
         if !unsafe { virgl_renderer_is_render_server_alive() } {
             bail!("virglrenderer process render server disconnected after a worker failure");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_context_health(&self, context_id: u32) -> Result<()> {
+        // SAFETY: The caller owns this live context. The native query only
+        // polls/peeks its socket; it neither consumes commands nor submits work.
+        if !unsafe { virgl_renderer_is_context_alive(context_id) } {
+            bail!("renderer worker disconnected for context {context_id}");
         }
         Ok(())
     }
