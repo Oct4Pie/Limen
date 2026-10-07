@@ -25,6 +25,44 @@ from validation_interaction import (  # noqa: E402
 )
 
 
+class CaptureOnlyTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = MacOSInteractionBackend.__new__(MacOSInteractionBackend)
+        self.backend.capture_only = True
+
+    def test_capture_only_backend_refuses_focus_before_calling_appkit(self):
+        with self.assertRaisesRegex(InteractionExecutionError, 'capture-only'):
+            self.backend.focus_window()
+
+    def test_capture_only_backend_refuses_key_down_and_key_up(self):
+        for pressed in (True, False):
+            with self.subTest(pressed=pressed):
+                with self.assertRaisesRegex(InteractionExecutionError, 'capture-only'):
+                    self.backend.key_event('a', pressed)
+
+    def test_capture_only_backend_refuses_unicode_input(self):
+        with self.assertRaisesRegex(InteractionExecutionError, 'capture-only'):
+            self.backend.text_input('probe')
+
+    def test_capture_only_backend_refuses_mouse_event_creation(self):
+        with self.assertRaisesRegex(InteractionExecutionError, 'capture-only'):
+            self.backend._post_mouse(1, (10, 10), 0)
+
+    def test_capture_only_uses_logged_window_metadata_without_accessibility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.backend.capture_dir = Path(directory)
+            self.backend.checkpoints = {}
+            self.backend._native_window_info = mock.Mock(return_value={'window_number': 42})
+            self.backend._window = mock.Mock(side_effect=AssertionError('AX must not run'))
+            self.backend._capture_exact_window = lambda path: path.write_bytes(b'window pixels')
+
+            path, digest = self.backend.capture('background')
+
+            self.assertEqual(path.read_bytes(), b'window pixels')
+            self.assertEqual(len(digest), 64)
+            self.backend._window.assert_not_called()
+
+
 class MockBackend:
     def __init__(self, *, window=True, transition_after_key=False):
         self.window = window

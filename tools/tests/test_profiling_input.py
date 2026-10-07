@@ -37,6 +37,24 @@ class OwnedWindowResolutionTests(unittest.TestCase):
 
 
 class NonvisualDiagnosticTests(unittest.TestCase):
+    def test_background_capture_uses_the_host_log_without_ax_or_swift_queries(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            host_log = directory / 'host.log'
+            with mock.patch.object(profiling_input, 'MacOSInteractionBackend') as native:
+                with mock.patch.object(profiling_input.subprocess, 'check_output') as query:
+                    controls = profiling_input.backend(42, directory, capture_only=True,
+                                                       host_log=host_log)
+
+            native.assert_called_once_with(42, directory, host_log, capture_only=True)
+            query.assert_not_called()
+            self.assertFalse(controls.allow_capture_focus)
+
+    def test_background_capture_refuses_a_missing_window_identity_log(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(ValueError, 'window identity log'):
+                profiling_input.backend(42, Path(temporary), capture_only=True)
+
     def test_skipped_capture_records_the_missing_visual_evidence(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

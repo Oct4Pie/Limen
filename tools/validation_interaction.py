@@ -554,8 +554,10 @@ class MacOSInteractionBackend:
     _OTHER_DOWN, _OTHER_UP = 25, 26
     _LEFT_BUTTON, _RIGHT_BUTTON, _CENTER_BUTTON = 0, 1, 2
 
-    def __init__(self, pid: int, capture_dir: Path, host_log: Path | None = None):
+    def __init__(self, pid: int, capture_dir: Path, host_log: Path | None = None,
+                 *, capture_only: bool = False):
         self.pid = pid
+        self.capture_only = capture_only
         self.capture_dir = capture_dir.resolve()
         self.host_log = host_log.resolve() if host_log is not None else None
         self.capture_dir.mkdir(parents=True, exist_ok=True)
@@ -607,7 +609,7 @@ class MacOSInteractionBackend:
         self.cf.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
         self.cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         self.cf.CFDictionaryGetValue.restype = ctypes.c_void_p
-        if hasattr(self.cg, "CGPreflightPostEventAccess"):
+        if not capture_only and hasattr(self.cg, "CGPreflightPostEventAccess"):
             self.cg.CGPreflightPostEventAccess.argtypes = []
             self.cg.CGPreflightPostEventAccess.restype = ctypes.c_bool
             if not self.cg.CGPreflightPostEventAccess():
@@ -834,7 +836,12 @@ end tell'''
             time.sleep(0.05)
         return False
 
+    def _require_input_enabled(self) -> None:
+        if getattr(self, 'capture_only', False):
+            raise InteractionExecutionError('capture-only diagnostic cannot focus or post input')
+
     def focus_window(self) -> None:
+        self._require_input_enabled()
         try:
             self._require_frontmost()
             return
@@ -921,6 +928,7 @@ end tell''')
         return x, y
 
     def _post_mouse(self, event_type: int, point: tuple[float, float], button: int) -> None:
+        self._require_input_enabled()
         event = self.cg.CGEventCreateMouseEvent(None, event_type, _CGPoint(*point), button)
         if not event:
             raise InteractionExecutionError("CGEventCreateMouseEvent returned null")
@@ -1049,6 +1057,7 @@ end tell''')
             time.sleep(min(0.05, timeout - elapsed))
 
     def key_event(self, key: str, pressed: bool) -> None:
+        self._require_input_enabled()
         if pressed:
             self.focus_window()
         self._require_frontmost()
@@ -1074,6 +1083,7 @@ end tell''')
             self.cf.CFRelease(source)
 
     def text_input(self, text: str) -> None:
+        self._require_input_enabled()
         self._require_frontmost()
         encoded = text.encode("utf-16-le")
         units = (ctypes.c_uint16 * (len(encoded) // 2)).from_buffer_copy(encoded)
@@ -1088,7 +1098,9 @@ end tell''')
                 self.cf.CFRelease(event)
 
     def capture(self, checkpoint: str) -> tuple[Path, str]:
-        if self._window() is None:
+        mapped = (self._native_window_info() if getattr(self, 'capture_only', False)
+                  else self._window())
+        if mapped is None:
             raise InteractionExecutionError("cannot capture an unmapped Limen window")
         output = self.capture_dir / f"{checkpoint}.png"
         self._capture_exact_window(output)

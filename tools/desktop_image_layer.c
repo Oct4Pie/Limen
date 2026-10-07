@@ -171,6 +171,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_image(VkDevice h, const VkImageCrea
             ((PFN_vkGetImageSubresourceLayout)d.gdpa(h,"vkGetImageSubresourceLayout"))(h,*out,&sub,&layout);
             fprintf(stderr," stride=%" PRIu64 " offset=%" PRIu64,layout.rowPitch,layout.offset);
         }
+        if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
+            VkImageSubresource sub = {VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, 0, 0};
+            VkSubresourceLayout layout;
+            ((PFN_vkGetImageSubresourceLayout)d.gdpa(h,"vkGetImageSubresourceLayout"))(h,*out,&sub,&layout);
+            fprintf(stderr," queried_plane0_stride=%" PRIu64 " queried_plane0_offset=%" PRIu64,
+                    layout.rowPitch, layout.offset);
+        }
     }
     fputc('\n',stderr); funlockfile(stderr);
     return r;

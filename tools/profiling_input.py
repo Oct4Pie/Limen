@@ -33,8 +33,17 @@ def owned_window_at_bounds(windows: list[dict], pid: int, bounds: list[int]) -> 
     return matches[0]
 
 
-def backend(pid: int, directory: Path) -> MacOSInteractionBackend:
+def backend(pid: int, directory: Path, *, capture_only: bool = False,
+            host_log: Path | None = None) -> MacOSInteractionBackend:
     directory.mkdir(parents=True, exist_ok=True)
+    if capture_only:
+        if host_log is None:
+            raise ValueError('background capture requires the VMM window identity log')
+        # The VMM logs its own NSWindow ID. Capture-only diagnostics need no
+        # AX lookup, no application activation, and no synthetic-input access.
+        result = MacOSInteractionBackend(pid, directory, host_log, capture_only=True)
+        result.allow_capture_focus = False
+        return result
     query = '''import CoreGraphics
 for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String:Any]] {
  if w[kCGWindowOwnerPID as String] as? Int == %d,
@@ -78,7 +87,7 @@ print(String(data: try! JSONSerialization.data(withJSONObject: owned), encoding:
         }, indent=2) + '\n')
     identity = directory / "window.txt"
     identity.write_text("target_window=" + window + "\n")
-    return MacOSInteractionBackend(pid, directory, identity)
+    return MacOSInteractionBackend(pid, directory, identity, capture_only=capture_only)
 
 
 def key(b: MacOSInteractionBackend, name: str) -> None:
