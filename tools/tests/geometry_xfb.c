@@ -65,6 +65,8 @@ int main(int argc, char **argv) {
     int separate_counters = 0;
     int capacity = 0;
     int indirect_byte_count = 0;
+    int geometry_indirect = 0, geometry_indexed_indirect = 0;
+    int dynamic_stride = 0;
     const char *cache_save = NULL;
     const char *cache_load = NULL;
     for (int argument = 4; argument < argc; ++argument) {
@@ -82,6 +84,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[argument], "--capacity")) {
             counter = 1;
             capacity = 1;
+        }
+        else if (!strcmp(argv[argument], "--dynamic-stride")) dynamic_stride = 1;
+        else if (!strcmp(argv[argument], "--geometry-indirect")) geometry_indirect = 1;
+        else if (!strcmp(argv[argument], "--geometry-indexed-indirect")) {
+            geometry_indirect = 1;
+            geometry_indexed_indirect = 1;
         }
         else if (!strcmp(argv[argument], "--indirect-byte-count")) {
             draw = 1;
@@ -108,6 +116,9 @@ int main(int argc, char **argv) {
     if (!count) return 2;
     VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT };
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extended_dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT };
+    if (dynamic_stride) xfb.pNext = &extended_dynamic;
     VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR, .pNext = &xfb };
     VkPhysicalDeviceVulkan12Features v12 = {
@@ -116,6 +127,7 @@ int main(int argc, char **argv) {
         .pNext = &v12 };
     vkGetPhysicalDeviceFeatures2(physical, &features);
     if (!features.features.geometryShader || !xfb.transformFeedback || !maintenance5.maintenance5) return 2;
+    if (dynamic_stride && !extended_dynamic.extendedDynamicState) return 2;
     VkPhysicalDeviceTransformFeedbackPropertiesEXT xfb_properties = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT };
     VkPhysicalDeviceProperties2 properties = {
@@ -128,10 +140,12 @@ int main(int argc, char **argv) {
     VkDeviceQueueCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &priority };
     const char *exts[] = { "VK_KHR_portability_subset", VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
-        VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME };
+        VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME,
+        VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME };
     VkDeviceCreateInfo di = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = &features, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi,
-        .enabledExtensionCount = (cache_save || cache_load) ? 4 : 3, .ppEnabledExtensionNames = exts };
+        .enabledExtensionCount = dynamic_stride ? 5 : (cache_save || cache_load) ? 4 : 3,
+        .ppEnabledExtensionNames = exts };
     VkDevice device;
     CHECK(vkCreateDevice(physical, &di, NULL, &device));
     VkQueue queue;
@@ -179,6 +193,14 @@ int main(int argc, char **argv) {
         .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
         .layout = layout, .renderPass = pass };
     VkPipeline pipeline;
+    VkDynamicState dynamic = VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT;
+    VkPipelineDynamicStateCreateInfo dynamic_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = 1, .pDynamicStates = &dynamic };
+    if (dynamic_stride) {
+        bindings[0].stride = 0;
+        pi.pDynamicState = &dynamic_info;
+    }
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
     VkPipelineCacheCreateInfo cache_info = { .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
     void *cache_bytes = NULL;
@@ -319,6 +341,22 @@ int main(int argc, char **argv) {
             memcpy(src, expected, sizeof(expected));
         }
         memset(dst, 0xcd, 4096);
+        VkBuffer argument_buffer = VK_NULL_HANDLE, index_buffer = VK_NULL_HANDLE;
+        VkDeviceMemory argument_memory = VK_NULL_HANDLE, index_memory = VK_NULL_HANDLE;
+        if (geometry_indirect) {
+            buffer(physical, device, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT, &argument_buffer, &argument_memory);
+            /* Leave five wrong vertices before the real input: firstVertex or
+             * signed baseVertex must actually reach the vertex shader. */
+            memmove(src + 30, src, sizeof(expected));
+            memset(src, 0, 30 * sizeof(float));
+            if (geometry_indexed_indirect) {
+                uint32_t *indices = buffer(physical, device, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                    &index_buffer, &index_memory);
+                indices[0] = 99; indices[1] = 99;
+                indices[2] = 7; indices[3] = 8; indices[4] = 9;
+            }
+        }
         VkDeviceSize counter_begin_offset = separate_counters ? 16 : 0;
         VkDeviceSize counter_end_offset = separate_counters ? 32 : 0;
         if (counter) counter_dst[counter_begin_offset / sizeof(uint32_t)] = 24;
@@ -337,12 +375,36 @@ int main(int argc, char **argv) {
         CHECK(vkAllocateCommandBuffers(device, &cai, &cmd));
         VkCommandBufferBeginInfo cbi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
         CHECK(vkBeginCommandBuffer(cmd, &cbi));
+        if (geometry_indirect) {
+            /* Two padded records, empty then real. Update is executed on the
+             * GPU; CPU contents of argument_memory deliberately stay unused. */
+            uint32_t arguments[16] = {0};
+            arguments[8] = 3; arguments[9] = 1;
+            arguments[10] = geometry_indexed_indirect ? 2 : 5;
+            arguments[11] = geometry_indexed_indirect ? (uint32_t)-2 : 3;
+            if (geometry_indexed_indirect) arguments[12] = 3;
+            vkCmdUpdateBuffer(cmd, argument_buffer, 16, sizeof(arguments), arguments);
+            VkBufferMemoryBarrier ready = { .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .buffer = argument_buffer, .offset = 0, .size = VK_WHOLE_SIZE };
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 0, NULL, 1, &ready, 0, NULL);
+        }
         VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
             .renderPass = pass, .framebuffer = framebuffer, .renderArea = scissor };
         vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         VkDeviceSize offset = 0, size = capacity ? 48 : 4096;
-        if (separate_inputs) {
+        if (dynamic_stride) {
+            PFN_vkCmdBindVertexBuffers2EXT bind2 = (PFN_vkCmdBindVertexBuffers2EXT)
+                vkGetDeviceProcAddr(device, "vkCmdBindVertexBuffers2EXT");
+            if (!bind2 || separate_inputs) return 2;
+            VkDeviceSize vertex_size = 4096, stride = 24;
+            bind2(cmd, 0, 1, &input, &offset, &vertex_size, &stride);
+        } else if (separate_inputs) {
             VkBuffer inputs[] = { input, normal_input };
             VkDeviceSize input_offsets[] = { 0, 0 };
             vkCmdBindVertexBuffers(cmd, 0, 2, inputs, input_offsets);
@@ -363,7 +425,14 @@ int main(int argc, char **argv) {
         bind_xfb(cmd, 0, 1, &output, &offset, &size);
         begin_xfb(cmd, 0, counter ? 1 : 0, counter ? &counter_buffer : NULL,
             counter ? &counter_begin_offset : NULL);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
+        if (geometry_indexed_indirect) {
+            vkCmdBindIndexBuffer(cmd, index_buffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexedIndirect(cmd, argument_buffer, 16, 2, 32);
+        } else if (geometry_indirect) {
+            vkCmdDrawIndirect(cmd, argument_buffer, 16, 2, 32);
+        } else {
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+        }
         VkBuffer *end_counter = separate_counters ? &counter_end_buffer : &counter_buffer;
         end_xfb(cmd, 0, counter ? 1 : 0, counter ? end_counter : NULL,
             counter ? &counter_end_offset : NULL);
@@ -449,6 +518,14 @@ int main(int argc, char **argv) {
             : (separate_counters ? "point transform-feedback separate counters passed"
                 : counter ? "point transform-feedback counter resume passed" : "point transform-feedback primitive order passed"));
         vkDestroyCommandPool(device, pool, NULL);
+        if (geometry_indirect) {
+            vkDestroyBuffer(device, argument_buffer, NULL);
+            vkFreeMemory(device, argument_memory, NULL);
+        }
+        if (geometry_indexed_indirect) {
+            vkDestroyBuffer(device, index_buffer, NULL);
+            vkFreeMemory(device, index_memory, NULL);
+        }
         vkDestroyFramebuffer(device, framebuffer, NULL);
         vkDestroyBuffer(device, input, NULL); vkDestroyBuffer(device, output, NULL);
         vkFreeMemory(device, input_mem, NULL); vkFreeMemory(device, output_mem, NULL);

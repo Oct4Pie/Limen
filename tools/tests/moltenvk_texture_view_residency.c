@@ -125,10 +125,12 @@ int main(int argc, char **argv) {
     int nonindexed_large = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-large") == 0;
     int nonindexed_multi = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-multi") == 0;
     int nonindexed_direct = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-direct") == 0;
-    int nonindexed = nonindexed_direct || nonindexed_large || nonindexed_multi ||
+    int geometry_indexed = argc == 5 && strcmp(argv[3], "--geometry-indexed-indirect") == 0;
+    int geometry_raster = geometry_indexed || (argc == 5 && strcmp(argv[3], "--geometry-indirect") == 0);
+    int nonindexed = (geometry_raster && !geometry_indexed) || nonindexed_direct || nonindexed_large || nonindexed_multi ||
         (argc == 4 && strcmp(argv[3], "--adjacency-nonindexed") == 0);
     int multi_draw = nonindexed_multi || (argc == 4 && strcmp(argv[3], "--adjacency-indirect-multi-draw") == 0);
-    int adjacency_indirect = nonindexed || restart || negative_base || multi_draw ||
+    int adjacency_indirect = geometry_raster || nonindexed || restart || negative_base || multi_draw ||
         (argc == 4 && strcmp(argv[3], "--adjacency-indirect") == 0);
     if (argc != 3 && !adjacency_indirect) {
         fprintf(stderr, "usage: %s vertex.spv fragment.spv [--adjacency-indirect]\n", argv[0]);
@@ -309,18 +311,22 @@ int main(int argc, char **argv) {
 
     VkShaderModule vertex = shader_module(device, argv[1]);
     VkShaderModule fragment = shader_module(device, argv[2]);
+    VkShaderModule geometry = geometry_raster ? shader_module(device, argv[4]) : VK_NULL_HANDLE;
     VkPipelineShaderStageCreateInfo stages[] = {
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
           .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main" },
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
           .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main" },
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+          .stage = VK_SHADER_STAGE_GEOMETRY_BIT, .module = geometry, .pName = "main" },
     };
     VkPipelineVertexInputStateCreateInfo vertex_input = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
     };
     VkPipelineInputAssemblyStateCreateInfo input_assembly = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = restart ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY :
+        .topology = geometry_raster ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST :
+            restart ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY :
             adjacency_indirect ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
         .primitiveRestartEnable = restart,
     };
@@ -353,7 +359,7 @@ int main(int argc, char **argv) {
     };
     VkGraphicsPipelineCreateInfo pipeline_info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-        .stageCount = 2,
+        .stageCount = geometry_raster ? 3 : 2,
         .pStages = stages,
         .pVertexInputState = &vertex_input,
         .pInputAssemblyState = &input_assembly,
@@ -450,7 +456,7 @@ int main(int argc, char **argv) {
     if (adjacency_indirect) {
         // The destination arguments/indices are produced on the GPU. The
         // driver must not inspect their pre-submission CPU contents.
-        VkDrawIndexedIndirectCommand draw = {restart ? 10u : 6u, 1, 2, negative_base ? -5 : 5, 0};
+        VkDrawIndexedIndirectCommand draw = {geometry_raster ? 3u : restart ? 10u : 6u, 1, 2, negative_base ? -5 : 5, 0};
         const uint32_t indices[] = {99, 99, negative_base ? 10u : 0u, 33,
             negative_base ? 11u : 1u, 33, negative_base ? 12u : 2u, 33};
         const uint32_t restarted_indices[] = {99, 99, 33, 33, 33, UINT32_MAX, 0, 33, 1, 33, 2, 33};
@@ -462,8 +468,12 @@ int main(int argc, char **argv) {
         }
         vkCmdUpdateBuffer(command_buffer, draw_data, 64,
             restart ? sizeof(restarted_indices) : sizeof(indices), restart ? restarted_indices : indices);
+        if (geometry_indexed) {
+            const uint32_t triangle_indices[] = {99, 99, 0, 1, 2};
+            vkCmdUpdateBuffer(command_buffer, draw_data, 64, sizeof(triangle_indices), triangle_indices);
+        }
         if (nonindexed) {
-            VkDrawIndirectCommand plain = {nonindexed_large ? 131076u : 6u, 1, 5, 0};
+            VkDrawIndirectCommand plain = {geometry_raster ? 3u : nonindexed_large ? 131076u : 6u, 1, 5, 0};
             VkDrawIndirectCommand empty = {0, 1, 0, 0};
             vkCmdUpdateBuffer(command_buffer, draw_data, 0, sizeof(plain), nonindexed_multi ? &empty : &plain);
             if (nonindexed_multi) vkCmdUpdateBuffer(command_buffer, draw_data, 32, sizeof(plain), &plain);
@@ -589,6 +599,7 @@ int main(int argc, char **argv) {
     vkDestroyPipeline(device, pipeline, NULL);
     vkDestroyShaderModule(device, fragment, NULL);
     vkDestroyShaderModule(device, vertex, NULL);
+    if (geometry) vkDestroyShaderModule(device, geometry, NULL);
     vkDestroyFramebuffer(device, framebuffer, NULL);
     vkDestroyRenderPass(device, render_pass, NULL);
     vkDestroyPipelineLayout(device, pipeline_layout, NULL);
@@ -602,7 +613,8 @@ int main(int argc, char **argv) {
     vkFreeMemory(device, source_memory, NULL);
     vkDestroyDevice(device, NULL);
     vkDestroyInstance(instance, NULL);
-    puts(nonindexed_direct ? "PASS: direct nonindexed adjacency control rendered all pixels correctly" :
+    puts(geometry_raster ? "PASS: GPU-produced indirect geometry rendered all pixels correctly" :
+         nonindexed_direct ? "PASS: direct nonindexed adjacency control rendered all pixels correctly" :
          nonindexed ? "PASS: GPU-produced nonindexed indirect adjacency rendered all pixels correctly" :
          adjacency_indirect ? "PASS: GPU-produced indexed indirect adjacency rendered all pixels correctly" :
          "PASS: swizzled argument-buffer texture view rendered correctly");
