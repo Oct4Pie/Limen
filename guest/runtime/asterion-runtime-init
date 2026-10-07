@@ -94,7 +94,15 @@ chmod 0700 /root
 
 echo "ASTERION_RUNTIME_ARCH:$(uname -m)"
 echo "ASTERION_RUNTIME_KERNEL:$(uname -r)"
-test -e /dev/ntsync && echo ASTERION_NTSYNC_OK || echo ASTERION_NTSYNC_MISSING
+if test -e /dev/ntsync; then
+    # Match ntsync's upstream misc-device mode. The minimal guest's device
+    # setup can leave this node root-only; desktop Wine runs as limen and
+    # otherwise silently chooses fsync even though the driver is present.
+    chmod 0666 /dev/ntsync
+    echo ASTERION_NTSYNC_OK
+else
+    echo ASTERION_NTSYNC_MISSING
+fi
 file /usr/bin/FEX 2>/dev/null || true
 /usr/bin/FEXGetConfig --version || true
 /usr/bin/FEXGetConfig --current-rootfs || true
