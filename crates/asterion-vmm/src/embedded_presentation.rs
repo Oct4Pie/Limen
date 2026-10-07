@@ -59,7 +59,7 @@ pub(crate) struct EmbeddedPresentationSink {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     slots: Vec<SharedSlot>,
-    slot_available: Vec<bool>,
+    slot_available: Vec<Arc<AtomicBool>>,
     next_slot: usize,
     deferred_events: VecDeque<VmmEvent>,
     backpressure_since: Option<Instant>,
@@ -68,6 +68,7 @@ pub(crate) struct EmbeddedPresentationSink {
     epoch: Instant,
     frame_count: u64,
     async_error: Arc<Mutex<Option<String>>>,
+    publication_epoch: Arc<Mutex<u64>>,
 }
 
 impl EmbeddedPresentationSink {
@@ -140,7 +141,9 @@ impl EmbeddedPresentationSink {
             device,
             queue,
             slots,
-            slot_available: vec![true; slot_count],
+            slot_available: (0..slot_count)
+                .map(|_| Arc::new(AtomicBool::new(true)))
+                .collect(),
             next_slot: 0,
             deferred_events: VecDeque::new(),
             backpressure_since: None,
@@ -149,6 +152,7 @@ impl EmbeddedPresentationSink {
             epoch: Instant::now(),
             frame_count: 0,
             async_error: Arc::new(Mutex::new(None)),
+            publication_epoch: Arc::new(Mutex::new(0)),
         }))
     }
 
@@ -167,7 +171,7 @@ impl EmbeddedPresentationSink {
             .slot_available
             .get_mut(index)
             .context("presentation broker released an unknown slot")?;
-        *available = true;
+        available.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -196,11 +200,12 @@ impl EmbeddedPresentationSink {
             self.drain_events_for_slot_reuse()?;
             for offset in 0..self.slots.len() {
                 let index = (self.next_slot + offset) % self.slots.len();
-                if self.slots[index].writing.load(Ordering::Acquire) || !self.slot_available[index]
+                if self.slots[index].writing.load(Ordering::Acquire)
+                    || !self.slot_available[index].load(Ordering::Acquire)
                 {
                     continue;
                 }
-                self.slot_available[index] = false;
+                self.slot_available[index].store(false, Ordering::Release);
                 self.next_slot = (index + 1) % self.slots.len();
                 self.backpressure_since = None;
                 return Ok(Some(index));
@@ -310,6 +315,11 @@ impl EmbeddedPresentationSink {
         };
         let writing = Arc::clone(&slot.writing);
         let async_error = Arc::clone(&self.async_error);
+        let publication_epoch = Arc::clone(&self.publication_epoch);
+        let submitted_epoch = *publication_epoch
+            .lock()
+            .map_err(|_| anyhow::anyhow!("presentation epoch poisoned"))?;
+        let available = Arc::clone(&self.slot_available[index]);
         let block = RcBlock::new(
             move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                 let buffer = unsafe { buffer.as_ref() };
@@ -319,7 +329,22 @@ impl EmbeddedPresentationSink {
                     completion.finish(buffer.status() == MTLCommandBufferStatus::Completed);
                 }
                 let result = if buffer.status() == MTLCommandBufferStatus::Completed {
-                    client.frame_ready(&session_id, &configuration_id, slot_id, generation, &frame)
+                    match publication_epoch.lock() {
+                        Ok(epoch) if *epoch == submitted_epoch => client.frame_ready(
+                            &session_id,
+                            &configuration_id,
+                            slot_id,
+                            generation,
+                            &frame,
+                        ),
+                        Ok(_) => {
+                            // A clear superseded this copy. The GPU read still
+                            // finished normally, but Home must never see it.
+                            available.store(true, Ordering::Release);
+                            Ok(())
+                        }
+                        Err(_) => Err("presentation epoch poisoned".to_owned()),
+                    }
                 } else {
                     Err(format!(
                         "embedded presentation Metal copy ended with {:?}",
@@ -565,7 +590,18 @@ impl FrameSink for EmbeddedPresentationSink {
     }
 
     fn clear(&mut self) -> Result<()> {
-        Ok(())
+        // Serialize invalidation with completed-copy publication. Never cancel
+        // the actual GPU read or release its source backing early.
+        let mut epoch = self
+            .publication_epoch
+            .lock()
+            .map_err(|_| anyhow::anyhow!("presentation epoch poisoned"))?;
+        *epoch = epoch
+            .checked_add(1)
+            .context("presentation epoch exhausted")?;
+        self.client
+            .clear_presentation(&self.session_id)
+            .map_err(anyhow::Error::msg)
     }
 
     fn pump_events(

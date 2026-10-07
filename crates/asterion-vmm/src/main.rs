@@ -455,6 +455,10 @@ fn main() -> Result<()> {
                 surface.width(),
                 surface.height()
             );
+            client
+                .clear_presentation(&session)
+                .map_err(anyhow::Error::msg)?;
+            println!("cross-process clear notification passed");
             Ok(())
         }
         #[cfg(all(target_os = "macos", feature = "venus"))]

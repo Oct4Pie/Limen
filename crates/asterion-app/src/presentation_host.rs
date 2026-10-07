@@ -9,7 +9,10 @@ use std::{
     collections::BTreeSet,
     io::Read,
     ptr::NonNull,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, bail};
@@ -399,6 +402,13 @@ impl PresentationView {
     }
     fn forward_key(&self, event: &NSEvent) {
         if let Some(code) = mac_key_to_linux(event.keyCode()) {
+            // Synthetic chords and focus transitions can omit flagsChanged.
+            // Reconcile before the letter, retaining physical left/right keys
+            // when AppKit did deliver them.
+            let changes = modifier_changes(event.modifierFlags(), &self.ivars().held_keys.borrow());
+            for (modifier, value) in changes {
+                self.send_key(modifier, value);
+            }
             let value = if event.r#type() == NSEventType::KeyUp {
                 0
             } else if event.isARepeat() {
@@ -487,6 +497,33 @@ struct HomeSession {
     last_requested_size: (u32, u32),
     awaiting_mode_since: Option<std::time::Instant>,
     async_error: Arc<Mutex<Option<String>>>,
+    visibility: DisplayEpoch,
+}
+
+struct DisplayEpoch {
+    current: u64,
+    completed: Arc<AtomicU64>,
+}
+
+impl DisplayEpoch {
+    fn new() -> Self {
+        Self {
+            current: 1,
+            completed: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn invalidate(&mut self) -> Result<()> {
+        self.current = self
+            .current
+            .checked_add(1)
+            .context("Home display epoch exhausted")?;
+        Ok(())
+    }
+
+    fn ready(&self) -> bool {
+        self.completed.load(Ordering::Acquire) >= self.current
+    }
 }
 
 #[derive(Default)]
@@ -989,9 +1026,11 @@ impl HomePresentationHost {
             last_requested_size: (u32::from(display.width), u32::from(display.height)),
             awaiting_mode_since: None,
             async_error: Arc::new(Mutex::new(None)),
+            visibility: DisplayEpoch::new(),
         });
         self.host_visible.set(true);
-        self.layer.as_super().setHidden(false);
+        // Don't expose a drawable from a prior session before the first copy.
+        self.layer.as_super().setHidden(true);
         Ok(PresentationLaunch {
             session_id,
             configuration_id,
@@ -1068,10 +1107,18 @@ impl HomePresentationHost {
             session.awaiting_mode_since = None;
         }
 
-        let (mut next_frame, cursor) = session
+        let (mut next_frame, cursor, cleared) = session
             .client
             .poll_home_updates(&session.session_id)
             .map_err(anyhow::Error::msg)?;
+        if cleared {
+            session.visibility.invalidate()?;
+            self.layer.as_super().setHidden(true);
+            self.hide_resize_snapshot();
+            self.last_drawable.borrow_mut().take();
+            self.clear_cursor();
+        }
+        self.layer.as_super().setHidden(!session.visibility.ready());
         for index in 0..3 {
             let frame = if index == 0 {
                 next_frame.take()
@@ -1174,10 +1221,13 @@ impl HomePresentationHost {
             let slot_id = frame.slot;
             let generation = frame.generation;
             let async_error = Arc::clone(&session.async_error);
+            let completed_epoch = Arc::clone(&session.visibility.completed);
+            let display_epoch = session.visibility.current;
             let block = RcBlock::new(
                 move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                     let buffer = unsafe { buffer.as_ref() };
                     let result = if buffer.status() == MTLCommandBufferStatus::Completed {
+                        completed_epoch.fetch_max(display_epoch, Ordering::Release);
                         client.frame_consumed(&session_id, slot_id, generation)
                     } else {
                         Err(format!(
@@ -1445,6 +1495,34 @@ fn make_cursor_image(width: u32, height: u32, pixels: &[u8]) -> Result<CFRetaine
     .context("CoreGraphics could not create the cursor image")
 }
 
+fn modifier_changes(flags: NSEventModifierFlags, held: &BTreeSet<u16>) -> Vec<(u16, i8)> {
+    let groups = [
+        (NSEventModifierFlags::Shift, 42, 54),
+        // Both macOS Command and Control map to Linux Control.
+        (
+            NSEventModifierFlags::Control | NSEventModifierFlags::Command,
+            29,
+            97,
+        ),
+        (NSEventModifierFlags::Option, 56, 100),
+    ];
+    let mut changes = Vec::new();
+    for (mask, left, right) in groups {
+        if flags.intersects(mask) {
+            if !held.contains(&left) && !held.contains(&right) {
+                changes.push((left, 1));
+            }
+        } else {
+            for code in [left, right] {
+                if held.contains(&code) {
+                    changes.push((code, 0));
+                }
+            }
+        }
+    }
+    changes
+}
+
 fn mac_modifier_to_linux(key_code: u16) -> Option<(u16, NSEventModifierFlags)> {
     match key_code {
         // Desktop apps use Control for copy/paste. Let Mac users use their
@@ -1560,8 +1638,71 @@ fn mac_key_to_linux(key_code: u16) -> Option<u16> {
 }
 
 #[cfg(test)]
+mod display_epoch_tests {
+    use super::{DisplayEpoch, Ordering};
+
+    #[test]
+    fn new_session_hides_the_previous_drawable_until_a_copy_completes() {
+        let epoch = DisplayEpoch::new();
+        assert!(!epoch.ready());
+        epoch.completed.fetch_max(epoch.current, Ordering::Release);
+        assert!(epoch.ready());
+    }
+
+    #[test]
+    fn old_copy_completing_after_clear_cannot_reveal_the_stale_frame() {
+        let mut epoch = DisplayEpoch::new();
+        let old = epoch.current;
+        epoch.invalidate().unwrap();
+        epoch.completed.fetch_max(old, Ordering::Release);
+        assert!(!epoch.ready());
+    }
+
+    #[test]
+    fn late_old_completion_cannot_hide_a_new_frame() {
+        let mut epoch = DisplayEpoch::new();
+        let old = epoch.current;
+        epoch.invalidate().unwrap();
+        epoch.completed.fetch_max(epoch.current, Ordering::Release);
+        epoch.completed.fetch_max(old, Ordering::Release);
+        assert!(epoch.ready());
+    }
+}
+
+#[cfg(test)]
 mod keyboard_tests {
-    use super::{CommandShortcutFilter, ShortcutAction, mac_key_to_linux, mac_modifier_to_linux};
+    use super::{
+        BTreeSet, CommandShortcutFilter, NSEventModifierFlags, ShortcutAction, mac_key_to_linux,
+        mac_modifier_to_linux, modifier_changes,
+    };
+
+    #[test]
+    fn shifted_letter_without_flags_changed_presses_shift_before_the_letter() {
+        let mut events = modifier_changes(NSEventModifierFlags::Shift, &BTreeSet::new());
+        events.push((mac_key_to_linux(0).unwrap(), 1)); // A
+        assert_eq!(events, [(42, 1), (30, 1)]);
+    }
+
+    #[test]
+    fn observed_right_shift_is_preserved_without_a_duplicate_left_press() {
+        let held = BTreeSet::from([54]);
+        assert!(modifier_changes(NSEventModifierFlags::Shift, &held).is_empty());
+    }
+
+    #[test]
+    fn unmodified_letter_releases_stale_modifiers() {
+        let held = BTreeSet::from([42, 54, 100]);
+        assert_eq!(
+            modifier_changes(NSEventModifierFlags::empty(), &held),
+            [(42, 0), (54, 0), (100, 0)]
+        );
+    }
+
+    #[test]
+    fn command_flags_keep_the_existing_guest_control_key() {
+        let held = BTreeSet::from([29]);
+        assert!(modifier_changes(NSEventModifierFlags::Command, &held).is_empty());
+    }
 
     #[test]
     fn mac_copy_paste_keys_reach_linux_as_control_shortcuts() {

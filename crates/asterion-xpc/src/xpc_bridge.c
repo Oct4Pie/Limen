@@ -53,6 +53,8 @@ static const char *const OPERATION_CURSOR_MOVE = "presentation-cursor-move";
 static const char *const OPERATION_CURSOR_CLEAR = "presentation-cursor-clear";
 static const char *const OPERATION_POLL_CURSOR = "presentation-poll-cursor";
 static const char *const OPERATION_UNREGISTER = "presentation-unregister";
+static const char *const OPERATION_CLEAR = "presentation-clear";
+static const char *const CLEARED_KEY = "cleared";
 static const char *const STATUS_KEY = "status";
 static const char *const STATUS_READY = "ready";
 static const char *const STATUS_ERROR = "error";
@@ -129,6 +131,7 @@ typedef struct {
 
 typedef struct {
     int registered;
+    int cleared;
     char session[MAX_SESSION + 1];
     uint32_t width;
     uint32_t height;
@@ -150,6 +153,37 @@ typedef struct {
 } PresentationClient;
 
 static pthread_mutex_t presentation_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void invalidate_unpublished_frames(PresentationState *state) {
+    state->cleared = 1;
+    state->cursor.kind = 3;
+    state->cursor_dirty = 1;
+    for (size_t index = 0; index < state->slot_count; ++index) {
+        PresentationSlot *slot = &state->slots[index];
+        if (slot->pending && !slot->delivered) {
+            slot->pending = 0;
+            slot->last_consumed_generation = slot->generation;
+            state->released_slots |= 1u << index;
+        }
+    }
+}
+
+// Native unit-test seam: exercises the production retirement function using
+// local metadata, without a service, IOSurface, app window or global state.
+int asterion_xpc_test_clear_retirement(int pending, int delivered,
+                                      uint64_t *consumed, uint32_t *released) {
+    PresentationState state = {0};
+    state.slot_count = 1;
+    state.slots[0].pending = pending;
+    state.slots[0].delivered = delivered;
+    state.slots[0].generation = 7;
+    state.slots[0].last_consumed_generation = 3;
+    invalidate_unpublished_frames(&state);
+    invalidate_unpublished_frames(&state);
+    *consumed = state.slots[0].last_consumed_generation;
+    *released = state.released_slots;
+    return state.slots[0].pending;
+}
 static PresentationState presentation = {0};
 
 static IOSurfaceRef create_bgra_surface(uint32_t width, uint32_t height) {
@@ -382,6 +416,18 @@ int asterion_xpc_presentation_acquire_surface(
     return status;
 }
 
+int asterion_xpc_presentation_clear(void *opaque, const char *session) {
+    if (!valid_name(session, MAX_SESSION)) return ASTERION_XPC_INVALID_ARGUMENT;
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(request, OPERATION_KEY, OPERATION_CLEAR);
+    xpc_dictionary_set_string(request, SESSION_KEY, session);
+    xpc_object_t reply = send_sync((PresentationClient *)opaque, request);
+    xpc_release(request);
+    int status = ready_reply(reply);
+    if (reply != NULL) xpc_release(reply);
+    return status;
+}
+
 int asterion_xpc_presentation_slot_available(
     void *opaque, const char *session, uint32_t slot, int32_t *available) {
     if (!valid_name(session, MAX_SESSION) || available == NULL || slot >= MAX_SLOTS) {
@@ -479,11 +525,11 @@ int asterion_xpc_presentation_poll_frame(
 int asterion_xpc_presentation_poll_home(
     void *opaque, const char *session, LimenRawFrame *frame, char *configuration,
     size_t configuration_capacity, int32_t *has_frame, LimenRawCursor *cursor,
-    uint8_t *pixels, size_t pixel_capacity, int32_t *has_cursor) {
+    uint8_t *pixels, size_t pixel_capacity, int32_t *has_cursor, int32_t *cleared) {
     if (!valid_name(session, MAX_SESSION) || frame == NULL || configuration == NULL ||
         configuration_capacity < MAX_CONFIGURATION + 1 || has_frame == NULL ||
         cursor == NULL || pixels == NULL || pixel_capacity < MAX_CURSOR_BYTES ||
-        has_cursor == NULL) {
+        has_cursor == NULL || cleared == NULL) {
         return ASTERION_XPC_INVALID_ARGUMENT;
     }
     PresentationClient *client = (PresentationClient *)opaque;
@@ -495,6 +541,7 @@ int asterion_xpc_presentation_poll_home(
     int status = ready_reply(reply);
     if (status == ASTERION_XPC_OK) {
         *has_frame = xpc_dictionary_get_bool(reply, HAS_FRAME_KEY) ? 1 : 0;
+        *cleared = xpc_dictionary_get_bool(reply, CLEARED_KEY) ? 1 : 0;
         *has_cursor = xpc_dictionary_get_bool(reply, HAS_CURSOR_KEY) ? 1 : 0;
         if (*has_frame) {
             frame->slot = (uint32_t)xpc_dictionary_get_uint64(reply, SLOT_KEY);
@@ -1063,6 +1110,8 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
         if (!session_matches_locked(session)) {
             fail_reply(reply);
         } else {
+            xpc_dictionary_set_bool(reply, CLEARED_KEY, presentation.cleared);
+            presentation.cleared = 0;
             PresentationSlot *selected = NULL;
             for (size_t index = 0; index < presentation.slot_count; ++index) {
                 PresentationSlot *candidate = &presentation.slots[index];
@@ -1295,6 +1344,16 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
                     presentation.cursor_pixel_bytes = 0;
                 }
             }
+        }
+        pthread_mutex_unlock(&presentation_lock);
+    } else if (strcmp(operation, OPERATION_CLEAR) == 0) {
+        const char *session = xpc_dictionary_get_string(event, SESSION_KEY);
+        pthread_mutex_lock(&presentation_lock);
+        if (!session_matches_locked(session)) {
+            fail_reply(reply);
+        } else {
+            // Delivered slots may still have Home GPU reads pending.
+            invalidate_unpublished_frames(&presentation);
         }
         pthread_mutex_unlock(&presentation_lock);
     } else if (strcmp(operation, OPERATION_UNREGISTER) == 0) {

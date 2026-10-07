@@ -119,6 +119,12 @@ fn xpc_presentation_cross_process_smoke() -> Result<(), String> {
                 "bundled VMM presentation probe exited with {status}"
             ));
         }
+        let (frame, _, cleared) = client.poll_home_updates(SESSION)?;
+        if !cleared || frame.is_some() {
+            return Err("VMM relay clear was not delivered to Home".to_owned());
+        }
+        verify_clear_retirement(&client, SESSION, WIDTH, HEIGHT)?;
+        eprintln!("cross-process clear retirement and subsequent frame passed");
         Ok(())
     })();
 
@@ -132,4 +138,72 @@ fn xpc_presentation_cross_process_smoke() -> Result<(), String> {
 fn main() {
     eprintln!("Limen.app requires macOS");
     std::process::exit(1);
+}
+
+#[cfg(target_os = "macos")]
+fn verify_clear_retirement(
+    client: &asterion_xpc::PresentationClient,
+    session: &str,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    macro_rules! require {
+        ($condition:expr, $message:literal) => {
+            if !$condition {
+                return Err($message.to_owned());
+            }
+        };
+    }
+    let frame = asterion_xpc::FrameDescription {
+        width,
+        height,
+        source_x: 0,
+        source_y: 0,
+        source_width: width,
+        source_height: height,
+        pixel_format: asterion_xpc::PixelFormat::Bgra8Unorm,
+    };
+    client.frame_ready(session, "clear-probe", 0, 1, &frame)?;
+    let (delivered, _, _) = client.poll_home_updates(session)?;
+    require!(delivered.is_some(), "probe frame wasn't delivered");
+    client.clear_presentation(session)?;
+    let (old, _, cleared) = client.poll_home_updates(session)?;
+    require!(
+        cleared && old.is_none(),
+        "clear didn't suppress old Home frame"
+    );
+    require!(
+        !client.slot_available(session, 0)?,
+        "clear released a delivered source before completion"
+    );
+    client.frame_consumed(session, 0, 1)?;
+    require!(
+        client.slot_available(session, 0)?,
+        "completion didn't release the delivered slot"
+    );
+    client.frame_ready(session, "clear-probe", 0, 2, &frame)?;
+    client.clear_presentation(session)?;
+    let (old, _, cleared) = client.poll_home_updates(session)?;
+    require!(
+        cleared && old.is_none(),
+        "clear delivered an unpublished old frame"
+    );
+    require!(
+        client.slot_available(session, 0)?,
+        "clear didn't retire the unpublished slot"
+    );
+    require!(
+        client
+            .frame_ready(session, "clear-probe", 0, 2, &frame)
+            .is_err(),
+        "retired generation was accepted again"
+    );
+    client.frame_ready(session, "clear-probe", 0, 3, &frame)?;
+    let (new, _, cleared) = client.poll_home_updates(session)?;
+    require!(
+        !cleared && new.is_some_and(|frame| frame.generation == 3),
+        "clear prevented the next valid frame"
+    );
+    client.frame_consumed(session, 0, 3)?;
+    Ok(())
 }

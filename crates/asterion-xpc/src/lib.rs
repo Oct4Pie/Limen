@@ -24,6 +24,48 @@ const RELAY_SLOT_ENV: &str = "ASTERION_PRESENTATION_RELAY_SLOT";
 const RELAY_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
 const RELAY_STATUS_STOPPED: i32 = 4;
 
+#[cfg(all(test, target_os = "macos"))]
+mod clear_tests {
+    unsafe extern "C" {
+        fn asterion_xpc_test_clear_retirement(
+            pending: i32,
+            delivered: i32,
+            consumed: *mut u64,
+            released: *mut u32,
+        ) -> i32;
+    }
+
+    fn retire(pending: bool, delivered: bool) -> (i32, u64, u32) {
+        let mut consumed = 0;
+        let mut released = 0;
+        // SAFETY: The native helper uses only local metadata; outputs are valid.
+        let pending = unsafe {
+            asterion_xpc_test_clear_retirement(
+                i32::from(pending),
+                i32::from(delivered),
+                &raw mut consumed,
+                &raw mut released,
+            )
+        };
+        (pending, consumed, released)
+    }
+
+    #[test]
+    fn clear_retires_unpublished_generation_and_releases_it_once() {
+        assert_eq!(retire(true, false), (0, 7, 1));
+    }
+
+    #[test]
+    fn clear_preserves_a_delivered_slot_until_its_gpu_read_completes() {
+        assert_eq!(retire(true, true), (1, 3, 0));
+    }
+
+    #[test]
+    fn clear_does_not_release_or_advance_an_idle_slot() {
+        assert_eq!(retire(false, false), (0, 3, 0));
+    }
+}
+
 #[cfg(target_os = "macos")]
 struct RelayScratch {
     request: Vec<u8>,
@@ -371,6 +413,9 @@ enum RelayRequest {
     CursorClear {
         session_id: String,
     },
+    Clear {
+        session_id: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -639,6 +684,9 @@ fn dispatch_relay_request(
             .map(|()| (RelayResponse::Ready, None)),
         RelayRequest::CursorClear { session_id } => client
             .cursor_clear(&session_id)
+            .map(|()| (RelayResponse::Ready, None)),
+        RelayRequest::Clear { session_id } => client
+            .clear_presentation(&session_id)
             .map(|()| (RelayResponse::Ready, None)),
     };
     result.unwrap_or_else(|error| (RelayResponse::Error(error), None))
@@ -1015,7 +1063,7 @@ impl PresentationClient {
     pub fn poll_home_updates(
         &self,
         session_id: &str,
-    ) -> Result<(Option<ReadyFrame>, Option<CursorEvent>), String> {
+    ) -> Result<(Option<ReadyFrame>, Option<CursorEvent>, bool), String> {
         if self.relay_raw().is_some() {
             return Err("Home update polling is unavailable on the VMM relay".to_owned());
         }
@@ -1026,6 +1074,7 @@ impl PresentationClient {
         let mut raw_cursor = RawCursor::default();
         let mut pixels = vec![0_u8; MAX_CURSOR_BYTES];
         let mut has_cursor = 0_i32;
+        let mut cleared = 0_i32;
         #[cfg(target_os = "macos")]
         let status = unsafe {
             asterion_xpc_presentation_poll_home(
@@ -1039,6 +1088,7 @@ impl PresentationClient {
                 pixels.as_mut_ptr(),
                 pixels.len(),
                 &raw mut has_cursor,
+                &raw mut cleared,
             )
         };
         #[cfg(not(target_os = "macos"))]
@@ -1054,7 +1104,31 @@ impl PresentationClient {
         } else {
             Some(decode_cursor_event(raw_cursor, pixels)?)
         };
-        Ok((frame, cursor))
+        Ok((frame, cursor, cleared != 0))
+    }
+
+    /// Invalidate unpublished frames and notify Home to hide the old image.
+    /// Delivered slots remain owned by Home until their GPU reads finish.
+    ///
+    /// # Errors
+    /// Reports an invalid session or broker/relay failure.
+    pub fn clear_presentation(&self, session_id: &str) -> Result<(), String> {
+        if self.relay_raw().is_some() {
+            let (response, surface) = self.relay_request(&RelayRequest::Clear {
+                session_id: session_id.to_owned(),
+            })?;
+            debug_assert!(surface.is_null());
+            return match response {
+                RelayResponse::Ready => Ok(()),
+                other => Err(format!("unexpected presentation clear response: {other:?}")),
+            };
+        }
+        let session = c_string(session_id, "session id")?;
+        #[cfg(target_os = "macos")]
+        let status = unsafe { asterion_xpc_presentation_clear(self.raw(), session.as_ptr()) };
+        #[cfg(not(target_os = "macos"))]
+        let status = -1;
+        status_result(status, "clear presentation")
     }
 
     /// Acknowledge consumption of exactly one slot generation.
@@ -1645,7 +1719,9 @@ unsafe extern "C" {
         pixels: *mut u8,
         pixel_capacity: usize,
         has_cursor: *mut i32,
+        cleared: *mut i32,
     ) -> i32;
+    fn asterion_xpc_presentation_clear(client: *mut c_void, session: *const c_char) -> i32;
     fn asterion_xpc_presentation_frame_consumed(
         client: *mut c_void,
         session: *const c_char,
