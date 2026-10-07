@@ -43,6 +43,13 @@ case "$desktop_wsi" in
             exit 1
         }
         patches="$patches $desktop_patch"
+        pitch_patch="$project_dir/patches/mesa/0008-venus-wsi-prime-native-linear-pitch.patch"
+        test "$(shasum -a 256 "$pitch_patch" | awk '{print $1}')" = \
+            37b24eeb37fde27b5db3eeebbf34048d86b5eb77c1134f96e303dc66eca842bf || {
+            printf '%s\n' 'desktop PRIME pitch patch hash mismatch' >&2
+            exit 1
+        }
+        patches="$patches $pitch_patch"
         expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
             src/vulkan/wsi/wsi_common.c src/vulkan/wsi/wsi_common_drm.c \
             src/vulkan/wsi/wsi_common_private.h | LC_ALL=C sort)
