@@ -104,11 +104,16 @@ state so you don't duplicate or contradict work already underway:
   `debugfs` in their real directory. Run `e2fsck -fn` before booting an edited
   image.
 - Keep only a disk an open diagnosis still needs, or one quarantined after a
-  failed filesystem check, and record why. `scripts/profile-pathway` does
-  this automatically; one-off `hvf-boot` or launcher runs must do it by
-  hand. Check `df -h /System/Volumes/Data` first, and do not start a VM with
-  less than 100 GiB free. APFS clones make `du` overcount, so check free
-  space with `df`.
+  failed filesystem check, and record why in `build/results/retention.json`
+  with an `until` date at most 7 days out. `tools/results_retention.py
+  --delete` removes every large artefact (disk images,
+  apitrace/GPU/Instruments recordings) that file doesn't claim, and whole
+  unclaimed run directories older than 3 days. The task queue runs it between
+  tasks, and kept items have a 60 GiB budget. Keep one canonical trace per
+  investigation and delete GPU captures once the report has what it needs.
+  Check `df -h /System/Volumes/Data` first, and do not start a VM with less
+  than 100 GiB free. APFS clones make `du` overcount, so check free space with
+  `df`.
 
 ## Verification that matches the claim
 
