@@ -13,6 +13,12 @@ static atomic_int signaled;
 static atomic_int receiver_signaled;
 static atomic_uint completed;
 static atomic_int gpu_release;
+static atomic_int gpu_cancelled;
+static void cancelled(void *cookie, uint32_t ctx, uint32_t ring, uint64_t fence) {
+    (void)cookie;
+    printf("context-fence-cancelled=%u:%u:%llu\n", ctx, ring, (unsigned long long)fence);
+    if (ctx == 9 && ring == 0 && fence == 350) atomic_store(&gpu_cancelled, 1);
+}
 static void retire(void *cookie, uint32_t ctx, uint32_t ring, uint64_t fence) {
     (void)cookie;
     if (ring == 1) atomic_store(&completed, (unsigned)fence);
@@ -46,7 +52,8 @@ static int metal_read(int fd, const char *metal) {
     return 0;
 }
 int main(void) {
-    struct virgl_renderer_callbacks cb = {.version = 4, .write_context_fence = retire};
+    struct virgl_renderer_callbacks cb = {.version = 5, .write_context_fence = retire,
+        .write_context_fence_cancelled = cancelled};
     int flags = VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_RENDER_SERVER |
                 VIRGL_RENDERER_THREAD_SYNC | VIRGL_RENDERER_ASYNC_FENCE_CB |
                 VIRGL_RENDERER_USE_EXTERNAL_BLOB | (1 << 16);
@@ -97,16 +104,47 @@ int main(void) {
     usleep(200000);
     if (atomic_load(&gpu_release)) return 37;
     printf("normal-GPU-release=held-after-context-ack\n");
+    const char *cancel_mode = getenv("LIMEN_NATIVE_RELEASE_CANCEL");
+    if (cancel_mode) {
+        if (cancel_mode[0] == 'c') {
+            uint32_t pending[] = {0x4c494d50, 5, 12, 12};
+            if (virgl_renderer_submit_cmd(pending, 9, 4)) return 47;
+            char marker[4096];
+            snprintf(marker, sizeof(marker), "%s/pending-9", getenv("LIMEN_NATIVE_PROBE_DIRECTORY"));
+            int worker = 0;
+            for (int i = 0; i < 10000 && !worker; ++i) {
+                FILE *file = fopen(marker, "r");
+                if (file) { if (fscanf(file, "%d", &worker) != 1) worker = 0; fclose(file); }
+                if (!worker) usleep(1000);
+            }
+            if (worker <= 0 || kill(worker, SIGKILL)) return 48;
+            for (int i = 0; i < 10000 && !atomic_load(&gpu_cancelled); ++i) usleep(1000);
+            if (!atomic_load(&gpu_cancelled) || virgl_renderer_is_context_alive(9)) return 49;
+        }
+        virgl_renderer_context_destroy(9);
+        if (atomic_load(&gpu_release) || !atomic_load(&gpu_cancelled)) return 50;
+        /* An independent worker still executes and completes normal fences. */
+        if (virgl_renderer_context_create_fence(7, 0, 1, 123)) return 51;
+        for (int i = 0; i < 10000 && !atomic_load(&signaled); ++i) usleep(1000);
+        if (!atomic_load(&signaled) || !virgl_renderer_is_render_server_alive()) return 52;
+        virgl_renderer_context_destroy(7);
+        virgl_renderer_resource_unref(12);
+        virgl_renderer_resource_unmap(11);
+        virgl_renderer_resource_unref(11);
+        virgl_renderer_cleanup(NULL);
+        printf("producer-cancel=%s cancelled=1 success=0 unrelated-complete=1\n", cancel_mode);
+        return 0;
+    }
     if (getenv("LIMEN_NATIVE_RELEASE_FAILURE")) {
         /* Never signal the semaphore. The strict export must fail its worker,
          * not report a successful GPU wait. Imports need a typed cancellation,
          * independently of ordinary guest-fence retirement on worker death. */
-        for (int i = 0; i < 10000 && !atomic_load(&gpu_release); ++i) usleep(1000);
+        for (int i = 0; i < 10000 && !atomic_load(&gpu_release) && !atomic_load(&gpu_cancelled); ++i) usleep(1000);
         (void)probe(9, 9, 12, 12, 111);
         if (!probe(9, 7, 12, 12, 109)) return 44;
         if (!virgl_renderer_is_render_server_alive()) return 45;
-        printf("failed-worker-GPU-retirement=%d import-needs-typed-cancellation\n", atomic_load(&gpu_release));
         virgl_renderer_context_destroy(9);
+        printf("failed-worker-GPU-retirement=%d cancelled=%d\n", atomic_load(&gpu_release), atomic_load(&gpu_cancelled));
         virgl_renderer_context_destroy(7);
         virgl_renderer_resource_unref(12);
         virgl_renderer_resource_unmap(11);
@@ -115,7 +153,7 @@ int main(void) {
         printf("release-failure=contained no-consumer-submission\n");
         /* A positive acknowledgement for never-signalled work is a failing
          * dependency check, even if the context subsequently disconnects. */
-        return atomic_load(&gpu_release) ? 46 : 0;
+        return atomic_load(&gpu_release) || !atomic_load(&gpu_cancelled) ? 46 : 0;
     }
     if (probe(9, 7, 12, 12, 109)) return 33;
     for (int i = 0; i < 10000 && !atomic_load(&gpu_release); ++i) usleep(1000);

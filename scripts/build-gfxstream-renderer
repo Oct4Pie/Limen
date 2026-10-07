@@ -11,6 +11,8 @@ receiver_patch="$project_dir/patches/gfxstream/0010-virgl-receiver-shm-blobs.pat
 receiver_patch_sha256=052df548224cc9df8ef007f46ec71c69c9c0ce6fe9819e47693b8fe71846bbb8
 image_patch="$project_dir/patches/gfxstream/0012-virgl-image-layout-contract.patch"
 image_patch_sha256=4961ab0221c239427a33722fc47c650446f348fde39aa79334d1c2ed13838864
+cancellation_patch="$project_dir/patches/gfxstream/0014-virgl-fence-cancellation.patch"
+cancellation_patch_sha256=10f93f0e10ed35b05553765fb694fdaa759e6f924fa7f8cbfdc017c35e066d24
 host_runtime=${ASTERION_GFXSTREAM_HOST_RUNTIME:-"$project_dir/build/runtime/gfxstream"}
 meson="$project_dir/build/tools/meson/bin/meson"
 jobs=${ASTERION_BUILD_JOBS:-4}
@@ -18,6 +20,7 @@ case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be positive' >&2; 
 test "$(shasum -a 256 "$patch" | awk '{print $1}')" = "$patch_sha256" || { echo 'gfxstream bridge patch checksum mismatch' >&2; exit 1; }
 test "$(shasum -a 256 "$receiver_patch" | awk '{print $1}')" = "$receiver_patch_sha256" || { echo 'gfxstream receiver bridge checksum mismatch' >&2; exit 1; }
 test "$(shasum -a 256 "$image_patch" | awk '{print $1}')" = "$image_patch_sha256" || { echo 'gfxstream image bridge checksum mismatch' >&2; exit 1; }
+test "$(shasum -a 256 "$cancellation_patch" | awk '{print $1}')" = "$cancellation_patch_sha256" || { echo 'gfxstream cancellation checksum mismatch' >&2; exit 1; }
 test "$(uname -m)" = arm64 || { echo 'gfxstream renderer requires ARM64' >&2; exit 1; }
 mkdir -p "$project_dir/build/upstream" "$project_dir/build/build" "$output_dir"
 mkdir "$build_dir.lock" 2>/dev/null || { echo 'gfxstream renderer build already active' >&2; exit 1; }
@@ -38,7 +41,7 @@ test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || { echo 'gfxstream
 inputs="$output_dir/inputs.next"
 {
     printf 'revision=%s\nbuildtype=release\n' "$revision"
-    shasum -a 256 "$0" "$patch" "$receiver_patch" "$image_patch" "$project_dir"/patches/virglrenderer/*.patch
+    shasum -a 256 "$0" "$patch" "$receiver_patch" "$image_patch" "$cancellation_patch" "$project_dir/tools/asterion_device_loss.h" "$project_dir"/patches/virglrenderer/*.patch
     cat "$host_runtime/build.lock" "$host_runtime/artifacts.sha256"
     cat "$project_dir/build/runtime/angle/artifacts.sha256" "$project_dir/build/runtime/epoxy-angle/artifacts.sha256"
     xcrun clang --version
@@ -56,6 +59,9 @@ else
     git -C "$source_dir" apply "$patch"
     git -C "$source_dir" apply "$receiver_patch"
     git -C "$source_dir" apply "$image_patch"
+    git -C "$source_dir" apply "$cancellation_patch"
+    cp "$project_dir/tools/asterion_device_loss.h" "$source_dir/src/venus/asterion_device_loss.h"
+    git -C "$source_dir" add -N src/venus/asterion_device_loss.h
     git -C "$source_dir" add -N src/gfxstream_bridge.c src/gfxstream_bridge.h
     git -C "$source_dir" diff HEAD | shasum -a 256 | awk '{print $1}' >"$output_dir/source.diff.sha256"
     cp "$inputs" "$output_dir/build.inputs"
