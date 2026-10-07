@@ -530,7 +530,11 @@ impl FuseServer {
         let changed: Vec<OsString> = self
             .shares
             .iter()
-            .filter(|(name, share)| shares.get(*name) != Some(*share))
+            .filter(|(name, share)| {
+                shares
+                    .get(*name)
+                    .is_none_or(|replacement| replacement.root != share.root)
+            })
             .map(|(name, _)| name.clone())
             .collect();
         for name in changed {
@@ -1817,7 +1821,7 @@ mod tests {
     #[test]
     fn read_only_flip_blocks_an_existing_writer_without_losing_reads() {
         let (_directory, mut server, share, root) = server(false);
-        let (_file, handle) = create(&mut server, share, "open.dat");
+        let (file, handle) = create(&mut server, share, "open.dat");
         fs::write(root.join("open.dat"), b"old").unwrap();
         server.set_shares(BTreeMap::from([(
             OsString::from("s"),
@@ -1826,6 +1830,17 @@ mod tests {
                 read_only: true,
             },
         )]));
+        // Linux refreshes attributes before reading through an existing fd.
+        // A policy change must preserve both file and parent inode identities.
+        assert!(call(&mut server, GETATTR, file, &[0; 16]).is_ok());
+        assert!(call(&mut server, GETATTR, share, &[0; 16]).is_ok());
+        assert_eq!(
+            u64_at(
+                &call(&mut server, LOOKUP, share, &name("open.dat")).unwrap(),
+                0
+            ),
+            file
+        );
         let mut write = io_body(handle, 0, 3);
         write.extend_from_slice(b"new");
         assert_eq!(call(&mut server, WRITE, share, &write), Err(EROFS));

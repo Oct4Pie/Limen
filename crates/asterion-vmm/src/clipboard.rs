@@ -22,12 +22,24 @@ pub(crate) enum PasteboardChange {
 
 impl HostClipboard {
     pub(crate) fn new() -> Self {
-        let pasteboard = NSPasteboard::generalPasteboard();
+        let pasteboard = match std::env::var("ASTERION_TEST_PASTEBOARD") {
+            Ok(name) => Self::test_pasteboard(&name),
+            Err(std::env::VarError::NotPresent) => NSPasteboard::generalPasteboard(),
+            Err(error) => panic!("invalid ASTERION_TEST_PASTEBOARD: {error}"),
+        };
         let seen_change = pasteboard.changeCount();
         Self {
             pasteboard,
             seen_change,
         }
+    }
+
+    fn test_pasteboard(name: &str) -> Retained<NSPasteboard> {
+        assert!(
+            name.starts_with("dev.limen.test.") && name.len() <= 128,
+            "ASTERION_TEST_PASTEBOARD must name a dev.limen.test.* private pasteboard"
+        );
+        NSPasteboard::pasteboardWithName(&NSString::from_str(name))
     }
 
     pub(crate) fn changed_text(&mut self) -> PasteboardChange {
@@ -75,6 +87,32 @@ impl HostClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_test_pasteboard_round_trip_stays_in_its_own_board() {
+        let name = format!("dev.limen.test.clipboard.{}", std::process::id());
+        let board = HostClipboard::test_pasteboard(&name);
+        let mut clipboard = HostClipboard {
+            seen_change: board.changeCount(),
+            pasteboard: board,
+        };
+        assert!(clipboard.set_text("private guest round trip"));
+        let reopened = HostClipboard::test_pasteboard(&name);
+        assert_eq!(
+            reopened
+                .stringForType(unsafe { NSPasteboardTypeString })
+                .unwrap()
+                .to_string(),
+            "private guest round trip"
+        );
+        clipboard.pasteboard.clearContents();
+    }
+
+    #[test]
+    #[should_panic(expected = "private pasteboard")]
+    fn test_override_rejects_general_pasteboard_name() {
+        HostClipboard::test_pasteboard("NSGeneralPboard");
+    }
 
     #[test]
     fn private_pasteboard_reports_text_changes_and_ignores_nontext() {
