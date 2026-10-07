@@ -598,7 +598,24 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         done
         if test "$foot_visible" = 1; then
             echo ASTERION_LINUX_FOOT_STARTED
-            sleep 5
+            if grep -qw asterion.xwayland_frames=1 /proc/cmdline; then
+                frames_done=0
+                for _attempt in $(seq 1 300); do
+                    if test -f /home/limen/build/asterion/log/xwayland-frames.done; then
+                        frames_done=1
+                        break
+                    fi
+                    sleep 0.1
+                done
+                cat /home/limen/build/asterion/log/xwayland-frames.log || true
+                if test "$frames_done" != 1; then
+                    echo ASTERION_LINUX_SHELL_FAILED:xwayland-frames
+                    status=1
+                fi
+                sleep 2
+            else
+                sleep 5
+            fi
         else
             echo ASTERION_LINUX_SHELL_FAILED:foot-not-started
             status=1

@@ -46,6 +46,10 @@ wlr-randr > "$log_dir/display-wayland.log" 2>&1
 printf 'ASTERION_DESKTOP_READY:labwc,xwayland,waybar,desktop-icons,dimmer\n'
 
 if grep -qw asterion.linux_shell_test=1 /proc/cmdline; then
+    if grep -qw asterion.xwayland_frames=1 /proc/cmdline; then
+        rm -f "$log_dir/xwayland-frames.done"
+        python3 /usr/local/bin/xwayland-frames.py > "$log_dir/xwayland-frames.log" 2>&1 &
+    fi
     if grep -qw asterion.desktop_probe=1 /proc/cmdline; then
         vulkaninfo --summary > "$log_dir/vulkan-probe.log" 2>&1 &
         # Force the normally lazy XWayland server and its glamor allocation.
