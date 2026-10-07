@@ -509,7 +509,8 @@ write_runtime_manifest() {
         "$project_dir/patches/neptune/0002-wsi-validation-and-retirement.patch" \
         "$project_dir/patches/neptune/0003-multi-swapchain-wsi-sessions.patch" \
         "$project_dir/patches/neptune/0004-pe32-wow64-unixlib.patch" \
-        "$project_dir/patches/neptune/0005-pe32-lowva-mappings.patch"
+        "$project_dir/patches/neptune/0005-pe32-lowva-mappings.patch" \
+        "$project_dir/patches/neptune/0006-null-render-target-outputs.patch"
     write_component venus "$venus_revision" \
         'https://gitlab.freedesktop.org/mesa/mesa' "$venus_revision" \
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
@@ -522,7 +523,8 @@ write_runtime_manifest() {
     esac
     if test "$desktop_zink" = 1; then
         write_component_patches venus \
-            "$project_dir/patches/mesa/0007-venus-wsi-renderable-modifiers.patch"
+            "$project_dir/patches/mesa/0007-venus-wsi-renderable-modifiers.patch" \
+            "$project_dir/patches/mesa/0008-venus-wsi-prime-native-linear-pitch.patch"
     fi
     write_component desktop "$control_version" \
         'https://github.com/example/asterion' "$project_revision" \
