@@ -29,6 +29,22 @@ case "$desktop" in
         ;;
     *) echo 'ASTERION_ZINK_DESKTOP must be 0 or 1' >&2; exit 2 ;;
 esac
+experimental_root=${ASTERION_ZINK_EXPERIMENTAL_BUILD_ROOT:-}
+post_patch=${ASTERION_ZINK_POST_PATCH:-}
+if test -n "$experimental_root"; then
+    experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")
+    case "$experimental_root" in
+        "$project_dir/build/results/"*) ;;
+        *) echo 'experimental Zink build must be under owned build/results' >&2; exit 2 ;;
+    esac
+    test ! -e "$experimental_root" || { echo 'experimental Zink build root must be fresh' >&2; exit 2; }
+    worktree="$experimental_root/source"
+    build_dir="$experimental_root/build"
+    runtime_dir="$experimental_root/runtime"
+elif test -n "$post_patch"; then
+    echo 'a diagnostic Zink patch requires a fresh experimental build root' >&2
+    exit 2
+fi
 root="$runtime_dir/root"
 
 test -d "$mesa_source/.git" || {
@@ -58,6 +74,12 @@ trap cleanup EXIT HUP INT TERM
 printf '%s  %s\n' "$vertex_patch_sha256" "$vertex_patch" | shasum -a 256 -c -
 git -C "$worktree" apply --check "$vertex_patch"
 git -C "$worktree" apply "$vertex_patch"
+post_patch_sha256=none
+if test -n "$post_patch"; then
+    post_patch_sha256=$(shasum -a 256 "$post_patch" | awk '{print $1}')
+    git -C "$worktree" apply --check "$post_patch"
+    git -C "$worktree" apply "$post_patch"
+fi
 
 desktop_patch="$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch"
 if test "$desktop" = 1; then
@@ -154,6 +176,7 @@ install -m 0644 "$worktree/src/gallium/drivers/zink/VP_ZINK_requirements.json" \
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'mesa_version=26.2.3\n'
     printf 'vertex_pipeline_patch_sha256=%s\n' "$vertex_patch_sha256"
+    printf 'experimental_post_patch_sha256=%s\n' "$post_patch_sha256"
     if test "$desktop" = 1; then
         printf 'desktop_patch_sha256=%s\n' "$(shasum -a 256 "$desktop_patch" | cut -d ' ' -f 1)"
         printf 'wayland_protocols_revision=%s\n' "$(sed -n 's/^directory = //p' "$worktree/subprojects/wayland-protocols.wrap")"

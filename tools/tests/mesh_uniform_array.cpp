@@ -18,7 +18,7 @@ int main(int argc, char **argv) {
     SPIRV_CROSS_NAMESPACE::CompilerMSL compiler(std::move(words));
     auto options = compiler.get_msl_options();
     options.set_msl_version(3, 0);
-    options.for_mesh_pipeline = true;
+    options.for_mesh_pipeline = compiler.get_execution_model() != spv::ExecutionModelGLCompute;
     options.robust_buffer_access2 = robust;
     options.input_primitive_type = decltype(options)::PrimitiveTopology::Triangles;
     compiler.set_msl_options(options);

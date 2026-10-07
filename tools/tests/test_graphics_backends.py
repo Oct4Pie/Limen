@@ -162,11 +162,15 @@ class HostVulkanLaneTests(unittest.TestCase):
                             # After lane selection only a pinned DXMT/bundle
                             # directory may be prepended, or the lane-first
                             # inherited list retained by the probe scripts.
+                            # The capability probe also accepts an explicitly
+                            # hashed ARM64 candidate under owned results.
                             self.assertTrue(
                                 expression == "str(host.frameworks)"
                                 or "[str(dxmt_library.parent), env['DYLD_LIBRARY_PATH']]" in expression
                                 or "[str(CACHE / 'runtime/dxmt/lib'), env['DYLD_LIBRARY_PATH']]" in expression
-                                or "dict.fromkeys([*inherited," in expression,
+                                or "dict.fromkeys([*inherited," in expression
+                                or (path.name == "run-guest-capability-probe"
+                                    and expression == "str(component) + os.pathsep + env.get('DYLD_LIBRARY_PATH', '')"),
                                 f"unreviewed post-selection path in {path}: {expression}",
                             )
 
