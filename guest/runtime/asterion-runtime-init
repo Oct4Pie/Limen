@@ -711,6 +711,10 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         status=0
     fi
 
+    # Stop the desktop account before waiting for su/dbus wrappers. A wrapper
+    # can wait for its client after receiving TERM; menu shutdown must not
+    # depend on Steam or the browser exiting voluntarily.
+    stop_desktop_account
     if test -n "$browser_pid"; then
         kill "$browser_pid" 2>/dev/null || true
         wait "$browser_pid" 2>/dev/null || true
@@ -719,7 +723,6 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         kill "$steam_pid" 2>/dev/null || true
         wait "$steam_pid" 2>/dev/null || true
     fi
-    stop_desktop_account
     wait "$desktop_session_pid" 2>/dev/null || true
     test -z "$display_pid" || kill "$display_pid" 2>/dev/null || true
     test -z "$display_pid" || wait "$display_pid" 2>/dev/null || true

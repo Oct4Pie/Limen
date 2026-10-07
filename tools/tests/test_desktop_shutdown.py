@@ -84,15 +84,33 @@ class FailedDesktopShutdownTests(unittest.TestCase):
             self.assertNotIn("ASTERION_RUNTIME_COMPLETE", result.stdout)
 
     def test_failed_workload_still_remounts_without_claiming_success(self):
-        source = INIT.split('    stop_desktop_account\n    wait "$desktop_session_pid"', 1)[1].split(
+        source = INIT.split('    wait "$desktop_session_pid" 2>/dev/null || true\n    test -z "$display_pid"', 1)[1].split(
             "\nfi\n\nif grep -qw asterion.vulkan_window", 1)[0]
-        source = 'status=7\nwait "$desktop_session_pid"' + source
+        source = 'status=7\n test -z "$display_pid"' + source
         for ok in [True, False]:
             result = self.run_branch(source, ok)
             self.assertEqual(result.returncode, 7 if ok else 1, result.stderr)
             self.assertIn("powered-off", result.stdout)
             self.assertIn("ASTERION_RUNTIME_ROOT_READONLY" if ok else "root-remount-failed", result.stdout)
             self.assertNotIn("ASTERION_RUNTIME_COMPLETE", result.stdout)
+
+    def test_menu_shutdown_stops_clients_before_waiting_for_wrappers(self):
+        source = INIT.split('    # Stop the desktop account before waiting', 1)[1]
+        source = source.split('    wait "$desktop_session_pid" 2>/dev/null || true', 1)[0]
+        source = '    # Stop the desktop account before waiting' + source
+        stubs = '''
+stopped=0
+stop_desktop_account() { stopped=1; }
+kill() { :; }
+wait() { test "$stopped" = 1 || exit 99; }
+browser_pid=123
+steam_pid=456
+'''
+        result = subprocess.run(
+            ["/bin/sh", "-eu"], input=stubs + source,
+            text=True, capture_output=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_shutdown_during_startup_stops_clients_and_powers_off_cleanly(self):
         branch = INIT.split('    if test "$desktop_ready" != 1; then', 1)[1].split(
