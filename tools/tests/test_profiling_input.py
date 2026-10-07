@@ -41,6 +41,7 @@ class NonvisualDiagnosticTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             host_log = directory / 'host.log'
+            host_log.write_text('target_window=7\n')
             with mock.patch.object(profiling_input, 'MacOSInteractionBackend') as native:
                 with mock.patch.object(profiling_input.subprocess, 'check_output') as query:
                     controls = profiling_input.backend(42, directory, capture_only=True,
@@ -49,6 +50,32 @@ class NonvisualDiagnosticTests(unittest.TestCase):
             native.assert_called_once_with(42, directory, host_log, capture_only=True)
             query.assert_not_called()
             self.assertFalse(controls.allow_capture_focus)
+
+    def test_background_capture_resolves_an_owned_window_without_activating_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            host_log = directory / 'host.log'
+            host_log.write_text('Metal presentation ready\n')
+            with mock.patch.object(profiling_input, 'MacOSInteractionBackend') as native:
+                with mock.patch.object(profiling_input.subprocess, 'check_output',
+                                       return_value='[7]') as query:
+                    controls = profiling_input.backend(42, directory, capture_only=True,
+                                                       host_log=host_log)
+            identity = directory / 'window.txt'
+            self.assertEqual(identity.read_text(), 'target_window=7\n')
+            native.assert_called_once_with(42, directory, identity, capture_only=True)
+            self.assertFalse(controls.allow_capture_focus)
+            self.assertNotIn('activate', query.call_args.args[0][-1])
+
+    def test_background_capture_rejects_ambiguous_owned_windows(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            host_log = directory / 'host.log'
+            host_log.write_text('Metal presentation ready\n')
+            with mock.patch.object(profiling_input.subprocess, 'check_output',
+                                   return_value='[7, 8]'):
+                with self.assertRaisesRegex(RuntimeError, 'exactly one owned'):
+                    profiling_input.backend(42, directory, capture_only=True, host_log=host_log)
 
     def test_background_capture_refuses_a_missing_window_identity_log(self):
         with tempfile.TemporaryDirectory() as temporary:

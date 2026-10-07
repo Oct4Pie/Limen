@@ -39,6 +39,29 @@ def backend(pid: int, directory: Path, *, capture_only: bool = False,
     if capture_only:
         if host_log is None:
             raise ValueError('background capture requires the VMM window identity log')
+        # Background windows receive no input, so their trace may never contain
+        # an input target ID. Resolve one unambiguous owned content window
+        # without AX, activation, or a foreground requirement.
+        if 'target_window=' not in host_log.read_text():
+            query = '''import CoreGraphics
+import Foundation
+var ids: [Int] = []
+for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String:Any]] {
+ if w[kCGWindowOwnerPID as String] as? Int == %d,
+    w[kCGWindowLayer as String] as? Int == 0,
+    let b = w[kCGWindowBounds as String] as? [String: Double],
+    b["Width", default: 0] >= 64, b["Height", default: 0] >= 64 {
+  ids.append(w[kCGWindowNumber as String] as! Int)
+ }
+}
+print(String(data: try! JSONSerialization.data(withJSONObject: ids), encoding: .utf8)!)
+''' % pid
+            ids = json.loads(subprocess.check_output(['swift', '-e', query], text=True))
+            if len(ids) != 1:
+                raise RuntimeError('background capture needs exactly one owned content window')
+            identity = directory / 'window.txt'
+            identity.write_text('target_window=' + str(ids[0]) + '\n')
+            host_log = identity
         # The VMM logs its own NSWindow ID. Capture-only diagnostics need no
         # AX lookup, no application activation, and no synthetic-input access.
         result = MacOSInteractionBackend(pid, directory, host_log, capture_only=True)
