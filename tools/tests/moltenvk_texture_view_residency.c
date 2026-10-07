@@ -122,8 +122,13 @@ static void create_readback(VkPhysicalDevice physical,
 int main(int argc, char **argv) {
     int restart = argc == 4 && strcmp(argv[3], "--adjacency-indirect-restart") == 0;
     int negative_base = argc == 4 && strcmp(argv[3], "--adjacency-indirect-negative-base") == 0;
-    int multi_draw = argc == 4 && strcmp(argv[3], "--adjacency-indirect-multi-draw") == 0;
-    int adjacency_indirect = restart || negative_base || multi_draw ||
+    int nonindexed_large = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-large") == 0;
+    int nonindexed_multi = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-multi") == 0;
+    int nonindexed_direct = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-direct") == 0;
+    int nonindexed = nonindexed_direct || nonindexed_large || nonindexed_multi ||
+        (argc == 4 && strcmp(argv[3], "--adjacency-nonindexed") == 0);
+    int multi_draw = nonindexed_multi || (argc == 4 && strcmp(argv[3], "--adjacency-indirect-multi-draw") == 0);
+    int adjacency_indirect = nonindexed || restart || negative_base || multi_draw ||
         (argc == 4 && strcmp(argv[3], "--adjacency-indirect") == 0);
     if (argc != 3 && !adjacency_indirect) {
         fprintf(stderr, "usage: %s vertex.spv fragment.spv [--adjacency-indirect]\n", argv[0]);
@@ -457,6 +462,12 @@ int main(int argc, char **argv) {
         }
         vkCmdUpdateBuffer(command_buffer, draw_data, 64,
             restart ? sizeof(restarted_indices) : sizeof(indices), restart ? restarted_indices : indices);
+        if (nonindexed) {
+            VkDrawIndirectCommand plain = {nonindexed_large ? 131076u : 6u, 1, 5, 0};
+            VkDrawIndirectCommand empty = {0, 1, 0, 0};
+            vkCmdUpdateBuffer(command_buffer, draw_data, 0, sizeof(plain), nonindexed_multi ? &empty : &plain);
+            if (nonindexed_multi) vkCmdUpdateBuffer(command_buffer, draw_data, 32, sizeof(plain), &plain);
+        }
         VkMemoryBarrier barrier = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -506,7 +517,12 @@ int main(int argc, char **argv) {
     vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             pipeline_layout, 0, 1, &descriptor_set, 0, NULL);
-    if (adjacency_indirect) {
+    if (nonindexed_direct) {
+        vkCmdDraw(command_buffer, 6, 1, 5, 0);
+    } else if (nonindexed) {
+        vkCmdDrawIndirect(command_buffer, draw_data, 0, nonindexed_multi ? 2 : 1,
+            nonindexed_multi ? 32 : sizeof(VkDrawIndirectCommand));
+    } else if (adjacency_indirect) {
         vkCmdBindIndexBuffer(command_buffer, draw_data, 64, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexedIndirect(command_buffer, draw_data, 0, multi_draw ? 2 : 1,
             multi_draw ? 32 : sizeof(VkDrawIndexedIndirectCommand));
@@ -586,7 +602,9 @@ int main(int argc, char **argv) {
     vkFreeMemory(device, source_memory, NULL);
     vkDestroyDevice(device, NULL);
     vkDestroyInstance(instance, NULL);
-    puts(adjacency_indirect ? "PASS: GPU-produced indexed indirect adjacency rendered all pixels correctly" :
+    puts(nonindexed_direct ? "PASS: direct nonindexed adjacency control rendered all pixels correctly" :
+         nonindexed ? "PASS: GPU-produced nonindexed indirect adjacency rendered all pixels correctly" :
+         adjacency_indirect ? "PASS: GPU-produced indexed indirect adjacency rendered all pixels correctly" :
          "PASS: swizzled argument-buffer texture view rendered correctly");
     return 0;
 }
