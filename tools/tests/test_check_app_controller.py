@@ -15,6 +15,13 @@ SPEC.loader.exec_module(MODULE)
 
 
 class ControllerPlanTests(unittest.TestCase):
+    def test_quiet_power_accepts_high_and_normal_only_on_ac(self):
+        for mode in (0, 2):
+            self.assertTrue(MODULE.quiet_power_allowed(f" powermode {mode}\n", "AC Power"))
+            self.assertFalse(MODULE.quiet_power_allowed(f" powermode {mode}\n", "Battery Power"))
+        self.assertFalse(MODULE.quiet_power_allowed("powermode 1", "AC Power"))
+        self.assertFalse(MODULE.quiet_power_allowed("", "AC Power"))
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

@@ -14,6 +14,12 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def quiet_power_allowed(power, source):
+    return "AC Power" in source and any(
+        line.split() in (["powermode", "0"], ["powermode", "2"])
+        for line in power.splitlines())
+
+
 def checked_plan(bundle, data_root):
     bundle = bundle.resolve(strict=True)
     data_root = data_root.resolve(strict=True)
@@ -50,11 +56,10 @@ def quiet_ui(plan, output):
     gpu = subprocess.check_output(["ioreg", "-l"], text=True)
     import re
     utilization = [int(value) for value in re.findall(r'"Device Utilization %"\s*=\s*(\d+)', gpu)]
-    if ("AC Power" not in source
-            or not any(line.split() == ["powermode", "0"] for line in power.splitlines())
+    if (not quiet_power_allowed(power, source)
             or not utilization or max(utilization) >= 10
             or shutil.disk_usage("/System/Volumes/Data").free < 100 * 1024**3):
-        raise ValueError("quiet checks require AC, powermode 0, idle GPU and 100 GiB free")
+        raise ValueError("quiet checks require AC, powermode 0 or 2, idle GPU and 100 GiB free")
     output.mkdir(parents=True, exist_ok=False)
     (output / "preflight.json").write_text(json.dumps(dict(power=power, source=source, gpu=utilization), indent=2))
     executable = Path(plan["bundle"]) / "Contents/MacOS/Limen"
