@@ -5,7 +5,7 @@
 //! controller makes room.
 
 use std::{
-    io::Read,
+    io::{Read, Write},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -14,6 +14,52 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// Optional raw evidence capture, capped independently of controller buffering.
+/// Recording errors disable the recorder without breaking the guest's pipes.
+pub(crate) struct EvidenceReader<R> {
+    inner: R,
+    file: Option<std::fs::File>,
+    remaining: usize,
+}
+
+impl<R> EvidenceReader<R> {
+    pub(crate) fn from_environment(inner: R, key: &str) -> std::io::Result<Self> {
+        let file = std::env::var_os(key)
+            .map(|path| {
+                std::fs::File::options()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+            })
+            .transpose()?;
+        Ok(Self {
+            inner,
+            file,
+            remaining: 64 * 1024 * 1024,
+        })
+    }
+}
+
+impl<R: Read> Read for EvidenceReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        if let Some(file) = self.file.as_mut() {
+            let recorded = count.min(self.remaining);
+            if let Err(error) = file.write_all(&buffer[..recorded]) {
+                eprintln!("VMM evidence recording failed: {error}");
+                self.file = None;
+            } else {
+                self.remaining -= recorded;
+                if count > recorded {
+                    eprintln!("VMM evidence recording reached its 64 MiB limit");
+                    self.file = None;
+                }
+            }
+        }
+        Ok(count)
+    }
+}
 
 const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
 // Capability reports carry the exact Vulkan feature/extension/limit relation
@@ -276,6 +322,26 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn evidence_limit_does_not_truncate_controller_input() {
+        let path = std::env::temp_dir().join(format!("limen-evidence-{}", std::process::id()));
+        let file = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let mut reader = EvidenceReader {
+            inner: Cursor::new(b"first-second"),
+            file: Some(file),
+            remaining: 5,
+        };
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"first-second");
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn bounded_ingress_drops_noise_but_preserves_control_evidence() {

@@ -483,8 +483,13 @@ impl PresentationView {
 }
 
 struct HomeSlot {
-    _surface: PresentationSurface,
+    surface: PresentationSurface,
     texture: Retained<ProtocolObject<dyn MTLTexture>>,
+}
+
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceGetID(surface: *mut std::ffi::c_void) -> u32;
 }
 
 struct HomeSession {
@@ -1010,10 +1015,7 @@ impl HomePresentationHost {
         let mut slots = Vec::with_capacity(surfaces.len());
         for surface in surfaces {
             let texture = wrap_surface_texture(&self.device, &surface)?;
-            slots.push(HomeSlot {
-                _surface: surface,
-                texture,
-            });
+            slots.push(HomeSlot { surface, texture });
         }
         self.view.attach_session(client.clone(), session_id.clone());
         *self.session.borrow_mut() = Some(HomeSession {
@@ -1147,6 +1149,15 @@ impl HomePresentationHost {
                 bail!("presentation broker returned unknown slot {}", frame.slot);
             };
             let size = (frame.frame.source_width, frame.frame.source_height);
+            let trace = std::env::var_os("ASTERION_PRESENTATION_TRACE").is_some();
+            if trace {
+                // The slot owns this retained surface for the entire frame lifetime.
+                let surface_id = unsafe { IOSurfaceGetID(slot.surface.as_ptr()) };
+                eprintln!(
+                    "Home frame received: configuration={}, slot={}, generation={}, IOSurface={}, metadata={:?}",
+                    frame.configuration_id, frame.slot, frame.generation, surface_id, frame.frame
+                );
+            }
             if session.awaiting_mode_since.is_some() {
                 if size != session.last_requested_size {
                     session
@@ -1235,6 +1246,13 @@ impl HomePresentationHost {
                             buffer.status()
                         ))
                     };
+                    if trace {
+                        eprintln!(
+                            "Home frame completed: slot={slot_id}, generation={generation}, status={:?}, consumed={}",
+                            buffer.status(),
+                            result.is_ok()
+                        );
+                    }
                     if let Err(error) = result
                         && let Ok(mut slot) = async_error.lock()
                     {

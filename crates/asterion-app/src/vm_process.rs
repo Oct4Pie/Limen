@@ -3,7 +3,7 @@
 //! A `VmmProcess` is retained until the child has actually been observed or
 //! reaped. Its disk session and output ingress cannot disappear independently.
 
-use crate::vm_output::{VmLogLine, VmOutputIngress};
+use crate::vm_output::{EvidenceReader, VmLogLine, VmOutputIngress};
 use anyhow::{Context, Result, bail};
 use asterion_disk_lease::DiskSession;
 use std::process::{Child, ExitStatus};
@@ -55,6 +55,8 @@ impl VmmProcess {
             .stderr
             .take()
             .context("VMM child stderr was not captured")?;
+        let stdout = EvidenceReader::from_environment(stdout, "ASTERION_VM_STDOUT_EVIDENCE")?;
+        let stderr = EvidenceReader::from_environment(stderr, "ASTERION_VM_STDERR_EVIDENCE")?;
         self.output = Some(VmOutputIngress::new(stdout, stderr));
         Ok(())
     }
