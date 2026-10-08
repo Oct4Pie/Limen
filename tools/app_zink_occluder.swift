@@ -10,7 +10,7 @@ guard CommandLine.arguments.count == 5,
     fatalError("expected AX window x y width height")
 }
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(.prohibited)
 let frame = NSRect(x: x, y: screen.frame.maxY - y - height, width: width, height: height)
 let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
 window.title = "Limen owned occlusion control"
@@ -22,7 +22,9 @@ window.level = .floating
 window.ignoresMouseEvents = true
 window.orderFrontRegardless()
 print("owned_occluder_pid=\(ProcessInfo.processInfo.processIdentifier)")
+print("frontmost_when_covered=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)")
 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+    print("frontmost_before_uncover=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)")
     window.close()
     app.terminate(nil)
 }
