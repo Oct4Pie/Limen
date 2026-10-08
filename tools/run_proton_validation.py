@@ -165,6 +165,14 @@ def validation_vm_success_marker(legacy_api: str | None) -> str:
     )
 
 
+def pe32_mouse_consumed(text: str) -> bool:
+    """Require Win32 receipt, beyond host posting or virtio delivery."""
+    return all(marker in text for marker in (
+        "ASTERION_WINDOW_MOUSE:move", "ASTERION_WINDOW_MOUSE:button=down",
+        "ASTERION_WINDOW_MOUSE:button=up",
+    ))
+
+
 @dataclass(frozen=True)
 class HostLaunchArtifacts:
     """Immutable artifacts used by one validation launch.
@@ -516,6 +524,7 @@ def run_one(
     env["RENDER_SERVER_EXEC_PATH"] = str(host.renderer)
     if host.bundle is None:
         renderer = ROOT / "build/upstream/virglrenderer/build-asterion"
+        env["DYLD_FRAMEWORK_PATH"] = str(ROOT / "build/runtime/angle/lib")
         env["DYLD_LIBRARY_PATH"] = ":".join(
             [
                 str(ROOT / "build/runtime/angle/lib"),
@@ -679,6 +688,10 @@ def run_one(
         result_dir / f"{cache}-fsck.log",
     )
     text = log.read_text(errors="replace")
+    if pe32_host_window:
+        if not pe32_mouse_consumed(text):
+            print(f"{cache}: guest did not confirm host mouse consumption; see {log}", file=sys.stderr)
+            return status or 1
     if arguments.host_launch_audit:
         # This is deliberately narrower than a graphics or game qualification.
         # The immutable release seed excludes developer-only workloads, so the

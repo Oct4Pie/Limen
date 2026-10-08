@@ -15,6 +15,17 @@ SPEC.loader.exec_module(MODULE)
 
 
 class ValidationLogTests(unittest.TestCase):
+    def test_pe32_mouse_requires_guest_motion_and_both_button_edges(self):
+        lines = ["ASTERION_WINDOW_MOUSE:move x=10 y=20",
+                 "ASTERION_WINDOW_MOUSE:button=down x=10 y=20",
+                 "ASTERION_WINDOW_MOUSE:button=up x=10 y=20"]
+        self.assertTrue(MODULE.pe32_mouse_consumed('\n'.join(lines)))
+        for omitted in range(3):
+            self.assertFalse(MODULE.pe32_mouse_consumed('\n'.join(
+                line for index, line in enumerate(lines) if index != omitted)))
+        self.assertFalse(MODULE.pe32_mouse_consumed(
+            'ASTERION_INPUT_STAGE:virtio-input-queued:PointerButton pressed=true'))
+
     def test_all_pe32_window_backends_require_host_input(self):
         for backend in ("dxmt", "dxvk-moltenvk", "dxvk-kosmickrisp", "dxvk-lavapipe"):
             with self.subTest(backend=backend):

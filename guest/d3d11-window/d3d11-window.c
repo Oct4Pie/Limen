@@ -27,6 +27,9 @@ static unsigned host_size1_height;
 static unsigned host_size2_width;
 static unsigned host_size2_height;
 static unsigned host_resize_toggle;
+static unsigned host_mouse_moves;
+static unsigned host_mouse_down;
+static unsigned host_mouse_up;
 
 enum { BENCHMARK_FRAMES = 600 };
 static uint64_t frame_times_ns[BENCHMARK_FRAMES];
@@ -43,6 +46,25 @@ static uint64_t ticks_to_ns(LONGLONG ticks, LONGLONG frequency)
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
     switch (message) {
+    case WM_MOUSEMOVE:
+        if (host_test) {
+            ++host_mouse_moves;
+            if (host_mouse_moves == 1)
+                printf("ASTERION_WINDOW_MOUSE:move x=%d y=%d\n", (short)LOWORD(lparam), (short)HIWORD(lparam));
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+        if (host_test) {
+            if (message == WM_LBUTTONDOWN)
+                ++host_mouse_down;
+            else
+                ++host_mouse_up;
+            printf("ASTERION_WINDOW_MOUSE:button=%s x=%d y=%d\n",
+                   message == WM_LBUTTONDOWN ? "down" : "up",
+                   (short)LOWORD(lparam), (short)HIWORD(lparam));
+        }
+        return 0;
     case WM_CLOSE:
         running = 0;
         return 0;
@@ -287,7 +309,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "ASTERION_WINDOW_FAILED:events:frames=%u keys=%u resizes=%u\n", frames, keys, resizes);
         goto out;
     }
-    if (host_test && (frames < 180 || keys <= start_keys || host_resize_events < 2 ||
+    if (host_test && (frames < 180 || keys <= start_keys || !host_mouse_moves ||
+                      !host_mouse_down || !host_mouse_up || host_resize_events < 2 ||
                       !host_size2_width || !host_size2_height ||
                       (host_size1_width == host_size2_width && host_size1_height == host_size2_height))) {
         fprintf(stderr,
@@ -311,9 +334,9 @@ int main(int argc, char **argv)
         printf("ASTERION_WINDOW_OK:frames=%u keys=%u resizes=%u feature=0x%04x\n",
                frames, keys, resizes, (unsigned)feature);
         if (host_test)
-            printf("ASTERION_WINDOW_HOST_INPUT_OK:frames=%u keys=%u host_resizes=%u size1=%ux%u size2=%ux%u\n",
+            printf("ASTERION_WINDOW_HOST_INPUT_OK:frames=%u keys=%u host_resizes=%u size1=%ux%u size2=%ux%u mouse_moves=%u mouse_down=%u mouse_up=%u\n",
                    frames, keys, host_resize_events, host_size1_width, host_size1_height,
-                   host_size2_width, host_size2_height);
+                   host_size2_width, host_size2_height, host_mouse_moves, host_mouse_down, host_mouse_up);
     }
     status = 0;
 out:
