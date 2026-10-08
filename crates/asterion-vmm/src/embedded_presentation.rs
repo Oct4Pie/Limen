@@ -22,8 +22,8 @@ use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_io_surface::IOSurfaceRef;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion,
-    MTLSize, MTLTexture, MTLTextureDescriptor,
+    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLEvent, MTLOrigin, MTLPixelFormat,
+    MTLRegion, MTLSharedEvent, MTLSize, MTLTexture, MTLTextureDescriptor,
 };
 
 use crate::{
@@ -42,6 +42,23 @@ use crate::{
 const TRANSIENT_SLOT_WAIT: Duration = Duration::from_millis(16);
 const PRESENTATION_STALL_LIMIT: Duration = Duration::from_secs(2);
 
+fn encode_diagnostic_read_wait(
+    device: &ProtocolObject<dyn MTLDevice>,
+    command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+    delay: Duration,
+    has_source_read: bool,
+) -> Result<Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>> {
+    if !has_source_read || delay.is_zero() {
+        return Ok(None);
+    }
+    let event = device
+        .newSharedEvent()
+        .context("Metal could not create embedded diagnostic GPU event")?;
+    let metal_event: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*event);
+    command_buffer.encodeWaitForEvent_value(metal_event, 1);
+    Ok(Some(event))
+}
+
 struct SharedSlot {
     surface: PresentationSurface,
     texture: Retained<ProtocolObject<dyn MTLTexture>>,
@@ -58,6 +75,7 @@ pub(crate) struct EmbeddedPresentationSink {
     configuration_id: String,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    diagnostic_gpu_read_delay: Duration,
     slots: Vec<SharedSlot>,
     slot_available: Vec<Arc<AtomicBool>>,
     next_slot: usize,
@@ -140,6 +158,11 @@ impl EmbeddedPresentationSink {
             configuration_id,
             device,
             queue,
+            diagnostic_gpu_read_delay: crate::presentation::diagnostic_release_delay(
+                std::env::var("ASTERION_PRESENTATION_DIAGNOSTIC_GPU_READ_DELAY_MS")
+                    .ok()
+                    .as_deref(),
+            )?,
             slots,
             slot_available: (0..slot_count)
                 .map(|_| Arc::new(AtomicBool::new(true)))
@@ -272,6 +295,12 @@ impl EmbeddedPresentationSink {
         if source_read.is_some() && !command_buffer.retainedReferences() {
             bail!("scanout source read requires Metal to retain its backing resources");
         }
+        let delayed_read_event = encode_diagnostic_read_wait(
+            &self.device,
+            &command_buffer,
+            self.diagnostic_gpu_read_delay,
+            source_read.is_some(),
+        )?;
         let encoder = command_buffer
             .blitCommandEncoder()
             .context("Metal could not create an embedded presentation blit encoder")?;
@@ -360,7 +389,29 @@ impl EmbeddedPresentationSink {
             },
         );
         unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&block)) };
-        command_buffer.commit();
+        if let Some(event) = delayed_read_event {
+            let delay = self.diagnostic_gpu_read_delay;
+            let frame_number = self.frame_count.saturating_add(1);
+            // Spawn before commit: failure must never strand a GPU wait. The
+            // signal survives clear/worker death; only actual GPU completion
+            // releases the source, and the publication epoch suppresses it.
+            thread::Builder::new()
+                .name("embedded-gpu-read-probe".into())
+                .spawn(move || {
+                    thread::sleep(delay);
+                    eprintln!("embedded GPU-read diagnostic signal: frame={frame_number}");
+                    event.setSignaledValue(1);
+                })
+                .context("cannot start embedded diagnostic GPU-read signal thread")?;
+            command_buffer.commit();
+            eprintln!(
+                "embedded GPU-read diagnostic pending: frame={frame_number}, delay_ms={}, command_status={:?}",
+                delay.as_millis(),
+                command_buffer.status()
+            );
+        } else {
+            command_buffer.commit();
+        }
 
         if cfg!(feature = "virgl-cgl") {
             // The CGL producer may reuse its IOSurface after this call. Until
@@ -684,4 +735,56 @@ fn wrap_surface_texture(
     device
         .newTextureWithDescriptor_iosurface_plane(&descriptor, typed_surface, 0)
         .context("Metal could not wrap Home's IOSurface")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_gpu_read_wait_requires_signal_and_survives_owner_drop() {
+        let device = MTLCreateSystemDefaultDevice().expect("native Metal device");
+        let queue = device.newCommandQueue().unwrap();
+        let buffer = queue.commandBuffer().unwrap();
+        assert!(
+            encode_diagnostic_read_wait(&device, &buffer, Duration::ZERO, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            encode_diagnostic_read_wait(&device, &buffer, Duration::from_millis(750), false)
+                .unwrap()
+                .is_none()
+        );
+        let event = encode_diagnostic_read_wait(&device, &buffer, Duration::from_millis(750), true)
+            .unwrap()
+            .unwrap();
+        let completed = Arc::new(AtomicBool::new(false));
+        let callback_completed = completed.clone();
+        let callback = RcBlock::new(
+            move |command: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                assert_eq!(
+                    unsafe { command.as_ref() }.status(),
+                    MTLCommandBufferStatus::Completed
+                );
+                callback_completed.store(true, Ordering::Release);
+            },
+        );
+        unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&callback)) };
+        buffer.commit();
+        thread::sleep(Duration::from_millis(30));
+        assert!(!completed.load(Ordering::Acquire));
+        assert_ne!(buffer.status(), MTLCommandBufferStatus::Completed);
+        // Clear/teardown may drop the sink; the signalling capability remains
+        // independent of it and the command buffer retains the dependency.
+        drop(device);
+        drop(queue);
+        event.setSignaledValue(1);
+        buffer.waitUntilCompleted();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !completed.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert!(completed.load(Ordering::Acquire));
+    }
 }

@@ -51,7 +51,7 @@ const MAX_HOST_EVENTS_PER_PUMP: usize = 64;
 const HOST_EVENT_PUMP_BUDGET: Duration = Duration::from_millis(2);
 const MAX_PRESENTED_TIMINGS_PER_PUMP: usize = 64;
 
-fn diagnostic_release_delay(value: Option<&str>) -> Result<Duration> {
+pub(crate) fn diagnostic_release_delay(value: Option<&str>) -> Result<Duration> {
     let milliseconds = value
         .unwrap_or("0")
         .parse::<u64>()
