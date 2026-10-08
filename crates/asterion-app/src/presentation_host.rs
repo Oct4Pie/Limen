@@ -31,6 +31,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSView,
+    NSWindowOcclusionState,
 };
 use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -337,6 +338,9 @@ impl PresentationView {
         NSCursor::hide();
         self.ivars().show_host_cursor_after_release.set(false);
         self.ivars().pointer_captured.set(true);
+        if std::env::var_os("ASTERION_PRESENTATION_TRACE").is_some() {
+            eprintln!("Home pointer capture changed: captured=true");
+        }
         self.send_focus(true, true);
     }
     fn release_pointer(&self) {
@@ -344,6 +348,9 @@ impl PresentationView {
         // virtio device. This also clears modifiers used by the release shortcut.
         self.release_held_input();
         if self.ivars().pointer_captured.replace(false) {
+            if std::env::var_os("ASTERION_PRESENTATION_TRACE").is_some() {
+                eprintln!("Home pointer capture changed: captured=false");
+            }
             NSCursor::unhide();
             unsafe {
                 CGAssociateMouseAndMouseCursorPosition(1);
@@ -933,13 +940,19 @@ impl HomePresentationHost {
     /// minimized/hidden; the VMM merely skips presentation-only copies.
     pub(crate) fn sync_host_visibility(&self) -> Result<bool> {
         let visible = !self.host_suspended.get()
-            && self
-                .view
-                .window()
-                .is_some_and(|window| window.isVisible() && !window.isMiniaturized());
+            && self.view.window().is_some_and(|window| {
+                window.isVisible()
+                    && !window.isMiniaturized()
+                    && window
+                        .occlusionState()
+                        .contains(NSWindowOcclusionState::Visible)
+            });
         if self.host_visible.replace(visible) != visible
             && let Some(session) = self.session.borrow().as_ref()
         {
+            if std::env::var_os("ASTERION_PRESENTATION_TRACE").is_some() {
+                eprintln!("Home visibility changed: visible={visible}");
+            }
             session
                 .client
                 .send_visibility(&session.session_id, visible)
@@ -1263,6 +1276,18 @@ impl HomePresentationHost {
             unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&block)) };
             let metal_drawable: &ProtocolObject<dyn MTLDrawable> =
                 ProtocolObject::from_ref(&*drawable);
+            if std::env::var_os("ASTERION_PRESENTED_TIMING_TRACE").is_some() {
+                let presented = RcBlock::new(
+                    move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
+                        let drawable = unsafe { drawable.as_ref() };
+                        eprintln!(
+                            "Home drawable presented: slot={slot_id}, generation={generation}, time={:.9}",
+                            drawable.presentedTime()
+                        );
+                    },
+                );
+                unsafe { metal_drawable.addPresentedHandler(RcBlock::as_ptr(&presented)) };
+            }
             *self.last_drawable.borrow_mut() = Some(drawable.clone());
             command_buffer.presentDrawable(metal_drawable);
             command_buffer.commit();

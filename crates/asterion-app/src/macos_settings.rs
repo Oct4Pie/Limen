@@ -410,6 +410,15 @@ define_class!(
             }
         }
 
+        #[unsafe(method(windowDidChangeOcclusionState:))]
+        fn window_did_change_occlusion_state(&self, _notification: &NSNotification) {
+            if let Some(home) = self.ivars().home_views.get()
+                && let Err(error) = home.presentation.sync_host_visibility()
+            {
+                eprintln!("could not publish Home occlusion state: {error:#}");
+            }
+        }
+
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &NSNotification) {
             NSApplication::sharedApplication(self.mtm()).terminate(None);
@@ -2935,12 +2944,28 @@ impl AppDelegate {
                         self.ivars().controller.borrow().lifecycle(),
                         asterion_core::VmLifecycleState::Failed { .. }
                     );
+                let failure_notice = if failed {
+                    let controller = self.ivars().controller.borrow();
+                    match controller.lifecycle() {
+                        asterion_core::VmLifecycleState::Failed {
+                            stage: asterion_core::FailureStage::Renderer,
+                            ..
+                        } => {
+                            "The graphics renderer failed.\nLimen stopped the session.\nCheck Disk before restarting."
+                        }
+                        _ => {
+                            "Limen stopped unexpectedly.\nCheck your environment before restarting."
+                        }
+                    }
+                } else {
+                    ""
+                };
                 let stopped_text = if owns_process && views.display_failed.get() {
                     Some("The guest display stopped.\nLimen is closing the session safely.")
                 } else if owns_process || preparing {
                     None
                 } else if failed {
-                    Some("Limen stopped unexpectedly.\nCheck your environment before restarting.")
+                    Some(failure_notice)
                 } else {
                     Some("Limen is off.\nPress Play to start.")
                 };
