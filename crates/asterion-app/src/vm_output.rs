@@ -65,7 +65,8 @@ const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
 // Capability reports carry the exact Vulkan feature/extension/limit relation
 // used by catalogue eligibility. Keep ordinary diagnostics at 16 KiB, but
 // admit one explicitly recognized structured report up to a still-bounded size.
-const MAX_CAPABILITY_REPORT_BYTES: usize = 64 * 1024;
+// Runtime 5's eight backend contracts currently serialize to about 87 KiB.
+const MAX_CAPABILITY_REPORT_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_RETAINED_LOG_LINES: usize = 512;
 const MAX_PENDING_LOG_LINES: usize = 256;
 const MAX_LOG_LINES_PER_DRAIN: usize = 128;
@@ -368,6 +369,31 @@ mod tests {
             thread::sleep(Duration::from_millis(2));
         }
         assert!(ingress.pumps_finished());
+    }
+
+    #[test]
+    fn oversized_capability_report_is_rejected_without_losing_the_next_control_line() {
+        let source = format!(
+            "ASTERION_CAPABILITIES_REPORT:{}\nASTERION_LINUX_SHELL_READY\n",
+            "x".repeat(MAX_CAPABILITY_REPORT_BYTES)
+        );
+        let mut ingress = VmOutputIngress::new(Cursor::new(source), Cursor::new(Vec::<u8>::new()));
+        let lines = ingress.drain_after_process_exit();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.line == "[VMM log line truncated]")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.line == "ASTERION_LINUX_SHELL_READY")
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.line.starts_with("ASTERION_CAPABILITIES_REPORT:"))
+        );
     }
 
     #[test]

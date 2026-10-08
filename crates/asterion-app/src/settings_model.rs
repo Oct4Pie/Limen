@@ -1201,6 +1201,32 @@ mod tests {
     }
 
     #[test]
+    fn current_guest_report_reaches_the_zink_session_api_picker() {
+        use crate::vm_output::VmOutputIngress;
+        use asterion_core::{DesktopProfile, GraphicsApiFamily, RuntimeCapabilities};
+        use std::io::Cursor;
+
+        let payload = include_str!("../tests/fixtures/runtime5-capabilities.json");
+        let source = format!("ASTERION_CAPABILITIES_REPORT:{}\n", payload.trim());
+        let mut ingress = VmOutputIngress::new(Cursor::new(source), Cursor::new(Vec::<u8>::new()));
+        let lines = ingress.drain_after_process_exit();
+        let report = lines
+            .iter()
+            .find_map(|line| line.line.strip_prefix("ASTERION_CAPABILITIES_REPORT:"))
+            .expect("the real guest report must reach the controller intact");
+        let capabilities: RuntimeCapabilities = serde_json::from_str(report).unwrap();
+        let (mut model, _root) = model();
+        model.preferences.graphics.desktop = DesktopProfile::ZinkVenusKosmickrisp;
+        model.set_capabilities(Some(&capabilities));
+        assert!(
+            model
+                .api_stack_choices(GraphicsApiFamily::D3d11)
+                .iter()
+                .any(|stack| stack.id == "dxvk-kosmickrisp")
+        );
+    }
+
+    #[test]
     fn api_picker_requires_guest_capabilities_and_persists_without_a_global_stack() {
         use asterion_core::{GraphicsApiFamily, RuntimeCapabilities};
         let (mut model, root) = model();
