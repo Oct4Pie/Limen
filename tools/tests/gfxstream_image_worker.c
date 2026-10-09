@@ -8,6 +8,8 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#include <errno.h>
+#include "gfxstream_release.h"
 
 static atomic_int signaled;
 static atomic_int receiver_signaled;
@@ -22,7 +24,7 @@ static void cancelled(void *cookie, uint32_t ctx, uint32_t ring, uint64_t fence)
 static void retire(void *cookie, uint32_t ctx, uint32_t ring, uint64_t fence) {
     (void)cookie;
     if (ring == 1) atomic_store(&completed, (unsigned)fence);
-    if (ctx == 9 && ring == 0 && fence == 350) atomic_store(&gpu_release, 1);
+    if (ctx == 9 && ring == 0 && (fence == 350 || fence == 351)) atomic_store(&gpu_release, (int)fence);
     printf("context-fence=%u:%llu:%llu\n", ctx, (unsigned long long)ring, (unsigned long long)fence);
     if (ctx == 7 && ring == 1 && fence == 123) atomic_store(&signaled, 1);
     if (ctx == 8 && ring == 1 && fence == 124) atomic_store(&receiver_signaled, 1);
@@ -100,10 +102,18 @@ int main(void) {
     virgl_renderer_ctx_attach_resource(9, 12);
     if (probe(9, 0, 12, 12, 101)) return 20;
     if (probe(9, 6, 12, 12, 102)) return 21;
+    struct limen_image_generation generation;
+    struct limen_image_acquisition acquisition;
+    if (virgl_renderer_image_begin(12, 9, 350, &generation)) return 53;
     if (virgl_renderer_context_create_fence(9, 0, 0, 350)) return 36;
     usleep(200000);
     if (atomic_load(&gpu_release)) return 37;
     printf("normal-GPU-release=held-after-context-ack\n");
+    if (virgl_renderer_image_acquire(&generation, &acquisition) != EAGAIN) return 54;
+    struct limen_image_generation stale = generation;
+    ++stale.instance;
+    if (virgl_renderer_image_acquire(&stale, &acquisition) != ESTALE) return 55;
+    printf("resource-generation=pending-and-stale-rejected\n");
     const char *cancel_mode = getenv("LIMEN_NATIVE_RELEASE_CANCEL");
     if (cancel_mode) {
         if (cancel_mode[0] == 'c') {
@@ -123,6 +133,7 @@ int main(void) {
         }
         virgl_renderer_context_destroy(9);
         if (atomic_load(&gpu_release) || !atomic_load(&gpu_cancelled)) return 50;
+        if (virgl_renderer_image_acquire(&generation, &acquisition) != ECANCELED) return 56;
         /* An independent worker still executes and completes normal fences. */
         if (virgl_renderer_context_create_fence(7, 0, 1, 123)) return 51;
         for (int i = 0; i < 10000 && !atomic_load(&signaled); ++i) usleep(1000);
@@ -144,6 +155,7 @@ int main(void) {
         if (!probe(9, 7, 12, 12, 109)) return 44;
         if (!virgl_renderer_is_render_server_alive()) return 45;
         virgl_renderer_context_destroy(9);
+        if (virgl_renderer_image_acquire(&generation, &acquisition) != ECANCELED) return 56;
         printf("failed-worker-GPU-retirement=%d cancelled=%d\n", atomic_load(&gpu_release), atomic_load(&gpu_cancelled));
         virgl_renderer_context_destroy(7);
         virgl_renderer_resource_unref(12);
@@ -160,13 +172,52 @@ int main(void) {
     if (!atomic_load(&gpu_release)) return 38;
     printf("normal-GPU-release=complete-without-producer-CPU-wait\n");
     if (probe(9, 8, 12, 12, 110)) return 39;
+    if (virgl_renderer_image_acquire(&generation, &acquisition)) return 57;
+    struct limen_image_generation busy;
+    if (virgl_renderer_image_begin(12, 9, 351, &busy) != EBUSY) return 58;
+    if (virgl_renderer_image_release(&generation, acquisition.lease + 1) != EINVAL) return 59;
+    printf("resource-generation=ready unique-read-lease blocks-next-write\n");
+    if (!probe(9, 8, 12, 12, 116)) return 73;
     const char *metal = getenv("LIMEN_NATIVE_METAL_CONSUMER");
     int metal_fd = -1;
     if (metal) {
-        uint32_t type = 0;
-        if (virgl_renderer_resource_export_blob(12, &type, &metal_fd) || metal_fd < 0) return 40;
+        metal_fd = acquisition.fd;
+        char dependency[4096];
+        snprintf(dependency, sizeof(dependency), "%s/metal-dependency", getenv("LIMEN_NATIVE_PROBE_DIRECTORY"));
+        FILE *output = fopen(dependency, "wb");
+        if (!output || fwrite(&generation, 1, sizeof(generation), output) != sizeof(generation) || fclose(output)) return 62;
         if (metal_read(metal_fd, metal)) return 42;
+        const char *presenter = getenv("LIMEN_NATIVE_PRESENTER_WRAPPER");
+        if (presenter && metal_read(metal_fd, presenter)) return 71;
     }
+    /* A later write must not inherit readiness from the first fence, even
+     * though the storage and resource IDs are unchanged. No producer CPU wait. */
+    if (virgl_renderer_context_create_with_flags(8, 3, 8, "receiver")) return 11;
+    virgl_renderer_ctx_attach_resource(8, 12);
+    close(acquisition.fd);
+    if (virgl_renderer_image_release(&generation, acquisition.lease)) return 60;
+    uint64_t old_lease = acquisition.lease;
+    stale = generation;
+    if (virgl_renderer_image_begin(12, 9, 350, &busy) != EINVAL) return 63;
+    if (virgl_renderer_image_begin(12, 9, 351, &generation)) return 64;
+    if (probe(9, 6, 12, 12, 112)) return 65;
+    if (virgl_renderer_context_create_fence(9, 0, 0, 351)) return 66;
+    if (virgl_renderer_image_acquire(&stale, &acquisition) != ESTALE ||
+        virgl_renderer_image_acquire(&generation, &acquisition) != EAGAIN) return 67;
+    if (!probe(8, 0, 12, 12, 115)) return 72;
+    if (probe(9, 7, 12, 12, 113)) return 68;
+    for (int i = 0; i < 10000 && atomic_load(&gpu_release) != 351; ++i) usleep(1000);
+    if (atomic_load(&gpu_release) != 351 || probe(9, 8, 12, 12, 114)) return 69;
+    if (virgl_renderer_image_acquire(&generation, &acquisition)) return 57;
+    if (virgl_renderer_image_release(&stale, old_lease) != ESTALE) return 70;
+    metal_fd = acquisition.fd;
+    if (metal) {
+        char dependency[4096];
+        snprintf(dependency, sizeof(dependency), "%s/metal-dependency", getenv("LIMEN_NATIVE_PROBE_DIRECTORY"));
+        FILE *output = fopen(dependency, "wb");
+        if (!output || fwrite(&generation, 1, sizeof(generation), output) != sizeof(generation) || fclose(output)) return 62;
+    }
+    printf("resource-generation=second-write requires-new-GPU-release old-token-rejected\n");
     result = virgl_renderer_context_create_with_flags(8, 3, 8, "receiver");
     printf("receiver-context=%d\n", result);
     if (result) return 11;
@@ -195,8 +246,8 @@ int main(void) {
     unlink(marker);
     if (probe(8, 2, 12, 12, 108)) return 32;
     printf("pending-import-worker-death=contained\n");
-    if (probe(9, 3, 12, 12, 105)) return 24;
     virgl_renderer_context_destroy(9);
+    if (virgl_renderer_image_acquire(&generation, &acquisition) != ECANCELED) return 56;
     result = virgl_renderer_context_create_fence(7, 0, 1, 123);
     if (result) return 34;
     for (int i = 0; i < 2000 && !atomic_load(&signaled); i++) usleep(1000);
@@ -206,9 +257,15 @@ int main(void) {
     if (probe(8, 2, 12, 12, 106)) return 25;
     if (metal) {
         if (metal_read(metal_fd, metal)) return 42;
+        const char *presenter = getenv("LIMEN_NATIVE_PRESENTER_WRAPPER");
+        if (presenter && metal_read(metal_fd, presenter)) return 71;
         close(metal_fd);
         printf("Metal source survives producer/owner exit and parent unref\n");
     }
+    if (!metal) close(acquisition.fd);
+    if (virgl_renderer_image_release(&generation, acquisition.lease)) return 60;
+    if (virgl_renderer_image_release(&generation, acquisition.lease) != ESTALE) return 61;
+    printf("resource-generation=source-read-survives-owner-loss stale-release-rejected\n");
     if (probe(8, 3, 12, 12, 107)) return 26;
     result = virgl_renderer_context_create_fence(8, 0, 1, 124);
     printf("receiver-fence=%d\n", result);

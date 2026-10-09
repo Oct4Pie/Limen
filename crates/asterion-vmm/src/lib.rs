@@ -19,6 +19,19 @@ mod clipboard;
 #[cfg(target_os = "macos")]
 mod embedded_presentation;
 #[cfg(target_os = "macos")]
+mod gfxstream_image;
+
+/// Native correctness fixture using the real developer Metal presenter.
+/// The parent owns a ready gfxstream acquisition until this child exits.
+/// No VM, input, profiling, or window activation is performed.
+///
+/// # Errors
+/// Reports invalid inherited storage/layout, GPU read failure, or timeout.
+#[cfg(target_os = "macos")]
+pub fn check_gfxstream_presenter(fd: i32, metadata: &std::path::Path) -> Result<()> {
+    gfxstream_image::check_presenter(fd, metadata)
+}
+#[cfg(target_os = "macos")]
 mod hvf;
 #[cfg(target_os = "macos")]
 mod iosurface;

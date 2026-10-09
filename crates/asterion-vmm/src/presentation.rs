@@ -419,6 +419,14 @@ struct PresentedTiming {
     path: &'static str,
 }
 
+fn background_activation_policy(background: bool) -> NSApplicationActivationPolicy {
+    if background {
+        NSApplicationActivationPolicy::Accessory
+    } else {
+        NSApplicationActivationPolicy::Regular
+    }
+}
+
 impl MetalWindowSink {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn create(configuration: &DisplayPreferences) -> Result<Box<dyn FrameSink>> {
@@ -443,8 +451,15 @@ impl MetalWindowSink {
         let main_thread =
             MainThreadMarker::new().context("display must be created on the main thread")?;
         let application = NSApplication::sharedApplication(main_thread);
-        application.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-        application.finishLaunching();
+        application.setActivationPolicy(background_activation_policy(
+            std::env::var_os("ASTERION_BACKGROUND_WINDOW").is_some(),
+        ));
+        // Completing AppKit launch can activate even an accessory application.
+        // Background correctness runs only need the event pump and an ordered
+        // window, not the launch-time activation notification.
+        if std::env::var_os("ASTERION_BACKGROUND_WINDOW").is_none() {
+            application.finishLaunching();
+        }
 
         let content_size = configuration.initial_content_size_points();
         let rect = NSRect::new(
@@ -1668,6 +1683,17 @@ fn metal_pixel_format(format: u32) -> Result<MTLPixelFormat> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn background_window_uses_accessory_activation_policy() {
+        assert_eq!(
+            super::background_activation_policy(true),
+            super::NSApplicationActivationPolicy::Accessory
+        );
+        assert_eq!(
+            super::background_activation_policy(false),
+            super::NSApplicationActivationPolicy::Regular
+        );
+    }
     use super::{
         PresentedTiming, StatsOverlay, diagnostic_release_delay, has_rgb, parse_rgb,
         should_forward_event_type, validate_diagnostic_delay_budget,

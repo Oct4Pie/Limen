@@ -5,6 +5,8 @@ use std::io::{Read, Write};
 use asterion_ipc_framing::{Framing, FramingError};
 use serde::{Deserialize, Serialize};
 
+pub mod image;
+
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 pub const MAX_RESOURCE_BYTES: u64 = 256 * 1024 * 1024;

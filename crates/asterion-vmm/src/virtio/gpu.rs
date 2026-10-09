@@ -237,6 +237,13 @@ impl SourceReadWakeup {
 }
 
 impl SourceReadCompletion {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_wakeup(callback: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            state: Arc::new(AtomicU8::new(0)),
+            wakeup: SourceReadWakeup(Arc::new(Mutex::new(Some(Box::new(callback))))),
+        }
+    }
     #[cfg(any(test, all(target_os = "macos", feature = "venus")))]
     fn new(wakeup: SourceReadWakeup) -> Self {
         Self {
@@ -260,8 +267,8 @@ impl SourceReadCompletion {
         }
     }
 
-    #[cfg(any(test, all(target_os = "macos", feature = "venus")))]
-    fn result(&self) -> Option<bool> {
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn result(&self) -> Option<bool> {
         match self.state.load(Ordering::Acquire) {
             0 => None,
             1 => Some(true),
