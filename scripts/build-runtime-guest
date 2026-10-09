@@ -9,6 +9,9 @@ cargo_target_dir=$CARGO_TARGET_DIR
 # so a smoke run can only mutate its disposable copy of that image.
 runtime_variant=${ASTERION_RUNTIME_GUEST_VARIANT:-baseline}
 desktop_zink=${ASTERION_RUNTIME_DESKTOP_ZINK:-0}
+proton_runtime="$project_dir/build/runtime/proton-arm64"
+fex_runtime="$project_dir/build/runtime/fex"
+export ASTERION_PROTON_PROFILE=stable ASTERION_FEX_PROFILE=stable
 case "$desktop_zink" in
     0) labwc_renderers=gles2 ;;
     1)
@@ -21,12 +24,21 @@ case "$desktop_zink" in
     *) echo 'ASTERION_RUNTIME_DESKTOP_ZINK must be 0 or 1' >&2; exit 2 ;;
 esac
 case "$runtime_variant" in
-    baseline)
+    baseline|fex-2610-candidate)
         runtime_dir="$project_dir/build/runtime/linux-guest"
         guest_dir="$project_dir/build/guest"
         venus_variant=baseline
         venus_runtime="$project_dir/build/runtime/venus-guest"
         venus_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
+        if test "$runtime_variant" = fex-2610-candidate; then
+            test -n "${ASTERION_RUNTIME_OUTPUT_ROOT:-}" || {
+                echo 'FEX candidate requires a fresh ASTERION_RUNTIME_OUTPUT_ROOT' >&2
+                exit 2
+            }
+            export ASTERION_PROTON_PROFILE=fex-2610-candidate ASTERION_FEX_PROFILE=fex-2610-candidate
+            proton_runtime="$project_dir/build/runtime/proton-fex-2610-candidate"
+            fex_runtime="$project_dir/build/runtime/fex-2610-candidate"
+        fi
         ;;
     mesa-26.2.3)
         runtime_dir="$project_dir/build/runtime/linux-guest-mesa-26.2.3"
@@ -44,7 +56,7 @@ case "$runtime_variant" in
         ;;
     *)
         printf '%s\n' "unsupported ASTERION_RUNTIME_GUEST_VARIANT: $runtime_variant" >&2
-        printf '%s\n' 'supported values: baseline, mesa-26.2.3, vkd3d-3.0.1' >&2
+        printf '%s\n' 'supported values: baseline, mesa-26.2.3, vkd3d-3.0.1, fex-2610-candidate' >&2
         exit 2
         ;;
 esac
@@ -87,6 +99,9 @@ test -x "$e2fs_prefix/sbin/mke2fs" || {
     exit 1
 }
 
+if test "$runtime_variant" = fex-2610-candidate; then
+    "$project_dir/scripts/build-proton-guest"
+fi
 "$project_dir/scripts/build-fex-guest"
 "$project_dir/scripts/build-neptune-guest"
 ASTERION_VENUS_DESKTOP_WSI="$desktop_zink" ASTERION_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest"
@@ -282,7 +297,7 @@ dev_container=
 tar -xf "$arm_tar" -C "$stage"
 install -d "$stage/opt/asterion/x86-rootfs"
 tar -xf "$x86_tar" -C "$stage/opt/asterion/x86-rootfs"
-cp -a "$project_dir/build/runtime/fex/root/." "$stage/"
+cp -a "$fex_runtime/root/." "$stage/"
 install_venus_guest
 install_zink_guest
 install_steam_client
@@ -306,15 +321,15 @@ install -m 0644 "$project_dir/guest/runtime/fex-config.json" \
 # The FEX Steam compatibility-tool payload is staged separately from the
 # system install. Steam sees it through the player's persistent library,
 # while the native ARM64 client remains responsible for Limen Proton itself.
-install -m 0755 "$project_dir/build/runtime/fex/root/FEXCompatTool" \
+install -m 0755 "$fex_runtime/root/FEXCompatTool" \
     "$stage/opt/asterion/fex-steam/FEXCompatTool"
 install -d "$stage/opt/asterion/fex-steam/bin"
-install -m 0755 "$project_dir/build/runtime/fex/root/usr/bin/FEXServerManager" \
+install -m 0755 "$fex_runtime/root/usr/bin/FEXServerManager" \
     "$stage/opt/asterion/fex-steam/bin/FEXServerManager"
-cp -a "$project_dir/build/runtime/fex/root/usr" \
+cp -a "$fex_runtime/root/usr" \
     "$stage/opt/asterion/fex-steam/"
 for file in VERSIONS.txt ConfigTemplate.json emulator.json toolmanifest.vdf; do
-    install -m 0644 "$project_dir/build/runtime/fex/root/$file" \
+    install -m 0644 "$fex_runtime/root/$file" \
         "$stage/opt/asterion/fex-steam/$file"
 done
 install -m 0755 "$project_dir/guest/runtime/asterion-runtime-init" \
@@ -342,7 +357,7 @@ project_revision=$(git -C "$project_dir" rev-parse HEAD)
 # The manifest is computed from the completed user-runtime tree. Proton used
 # to be copied later in this builder, which made an otherwise correct manifest
 # name a file that did not exist at signing time.
-cp -a "$project_dir/build/runtime/proton-arm64/." \
+cp -a "$proton_runtime/." \
     "$stage/opt/asterion/proton/"
 proton_build_lock="$stage/opt/asterion/proton/build.lock"
 proton_version=$(sed -n 's/^proton_tag=//p' "$proton_build_lock")
@@ -440,8 +455,11 @@ write_runtime_manifest() {
         /usr/local/bin/asterion-probe \
         /usr/local/sbin/asterion-agent-service \
         /sbin/asterion-runtime-init
-    write_component fex-linux 2609 \
-        'https://github.com/FEX-Emu/FEX' 395b132f346b1a45def246d10c52245edba1ef02 \
+    fex_linux_revision=$(sed -n 's/^revision=//p' "$fex_runtime/build.lock")
+    fex_linux_version=2609
+    test "$runtime_variant" != fex-2610-candidate || fex_linux_version=2610
+    write_component fex-linux "$fex_linux_version" \
+        'https://github.com/FEX-Emu/FEX' "$fex_linux_revision" \
         /usr/bin/FEX \
         /usr/bin/FEXServerManager \
         /usr/share/fex-emu/Config.json \
@@ -849,9 +867,9 @@ docker run --rm --platform linux/amd64 "$x86_image" \
 
 {
     printf 'base_image=%s\n' "$base_digest"
-    printf 'fex_revision=%s\n' 395b132f346b1a45def246d10c52245edba1ef02
-    printf 'proton_revision=%s\n' 5b89db940e0ebe3a137a6009a3589232fe084c09
-    printf 'proton_sdk=%s\n' 'registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a'
+    sed -n 's/^revision=/fex_revision=/p' "$fex_runtime/build.lock"
+    printf 'proton_revision=%s\n' "$proton_revision"
+    sed -n 's/^sdk_image=/proton_sdk=/p' "$proton_build_lock"
     printf 'steam_client_seed:\n'
     shasum -a 256 \
         "$project_dir/config/steam-client-linuxarm64.lock.toml" \
@@ -869,9 +887,9 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     sed 's#  #  venus-guest/#' \
         "$venus_runtime/artifacts.sha256"
     shasum -a 256 \
-        "$project_dir/build/runtime/fex/root/usr/bin/FEX" \
-        "$project_dir/build/runtime/fex/root/FEXCompatTool" \
-        "$project_dir/build/runtime/fex/root/usr/bin/FEXServerManager" \
+        "$fex_runtime/root/usr/bin/FEX" \
+        "$fex_runtime/root/FEXCompatTool" \
+        "$fex_runtime/root/usr/bin/FEXServerManager" \
         "$project_dir/build/runtime/neptune-arm64ec/d3d11.dll" \
         "$project_dir/build/runtime/neptune-arm64ec/dxgi.dll" \
         "$project_dir/build/runtime/neptune-arm64ec/nptunix.dll" \
@@ -957,7 +975,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-agent" \
         "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-probe"
     sed 's#  .*/#  proton/#' \
-        "$project_dir/build/runtime/proton-arm64/artifacts.lock"
+        "$proton_runtime/artifacts.lock"
 } >"$runtime_dir/artifacts.lock"
 
 shasum -a 256 "$guest_dir/runtime-root.ext4" "$guest_dir/runtime-dev.ext4"

@@ -14,9 +14,32 @@ jobs=${ASTERION_BUILD_JOBS:-2}
 fex_only=${ASTERION_PROTON_FEX_ONLY:-0}
 llvm_readobj=/opt/homebrew/opt/llvm@15/bin/llvm-readobj
 fex_expected_description=FEX-2607
+profile=${ASTERION_PROTON_PROFILE:-stable}
+case "$profile" in
+    stable) ;;
+    fex-2610-candidate)
+        # Use Valve's entire recorded submodule bundle, never a standalone
+        # FEX checkout grafted onto a different Wine revision.
+        revision=8a94cf75a8b8f7131882711f89caf62bcd4b44e7
+        source_date_epoch=1791499050
+        fex_expected_description=FEX-2610
+        build_name=asterion-proton-fex-2610-candidate
+        sdk_image=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:fca4b74c8fbe1d25ac4a431e3f0d41fbae3d4db3cdb8ed69c924ecf9fb0ad73e
+        source_dir="$project_dir/build/upstream/proton-fex-2610-candidate"
+        build_dir="$project_dir/build/build/proton-fex-2610-candidate"
+        output_dir="$project_dir/build/runtime/proton-fex-2610-candidate"
+        ;;
+    *) printf '%s\n' "unknown Proton profile: $profile" >&2; exit 1 ;;
+esac
 wine_mono_version=11.2.0
 wine_mono_sha256=c9fb2e2823acf30b000b8806177db0f40751786136dd3f8fb2be7897b1643d06
-wine_mono_archive="wine-mono-$wine_mono_version-x86.tar.xz"
+wine_mono_arch=x86
+if test "$profile" = fex-2610-candidate; then
+    wine_mono_version=11.3.0
+    wine_mono_arch=arm64
+    wine_mono_sha256=227cbeef943c71d9bbcbd9d00ea026decbc4ecfb758346f13d2a34a7fd8ecfcf
+fi
+wine_mono_archive="wine-mono-$wine_mono_version-$wine_mono_arch.tar.xz"
 wine_mono_url="https://github.com/madewokherd/wine-mono/releases/download/wine-mono-$wine_mono_version/$wine_mono_archive"
 offline_patch="$project_dir/patches/proton/0001-add-offline-prefix-verb.patch"
 offline_patch_sha256=$(shasum -a 256 "$offline_patch" | awk '{print $1}')
@@ -135,6 +158,9 @@ test -z "$bad_submodules" || {
 runtime_lock_matches() {
     lock=$1
     test -f "$lock" || return 1
+    if test "$profile" = fex-2610-candidate; then
+        grep -Fqx 'proton_tag=bleeding-edge-20261008-fex-2610-candidate' "$lock" || return 1
+    fi
     grep -Fqx "proton_revision=$revision" "$lock" &&
         grep -Fqx "source_date_epoch=$source_date_epoch" "$lock" &&
         grep -Fqx "sdk_image=$sdk_image" "$lock" &&
@@ -483,7 +509,11 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
 {
     printf 'schema=1\n'
     printf 'proton_revision=%s\n' "$revision"
-    printf 'proton_tag=proton-11.0-2c\n'
+    if test "$profile" = fex-2610-candidate; then
+        printf 'proton_tag=bleeding-edge-20261008-fex-2610-candidate\n'
+    else
+        printf 'proton_tag=proton-11.0-2c\n'
+    fi
     printf 'proton_description=%s\n' "$proton_description"
     printf 'source_date_epoch=%s\n' "$source_date_epoch"
     printf 'sdk_image=%s\n' "$sdk_image"

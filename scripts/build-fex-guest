@@ -7,6 +7,26 @@ build_dir="$project_dir/build/build/fex"
 output_dir="$project_dir/build/runtime/fex"
 image=asterion-fex-builder:debian-trixie-arm64
 revision=395b132f346b1a45def246d10c52245edba1ef02
+profile=${ASTERION_FEX_PROFILE:-stable}
+case "$profile" in
+    stable) ;;
+    fex-2610-candidate)
+        # The Linux interpreter must use the same recorded FEX gitlink as
+        # the candidate Proton bridges (needed for ELF/cache qualification).
+        proton_source="$project_dir/build/upstream/proton-fex-2610-candidate"
+        proton_revision=8a94cf75a8b8f7131882711f89caf62bcd4b44e7
+        revision=14c92681f4d62cf84d901460e0358de09c8847a7
+        test "$(git -C "$proton_source" rev-parse HEAD)" = "$proton_revision"
+        test "$(git -C "$proton_source" rev-parse HEAD:FEX)" = "$revision"
+        source_dir="$project_dir/build/upstream/fex-2610-proton"
+        if test ! -d "$source_dir/.git"; then
+            git clone --shared --no-checkout "$proton_source/FEX" "$source_dir"
+        fi
+        build_dir="$project_dir/build/build/fex-2610-candidate"
+        output_dir="$project_dir/build/runtime/fex-2610-candidate"
+        ;;
+    *) printf '%s\n' "unknown FEX profile: $profile" >&2; exit 1 ;;
+esac
 tso_patch="$project_dir/patches/fex/0001-recognize-already-enabled-hardware-tso.patch"
 
 for command in docker git file shasum; do
@@ -76,4 +96,7 @@ file "$output_dir/root/usr/bin/FEXBash" "$output_dir/root/usr/bin/FEX"
 shasum -a 256 "$output_dir/root/usr/bin/FEXBash" "$output_dir/root/usr/bin/FEX"
 printf '%s\n' "FEX revision: $revision"
 printf 'revision=%s\n' "$revision" > "$output_dir/build.lock"
+if test "$profile" = fex-2610-candidate; then
+    printf 'proton_revision=%s\n' "$proton_revision" >> "$output_dir/build.lock"
+fi
 printf 'already_tso_patch_sha256=%s\n' "$(shasum -a 256 "$tso_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
