@@ -70,7 +70,8 @@ print(String(data: try! JSONSerialization.data(withJSONObject: ids), encoding: .
     query = '''import CoreGraphics
 for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String:Any]] {
  if w[kCGWindowOwnerPID as String] as? Int == %d,
-    w[kCGWindowName as String] as? String == "Limen" {
+    let name = w[kCGWindowName as String] as? String,
+    (name == "Limen" || name.hasPrefix("Limen – ")) {
   print(w[kCGWindowNumber as String]!); break
  }
 }''' % pid
@@ -82,7 +83,7 @@ for w in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String:
         result = subprocess.check_output(['osascript', '-e', f'''
 tell application "System Events"
 tell first process whose unix id is {pid}
-set home to first window whose name is "Limen"
+set home to first window whose name is "Limen" or name starts with "Limen – "
 return (position of home) & (size of home)
 end tell
 end tell'''], text=True).strip()

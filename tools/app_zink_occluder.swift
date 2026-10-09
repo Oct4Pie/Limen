@@ -11,14 +11,22 @@ guard CommandLine.arguments.count == 5,
 }
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
-let frame = NSRect(x: x, y: screen.frame.maxY - y - height, width: width, height: height)
+// Cover beyond the AX edges too: fractional backing-pixel edges or window
+// decoration must not leave a sliver visible to WindowServer.
+let frame = NSRect(x: x - 32, y: screen.frame.maxY - y - height - 32,
+                   width: width + 64, height: height + 64)
 let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
 window.title = "Limen owned occlusion control"
 window.backgroundColor = .darkGray
+// AppKit excludes non-opaque windows from full-occlusion accounting. Make
+// the cover opaque so this exercises visibility notifications, not just a
+// window that happens to look solid in a screenshot.
+window.isOpaque = true
+window.hasShadow = false
 window.isReleasedWhenClosed = false
 // Cover the test app without taking its keyboard focus. An activating helper
 // would invalidate a foreground-guarded run because of the harness itself.
-window.level = .floating
+window.level = .normal
 window.ignoresMouseEvents = true
 window.orderFrontRegardless()
 print("owned_occluder_pid=\(ProcessInfo.processInfo.processIdentifier)")
