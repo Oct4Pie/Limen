@@ -72,6 +72,9 @@ patch34_sha256=1b2dadb0e07ffea03a232c8f218920fe2cb2cda713f62f0b94f56f25c61e38fa
 patch35="$project_dir/patches/kosmickrisp/0035-defer-unsatisfied-semaphore-waits.patch"
 patch35_name=0035-defer-unsatisfied-semaphore-waits.patch
 patch35_sha256=bc72fae28308a7c267075019157371eba3af9c9061f23c6116a7fc6958456dd3
+patch36="$project_dir/patches/kosmickrisp/0036-skip-empty-submit-residency.patch"
+patch36_name=0036-skip-empty-submit-residency.patch
+patch36_sha256=a1dec3ec99bd9b31321b614cf97b645a1f9ec88befe0244b958a008729b36d83
 expected_changed_files='src/compiler/nir/nir_lower_blend.c
 src/kosmickrisp/bridge/mtl_command_queue.h
 src/kosmickrisp/bridge/mtl_command_queue.m
@@ -220,6 +223,12 @@ test "$(shasum -a 256 "$patch35" | awk '{print $1}')" = "$patch35_sha256" || {
 }
 git -C "$build_source_dir" apply --check "$patch35"
 git -C "$build_source_dir" apply "$patch35"
+test "$(shasum -a 256 "$patch36" | awk '{print $1}')" = "$patch36_sha256" || {
+    printf '%s\n' 'KosmicKrisp empty-submit residency patch checksum mismatch' >&2
+    exit 1
+}
+git -C "$build_source_dir" apply --check "$patch36"
+git -C "$build_source_dir" apply "$patch36"
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(
     {
@@ -312,7 +321,7 @@ codesign --verify --strict "$final_driver"
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'meson_buildtype=%s\n' "$build_type"
-    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch20_name" "$patch21_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch14_name" "$patch15_name" "$patch16_name" "$patch30_name" "$patch31_name" "$patch32_name" "$patch33_name" "$patch34_name" "$patch35_name"
+    printf 'kosmickrisp_patch_set=%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' "$patch1_name" "$patch20_name" "$patch21_name" "$patch3_name" "$patch4_name" "$patch5_name" "$patch6_name" "$patch7_name" "$patch8_name" "$patch10_name" "$patch11_name" "$patch12_name" "$patch13_name" "$patch14_name" "$patch15_name" "$patch16_name" "$patch30_name" "$patch31_name" "$patch32_name" "$patch33_name" "$patch34_name" "$patch35_name" "$patch36_name"
     printf 'kosmickrisp_mtlbuffer_patch_sha256=%s\n' "$patch1_sha256"
     printf 'kosmickrisp_legacy_metal_export_patch_sha256=%s\n' "$patch20_sha256"
     printf 'kosmickrisp_host_pointer_device_local_patch_sha256=%s\n' "$patch21_sha256"
@@ -335,6 +344,7 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_rgb32_uniform_texel_buffers_patch_sha256=%s\n' "$patch33_sha256"
     printf 'kosmickrisp_large_bo_reuse_patch_sha256=%s\n' "$patch34_sha256"
     printf 'kosmickrisp_semaphore_dependency_patch_sha256=%s\n' "$patch35_sha256"
+    printf 'kosmickrisp_empty_submit_residency_patch_sha256=%s\n' "$patch36_sha256"
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
     printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a
