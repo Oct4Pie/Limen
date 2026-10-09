@@ -94,6 +94,14 @@ if test -f "$build_dir/build.ninja"; then reconfigure=--reconfigure; else reconf
 for artifact in "$build_dir/src/libvirglrenderer.1.dylib" "$build_dir/server/virgl_render_server" "$epoxy_output/lib/libepoxy.0.dylib"; do
     test "$(lipo -archs "$artifact")" = arm64 || exit 1
 done
+# The VMM's health ABI must be present in the built library, not merely in
+# the patched checkout. A stale CGL build previously reached a null import.
+for entry in virgl_renderer_is_context_alive virgl_renderer_is_render_server_alive; do
+    nm -gU "$build_dir/src/libvirglrenderer.1.dylib" | awk '{print $NF}' | grep -qx "_$entry" || {
+        echo "CGL renderer is missing required health entry point $entry" >&2
+        exit 1
+    }
+done
 cp "$inputs" "$output_dir/build.inputs"
 cp "$inputs" "$output_dir/build.lock"
 shasum -a 256 "$build_dir/src/libvirglrenderer.1.dylib" "$build_dir/server/virgl_render_server" "$epoxy_output/lib/libepoxy.0.dylib" >"$output_dir/artifacts.sha256"

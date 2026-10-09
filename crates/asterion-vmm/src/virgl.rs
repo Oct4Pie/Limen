@@ -635,8 +635,6 @@ unsafe extern "C" {
     ) -> i32;
     fn virgl_renderer_poll();
     fn virgl_renderer_reset();
-    fn virgl_renderer_is_render_server_alive() -> bool;
-    fn virgl_renderer_is_context_alive(context_id: u32) -> bool;
     fn virgl_renderer_create_handle_for_scanout(
         resource_id: u32,
         width: u32,
@@ -676,7 +674,48 @@ extern "C" fn write_context_fence(cookie: *mut c_void, context: u32, ring: u32, 
     state.wake_coordinator();
 }
 
+struct RendererHealth {
+    server: unsafe extern "C" fn() -> bool,
+    context: unsafe extern "C" fn(u32) -> bool,
+}
+
+impl RendererHealth {
+    fn load() -> Result<Self> {
+        Self::resolve(|name| {
+            // SAFETY: Names are NUL-terminated and the linked renderer stays
+            // loaded for the process lifetime. RTLD_DEFAULT searches its exports.
+            unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) }
+        })
+    }
+
+    fn resolve(mut lookup: impl FnMut(&std::ffi::CStr) -> *mut c_void) -> Result<Self> {
+        let server = lookup(c"virgl_renderer_is_render_server_alive");
+        let context = lookup(c"virgl_renderer_is_context_alive");
+        for (name, address) in [
+            ("virgl_renderer_is_render_server_alive", server),
+            ("virgl_renderer_is_context_alive", context),
+        ] {
+            if address.is_null() {
+                bail!(
+                    "loaded virglrenderer is missing required health entry point {name}; rebuild the selected host renderer and VMM together (no fallback)"
+                );
+            }
+        }
+        // SAFETY: These are the checked renderer exports with the exact C ABI
+        // signatures from our pinned private API; neither pointer is null.
+        Ok(unsafe {
+            Self {
+                server: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> bool>(server),
+                context: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32) -> bool>(
+                    context,
+                ),
+            }
+        })
+    }
+}
+
 pub(crate) struct VirglRenderer {
+    health: RendererHealth,
     cookie: *mut c_void,
     callback_state: Box<CallbackState>,
     _callbacks: Box<RendererCallbacks>,
@@ -694,6 +733,9 @@ impl VirglRenderer {
     }
 
     pub(crate) fn initialize() -> Result<Self> {
+        // Resolve private ABI additions before starting the renderer. An older
+        // CGL library can otherwise leave a lazy import pointing at address zero.
+        let health = RendererHealth::load()?;
         let callbacks = Box::new(RendererCallbacks {
             version: CALLBACKS_VERSION,
             write_fence: Some(write_fence),
@@ -736,6 +778,7 @@ impl VirglRenderer {
             bail!("virglrenderer graphics initialization failed with status {result}");
         }
         Ok(Self {
+            health,
             cookie,
             callback_state,
             _callbacks: callbacks,
@@ -1276,7 +1319,7 @@ impl VirglRenderer {
         // SAFETY: The native renderer instance remains initialized for the
         // lifetime of this wrapper. The probe only checks the proxy socket;
         // it does not submit work or mutate renderer state.
-        if !unsafe { virgl_renderer_is_render_server_alive() } {
+        if !unsafe { (self.health.server)() } {
             bail!("virglrenderer process render server disconnected after a worker failure");
         }
         Ok(())
@@ -1285,7 +1328,7 @@ impl VirglRenderer {
     pub(crate) fn check_context_health(&self, context_id: u32) -> Result<()> {
         // SAFETY: The caller owns this live context. The native query only
         // polls/peeks its socket; it neither consumes commands nor submits work.
-        if !unsafe { virgl_renderer_is_context_alive(context_id) } {
+        if !unsafe { (self.health.context)(context_id) } {
             bail!("renderer worker disconnected for context {context_id}");
         }
         Ok(())
@@ -1546,6 +1589,60 @@ mod tests {
         std::fs::write(directory.path().join("12.request"), "submit").unwrap();
         std::fs::write(directory.path().join("notes.lost"), "unrelated").unwrap();
         check_diagnostic_device_loss(directory.path()).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "virgl-cgl")]
+    fn cgl_loaded_renderer_has_health_abi_without_egl() {
+        let health =
+            RendererHealth::load().expect("CGL renderer must carry the current health ABI");
+        // SAFETY: The native library supports health queries before init: no
+        // proxy means healthy, and an absent context must return false.
+        unsafe {
+            assert!((health.server)());
+            assert!(!(health.context)(u32::MAX));
+        }
+    }
+
+    #[test]
+    fn cgl_health_rejects_old_renderer_before_calling_missing_export() {
+        unsafe extern "C" fn server() -> bool {
+            true
+        }
+        let result = RendererHealth::resolve(|name| {
+            if name == c"virgl_renderer_is_render_server_alive" {
+                server as *const () as *mut c_void
+            } else {
+                std::ptr::null_mut()
+            }
+        });
+        let error = result.err().expect("old CGL ABI must fail").to_string();
+        assert!(error.contains("virgl_renderer_is_context_alive"));
+        assert!(error.contains("no fallback"));
+    }
+
+    #[test]
+    fn cgl_health_preserves_live_and_failed_context_results() {
+        unsafe extern "C" fn server() -> bool {
+            true
+        }
+        unsafe extern "C" fn context(id: u32) -> bool {
+            id == 7
+        }
+        let health = RendererHealth::resolve(|name| {
+            if name == c"virgl_renderer_is_render_server_alive" {
+                server as *const () as *mut c_void
+            } else {
+                context as *const () as *mut c_void
+            }
+        })
+        .unwrap();
+        // SAFETY: The resolver above supplies these exact static test functions.
+        unsafe {
+            assert!((health.server)());
+            assert!((health.context)(7));
+            assert!(!(health.context)(8));
+        }
     }
 
     #[test]
