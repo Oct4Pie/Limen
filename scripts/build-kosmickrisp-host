@@ -75,6 +75,16 @@ patch35_sha256=bc72fae28308a7c267075019157371eba3af9c9061f23c6116a7fc6958456dd3
 patch36="$project_dir/patches/kosmickrisp/0036-skip-empty-submit-residency.patch"
 patch36_name=0036-skip-empty-submit-residency.patch
 patch36_sha256=a1dec3ec99bd9b31321b614cf97b645a1f9ec88befe0244b958a008729b36d83
+linear_attachments=${ASTERION_KOSMICKRISP_LINEAR_ATTACHMENTS:-0}
+case "$linear_attachments" in 0|1) ;; *) echo 'ASTERION_KOSMICKRISP_LINEAR_ATTACHMENTS must be 0 or 1' >&2; exit 2 ;; esac
+patch37="$project_dir/patches/kosmickrisp/0037-upstream-linear-attachments.patch"
+patch37_sha256=93a883aa8feb6848355609818fcf5e921680c9d24a8647757c00329f0ca7f99f
+patch38="$project_dir/patches/kosmickrisp/0038-linear-input-typed-read.patch"
+patch38_sha256=286eb3bc17a64d0a22ef0c840410d6e633cc0e39fb32bab0973c68faf635ff5f
+if test "$linear_attachments" = 1 && test "$output_dir" = "$project_dir/build/runtime/kosmickrisp"; then
+    echo 'linear attachment candidate requires an explicit isolated output directory' >&2
+    exit 2
+fi
 expected_changed_files='src/compiler/nir/nir_lower_blend.c
 src/kosmickrisp/bridge/mtl_command_queue.h
 src/kosmickrisp/bridge/mtl_command_queue.m
@@ -229,6 +239,20 @@ test "$(shasum -a 256 "$patch36" | awk '{print $1}')" = "$patch36_sha256" || {
 }
 git -C "$build_source_dir" apply --check "$patch36"
 git -C "$build_source_dir" apply "$patch36"
+if test "$linear_attachments" = 1; then
+    test "$(shasum -a 256 "$patch37" | awk '{print $1}')" = "$patch37_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$patch37"
+    git -C "$build_source_dir" apply "$patch37"
+    test "$(shasum -a 256 "$patch38" | awk '{print $1}')" = "$patch38_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$patch38"
+    git -C "$build_source_dir" apply "$patch38"
+    expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+        src/kosmickrisp/vulkan/kk_image_layout.c \
+        src/kosmickrisp/vulkan/kk_image_view.h \
+        src/kosmickrisp/vulkan/kk_descriptor_set.c \
+        src/kosmickrisp/vulkan/kk_descriptor_types.h \
+        src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c | LC_ALL=C sort -u)
+fi
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(
     {
@@ -345,6 +369,13 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_large_bo_reuse_patch_sha256=%s\n' "$patch34_sha256"
     printf 'kosmickrisp_semaphore_dependency_patch_sha256=%s\n' "$patch35_sha256"
     printf 'kosmickrisp_empty_submit_residency_patch_sha256=%s\n' "$patch36_sha256"
+    printf 'kosmickrisp_linear_attachments=%s\n' "$linear_attachments"
+    if test "$linear_attachments" = 1; then
+        printf 'kosmickrisp_extra_patch_set=0037-upstream-linear-attachments.patch,0038-linear-input-typed-read.patch\n'
+        printf 'kosmickrisp_linear_attachments_patch_sha256=%s\n' "$patch37_sha256"
+        printf 'kosmickrisp_linear_attachments_upstream_commit=7047961ada881301fc35a3a2c605b79a73dce23b\n'
+        printf 'kosmickrisp_linear_input_read_patch_sha256=%s\n' "$patch38_sha256"
+    fi
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
     printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a
