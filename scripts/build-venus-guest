@@ -32,6 +32,13 @@ case "$variant" in
         exit 2
         ;;
 esac
+tls_patch="$project_dir/patches/mesa/0010-upstream-venus-tls-unload.patch"
+test "$(shasum -a 256 "$tls_patch" | awk '{print $1}')" = \
+    dca6eb5fe087c94ae697e7cf524983edab8054e41618592890ccbd2fcb2402f1 || {
+    echo 'Venus TLS unload patch hash mismatch' >&2; exit 1
+}
+patches="$patches $tls_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_common.c | LC_ALL=C sort)
 desktop_wsi=${ASTERION_VENUS_DESKTOP_WSI:-0}
 case "$desktop_wsi" in
     0) ;;
@@ -56,6 +63,17 @@ case "$desktop_wsi" in
         ;;
     *) printf '%s\n' 'ASTERION_VENUS_DESKTOP_WSI must be 0 or 1' >&2; exit 2 ;;
 esac
+experimental_root=${ASTERION_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
+if test -n "$experimental_root"; then
+    experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")
+    case "$experimental_root" in
+        "$project_dir/build/results/"*) ;;
+        *) echo 'experimental Venus build must be under owned build/results' >&2; exit 2 ;;
+    esac
+    test ! -e "$experimental_root" || { echo 'experimental Venus build root must be fresh' >&2; exit 2; }
+    build_root="$experimental_root/build"
+    output_dir="$experimental_root/runtime"
+fi
 patched_source_dir="$build_root/source"
 meson_build_dir="$build_root/meson"
 lock_dir="$build_root.lock"
@@ -78,6 +96,7 @@ case "$jobs" in
 esac
 
 mkdir -p "$project_dir/build/upstream" "$project_dir/build/build" "$project_dir/build/runtime"
+mkdir -p "$(dirname "$lock_dir")"
 mkdir "$lock_dir" 2>/dev/null || {
     printf '%s\n' "Venus guest build already active: $lock_dir" >&2
     exit 1

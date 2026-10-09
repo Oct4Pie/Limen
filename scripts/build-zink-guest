@@ -74,6 +74,11 @@ trap cleanup EXIT HUP INT TERM
 printf '%s  %s\n' "$vertex_patch_sha256" "$vertex_patch" | shasum -a 256 -c -
 git -C "$worktree" apply --check "$vertex_patch"
 git -C "$worktree" apply "$vertex_patch"
+sync_patch="$project_dir/patches/mesa/0009-upstream-zink-ordered-read-sync.patch"
+sync_patch_sha256=b5f7cf609ad296273e4c5b50086b12faf0d9282071861dc047623a333bb9c903
+printf '%s  %s\n' "$sync_patch_sha256" "$sync_patch" | shasum -a 256 -c -
+git -C "$worktree" apply --check "$sync_patch"
+git -C "$worktree" apply "$sync_patch"
 post_patch_sha256=none
 if test -n "$post_patch"; then
     post_patch_sha256=$(shasum -a 256 "$post_patch" | awk '{print $1}')
@@ -176,6 +181,7 @@ install -m 0644 "$worktree/src/gallium/drivers/zink/VP_ZINK_requirements.json" \
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'mesa_version=26.2.3\n'
     printf 'vertex_pipeline_patch_sha256=%s\n' "$vertex_patch_sha256"
+    printf 'ordered_read_sync_patch_sha256=%s\n' "$sync_patch_sha256"
     printf 'experimental_post_patch_sha256=%s\n' "$post_patch_sha256"
     if test "$desktop" = 1; then
         printf 'desktop_patch_sha256=%s\n' "$(shasum -a 256 "$desktop_patch" | cut -d ' ' -f 1)"

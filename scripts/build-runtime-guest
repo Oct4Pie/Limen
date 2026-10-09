@@ -487,6 +487,8 @@ write_runtime_manifest() {
         /opt/asterion/zink/share/VP_ZINK_requirements.json \
         /opt/asterion/zink/build.lock \
         /opt/asterion/zink/artifacts.sha256
+    write_component_patches zink \
+        "$project_dir/patches/mesa/0009-upstream-zink-ordered-read-sync.patch"
     if test "$desktop_zink" = 1; then
         write_component zink-desktop "$zink_version" \
             'https://gitlab.freedesktop.org/mesa/mesa' "$zink_revision" \
@@ -526,6 +528,8 @@ write_runtime_manifest() {
             "$project_dir/patches/mesa/0007-venus-wsi-renderable-modifiers.patch" \
             "$project_dir/patches/mesa/0008-venus-wsi-prime-native-linear-pitch.patch"
     fi
+    write_component_patches venus \
+        "$project_dir/patches/mesa/0010-upstream-venus-tls-unload.patch"
     write_component desktop "$control_version" \
         'https://github.com/example/asterion' "$project_revision" \
         /usr/local/bin/proton-run \
