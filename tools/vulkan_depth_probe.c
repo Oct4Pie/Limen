@@ -52,6 +52,9 @@ int main(int argc, char **argv) {
     VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
         .pNext = &supported};
     GetPhysicalDeviceFeatures2(physical, &features);
+    printf("shaderFloat64=%u shaderInt64=%u robustBufferAccess=%u\n",
+        features.features.shaderFloat64, features.features.shaderInt64,
+        features.features.robustBufferAccess);
     VkPhysicalDeviceVulkan14Features enabled = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES,
         .hostImageCopy = supported.hostImageCopy};
     VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &enabled,
