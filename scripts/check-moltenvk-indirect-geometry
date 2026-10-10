@@ -72,11 +72,21 @@ for mode in geometry-indirect geometry-indexed-indirect; do
         "$out/raster.frag.spv" "--$mode" "$out/raster.geom.spv" \
         > "$out/raster-$mode.stdout" 2> "$out/raster-$mode.dyld" || status=1
 done
+glslangValidator -V tools/tests/moltenvk_geometry_fan.vert -o "$out/fan.vert.spv"
+for mode in geometry-fan-indirect geometry-fan-indexed-indirect; do
+    pmset -g | grep -i powermode > "$out/raster-$mode-power.txt"
+    pmset -g batt | head -1 > "$out/raster-$mode-source.txt"
+    /usr/bin/env VK_DRIVER_FILES="$out/icd.json" DYLD_LIBRARY_PATH="$runtime" \
+        DYLD_PRINT_LIBRARIES=1 "$out/raster-probe" "$out/fan.vert.spv" \
+        "$out/raster.frag.spv" "--$mode" "$out/raster.geom.spv" \
+        > "$out/raster-$mode.stdout" 2> "$out/raster-$mode.dyld" || status=1
+done
 python3 - "$out" "$runtime/libMoltenVK.dylib" <<'PY'
 import sys
 from pathlib import Path
 expected = str(Path(sys.argv[2]).resolve())
-for name in ('flat-position', 'raster-geometry-indirect', 'raster-geometry-indexed-indirect'):
+for name in ('flat-position', 'raster-geometry-indirect', 'raster-geometry-indexed-indirect',
+             'raster-geometry-fan-indirect', 'raster-geometry-fan-indexed-indirect'):
     lines = [line for line in (Path(sys.argv[1]) / (name + '.dyld')).read_text().splitlines()
              if line.startswith('dyld[') and 'libMoltenVK.dylib' in line]
     assert lines and all(expected in line for line in lines), (name, lines)

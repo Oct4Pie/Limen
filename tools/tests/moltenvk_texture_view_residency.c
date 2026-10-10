@@ -125,8 +125,11 @@ int main(int argc, char **argv) {
     int nonindexed_large = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-large") == 0;
     int nonindexed_multi = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-multi") == 0;
     int nonindexed_direct = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-direct") == 0;
-    int geometry_indexed = argc == 5 && strcmp(argv[3], "--geometry-indexed-indirect") == 0;
-    int geometry_raster = geometry_indexed || (argc == 5 && strcmp(argv[3], "--geometry-indirect") == 0);
+    int geometry_fan = argc == 5 && (strcmp(argv[3], "--geometry-fan-indirect") == 0 ||
+        strcmp(argv[3], "--geometry-fan-indexed-indirect") == 0);
+    int geometry_indexed = argc == 5 && (strcmp(argv[3], "--geometry-indexed-indirect") == 0 ||
+        strcmp(argv[3], "--geometry-fan-indexed-indirect") == 0);
+    int geometry_raster = geometry_fan || geometry_indexed || (argc == 5 && strcmp(argv[3], "--geometry-indirect") == 0);
     int nonindexed = (geometry_raster && !geometry_indexed) || nonindexed_direct || nonindexed_large || nonindexed_multi ||
         (argc == 4 && strcmp(argv[3], "--adjacency-nonindexed") == 0);
     int multi_draw = nonindexed_multi || (argc == 4 && strcmp(argv[3], "--adjacency-indirect-multi-draw") == 0);
@@ -325,7 +328,8 @@ int main(int argc, char **argv) {
     };
     VkPipelineInputAssemblyStateCreateInfo input_assembly = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = geometry_raster ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST :
+        .topology = geometry_fan ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN :
+            geometry_raster ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST :
             restart ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY :
             adjacency_indirect ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
         .primitiveRestartEnable = restart,
@@ -456,7 +460,7 @@ int main(int argc, char **argv) {
     if (adjacency_indirect) {
         // The destination arguments/indices are produced on the GPU. The
         // driver must not inspect their pre-submission CPU contents.
-        VkDrawIndexedIndirectCommand draw = {geometry_raster ? 3u : restart ? 10u : 6u, 1, 2, negative_base ? -5 : 5, 0};
+        VkDrawIndexedIndirectCommand draw = {geometry_fan ? 4u : geometry_raster ? 3u : restart ? 10u : 6u, 1, 2, negative_base ? -5 : 5, 0};
         const uint32_t indices[] = {99, 99, negative_base ? 10u : 0u, 33,
             negative_base ? 11u : 1u, 33, negative_base ? 12u : 2u, 33};
         const uint32_t restarted_indices[] = {99, 99, 33, 33, 33, UINT32_MAX, 0, 33, 1, 33, 2, 33};
@@ -469,11 +473,11 @@ int main(int argc, char **argv) {
         vkCmdUpdateBuffer(command_buffer, draw_data, 64,
             restart ? sizeof(restarted_indices) : sizeof(indices), restart ? restarted_indices : indices);
         if (geometry_indexed) {
-            const uint32_t triangle_indices[] = {99, 99, 0, 1, 2};
+            const uint32_t triangle_indices[] = {99, 99, 0, 1, 2, 3};
             vkCmdUpdateBuffer(command_buffer, draw_data, 64, sizeof(triangle_indices), triangle_indices);
         }
         if (nonindexed) {
-            VkDrawIndirectCommand plain = {geometry_raster ? 3u : nonindexed_large ? 131076u : 6u, 1, 5, 0};
+            VkDrawIndirectCommand plain = {geometry_fan ? 4u : geometry_raster ? 3u : nonindexed_large ? 131076u : 6u, 1, 5, 0};
             VkDrawIndirectCommand empty = {0, 1, 0, 0};
             vkCmdUpdateBuffer(command_buffer, draw_data, 0, sizeof(plain), nonindexed_multi ? &empty : &plain);
             if (nonindexed_multi) vkCmdUpdateBuffer(command_buffer, draw_data, 32, sizeof(plain), &plain);
