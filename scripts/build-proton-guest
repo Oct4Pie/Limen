@@ -48,6 +48,11 @@ dxvk_clear_patch="$project_dir/patches/proton/0002-upstream-8438318967-shared-im
 dxvk_clear_patch_sha256=$(shasum -a 256 "$dxvk_clear_patch" | awk '{print $1}')
 fex_tso_patch="$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
 fex_tso_patch_sha256=$(shasum -a 256 "$fex_tso_patch" | awk '{print $1}')
+fex_cache_patch="$project_dir/patches/fex/0002-2610-drain-cache-and-account-records.patch"
+fex_cache_patch_sha256=none
+if test "$profile" = fex-2610-candidate; then
+    fex_cache_patch_sha256=$(shasum -a 256 "$fex_cache_patch" | awk '{print $1}')
+fi
 wine_vao_patch="$project_dir/patches/proton/0004-wine-core-gamma-blit-vao.patch"
 wine_vao_patch_sha256=$(shasum -a 256 "$wine_vao_patch" | awk '{print $1}')
 dxvk_query_patch="$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch"
@@ -111,6 +116,9 @@ fi
 if git -C "$source_dir/FEX" apply --reverse --check "$fex_tso_patch" 2>/dev/null; then
     git -C "$source_dir/FEX" apply --reverse "$fex_tso_patch"
 fi
+if test "$profile" = fex-2610-candidate && git -C "$source_dir/FEX" apply --reverse --check "$fex_cache_patch" 2>/dev/null; then
+    git -C "$source_dir/FEX" apply --reverse "$fex_cache_patch"
+fi
 if git -C "$source_dir/wine" apply --reverse --check "$wine_vao_patch" 2>/dev/null; then
     git -C "$source_dir/wine" apply --reverse "$wine_vao_patch"
 fi
@@ -160,6 +168,7 @@ runtime_lock_matches() {
     test -f "$lock" || return 1
     if test "$profile" = fex-2610-candidate; then
         grep -Fqx 'proton_tag=bleeding-edge-20261008-fex-2610-candidate' "$lock" || return 1
+        grep -Fqx "fex_cache_fix_patch_sha256=$fex_cache_patch_sha256" "$lock" || return 1
     fi
     grep -Fqx "proton_revision=$revision" "$lock" &&
         grep -Fqx "source_date_epoch=$source_date_epoch" "$lock" &&
@@ -194,8 +203,12 @@ ensure_pinned_container_image "$sdk_image"
 
 expected_inputs=$(mktemp /tmp/asterion-proton-inputs.XXXXXX)
 fex_tso_patch_applied=0
+fex_cache_patch_applied=0
 wine_vao_patch_applied=0
 cleanup() {
+    if test "$fex_cache_patch_applied" = 1; then
+        git -C "$source_dir/FEX" apply --reverse "$fex_cache_patch" || true
+    fi
     if test "$wine_vao_patch_applied" = 1; then
         git -C "$source_dir/wine" apply --reverse "$wine_vao_patch" || true
     fi
@@ -209,6 +222,11 @@ trap cleanup EXIT HUP INT TERM
 git -C "$source_dir/FEX" apply --check "$fex_tso_patch"
 git -C "$source_dir/FEX" apply "$fex_tso_patch"
 fex_tso_patch_applied=1
+if test "$profile" = fex-2610-candidate; then
+    git -C "$source_dir/FEX" apply --check "$fex_cache_patch"
+    git -C "$source_dir/FEX" apply "$fex_cache_patch"
+    fex_cache_patch_applied=1
+fi
 if test "$fex_only" = 0; then
     git -C "$source_dir/wine" apply --check "$wine_vao_patch"
     git -C "$source_dir/wine" apply "$wine_vao_patch"
@@ -375,6 +393,10 @@ if test "$fex_only" = 1; then
             print "fex_effective_tso_patch_sha256=" fex_patch
         }
     ' "$output_dir/build.lock" >"$build_lock_tmp"
+    if test "$profile" = fex-2610-candidate; then
+        sed -i '' '/^fex_cache_fix_patch_sha256=/d' "$build_lock_tmp"
+        printf 'fex_cache_fix_patch_sha256=%s\n' "$fex_cache_patch_sha256" >> "$build_lock_tmp"
+    fi
     mv "$build_lock_tmp" "$output_dir/build.lock"
 
     {
@@ -523,6 +545,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'fex_revision=%s\n' "$fex_revision"
     printf 'wine_revision=%s\n' "$wine_revision"
     printf 'fex_effective_tso_patch_sha256=%s\n' "$fex_tso_patch_sha256"
+    printf 'fex_cache_fix_patch_sha256=%s\n' "$fex_cache_patch_sha256"
     printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
     printf 'offline_patch_sha256=%s\n' "$offline_patch_sha256"
     printf 'dxvk_shared_clear_patch_sha256=%s\n' "$dxvk_clear_patch_sha256"

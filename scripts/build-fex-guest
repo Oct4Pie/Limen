@@ -28,6 +28,10 @@ case "$profile" in
     *) printf '%s\n' "unknown FEX profile: $profile" >&2; exit 1 ;;
 esac
 tso_patch="$project_dir/patches/fex/0001-recognize-already-enabled-hardware-tso.patch"
+cache_patch="$project_dir/patches/fex/0002-2610-drain-cache-and-account-records.patch"
+if test "$profile" = fex-2610-candidate && git -C "$source_dir" apply --reverse --check "$cache_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$cache_patch"
+fi
 
 for command in docker git file shasum; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -53,6 +57,11 @@ test -z "$(git -C "$source_dir" status --short)" || {
 git -C "$source_dir" apply --check "$tso_patch"
 git -C "$source_dir" apply "$tso_patch"
 trap 'git -C "$source_dir" apply --reverse "$tso_patch"' EXIT
+if test "$profile" = fex-2610-candidate; then
+    git -C "$source_dir" apply --check "$cache_patch"
+    git -C "$source_dir" apply "$cache_patch"
+    trap 'git -C "$source_dir" apply --reverse "$cache_patch"; git -C "$source_dir" apply --reverse "$tso_patch"' EXIT
+fi
 
 docker build --platform linux/arm64 \
     --tag "$image" \
@@ -98,5 +107,6 @@ printf '%s\n' "FEX revision: $revision"
 printf 'revision=%s\n' "$revision" > "$output_dir/build.lock"
 if test "$profile" = fex-2610-candidate; then
     printf 'proton_revision=%s\n' "$proton_revision" >> "$output_dir/build.lock"
+    printf 'cache_fix_patch_sha256=%s\n' "$(shasum -a 256 "$cache_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
 fi
 printf 'already_tso_patch_sha256=%s\n' "$(shasum -a 256 "$tso_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
