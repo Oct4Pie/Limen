@@ -9,6 +9,15 @@ mod setup_view;
 
 #[cfg(target_os = "macos")]
 fn main() {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--offscreen-capture-release-check"))
+    {
+        if let Err(error) = presentation_host::check_offscreen_capture_release() {
+            eprintln!("Offscreen input check failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--offscreen-ui-check")) {
         let result = (|| -> anyhow::Result<()> {
             let arguments: Vec<_> = std::env::args_os().skip(2).collect();

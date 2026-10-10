@@ -30,13 +30,13 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSView,
+    NSApplication, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSView,
     NSWindowOcclusionState,
 };
 use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo,
+    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGEventSource,
+    CGEventSourceStateID, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_io_surface::IOSurfaceRef;
@@ -48,6 +48,37 @@ use objc2_metal::{
 use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer, CATransaction, kCAFilterNearest};
 
 const RESIZE_SNAPSHOT_HANDOFF: std::time::Duration = std::time::Duration::from_millis(650);
+
+fn command_escape(mac_code: u16, flags: NSEventModifierFlags) -> bool {
+    mac_code == 53 && flags.contains(NSEventModifierFlags::Command)
+}
+
+fn trace_capture_release(source: &str) {
+    if std::env::var_os("ASTERION_PRESENTATION_TRACE").is_some() {
+        eprintln!("Home capture release requested: source={source}");
+    }
+}
+
+// Read only while Home owns capture and the key window. No global event tap,
+// input injection, new timer, or monitoring while another app is in use.
+fn captured_command_escape(eligible: bool, mut key_state: impl FnMut(u16) -> bool) -> bool {
+    eligible && key_state(53) && (key_state(55) || key_state(54))
+}
+
+fn take_held_releases(keys: &mut BTreeSet<u16>, buttons: &mut BTreeSet<u8>) -> Vec<InputEvent> {
+    std::mem::take(keys)
+        .into_iter()
+        .map(|code| InputEvent::Key { code, value: 0 })
+        .chain(
+            std::mem::take(buttons)
+                .into_iter()
+                .map(|button| InputEvent::PointerButton {
+                    button,
+                    pressed: false,
+                }),
+        )
+        .collect()
+}
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -174,7 +205,8 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            if event.keyCode() == 53 && event.modifierFlags().contains(NSEventModifierFlags::Command) {
+            if command_escape(event.keyCode(), event.modifierFlags()) {
+                trace_capture_release("command-escape-key-down");
                 self.release_pointer();
                 return;
             }
@@ -212,6 +244,12 @@ define_class!(
         }
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
+            // A system key equivalent can consume keyDown but leave keyUp.
+            if command_escape(event.keyCode(), event.modifierFlags()) {
+                trace_capture_release("command-escape-key-up");
+                self.release_pointer();
+                return;
+            }
             if !self.ivars().command_shortcuts.borrow_mut().key_up(event.keyCode()) {
                 self.forward_key(event);
             }
@@ -311,10 +349,26 @@ impl PresentationView {
         self.ivars().native_cursor.borrow_mut().take();
     }
     fn release_if_unfocused(&self) {
-        if self.ivars().focused.get() && self.window().is_none_or(|w| !w.isKeyWindow()) {
+        let app_active = NSApplication::sharedApplication(self.mtm()).isActive();
+        if self.ivars().focused.get()
+            && (!app_active || self.window().is_none_or(|w| !w.isKeyWindow()))
+        {
+            trace_capture_release("focus-loss");
             self.release_pointer();
             self.ivars().focused.set(false);
             self.send_focus(false, false);
+        } else if captured_command_escape(
+            self.ivars().pointer_captured.get()
+                && self.ivars().focused.get()
+                && app_active
+                && self.window().is_some_and(|w| w.isKeyWindow()),
+            |code| CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, code),
+        ) {
+            // AppKit need not send keyDown for a system-owned Command chord.
+            // Use the same ordered cleanup as Control–Option, never merely
+            // change the capture flag and leave keys/buttons held in evdev.
+            trace_capture_release("command-escape-session-state");
+            self.release_pointer();
         }
     }
     fn focus(&self) {
@@ -347,6 +401,7 @@ impl PresentationView {
         // Release in the old mode before routing subsequent input to another
         // virtio device. This also clears modifiers used by the release shortcut.
         self.release_held_input();
+        self.ivars().show_host_cursor_after_release.set(true);
         if self.ivars().pointer_captured.replace(false) {
             if std::env::var_os("ASTERION_PRESENTATION_TRACE").is_some() {
                 eprintln!("Home pointer capture changed: captured=false");
@@ -355,12 +410,9 @@ impl PresentationView {
             unsafe {
                 CGAssociateMouseAndMouseCursorPosition(1);
             }
-            if self.ivars().scanout_cursor.is_some() {
-                self.ivars().show_host_cursor_after_release.set(true);
-                NSCursor::arrowCursor().set();
-                if let Some(window) = self.window() {
-                    window.invalidateCursorRectsForView(self.as_super());
-                }
+            NSCursor::arrowCursor().set();
+            if let Some(window) = self.window() {
+                window.invalidateCursorRectsForView(self.as_super());
             }
             self.send_focus(self.ivars().focused.get(), false);
         }
@@ -370,16 +422,12 @@ impl PresentationView {
     }
     fn release_held_input(&self) {
         self.ivars().command_shortcuts.borrow_mut().clear();
-        let keys = std::mem::take(&mut *self.ivars().held_keys.borrow_mut());
-        let buttons = std::mem::take(&mut *self.ivars().held_buttons.borrow_mut());
-        for code in keys {
-            self.send(InputEvent::Key { code, value: 0 });
-        }
-        for button in buttons {
-            self.send(InputEvent::PointerButton {
-                button,
-                pressed: false,
-            });
+        let releases = take_held_releases(
+            &mut self.ivars().held_keys.borrow_mut(),
+            &mut self.ivars().held_buttons.borrow_mut(),
+        );
+        for event in releases {
+            self.send(event);
         }
     }
     fn send_focus(&self, focused: bool, captured: bool) {
@@ -1712,12 +1760,97 @@ mod display_epoch_tests {
     }
 }
 
+/// Exercise native `NSEvent` dispatch on an unattached, offscreen Home view.
+/// Does not post input, create a window, hide a cursor, or start a VM.
+pub(crate) fn check_offscreen_capture_release() -> Result<()> {
+    let mtm = MainThreadMarker::new().context("input check requires the main thread")?;
+    let view = PresentationView::new(mtm, NSRect::ZERO, None);
+    for flags in [
+        NSEventModifierFlags::Command,
+        NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
+    ] {
+        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+            view.ivars().held_keys.borrow_mut().insert(17);
+            view.ivars().held_buttons.borrow_mut().insert(0);
+            view.ivars().show_host_cursor_after_release.set(false);
+            view.ivars().relative_x.borrow_mut().push(0.75);
+            view.ivars()
+                .command_shortcuts
+                .borrow_mut()
+                .key_down(13, 17, true, false);
+            let escape = objc2_foundation::NSString::from_str("\u{1b}");
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind, NSPoint::ZERO, flags, 0.0, 0, None, &escape, &escape, false, 53,
+            ).context("create offscreen Escape event")?;
+            if kind == NSEventType::KeyDown {
+                let _: () = unsafe { msg_send![&*view, keyDown: &*event] };
+            } else {
+                let _: () = unsafe { msg_send![&*view, keyUp: &*event] };
+            }
+            anyhow::ensure!(view.ivars().held_keys.borrow().is_empty(), "W stayed held");
+            anyhow::ensure!(
+                view.ivars().held_buttons.borrow().is_empty(),
+                "left button stayed held"
+            );
+            anyhow::ensure!(view.ivars().command_shortcuts.borrow().pressed.is_empty());
+            anyhow::ensure!(view.ivars().show_host_cursor_after_release.get());
+            anyhow::ensure!(view.ivars().relative_x.borrow_mut().push(0.75) == 0);
+            view.ivars().relative_x.borrow_mut().reset();
+        }
+    }
+    // Simulate missing AppKit callbacks without consulting the player's keys.
+    view.ivars().held_keys.borrow_mut().insert(17);
+    view.ivars().held_buttons.borrow_mut().insert(0);
+    if captured_command_escape(true, |code| matches!(code, 53 | 54)) {
+        view.release_pointer();
+    }
+    anyhow::ensure!(view.ivars().held_keys.borrow().is_empty());
+    anyhow::ensure!(view.ivars().held_buttons.borrow().is_empty());
+    println!(
+        "Offscreen Home release: Command/Command-Shift down/up and missing-callback fallback clear W/button"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod keyboard_tests {
     use super::{
         BTreeSet, CommandShortcutFilter, NSEventModifierFlags, ShortcutAction, mac_key_to_linux,
         mac_modifier_to_linux, modifier_changes,
     };
+
+    #[test]
+    fn missed_callback_release_is_scoped_to_capture_and_accepts_both_command_keys() {
+        use super::captured_command_escape;
+        assert!(!captured_command_escape(false, |_| panic!(
+            "read keys outside capture"
+        )));
+        for command in [54, 55] {
+            assert!(captured_command_escape(true, |code| code == 53 || code == command));
+        }
+        assert!(!captured_command_escape(true, |code| code == 53));
+        assert!(!captured_command_escape(true, |code| code == 55));
+    }
+
+    #[test]
+    fn release_drains_w_modifiers_and_left_button_once_before_changing_mode() {
+        use super::{InputEvent, take_held_releases};
+        let mut keys = BTreeSet::from([17, 29, 54]);
+        let mut buttons = BTreeSet::from([0]);
+        assert_eq!(
+            take_held_releases(&mut keys, &mut buttons),
+            [
+                InputEvent::Key { code: 17, value: 0 },
+                InputEvent::Key { code: 29, value: 0 },
+                InputEvent::Key { code: 54, value: 0 },
+                InputEvent::PointerButton {
+                    button: 0,
+                    pressed: false
+                },
+            ]
+        );
+        assert!(take_held_releases(&mut keys, &mut buttons).is_empty());
+    }
 
     #[test]
     fn shifted_letter_without_flags_changed_presses_shift_before_the_letter() {
