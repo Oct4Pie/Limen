@@ -31,6 +31,14 @@ mod gfxstream_image;
 pub fn check_gfxstream_presenter(fd: i32, metadata: &std::path::Path) -> Result<()> {
     gfxstream_image::check_presenter(fd, metadata)
 }
+/// Drive native Vulkan releases through the experimental scanout scheduler.
+///
+/// # Errors
+/// Reports unsupported layouts, renderer failure, or presentation failure.
+#[cfg(all(target_os = "macos", feature = "venus"))]
+pub fn check_gfxstream_scanout() -> Result<()> {
+    virtio::scanout_check::run()
+}
 #[cfg(target_os = "macos")]
 mod hvf;
 #[cfg(target_os = "macos")]

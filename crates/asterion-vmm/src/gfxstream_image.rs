@@ -198,6 +198,199 @@ impl SharedImage {
     }
 }
 
+#[cfg(feature = "venus")]
+pub(crate) mod acquisition {
+    use super::{
+        Arc, FrameSink, ImageGeneration, Instant, MetalFrame, MetalFramePath, OwnedFd,
+        PresentationRectangle, Result, Retained, SharedImage, SourceReadCompletion, bail, c_void,
+    };
+    use std::os::fd::FromRawFd;
+
+    type Begin = unsafe extern "C" fn(u32, u32, u64, *mut ImageGeneration) -> i32;
+    type Acquire = unsafe extern "C" fn(*const ImageGeneration, *mut Acquisition) -> i32;
+    type Release = unsafe extern "C" fn(*const ImageGeneration, u64) -> i32;
+
+    #[repr(C)]
+    struct Acquisition {
+        dependency: ImageGeneration,
+        layout: [u8; 128],
+        fd_type: u32,
+        reserved: u32,
+        lease: u64,
+        fd: i32,
+    }
+
+    pub(crate) struct Api {
+        begin: Begin,
+        acquire: Acquire,
+        release: Release,
+    }
+
+    struct Lease {
+        token: ImageGeneration,
+        id: u64,
+        release: Release,
+        released: std::sync::atomic::AtomicBool,
+    }
+
+    impl Lease {
+        fn finish(&self) -> bool {
+            if self
+                .released
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
+                return false;
+            }
+            // The loaded renderer lives for the process lifetime; its broker
+            // retains outstanding leases across resource removal and reset.
+            let status = unsafe { (self.release)(&raw const self.token, self.id) };
+            if status != 0 {
+                eprintln!("gfxstream source lease release failed: {status}");
+            }
+            status == 0
+        }
+    }
+
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            self.finish();
+        }
+    }
+
+    impl Api {
+        pub(crate) fn load() -> Result<Self> {
+            let symbol = |name: &std::ffi::CStr| -> Result<*mut c_void> {
+                let pointer = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+                if pointer.is_null() {
+                    bail!(
+                        "selected renderer lacks gfxstream acquisition ABI: {}",
+                        name.to_string_lossy()
+                    );
+                }
+                Ok(pointer)
+            };
+            // Exact local ABI; resolve only when the explicit option is used.
+            Ok(unsafe {
+                Self {
+                    begin: std::mem::transmute::<*mut c_void, Begin>(symbol(
+                        c"virgl_renderer_image_begin",
+                    )?),
+                    acquire: std::mem::transmute::<*mut c_void, Acquire>(symbol(
+                        c"virgl_renderer_image_acquire",
+                    )?),
+                    release: std::mem::transmute::<*mut c_void, Release>(symbol(
+                        c"virgl_renderer_image_release",
+                    )?),
+                }
+            })
+        }
+
+        pub(crate) fn begin(
+            &self,
+            resource: u32,
+            producer: u32,
+            fence: u64,
+        ) -> Result<ImageGeneration> {
+            let mut token = ImageGeneration {
+                version: 0,
+                resource: 0,
+                producer: 0,
+                reserved: 0,
+                instance: 0,
+                generation: 0,
+                fence: 0,
+            };
+            let status = unsafe { (self.begin)(resource, producer, fence, &raw mut token) };
+            if status != 0 || !token.valid() {
+                bail!("gfxstream image begin failed: {status}");
+            }
+            Ok(token)
+        }
+
+        pub(crate) fn present(
+            &self,
+            token: ImageGeneration,
+            source: PresentationRectangle,
+            expected_layout: (u32, u32, u32, u32),
+            sink: &mut dyn FrameSink,
+            wakeup: impl Fn() + Send + Sync + 'static,
+        ) -> Result<Option<SourceReadCompletion>> {
+            let mut acquired = std::mem::MaybeUninit::<Acquisition>::uninit();
+            let status = unsafe { (self.acquire)(&raw const token, acquired.as_mut_ptr()) };
+            if status == libc::EAGAIN {
+                return Ok(None);
+            }
+            if status != 0 {
+                bail!("gfxstream image acquisition failed: {status}");
+            }
+            let acquired = unsafe { acquired.assume_init() };
+            let lease = Arc::new(Lease {
+                token,
+                id: acquired.lease,
+                release: self.release,
+                released: std::sync::atomic::AtomicBool::new(false),
+            });
+            if acquired.fd < 0 {
+                bail!("gfxstream acquisition returned no storage FD");
+            }
+            let fd = unsafe { OwnedFd::from_raw_fd(acquired.fd) };
+            if acquired.dependency != token
+                || acquired.reserved != 0
+                || acquired.lease == 0
+                || acquired.fd_type != 3
+            // Public VIRGL_RENDERER_BLOB_FD_TYPE_SHM.
+            {
+                bail!("gfxstream acquisition identity mismatch");
+            }
+            let image = SharedImage::from_acquired(fd, &acquired.layout, token)?;
+            if expected_layout
+                != (
+                    image.dimensions.width,
+                    image.dimensions.height,
+                    u32::try_from(image.dimensions.pitch)?,
+                    u32::try_from(image.dimensions.offset)?,
+                )
+            {
+                bail!(
+                    "gfxstream queried layout differs from guest scanout dimensions/pitch/offset"
+                );
+            }
+            if source.width == 0
+                || source.height == 0
+                || source
+                    .x
+                    .checked_add(source.width)
+                    .is_none_or(|x| x > image.dimensions.width)
+                || source
+                    .y
+                    .checked_add(source.height)
+                    .is_none_or(|y| y > image.dimensions.height)
+            {
+                bail!("gfxstream scanout rectangle exceeds queried image");
+            }
+            let held = Arc::clone(&image.mapping);
+            let completion = SourceReadCompletion::with_before_finish(
+                move || {
+                    let _ = &held;
+                    lease.finish()
+                },
+                wakeup,
+            );
+            let frame = MetalFrame {
+                texture: Retained::as_ptr(&image.texture).cast_mut().cast(),
+                width: image.dimensions.width,
+                height: image.dimensions.height,
+                source,
+                flush_received_at: Instant::now(),
+                path: MetalFramePath::Direct,
+                source_generation: token.instance,
+            };
+            sink.present_metal_with_release(frame, completion.clone())?;
+            Ok(Some(completion))
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)] // Native end-to-end fixture, not a runtime hot path.
 pub(crate) fn check_presenter(fd: i32, metadata: &std::path::Path) -> Result<()> {
     use std::{collections::VecDeque, os::fd::FromRawFd, time::Duration};

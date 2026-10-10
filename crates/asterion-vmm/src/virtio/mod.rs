@@ -5,6 +5,8 @@ mod console;
 mod fs;
 mod gpu;
 #[cfg(all(target_os = "macos", feature = "venus"))]
+pub(crate) use gpu::scanout_check;
+#[cfg(all(target_os = "macos", feature = "venus"))]
 mod gpu_sync;
 mod input;
 mod mmio;

@@ -216,6 +216,7 @@ pub(crate) struct PresentationReceipt {
 pub(crate) struct SourceReadCompletion {
     state: Arc<AtomicU8>,
     wakeup: SourceReadWakeup,
+    before_finish: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 #[derive(Clone, Default)]
@@ -242,13 +243,24 @@ impl SourceReadCompletion {
         Self {
             state: Arc::new(AtomicU8::new(0)),
             wakeup: SourceReadWakeup(Arc::new(Mutex::new(Some(Box::new(callback))))),
+            before_finish: None,
         }
+    }
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pub(crate) fn with_before_finish(
+        release: impl Fn() -> bool + Send + Sync + 'static,
+        wakeup: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let mut completion = Self::with_wakeup(wakeup);
+        completion.before_finish = Some(Arc::new(release));
+        completion
     }
     #[cfg(any(test, all(target_os = "macos", feature = "venus")))]
     fn new(wakeup: SourceReadWakeup) -> Self {
         Self {
             state: Arc::new(AtomicU8::new(0)),
             wakeup,
+            before_finish: None,
         }
     }
 
@@ -257,12 +269,15 @@ impl SourceReadCompletion {
             .state
             .compare_exchange(
                 0,
-                if success { 1 } else { 2 },
+                3, // Claimed by one callback, but not released/published yet.
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
             .is_ok()
         {
+            let released = self.before_finish.as_ref().is_none_or(|release| release());
+            self.state
+                .store(if success && released { 1 } else { 2 }, Ordering::Release);
             self.wakeup.wake();
         }
     }
@@ -270,7 +285,7 @@ impl SourceReadCompletion {
     #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn result(&self) -> Option<bool> {
         match self.state.load(Ordering::Acquire) {
-            0 => None,
+            0 | 3 => None,
             1 => Some(true),
             _ => Some(false),
         }
@@ -531,7 +546,15 @@ pub(crate) struct GpuDevice {
     graphics: Option<GraphicsState>,
 }
 
+#[cfg(all(target_os = "macos", feature = "venus"))]
+#[path = "gpu_scanout_check.rs"]
+pub(crate) mod scanout_check;
+
 struct GraphicsState {
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    image_api: Option<crate::gfxstream_image::acquisition::Api>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    gfxstream_contexts: BTreeSet<u32>,
     capsets: Vec<GraphicsCapset>,
     /// Opt-in command-lifecycle trace used to diagnose guest/renderer protocol
     /// mismatches without making ordinary launches noisy.
@@ -558,6 +581,7 @@ struct GraphicsCapset {
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
 struct BlobResource {
+    producer: u32,
     size: u64,
     flags: u32,
     blob_memory: u32,
@@ -614,6 +638,7 @@ struct BlobScanout {
 #[cfg(all(target_os = "macos", feature = "venus"))]
 enum BlobScanoutSource {
     Guest,
+    Gfxstream,
     Metal(Rc<MetalScanoutHandle>),
 }
 
@@ -635,16 +660,29 @@ struct PendingClassicPresentation {
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
+enum PendingPresentation {
+    Classic(PendingClassicPresentation),
+    Gfxstream {
+        token: asterion_renderer_protocol::image::ImageGeneration,
+        source: PresentationRectangle,
+        layout: (u32, u32, u32, u32),
+        generation: u64,
+        started: Instant,
+    },
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
 enum DeferredRendererWork {
     Renderer {
         retirement: FenceRetirement,
-        presentation: Option<PendingClassicPresentation>,
+        presentation: Option<PendingPresentation>,
     },
     Presenter(SourceRead),
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
 struct SourceRead {
+    producer: u32,
     completion: SourceReadCompletion,
     resource_id: u32,
     generation: u64,
@@ -702,6 +740,7 @@ struct CommandExecution {
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
 struct PendingRendererCompletion {
+    fence_ready: bool,
     dependencies: CommandDependencies,
     profile_started: Option<Instant>,
     command: u32,
@@ -711,7 +750,7 @@ struct PendingRendererCompletion {
     response: Vec<u8>,
     error_response: Vec<u8>,
     retirement: FenceRetirement,
-    presentation: Option<PendingClassicPresentation>,
+    presentation: Option<PendingPresentation>,
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -817,6 +856,14 @@ impl GpuDevice {
             length: HOST_VISIBLE_LENGTH,
         });
         device.graphics = Some(GraphicsState {
+            image_api: if std::env::var_os("ASTERION_GFXSTREAM_SCANOUT").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                Some(crate::gfxstream_image::acquisition::Api::load()?)
+            } else {
+                None
+            },
+            gfxstream_contexts: BTreeSet::new(),
             capsets,
             trace_classic_resources: std::env::var_os("ASTERION_VIRGL_TRACE").is_some(),
             renderer,
@@ -1274,18 +1321,25 @@ impl GpuDevice {
                 DeferredRendererWork::Renderer {
                     retirement,
                     presentation,
-                } => ChainCompletion::PendingRenderer(Box::new(PendingRendererCompletion {
-                    dependencies,
-                    profile_started: crate::profiling::enabled().then(Instant::now),
-                    command,
-                    header,
-                    head: chain.head,
-                    writable: writable.to_vec(),
-                    error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
-                    response,
-                    retirement,
-                    presentation,
-                })),
+                } => {
+                    let mut dependencies = dependencies;
+                    if let Some(PendingPresentation::Gfxstream { token, .. }) = &presentation {
+                        dependencies.contexts.insert(token.producer);
+                    }
+                    ChainCompletion::PendingRenderer(Box::new(PendingRendererCompletion {
+                        fence_ready: false,
+                        dependencies,
+                        profile_started: crate::profiling::enabled().then(Instant::now),
+                        command,
+                        header,
+                        head: chain.head,
+                        writable: writable.to_vec(),
+                        error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+                        response,
+                        retirement,
+                        presentation,
+                    }))
+                }
             });
         }
 
@@ -1303,6 +1357,7 @@ impl GpuDevice {
                 Ok(retirement) => {
                     return Ok(ChainCompletion::PendingRenderer(Box::new(
                         PendingRendererCompletion {
+                            fence_ready: false,
                             dependencies,
                             profile_started: crate::profiling::enabled().then(Instant::now),
                             command,
@@ -1350,7 +1405,11 @@ impl GpuDevice {
             .values()
             .flatten()
             .any(|pending| {
-                (writes_resource && dependencies.resources.contains(&pending.read.resource_id))
+                (pending.read.producer != 0
+                    && (dependencies.contexts.contains(&pending.read.producer)
+                        || dependencies.resources.contains(&pending.read.resource_id)))
+                    || (writes_resource
+                        && dependencies.resources.contains(&pending.read.resource_id))
                     || (dependencies.timeline.is_some()
                         && dependencies.timeline == fence_timeline(pending.header))
             })
@@ -1755,6 +1814,9 @@ impl GpuDevice {
             return RESP_ERR_UNSPEC;
         }
         graphics.contexts.insert(context_id);
+        if requested_capset == 3 {
+            graphics.gfxstream_contexts.insert(context_id);
+        }
         if matches!(requested_capset, 0 | CAPSET_VIRGL | CAPSET_VIRGL2) {
             graphics.classic_contexts.insert(context_id);
         }
@@ -1773,6 +1835,7 @@ impl GpuDevice {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
         graphics.classic_contexts.remove(&context_id);
+        graphics.gfxstream_contexts.remove(&context_id);
         graphics.renderer.destroy_context(context_id);
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if self.classic_render_context == Some(context_id) {
@@ -2155,6 +2218,7 @@ impl GpuDevice {
             .insert(
                 resource_id,
                 BlobResource {
+                    producer: context_id,
                     size,
                     flags: blob_flags,
                     blob_memory,
@@ -2242,6 +2306,14 @@ impl GpuDevice {
         }
         let source = if resource.blob_memory == BLOB_MEMORY_GUEST {
             BlobScanoutSource::Guest
+        } else if graphics.image_api.is_some()
+            && graphics.gfxstream_contexts.contains(&resource.producer)
+        {
+            if !matches!(format, 1 | 2) {
+                eprintln!("gfxstream scanout requires BGRA8/XRGB8, received format {format}");
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            BlobScanoutSource::Gfxstream
         } else {
             match graphics.renderer.create_scanout_handle(
                 resource_id,
@@ -2325,8 +2397,55 @@ impl GpuDevice {
             return RESP_ERR_INVALID_PARAMETER;
         }
         let started = Instant::now();
+        if matches!(scanout.source, BlobScanoutSource::Gfxstream) {
+            let result = (|| -> Result<_> {
+                self.scanout_fence_id = self
+                    .scanout_fence_id
+                    .checked_add(1)
+                    .context("gfxstream scanout fence ID exhausted")?
+                    .max(SCANOUT_FENCE_ID_BASE);
+                let token = graphics
+                    .image_api
+                    .as_ref()
+                    .context("gfxstream acquisition disabled")?
+                    .begin(resource_id, resource.producer, self.scanout_fence_id)?;
+                let fence =
+                    graphics
+                        .renderer
+                        .create_fence(resource.producer, 0, token.fence, true)?;
+                Ok((token, fence))
+            })();
+            return match result {
+                Ok((token, fence)) => {
+                    *deferred_renderer_work = Some(DeferredRendererWork::Renderer {
+                        retirement: FenceRetirement::new(
+                            fence,
+                            FenceRetirementPolicy::PresentationReadiness,
+                        ),
+                        presentation: Some(PendingPresentation::Gfxstream {
+                            token,
+                            source: scanout.rectangle.into(),
+                            layout: (
+                                scanout.width,
+                                scanout.height,
+                                scanout.stride,
+                                scanout.offset,
+                            ),
+                            generation: scanout.generation,
+                            started,
+                        }),
+                    });
+                    RESP_OK_NODATA
+                }
+                Err(error) => {
+                    eprintln!("gfxstream scanout release failed: {error:#}");
+                    RESP_ERR_UNSPEC
+                }
+            };
+        }
         let mut source_read = None;
         let presentation = match &scanout.source {
+            BlobScanoutSource::Gfxstream => unreachable!("deferred above"),
             BlobScanoutSource::Guest => {
                 let mut pixels = vec![0_u8; scanout.byte_len];
                 if read_backing(
@@ -2372,6 +2491,7 @@ impl GpuDevice {
                 self.last_frame_checksum = None;
                 let completion = SourceReadCompletion::new(self.source_read_wakeup.clone());
                 source_read = Some(SourceRead {
+                    producer: 0,
                     completion: completion.clone(),
                     resource_id,
                     generation: scanout.generation,
@@ -2723,12 +2843,13 @@ impl GpuDevice {
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[allow(clippy::too_many_lines)] // One deferred descriptor's renderer/presenter state transition.
     fn service_renderer_completion(
         &mut self,
         index: usize,
         memory: &mut impl GuestAddressSpace,
     ) -> Result<bool> {
-        let pending = &self.pending_renderer_completions[index];
+        let pending = &mut self.pending_renderer_completions[index];
         let expected_policy = if pending.presentation.is_some() {
             FenceRetirementPolicy::PresentationReadiness
         } else {
@@ -2739,13 +2860,18 @@ impl GpuDevice {
         }
         let mut response_failed = if self.graphics_failed {
             true
+        } else if pending.fence_ready {
+            false
         } else {
             let graphics = self
                 .graphics
                 .as_ref()
                 .context("accelerated renderer disappeared with a pending fence")?;
             match pending.retirement.poll(&graphics.renderer) {
-                Ok(status) if status.permits_new_presentation() => false,
+                Ok(status) if status.permits_new_presentation() => {
+                    pending.fence_ready = true;
+                    false
+                }
                 Ok(FenceRetirementStatus::Pending) => return Ok(false),
                 Ok(FenceRetirementStatus::TimedOut) => {
                     eprintln!("virtio-gpu renderer fence timed out; returning an error response");
@@ -2761,6 +2887,80 @@ impl GpuDevice {
             }
         };
 
+        if let Some(PendingPresentation::Gfxstream {
+            token, generation, ..
+        }) = &pending.presentation
+            && self.blob_scanout.as_ref().is_none_or(|scanout| {
+                scanout.resource_id != token.resource || scanout.generation != *generation
+            })
+        {
+            response_failed = true;
+        }
+        if !response_failed
+            && let Some(PendingPresentation::Gfxstream {
+                token,
+                source,
+                layout,
+                generation,
+                started,
+            }) = &pending.presentation
+        {
+            let token = *token;
+            let resource_id = token.resource;
+            let signal = self.source_read_wakeup.clone();
+            let result = self
+                .graphics
+                .as_ref()
+                .context("renderer disappeared")?
+                .image_api
+                .as_ref()
+                .context("gfxstream acquisition disabled")?
+                .present(
+                    token,
+                    *source,
+                    *layout,
+                    self.frame_sink.as_mut(),
+                    move || {
+                        signal.wake();
+                    },
+                );
+            match result {
+                Ok(None) => return Ok(false), // Retry only on the renderer's callback wakeup.
+                Ok(Some(completion)) => {
+                    let read = SourceRead {
+                        producer: token.producer,
+                        completion,
+                        resource_id,
+                        generation: *generation,
+                        started: *started,
+                        mapping: None,
+                        _handle: None,
+                    };
+                    let pending = self
+                        .pending_renderer_completions
+                        .remove(index)
+                        .expect("observed pending release");
+                    self.pending_presenter_completions
+                        .entry(resource_id)
+                        .or_default()
+                        .push(PendingPresenterCompletion {
+                            header: pending.header,
+                            read,
+                            head: pending.head,
+                            writable: pending.writable,
+                            response: pending.response,
+                            error_response: pending.error_response,
+                        });
+                    self.flush_count = self.flush_count.saturating_add(1);
+                    self.note_presentation();
+                    return Ok(true);
+                }
+                Err(error) => {
+                    eprintln!("gfxstream scanout acquisition/presentation failed: {error:#}");
+                    response_failed = true;
+                }
+            }
+        }
         let pending = self
             .pending_renderer_completions
             .remove(index)
@@ -2768,7 +2968,9 @@ impl GpuDevice {
         if let Some(started) = pending.profile_started {
             crate::profiling::observe("renderer.deferred_fence_retirement", started.elapsed(), 0);
         }
-        if !response_failed && let Some(presentation) = pending.presentation {
+        if !response_failed
+            && let Some(PendingPresentation::Classic(presentation)) = pending.presentation
+        {
             let waited = presentation.fence_started_at.elapsed();
             self.record_classic_fence_wait(waited);
             self.last_frame_checksum = None;
@@ -2843,6 +3045,7 @@ impl GpuDevice {
         graphics.classic_resources.clear();
         graphics.contexts.clear();
         graphics.classic_contexts.clear();
+        graphics.gfxstream_contexts.clear();
         Ok(())
     }
 
@@ -3369,11 +3572,11 @@ impl GpuDevice {
                 debug_assert!(deferred_renderer_work.is_none());
                 *deferred_renderer_work = Some(DeferredRendererWork::Renderer {
                     retirement,
-                    presentation: Some(PendingClassicPresentation {
+                    presentation: Some(PendingPresentation::Classic(PendingClassicPresentation {
                         resource_id,
                         frame,
                         fence_started_at: started,
-                    }),
+                    })),
                 });
                 return RESP_OK_NODATA;
             }
@@ -3938,6 +4141,84 @@ mod tests {
         assert_eq!(completion.result(), Some(false));
     }
 
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn source_lease_release_precedes_visible_completion_and_wakeup() {
+        let releases = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = releases.clone();
+        let observed = releases.clone();
+        let completion = SourceReadCompletion::with_before_finish(
+            move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+            move || assert_eq!(observed.load(Ordering::SeqCst), 1),
+        );
+        completion.finish(false);
+        completion.finish(true);
+        assert_eq!(completion.result(), Some(false));
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn source_completion_is_pending_until_release_hook_returns() {
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let resume = Arc::new(std::sync::Barrier::new(2));
+        let hook_entered = entered.clone();
+        let hook_resume = resume.clone();
+        let completion = SourceReadCompletion::with_before_finish(
+            move || {
+                hook_entered.wait();
+                hook_resume.wait();
+                true
+            },
+            || {},
+        );
+        let callback = completion.clone();
+        let thread = std::thread::spawn(move || callback.finish(false));
+        entered.wait();
+        assert_eq!(completion.result(), None);
+        completion.finish(true); // A duplicate cannot win while release runs.
+        assert_eq!(completion.result(), None);
+        resume.wait();
+        thread.join().unwrap();
+        assert_eq!(completion.result(), Some(false));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn source_lease_release_failure_cannot_publish_success() {
+        let completion = SourceReadCompletion::with_before_finish(|| false, || {});
+        completion.finish(true);
+        assert_eq!(completion.result(), Some(false));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn gfxstream_source_read_parks_opaque_producer_and_duplicate_flush() {
+        let mut gpu = GpuDevice::new();
+        let completion = pending_presenter(&mut gpu);
+        gpu.pending_presenter_completions.get_mut(&11).unwrap()[0]
+            .read
+            .producer = 9;
+        // Even an opaque submission without a resource list must wait.
+        let mut submit = request(CMD_SUBMIT_3D, 32);
+        put_u32(&mut submit, 16, 9);
+        assert!(gpu.control_command_blocked(&submit));
+        put_u32(&mut submit, 16, 8);
+        assert!(!gpu.control_command_blocked(&submit));
+        let mut flush = request(CMD_RESOURCE_FLUSH, 48);
+        put_u32(&mut flush, 40, 11);
+        assert!(gpu.control_command_blocked(&flush));
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut TestMemory::new())
+            .unwrap();
+        assert!(!gpu.control_command_blocked(&flush));
+        put_u32(&mut submit, 16, 9);
+        assert!(!gpu.control_command_blocked(&submit));
+    }
+
     #[test]
     fn failed_graphics_session_rejects_commands_without_creating_resources() {
         let mut gpu = GpuDevice::new();
@@ -4052,6 +4333,7 @@ mod tests {
             .push(PendingPresenterCompletion {
                 header,
                 read: SourceRead {
+                    producer: 0,
                     completion: completion.clone(),
                     resource_id: 11,
                     generation: 8,
@@ -4217,6 +4499,7 @@ mod tests {
             .push(PendingPresenterCompletion {
                 header,
                 read: SourceRead {
+                    producer: 0,
                     completion: second.clone(),
                     resource_id: 11,
                     generation: 8,
@@ -4512,6 +4795,7 @@ mod tests {
             ring_index,
         };
         PendingRendererCompletion {
+            fence_ready: false,
             dependencies: CommandDependencies {
                 resources: BTreeSet::from([11]),
                 contexts: BTreeSet::from([context_id]),

@@ -357,6 +357,7 @@ struct RendererCallbacks {
     write_context_fence: Option<extern "C" fn(*mut c_void, u32, u32, u64)>,
     get_server_fd: Option<extern "C" fn(*mut c_void, u32) -> i32>,
     get_egl_display: Option<extern "C" fn(*mut c_void) -> *mut c_void>,
+    write_context_fence_cancelled: Option<extern "C" fn(*mut c_void, u32, u32, u64)>,
 }
 
 #[repr(C)]
@@ -530,6 +531,7 @@ struct ContextFenceState {
     /// that the guest submits afterwards.
     pending: BTreeMap<(u32, u32), VecDeque<u64>>,
     completed: BTreeSet<(u32, u32, u64)>,
+    cancelled: BTreeSet<(u32, u32, u64)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -674,6 +676,20 @@ extern "C" fn write_context_fence(cookie: *mut c_void, context: u32, ring: u32, 
     state.wake_coordinator();
 }
 
+extern "C" fn cancel_context_fence(cookie: *mut c_void, context: u32, ring: u32, fence: u64) {
+    if cookie.is_null() {
+        return;
+    }
+    let state = unsafe { &*cookie.cast::<CallbackState>() };
+    if let Ok(mut fences) = state.context_fences.lock() {
+        fences.cancelled.insert((context, ring, fence));
+        if let Some(queue) = fences.pending.get_mut(&(context, ring)) {
+            queue.retain(|id| *id != fence);
+        }
+    }
+    state.wake_coordinator();
+}
+
 struct RendererHealth {
     server: unsafe extern "C" fn() -> bool,
     context: unsafe extern "C" fn(u32) -> bool,
@@ -736,8 +752,15 @@ impl VirglRenderer {
         // Resolve private ABI additions before starting the renderer. An older
         // CGL library can otherwise leave a lazy import pointing at address zero.
         let health = RendererHealth::load()?;
+        let gfxstream_scanout = std::env::var_os("ASTERION_GFXSTREAM_SCANOUT").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
         let callbacks = Box::new(RendererCallbacks {
-            version: CALLBACKS_VERSION,
+            version: if gfxstream_scanout {
+                5
+            } else {
+                CALLBACKS_VERSION
+            },
+            write_context_fence_cancelled: gfxstream_scanout.then_some(cancel_context_fence),
             write_fence: Some(write_fence),
             #[cfg(not(feature = "virgl-cgl"))]
             create_gl_context: Some(create_gl_context),
@@ -761,7 +784,7 @@ impl VirglRenderer {
         });
         let mut callback_state = Box::<CallbackState>::default();
         let cookie = (&raw mut *callback_state).cast::<c_void>();
-        let flags = VIRGL_RENDERER_THREAD_SYNC
+        let mut flags = VIRGL_RENDERER_THREAD_SYNC
             | VIRGL_RENDERER_USE_SURFACELESS
             | VIRGL_RENDERER_USE_GLES
             | VIRGL_RENDERER_USE_EXTERNAL_BLOB
@@ -770,7 +793,12 @@ impl VirglRenderer {
             | VIRGL_RENDERER_RENDER_SERVER
             | VIRGL_RENDERER_NATIVE_SHARE_TEXTURE
             | VIRGL_RENDERER_NEPTUNE;
-        // SAFETY: `callbacks` matches virglrenderer ABI version 4 and remains
+        if std::env::var_os("ASTERION_GFXSTREAM_SCANOUT").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            flags |= 1 << 16; // Local gfxstream bridge initialization flag.
+        }
+        // SAFETY: `callbacks` matches ABI v4, or the opt-in local v5, and remains
         // live for this synchronous initialization. The callbacks stored by
         // virglrenderer are function pointers with static code lifetime.
         let result = unsafe { virgl_renderer_init(cookie, flags, &raw const *callbacks) };
@@ -1456,6 +1484,7 @@ fn unregister_context_fence(
         fences.pending.remove(&key);
     }
     fences.completed.remove(&(context_id, ring_index, fence_id));
+    fences.cancelled.remove(&(context_id, ring_index, fence_id));
     Ok(())
 }
 
@@ -1505,6 +1534,9 @@ fn take_context_fence_completion(
     let mut fences = fences
         .lock()
         .map_err(|_| anyhow::anyhow!("renderer context-fence state is poisoned"))?;
+    if fences.cancelled.remove(&expected) {
+        bail!("renderer cancelled GPU fence {expected:?}");
+    }
     let completed = fences.completed.remove(&expected);
     if completed {
         trace_context_fence("consume", expected.0, expected.1, expected.2, 0);
@@ -1528,6 +1560,9 @@ fn clear_context_fences(fences: &Mutex<ContextFenceState>, context_id: u32) -> R
         .retain(|&(context, _), _| context != context_id);
     fences
         .completed
+        .retain(|&(context, _, _)| context != context_id);
+    fences
+        .cancelled
         .retain(|&(context, _, _)| context != context_id);
     Ok(())
 }
@@ -1582,6 +1617,18 @@ pub(super) fn host_smoke() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_gpu_release_is_an_error_even_if_success_is_also_reported() {
+        let mut state = Box::<CallbackState>::default();
+        register_context_fence(&state.context_fences, 9, 0, 350).unwrap();
+        let cookie = (&raw mut *state).cast::<c_void>();
+        cancel_context_fence(cookie, 9, 0, 350);
+        write_context_fence(cookie, 9, 0, 350);
+        assert!(take_context_fence_completion(&state.context_fences, (9, 0, 350)).is_err());
+        assert!(!take_context_fence_completion(&state.context_fences, (9, 1, 350)).unwrap());
+        clear_context_fences(&state.context_fences, 9).unwrap();
+    }
 
     #[test]
     fn diagnostic_requests_do_not_report_device_loss() {
