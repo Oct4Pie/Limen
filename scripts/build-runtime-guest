@@ -24,6 +24,18 @@ case "$desktop_zink" in
     *) echo 'ASTERION_RUNTIME_DESKTOP_ZINK must be 0 or 1' >&2; exit 2 ;;
 esac
 case "$runtime_variant" in
+    mesa-26.2-stable)
+        . "$project_dir/config/guest-mesa-stable.env"
+        test -n "${ASTERION_RUNTIME_OUTPUT_ROOT:-}" || {
+            echo 'Mesa stable candidate requires a fresh output root' >&2; exit 2
+        }
+        runtime_dir="$project_dir/build/runtime/linux-guest-mesa-stable"
+        guest_dir="$project_dir/build/guest/mesa-stable"
+        venus_variant=mesa-26.2-stable
+        venus_runtime="$project_dir/build/runtime/venus-guest-stable"
+        venus_revision=$guest_mesa_stable_revision
+        export ASTERION_ZINK_MESA_VARIANT=mesa-26.2-stable
+        ;;
     baseline|fex-2610-candidate)
         runtime_dir="$project_dir/build/runtime/linux-guest"
         guest_dir="$project_dir/build/guest"
@@ -56,7 +68,7 @@ case "$runtime_variant" in
         ;;
     *)
         printf '%s\n' "unsupported ASTERION_RUNTIME_GUEST_VARIANT: $runtime_variant" >&2
-        printf '%s\n' 'supported values: baseline, mesa-26.2.3, vkd3d-3.0.1, fex-2610-candidate' >&2
+        printf '%s\n' 'supported values: baseline, mesa-26.2.3, mesa-26.2-stable, vkd3d-3.0.1, fex-2610-candidate' >&2
         exit 2
         ;;
 esac
@@ -104,14 +116,52 @@ if test "$runtime_variant" = fex-2610-candidate; then
 fi
 "$project_dir/scripts/build-fex-guest"
 "$project_dir/scripts/build-neptune-guest"
-ASTERION_VENUS_DESKTOP_WSI="$desktop_zink" ASTERION_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest"
+reuse_mesa=${ASTERION_RUNTIME_REUSE_MESA:-0}
+case "$reuse_mesa" in
+    0) ASTERION_VENUS_DESKTOP_WSI="$desktop_zink" ASTERION_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest" ;;
+    1)
+        test "$runtime_variant" = mesa-26.2-stable || {
+            echo 'Mesa reuse is limited to the explicit stable candidate' >&2; exit 2
+        }
+        zink_reuse="$project_dir/build/runtime/zink-stable-$desktop_zink-guest"
+        test "$(sed -n 's/^mesa_revision=//p' "$venus_runtime/build.lock")" = "$venus_revision"
+        test "$(sed -n 's/^mesa_revision=//p' "$zink_reuse/build.lock")" = "$venus_revision"
+        test "$(sed -n 's/^desktop_shadow=//p' "$zink_reuse/build.lock")" = "$desktop_zink"
+        test "$(sed -n 's/^desktop_wsi_experiment=//p' "$venus_runtime/build.lock")" = "$desktop_zink"
+        test "$(sed -n 's/^experimental_post_patch_sha256=//p' "$zink_reuse/build.lock")" = none
+        patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch" | awk '{print $1}')
+        grep -Fqx "vertex_pipeline_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
+        if test "$desktop_zink" = 1; then
+            patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch" | awk '{print $1}')
+            grep -Fqx "desktop_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
+            patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch" | awk '{print $1}')
+            grep -Fqx "desktop_shadow_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
+        fi
+        # Venus records its ordered patch paths and hashes as sha256sum lines.
+        venus_reuse_patches='0003-venus-26.2.3-disable-unreliable-x11-present-wait.patch 0011-upstream-venus-sync-fd-signal-payload.patch'
+        if test "$desktop_zink" = 1; then
+            venus_reuse_patches="$venus_reuse_patches 0007-venus-wsi-renderable-modifiers.patch 0008-venus-wsi-prime-native-linear-pitch.patch"
+        fi
+        for patch in $venus_reuse_patches; do
+            patch_path="$project_dir/patches/mesa/$patch"
+            patch_hash=$(shasum -a 256 "$patch_path" | awk '{print $1}')
+            grep -Fqx "$patch_hash  $patch_path" "$venus_runtime/build.lock"
+        done
+        sed -n '/^[0-9a-f]\{64\}  /p' "$venus_runtime/build.lock" | shasum -a 256 -c - >/dev/null
+        (cd "$venus_runtime" && shasum -a 256 -c artifacts.sha256 >/dev/null)
+        (cd "$zink_reuse/root" && shasum -a 256 -c ../artifacts.sha256 >/dev/null)
+        ;;
+    *) echo 'ASTERION_RUNTIME_REUSE_MESA must be 0 or 1' >&2; exit 2 ;;
+esac
 "$project_dir/scripts/build-d3d11-smoke"
 "$project_dir/scripts/build-d3d12-smoke"
 "$project_dir/scripts/build-device-smoke"
 "$project_dir/scripts/build-legacy-compat"
 "$project_dir/scripts/build-proton-guest"
 "$project_dir/scripts/build-dxvk-compat"
-ASTERION_ZINK_DESKTOP="$desktop_zink" ASTERION_ZINK_DESKTOP_SHADOW="$desktop_zink" "$project_dir/scripts/build-zink-guest"
+if test "$reuse_mesa" = 0; then
+    ASTERION_ZINK_DESKTOP="$desktop_zink" ASTERION_ZINK_DESKTOP_SHADOW="$desktop_zink" "$project_dir/scripts/build-zink-guest"
+fi
 "$project_dir/scripts/stage-steam-arm64"
 "$project_dir/scripts/build-guest-control"
 if test "$runtime_variant" = vkd3d-3.0.1; then
@@ -215,6 +265,9 @@ install_zink_guest() {
     zink_runtime="$project_dir/build/runtime/zink-guest"
     if test "$desktop_zink" = 1; then
         zink_runtime="$project_dir/build/runtime/zink-desktop-guest"
+    fi
+    if test "$runtime_variant" = mesa-26.2-stable; then
+        zink_runtime="$project_dir/build/runtime/zink-stable-$desktop_zink-guest"
     fi
     (
         cd "$zink_runtime/root"
@@ -498,15 +551,17 @@ write_runtime_manifest() {
     write_component zink "$zink_version" \
         'https://gitlab.freedesktop.org/mesa/mesa' "$zink_revision" \
         /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.2.3.so \
+        "/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-$zink_version.so" \
         /opt/asterion/zink/lib/aarch64-linux-gnu/dri/libdril_dri.so \
         /opt/asterion/zink/lib/aarch64-linux-gnu/dri/zink_dri.so \
         /opt/asterion/zink/bin/zink_check_requirements \
         /opt/asterion/zink/share/VP_ZINK_requirements.json \
         /opt/asterion/zink/build.lock \
         /opt/asterion/zink/artifacts.sha256
-    write_component_patches zink \
-        "$project_dir/patches/mesa/0009-upstream-zink-ordered-read-sync.patch"
+    write_component_patches zink "$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch"
+    if test "$runtime_variant" != mesa-26.2-stable; then
+        write_component_patches zink "$project_dir/patches/mesa/0009-upstream-zink-ordered-read-sync.patch"
+    fi
     if test "$desktop_zink" = 1; then
         write_component zink-desktop "$zink_version" \
             'https://gitlab.freedesktop.org/mesa/mesa' "$zink_revision" \
@@ -514,6 +569,9 @@ write_runtime_manifest() {
             /opt/asterion/zink/lib/aarch64-linux-gnu/libgbm.so.1 \
             /opt/asterion/zink/lib/aarch64-linux-gnu/libGLESv2.so.2 \
             /opt/asterion/zink/lib/aarch64-linux-gnu/gbm/dri_gbm.so
+        write_component_patches zink-desktop \
+            "$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch" \
+            "$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch"
     fi
     write_component neptune 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         'https://gitlab.freedesktop.org/mesa/mesa' 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
@@ -536,7 +594,7 @@ write_runtime_manifest() {
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json
     case "$runtime_variant" in
-        baseline|mesa-26.2.3|vkd3d-3.0.1)
+        baseline|mesa-26.2.3|mesa-26.2-stable|vkd3d-3.0.1)
             write_component_patches venus \
                 "$project_dir/patches/mesa/0003-venus-26.2.3-disable-unreliable-x11-present-wait.patch"
             ;;
@@ -546,8 +604,11 @@ write_runtime_manifest() {
             "$project_dir/patches/mesa/0007-venus-wsi-renderable-modifiers.patch" \
             "$project_dir/patches/mesa/0008-venus-wsi-prime-native-linear-pitch.patch"
     fi
-    write_component_patches venus \
-        "$project_dir/patches/mesa/0010-upstream-venus-tls-unload.patch"
+    if test "$runtime_variant" = mesa-26.2-stable; then
+        write_component_patches venus "$project_dir/patches/mesa/0011-upstream-venus-sync-fd-signal-payload.patch"
+    else
+        write_component_patches venus "$project_dir/patches/mesa/0010-upstream-venus-tls-unload.patch"
+    fi
     write_component desktop "$control_version" \
         'https://github.com/example/asterion' "$project_revision" \
         /usr/local/bin/proton-run \
@@ -597,13 +658,13 @@ write_runtime_manifest() {
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json \
         /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.2.3.so
+        "/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-$zink_version.so"
     write_backend zink-venus-kosmickrisp "$zink_revision" \
         '["wined3d", "native-opengl"]' '["opengl", "vulkan", "virtio-gpu"]' \
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json \
         /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.2.3.so
+        "/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-$zink_version.so"
     write_backend virgl-angle "$project_revision" \
         '["wined3d", "native-opengl"]' '["opengl", "virgl"]' \
         /usr/lib/aarch64-linux-gnu/dri/virtio_gpu_dri.so

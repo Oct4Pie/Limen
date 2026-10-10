@@ -11,6 +11,18 @@ builder_image='registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha2
 worktree="$project_dir/build/build/mesa-zink-source"
 build_dir="$project_dir/build/build/mesa-zink-guest"
 runtime_dir="$project_dir/build/runtime/zink-guest"
+mesa_version=26.2.3
+mesa_variant=${ASTERION_ZINK_MESA_VARIANT:-baseline}
+case "$mesa_variant" in
+    baseline) ;;
+    mesa-26.2-stable)
+        . "$project_dir/config/guest-mesa-stable.env"
+        mesa_revision=$guest_mesa_stable_revision
+        mesa_version=$guest_mesa_stable_version
+        mesa_source="$project_dir/build/upstream/mesa-guest-stable-20261009"
+        ;;
+    *) echo 'unsupported ASTERION_ZINK_MESA_VARIANT' >&2; exit 2 ;;
+esac
 desktop=${ASTERION_ZINK_DESKTOP:-0}
 desktop_shadow=${ASTERION_ZINK_DESKTOP_SHADOW:-0}
 case "$desktop_shadow:$desktop" in
@@ -29,6 +41,11 @@ case "$desktop" in
         ;;
     *) echo 'ASTERION_ZINK_DESKTOP must be 0 or 1' >&2; exit 2 ;;
 esac
+if test "$mesa_variant" = mesa-26.2-stable; then
+    worktree="$project_dir/build/build/mesa-zink-stable-$desktop-source"
+    build_dir="$project_dir/build/build/mesa-zink-stable-$desktop-guest"
+    runtime_dir="$project_dir/build/runtime/zink-stable-$desktop-guest"
+fi
 experimental_root=${ASTERION_ZINK_EXPERIMENTAL_BUILD_ROOT:-}
 post_patch=${ASTERION_ZINK_POST_PATCH:-}
 if test -n "$experimental_root"; then
@@ -76,9 +93,13 @@ git -C "$worktree" apply --check "$vertex_patch"
 git -C "$worktree" apply "$vertex_patch"
 sync_patch="$project_dir/patches/mesa/0009-upstream-zink-ordered-read-sync.patch"
 sync_patch_sha256=b5f7cf609ad296273e4c5b50086b12faf0d9282071861dc047623a333bb9c903
-printf '%s  %s\n' "$sync_patch_sha256" "$sync_patch" | shasum -a 256 -c -
-git -C "$worktree" apply --check "$sync_patch"
-git -C "$worktree" apply "$sync_patch"
+if test "$mesa_variant" = baseline; then
+    printf '%s  %s\n' "$sync_patch_sha256" "$sync_patch" | shasum -a 256 -c -
+    git -C "$worktree" apply --check "$sync_patch"
+    git -C "$worktree" apply "$sync_patch"
+else
+    sync_patch_sha256=upstream-in-pin
+fi
 post_patch_sha256=none
 if test -n "$post_patch"; then
     post_patch_sha256=$(shasum -a 256 "$post_patch" | awk '{print $1}')
@@ -159,8 +180,8 @@ if test "$desktop" = 1; then
     install -d "$root/opt/asterion/zink/lib/aarch64-linux-gnu/gbm"
     install -m 0755 "$build_dir/src/gbm/backends/dri/dri_gbm.so" "$root/opt/asterion/zink/lib/aarch64-linux-gnu/gbm/dri_gbm.so"
 fi
-install -m 0755 "$build_dir/src/gallium/targets/dri/libgallium-26.2.3.so" \
-    "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-26.2.3.so"
+install -m 0755 "$build_dir/src/gallium/targets/dri/libgallium-$mesa_version.so" \
+    "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-$mesa_version.so"
 install -m 0755 "$build_dir/src/gallium/targets/dril/libdril_dri.so" \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/dri/libdril_dri.so"
 ln -s libdril_dri.so \
@@ -179,7 +200,7 @@ install -m 0644 "$worktree/src/gallium/drivers/zink/VP_ZINK_requirements.json" \
 
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
-    printf 'mesa_version=26.2.3\n'
+    printf 'mesa_version=%s\n' "$mesa_version"
     printf 'vertex_pipeline_patch_sha256=%s\n' "$vertex_patch_sha256"
     printf 'ordered_read_sync_patch_sha256=%s\n' "$sync_patch_sha256"
     printf 'experimental_post_patch_sha256=%s\n' "$post_patch_sha256"

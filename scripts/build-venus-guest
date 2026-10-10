@@ -4,6 +4,16 @@ set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 variant=${ASTERION_VENUS_VARIANT:-baseline}
 case "$variant" in
+    mesa-26.2-stable)
+        . "$project_dir/config/guest-mesa-stable.env"
+        source_dir="$project_dir/build/upstream/mesa-guest-stable-20261009"
+        build_root="$project_dir/build/build/mesa-venus-guest-stable"
+        output_dir="$project_dir/build/runtime/venus-guest-stable"
+        mesa_revision=$guest_mesa_stable_revision
+        patches="$project_dir/patches/mesa/0003-venus-26.2.3-disable-unreliable-x11-present-wait.patch"
+        expected_changed_files="src/virtio/vulkan/vn_physical_device.c"
+        wsi_fence_strategy=upstream-renderer-sync
+        ;;
     baseline)
         source_dir="$project_dir/build/upstream/mesa-venus-guest-26.2.3"
         build_root="$project_dir/build/build/mesa-venus-guest"
@@ -28,17 +38,26 @@ case "$variant" in
         ;;
     *)
         printf '%s\n' "unsupported ASTERION_VENUS_VARIANT: $variant" >&2
-        printf '%s\n' 'supported values: baseline, mesa-26.2.3' >&2
+        printf '%s\n' 'supported values: baseline, mesa-26.2.3, mesa-26.2-stable' >&2
         exit 2
         ;;
 esac
 tls_patch="$project_dir/patches/mesa/0010-upstream-venus-tls-unload.patch"
-test "$(shasum -a 256 "$tls_patch" | awk '{print $1}')" = \
-    dca6eb5fe087c94ae697e7cf524983edab8054e41618592890ccbd2fcb2402f1 || {
-    echo 'Venus TLS unload patch hash mismatch' >&2; exit 1
-}
+if test "$variant" = mesa-26.2-stable; then
+    tls_patch="$project_dir/patches/mesa/0011-upstream-venus-sync-fd-signal-payload.patch"
+    test "$(shasum -a 256 "$tls_patch" | awk '{print $1}')" = \
+        65bb458635a5fed07862636052609abac3d5dc2da6c52060ba1b9f79cf54e55d || {
+        echo 'Venus SYNC_FD patch hash mismatch' >&2; exit 1
+    }
+    expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_queue.c src/virtio/vulkan/vn_sync.h | LC_ALL=C sort)
+else
+    test "$(shasum -a 256 "$tls_patch" | awk '{print $1}')" = \
+        dca6eb5fe087c94ae697e7cf524983edab8054e41618592890ccbd2fcb2402f1 || {
+        echo 'Venus TLS unload patch hash mismatch' >&2; exit 1
+    }
+    expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_common.c | LC_ALL=C sort)
+fi
 patches="$patches $tls_patch"
-expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_common.c | LC_ALL=C sort)
 desktop_wsi=${ASTERION_VENUS_DESKTOP_WSI:-0}
 case "$desktop_wsi" in
     0) ;;
