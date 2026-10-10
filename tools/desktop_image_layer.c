@@ -130,9 +130,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL image_format2(VkPhysicalDevice h,
         const VkPhysicalDeviceImageFormatInfo2 *info,VkImageFormatProperties2 *out) {
     Instance ctx=instance((VkInstance)h);
     VkResult r=((PFN_vkGetPhysicalDeviceImageFormatProperties2)ctx.gipa(ctx.handle,"vkGetPhysicalDeviceImageFormatProperties2"))(h,info,out);
-    if(info->tiling!=VK_IMAGE_TILING_OPTIMAL) {
+    {
         flockfile(stderr);
-        fprintf(stderr,"DESKTOP_FORMAT_TRACE pid=%d format=%d tiling=%d usage=0x%x result=%d",getpid(),info->format,info->tiling,info->usage,r);
+        fprintf(stderr,"DESKTOP_FORMAT_TRACE pid=%d format=%d tiling=%d usage=0x%x flags=0x%x result=%d",getpid(),info->format,info->tiling,info->usage,info->flags,r);
         for(const VkBaseInStructure *p=info->pNext;p;p=p->pNext)
             if(p->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT)
                 fprintf(stderr," modifier=0x%" PRIx64,((const VkPhysicalDeviceImageDrmFormatModifierInfoEXT *)p)->drmFormatModifier);
