@@ -120,6 +120,27 @@ static void create_readback(VkPhysicalDevice physical,
 }
 
 int main(int argc, char **argv) {
+    int topology_probe = argc == 5 && strcmp(argv[3], "--geometry-topology") == 0;
+    VkPrimitiveTopology effective = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPrimitiveTopology created = effective;
+    unsigned topology_count = 0;
+    int topology_dynamic = 0, topology_indexed = 0, topology_direct = 0;
+    if (topology_probe) {
+        const char *a = getenv("TEST_CREATED_TOPOLOGY"), *b = getenv("TEST_EFFECTIVE_TOPOLOGY");
+        const char *d = getenv("TEST_DYNAMIC_TOPOLOGY"), *m = getenv("TEST_DRAW_MODE");
+        if (!a || !b || !d || !m) return 2;
+        created = (VkPrimitiveTopology)atoi(a); effective = (VkPrimitiveTopology)atoi(b);
+        if (created < VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || created > VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ||
+            effective < VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || effective > VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ||
+            (strcmp(d, "0") && strcmp(d, "1"))) return 2;
+        topology_dynamic = !strcmp(d, "1");
+        topology_indexed = !strcmp(m, "indexed") || !strcmp(m, "indexed-indirect");
+        topology_direct = !strcmp(m, "direct") || !strcmp(m, "indexed");
+        if (!topology_direct && strcmp(m, "indirect") && strcmp(m, "indexed-indirect")) return 2;
+        topology_count = effective == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? 6 : 4;
+        printf("created=%u effective=%u dynamic=%d mode=%s vertices=%u\n",
+               created, effective, topology_dynamic, m, topology_count);
+    }
     int restart = argc == 4 && strcmp(argv[3], "--adjacency-indirect-restart") == 0;
     int negative_base = argc == 4 && strcmp(argv[3], "--adjacency-indirect-negative-base") == 0;
     int nonindexed_large = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-large") == 0;
@@ -127,9 +148,9 @@ int main(int argc, char **argv) {
     int nonindexed_direct = argc == 4 && strcmp(argv[3], "--adjacency-nonindexed-direct") == 0;
     int geometry_fan = argc == 5 && (strcmp(argv[3], "--geometry-fan-indirect") == 0 ||
         strcmp(argv[3], "--geometry-fan-indexed-indirect") == 0);
-    int geometry_indexed = argc == 5 && (strcmp(argv[3], "--geometry-indexed-indirect") == 0 ||
-        strcmp(argv[3], "--geometry-fan-indexed-indirect") == 0);
-    int geometry_raster = geometry_fan || geometry_indexed || (argc == 5 && strcmp(argv[3], "--geometry-indirect") == 0);
+    int geometry_indexed = topology_indexed || (argc == 5 && (strcmp(argv[3], "--geometry-indexed-indirect") == 0 ||
+        strcmp(argv[3], "--geometry-fan-indexed-indirect") == 0));
+    int geometry_raster = topology_probe || geometry_fan || geometry_indexed || (argc == 5 && strcmp(argv[3], "--geometry-indirect") == 0);
     int nonindexed = (geometry_raster && !geometry_indexed) || nonindexed_direct || nonindexed_large || nonindexed_multi ||
         (argc == 4 && strcmp(argv[3], "--adjacency-nonindexed") == 0);
     int multi_draw = nonindexed_multi || (argc == 4 && strcmp(argv[3], "--adjacency-indirect-multi-draw") == 0);
@@ -183,6 +204,20 @@ int main(int argc, char **argv) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES,
         .synchronization2 = VK_TRUE,
     };
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT dynamic_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
+    };
+    if (topology_probe) {
+        VkPhysicalDeviceFeatures2 features = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+            .pNext = &dynamic_features,
+        };
+        vkGetPhysicalDeviceFeatures2(physical, &features);
+        if (!dynamic_features.extendedDynamicState || !features.features.geometryShader) {
+            fprintf(stderr, "geometry/dynamic topology unsupported\n"); return 2;
+        }
+        sync2.pNext = &dynamic_features;
+    }
     const char *extensions[] = { "VK_KHR_portability_subset" };
     VkPhysicalDeviceFeatures enabled_features = {
         .geometryShader = adjacency_indirect, .multiDrawIndirect = multi_draw,
@@ -328,7 +363,7 @@ int main(int argc, char **argv) {
     };
     VkPipelineInputAssemblyStateCreateInfo input_assembly = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = geometry_fan ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN :
+        .topology = topology_probe ? created : geometry_fan ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN :
             geometry_raster ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST :
             restart ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY :
             adjacency_indirect ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
@@ -361,6 +396,11 @@ int main(int argc, char **argv) {
         .attachmentCount = 1,
         .pAttachments = &blend_attachment,
     };
+    VkDynamicState topology_state = VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY;
+    VkPipelineDynamicStateCreateInfo dynamic_state = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = 1, .pDynamicStates = &topology_state,
+    };
     VkGraphicsPipelineCreateInfo pipeline_info = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .stageCount = geometry_raster ? 3 : 2,
@@ -371,6 +411,7 @@ int main(int argc, char **argv) {
         .pRasterizationState = &raster,
         .pMultisampleState = &multisample,
         .pColorBlendState = &blend,
+        .pDynamicState = topology_dynamic ? &dynamic_state : NULL,
         .layout = pipeline_layout,
         .renderPass = render_pass,
         .subpass = 0,
@@ -460,7 +501,7 @@ int main(int argc, char **argv) {
     if (adjacency_indirect) {
         // The destination arguments/indices are produced on the GPU. The
         // driver must not inspect their pre-submission CPU contents.
-        VkDrawIndexedIndirectCommand draw = {geometry_fan ? 4u : geometry_raster ? 3u : restart ? 10u : 6u, 1, 2, negative_base ? -5 : 5, 0};
+        VkDrawIndexedIndirectCommand draw = {topology_probe ? topology_count : geometry_fan ? 4u : geometry_raster ? 3u : restart ? 10u : 6u, 1, 2, negative_base ? -5 : 5, 0};
         const uint32_t indices[] = {99, 99, negative_base ? 10u : 0u, 33,
             negative_base ? 11u : 1u, 33, negative_base ? 12u : 2u, 33};
         const uint32_t restarted_indices[] = {99, 99, 33, 33, 33, UINT32_MAX, 0, 33, 1, 33, 2, 33};
@@ -473,11 +514,11 @@ int main(int argc, char **argv) {
         vkCmdUpdateBuffer(command_buffer, draw_data, 64,
             restart ? sizeof(restarted_indices) : sizeof(indices), restart ? restarted_indices : indices);
         if (geometry_indexed) {
-            const uint32_t triangle_indices[] = {99, 99, 0, 1, 2, 3};
+            const uint32_t triangle_indices[] = {99, 99, 0, 1, 2, 3, 4, 5};
             vkCmdUpdateBuffer(command_buffer, draw_data, 64, sizeof(triangle_indices), triangle_indices);
         }
         if (nonindexed) {
-            VkDrawIndirectCommand plain = {geometry_fan ? 4u : geometry_raster ? 3u : nonindexed_large ? 131076u : 6u, 1, 5, 0};
+            VkDrawIndirectCommand plain = {topology_probe ? topology_count : geometry_fan ? 4u : geometry_raster ? 3u : nonindexed_large ? 131076u : 6u, 1, 5, 0};
             VkDrawIndirectCommand empty = {0, 1, 0, 0};
             vkCmdUpdateBuffer(command_buffer, draw_data, 0, sizeof(plain), nonindexed_multi ? &empty : &plain);
             if (nonindexed_multi) vkCmdUpdateBuffer(command_buffer, draw_data, 32, sizeof(plain), &plain);
@@ -531,7 +572,13 @@ int main(int argc, char **argv) {
     vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             pipeline_layout, 0, 1, &descriptor_set, 0, NULL);
-    if (nonindexed_direct) {
+    if (topology_dynamic) vkCmdSetPrimitiveTopology(command_buffer, effective);
+    if (topology_probe && topology_direct) {
+        if (topology_indexed) {
+            vkCmdBindIndexBuffer(command_buffer, draw_data, 64, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(command_buffer, topology_count, 1, 2, 5, 0);
+        } else vkCmdDraw(command_buffer, topology_count, 1, 5, 0);
+    } else if (nonindexed_direct) {
         vkCmdDraw(command_buffer, 6, 1, 5, 0);
     } else if (nonindexed) {
         vkCmdDrawIndirect(command_buffer, draw_data, 0, nonindexed_multi ? 2 : 1,
@@ -584,7 +631,14 @@ int main(int argc, char **argv) {
     const size_t center = ((HEIGHT / 2) * WIDTH + (WIDTH / 2)) * 4;
     const size_t begin_pixel = adjacency_indirect ? 0 : center;
     const size_t end_pixel = adjacency_indirect ? WIDTH * HEIGHT * 4 : center + 4;
-    for (size_t offset = begin_pixel; offset < end_pixel; offset += 4) {
+    if (topology_probe) {
+        const char *output = getenv("TEST_OUTPUT_IMAGE");
+        if (!output) return 2;
+        FILE *file = fopen(output, "wb");
+        if (!file || fwrite(pixels, 1, WIDTH * HEIGHT * 4, file) != WIDTH * HEIGHT * 4) return 2;
+        fclose(file);
+    }
+    for (size_t offset = begin_pixel; !topology_probe && offset < end_pixel; offset += 4) {
         if (pixels[offset] <= 3 && pixels[offset + 1] <= 3 &&
             pixels[offset + 2] >= 252 && pixels[offset + 3] >= 252) continue;
         fprintf(stderr, "unexpected swizzled pixel: %u %u %u %u\n",

@@ -22,7 +22,7 @@ index ea656405..156ac7fb 100644
 @@ -161,2 +161,47 @@
 +static bool needsAdjacencyConversion(MVKCommandEncoder* enc) {
 +    auto* pipeline = enc->getGraphicsPipeline();
-+    auto topology = pipeline->getVkPrimitiveTopology();
++    auto topology = enc->getVkGraphics().getPrimitiveTopology();
 +    return !pipeline->isGeometryPipeline() && topology >= VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY
 +        && topology <= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY;
 +}
@@ -35,7 +35,7 @@ index ea656405..156ac7fb 100644
 +                                uint32_t firstInstance) {
 +    if (!capacity) { return; }
 +    auto* pipeline = enc->getGraphicsPipeline();
-+    uint32_t topology = pipeline->getVkPrimitiveTopology();
++    uint32_t topology = enc->getVkGraphics().getPrimitiveTopology();
 +    auto* indices = enc->getTempMTLBuffer(NSUInteger(capacity) * 2 * sizeof(uint32_t), true);
 +    auto* converted = enc->getTempMTLBuffer(sizeof(MTLDrawIndexedPrimitivesIndirectArguments), true);
 +    uint32_t info[4] = {topology, source ? uint32_t(mvkMTLIndexTypeSizeInBytes((MTLIndexType)source->mtlIndexType)) : 0,

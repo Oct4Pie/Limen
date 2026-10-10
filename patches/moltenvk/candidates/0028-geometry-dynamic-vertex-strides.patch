@@ -43,7 +43,7 @@ candidates. Apply after 0027. Opt-in, not qualified.
 @@ -209,6 +220,8 @@
  	auto* dispatchBuffer = cmdEncoder->getTempMTLBuffer(sizeof(MTLDispatchThreadgroupsIndirectArguments) * drawCount, true);
  	auto* drawInfoBuffer = cmdEncoder->getTempMTLBuffer(sizeof(DrawInfo) * drawCount, true);
- 	uint32_t primitiveType = pipeline->getVkPrimitiveTopology();
+ 	uint32_t primitiveType = cmdEncoder->getVkGraphics().getPrimitiveTopology();
 +    uint32_t vertexStrides[32] = {};
 +    geometryVertexStrides(cmdEncoder, vertexStrides);
  	uint32_t indexSize = indexBuffer ? (uint32_t)mvkMTLIndexTypeSizeInBytes((MTLIndexType)indexBuffer->mtlIndexType) : 0;

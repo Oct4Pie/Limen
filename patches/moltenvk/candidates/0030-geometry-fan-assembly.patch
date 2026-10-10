@@ -24,7 +24,7 @@ Invalidate archives because the generated object shader changes.
                  } else if (pipeline->isGeometryPipeline()) {
  					DrawInfo drawInfo = {};
                      geometryVertexStrides(cmdEncoder, drawInfo.vertexStrides);
-+                    drawInfo.topoStrip = uint8_t(pipeline->getVkPrimitiveTopology());
++                    drawInfo.topoStrip = uint8_t(cmdEncoder->getVkGraphics().getPrimitiveTopology());
  					if (cmdEncoder->_transformFeedbackBinding.mtlBuffer) {
  						const auto& xfb = cmdEncoder->_transformFeedbackBinding;
  						MVKResourceBinder::Mesh().setBuffer(cmdEncoder->_mtlRenderEncoder,
@@ -32,7 +32,7 @@ Invalidate archives because the generated object shader changes.
                  } else if (pipeline->isGeometryPipeline()) {
  					DrawInfo drawInfo = {};
                      geometryVertexStrides(cmdEncoder, drawInfo.vertexStrides);
-+                    drawInfo.topoStrip = uint8_t(pipeline->getVkPrimitiveTopology());
++                    drawInfo.topoStrip = uint8_t(cmdEncoder->getVkGraphics().getPrimitiveTopology());
  					if (cmdEncoder->_transformFeedbackBinding.mtlBuffer) {
  						const auto& xfb = cmdEncoder->_transformFeedbackBinding;
  						MVKResourceBinder::Mesh().setBuffer(cmdEncoder->_mtlRenderEncoder,

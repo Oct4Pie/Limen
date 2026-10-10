@@ -42,7 +42,7 @@ readback. Opt-in, not qualified.
 +	auto* pipeline = cmdEncoder->getGraphicsPipeline();
 +	auto* dispatchBuffer = cmdEncoder->getTempMTLBuffer(sizeof(MTLDispatchThreadgroupsIndirectArguments) * drawCount, true);
 +	auto* drawInfoBuffer = cmdEncoder->getTempMTLBuffer(sizeof(DrawInfo) * drawCount, true);
-+	uint32_t primitiveType = pipeline->getVkPrimitiveTopology();
++	uint32_t primitiveType = cmdEncoder->getVkGraphics().getPrimitiveTopology();
 +	uint32_t indexSize = indexBuffer ? (uint32_t)mvkMTLIndexTypeSizeInBytes((MTLIndexType)indexBuffer->mtlIndexType) : 0;
 +	uint64_t indexAddress = indexBuffer ? indexBuffer->mtlBuffer.gpuAddress + indexBuffer->offset : 0;
 +
@@ -129,7 +129,7 @@ readback. Opt-in, not qualified.
 +                    drawInfo.vertexOffset = _firstVertex;
 +                    drawInfo.firstInstance = _firstInstance;
  					[cmdEncoder->_mtlRenderEncoder setObjectBytes: &drawInfo length: sizeof(drawInfo) atIndex: pipeline->getDrawInfoBufferIndex()];
- 					auto threadCount = meshPrimitiveCount(pipeline->getVkPrimitiveTopology(), _vertexCount);
+ 					auto threadCount = meshPrimitiveCount(cmdEncoder->getVkGraphics().getPrimitiveTopology(), _vertexCount);
 -
 -					if (_firstVertex) reportMessage(MVK_CONFIG_LOG_LEVEL_ERROR, "First vertex not supported yet.");
 -					if (_firstInstance) reportMessage(MVK_CONFIG_LOG_LEVEL_ERROR, "First instance not supported yet.");
@@ -143,7 +143,7 @@ readback. Opt-in, not qualified.
 +                    drawInfo.vertexOffset = uint32_t(_vertexOffset);
 +                    drawInfo.firstInstance = _firstInstance;
  					[cmdEncoder->_mtlRenderEncoder setObjectBytes: &drawInfo length: sizeof(drawInfo) atIndex: pipeline->getDrawInfoBufferIndex()];
- 					auto threadCount = meshPrimitiveCount(pipeline->getVkPrimitiveTopology(), _indexCount);
+ 					auto threadCount = meshPrimitiveCount(cmdEncoder->getVkGraphics().getPrimitiveTopology(), _indexCount);
 -
 -					if (_vertexOffset) reportMessage(MVK_CONFIG_LOG_LEVEL_ERROR, "Vertex offset not supported yet.");
 -					if (_firstInstance) reportMessage(MVK_CONFIG_LOG_LEVEL_ERROR, "First instance not supported yet.");
