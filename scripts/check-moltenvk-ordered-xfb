@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Native capture semantics; no timing. Four-buffer research is explicit."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+
+p = argparse.ArgumentParser()
+p.add_argument("--probe-unadvertised", action="store_true")
+a = p.parse_args()
+root = Path(__file__).resolve().parent.parent
+driver = Path(os.environ["ASTERION_MOLTENVK_RUNTIME_DIR"]).resolve()
+out = Path(os.environ["ASTERION_MOLTENVK_GEOMETRY_OUTPUT_DIR"]).resolve()
+out.mkdir(parents=True, exist_ok=True)
+source = root / "build/upstream/moltenvk-utm"
+fixture = out / "capture"
+subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+    "-I" + str(source / "External/Vulkan-Headers/include"),
+    str(root / "tools/tests/geometry_xfb.c"), "-L" + str(driver), "-lMoltenVK",
+    "-Wl,-rpath," + str(driver), "-o", str(fixture)], check=True)
+shaders = {
+    "vertex": ("geometry_xfb.vert", []),
+    "vertex-four": ("vertex_xfb_four.vert", []),
+    "vertex-instances": ("vertex_xfb_four.vert", ["-DTEST_INSTANCES=1"]),
+    "point": ("geometry_xfb_four.geom", []),
+    "triangle": ("geometry_xfb_four.geom", ["-DTEST_TRIANGLES=1"]),
+    "triangle-one": ("geometry_xfb_triangle.geom", []),
+    "variable": ("geometry_xfb_variable.geom", []),
+    "block": ("geometry_xfb_block.geom", []),
+    "strip": ("geometry_xfb_strip.geom", []),
+    "count": ("xfb_indirect_count.vert", []),
+}
+for name, (file, options) in shaders.items():
+    subprocess.run(["glslangValidator", "-V", *options,
+        str(root / "tools/tests" / file), "-o", str(out / (name + ".spv"))], check=True)
+cases = [
+    ("vertex", "vertex-four", "point", ["--vertex-only"]),
+    ("indexed-reuse", "vertex-four", "point", ["--vertex-only", "--indexed-reuse"]),
+    ("first-vertex", "vertex-four", "point", ["--vertex-only", "--first-vertex"]),
+    ("instances", "vertex-instances", "point", ["--vertex-only", "--instances"]),
+    ("input-fan", "vertex-four", "triangle", ["--vertex-only", "--input-fan"]),
+    ("input-strip", "vertex-four", "triangle", ["--vertex-only", "--input-strip"]),
+    ("block-members", "vertex", "block", []),
+    ("output-strip", "vertex", "strip", ["--output-strip"]),
+    ("vertex-pause", "vertex-four", "point", ["--vertex-only", "--pause-resume"]),
+    ("vertex-append", "vertex-four", "point", ["--vertex-only", "--append-draw"]),
+    ("variable-emission", "vertex", "variable", ["--variable-emission"]),
+    ("whole-primitive", "vertex", "triangle-one", ["--triangles", "--whole-primitive"]),
+]
+results = []
+for argument_buffers in ("0", "1"):
+    for name, vertex, geometry, flags in cases:
+        env = os.environ.copy()
+        env.update(DYLD_PRINT_LIBRARIES="1", DYLD_LIBRARY_PATH=str(driver),
+            MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=argument_buffers)
+        # This fixture links the selected ICD directly. Prove it through dyld;
+        # a manifest is also pinned for any loader invoked by child tooling.
+        manifest = out / "icd.json"
+        manifest.write_text(json.dumps({"file_format_version": "1.0.0", "ICD": {
+            "library_path": str(driver / "libMoltenVK.dylib"), "api_version": "1.2.0"}}))
+        env["VK_DRIVER_FILES"] = str(manifest)
+        argv = [str(fixture), str(out / (vertex + ".spv")),
+            str(out / (geometry + ".spv")), str(out / "count.spv"), "--draw", "--geometry-only"]
+        if name not in ("variable-emission", "whole-primitive"):
+            argv += ["--four-buffers"]
+            if a.probe_unadvertised:
+                argv += ["--probe-unadvertised"]
+        argv += flags
+        with (out / f"{name}-ab{argument_buffers}.log").open("w") as log:
+            run = subprocess.run(argv, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+        loaded = [line for line in Path(log.name).read_text().splitlines()
+            if line.startswith("dyld[") and "libMoltenVK.dylib" in line]
+        assert loaded and all(str(driver / "libMoltenVK.dylib") in line for line in loaded), loaded
+        results.append({"case": name, "argument_buffers": int(argument_buffers), "exit": run.returncode,
+            "probe_unadvertised": a.probe_unadvertised and name not in ("variable-emission", "whole-primitive")})
+        print(name, "argument buffers", argument_buffers, "exit", run.returncode, flush=True)
+(out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+raise SystemExit(any(r["exit"] for r in results))

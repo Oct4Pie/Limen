@@ -75,6 +75,9 @@ int main(int argc, char **argv) {
     int indirect_byte_count = 0;
     int geometry_indirect = 0, geometry_indexed_indirect = 0;
     int dynamic_stride = 0;
+    int variable_emission = 0, whole_primitive = 0, vertex_only = 0;
+    int first_vertex = 0, indexed_reuse = 0, instances = 0, input_fan = 0, input_strip = 0;
+    int output_strip = 0;
     const char *cache_save = NULL;
     const char *cache_load = NULL;
     for (int argument = 4; argument < argc; ++argument) {
@@ -99,6 +102,17 @@ int main(int argc, char **argv) {
             capacity = 1;
         }
         else if (!strcmp(argv[argument], "--dynamic-stride")) dynamic_stride = 1;
+        else if (!strcmp(argv[argument], "--variable-emission")) variable_emission = 1;
+        else if (!strcmp(argv[argument], "--vertex-only")) vertex_only = 1;
+        else if (!strcmp(argv[argument], "--first-vertex")) first_vertex = 1;
+        else if (!strcmp(argv[argument], "--indexed-reuse")) indexed_reuse = 1;
+        else if (!strcmp(argv[argument], "--instances")) instances = 1;
+        else if (!strcmp(argv[argument], "--input-fan")) { input_fan = 1; triangles = 1; }
+        else if (!strcmp(argv[argument], "--input-strip")) { input_strip = 1; triangles = 1; }
+        else if (!strcmp(argv[argument], "--output-strip")) { output_strip = 1; triangles = 1; }
+        else if (!strcmp(argv[argument], "--whole-primitive")) {
+            whole_primitive = 1; capacity = 1; counter = 1;
+        }
         else if (!strcmp(argv[argument], "--geometry-indirect")) geometry_indirect = 1;
         else if (!strcmp(argv[argument], "--geometry-indexed-indirect")) {
             geometry_indirect = 1;
@@ -112,6 +126,9 @@ int main(int argc, char **argv) {
         else return 2;
     }
     if (triangles && !draw) return 2;
+    /* A capacity-limited triangle may capture three vertices or none. The
+     * older fixture incorrectly treated one captured vertex as success. */
+    if (capacity && triangles) whole_primitive = 1;
     if (cache_save && cache_load) return 2;
     if (cache_save || cache_load) {
         if (!draw || indirect_byte_count) return 2;
@@ -204,6 +221,8 @@ int main(int argc, char **argv) {
         .vertexAttributeDescriptionCount = 2, .pVertexAttributeDescriptions = attrs };
     VkPipelineInputAssemblyStateCreateInfo ia = { .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         .topology = triangles ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST : VK_PRIMITIVE_TOPOLOGY_POINT_LIST };
+    if (input_fan) ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+    if (input_strip) ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     VkViewport viewport = { .width = 64, .height = 64, .maxDepth = 1 };
     VkRect2D scissor = { .extent = {64, 64} };
     VkPipelineViewportStateCreateInfo vp = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
@@ -217,6 +236,7 @@ int main(int argc, char **argv) {
         .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
         .layout = layout, .renderPass = pass };
     VkPipeline pipeline;
+    if (vertex_only) pi.stageCount = 1;
     VkDynamicState dynamic = VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT;
     VkPipelineDynamicStateCreateInfo dynamic_info = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
@@ -244,7 +264,7 @@ int main(int argc, char **argv) {
     VkPipelineCreationFeedbackCreateInfo feedback_info = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO,
         .pPipelineCreationFeedback = &pipeline_feedback,
-        .pipelineStageCreationFeedbackCount = 2,
+        .pipelineStageCreationFeedbackCount = pi.stageCount,
         .pPipelineStageCreationFeedbacks = stage_feedback };
     if (cache_save || cache_load) {
         CHECK(vkCreatePipelineCache(device, &cache_info, NULL, &pipeline_cache));
@@ -372,19 +392,50 @@ int main(int argc, char **argv) {
                 .pBufferInfo = &seen_buffer_info };
             vkUpdateDescriptorSets(device, 1, &seen_write, 0, NULL);
         }
-        const float expected[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        float expected[36] = { 1, 2, 3, 4, 5, 6, 7, 8, 9,
             10, 11, 12, 13, 14, 15, 16, 17, 18 };
+        const uint32_t records = instances || input_fan || input_strip || output_strip ? 6u : 3u;
         if (separate_inputs) {
             const float positions[] = { 1, 2, 3, 7, 8, 9, 13, 14, 15 };
             const float normals[] = { 4, 5, 6, 10, 11, 12, 16, 17, 18 };
             memcpy(src, positions, sizeof(positions));
             memcpy(normal_src, normals, sizeof(normals));
         } else {
-            memcpy(src, expected, sizeof(expected));
+            memcpy(src, expected, 18 * sizeof(float));
         }
+        if (first_vertex) {
+            memmove(src + 30, src, 18 * sizeof(float));
+            memset(src, 0, 30 * sizeof(float));
+        }
+        if (input_fan || input_strip) {
+            for (int i = 0; i < 6; ++i) src[18 + i] = (float)(19 + i);
+            memcpy(expected + 18, expected + (input_fan ? 0 : 12), 6 * sizeof(float));
+            memcpy(expected + 24, expected + (input_fan ? 12 : 6), 6 * sizeof(float));
+            memcpy(expected + 30, src + 18, 6 * sizeof(float));
+        }
+        if (instances) for (int i = 0; i < 18; ++i) expected[18 + i] = expected[i] + 100;
+        if (output_strip) {
+            memcpy(expected + 18, expected + 12, 6 * sizeof(float));
+            memcpy(expected + 24, expected + 6, 6 * sizeof(float));
+            memcpy(expected + 30, expected, 6 * sizeof(float));
+        }
+        if (indexed_reuse) {
+            float saved[18]; memcpy(saved, expected, sizeof(saved));
+            memcpy(expected, saved + 12, 6 * sizeof(float));
+            memcpy(expected + 6, saved, 6 * sizeof(float));
+            memcpy(expected + 12, saved + 12, 6 * sizeof(float));
+        }
+        /* Invocation 0 emits twice, invocation 1 emits nothing, invocation 2
+         * emits once. Equal total output hides holes unless order is checked. */
+        if (variable_emission) memcpy(expected + 6, expected, 6 * sizeof(float));
         memset(dst, 0xcd, 4096);
         VkBuffer argument_buffer = VK_NULL_HANDLE, index_buffer = VK_NULL_HANDLE;
         VkDeviceMemory argument_memory = VK_NULL_HANDLE, index_memory = VK_NULL_HANDLE;
+        if (indexed_reuse) {
+            uint32_t *indices = buffer(physical, device, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                &index_buffer, &index_memory);
+            indices[0] = 2; indices[1] = 0; indices[2] = 2;
+        }
         if (geometry_indirect) {
             buffer(physical, device, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                 VK_BUFFER_USAGE_TRANSFER_DST_BIT, &argument_buffer, &argument_memory);
@@ -487,7 +538,11 @@ int main(int argc, char **argv) {
         } else if (geometry_indirect) {
             vkCmdDrawIndirect(cmd, argument_buffer, 16, 2, 32);
         } else {
-            vkCmdDraw(cmd, 3, 1, 0, 0);
+            if (indexed_reuse) {
+                vkCmdBindIndexBuffer(cmd, index_buffer, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdDrawIndexed(cmd, 3, 1, 0, 0, 0);
+            } else vkCmdDraw(cmd, input_fan || input_strip ? 4 : 3, instances ? 2 : 1,
+                first_vertex ? 5 : 0, 0);
         }
         if (append_draw) vkCmdDraw(cmd, 3, 1, 0, 0);
         VkBuffer *end_counter = separate_counters ? &counter_end_buffer : &counter_buffer;
@@ -549,11 +604,11 @@ int main(int argc, char **argv) {
             CHECK(vkInvalidateMappedMemoryRanges(device, 1, &invalidate));
             invalidate.memory = extra_counter_mem[b];
             CHECK(vkInvalidateMappedMemoryRanges(device, 1, &invalidate));
-            const uint32_t captured_records = capacity ? 1u : (pause_resume || append_draw) ? 6u : 3u;
+            const uint32_t captured_records = whole_primitive ? 0u : capacity ? 1u : (pause_resume || append_draw) ? 6u : records;
             for (uint32_t v = 0; v < captured_records; ++v) {
                 uint32_t word = (uint32_t)(extra_offsets[b] / 4) +
                     (uint32_t)(v + 1) * extra_strides[b] / 4 + (extra_strides[b] / 4 - 1);
-                float want = expected[(v % 3) * 6 + b] + (float)((b + 1) * 10);
+                float want = expected[(v % records) * 6 + b] + (float)((b + 1) * 10);
                 if (extra_dst[b][word] != want) {
                     fprintf(stderr, "XFB buffer %d record %u: expected %f, got %f\n",
                         b + 1, v, want, extra_dst[b][word]);
@@ -602,9 +657,9 @@ int main(int argc, char **argv) {
             }
         }
         const int xfb_start = counter && !counter_slot_one ? 6 : 0;
-        const int expected_values = capacity ? 6 : (pause_resume || append_draw) ? 36 : 18;
-        for (int i = 0; i < expected_values; ++i) if (expected[i % 18] != dst[xfb_start + i]) {
-            fprintf(stderr, "XFB[%d]: expected %g, got %g\n", xfb_start + i, expected[i % 18], dst[xfb_start + i]);
+        const int expected_values = whole_primitive ? 0 : capacity ? 6 : (pause_resume || append_draw) ? 36 : (int)records * 6;
+        for (int i = 0; i < expected_values; ++i) if (expected[i % (records * 6)] != dst[xfb_start + i]) {
+            fprintf(stderr, "XFB[%d]: expected %g, got %g\n", xfb_start + i, expected[i % (records * 6)], dst[xfb_start + i]);
             status = 1;
         }
         if (capacity) {
@@ -616,7 +671,7 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        const uint32_t expected_end_counter = capacity ? 48 : (pause_resume || append_draw) ? 168 : counter_slot_one ? 72 : 96;
+        const uint32_t expected_end_counter = whole_primitive ? 24 : capacity ? 48 : (pause_resume || append_draw) ? 168 : counter_slot_one ? 72 : 24 + records * 24;
         if (counter && counter_end_dst[counter_end_offset / sizeof(uint32_t)] != expected_end_counter) {
             fprintf(stderr, "XFB End counter: expected byte %u, got %u\n", expected_end_counter,
                 counter_end_dst[counter_end_offset / sizeof(uint32_t)]);
@@ -638,7 +693,7 @@ int main(int argc, char **argv) {
             vkDestroyBuffer(device, argument_buffer, NULL);
             vkFreeMemory(device, argument_memory, NULL);
         }
-        if (geometry_indexed_indirect) {
+        if (geometry_indexed_indirect || indexed_reuse) {
             vkDestroyBuffer(device, index_buffer, NULL);
             vkFreeMemory(device, index_memory, NULL);
         }
