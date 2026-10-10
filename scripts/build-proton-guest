@@ -50,8 +50,11 @@ fex_tso_patch="$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patc
 fex_tso_patch_sha256=$(shasum -a 256 "$fex_tso_patch" | awk '{print $1}')
 fex_cache_patch="$project_dir/patches/fex/0002-2610-drain-cache-and-account-records.patch"
 fex_cache_patch_sha256=none
+fex_recovery_patch="$project_dir/patches/fex/0003-2610-damaged-cache-recovery.patch"
+fex_recovery_patch_sha256=none
 if test "$profile" = fex-2610-candidate; then
     fex_cache_patch_sha256=$(shasum -a 256 "$fex_cache_patch" | awk '{print $1}')
+    fex_recovery_patch_sha256=$(shasum -a 256 "$fex_recovery_patch" | awk '{print $1}')
 fi
 wine_vao_patch="$project_dir/patches/proton/0004-wine-core-gamma-blit-vao.patch"
 wine_vao_patch_sha256=$(shasum -a 256 "$wine_vao_patch" | awk '{print $1}')
@@ -116,6 +119,9 @@ fi
 if git -C "$source_dir/FEX" apply --reverse --check "$fex_tso_patch" 2>/dev/null; then
     git -C "$source_dir/FEX" apply --reverse "$fex_tso_patch"
 fi
+if test "$profile" = fex-2610-candidate && git -C "$source_dir/FEX" apply --reverse --check "$fex_recovery_patch" 2>/dev/null; then
+    git -C "$source_dir/FEX" apply --reverse "$fex_recovery_patch"
+fi
 if test "$profile" = fex-2610-candidate && git -C "$source_dir/FEX" apply --reverse --check "$fex_cache_patch" 2>/dev/null; then
     git -C "$source_dir/FEX" apply --reverse "$fex_cache_patch"
 fi
@@ -169,6 +175,7 @@ runtime_lock_matches() {
     if test "$profile" = fex-2610-candidate; then
         grep -Fqx 'proton_tag=bleeding-edge-20261008-fex-2610-candidate' "$lock" || return 1
         grep -Fqx "fex_cache_fix_patch_sha256=$fex_cache_patch_sha256" "$lock" || return 1
+        grep -Fqx "fex_cache_recovery_patch_sha256=$fex_recovery_patch_sha256" "$lock" || return 1
     fi
     grep -Fqx "proton_revision=$revision" "$lock" &&
         grep -Fqx "source_date_epoch=$source_date_epoch" "$lock" &&
@@ -204,8 +211,12 @@ ensure_pinned_container_image "$sdk_image"
 expected_inputs=$(mktemp /tmp/asterion-proton-inputs.XXXXXX)
 fex_tso_patch_applied=0
 fex_cache_patch_applied=0
+fex_recovery_patch_applied=0
 wine_vao_patch_applied=0
 cleanup() {
+    if test "$fex_recovery_patch_applied" = 1; then
+        git -C "$source_dir/FEX" apply --reverse "$fex_recovery_patch" || true
+    fi
     if test "$fex_cache_patch_applied" = 1; then
         git -C "$source_dir/FEX" apply --reverse "$fex_cache_patch" || true
     fi
@@ -226,6 +237,9 @@ if test "$profile" = fex-2610-candidate; then
     git -C "$source_dir/FEX" apply --check "$fex_cache_patch"
     git -C "$source_dir/FEX" apply "$fex_cache_patch"
     fex_cache_patch_applied=1
+    git -C "$source_dir/FEX" apply --check "$fex_recovery_patch"
+    git -C "$source_dir/FEX" apply "$fex_recovery_patch"
+    fex_recovery_patch_applied=1
 fi
 if test "$fex_only" = 0; then
     git -C "$source_dir/wine" apply --check "$wine_vao_patch"
@@ -396,6 +410,8 @@ if test "$fex_only" = 1; then
     if test "$profile" = fex-2610-candidate; then
         sed -i '' '/^fex_cache_fix_patch_sha256=/d' "$build_lock_tmp"
         printf 'fex_cache_fix_patch_sha256=%s\n' "$fex_cache_patch_sha256" >> "$build_lock_tmp"
+        sed -i '' '/^fex_cache_recovery_patch_sha256=/d' "$build_lock_tmp"
+        printf 'fex_cache_recovery_patch_sha256=%s\n' "$fex_recovery_patch_sha256" >> "$build_lock_tmp"
     fi
     mv "$build_lock_tmp" "$output_dir/build.lock"
 
@@ -546,6 +562,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'wine_revision=%s\n' "$wine_revision"
     printf 'fex_effective_tso_patch_sha256=%s\n' "$fex_tso_patch_sha256"
     printf 'fex_cache_fix_patch_sha256=%s\n' "$fex_cache_patch_sha256"
+    printf 'fex_cache_recovery_patch_sha256=%s\n' "$fex_recovery_patch_sha256"
     printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
     printf 'offline_patch_sha256=%s\n' "$offline_patch_sha256"
     printf 'dxvk_shared_clear_patch_sha256=%s\n' "$dxvk_clear_patch_sha256"

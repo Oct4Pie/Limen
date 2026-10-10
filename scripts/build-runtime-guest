@@ -930,6 +930,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     printf 'base_image=%s\n' "$base_digest"
     sed -n 's/^revision=/fex_revision=/p' "$fex_runtime/build.lock"
     sed -n 's/^cache_fix_patch_sha256=/fex_cache_fix_patch_sha256=/p' "$fex_runtime/build.lock"
+    sed -n 's/^cache_recovery_patch_sha256=/fex_cache_recovery_patch_sha256=/p' "$fex_runtime/build.lock"
     printf 'proton_revision=%s\n' "$proton_revision"
     sed -n 's/^sdk_image=/proton_sdk=/p' "$proton_build_lock"
     printf 'steam_client_seed:\n'

@@ -29,6 +29,10 @@ case "$profile" in
 esac
 tso_patch="$project_dir/patches/fex/0001-recognize-already-enabled-hardware-tso.patch"
 cache_patch="$project_dir/patches/fex/0002-2610-drain-cache-and-account-records.patch"
+recovery_patch="$project_dir/patches/fex/0003-2610-damaged-cache-recovery.patch"
+if test "$profile" = fex-2610-candidate && git -C "$source_dir" apply --reverse --check "$recovery_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$recovery_patch"
+fi
 if test "$profile" = fex-2610-candidate && git -C "$source_dir" apply --reverse --check "$cache_patch" 2>/dev/null; then
     git -C "$source_dir" apply --reverse "$cache_patch"
 fi
@@ -61,6 +65,9 @@ if test "$profile" = fex-2610-candidate; then
     git -C "$source_dir" apply --check "$cache_patch"
     git -C "$source_dir" apply "$cache_patch"
     trap 'git -C "$source_dir" apply --reverse "$cache_patch"; git -C "$source_dir" apply --reverse "$tso_patch"' EXIT
+    git -C "$source_dir" apply --check "$recovery_patch"
+    git -C "$source_dir" apply "$recovery_patch"
+    trap 'git -C "$source_dir" apply --reverse "$recovery_patch"; git -C "$source_dir" apply --reverse "$cache_patch"; git -C "$source_dir" apply --reverse "$tso_patch"' EXIT
 fi
 
 docker build --platform linux/arm64 \
@@ -108,5 +115,6 @@ printf 'revision=%s\n' "$revision" > "$output_dir/build.lock"
 if test "$profile" = fex-2610-candidate; then
     printf 'proton_revision=%s\n' "$proton_revision" >> "$output_dir/build.lock"
     printf 'cache_fix_patch_sha256=%s\n' "$(shasum -a 256 "$cache_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
+    printf 'cache_recovery_patch_sha256=%s\n' "$(shasum -a 256 "$recovery_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
 fi
 printf 'already_tso_patch_sha256=%s\n' "$(shasum -a 256 "$tso_patch" | awk '{print $1}')" >> "$output_dir/build.lock"
