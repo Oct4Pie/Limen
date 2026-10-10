@@ -7,7 +7,11 @@
  * resumes at byte 24 and End records byte 96. --separate-counters additionally
  * requires independent Begin source and End destination buffers/offsets.
  * --capacity resumes at byte 24 with only 48 bytes bound, proving that exactly
- * one more 24-byte record is captured and that End records the bounded byte 48. */
+ * one more 24-byte record is captured and that End records the bounded byte 48.
+ * --four-buffers uses independent strides, offsets and guard words; the
+ * --probe-unadvertised diagnostic bypasses the property gate and cannot
+ * qualify Vulkan support. --pause-resume uses different inputs while paused
+ * so an overwrite cannot be hidden by identical data. */
 #include <vulkan/vulkan.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +60,11 @@ static void *buffer(VkPhysicalDevice physical, VkDevice device, VkBufferUsageFla
 }
 
 int main(int argc, char **argv) {
-    if (argc < 4 || argc > 14) return 2;
+    if (argc < 4 || argc > 19) return 2;
+    int four_buffers = 0;
+    int probe_unadvertised = 0, pause_resume = 0;
+    int counter_slot_one = 0;
+    int append_draw = 0;
     int draw = 0;
     int triangles = 0;
     int separate_inputs = 0;
@@ -73,6 +81,11 @@ int main(int argc, char **argv) {
         if (!strncmp(argv[argument], "--cache-save=", 13)) cache_save = argv[argument] + 13;
         else if (!strncmp(argv[argument], "--cache-load=", 13)) cache_load = argv[argument] + 13;
         else if (!strcmp(argv[argument], "--draw")) draw = 1;
+        else if (!strcmp(argv[argument], "--four-buffers")) { four_buffers = 1; draw = 1; counter = 1; }
+        else if (!strcmp(argv[argument], "--probe-unadvertised")) probe_unadvertised = 1;
+        else if (!strcmp(argv[argument], "--counter-slot-one")) counter_slot_one = 1;
+        else if (!strcmp(argv[argument], "--append-draw")) { append_draw = 1; counter = 1; draw = 1; }
+        else if (!strcmp(argv[argument], "--pause-resume")) { pause_resume = 1; counter = 1; draw = 1; }
         else if (!strcmp(argv[argument], "--triangles")) triangles = 1;
         else if (!strcmp(argv[argument], "--separate-inputs")) separate_inputs = 1;
         else if (!strcmp(argv[argument], "--geometry-only")) geometry_only = 1;
@@ -133,6 +146,17 @@ int main(int argc, char **argv) {
     VkPhysicalDeviceProperties2 properties = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &xfb_properties };
     vkGetPhysicalDeviceProperties2(physical, &properties);
+    if (probe_unadvertised && !four_buffers) return 2;
+    if (counter_slot_one && (!four_buffers || pause_resume || capacity)) return 2;
+    if (append_draw && (pause_resume || capacity || counter_slot_one || geometry_indirect)) return 2;
+    if (pause_resume && (capacity || separate_inputs || separate_counters || geometry_indirect || triangles)) return 2;
+    if (probe_unadvertised) puts("IMPLEMENTATION DIAGNOSTIC: exceeds advertised buffer limit; not Vulkan qualification");
+    if (four_buffers && !probe_unadvertised && xfb_properties.maxTransformFeedbackBuffers < 4) {
+        fprintf(stderr, "four separate XFB buffers required, driver reports %u\n",
+            xfb_properties.maxTransformFeedbackBuffers);
+        vkDestroyInstance(instance, NULL);
+        return 1;
+    }
     if (indirect_byte_count &&
         (!features.features.vertexPipelineStoresAndAtomics || !xfb_properties.transformFeedbackDraw))
         return 2;
@@ -258,13 +282,31 @@ int main(int argc, char **argv) {
     fflush(stdout);
     int status = 0;
     if (draw) {
-        VkBuffer input, normal_input, output, counter_buffer, counter_end_buffer;
+        VkBuffer input, normal_input, output, counter_buffer = VK_NULL_HANDLE, counter_end_buffer;
         VkDeviceMemory input_mem, normal_input_mem, output_mem, counter_mem, counter_end_mem;
         float *src = buffer(physical, device, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &input, &input_mem);
+        memset(src, 0, 4096);
         float *normal_src = separate_inputs
             ? buffer(physical, device, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &normal_input, &normal_input_mem)
             : src;
         float *dst = buffer(physical, device, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT, &output, &output_mem);
+        VkBuffer extra_outputs[3], extra_counters[3];
+        VkDeviceMemory extra_output_mem[3], extra_counter_mem[3];
+        float *extra_dst[3];
+        uint32_t *extra_counter_dst[3];
+        const uint32_t extra_strides[3] = {8, 12, 16};
+        const VkDeviceSize extra_offsets[3] = {32, 64, 96};
+        const VkDeviceSize extra_counter_offsets[3] = {16, 32, 48};
+        if (four_buffers) for (int b = 0; b < 3; ++b) {
+            extra_dst[b] = buffer(physical, device, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT,
+                &extra_outputs[b], &extra_output_mem[b]);
+            memset(extra_dst[b], 0xa5, 4096);
+            extra_counter_dst[b] = buffer(physical, device,
+                VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT,
+                &extra_counters[b], &extra_counter_mem[b]);
+            memset(extra_counter_dst[b], 0xa5, 4096);
+            extra_counter_dst[b][extra_counter_offsets[b] / 4] = extra_strides[b];
+        }
         uint32_t *counter_dst = counter ? buffer(physical, device,
             VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT, &counter_buffer, &counter_mem) : NULL;
         uint32_t *counter_end_dst = separate_counters ? buffer(physical, device,
@@ -423,8 +465,22 @@ int main(int argc, char **argv) {
         if (!bind_xfb || !begin_xfb || !end_xfb ||
             (indirect_byte_count && !draw_indirect_byte_count)) return 2;
         bind_xfb(cmd, 0, 1, &output, &offset, &size);
-        begin_xfb(cmd, 0, counter ? 1 : 0, counter ? &counter_buffer : NULL,
-            counter ? &counter_begin_offset : NULL);
+        if (four_buffers) {
+            VkDeviceSize sizes[3] = {64, 96, 128};
+            /* Split updates exercise firstBinding and preserve earlier bindings. */
+            bind_xfb(cmd, 1, 1, extra_outputs, extra_offsets, sizes);
+            bind_xfb(cmd, 2, 2, extra_outputs + 1, extra_offsets + 1, sizes + 1);
+        }
+        VkBuffer all_counters[4] = {counter_buffer};
+        VkDeviceSize all_counter_offsets[4] = {counter_begin_offset};
+        if (four_buffers) for (int b = 0; b < 3; ++b) {
+            all_counters[b + 1] = extra_counters[b];
+            all_counter_offsets[b + 1] = extra_counter_offsets[b];
+        }
+        begin_xfb(cmd, counter_slot_one ? 1 : 0,
+            counter_slot_one ? 3 : four_buffers ? 4 : counter ? 1 : 0,
+            counter ? all_counters + counter_slot_one : NULL,
+            counter ? all_counter_offsets + counter_slot_one : NULL);
         if (geometry_indexed_indirect) {
             vkCmdBindIndexBuffer(cmd, index_buffer, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexedIndirect(cmd, argument_buffer, 16, 2, 32);
@@ -433,10 +489,30 @@ int main(int argc, char **argv) {
         } else {
             vkCmdDraw(cmd, 3, 1, 0, 0);
         }
+        if (append_draw) vkCmdDraw(cmd, 3, 1, 0, 0);
         VkBuffer *end_counter = separate_counters ? &counter_end_buffer : &counter_buffer;
-        end_xfb(cmd, 0, counter ? 1 : 0, counter ? end_counter : NULL,
+        if (four_buffers) end_xfb(cmd, 0, 4, all_counters, all_counter_offsets);
+        else end_xfb(cmd, 0, counter ? 1 : 0, counter ? end_counter : NULL,
             counter ? &counter_end_offset : NULL);
         vkCmdEndRenderPass(cmd);
+        if (pause_resume) {
+            VkMemoryBarrier resume_barrier = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT,
+                .dstAccessMask = VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_READ_BIT_EXT };
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
+                VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT, 0, 1, &resume_barrier,
+                0, NULL, 0, NULL);
+            vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            VkDeviceSize paused_input_offset = 256;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &input, &paused_input_offset);
+            vkCmdDraw(cmd, 3, 1, 0, 0); /* Paused: must neither write nor advance counters. */
+            vkCmdBindVertexBuffers(cmd, 0, 1, &input, &offset);
+            begin_xfb(cmd, 0, four_buffers ? 4 : 1, all_counters, all_counter_offsets);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            end_xfb(cmd, 0, four_buffers ? 4 : 1, all_counters, all_counter_offsets);
+            vkCmdEndRenderPass(cmd);
+        }
         if (indirect_byte_count) {
             VkMemoryBarrier counter_barrier = {
                 .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -468,6 +544,46 @@ int main(int argc, char **argv) {
         VkMappedMemoryRange invalidate = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
             .memory = output_mem, .offset = 0, .size = VK_WHOLE_SIZE };
         CHECK(vkInvalidateMappedMemoryRanges(device, 1, &invalidate));
+        if (four_buffers) for (int b = 0; b < 3; ++b) {
+            invalidate.memory = extra_output_mem[b];
+            CHECK(vkInvalidateMappedMemoryRanges(device, 1, &invalidate));
+            invalidate.memory = extra_counter_mem[b];
+            CHECK(vkInvalidateMappedMemoryRanges(device, 1, &invalidate));
+            const uint32_t captured_records = capacity ? 1u : (pause_resume || append_draw) ? 6u : 3u;
+            for (uint32_t v = 0; v < captured_records; ++v) {
+                uint32_t word = (uint32_t)(extra_offsets[b] / 4) +
+                    (uint32_t)(v + 1) * extra_strides[b] / 4 + (extra_strides[b] / 4 - 1);
+                float want = expected[(v % 3) * 6 + b] + (float)((b + 1) * 10);
+                if (extra_dst[b][word] != want) {
+                    fprintf(stderr, "XFB buffer %d record %u: expected %f, got %f\n",
+                        b + 1, v, want, extra_dst[b][word]);
+                    status = 1;
+                }
+            }
+            if (extra_counter_dst[b][extra_counter_offsets[b] / 4] != (captured_records + 1u) * extra_strides[b]) {
+                fprintf(stderr, "XFB buffer %d counter incorrect\n", b + 1);
+                status = 1;
+            }
+            for (uint32_t word = 0; word < 1024; ++word) {
+                uint32_t first = (uint32_t)(extra_offsets[b] / 4) + extra_strides[b] / 4;
+                uint32_t relative = word >= first ? word - first : UINT32_MAX;
+                int written = relative != UINT32_MAX &&
+                    relative / (extra_strides[b] / 4) < captured_records &&
+                    relative % (extra_strides[b] / 4) == extra_strides[b] / 4 - 1;
+                uint32_t bits;
+                memcpy(&bits, extra_dst[b] + word, sizeof(bits));
+                if (!written && bits != 0xa5a5a5a5) {
+                    fprintf(stderr, "XFB buffer %d guard word %u overwritten\n", b + 1, word);
+                    status = 1;
+                    break;
+                }
+                if (word != extra_counter_offsets[b] / 4 && extra_counter_dst[b][word] != 0xa5a5a5a5) {
+                    fprintf(stderr, "XFB counter %d guard word %u overwritten\n", b + 1, word);
+                    status = 1;
+                    break;
+                }
+            }
+        }
         if (counter) {
             invalidate.memory = counter_mem;
             CHECK(vkInvalidateMappedMemoryRanges(device, 1, &invalidate));
@@ -485,10 +601,10 @@ int main(int argc, char **argv) {
                 status = 1;
             }
         }
-        const int xfb_start = counter ? 6 : 0;
-        const int expected_values = capacity ? 6 : 18;
-        for (int i = 0; i < expected_values; ++i) if (expected[i] != dst[xfb_start + i]) {
-            fprintf(stderr, "XFB[%d]: expected %g, got %g\n", xfb_start + i, expected[i], dst[xfb_start + i]);
+        const int xfb_start = counter && !counter_slot_one ? 6 : 0;
+        const int expected_values = capacity ? 6 : (pause_resume || append_draw) ? 36 : 18;
+        for (int i = 0; i < expected_values; ++i) if (expected[i % 18] != dst[xfb_start + i]) {
+            fprintf(stderr, "XFB[%d]: expected %g, got %g\n", xfb_start + i, expected[i % 18], dst[xfb_start + i]);
             status = 1;
         }
         if (capacity) {
@@ -500,7 +616,7 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        const uint32_t expected_end_counter = capacity ? 48 : 96;
+        const uint32_t expected_end_counter = capacity ? 48 : (pause_resume || append_draw) ? 168 : counter_slot_one ? 72 : 96;
         if (counter && counter_end_dst[counter_end_offset / sizeof(uint32_t)] != expected_end_counter) {
             fprintf(stderr, "XFB End counter: expected byte %u, got %u\n", expected_end_counter,
                 counter_end_dst[counter_end_offset / sizeof(uint32_t)]);
@@ -527,6 +643,12 @@ int main(int argc, char **argv) {
             vkFreeMemory(device, index_memory, NULL);
         }
         vkDestroyFramebuffer(device, framebuffer, NULL);
+        if (four_buffers) for (int b = 0; b < 3; ++b) {
+            vkDestroyBuffer(device, extra_outputs[b], NULL);
+            vkFreeMemory(device, extra_output_mem[b], NULL);
+            vkDestroyBuffer(device, extra_counters[b], NULL);
+            vkFreeMemory(device, extra_counter_mem[b], NULL);
+        }
         vkDestroyBuffer(device, input, NULL); vkDestroyBuffer(device, output, NULL);
         vkFreeMemory(device, input_mem, NULL); vkFreeMemory(device, output_mem, NULL);
         if (counter) {
