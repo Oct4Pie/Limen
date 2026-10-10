@@ -121,6 +121,15 @@ static void create_readback(VkPhysicalDevice physical,
 
 int main(int argc, char **argv) {
     int topology_probe = argc == 5 && strcmp(argv[3], "--geometry-topology") == 0;
+    int packed_probe = argc == 5 && strcmp(argv[3], "--packed-vertex") == 0;
+    VkFormat packed_format = VK_FORMAT_UNDEFINED;
+    if (packed_probe) {
+        const char *format = getenv("TEST_PACKED_FORMAT");
+        if (!format) return 2;
+        packed_format = (VkFormat)atoi(format);
+        if (packed_format < VK_FORMAT_A2R10G10B10_UNORM_PACK32 ||
+            packed_format > VK_FORMAT_A2B10G10R10_SSCALED_PACK32) return 2;
+    }
     VkPrimitiveTopology effective = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPrimitiveTopology created = effective;
     unsigned topology_count = 0;
@@ -150,11 +159,11 @@ int main(int argc, char **argv) {
         strcmp(argv[3], "--geometry-fan-indexed-indirect") == 0);
     int geometry_indexed = topology_indexed || (argc == 5 && (strcmp(argv[3], "--geometry-indexed-indirect") == 0 ||
         strcmp(argv[3], "--geometry-fan-indexed-indirect") == 0));
-    int geometry_raster = topology_probe || geometry_fan || geometry_indexed || (argc == 5 && strcmp(argv[3], "--geometry-indirect") == 0);
+    int geometry_raster = (packed_probe && getenv("TEST_PACKED_GS") && atoi(getenv("TEST_PACKED_GS"))) || topology_probe || geometry_fan || geometry_indexed || (argc == 5 && strcmp(argv[3], "--geometry-indirect") == 0);
     int nonindexed = (geometry_raster && !geometry_indexed) || nonindexed_direct || nonindexed_large || nonindexed_multi ||
         (argc == 4 && strcmp(argv[3], "--adjacency-nonindexed") == 0);
     int multi_draw = nonindexed_multi || (argc == 4 && strcmp(argv[3], "--adjacency-indirect-multi-draw") == 0);
-    int adjacency_indirect = geometry_raster || nonindexed || restart || negative_base || multi_draw ||
+    int adjacency_indirect = packed_probe || geometry_raster || nonindexed || restart || negative_base || multi_draw ||
         (argc == 4 && strcmp(argv[3], "--adjacency-indirect") == 0);
     if (argc != 3 && !adjacency_indirect) {
         fprintf(stderr, "usage: %s vertex.spv fragment.spv [--adjacency-indirect]\n", argv[0]);
@@ -361,6 +370,18 @@ int main(int argc, char **argv) {
     VkPipelineVertexInputStateCreateInfo vertex_input = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
     };
+    VkVertexInputBindingDescription packed_binding = {0, 8, VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription packed_attribute = {0, 0, packed_format, 4};
+    if (packed_probe) {
+        VkFormatProperties properties;
+        vkGetPhysicalDeviceFormatProperties(physical, packed_format, &properties);
+        printf("packed format=%u vertex_buffer=%d geometry=%d\n", packed_format,
+               !!(properties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT), geometry_raster);
+        if (!(properties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) return 1;
+        vertex_input.vertexBindingDescriptionCount = vertex_input.vertexAttributeDescriptionCount = 1;
+        vertex_input.pVertexBindingDescriptions = &packed_binding;
+        vertex_input.pVertexAttributeDescriptions = &packed_attribute;
+    }
     VkPipelineInputAssemblyStateCreateInfo input_assembly = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         .topology = topology_probe ? created : geometry_fan ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN :
@@ -466,7 +487,7 @@ int main(int argc, char **argv) {
         VkBufferCreateInfo info = {
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
             .size = 128,
-            .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+            .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
         };
         CHECK(vkCreateBuffer(device, &info, NULL, &draw_data));
         VkMemoryRequirements requirements;
@@ -523,13 +544,22 @@ int main(int argc, char **argv) {
             vkCmdUpdateBuffer(command_buffer, draw_data, 0, sizeof(plain), nonindexed_multi ? &empty : &plain);
             if (nonindexed_multi) vkCmdUpdateBuffer(command_buffer, draw_data, 32, sizeof(plain), &plain);
         }
+        if (packed_probe) {
+            // Unequal components, signed extrema and alpha -2 catch order,
+            // normalization and sign-extension mistakes. GPU-written input.
+            const uint32_t data[16] = {
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0x900403ffu, 0, 0x900403ffu, 0, 0x900403ffu,
+            };
+            vkCmdUpdateBuffer(command_buffer, draw_data, 0, sizeof(data), data);
+        }
         VkMemoryBarrier barrier = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT,
+            .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
         };
         vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
             0, 1, &barrier, 0, NULL, 0, NULL);
     }
 
@@ -572,8 +602,14 @@ int main(int argc, char **argv) {
     vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             pipeline_layout, 0, 1, &descriptor_set, 0, NULL);
+    if (packed_probe) {
+        VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(command_buffer, 0, 1, &draw_data, &offset);
+    }
     if (topology_dynamic) vkCmdSetPrimitiveTopology(command_buffer, effective);
-    if (topology_probe && topology_direct) {
+    if (packed_probe) {
+        vkCmdDraw(command_buffer, 3, 1, 5, 0);
+    } else if (topology_probe && topology_direct) {
         if (topology_indexed) {
             vkCmdBindIndexBuffer(command_buffer, draw_data, 64, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(command_buffer, topology_count, 1, 2, 5, 0);
@@ -674,6 +710,7 @@ int main(int argc, char **argv) {
     puts(geometry_raster ? "PASS: GPU-produced indirect geometry rendered all pixels correctly" :
          nonindexed_direct ? "PASS: direct nonindexed adjacency control rendered all pixels correctly" :
          nonindexed ? "PASS: GPU-produced nonindexed indirect adjacency rendered all pixels correctly" :
+         packed_format ? "PASS: packed vertex input rendered all pixels correctly" :
          adjacency_indirect ? "PASS: GPU-produced indexed indirect adjacency rendered all pixels correctly" :
          "PASS: swizzled argument-buffer texture view rendered correctly");
     return 0;
