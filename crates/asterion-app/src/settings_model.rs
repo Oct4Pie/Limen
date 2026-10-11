@@ -127,6 +127,68 @@ impl SettingsModel {
         }
     }
 
+    #[must_use]
+    pub fn desktop_labels() -> [&'static str; 4] {
+        [
+            "Choose a desktop profile",
+            "VirGL / ANGLE — legacy GL 2.1 fallback",
+            "VirGL / Apple OpenGL — experimental CGL 4.1",
+            "Zink / Venus / KosmicKrisp — experimental labwc",
+        ]
+    }
+
+    /// Read-only inventory from the same model used to populate Settings.
+    /// Eligibility is not a qualification result: callers must record live
+    /// acceptance separately, using capabilities from the selected runtime.
+    ///
+    /// # Errors
+    /// Returns an error if the selected stack's options cannot be resolved.
+    pub fn acceptance_inventory(&self) -> Result<serde_json::Value> {
+        use asterion_core::GraphicsApiFamily;
+        let api_rows: Vec<_> = [
+            GraphicsApiFamily::D3d11,
+            GraphicsApiFamily::Vulkan,
+            GraphicsApiFamily::OpenGl,
+            GraphicsApiFamily::D3d12,
+        ]
+        .into_iter()
+        .map(|api| {
+            let choices: Vec<_> = self
+                .api_stack_choices(api)
+                .into_iter()
+                .map(|stack| {
+                    serde_json::json!({"id": stack.id, "host_target": stack.host_target,
+                    "transport": stack.transport, "api_families": stack.requirements.api_families,
+                    "status": stack.status})
+                })
+                .collect();
+            serde_json::json!({"api": api, "labels": self.api_stack_labels(api),
+                "enabled": !choices.is_empty(), "choices": choices})
+        })
+        .collect();
+        let options: Vec<_> = self
+            .graphics_option_settings()?
+            .into_iter()
+            .map(|option| {
+                serde_json::json!({"id": option.id, "values": option.values,
+                "enabled": option.supported, "restart_required": option.restart_required})
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "preferences": self.preferences,
+            "capabilities_supplied": self.capabilities.is_some(),
+            "desktop": Self::desktop_labels(), "api_rows": api_rows, "options": options,
+            "resolution": Self::resolution_labels(), "retina": Self::retina_scale_labels(),
+            "fullscreen": Self::fullscreen_labels(), "resize": Self::resize_policy_labels(),
+            "refresh_target": Self::refresh_target_labels(), "vm_resources": Self::vm_resource_labels(),
+            "network_audio_input": Self::enabled_labels(), "clipboard": Self::clipboard_labels(),
+            "fex_cache": Self::fex_cache_policy_labels(), "game_logs": Self::game_log_labels(),
+            "sharing": {"access": Self::shared_folder_access_labels(), "maximum_folders": 8},
+            "no_separate_ui_picker": ["host driver lane", "objective", "D3D9", "D3D10"],
+            "qualified": false
+        }))
+    }
+
     /// # Errors
     /// Rejects unknown desktop choices. Zink glamor is not qualified yet.
     pub fn select_desktop_profile(&mut self, index: usize) -> Result<()> {
@@ -137,6 +199,53 @@ impl SettingsModel {
             3 => asterion_core::DesktopProfile::ZinkVenusKosmickrisp,
             _ => anyhow::bail!("unknown desktop profile"),
         };
+        Ok(())
+    }
+
+    /// Native desktop switch with the compatible defaults advertised by the
+    /// form. Compatible selections survive; a transport change resets the
+    /// explicit API policies together so the pickers cannot deadlock.
+    ///
+    /// # Errors
+    /// Rejects unknown indices or an invalid resulting graphics selection.
+    pub fn switch_desktop_profile(&mut self, index: usize) -> Result<()> {
+        use asterion_core::{DesktopProfile, GraphicsApiFamily};
+        self.select_desktop_profile(index)?;
+        let desktop = self.preferences.graphics.desktop;
+        if desktop == DesktopProfile::Unselected {
+            return Ok(());
+        }
+        let compatible = self.selected_graphics_stack().is_ok_and(|stack| {
+            crate::vm_service::validate_desktop_stack(&self.preferences, stack, &self.catalogue)
+                .is_ok()
+                && asterion_core::resolve_session_host_vulkan_lane(
+                    &self.catalogue,
+                    &self.preferences,
+                    stack,
+                )
+                .is_ok()
+        });
+        if compatible {
+            return Ok(());
+        }
+        self.preferences.graphics.api_stacks.clear();
+        self.preferences.graphics.option_values.clear();
+        let (d3d, gl) = match desktop {
+            DesktopProfile::VirglCgl => ("virgl-cgl", "virgl-cgl"),
+            DesktopProfile::ZinkVenusKosmickrisp => {
+                ("dxvk-kosmickrisp", "wined3d-zink-kosmickrisp")
+            }
+            DesktopProfile::VirglAngle => ("dxvk-kosmickrisp", "wined3d-gl"),
+            DesktopProfile::Unselected => unreachable!(),
+        };
+        self.preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, d3d.to_owned());
+        self.preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::OpenGl, gl.to_owned());
         Ok(())
     }
 
@@ -1028,6 +1137,20 @@ impl SettingsModel {
         self.preferences.vm.input = !self.preferences.vm.input;
     }
 
+    /// Apply a Settings action and persist it as one transaction.
+    ///
+    /// # Errors
+    /// Returns the action or save error. A rejected choice must not remain in
+    /// the live model that Home will use for its next launch.
+    pub fn change_and_save(&mut self, change: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let previous = self.preferences.clone();
+        let result = change(self).and_then(|()| self.save());
+        if result.is_err() {
+            self.preferences = previous;
+        }
+        result
+    }
+
     /// Save atomically after checking the same typed resolver a launch uses.
     ///
     /// # Errors
@@ -1037,6 +1160,13 @@ impl SettingsModel {
     pub fn save(&self) -> Result<()> {
         self.preferences.validate()?;
         resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        if self.preferences.graphics.desktop != asterion_core::DesktopProfile::Unselected {
+            crate::vm_service::validate_desktop_stack(
+                &self.preferences,
+                self.selected_graphics_stack()?,
+                &self.catalogue,
+            )?;
+        }
         asterion_core::resolve_session_host_vulkan_lane(
             &self.catalogue,
             &self.preferences,
@@ -1161,6 +1291,153 @@ mod tests {
         let root = directory.keep();
         let model = SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
         (model, root)
+    }
+
+    #[test]
+    fn rejected_settings_action_restores_live_and_saved_preferences() {
+        let (mut model, root) = model();
+        model.select_desktop_profile(1).unwrap();
+        model.save().unwrap();
+        let previous = model.preferences().clone();
+        // The default MoltenVK D3D11 path cannot share a Zink/KK session.
+        assert!(
+            model
+                .change_and_save(|model| model.select_desktop_profile(3))
+                .is_err()
+        );
+        assert_eq!(model.preferences(), &previous);
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.preferences(), &previous);
+    }
+
+    #[test]
+    fn save_rejects_desktop_transport_conflicts_before_persistence() {
+        let (mut model, root) = model();
+        model.select_desktop_profile(2).unwrap();
+        assert!(
+            model.save().is_err(),
+            "CGL desktop saved with default Venus stack"
+        );
+        assert!(!root.join("preferences.toml").exists());
+        model.preferences.graphics.api_stacks.insert(
+            asterion_core::GraphicsApiFamily::D3d11,
+            "wined3d-gl".to_owned(),
+        );
+        model.select_desktop_profile(3).unwrap();
+        assert!(
+            model.save().is_err(),
+            "Zink desktop saved with VirGL API stack"
+        );
+        assert!(!root.join("preferences.toml").exists());
+    }
+
+    #[test]
+    fn every_desktop_switch_saves_a_boot_compatible_selection() {
+        for first in 1..=3 {
+            for second in 1..=3 {
+                let (mut model, root) = model();
+                model
+                    .change_and_save(|model| model.switch_desktop_profile(first))
+                    .unwrap();
+                let before = model.preferences().clone();
+                model
+                    .change_and_save(|model| model.switch_desktop_profile(second))
+                    .unwrap();
+                assert_eq!(model.selected_desktop_index(), second);
+                crate::vm_service::validate_desktop_stack(
+                    model.preferences(),
+                    model.selected_graphics_stack().unwrap(),
+                    &model.catalogue,
+                )
+                .unwrap();
+                if first == second {
+                    assert_eq!(model.preferences(), &before);
+                }
+                let reopened =
+                    SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+                assert_eq!(model.preferences(), reopened.preferences());
+            }
+        }
+    }
+
+    #[test]
+    fn non_graphics_picker_product_round_trips_for_each_desktop() {
+        type Selector = fn(&mut SettingsModel, usize) -> Result<()>;
+        let fields: &[(usize, Selector)] = &[
+            (
+                SettingsModel::resolution_labels().len(),
+                SettingsModel::select_resolution,
+            ),
+            (
+                SettingsModel::retina_scale_labels().len(),
+                SettingsModel::select_retina_scale,
+            ),
+            (
+                SettingsModel::fullscreen_labels().len(),
+                SettingsModel::select_fullscreen,
+            ),
+            (
+                SettingsModel::resize_policy_labels().len(),
+                SettingsModel::select_resize_policy,
+            ),
+            (
+                SettingsModel::refresh_target_labels().len(),
+                SettingsModel::select_refresh_target,
+            ),
+            (
+                SettingsModel::vm_resource_labels().len(),
+                SettingsModel::select_vm_resources,
+            ),
+            (
+                SettingsModel::enabled_labels().len(),
+                SettingsModel::select_networking,
+            ),
+            (
+                SettingsModel::enabled_labels().len(),
+                SettingsModel::select_audio,
+            ),
+            (
+                SettingsModel::enabled_labels().len(),
+                SettingsModel::select_input,
+            ),
+            (
+                SettingsModel::clipboard_labels().len(),
+                SettingsModel::select_clipboard,
+            ),
+            (
+                SettingsModel::fex_cache_policy_labels().len(),
+                SettingsModel::select_fex_cache_policy,
+            ),
+            (
+                SettingsModel::game_log_labels().len(),
+                SettingsModel::select_game_logs,
+            ),
+        ];
+        let count = fields.iter().map(|(count, _)| count).product::<usize>();
+        assert_eq!(count, 27_648);
+        for desktop in 1..=3 {
+            let (mut model, _) = model();
+            model.switch_desktop_profile(desktop).unwrap();
+            for combination in 0..count {
+                let mut remaining = combination;
+                for (size, select) in fields {
+                    select(&mut model, remaining % size).unwrap();
+                    remaining /= size;
+                }
+                model.preferences().validate().unwrap();
+                crate::vm_service::validate_desktop_stack(
+                    model.preferences(),
+                    model.selected_graphics_stack().unwrap(),
+                    &model.catalogue,
+                )
+                .unwrap();
+                let source = toml::to_string(model.preferences()).unwrap();
+                assert_eq!(
+                    AppPreferences::from_toml(&source).unwrap(),
+                    *model.preferences()
+                );
+            }
+        }
     }
 
     #[test]

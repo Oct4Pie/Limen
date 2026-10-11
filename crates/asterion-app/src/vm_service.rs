@@ -604,7 +604,7 @@ asterion.vulkan_lane_qualified={} asterion.fex_cache={} asterion.cache_key={} as
     Ok(request)
 }
 
-fn validate_desktop_stack(
+pub(crate) fn validate_desktop_stack(
     preferences: &AppPreferences,
     stack: &GraphicsStack,
     catalogue: &GraphicsCatalogue,

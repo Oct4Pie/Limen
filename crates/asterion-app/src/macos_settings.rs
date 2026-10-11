@@ -644,7 +644,7 @@ define_class!(
 
         #[unsafe(method(selectDesktopProfile:))]
         fn select_desktop_profile(&self, _sender: &AnyObject) {
-            self.change_selected(|views| &views.preferences.desktop, SettingsModel::select_desktop_profile);
+            self.change_selected(|views| &views.preferences.desktop, SettingsModel::switch_desktop_profile);
         }
 
         #[unsafe(method(selectRetinaScale:))]
@@ -2204,13 +2204,8 @@ impl AppDelegate {
                 &group,
                 3,
                 "Guest desktop",
-                "Experimental Zink requires a KosmicKrisp/Venus session and desktop guest build",
-                &[
-                    "Choose a desktop profile",
-                    "VirGL / ANGLE — legacy GL 2.1 fallback",
-                    "VirGL / Apple OpenGL — experimental CGL 4.1",
-                    "Zink / Venus / KosmicKrisp — experimental labwc",
-                ],
+                "Switching desktop resets incompatible API choices to its defaults",
+                &SettingsModel::desktop_labels(),
             ),
             sel!(selectDesktopProfile:),
         );
@@ -2695,10 +2690,7 @@ impl AppDelegate {
             .borrow_mut()
             .as_mut()
             .context("settings model was released")
-            .and_then(|model| {
-                change(model)?;
-                model.save()
-            });
+            .and_then(|model| model.change_and_save(change));
         match result {
             Ok(()) => {
                 self.refresh("Saved. Changes apply at the next start.");
