@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #define CHECK(call) do { VkResult r = (call); if (r != VK_SUCCESS) { \
     fprintf(stderr, "%s: VkResult %d\n", #call, r); exit(1); } } while (0)
@@ -132,10 +133,20 @@ int main(int argc, char **argv) {
     int variable_emission = 0, whole_primitive = 0, vertex_only = 0;
     int first_vertex = 0, indexed_reuse = 0, instances = 0, input_fan = 0, input_strip = 0;
     int output_strip = 0;
+    const char *tess_control = NULL;
+    uint32_t tess_records = 0;
+    int tess_gs = 0, tess_domain = 0;
     const char *cache_save = NULL;
     const char *cache_load = NULL;
     for (int argument = 4; argument < argc; ++argument) {
-        if (!strncmp(argv[argument], "--cache-save=", 13)) cache_save = argv[argument] + 13;
+        if (!strncmp(argv[argument], "--tess-control=", 15)) {
+            tess_control = argv[argument] + 15; draw = 1; counter = 1; geometry_only = 1;
+        }
+        else if (!strncmp(argv[argument], "--tess-records=", 15)) tess_records = (uint32_t)strtoul(argv[argument] + 15, NULL, 10);
+        else if (!strncmp(argv[argument], "--tess-domain=", 14)) tess_domain = atoi(argv[argument] + 14);
+        else if (!strcmp(argv[argument], "--tess-gs")) tess_gs = 1;
+        else if (!strcmp(argv[argument], "--tess-compile-only")) draw = 0;
+        else if (!strncmp(argv[argument], "--cache-save=", 13)) cache_save = argv[argument] + 13;
         else if (!strncmp(argv[argument], "--cache-load=", 13)) cache_load = argv[argument] + 13;
         else if (!strcmp(argv[argument], "--draw")) draw = 1;
         else if (!strcmp(argv[argument], "--four-buffers")) { four_buffers = 1; draw = 1; counter = 1; }
@@ -249,6 +260,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     if (!features.features.geometryShader || !xfb.transformFeedback || !maintenance5.maintenance5) return 2;
+    if (tess_control && (!features.features.tessellationShader || tess_records > 100 || tess_domain < 1 || tess_domain > 3)) return 2;
     if (dynamic_stride && !extended_dynamic.extendedDynamicState) return 2;
     VkPhysicalDeviceTransformFeedbackPropertiesEXT xfb_properties = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT };
@@ -292,6 +304,20 @@ int main(int argc, char **argv) {
           .module = modules[0], .pName = "main" },
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_GEOMETRY_BIT,
           .module = modules[1], .pName = "main" } };
+    VkShaderModuleCreateInfo tcs_info = {0};
+    VkShaderModule tcs_module = VK_NULL_HANDLE;
+    VkPipelineShaderStageCreateInfo tess_stages[4] = {0};
+    if (tess_control) {
+        tcs_info = load_shader(tess_control);
+        CHECK(vkCreateShaderModule(device, &tcs_info, NULL, &tcs_module));
+        tess_stages[0] = stages[0];
+        tess_stages[1] = (VkPipelineShaderStageCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, .module = tcs_module, .pName = "main"};
+        tess_stages[2] = (VkPipelineShaderStageCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, .module = modules[1], .pName = "main"};
+        tess_stages[3] = (VkPipelineShaderStageCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_GEOMETRY_BIT, .module = modules[2], .pName = "main"};
+    }
     VkPipelineLayoutCreateInfo li = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     VkPipelineLayout layout;
     CHECK(vkCreatePipelineLayout(device, &li, NULL, &layout));
@@ -315,6 +341,7 @@ int main(int argc, char **argv) {
         .topology = triangles ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST : VK_PRIMITIVE_TOPOLOGY_POINT_LIST };
     if (input_fan) ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
     if (input_strip) ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    if (tess_control) ia.topology = VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
     VkViewport viewport = { .width = 64, .height = 64, .maxDepth = 1 };
     VkRect2D scissor = { .extent = {64, 64} };
     VkPipelineViewportStateCreateInfo vp = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
@@ -328,6 +355,11 @@ int main(int argc, char **argv) {
         .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
         .layout = layout, .renderPass = pass };
     VkPipeline pipeline;
+    VkPipelineTessellationStateCreateInfo tess_state = {.sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO,
+        .patchControlPoints = 3};
+    if (tess_control) {
+        pi.pStages = tess_stages; pi.stageCount = tess_gs ? 4 : 3; pi.pTessellationState = &tess_state;
+    }
     if (vertex_only) pi.stageCount = 1;
     VkDynamicState dynamic = VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT;
     VkPipelineDynamicStateCreateInfo dynamic_info = {
@@ -486,7 +518,7 @@ int main(int argc, char **argv) {
         }
         float expected[36] = { 1, 2, 3, 4, 5, 6, 7, 8, 9,
             10, 11, 12, 13, 14, 15, 16, 17, 18 };
-        const uint32_t records = instances || input_fan || input_strip || output_strip ? 6u : 3u;
+        const uint32_t records = tess_control ? tess_records : instances || input_fan || input_strip || output_strip ? 6u : 3u;
         if (separate_inputs) {
             const float positions[] = { 1, 2, 3, 7, 8, 9, 13, 14, 15 };
             const float normals[] = { 4, 5, 6, 10, 11, 12, 16, 17, 18 };
@@ -784,7 +816,7 @@ int main(int argc, char **argv) {
         }
         const int xfb_start = counter && !counter_slot_one ? 6 : 0;
         const int expected_values = dense_records ? (int)dense_records * 6 : whole_primitive ? 0 : capacity ? 6 : (pause_resume || append_draw) ? 36 : (int)records * 6;
-        for (int i = 0; i < expected_values; ++i) {
+        for (int i = 0; !tess_control && i < expected_values; ++i) {
             uint32_t vertex = (uint32_t)(i / 6);
             if (indirect_large == 9 && vertex >= 3)
                 vertex -= vertex < 2097156 ? 3 : 2097156;
@@ -796,7 +828,15 @@ int main(int argc, char **argv) {
                 status = 1; break;
             }
         }
-        if (capacity || dense_records) {
+        if (tess_control) for (uint32_t record = 0; record < records; ++record) {
+            const float *v = dst + xfb_start + record * 6;
+            int valid = v[0] >= 0 && v[0] <= 1 && v[1] >= 0 && v[1] <= 1 && v[2] >= 0 && v[2] <= 1;
+            if (tess_domain == 1) valid &= fabsf(v[0] + v[1] + v[2] - 1) < 0.00001f;
+            else valid &= v[2] == 0;
+            valid &= v[3] == 0 && v[4] == 1 && v[5] == 1;
+            if (!valid) { fprintf(stderr, "TES capture record %u has wrong coordinates/patch/payload\n", record); status = 1; break; }
+        }
+        if (capacity || dense_records || tess_control) {
             uint32_t *bits = (uint32_t *)dst;
             for (int i = xfb_start + expected_values; i < xfb_start + expected_values + 6; ++i) {
                 if (bits[i] != 0xcdcdcdcd) {
@@ -885,6 +925,7 @@ int main(int argc, char **argv) {
     vkDestroyRenderPass(device, pass, NULL);
     vkDestroyPipelineLayout(device, layout, NULL);
     for (int i = 0; i < 3; ++i) { vkDestroyShaderModule(device, modules[i], NULL); free((void *)shaders[i].pCode); }
+    if (tcs_module) { vkDestroyShaderModule(device, tcs_module, NULL); free((void *)tcs_info.pCode); }
     vkDestroyDevice(device, NULL);
     vkDestroyInstance(instance, NULL);
     return status;
