@@ -742,6 +742,8 @@ install -m 0644 "$project_dir/guest/runtime/picom.conf" \
     "$stage/etc/skel/.config/picom/picom.conf"
 install -m 0755 "$project_dir/guest/runtime/proton-run" \
     "$stage/usr/local/bin/proton-run"
+install -m 0755 "$project_dir/guest/runtime/proton-loader-watch" \
+    "$stage/usr/local/bin/proton-loader-watch"
 install -m 0755 "$project_dir/guest/runtime/asterion-desktop-session" \
     "$stage/usr/local/bin/asterion-desktop-session"
 install -m 0755 "$project_dir/guest/runtime/asterion-labwc-session" \

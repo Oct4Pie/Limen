@@ -31,6 +31,7 @@ build() {
 
 build i686-w64-mingw32-gcc legacy-compat/legacy-helper.c legacy-helper-i386.exe \
     -luser32 -lgdi32
+build i686-w64-mingw32-gcc legacy-compat/wine-loader-deadlock.c wine-loader-deadlock-i386.exe
 
 for abi in i386 x86_64; do
     case "$abi" in
@@ -55,11 +56,12 @@ cat >"$output_dir/build.lock" <<EOF
 schema=1
 sdk_image=$sdk_image
 source_date_epoch=$source_date_epoch
-fixtures=d3d8-window,d3d9-window,d3d10-window,d3d11-window-i386,legacy-helper-i386
+fixtures=d3d8-window,d3d9-window,d3d10-window,d3d11-window-i386,legacy-helper-i386,wine-loader-deadlock-i386
 EOF
 
 for file in \
     legacy-helper-i386.exe \
+    wine-loader-deadlock-i386.exe \
     d3d8-window-i386.exe d3d8-window-x86_64.exe \
     d3d9-window-i386.exe d3d9-window-x86_64.exe \
     d3d10-window-i386.exe d3d10-window-x86_64.exe \
@@ -70,6 +72,7 @@ done
 
 shasum -a 256 \
     "$output_dir"/legacy-helper-i386.exe \
+    "$output_dir"/wine-loader-deadlock-i386.exe \
     "$output_dir"/d3d8-window-*.exe \
     "$output_dir"/d3d9-window-*.exe \
     "$output_dir"/d3d10-window-*.exe \

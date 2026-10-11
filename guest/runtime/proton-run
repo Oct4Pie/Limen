@@ -85,6 +85,17 @@ mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CAC
 python3 "$proton/proton" prepareprefix
 asterion_install_dxmt_prefix
 cd "$(dirname "$program")"
+case "$profile:$(basename "$program")" in
+    dxvk-*:Heaven.exe|dxvk-*:heaven.exe)
+        # Keep the diagnostic required for the narrowly scoped loader-lock
+        # recovery even when optional verbose game logging is off.
+        export PROTON_LOG=1
+        export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$XDG_CACHE_HOME/asterion/heaven-recovery-$$}"
+        mkdir -p "$PROTON_LOG_DIR"
+        exec python3 /usr/local/bin/proton-loader-watch \
+            python3 "$proton/proton" runinprefix "$program" "$@"
+        ;;
+esac
 case "$program" in
     *.[Mm][Ss][Ii])
         exec python3 "$proton/proton" runinprefix msiexec /i "$program" "$@"

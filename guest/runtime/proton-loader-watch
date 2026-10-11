@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Recover Heaven's observed suspended loader-lock owner, never label it success.
+
+This is a launch-layer workaround, not a Wine/FEX lock implementation fix.
+Only proton-run's Heaven/DXVK application profile invokes it. Two Wine
+60-second loader-lock timeouts naming the same FEX-suspended owner are required;
+ordinary fence waits, a slow game, or one timeout cannot trigger recovery.
+"""
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+
+class SuspendedLoaderLock:
+    def __init__(self):
+        self.suspended = set()
+        self.waits = {}
+
+    def feed(self, line):
+        match = re.search(r'Thread suspended: ([0-9a-fA-F]+)\b', line)
+        if match:
+            self.suspended.add(int(match[1], 16))
+        match = re.search(r'loader_section.*wait timed out in thread ([0-9a-fA-F]+), '
+                          r'blocked by ([0-9a-fA-F]+), retrying \(60 sec\)', line)
+        if not match:
+            return None
+        waiter, owner = (int(value, 16) for value in match.groups())
+        if owner not in self.suspended or waiter == owner:
+            return None
+        key = (waiter, owner)
+        self.waits[key] = self.waits.get(key, 0) + 1
+        return key if self.waits[key] >= 2 else None
+
+
+def supervise(command, prefix, log, wineserver='/opt/asterion/proton/files/bin-arm64/wineserver', poll_interval=0.5):
+    detector = SuspendedLoaderLock()
+    # A previous prepareprefix/run log must never trigger a new game's recovery.
+    log.unlink(missing_ok=True)
+    child = subprocess.Popen(command, start_new_session=True)
+    position = 0
+    pending = b''
+    while child.poll() is None:
+        try:
+            with log.open('rb') as stream:
+                # Proton creates/truncates its log after startup.
+                if log.stat().st_size < position:
+                    position, pending = 0, b''
+                    detector = SuspendedLoaderLock()
+                stream.seek(position)
+                data = stream.read(65536)
+                position = stream.tell()
+        except FileNotFoundError:
+            data = b''
+        lines = (pending + data).split(b'\n')
+        pending = lines.pop()[-65536:]
+        for line in lines:
+            lock = detector.feed(line.decode('utf-8', errors='replace'))
+            if lock is None:
+                continue
+            print('ASTERION_GAME_RECOVERY:Heaven suspended loader-lock owner '
+                  f'{lock[1]:04x}; waiter {lock[0]:04x}; two 60-second timeouts; '
+                  'terminating this game prefix; normal_exit=false', file=sys.stderr, flush=True)
+            env = dict(os.environ, WINEPREFIX=str(prefix / 'pfx'), WINEARCH='win64')
+            try:
+                stopped = subprocess.run([wineserver, '-k'],
+                                         env=env, timeout=20, check=False)
+                print(f'ASTERION_GAME_RECOVERY:wineserver_exit={stopped.returncode}',
+                      file=sys.stderr, flush=True)
+                child.wait(timeout=20)
+            except (subprocess.TimeoutExpired, OSError) as error:
+                print(f'ASTERION_GAME_RECOVERY:prefix cleanup failed ({error}); stopping launch group',
+                      file=sys.stderr, flush=True)
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    try:
+                        os.killpg(child.pid, sig)
+                    except ProcessLookupError:
+                        break
+                    try:
+                        child.wait(timeout=5)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+            return 124
+        time.sleep(poll_interval)
+    return child.returncode
+
+
+def main():
+    prefix = Path(os.environ['STEAM_COMPAT_DATA_PATH']).resolve()
+    log = Path(os.environ['PROTON_LOG_DIR']) / ('steam-' + os.environ.get('SteamAppId', '480') + '.log')
+    return supervise(sys.argv[1:], prefix, log)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -72,6 +72,9 @@ STEAM_COMPAT_DATA_PATH="$prefix" \
 status=$?
 
 if test "$status" != 0; then
+    if test "$status" = 124 && grep -q 'ASTERION_GAME_RECOVERY:Heaven suspended loader-lock owner' "$log"; then
+        echo 'Heaven could not finish closing: a suspended thread held Wine’s loader lock. Limen stopped this game prefix so the desktop can keep running. This was a recovered failure, not a normal game exit.' >>"$log"
+    fi
     echo "launch failed (exit $status); see $log" >&2
     if test -n "${DISPLAY:-}"; then
         xterm -geometry 120x34 -title "Limen - $name failed" \
