@@ -27,6 +27,7 @@ int main(int argc, char **argv)
 {
     HANDLE thread;
     HWND window;
+    MSG message;
     int keep_window = 0, suspend_owner = 0, i;
     for (i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--keep-window")) keep_window = 1;
@@ -36,7 +37,15 @@ int main(int argc, char **argv)
     window = CreateWindowW(L"STATIC", L"Loader-lock recovery fixture", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                            20, 20, 400, 200, NULL, NULL, GetModuleHandleW(NULL), NULL);
     if (!window) return 2;
-    Sleep(5000);
+    /* Process creation/map messages before closing the positive control,
+     * so the supervisor can observe a real mapped window. */
+    for (i = 0; i < 100; ++i) {
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        Sleep(50);
+    }
     if (!keep_window) DestroyWindow(window);
     lock_loader = (lock_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrLockLoaderLock");
     ready = CreateEventW(NULL, TRUE, FALSE, NULL);
