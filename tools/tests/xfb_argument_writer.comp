@@ -5,7 +5,7 @@ layout(push_constant) uniform Configuration { uint indexed; uint counted; uint l
 void main() {
     for (uint i = 0; i < 36; ++i) arguments.words[i] = 0;
     // Byte offset 16, stride 32: empty draw, real draw, then excluded draw.
-    arguments.words[12] = config.large != 0 ? 128 : 3;
+    arguments.words[12] = config.large == 2 ? 1025 : config.large != 0 ? 128 : 3;
     arguments.words[13] = 1;
     arguments.words[14] = config.indexed != 0 ? 2 : 5;
     arguments.words[15] = config.indexed != 0 ? uint(-2) : 3;

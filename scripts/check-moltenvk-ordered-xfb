@@ -36,6 +36,8 @@ shaders = {
     "strip": ("geometry_xfb_strip.geom", []),
     "count": ("xfb_indirect_count.vert", []),
     "argument-writer": ("xfb_argument_writer.comp", []),
+    "sparse-vertex": ("xfb_sparse_page.vert", []),
+    "sparse-geometry": ("xfb_sparse_page.geom", []),
 }
 for name, (file, options) in shaders.items():
     subprocess.run(["glslangValidator", "-V", *options,
@@ -73,6 +75,7 @@ if a.indirect_research:
         ("indirect-count-max", "vertex", "point", ["--geometry-indirect-count", "--count-max-limited"]),
         ("indexed-indirect-count-max", "vertex", "point", ["--geometry-indirect-count", "--geometry-indexed-indirect", "--count-max-limited"]),
         ("indirect-capacity", "vertex", "variable", ["--variable-emission", "--indirect-large", "--capacity"]),
+        ("indirect-sparse-page", "sparse-vertex", "sparse-geometry", ["--variable-emission", "--indirect-sparse-page"]),
     ]
 results = []
 for argument_buffers in ("0", "1"):

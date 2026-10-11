@@ -175,6 +175,9 @@ int main(int argc, char **argv) {
             geometry_indirect = 1;
             indirect_large = 1;
         }
+        else if (!strcmp(argv[argument], "--indirect-sparse-page")) {
+            geometry_indirect = 1; indirect_large = 2; capacity = 1; counter = 1;
+        }
         else if (!strcmp(argv[argument], "--geometry-indexed-indirect")) {
             geometry_indirect = 1;
             geometry_indexed_indirect = 1;
@@ -541,7 +544,7 @@ int main(int argc, char **argv) {
              * GPU; CPU contents of argument_memory deliberately stay unused. */
             uint32_t arguments[24] = {0};
             arguments[8] = 3; arguments[9] = 1;
-            if (indirect_large) arguments[8] = 128;
+            if (indirect_large) arguments[8] = indirect_large == 2 ? 1025 : 128;
             arguments[10] = geometry_indexed_indirect ? 2 : 5;
             arguments[11] = geometry_indexed_indirect ? (uint32_t)-2 : 3;
             if (geometry_indexed_indirect) arguments[12] = 3;
