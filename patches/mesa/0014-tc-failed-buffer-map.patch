@@ -1,0 +1,28 @@
+From: Limen local patch
+Subject: [PATCH] gallium/tc: don't touch the transfer after a failed buffer map
+
+A driver's buffer_map can fail and leave *transfer unset. tc_buffer_map
+then stored valid_buffer_range and cpu_storage_mapped through that
+uninitialized pointer. Firefox ESR 140 hit this on Zink over Venus
+(Mozilla report bp-10620a7f-d38d-41d9-bf0d-0a6fe0261011): the store at
+tc_buffer_map+0x200 used the unset transfer from glBufferData's
+tc_buffer_subdata path. Only initialize the threaded metadata after a
+successful map; driver-thread cleanup still runs either way.
+
+
+---
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -2854,8 +2854,10 @@
+ 
+    void *ret = pipe->buffer_map(pipe, tres->latest ? tres->latest : resource,
+                                 level, usage, box, transfer);
+-   threaded_transfer(*transfer)->valid_buffer_range = &tres->valid_buffer_range;
+-   threaded_transfer(*transfer)->cpu_storage_mapped = false;
++   if (ret) {
++      threaded_transfer(*transfer)->valid_buffer_range = &tres->valid_buffer_range;
++      threaded_transfer(*transfer)->cpu_storage_mapped = false;
++   }
+ 
+    if (!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC))
+       tc_clear_driver_thread(tc);

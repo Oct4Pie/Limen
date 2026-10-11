@@ -91,6 +91,11 @@ trap cleanup EXIT HUP INT TERM
 printf '%s  %s\n' "$vertex_patch_sha256" "$vertex_patch" | shasum -a 256 -c -
 git -C "$worktree" apply --check "$vertex_patch"
 git -C "$worktree" apply "$vertex_patch"
+tc_map_patch="$project_dir/patches/mesa/0014-tc-failed-buffer-map.patch"
+tc_map_patch_sha256=a2ecf5e920c6923dde9126e835e6036fd7ab3303c46957d10fc27674ec2bac2a
+printf '%s  %s\n' "$tc_map_patch_sha256" "$tc_map_patch" | shasum -a 256 -c -
+git -C "$worktree" apply --check "$tc_map_patch"
+git -C "$worktree" apply "$tc_map_patch"
 sync_patch="$project_dir/patches/mesa/0009-upstream-zink-ordered-read-sync.patch"
 sync_patch_sha256=b5f7cf609ad296273e4c5b50086b12faf0d9282071861dc047623a333bb9c903
 if test "$mesa_variant" = baseline; then
@@ -202,6 +207,7 @@ install -m 0644 "$worktree/src/gallium/drivers/zink/VP_ZINK_requirements.json" \
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'mesa_version=%s\n' "$mesa_version"
     printf 'vertex_pipeline_patch_sha256=%s\n' "$vertex_patch_sha256"
+    printf 'tc_failed_map_patch_sha256=%s\n' "$tc_map_patch_sha256"
     printf 'ordered_read_sync_patch_sha256=%s\n' "$sync_patch_sha256"
     printf 'experimental_post_patch_sha256=%s\n' "$post_patch_sha256"
     if test "$desktop" = 1; then
