@@ -11,6 +11,8 @@ stop_desktop_account() { echo stopped-whole-account; }
 kill() { :; }
 wait() { :; }
 sync() { echo synced; }
+sleep() { :; }
+ps() { :; }
 busybox() { echo powered-off; }
 desktop_session_pid=123
 display_pid=
@@ -18,6 +20,8 @@ seatd_pid=
 desktop_ready=0
 controlled_shutdown=0
 """
+STUBS += "remount_runtime_readonly() {" + INIT.split(
+    "remount_runtime_readonly() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
 
 
 class WindowManagerRestartTests(unittest.TestCase):
@@ -68,6 +72,7 @@ class FailedDesktopShutdownTests(unittest.TestCase):
     def run_branch(self, source, mount_ok):
         return subprocess.run(["sh", "-eu"], input=STUBS +
                               ("mount() { return 0; }\n" if mount_ok else "mount() { return 1; }\n") +
+                              'case "$(type mount)" in *function*) ;; *) exit 98 ;; esac\n' +
                               source.replace("/bin/busybox", "busybox"),
                               text=True, capture_output=True)
 

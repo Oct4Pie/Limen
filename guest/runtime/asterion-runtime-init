@@ -48,15 +48,31 @@ mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777,size=512m tmpfs /dev/shm
 ip link set dev lo up
 hostname limen
 
-# Startup failures must use the same offline-safe teardown as a game exit.
-# This helper is only used before Proton/game processes have been started.
+# All exit paths share the same bounded, ordinary read-only transition.
+remount_runtime_readonly() {
+    # A killed thread or final inode eviction can still hold a mount writer
+    # after its process leader is a zombie. Never use a forced remount: wait
+    # for the kernel to accept the ordinary read-only transition.
+    sync
+    for _remount_attempt in $(seq 1 300); do
+        if mount -o remount,ro / 2>/dev/null; then return 0; fi
+        if test "$_remount_attempt" = 1; then
+            echo ASTERION_RUNTIME_ROOT_WAITING
+            ps -eL -o pid,tid,uid,stat,wchan,comm || true
+        fi
+        sleep 0.1
+    done
+    mount -o remount,ro /
+}
+
+# Startup failures use this before Proton/game processes have been started.
 shutdown_before_game() {
     if test -n "${display_pid:-}"; then
         kill "$display_pid" 2>/dev/null || true
         wait "$display_pid" 2>/dev/null || true
     fi
     sync
-    if mount -o remount,ro /; then
+    if remount_runtime_readonly; then
         echo ASTERION_RUNTIME_ROOT_READONLY
     else
         echo ASTERION_RUNTIME_SHUTDOWN_FAILED:root-remount-failed
@@ -185,25 +201,31 @@ prepare_desktop_home_ownership() {
 # helpers alive and can strand teardown before the root becomes read-only.
 stop_desktop_account() {
     echo ASTERION_DESKTOP_STOP_BEGIN
+    # Stop compositor restart supervisors before signalling their children.
+    test ! -d /run/user/1000 || : > /run/user/1000/limen-desktop.shutdown
     kill "$desktop_session_pid" 2>/dev/null || true
     pkill -TERM -u "$desktop_user" 2>/dev/null || true
     for _attempt in $(seq 1 50); do
-        if ! ps -u "$desktop_user" -o stat= | grep -qv '^[[:space:]]*Z'; then
+        if ! ps -L -u "$desktop_user" -o stat= | grep -qv '^[[:space:]]*Z'; then
             break
         fi
         sleep 0.1
     done
-    if ps -u "$desktop_user" -o stat= | grep -qv '^[[:space:]]*Z'; then
+    if ps -L -u "$desktop_user" -o stat= | grep -qv '^[[:space:]]*Z'; then
         echo ASTERION_DESKTOP_STOP_ESCALATED
         pkill -KILL -u "$desktop_user" 2>/dev/null || true
-        # SIGKILL is a request, not proof that each process released its open
-        # files. Wait for exiting clients before remounting their filesystem.
+        # SIGKILL is a request, not proof that each thread released its open
+        # files. A zombie leader can still have a live worker (STAT Zl).
         for _attempt in $(seq 1 50); do
-            if ! ps -u "$desktop_user" -o stat= | grep -qv '^[[:space:]]*Z'; then
+            if ! ps -L -u "$desktop_user" -o stat= | grep -qv '^[[:space:]]*Z'; then
                 break
             fi
             sleep 0.1
         done
+    fi
+    if ps -L -u "$desktop_user" -o stat= | grep -qv '^[[:space:]]*Z'; then
+        echo ASTERION_DESKTOP_STOP_PENDING
+        ps -L -u "$desktop_user" -o pid,tid,stat,wchan,comm || true
     fi
     echo ASTERION_DESKTOP_STOP_END
 }
@@ -411,7 +433,7 @@ if grep -qw asterion.internet_smoke=1 /proc/cmdline; then
     if python3 -c 'import pathlib, socket, urllib.request; print("ASTERION_DNS_OK:" + socket.gethostbyname("example.com")); r = urllib.request.urlopen("https://example.com", timeout=15); data = r.read(); print("ASTERION_HTTPS_STATUS:%d" % r.status); assert r.status == 200; path = pathlib.Path("/var/lib/asterion/internet-smoke.html"); path.write_bytes(data); print("ASTERION_DOWNLOAD_OK:%d:%s" % (len(data), path))'; then
         echo ASTERION_INTERNET_HTTPS_OK
         sync
-        if mount -o remount,ro /; then
+        if remount_runtime_readonly; then
             echo ASTERION_RUNTIME_ROOT_READONLY
             echo ASTERION_RUNTIME_COMPLETE
         fi
@@ -559,7 +581,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         test -z "$display_pid" || wait "$display_pid" 2>/dev/null || true
         test -z "$seatd_pid" || wait "$seatd_pid" 2>/dev/null || true
         sync
-        if mount -o remount,ro /; then
+        if remount_runtime_readonly; then
             echo ASTERION_RUNTIME_ROOT_READONLY
             if test "$status" = 0; then echo ASTERION_RUNTIME_COMPLETE; fi
         else
@@ -754,7 +776,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     test -z "$seatd_pid" || kill "$seatd_pid" 2>/dev/null || true
     test -z "$seatd_pid" || wait "$seatd_pid" 2>/dev/null || true
     sync
-    if mount -o remount,ro /; then
+    if remount_runtime_readonly; then
         echo ASTERION_RUNTIME_ROOT_READONLY
         if test "$status" = 0; then echo ASTERION_RUNTIME_COMPLETE; fi
     else
@@ -829,7 +851,7 @@ if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
     kill "$display_pid" 2>/dev/null || true
     wait "$display_pid" 2>/dev/null || true
     sync
-    if mount -o remount,ro /; then
+    if remount_runtime_readonly; then
         echo ASTERION_RUNTIME_ROOT_READONLY
         if test "$status" = 0; then echo ASTERION_RUNTIME_COMPLETE; fi
     else
@@ -1655,7 +1677,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     kill "$display_pid" 2>/dev/null || true
     wait "$display_pid" 2>/dev/null || true
     sync
-    if mount -o remount,ro /; then
+    if remount_runtime_readonly; then
         echo ASTERION_RUNTIME_ROOT_READONLY
         if test "$status" = 0; then
             echo ASTERION_RUNTIME_COMPLETE
@@ -1679,7 +1701,7 @@ if grep -qw asterion.device_smoke=1 /proc/cmdline; then
         echo ASTERION_AUDIO_OK
         echo ASTERION_DEVICE_SMOKE_OK
         sync
-        if mount -o remount,ro /; then
+        if remount_runtime_readonly; then
             echo ASTERION_RUNTIME_ROOT_READONLY
             echo ASTERION_RUNTIME_COMPLETE
         else
