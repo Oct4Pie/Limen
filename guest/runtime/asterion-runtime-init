@@ -1,6 +1,51 @@
 #!/bin/sh
 set -eu
 
+# PID 1 must never return, including errexit, explicit exits and a poweroff
+# applet which returns. Install this before the first fallible setup command.
+runtime_poweroff() {
+    trap - EXIT
+    set +eu
+    if test -n "${desktop_user:-}" && command -v stop_desktop_account >/dev/null 2>&1; then
+        stop_desktop_account
+    fi
+    if test -n "${display_pid:-}"; then
+        kill "$display_pid" 2>/dev/null || true
+        wait "$display_pid" 2>/dev/null || true
+    fi
+    sync
+    if command -v remount_runtime_readonly >/dev/null 2>&1; then
+        remount_runtime_readonly
+    else
+        mount -o remount,ro /
+    fi
+    if test "$?" = 0; then
+        echo ASTERION_RUNTIME_ROOT_READONLY
+    else
+        echo ASTERION_RUNTIME_SHUTDOWN_FAILED:root-remount-failed
+    fi
+    echo ASTERION_RUNTIME_POWEROFF_REQUESTED
+    while :; do
+        /bin/busybox poweroff -f
+        echo ASTERION_RUNTIME_POWEROFF_RETURNED
+        sleep 1
+    done
+}
+
+runtime_init_exit() {
+    # Child shells may exit normally; only the real init owns poweroff.
+    if test "$$" != 1; then return; fi
+    # Some shells retain $$ in subshells. A builtin read (not cat, whose
+    # /proc/self would name cat) checks the executing shell when proc exists.
+    if test -r /proc/self/stat; then
+        read -r _init_self _init_stat < /proc/self/stat || true
+        if test "${_init_self:-1}" != 1; then return; fi
+    fi
+    echo "ASTERION_RUNTIME_INIT_FAILED:exit=$1"
+    runtime_poweroff
+}
+trap 'runtime_init_exit $?' EXIT
+
 # The bootstrap initramfs mounts the ext4 root read-only before switch_root.
 # Persistent runtime state, including the Wine prefix and graphics caches,
 # belongs on that root. FEX's cache is instead disabled by default or mounted
@@ -77,7 +122,7 @@ shutdown_before_game() {
     else
         echo ASTERION_RUNTIME_SHUTDOWN_FAILED:root-remount-failed
     fi
-    /bin/busybox poweroff -f
+    runtime_poweroff
 }
 
 # Shared Mac folders arrive as virtio-fs devices whose tag is the share's
@@ -363,7 +408,7 @@ configure_graphics_cache() {
 
 if ! configure_graphics_cache; then
     sync
-    /bin/busybox poweroff -f
+    runtime_poweroff
     exit 1
 fi
 
@@ -407,7 +452,7 @@ configure_fex_cache() {
 
 if ! configure_fex_cache; then
     sync
-    /bin/busybox poweroff -f
+    runtime_poweroff
     exit 1
 fi
 
@@ -426,7 +471,7 @@ fi
 if grep -qw asterion.internet_smoke=1 /proc/cmdline; then
     prepare_internet || {
         sync
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit 1
     }
     echo ASTERION_INTERNET_SMOKE_BEGIN
@@ -437,19 +482,19 @@ if grep -qw asterion.internet_smoke=1 /proc/cmdline; then
             echo ASTERION_RUNTIME_ROOT_READONLY
             echo ASTERION_RUNTIME_COMPLETE
         fi
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit 0
     fi
     echo ASTERION_INTERNET_SMOKE_FAILED
     sync
-    /bin/busybox poweroff -f
+    runtime_poweroff
     exit 1
 fi
 if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     desktop_backend=$(kernel_parameter asterion.desktop || printf '%s' x11)
     case "$desktop_backend" in
         x11|labwc) ;;
-        *) echo "ASTERION_LINUX_SHELL_FAILED:unsupported-desktop:$desktop_backend"; /bin/busybox poweroff -f; exit 1 ;;
+        *) echo "ASTERION_LINUX_SHELL_FAILED:unsupported-desktop:$desktop_backend"; runtime_poweroff; exit 1 ;;
     esac
     if test "$desktop_backend" = x11; then export DISPLAY=:99; else unset DISPLAY; fi
     export TERM=xterm-256color
@@ -461,7 +506,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     fi
     case "$graphics_profile" in
         opengl-virgl|opengl-software|opengl-zink-moltenvk|opengl-zink-kosmickrisp) ;;
-        *) echo "ASTERION_LINUX_SHELL_FAILED:unsupported-desktop-profile:$graphics_profile"; /bin/busybox poweroff -f; exit 1 ;;
+        *) echo "ASTERION_LINUX_SHELL_FAILED:unsupported-desktop-profile:$graphics_profile"; runtime_poweroff; exit 1 ;;
     esac
     export ASTERION_DESKTOP_PROFILE="$graphics_profile"
     export ASTERION_GAME_GRAPHICS_PROFILE="$(kernel_parameter asterion.graphics_profile || printf '%s' dxvk-moltenvk)"
@@ -478,7 +523,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     export ASTERION_VULKAN_LANE_QUALIFIED="$(kernel_parameter asterion.vulkan_lane_qualified || printf '%s' 0)"
     if ! . /usr/local/lib/asterion/graphics-profile-env; then
         echo ASTERION_LINUX_SHELL_FAILED:graphics-profile-rejected
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit 1
     fi
     desktop_user=limen
@@ -487,7 +532,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
     chmod 1777 /tmp/.X11-unix
     test -d "$desktop_home" || {
         echo ASTERION_LINUX_SHELL_FAILED:desktop-user-missing
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit 1
     }
 
@@ -513,7 +558,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
             cat /var/log/asterion/xorg.log
             echo ASTERION_LINUX_SHELL_FAILED:display-unavailable
             sync
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
     else
@@ -527,7 +572,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         if test ! -S /run/seatd.sock; then
             cat /var/log/asterion/seatd.log
             echo ASTERION_LINUX_SHELL_FAILED:seat-unavailable
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
     fi
@@ -588,7 +633,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
             echo ASTERION_LINUX_SHELL_FAILED:root-remount-failed
             status=1
         fi
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit "$status"
     fi
     echo ASTERION_LINUX_SHELL_READY
@@ -786,7 +831,7 @@ if grep -qw asterion.linux_shell=1 /proc/cmdline; then
         status=1
     fi
     if test "$status" != 0; then echo "ASTERION_LINUX_SHELL_FAILED:$status"; fi
-    /bin/busybox poweroff -f
+    runtime_poweroff
     exit "$status"
 fi
 
@@ -826,7 +871,7 @@ if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
             kill "$display_pid" 2>/dev/null || true
             wait "$display_pid" 2>/dev/null || true
             sync
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 2
             ;;
     esac
@@ -835,7 +880,7 @@ if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
         kill "$display_pid" 2>/dev/null || true
         wait "$display_pid" 2>/dev/null || true
         sync
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit 2
     fi
     echo "ASTERION_VULKAN_WINDOW_FRAMES:$vulkan_window_frames"
@@ -858,7 +903,7 @@ if grep -qw asterion.vulkan_window=1 /proc/cmdline; then
         echo ASTERION_VULKAN_WINDOW_FAILED:root-remount-failed
         status=1
     fi
-    /bin/busybox poweroff -f
+    runtime_poweroff
     exit "$status"
 fi
 if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|window|window32|legacy_window|ordering|game)=1' /proc/cmdline; then
@@ -886,7 +931,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         game_config=/opt/asterion/game/launch.sh
         if ! test -r "$game_config"; then
             echo ASTERION_PROTON_GAME_FAILED:missing-launch-config
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
         # Generated by tools/run_proton_game.py from validated host arguments.
@@ -896,11 +941,11 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         workload_abi=${ASTERION_GAME_ABI:-x86_64}
         case "$workload_abi" in
             i386|x86_64) ;;
-            *) echo "ASTERION_PROTON_GAME_FAILED:invalid-game-abi:$workload_abi"; /bin/busybox poweroff -f; exit 1 ;;
+            *) echo "ASTERION_PROTON_GAME_FAILED:invalid-game-abi:$workload_abi"; runtime_poweroff; exit 1 ;;
         esac
         case "$workload_api" in
             d3d8|d3d9|d3d10|d3d11|d3d12|opengl|vulkan) ;;
-            *) echo "ASTERION_PROTON_GAME_FAILED:invalid-game-api:$workload_api"; /bin/busybox poweroff -f; exit 1 ;;
+            *) echo "ASTERION_PROTON_GAME_FAILED:invalid-game-api:$workload_api"; runtime_poweroff; exit 1 ;;
         esac
         # A game run in place from a shared Mac folder sets ASTERION_GAME_ROOT
         # to its /mnt/mac mount; a copied game lives on this disk.
@@ -909,12 +954,12 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         failure_marker=ASTERION_PROTON_GAME_FAILED
         if test -n "${ASTERION_GAME_ROOT:-}" && ! test -d "$ASTERION_GAME_ROOT"; then
             echo "$failure_marker:missing-share:$ASTERION_GAME_ROOT"
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
         test -f "$workload" || {
             echo "$failure_marker:missing-workload"
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         }
     elif grep -qw asterion.proton_legacy_window=1 /proc/cmdline; then
@@ -924,7 +969,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             d3d8|d3d9|d3d10|d3d11) ;;
             *)
                 echo "ASTERION_PROTON_LEGACY_FAILED:unsupported-api:$workload_api"
-                /bin/busybox poweroff -f
+                runtime_poweroff
                 exit 1
                 ;;
         esac
@@ -932,7 +977,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             i386|x86_64) ;;
             *)
                 echo "ASTERION_PROTON_LEGACY_FAILED:unsupported-abi:$workload_abi"
-                /bin/busybox poweroff -f
+                runtime_poweroff
                 exit 1
                 ;;
         esac
@@ -954,7 +999,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         failure_marker=ASTERION_PROTON_LEGACY_FAILED
         test -f "$workload" || {
             echo "$failure_marker:missing-workload:$workload_api:$workload_abi"
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         }
         echo "ASTERION_LEGACY_SELECTION:api=$workload_api abi=$workload_abi"
@@ -1010,7 +1055,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     if ! prepare_internet; then
         echo "$failure_marker:network-unavailable"
         sync
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit 1
     fi
 
@@ -1051,7 +1096,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     if ! . /usr/local/lib/asterion/graphics-profile-env; then
         echo "$failure_marker:graphics-profile-rejected"
         sync
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit 1
     fi
     if grep -qw asterion.dxvk_compat=1 /proc/cmdline; then
@@ -1059,7 +1104,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         if test "$graphics_profile" != dxvk-moltenvk; then
             echo "$failure_marker:dxvk-candidate-profile-mismatch"
             sync
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
         if ! timeout -k 3 35 python3 /opt/asterion/graphics-contract-preflight.py \
@@ -1068,7 +1113,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             --backend venus-molten-vk; then
             echo "$failure_marker:dxvk-capability-contract"
             sync
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
         echo "ASTERION_DXVK_CAPABILITY_GATE_OK:$candidate_contract"
@@ -1080,7 +1125,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
            test "$graphics_profile" != vkd3d-kosmickrisp-candidate; then
             echo "$failure_marker:candidate-profile-mismatch"
             sync
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
         if ! (cd "$candidate" && sha256sum -c artifacts.sha256) ||
@@ -1088,7 +1133,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
            ! grep -qx "qualification_contract=$candidate_contract" "$candidate/build.lock"; then
             echo "$failure_marker:candidate-provenance"
             sync
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
         candidate_backend=venus-molten-vk
@@ -1101,7 +1146,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             --backend "$candidate_backend"; then
             echo "$failure_marker:capability-contract"
             sync
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
         echo "ASTERION_VKD3D_CAPABILITY_GATE_OK:$candidate_contract"
@@ -1117,7 +1162,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
                 test -f "$wine_d3d12_root/$component" || {
                     echo "$failure_marker:wine-vkd3d-missing:$component"
                     sync
-                    /bin/busybox poweroff -f
+                    runtime_poweroff
                     exit 1
                 }
             done
@@ -1133,7 +1178,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         if grep -qw asterion.dxvk_compat=1 /proc/cmdline; then
             echo "$failure_marker:i386-dxvk-compat-unavailable"
             sync
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
         case "$graphics_profile" in
@@ -1157,7 +1202,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             *)
                 echo "$failure_marker:i386-profile-unavailable"
                 sync
-                /bin/busybox poweroff -f
+                runtime_poweroff
                 exit 1
                 ;;
         esac
@@ -1211,7 +1256,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         cat "$display_log"
         echo "$failure_marker:display-unavailable"
         sync
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit 1
     fi
     echo ASTERION_X11_READY:1
@@ -1254,7 +1299,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             --profile "$graphics_profile"; then
             echo "$failure_marker:gl-version-probe"
             sync
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
     fi
@@ -1284,7 +1329,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
             cat "$PROTON_LOG_DIR/openbox.log"
             echo "$failure_marker:window-manager-unavailable"
             sync
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
         echo ASTERION_GAME_WINDOW_MANAGER_READY:openbox
@@ -1303,7 +1348,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
     if test -z "$proton_fex_version" || ! test -f "$proton_fex_unix" || ! test -f "$proton_fex_windows"; then
         echo "$failure_marker:missing-proton-fex-provenance"
         sync
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit 1
     fi
     echo "ASTERION_PROTON_FEX_VERSION:$proton_fex_version"
@@ -1686,7 +1731,7 @@ if grep -Eqw 'asterion\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|win
         echo "$failure_marker:root-remount-failed"
         test "$status" != 0 || status=125
     fi
-    /bin/busybox poweroff -f
+    runtime_poweroff
     exit "$status"
 fi
 
@@ -1706,20 +1751,20 @@ if grep -qw asterion.device_smoke=1 /proc/cmdline; then
             echo ASTERION_RUNTIME_COMPLETE
         else
             echo ASTERION_DEVICE_SMOKE_FAILED:root-remount-failed
-            /bin/busybox poweroff -f
+            runtime_poweroff
             exit 1
         fi
-        /bin/busybox poweroff -f
+        runtime_poweroff
         exit 0
     else
         status=$?
     fi
     echo "ASTERION_DEVICE_SMOKE_FAILED:$status"
     sync
-    /bin/busybox poweroff -f
+    runtime_poweroff
     exit "$status"
 fi
 
 echo ASTERION_RUNTIME_IDLE
 sync
-/bin/busybox poweroff -f
+runtime_poweroff

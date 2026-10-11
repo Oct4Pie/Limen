@@ -17,8 +17,8 @@ mod selection;
 mod steam_library;
 
 pub use app_state::{
-    FailureStage, GRAPHICS_FAILURE_PREFIX, GraphicsSessionFailure, LifecycleError, VmLifecycle,
-    VmLifecycleEvent, VmLifecycleState,
+    FailureStage, GRAPHICS_FAILURE_PREFIX, GUEST_FAILURE_PREFIX, GraphicsSessionFailure,
+    GuestSessionFailure, LifecycleError, VmLifecycle, VmLifecycleEvent, VmLifecycleState,
 };
 pub use capabilities::{
     BackendCapabilities, FexCapabilities, GuestCapabilities, RuntimeCapabilities,

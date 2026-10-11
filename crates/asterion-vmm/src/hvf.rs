@@ -707,6 +707,7 @@ struct SerialOutput {
     bytes: Vec<u8>,
     marker: Vec<u8>,
     goal_reached: bool,
+    guest_failure: crate::guest_failure::GuestFailureMonitor,
 }
 
 impl SerialOutput {
@@ -715,6 +716,7 @@ impl SerialOutput {
             bytes: Vec::new(),
             marker: marker.as_bytes().to_vec(),
             goal_reached: false,
+            guest_failure: crate::guest_failure::GuestFailureMonitor::default(),
         }
     }
 
@@ -722,6 +724,7 @@ impl SerialOutput {
         io::stdout().write_all(&[byte])?;
         io::stdout().flush()?;
         self.bytes.push(byte);
+        self.guest_failure.push(byte);
         let matched = self.bytes.ends_with(&self.marker);
         self.goal_reached |= matched;
         Ok(matched)
@@ -1439,12 +1442,31 @@ fn run_vcpus(
             // failure, flows through this coordinator. A dead renderer still
             // leaves the guest a bounded chance to flush and power off.
             let mut shutdown = ShutdownCoordinator::new(SHUTDOWN_ESCALATION_TIMEOUT);
+            let mut guest_failure_reported = false;
             let mut gpu_pending_wake = GPU_PENDING_WORK_WAKE_MIN;
             let mut last_network_poll = Instant::now()
                 .checked_sub(NETWORK_POLL_INTERVAL)
                 .unwrap_or_else(Instant::now);
 
             while completion.is_none() {
+                if let Some(reason) = serial.guest_failure.failure.as_ref() {
+                    let error = format!("guest startup/runtime failed: {reason}");
+                    if !guest_failure_reported {
+                        shutdown.request_guest_failure(error.clone(), Instant::now());
+                        let failure = asterion_core::GuestSessionFailure {
+                            message: error.clone(),
+                        };
+                        eprintln!(
+                            "{}{}",
+                            asterion_core::GUEST_FAILURE_PREFIX,
+                            serde_json::to_string(&failure)?
+                        );
+                        guest_failure_reported = true;
+                    }
+                    if serial.guest_failure.panicked {
+                        bail!("guest kernel panicked; disk requires verification: {error}");
+                    }
+                }
                 if GRACEFUL_STOP_REQUESTED.swap(false, Ordering::AcqRel)
                     && shutdown.request_host_shutdown(Instant::now())
                 {
@@ -1782,7 +1804,7 @@ fn run_vcpus(
                 .map(|id| id.expect("all vCPU IDs were collected"))
                 .collect::<Vec<_>>();
             if let Some(error) = shutdown.terminal_failure() {
-                bail!("graphics session failed after controlled guest shutdown: {error}");
+                bail!("session failed after controlled guest shutdown: {error}");
             }
             Ok((
                 ids,

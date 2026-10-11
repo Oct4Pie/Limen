@@ -5,6 +5,7 @@ enum ShutdownTrigger {
     HostSignal,
     WindowClose,
     GraphicsFailure,
+    GuestFailure,
 }
 
 impl ShutdownTrigger {
@@ -13,6 +14,7 @@ impl ShutdownTrigger {
             Self::HostSignal => "host shutdown request",
             Self::WindowClose => "display window close",
             Self::GraphicsFailure => "graphics failure",
+            Self::GuestFailure => "guest failure",
         }
     }
 }
@@ -68,6 +70,14 @@ impl ShutdownCoordinator {
             self.terminal_failure = Some(error);
         }
         self.request(ShutdownTrigger::GraphicsFailure, now)
+    }
+
+    pub(crate) fn request_guest_failure(&mut self, error: String, now: Instant) -> bool {
+        self.stop_presentation = true;
+        if self.terminal_failure.is_none() {
+            self.terminal_failure = Some(error);
+        }
+        self.request(ShutdownTrigger::GuestFailure, now)
     }
 
     fn request(&mut self, trigger: ShutdownTrigger, now: Instant) -> bool {
@@ -195,5 +205,21 @@ mod tests {
         );
 
         assert_eq!(shutdown.terminal_failure(), Some("first failure"));
+    }
+
+    #[test]
+    fn guest_failure_has_a_deadline_even_without_control_or_serial_progress() {
+        let started = Instant::now();
+        let mut shutdown = ShutdownCoordinator::new(TIMEOUT);
+        assert!(shutdown.request_guest_failure("artifact hash mismatch".into(), started));
+        // Repeated failure lines may request shutdown again, but cannot reset
+        // its deadline and leave PID 1/VMM running indefinitely.
+        assert!(!shutdown.request_guest_failure("later line".into(), started + TIMEOUT));
+        let error = shutdown.escalation_error(started + TIMEOUT).unwrap();
+        assert!(error.contains("guest failure"));
+        assert!(error.contains("artifact hash mismatch"));
+        shutdown.guest_powered_off();
+        assert!(shutdown.escalation_error(started + TIMEOUT).is_none());
+        assert_eq!(shutdown.terminal_failure(), Some("artifact hash mismatch"));
     }
 }

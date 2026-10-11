@@ -897,6 +897,16 @@ impl VmController {
     fn apply_log_lines(&mut self, lines: Vec<VmLogLine>) -> Result<()> {
         for line in lines {
             let mut visible_change = false;
+            if let Some(failure) = asterion_core::GuestSessionFailure::from_log_line(&line.line)
+                && line.stream == VmLogStream::StandardError
+                && !matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. })
+            {
+                self.lifecycle.apply(VmLifecycleEvent::Failed {
+                    stage: FailureStage::Guest,
+                    message: failure.message,
+                })?;
+                visible_change = true;
+            }
             if let Some(failure) = asterion_core::GraphicsSessionFailure::from_log_line(&line.line)
                 && line.stream == VmLogStream::StandardError
                 && !matches!(
@@ -1128,6 +1138,26 @@ mod tests {
                 observation @ VmProcessObservation::Exited(_) => return observation,
             }
         }
+    }
+
+    #[test]
+    fn init_failure_is_visible_and_persisted_as_guest_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let mut controller = booting_controller();
+        controller
+            .set_session_logs_root(root.path().join("Logs"))
+            .unwrap();
+        controller.start_plan(&shell_plan(
+            "printf '%s\\n' 'ASTERION_GUEST_SESSION_FAILED:{\"message\":\"guest startup/runtime failed: zink-artifact-provenance\"}' >&2; exit 1",
+        )).unwrap();
+        poll_until_exit(&mut controller);
+        let notice = controller.failure_notice();
+        assert!(notice.contains("Linux guest"));
+        assert!(notice.contains("zink-artifact-provenance"));
+        let path = controller.session_log_path().unwrap();
+        assert!(notice.contains(&path.display().to_string()));
+        let summary = std::fs::read_to_string(path.join("session.txt")).unwrap();
+        assert!(summary.contains("zink-artifact-provenance"));
     }
 
     #[test]

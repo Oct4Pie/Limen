@@ -40,6 +40,8 @@ pub fn check_gfxstream_scanout() -> Result<()> {
     virtio::scanout_check::run()
 }
 #[cfg(target_os = "macos")]
+mod guest_failure;
+#[cfg(target_os = "macos")]
 mod hvf;
 #[cfg(target_os = "macos")]
 mod iosurface;

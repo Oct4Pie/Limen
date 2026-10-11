@@ -14,6 +14,9 @@ sync() { echo synced; }
 sleep() { :; }
 ps() { :; }
 busybox() { echo powered-off; }
+# The branch tests stop at the shared guard boundary. The guard's actual
+# non-returning/retry behavior is exercised in test_runtime_init_failure.py.
+runtime_poweroff() { busybox poweroff -f; }
 desktop_session_pid=123
 display_pid=
 seatd_pid=

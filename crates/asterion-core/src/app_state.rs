@@ -10,6 +10,22 @@ pub struct GraphicsSessionFailure {
 
 pub const GRAPHICS_FAILURE_PREFIX: &str = "ASTERION_GRAPHICS_SESSION_FAILED:";
 
+/// VMM-observed terminal guest failure, separate from renderer/game failures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestSessionFailure {
+    pub message: String,
+}
+
+pub const GUEST_FAILURE_PREFIX: &str = "ASTERION_GUEST_SESSION_FAILED:";
+
+impl GuestSessionFailure {
+    #[must_use]
+    pub fn from_log_line(line: &str) -> Option<Self> {
+        let failure: Self = serde_json::from_str(line.strip_prefix(GUEST_FAILURE_PREFIX)?).ok()?;
+        (!failure.message.trim().is_empty()).then_some(failure)
+    }
+}
+
 impl GraphicsSessionFailure {
     /// Decode a supported host failure, rejecting empty or unrelated stages.
     #[must_use]
