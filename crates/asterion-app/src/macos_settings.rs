@@ -2097,6 +2097,7 @@ impl AppDelegate {
             ),
             sel!(selectInput:),
         );
+        input.setAutoenablesItems(false);
         if let Some(item) = input.itemAtIndex(0) {
             item.setEnabled(false);
         }
@@ -2174,7 +2175,7 @@ impl AppDelegate {
             &graphics_form.choice(
                 &group,
                 0,
-                "Direct3D 8–11",
+                "Direct3D 11",
                 "API and process ABI checked at launch",
                 &stack_labels,
             ),
