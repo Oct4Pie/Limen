@@ -165,6 +165,8 @@ RUN sed 's/^Types: deb$/Types: deb-src/' /etc/apt/sources.list.d/debian.sources 
         libvulkan-dev=1.4.309.0-1 glslang-tools=15.1.0+1.4.309.0-1 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+ARG LIMEN_LABWC_CURSOR_DISABLE_FIX=0
+COPY wlroots-cursor-disable.patch /build/wlroots-cursor-disable.patch
 RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && curl -fL --retry 2 https://github.com/labwc/labwc/archive/refs/tags/0.9.8.tar.gz -o /build/labwc-0.9.8.tar.gz \
     && curl -fL --retry 2 https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.19.0/wlroots-0.19.0.tar.gz -o /build/wlroots-0.19.0.tar.gz \
@@ -175,6 +177,10 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && tar -xf /build/labwc-0.9.8.tar.gz -C /build \
     && mkdir -p /build/labwc-0.9.8/subprojects/wlroots \
     && tar -xf /build/wlroots-0.19.0.tar.gz -C /build/labwc-0.9.8/subprojects/wlroots --strip-components=1 \
+    && case "$LIMEN_LABWC_CURSOR_DISABLE_FIX" in \
+        0) ;; \
+        1) cd /build/labwc-0.9.8/subprojects/wlroots && patch -p1 < /build/wlroots-cursor-disable.patch ;; \
+        *) exit 2 ;; esac \
     && cd /build/labwc-0.9.8 \
     && meson setup build --prefix=/usr --wrap-mode=nodownload --force-fallback-for=wlroots \
         -Dxwayland=enabled -Dicon=disabled \
@@ -185,10 +191,13 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && DESTDIR=/out meson install --skip-subprojects -C build \
     && cp /build/labwc-0.9.8.tar.gz /build/wlroots-0.19.0.tar.gz \
         /out/usr/share/doc/labwc/limen-build/ \
+    && cp /build/wlroots-cursor-disable.patch /out/usr/share/doc/labwc/limen-build/ \
+    && printf 'cursor_disable_fix=%s\n' "$LIMEN_LABWC_CURSOR_DISABLE_FIX" \
+        > /out/usr/share/doc/labwc/limen-build/cursor-disable.lock \
     && dpkg-query -W > /out/usr/share/doc/labwc/limen-build/builder-packages.lock \
     && printf 'wlroots_renderers=%s\n' "$LIMEN_LABWC_RENDERERS" > /out/usr/share/doc/labwc/limen-build/renderers.lock \
     && cd /out/usr/share/doc/labwc/limen-build \
-    && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz > source.sha256
+    && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz wlroots-cursor-disable.patch > source.sha256
 
 FROM desktop-base AS user
 COPY --from=plank-build /out/usr/lib/aarch64-linux-gnu/libplank.so.1.0.0 /usr/lib/aarch64-linux-gnu/libplank.so.1.0.0
