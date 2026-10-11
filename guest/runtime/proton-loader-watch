@@ -20,13 +20,15 @@ class LoaderLockWait:
         self.waits = {}
         self.lock = None
         self.last_wait = None
+        self.interval = 60
 
     def feed(self, line):
         match = re.search(r'loader_section.*wait timed out in thread ([0-9a-fA-F]+), '
-                          r'blocked by ([0-9a-fA-F]+), retrying \(60 sec\)', line)
+                          r'blocked by ([0-9a-fA-F]+), retrying \((60|300) sec\)', line)
         if not match:
             return None
-        waiter, owner = (int(value, 16) for value in match.groups())
+        waiter, owner = (int(value, 16) for value in match.groups()[:2])
+        self.interval = int(match[3])
         if waiter == owner:
             return None
         key = (waiter, owner)
@@ -113,9 +115,9 @@ def supervise(command, prefix, log, wineserver='/opt/asterion/proton/files/bin-a
                 detector.last_wait = now
         lock = detector.lock
         if (ready and lock is not None and detector.waits.get(lock, 0) >= 2
-                and detector.last_wait is not None and now - detector.last_wait <= 65):
+                and detector.last_wait is not None and now - detector.last_wait <= detector.interval + 5):
             print('ASTERION_GAME_RECOVERY:closed game loader-lock owner '
-                  f'{lock[1]:04x}; waiter {lock[0]:04x}; two 60-second timeouts; '
+                  f'{lock[1]:04x}; waiter {lock[0]:04x}; two Wine timeouts; '
                   'no prefix windows for 120 seconds; '
                   'terminating this game prefix; normal_exit=false', file=sys.stderr, flush=True)
             env = dict(os.environ, WINEPREFIX=str(prefix / 'pfx'), WINEARCH='win64')

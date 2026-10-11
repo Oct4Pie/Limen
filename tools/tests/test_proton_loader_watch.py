@@ -52,6 +52,13 @@ class LoaderRecoveryTests(unittest.TestCase):
             self.assertIsNone(detector.feed(
                 f'loader_section wait timed out in thread 0024, blocked by {owner}, retrying (60 sec)'))
 
+    def test_worker_loader_lock_timeout(self):
+        detector = watch.LoaderLockWait()
+        wait = 'loader_section wait timed out in thread 0154, blocked by 0168, retrying (300 sec)'
+        self.assertIsNone(detector.feed(wait))
+        self.assertEqual(detector.feed(wait), (0x154, 0x168))
+        self.assertEqual(detector.interval, 300)
+
     def test_prefix_window_ownership_and_unknown_pid(self):
         from types import SimpleNamespace
         prefix = Path('/private/game')
