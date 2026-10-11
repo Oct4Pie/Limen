@@ -760,7 +760,12 @@ impl SettingsModel {
     ///
     /// Returns an error for an unavailable picker index.
     pub fn select_input(&mut self, index: usize) -> Result<()> {
-        self.preferences.vm.input = enabled_from_index(index, "input")?;
+        let enabled = enabled_from_index(index, "input")?;
+        anyhow::ensure!(
+            enabled,
+            "The desktop requires virtual input devices. Input Off is unavailable in this pre-release."
+        );
+        self.preferences.vm.input = enabled;
         Ok(())
     }
 
@@ -1332,6 +1337,21 @@ mod tests {
     }
 
     #[test]
+    fn desktop_input_off_is_rejected_without_changing_saved_preferences() {
+        let (mut model, root) = model();
+        model.switch_desktop_profile(3).unwrap();
+        model.save().unwrap();
+        let before = model.preferences().clone();
+        let error = model
+            .change_and_save(|model| model.select_input(0))
+            .unwrap_err();
+        assert!(error.to_string().contains("virtual input"));
+        assert_eq!(model.preferences(), &before);
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.preferences(), &before);
+    }
+
+    #[test]
     fn every_desktop_switch_saves_a_boot_compatible_selection() {
         for first in 1..=3 {
             for second in 1..=3 {
@@ -1420,17 +1440,32 @@ mod tests {
             model.switch_desktop_profile(desktop).unwrap();
             for combination in 0..count {
                 let mut remaining = combination;
-                for (size, select) in fields {
-                    select(&mut model, remaining % size).unwrap();
+                for (field, (size, select)) in fields.iter().enumerate() {
+                    if field == 8 && remaining % size == 0 {
+                        // Rejected UI value still gets schema round-trip coverage.
+                        assert!(select(&mut model, 0).is_err());
+                        model.preferences.vm.input = false;
+                    } else {
+                        select(&mut model, remaining % size).unwrap();
+                    }
                     remaining /= size;
                 }
                 model.preferences().validate().unwrap();
-                crate::vm_service::validate_desktop_stack(
+                let validation = crate::vm_service::validate_desktop_stack(
                     model.preferences(),
                     model.selected_graphics_stack().unwrap(),
                     &model.catalogue,
-                )
-                .unwrap();
+                );
+                if model.preferences.vm.input {
+                    validation.unwrap();
+                } else {
+                    assert!(
+                        validation
+                            .unwrap_err()
+                            .to_string()
+                            .contains("virtual input")
+                    );
+                }
                 let source = toml::to_string(model.preferences()).unwrap();
                 assert_eq!(
                     AppPreferences::from_toml(&source).unwrap(),
@@ -1712,7 +1747,6 @@ mod tests {
         model.cycle_vm_resources();
         model.toggle_networking();
         model.toggle_audio();
-        model.toggle_input();
         model.save().unwrap();
         assert_ne!(model.display_summary(), initial);
         assert!(model.graphics_summary().unwrap().contains('/'));
@@ -1722,7 +1756,7 @@ mod tests {
         assert_eq!(restored.display.refresh_hz, 120);
         assert_ne!(restored.vm.cpus, 4);
         assert!(!restored.vm.audio);
-        assert!(!restored.vm.input);
+        assert!(restored.vm.input);
     }
 
     #[test]

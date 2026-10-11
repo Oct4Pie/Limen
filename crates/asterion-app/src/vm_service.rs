@@ -610,6 +610,10 @@ pub(crate) fn validate_desktop_stack(
     catalogue: &GraphicsCatalogue,
 ) -> Result<bool> {
     anyhow::ensure!(
+        preferences.vm.input,
+        "The desktop requires virtual input devices. Turn Keyboard and mouse On in Settings before starting."
+    );
+    anyhow::ensure!(
         preferences.graphics.desktop != asterion_core::DesktopProfile::Unselected,
         "Choose an explicit desktop profile in Settings > Graphics to start this VM."
     );

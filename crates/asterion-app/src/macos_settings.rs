@@ -2092,11 +2092,14 @@ impl AppDelegate {
                 &group,
                 3,
                 "Keyboard and mouse",
-                "Click to capture · Control-Option to release",
+                "Input Off is unavailable: the desktop requires virtual input devices",
                 &SettingsModel::enabled_labels(),
             ),
             sel!(selectInput:),
         );
+        if let Some(item) = input.itemAtIndex(0) {
+            item.setEnabled(false);
+        }
         let clipboard = self.bind_settings_choice(
             &general.choice(
                 &group,
