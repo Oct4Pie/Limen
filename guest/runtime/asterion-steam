@@ -203,6 +203,16 @@ fi
 # ONLY the native ARM64 client; the upstream root steam.sh still contains
 # x86 client selection and is not the Limen entry point.
 restart_count=0
+# CEF's accelerated ANGLE/OpenGL view currently fails DMA-BUF export on
+# Zink/Venus/KK and presents a black login window. Keep Steam's UI usable
+# without changing persistent Steam preferences or game rendering. Explicit
+# GPU opt-in is for diagnosis until the external-image path is qualified.
+case "${ASTERION_STEAM_CEF_GPU:-0}" in
+    0) set -- "$@" -cef-disable-gpu -cef-disable-gpu-compositing
+       echo 'ASTERION_STEAM_CEF_MODE:software' >&2 ;;
+    1) echo 'ASTERION_STEAM_CEF_MODE:gpu-opt-in' >&2 ;;
+    *) echo 'ASTERION_STEAM_CEF_GPU_REJECTED:expected 0 or 1' >&2; exit 2 ;;
+esac
 while :; do
     client_type=$(file -b "$native_steam")
     case "$client_type" in
