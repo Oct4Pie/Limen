@@ -59,6 +59,57 @@ static void *buffer(VkPhysicalDevice physical, VkDevice device, VkBufferUsageFla
     return mapped;
 }
 
+typedef struct {
+    VkShaderModule shader;
+    VkDescriptorSetLayout set_layout;
+    VkPipelineLayout layout;
+    VkPipeline pipeline;
+    VkDescriptorPool pool;
+} ArgumentWriter;
+
+/* Arguments are written by a compute shader, then consumed without the CPU
+ * reading their contents. Keep its resources alive until queue completion. */
+static ArgumentWriter write_arguments(VkDevice device, VkCommandBuffer cmd,
+                                     VkBuffer arguments, const uint32_t configuration[3]) {
+    ArgumentWriter writer = {0};
+    VkShaderModuleCreateInfo shader = load_shader(getenv("ASTERION_XFB_ARGUMENT_WRITER"));
+    CHECK(vkCreateShaderModule(device, &shader, NULL, &writer.shader));
+    free((void *)shader.pCode);
+    VkDescriptorSetLayoutBinding binding = { .binding = 0,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT };
+    VkDescriptorSetLayoutCreateInfo set = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 1, .pBindings = &binding };
+    CHECK(vkCreateDescriptorSetLayout(device, &set, NULL, &writer.set_layout));
+    VkPushConstantRange range = { .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .size = 12 };
+    VkPipelineLayoutCreateInfo layout = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1, .pSetLayouts = &writer.set_layout,
+        .pushConstantRangeCount = 1, .pPushConstantRanges = &range };
+    CHECK(vkCreatePipelineLayout(device, &layout, NULL, &writer.layout));
+    VkComputePipelineCreateInfo pipeline = { .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .layout = writer.layout, .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = writer.shader, .pName = "main" } };
+    CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline, NULL, &writer.pipeline));
+    VkDescriptorPoolSize pool_size = { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1 };
+    VkDescriptorPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &pool_size };
+    CHECK(vkCreateDescriptorPool(device, &pool, NULL, &writer.pool));
+    VkDescriptorSetAllocateInfo allocate = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = writer.pool, .descriptorSetCount = 1, .pSetLayouts = &writer.set_layout };
+    VkDescriptorSet descriptor;
+    CHECK(vkAllocateDescriptorSets(device, &allocate, &descriptor));
+    VkDescriptorBufferInfo info = { .buffer = arguments, .range = VK_WHOLE_SIZE };
+    VkWriteDescriptorSet update = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = descriptor, .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &info };
+    vkUpdateDescriptorSets(device, 1, &update, 0, NULL);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, writer.pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, writer.layout, 0, 1, &descriptor, 0, NULL);
+    vkCmdPushConstants(cmd, writer.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 12, configuration);
+    vkCmdDispatch(cmd, 1, 1, 1);
+    return writer;
+}
+
 int main(int argc, char **argv) {
     if (argc < 4 || argc > 19) return 2;
     int four_buffers = 0;
@@ -74,6 +125,7 @@ int main(int argc, char **argv) {
     int capacity = 0;
     int indirect_byte_count = 0;
     int geometry_indirect = 0, geometry_indexed_indirect = 0;
+    int geometry_indirect_count = 0, indirect_large = 0;
     int dynamic_stride = 0;
     int variable_emission = 0, whole_primitive = 0, vertex_only = 0;
     int first_vertex = 0, indexed_reuse = 0, instances = 0, input_fan = 0, input_strip = 0;
@@ -114,6 +166,14 @@ int main(int argc, char **argv) {
             whole_primitive = 1; capacity = 1; counter = 1;
         }
         else if (!strcmp(argv[argument], "--geometry-indirect")) geometry_indirect = 1;
+        else if (!strcmp(argv[argument], "--geometry-indirect-count")) {
+            geometry_indirect = 1;
+            geometry_indirect_count = 1;
+        }
+        else if (!strcmp(argv[argument], "--indirect-large")) {
+            geometry_indirect = 1;
+            indirect_large = 1;
+        }
         else if (!strcmp(argv[argument], "--geometry-indexed-indirect")) {
             geometry_indirect = 1;
             geometry_indexed_indirect = 1;
@@ -156,6 +216,11 @@ int main(int argc, char **argv) {
     VkPhysicalDeviceFeatures2 features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
         .pNext = &v12 };
     vkGetPhysicalDeviceFeatures2(physical, &features);
+    if (geometry_indirect_count && !v12.drawIndirectCount) {
+        fprintf(stderr, "NOT_SUPPORTED: drawIndirectCount is false; do not invoke the empty fork entry point\n");
+        vkDestroyInstance(instance, NULL);
+        return 2;
+    }
     if (!features.features.geometryShader || !xfb.transformFeedback || !maintenance5.maintenance5) return 2;
     if (dynamic_stride && !extended_dynamic.extendedDynamicState) return 2;
     VkPhysicalDeviceTransformFeedbackPropertiesEXT xfb_properties = {
@@ -431,6 +496,7 @@ int main(int argc, char **argv) {
         memset(dst, 0xcd, 4096);
         VkBuffer argument_buffer = VK_NULL_HANDLE, index_buffer = VK_NULL_HANDLE;
         VkDeviceMemory argument_memory = VK_NULL_HANDLE, index_memory = VK_NULL_HANDLE;
+        ArgumentWriter argument_writer = {0};
         if (indexed_reuse) {
             uint32_t *indices = buffer(physical, device, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                 &index_buffer, &index_memory);
@@ -438,7 +504,8 @@ int main(int argc, char **argv) {
         }
         if (geometry_indirect) {
             buffer(physical, device, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                VK_BUFFER_USAGE_TRANSFER_DST_BIT, &argument_buffer, &argument_memory);
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                &argument_buffer, &argument_memory);
             /* Leave five wrong vertices before the real input: firstVertex or
              * signed baseVertex must actually reach the vertex shader. */
             memmove(src + 30, src, sizeof(expected));
@@ -471,19 +538,32 @@ int main(int argc, char **argv) {
         if (geometry_indirect) {
             /* Two padded records, empty then real. Update is executed on the
              * GPU; CPU contents of argument_memory deliberately stay unused. */
-            uint32_t arguments[16] = {0};
+            uint32_t arguments[24] = {0};
             arguments[8] = 3; arguments[9] = 1;
+            if (indirect_large) arguments[8] = 128;
             arguments[10] = geometry_indexed_indirect ? 2 : 5;
             arguments[11] = geometry_indexed_indirect ? (uint32_t)-2 : 3;
             if (geometry_indexed_indirect) arguments[12] = 3;
-            vkCmdUpdateBuffer(cmd, argument_buffer, 16, sizeof(arguments), arguments);
+            if (geometry_indirect_count) memcpy(arguments + 16, arguments + 8, 8 * sizeof(uint32_t));
+            if (geometry_indirect_count && !getenv("ASTERION_XFB_ARGUMENT_WRITER")) {
+                /* The third padded record is excluded by the GPU-written count.
+                 * A driver that ignores the count would append extra output. */
+                const uint32_t count_value = 2;
+                vkCmdUpdateBuffer(cmd, argument_buffer, 128, sizeof(count_value), &count_value);
+            }
+            int compute_written = getenv("ASTERION_XFB_ARGUMENT_WRITER") != NULL;
+            if (compute_written) {
+                const uint32_t configuration[] = {
+                    (uint32_t)geometry_indexed_indirect, (uint32_t)geometry_indirect_count, (uint32_t)indirect_large };
+                argument_writer = write_arguments(device, cmd, argument_buffer, configuration);
+            } else vkCmdUpdateBuffer(cmd, argument_buffer, 16, sizeof(arguments), arguments);
             VkBufferMemoryBarrier ready = { .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-                .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .srcAccessMask = compute_written ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT,
                 .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .buffer = argument_buffer, .offset = 0, .size = VK_WHOLE_SIZE };
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            vkCmdPipelineBarrier(cmd, compute_written ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 0, NULL, 1, &ready, 0, NULL);
         }
         VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -534,7 +614,17 @@ int main(int argc, char **argv) {
             counter ? all_counter_offsets + counter_slot_one : NULL);
         if (geometry_indexed_indirect) {
             vkCmdBindIndexBuffer(cmd, index_buffer, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexedIndirect(cmd, argument_buffer, 16, 2, 32);
+            if (geometry_indirect_count) {
+                PFN_vkCmdDrawIndexedIndirectCount draw_count = (PFN_vkCmdDrawIndexedIndirectCount)
+                    vkGetDeviceProcAddr(device, "vkCmdDrawIndexedIndirectCount");
+                if (!draw_count) return 2;
+                draw_count(cmd, argument_buffer, 16, argument_buffer, 128, 3, 32);
+            } else vkCmdDrawIndexedIndirect(cmd, argument_buffer, 16, 2, 32);
+        } else if (geometry_indirect_count) {
+            PFN_vkCmdDrawIndirectCount draw_count = (PFN_vkCmdDrawIndirectCount)
+                vkGetDeviceProcAddr(device, "vkCmdDrawIndirectCount");
+            if (!draw_count) return 2;
+            draw_count(cmd, argument_buffer, 16, argument_buffer, 128, 3, 32);
         } else if (geometry_indirect) {
             vkCmdDrawIndirect(cmd, argument_buffer, 16, 2, 32);
         } else {
@@ -690,6 +780,13 @@ int main(int argc, char **argv) {
                 : counter ? "point transform-feedback counter resume passed" : "point transform-feedback primitive order passed"));
         vkDestroyCommandPool(device, pool, NULL);
         if (geometry_indirect) {
+            if (argument_writer.pipeline) {
+                vkDestroyPipeline(device, argument_writer.pipeline, NULL);
+                vkDestroyPipelineLayout(device, argument_writer.layout, NULL);
+                vkDestroyDescriptorPool(device, argument_writer.pool, NULL);
+                vkDestroyDescriptorSetLayout(device, argument_writer.set_layout, NULL);
+                vkDestroyShaderModule(device, argument_writer.shader, NULL);
+            }
             vkDestroyBuffer(device, argument_buffer, NULL);
             vkFreeMemory(device, argument_memory, NULL);
         }

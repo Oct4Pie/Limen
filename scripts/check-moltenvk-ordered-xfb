@@ -8,6 +8,8 @@ import subprocess
 
 p = argparse.ArgumentParser()
 p.add_argument("--probe-unadvertised", action="store_true")
+p.add_argument("--indirect-research", action="store_true",
+    help="Exercise the unqualified GPU indirect path, including variable capture and nested outputs")
 a = p.parse_args()
 root = Path(__file__).resolve().parent.parent
 driver = Path(os.environ["ASTERION_MOLTENVK_RUNTIME_DIR"]).resolve()
@@ -28,8 +30,10 @@ shaders = {
     "triangle-one": ("geometry_xfb_triangle.geom", []),
     "variable": ("geometry_xfb_variable.geom", []),
     "block": ("geometry_xfb_block.geom", []),
+    "nested": ("geometry_xfb_nested.geom", []),
     "strip": ("geometry_xfb_strip.geom", []),
     "count": ("xfb_indirect_count.vert", []),
+    "argument-writer": ("xfb_argument_writer.comp", []),
 }
 for name, (file, options) in shaders.items():
     subprocess.run(["glslangValidator", "-V", *options,
@@ -48,6 +52,20 @@ cases = [
     ("variable-emission", "vertex", "variable", ["--variable-emission"]),
     ("whole-primitive", "vertex", "triangle-one", ["--triangles", "--whole-primitive"]),
 ]
+if a.indirect_research:
+    cases = [
+        ("indirect-variable", "vertex", "variable", ["--variable-emission", "--geometry-indirect"]),
+        ("indexed-indirect-variable", "vertex", "variable", ["--variable-emission", "--geometry-indexed-indirect"]),
+        ("indirect-strip", "vertex", "strip", ["--output-strip", "--geometry-indirect"]),
+        ("indexed-indirect-strip", "vertex", "strip", ["--output-strip", "--geometry-indexed-indirect"]),
+        ("indirect-vertex", "vertex-four", "point", ["--vertex-only", "--geometry-indirect"]),
+        ("indexed-indirect-vertex", "vertex-four", "point", ["--vertex-only", "--geometry-indexed-indirect"]),
+        ("indirect-nested", "vertex", "nested", ["--geometry-indirect"]),
+        ("direct-nested", "vertex", "nested", []),
+        ("indirect-count", "vertex", "variable", ["--variable-emission", "--geometry-indirect-count"]),
+        ("indexed-indirect-count", "vertex", "variable", ["--variable-emission", "--geometry-indirect-count", "--geometry-indexed-indirect"]),
+        ("indirect-capacity", "vertex", "variable", ["--variable-emission", "--indirect-large", "--capacity"]),
+    ]
 results = []
 for argument_buffers in ("0", "1"):
     for name, vertex, geometry, flags in cases:
@@ -60,9 +78,11 @@ for argument_buffers in ("0", "1"):
         manifest.write_text(json.dumps({"file_format_version": "1.0.0", "ICD": {
             "library_path": str(driver / "libMoltenVK.dylib"), "api_version": "1.2.0"}}))
         env["VK_DRIVER_FILES"] = str(manifest)
+        if a.indirect_research:
+            env["ASTERION_XFB_ARGUMENT_WRITER"] = str(out / "argument-writer.spv")
         argv = [str(fixture), str(out / (vertex + ".spv")),
             str(out / (geometry + ".spv")), str(out / "count.spv"), "--draw", "--geometry-only"]
-        if name not in ("variable-emission", "whole-primitive"):
+        if "--variable-emission" not in flags and "--whole-primitive" not in flags:
             argv += ["--four-buffers"]
             if a.probe_unadvertised:
                 argv += ["--probe-unadvertised"]
@@ -73,7 +93,7 @@ for argument_buffers in ("0", "1"):
             if line.startswith("dyld[") and "libMoltenVK.dylib" in line]
         assert loaded and all(str(driver / "libMoltenVK.dylib") in line for line in loaded), loaded
         results.append({"case": name, "argument_buffers": int(argument_buffers), "exit": run.returncode,
-            "probe_unadvertised": a.probe_unadvertised and name not in ("variable-emission", "whole-primitive")})
+            "probe_unadvertised": a.probe_unadvertised and "--variable-emission" not in flags and "--whole-primitive" not in flags})
         print(name, "argument buffers", argument_buffers, "exit", run.returncode, flush=True)
 (out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
 raise SystemExit(any(r["exit"] for r in results))
