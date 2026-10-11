@@ -58,6 +58,17 @@ else
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_common.c | LC_ALL=C sort)
 fi
 patches="$patches $tls_patch"
+pipeline_patch="$project_dir/patches/mesa/0013-venus-pipeline-creation-errors.patch"
+case "${ASTERION_VENUS_SYNC_PIPELINES:-0}" in
+    0) ;;
+    1)
+        test "$(shasum -a 256 "$pipeline_patch" | awk '{print $1}')" = \
+            18a0e731adeda961f94d10df13772adcf5dad94046b1afa478d7602636c8d777 || exit 1
+        patches="$patches $pipeline_patch"
+        expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_pipeline.c | LC_ALL=C sort)
+        ;;
+    *) echo 'ASTERION_VENUS_SYNC_PIPELINES must be 0 or 1' >&2; exit 2 ;;
+esac
 desktop_wsi=${ASTERION_VENUS_DESKTOP_WSI:-0}
 case "$desktop_wsi" in
     0) ;;

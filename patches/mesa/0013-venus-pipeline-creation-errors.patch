@@ -1,0 +1,37 @@
+Venus: wait for graphics/compute pipeline creation results. Existing synchronous
+handling retains partial successes and destroys failed guest handles. Use it
+also on the primary ring so host shader compile failure cannot become a dangling
+guest handle. Ray tracing deferred-operation policy is unchanged; not qualified
+here. Local correctness fix; pipeline-creation cost requalification remains
+quiet.
+
+--- a/src/virtio/vulkan/vn_pipeline.c
++++ b/src/virtio/vulkan/vn_pipeline.c
+@@ -1677,9 +1677,12 @@
+ {
+    struct vn_device *dev = vn_device_from_handle(device);
+    const VkAllocationCallbacks *alloc =
+       pAllocator ? pAllocator : &dev->base.vk.alloc;
+-   bool want_sync = false;
++   /* Host compilation can fail even for valid Vulkan input. Async creation
++    * would return a guest handle before knowing whether the host created it.
++    */
++   bool want_sync = true;
+    VkResult result;
+ 
+    /* silence -Wmaybe-uninitialized false alarm on release build with gcc */
+    if (!createInfoCount)
+@@ -1770,9 +1773,12 @@
+ {
+    struct vn_device *dev = vn_device_from_handle(device);
+    const VkAllocationCallbacks *alloc =
+       pAllocator ? pAllocator : &dev->base.vk.alloc;
+-   bool want_sync = false;
++   /* Host compilation can fail even for valid Vulkan input. Async creation
++    * would return a guest handle before knowing whether the host created it.
++    */
++   bool want_sync = true;
+    VkResult result;
+ 
+    memset(pPipelines, 0, sizeof(*pPipelines) * createInfoCount);
+ 
