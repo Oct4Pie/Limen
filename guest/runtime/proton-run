@@ -69,6 +69,17 @@ export ASTERION_GRAPHICS_PROFILE="$profile"
 export ASTERION_VULKAN_LANE="${ASTERION_VULKAN_LANE:-moltenvk}"
 export ASTERION_VULKAN_LANE_QUALIFIED="${ASTERION_VULKAN_LANE_QUALIFIED:-0}"
 . /usr/local/lib/asterion/graphics-profile-env
+# Heaven.exe does not match Mesa's lowercase, case-sensitive drirc entry.
+# Select the existing upstream application profile, rather than relaxing GLSL
+# validation for every game. Preserve an explicit diagnostic/user override.
+case "$profile:$(basename "$program")" in
+    wined3d-zink-*:Heaven.exe|wined3d-zink-*:heaven.exe)
+        if test -z "${MESA_DRICONF_EXECUTABLE_OVERRIDE:-}"; then
+            export MESA_DRICONF_EXECUTABLE_OVERRIDE=heaven.exe
+            echo 'ASTERION_MESA_APPLICATION_PROFILE:heaven.exe' >&2
+        fi
+        ;;
+esac
 mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CACHE_HOME"
 
 python3 "$proton/proton" prepareprefix

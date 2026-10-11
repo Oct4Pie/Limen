@@ -9,6 +9,42 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DesktopGameProfileTests(unittest.TestCase):
+    def test_heaven_uses_upstream_driconf_profile_only_on_zink(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            proton = root / 'proton'
+            proton.mkdir()
+            (proton / 'proton').write_text(
+                'import os,sys\n'
+                'if sys.argv[1] == "runinprefix":\n'
+                ' print(os.environ.get("MESA_DRICONF_EXECUTABLE_OVERRIDE", "unset"))\n')
+            profile = root / 'profile'
+            profile.write_text('asterion_install_dxmt_prefix() { :; }\n')
+            helper = root / 'proton-run'
+            helper.write_text((ROOT / 'guest/runtime/proton-run').read_text()
+                .replace('/opt/asterion/proton', str(proton))
+                .replace('/usr/local/lib/asterion/graphics-profile-env', str(profile)))
+            for name, stack, override, expected in [
+                ('Heaven.exe', 'wined3d-zink-kosmickrisp', None, 'heaven.exe'),
+                ('heaven.exe', 'wined3d-zink-moltenvk', None, 'heaven.exe'),
+                ('other.exe', 'wined3d-zink-kosmickrisp', None, 'unset'),
+                ('Heaven.exe', 'wined3d-gl', None, 'unset'),
+                ('Heaven.exe', 'wined3d-zink-kosmickrisp', 'diagnostic', 'diagnostic'),
+            ]:
+                with self.subTest(name=name, stack=stack, override=override):
+                    program = root / name
+                    program.touch()
+                    env = {'PATH': os.environ['PATH'], 'HOME': temporary,
+                           'ASTERION_GAME_API': 'opengl', 'ASTERION_API_OPENGL_PROFILE': stack,
+                           'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
+                           'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam')}
+                    if override is not None:
+                        env['MESA_DRICONF_EXECUTABLE_OVERRIDE'] = override
+                    result = subprocess.run(['sh', str(helper), str(program)],
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), expected)
+
     def test_app_zink_desktop_rejects_a_game_only_guest_component(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
