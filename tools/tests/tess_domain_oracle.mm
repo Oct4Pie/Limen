@@ -10,6 +10,18 @@ struct DomainPoint { uint32_t u,v; };
 static void require(bool condition,const char* message) {
  if(!condition){fprintf(stderr,"%s\n",message);exit(2);}
 }
+// XFB without provoking-vertex preservation permits cyclic rotation, not
+// reflection. Cross-pipeline tessellation invariance is a separate exact-corner
+// requirement: callers must not use this relaxed comparison for that check.
+static bool sameTriangleCorners(const float* reference,const float* observed,bool exact) {
+ for(int rotation=0;rotation<(exact?1:3);++rotation) {
+  bool same=true;
+  for(int vertex=0;vertex<3;++vertex)for(int component=0;component<2;++component)
+   same=same && fabs(reference[vertex*2+component]-observed[((vertex+rotation)%3)*2+component])<.001f;
+  if(same)return true;
+ }
+ return false;
+}
 static id<MTLComputePipelineState> compute(id<MTLDevice> d,id<MTLLibrary> l,NSString* n) {
  NSError* e=nil;auto p=[d newComputePipelineStateWithFunction:[l newFunctionWithName:n] error:&e];
  require(p!=nil,e.description.UTF8String);return p;
@@ -18,6 +30,21 @@ int main(int argc,const char** argv) { @autoreleasepool {
  if(argc!=2 && argc!=3)return 2;
  bool geometryOnly=argc==3 && !strcmp(argv[2],"--geometry-only");
  if(argc==3 && !geometryOnly)return 2;
+ // All six permutations distinguish cyclic winding, provoking-vertex
+ // preservation and different coordinates. These are oracle controls, not
+ // driver capture tests (Vulkan vertexpostproc / CTS comparePrimitives).
+ uint32_t contractControls=0;
+ float reference[6]={0,0,1,0,0,1};
+ int permutation[3]={0,1,2};
+ do {
+  float observed[6];
+  for(int v=0;v<3;++v)for(int k=0;k<2;++k)observed[v*2+k]=reference[permutation[v]*2+k];
+  bool cyclic=(permutation[1]==(permutation[0]+1)%3 && permutation[2]==(permutation[0]+2)%3);
+  require(sameTriangleCorners(reference,observed,false)==cyclic,"XFB winding comparison accepted reflection or rejected rotation");++contractControls;
+  require(sameTriangleCorners(reference,observed,true)==(permutation[0]==0 && permutation[1]==1),"exact/provoking comparison allowed rotation");++contractControls;
+  observed[0]+=0.1f;
+  require(!sameTriangleCorners(reference,observed,false),"XFB winding comparison ignored coordinate change");++contractControls;
+ } while(std::next_permutation(permutation,permutation+3));
  auto device=MTLCreateSystemDefaultDevice();NSError* error=nil;
  auto library=[device newLibraryWithURL:[NSURL fileURLWithPath:@(argv[1])] error:&error];require(library!=nil,error.description.UTF8String);
  auto queue=[device newCommandQueue];
@@ -106,19 +133,12 @@ int main(int argc,const char** argv) { @autoreleasepool {
    coverage+=(bool(nc[i+3])!=bool(mc[i+3]));if(!nc[i+3] || !mc[i+3])continue;
    float nativeCorners[6]={n[i],n[i+1],n[i+2],n[i+3],nc[i],nc[i+1]};
    float meshCorners[6]={m[i],m[i+1],m[i+2],m[i+3],mc[i],mc[i+1]};
-   bool same=true;for(int k=0;k<6;++k)same=same && fabs(nativeCorners[k]-meshCorners[k])<.001f;
-   order+=!same;
+   order+=!sameTriangleCorners(nativeCorners,meshCorners,true);
    bool sameSet=true;for(int k=0;k<3;++k) {bool found=false;for(int j=0;j<3;++j)
      found=found || (fabs(nativeCorners[k*2]-meshCorners[j*2])<.001f && fabs(nativeCorners[k*2+1]-meshCorners[j*2+1])<.001f);
     sameSet=sameSet && found;}
    connectivity+=!sameSet;
-   bool sameWinding=false;
-   for(int rotation=0;rotation<3;++rotation) {
-    bool rotated=true;for(int k=0;k<3;++k)for(int component=0;component<2;++component)
-     rotated=rotated && fabs(nativeCorners[k*2+component]-meshCorners[((k+rotation)%3)*2+component])<.001f;
-    sameWinding=sameWinding || rotated;
-   }
-   winding+=!sameWinding;
+   winding+=!sameTriangleCorners(nativeCorners,meshCorners,false);
   }
   bool geometryOK=coordsOK && !coverage && !connectivity && !winding && diagnosticInvariant;
   geometryPassed+=geometryOK;
@@ -168,6 +188,6 @@ int main(int argc,const char** argv) { @autoreleasepool {
  require(status[0]==1 && status[4]==0 && *reinterpret_cast<uint32_t*>(buffers[5].contents)==0,"scratch exhaustion did not stop generation");
  for(unsigned bufferIndex:{2u,3u}) {auto words=reinterpret_cast<uint32_t*>(buffers[bufferIndex].contents);
   for(size_t i=0;i<buffers[bufferIndex].length/4;++i)require(words[i]==0,"exhaustion wrote partial domain data");}
- printf("RESULT cornerOrderPass=%u cornerOrderFail=%u geometryPass=%u total=%u GPUControls=%u exhaustion=PASS\n",passed,failed,geometryPassed,passed+failed,controls);
+ printf("RESULT cornerOrderPass=%u cornerOrderFail=%u geometryPass=%u total=%u GPUControls=%u windingContractControls=%u exhaustion=PASS\n",passed,failed,geometryPassed,passed+failed,controls,contractControls);
  return geometryOnly ? geometryPassed!=passed+failed : failed!=0;
 } }

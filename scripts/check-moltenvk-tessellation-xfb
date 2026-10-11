@@ -11,6 +11,7 @@ p=argparse.ArgumentParser()
 p.add_argument('output',type=Path)
 p.add_argument('--basic',action='store_true')
 p.add_argument('--expect-rejection',action='store_true',help='Check the explicit unsupported error, never count it as capture support')
+p.add_argument('--expect-tess-gs-rejection',action='store_true',help='Require non-XFB TES+GS to fail visibly instead of silently skipping GS')
 a=p.parse_args();out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
 root=Path(__file__).resolve().parent.parent
 driver=Path(os.environ['ASTERION_MOLTENVK_RUNTIME_DIR']).resolve()
@@ -59,6 +60,15 @@ for domain in ['triangles','quads']:
  loaded=[s for s in text.splitlines() if s.startswith('dyld[') and 'libMoltenVK.dylib' in s]
  assert loaded and all(str(driver/'libMoltenVK.dylib') in s for s in loaded),loaded
  controls.append({'case':name,'exit':run.returncode,'pass':run.returncode==0})
+ name=domain+'-no-xfb-gs-control'
+ plain_geometry=compile_shader('xfb_tessellation.geom',name+'-gs',['-DNO_XFB=1'])
+ with (out/(name+'.log')).open('w') as log:
+  run=subprocess.run([str(out/'probe'),str(vertex),str(tes),str(plain_geometry),f'--tess-control={tcs}',f'--tess-domain={1 if domain=="triangles" else 2}','--tess-gs','--tess-compile-only'],env=env,stdout=log,stderr=subprocess.STDOUT,timeout=120)
+ text=Path(log.name).read_text()
+ loaded=[s for s in text.splitlines() if s.startswith('dyld[') and 'libMoltenVK.dylib' in s]
+ assert loaded and all(str(driver/'libMoltenVK.dylib') in s for s in loaded),loaded
+ rejected=run.returncode!=0 and 'Tessellation followed by geometry requires the unimplemented domain/TES adapter' in text and 'VkResult -8' in text
+ controls.append({'case':name,'exit':run.returncode,'visible_rejection':rejected,'pass':rejected if a.expect_tess_gs_rejection else run.returncode==0})
 (out/'controls.json').write_text(json.dumps(controls,indent=2)+'\n')
 (out/'results.json').write_text(json.dumps(results,indent=2)+'\n')
 raise SystemExit(not all(x['pass'] for x in results+controls))

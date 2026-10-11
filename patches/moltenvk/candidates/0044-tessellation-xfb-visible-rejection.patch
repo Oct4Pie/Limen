@@ -6,6 +6,10 @@ TES-only emits invalid MSL. Fail the selected XFB entry point explicitly
 instead. No generated MSL or shader archive layout changes; schema stays
 4c4d0013.
 
+Reject that unsupported pipeline visibly too; a successful pipeline must not
+silently skip the geometry stage. Rechecked MoltenVK #2820/#1943, SPIRV-Cross
+#2200 and KK !44928 discussion.
+
 ---
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
@@ -39,7 +43,7 @@ diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPU
  MVKGraphicsPipeline::MVKGraphicsPipeline(MVKDevice* device,
  										 MVKPipelineCache* pipelineCache,
  										 MVKPipeline* parent,
-@@ -1018,6 +1040,12 @@
+@@ -1018,6 +1040,18 @@
  	std::string reflectErrorLog;
  	if (pTessCtlSS && pTessEvalSS) {
  		_isTessellationPipeline = true;
@@ -49,6 +53,12 @@ diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPU
 +                "Ordered tessellation XFB requires the unimplemented domain/TES adapter; capture is not discarded or reordered."));
 +            return;
 +        }
++        if (pGeometrySS) {
++            setConfigurationResult(reportError(VK_ERROR_FEATURE_NOT_PRESENT,
++                "Tessellation followed by geometry requires the unimplemented domain/TES adapter; the geometry stage is not silently skipped."));
++            return;
++        }
++
  
  		if (!getTessReflectionData(_tessCtlModule->getSPIRV(), pTessCtlSS->pName, _tessEvalModule->getSPIRV(), pTessEvalSS->pName, reflectData, reflectErrorLog) ) {
  			setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "Failed to reflect tessellation shaders: %s", reflectErrorLog.c_str()));
