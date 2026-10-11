@@ -34,6 +34,7 @@ pub struct SettingsModel {
     catalogue: GraphicsCatalogue,
     preferences: AppPreferences,
     capabilities: Option<asterion_core::RuntimeCapabilities>,
+    prerelease: Option<serde_json::Value>,
 }
 
 impl SettingsModel {
@@ -55,6 +56,9 @@ impl SettingsModel {
             .iter()
             .filter(|stack| {
                 stack.launchable
+                    && self.prerelease.as_ref().is_none_or(|policy| {
+                        policy["api_stacks"][api_key(api)].as_str() == Some(stack.id.as_str())
+                    })
                     && stack.requirements.api_families.contains(&api)
                     && self.capabilities.as_ref().is_some_and(|capabilities| {
                         self.catalogue
@@ -71,6 +75,13 @@ impl SettingsModel {
         &self,
         api: asterion_core::GraphicsApiFamily,
     ) -> Option<&'static str> {
+        if self
+            .prerelease
+            .as_ref()
+            .is_some_and(|policy| policy["api_stacks"][api_key(api)].is_null())
+        {
+            return Some("Unavailable in this release: this API has no qualified game path");
+        }
         (self.preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl
             && api == asterion_core::GraphicsApiFamily::D3d11)
             .then_some("Unavailable on CGL: WineD3D cannot provide feature level 10.0")
@@ -200,6 +211,7 @@ impl SettingsModel {
             "sharing": {"access": Self::shared_folder_access_labels(), "maximum_folders": 8},
             "no_separate_ui_picker": ["host driver lane", "objective", "D3D9", "D3D10"],
             "qualified": false
+            ,"prerelease_policy": self.prerelease
         }))
     }
 
@@ -351,13 +363,34 @@ impl SettingsModel {
             )
         })?;
         let catalogue = GraphicsCatalogue::from_toml(&catalogue_source)?;
-        let preferences = store.load_app()?;
+        let policy_path = catalogue_path.with_file_name("prerelease-settings.json");
+        let prerelease = if policy_path.is_file() {
+            Some(serde_json::from_slice::<serde_json::Value>(
+                &std::fs::read(policy_path)?,
+            )?)
+        } else {
+            None
+        };
+        let mut preferences = store.load_app()?;
+        if !store.app_preferences_path().exists() && prerelease.is_some() {
+            preferences.graphics.desktop = asterion_core::DesktopProfile::ZinkVenusKosmickrisp;
+            preferences.graphics.api_stacks.insert(
+                asterion_core::GraphicsApiFamily::D3d11,
+                "dxvk-kosmickrisp".into(),
+            );
+            preferences.graphics.api_stacks.insert(
+                asterion_core::GraphicsApiFamily::OpenGl,
+                "wined3d-zink-kosmickrisp".into(),
+            );
+            store.save_app(&preferences)?;
+        }
         resolve_graphics_preferences(&catalogue, &preferences, None)?;
         Ok(Self {
             store,
             catalogue,
             preferences,
             capabilities: None,
+            prerelease,
         })
     }
 
@@ -1180,6 +1213,7 @@ impl SettingsModel {
     /// Returns an error for invalid settings, catalogue mismatch, or a failed
     /// atomic preference write.
     pub fn save(&self) -> Result<()> {
+        self.validate_prerelease_choices()?;
         self.preferences.validate()?;
         resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
         if self.preferences.graphics.desktop != asterion_core::DesktopProfile::Unselected {
@@ -1196,6 +1230,99 @@ impl SettingsModel {
         )?;
         self.store.save_app(&self.preferences)?;
         Ok(())
+    }
+
+    /// Bundled rc policy restricts choices before saving, without changing the
+    /// developer catalogue. The same reasons drive disabled native menu items.
+    #[must_use]
+    pub fn choice_unavailable_reason(&self, group: &str, index: usize) -> Option<&str> {
+        let policy = self.prerelease.as_ref()?;
+        let entry = &policy["pickers"][group];
+        if entry.is_null()
+            || entry["indices"]
+                .as_array()?
+                .iter()
+                .any(|value| value.as_u64() == u64::try_from(index).ok())
+        {
+            return None;
+        }
+        entry["reason"].as_str()
+    }
+
+    fn validate_prerelease_choices(&self) -> Result<()> {
+        let Some(policy) = &self.prerelease else {
+            return Ok(());
+        };
+        if let Some(reason) = self.sharing_unavailable_reason() {
+            anyhow::ensure!(self.preferences.vm.shared_folders.is_empty(), "{reason}");
+        }
+        for (group, index) in self.selected_picker_indices() {
+            if let Some(reason) = self.choice_unavailable_reason(group, index) {
+                bail!("{group}: {reason}");
+            }
+        }
+        for api in [
+            asterion_core::GraphicsApiFamily::D3d11,
+            asterion_core::GraphicsApiFamily::OpenGl,
+            asterion_core::GraphicsApiFamily::Vulkan,
+            asterion_core::GraphicsApiFamily::D3d12,
+        ] {
+            anyhow::ensure!(
+                self.preferences.graphics.stack_for_api(api)
+                    == policy["api_stacks"][api_key(api)].as_str(),
+                "{}: requires its qualified API selection",
+                api_key(api)
+            );
+        }
+        anyhow::ensure!(
+            self.preferences
+                .graphics
+                .api_stacks
+                .keys()
+                .all(|api| policy["api_stacks"][api_key(*api)].is_string()),
+            "This API has no qualified path"
+        );
+        for option in self.graphics_option_settings()? {
+            if let Some(reason) = self.choice_unavailable_reason(&option.id, option.selected_index)
+            {
+                bail!("{}: {reason}", option.id);
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn sharing_unavailable_reason(&self) -> Option<&str> {
+        self.prerelease.as_ref()?["sharing_disabled_reason"].as_str()
+    }
+
+    fn selected_picker_indices(&self) -> [(&str, usize); 13] {
+        [
+            ("desktop", self.selected_desktop_index()),
+            ("resolution", self.selected_resolution_index()),
+            ("retina", self.selected_retina_scale_index()),
+            ("fullscreen", self.selected_fullscreen_index()),
+            ("resize", self.selected_resize_policy_index()),
+            ("refresh", self.selected_refresh_target_index()),
+            ("resources", self.selected_vm_resource_index()),
+            ("network", self.selected_networking_index()),
+            ("audio", self.selected_audio_index()),
+            ("input", self.selected_input_index()),
+            ("clipboard", self.selected_clipboard_index()),
+            ("fex", self.selected_fex_cache_policy_index()),
+            ("game_logs", self.selected_game_logs_index()),
+        ]
+    }
+}
+
+fn api_key(api: asterion_core::GraphicsApiFamily) -> &'static str {
+    use asterion_core::GraphicsApiFamily;
+    match api {
+        GraphicsApiFamily::D3d11 => "d3d11",
+        GraphicsApiFamily::OpenGl => "open-gl",
+        GraphicsApiFamily::Vulkan => "vulkan",
+        GraphicsApiFamily::D3d12 => "d3d12",
+        _ => "unsupported",
     }
 }
 
@@ -1313,6 +1440,72 @@ mod tests {
         let root = directory.keep();
         let model = SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
         (model, root)
+    }
+
+    #[test]
+    fn rc2_policy_rejects_unqualified_settings_without_saving_them() {
+        let root = tempdir().unwrap();
+        let catalogue = root.path().join("graphics-catalogue.toml");
+        std::fs::copy(default_catalogue_path().unwrap(), &catalogue).unwrap();
+        std::fs::write(
+            root.path().join("prerelease-settings.json"),
+            include_str!("../../../config/prerelease-settings-rc2.json"),
+        )
+        .unwrap();
+        let mut model = SettingsModel::open(root.path().join("data"), &catalogue).unwrap();
+        let capabilities: asterion_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+        model.set_capabilities(Some(&capabilities));
+        model.save().unwrap();
+        let before = model.preferences.clone();
+        assert!(
+            model
+                .change_and_save(|model| model.switch_desktop_profile(2))
+                .unwrap_err()
+                .to_string()
+                .contains("Unavailable")
+        );
+        assert_eq!(model.preferences, before);
+        assert!(
+            model
+                .change_and_save(|model| model.select_retina_scale(0))
+                .is_err()
+        );
+        assert!(
+            model
+                .change_and_save(|model| model.select_graphics_option("drawable-count", 0))
+                .is_err()
+        );
+        assert!(
+            model
+                .change_and_save(|model| model.select_fex_cache_policy(1))
+                .is_err()
+        );
+        assert!(
+            model
+                .change_and_save(
+                    |model| model.select_api_stack(asterion_core::GraphicsApiFamily::D3d11, 0)
+                )
+                .is_err()
+        );
+        assert_eq!(model.preferences, before);
+        assert!(
+            model
+                .api_stack_choices(asterion_core::GraphicsApiFamily::Vulkan)
+                .is_empty()
+        );
+        assert_eq!(
+            model
+                .api_stack_choices(asterion_core::GraphicsApiFamily::D3d11)
+                .len(),
+            1
+        );
+        for index in 0..4 {
+            model
+                .change_and_save(|model| model.select_clipboard(index))
+                .unwrap();
+        }
+        assert_eq!(model.store.load_app().unwrap(), model.preferences);
+        assert!(model.acceptance_inventory().unwrap()["prerelease_policy"].is_object());
     }
 
     #[test]

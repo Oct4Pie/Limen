@@ -206,6 +206,10 @@ ditto "$project_dir/build/runtime/angle/lib/GLESv2.framework" "$frameworks/GLESv
 ln -s 'EGL.framework/Versions/Current/EGL' "$frameworks/libEGL.dylib"
 ln -s 'GLESv2.framework/Versions/Current/GLESv2' "$frameworks/libGLESv2.dylib"
 cp "$project_dir/config/graphics-catalogue.toml" "$resources/config/graphics-catalogue.toml"
+if test -n "${LIMEN_PRERELEASE_SETTINGS_POLICY:-}"; then
+    python3 -m json.tool "$LIMEN_PRERELEASE_SETTINGS_POLICY" >/dev/null
+    cp "$LIMEN_PRERELEASE_SETTINGS_POLICY" "$resources/config/prerelease-settings.json"
+fi
 printf '%s\n' "$runtime_requirement_json" > "$resources/config/runtime-requirement.json"
 if test "$embed_runtime" = 1; then
     cp "$runtime_package" "$resources/runtime-package.tar.zst"

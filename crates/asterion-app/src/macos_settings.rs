@@ -141,6 +141,7 @@ struct PreferencePickers {
     shared_folders: Retained<NSPopUpButton>,
     shared_folder_access: Retained<NSPopUpButton>,
     remove_shared_folder: Retained<NSButton>,
+    add_shared_folder: Retained<NSButton>,
 }
 
 struct GraphicsOptionPicker {
@@ -2393,6 +2394,7 @@ impl AppDelegate {
             shared_folders,
             shared_folder_access,
             remove_shared_folder,
+            add_shared_folder: buttons[0].clone(),
         };
         let views = self.ivars().settings_views.get_or_init(|| SettingsViews {
             window,
@@ -2406,6 +2408,9 @@ impl AppDelegate {
             preferences,
             message,
         });
+        if let Some(model) = self.ivars().model.borrow().as_ref() {
+            Self::apply_prerelease_picker_policy(model, &views.preferences);
+        }
         self.show_settings_pane(0);
         self.refresh_shared_folders();
         views
@@ -2491,6 +2496,7 @@ impl AppDelegate {
             &pickers.shared_folder_access,
             model.shared_folder_access_index(selected),
         );
+        Self::apply_prerelease_picker_policy(model, pickers);
     }
 
     fn bind_settings_choice(
@@ -2505,6 +2511,70 @@ impl AppDelegate {
             row.picker.setAction(Some(action));
         }
         row.picker.clone()
+    }
+
+    fn apply_prerelease_picker_policy(model: &SettingsModel, views: &PreferencePickers) {
+        if let Some(reason) = model.sharing_unavailable_reason() {
+            for button in [&views.add_shared_folder, &views.remove_shared_folder] {
+                button.setEnabled(false);
+                button.setToolTip(Some(&NSString::from_str(reason)));
+            }
+            for picker in [&views.shared_folders, &views.shared_folder_access] {
+                picker.setEnabled(false);
+                picker.setToolTip(Some(&NSString::from_str(reason)));
+            }
+            views
+                .add_shared_folder
+                .setTitle(&NSString::from_str("Unavailable in this release"));
+        }
+        let pickers = [
+            ("desktop", &views.desktop),
+            ("resolution", &views.resolution),
+            ("retina", &views.retina_scale),
+            ("fullscreen", &views.fullscreen),
+            ("resize", &views.resize_policy),
+            ("refresh", &views.refresh_target),
+            ("resources", &views.vm_resources),
+            ("network", &views.networking),
+            ("audio", &views.audio),
+            ("input", &views.input),
+            ("clipboard", &views.clipboard),
+            ("fex", &views.fex_cache_policy),
+            ("game_logs", &views.game_logs),
+            ("d3d11", &views.graphics_stack),
+        ];
+        for (group, picker) in pickers.into_iter().chain(
+            views
+                .graphics_options
+                .iter()
+                .map(|option| (option.id.as_str(), &option.picker)),
+        ) {
+            Self::disable_unqualified_items(model, group, picker);
+        }
+        for (api, picker) in &views.api_stacks {
+            if *api == asterion_core::GraphicsApiFamily::OpenGl {
+                Self::disable_unqualified_items(model, "open-gl", picker);
+            }
+        }
+    }
+
+    fn disable_unqualified_items(model: &SettingsModel, group: &str, picker: &NSPopUpButton) {
+        if let Some(menu) = picker.menu() {
+            menu.setAutoenablesItems(false);
+        }
+        for index in 0..picker.numberOfItems() {
+            if let Ok(choice) = usize::try_from(index)
+                && let Some(reason) = model.choice_unavailable_reason(group, choice)
+                && let Some(item) = picker.itemAtIndex(index)
+            {
+                let title = item.title().to_string();
+                let base = title.split(" [Unavailable:").next().unwrap_or(&title);
+                item.setTitle(&NSString::from_str(&format!(
+                    "{base} [Unavailable: {reason}]"
+                )));
+                item.setEnabled(false);
+            }
+        }
     }
 
     fn create_library_window(&self, mtm: MainThreadMarker) -> &LibraryViews {
@@ -2878,6 +2948,7 @@ impl AppDelegate {
                             Self::select_picker(&picker.picker, option.selected_index);
                         }
                     }
+                    Self::apply_prerelease_picker_policy(model, &views.preferences);
                 }
                 self.refresh_shared_folders();
                 // Lifecycle polling must not replace the Settings save notice.
