@@ -2181,6 +2181,16 @@ impl AppDelegate {
             ),
             sel!(selectGraphicsStack:),
         );
+        graphics_stack.setEnabled(
+            !self
+                .ivars()
+                .model
+                .borrow()
+                .as_ref()
+                .expect("settings model is open")
+                .api_stack_choices(asterion_core::GraphicsApiFamily::D3d11)
+                .is_empty(),
+        );
         let group = graphics_form.group(4);
         let mut api_stacks = Vec::new();
         for (index, api, label) in [

@@ -47,6 +47,9 @@ impl SettingsModel {
         &self,
         api: asterion_core::GraphicsApiFamily,
     ) -> Vec<&asterion_core::GraphicsStack> {
+        if self.api_unavailable_reason(api).is_some() {
+            return Vec::new();
+        }
         self.catalogue
             .stacks
             .iter()
@@ -61,6 +64,16 @@ impl SettingsModel {
                     && self.api_choice_is_session_compatible(api, stack)
             })
             .collect()
+    }
+
+    #[must_use]
+    pub fn api_unavailable_reason(
+        &self,
+        api: asterion_core::GraphicsApiFamily,
+    ) -> Option<&'static str> {
+        (self.preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl
+            && api == asterion_core::GraphicsApiFamily::D3d11)
+            .then_some("Unavailable on CGL: WineD3D cannot provide feature level 10.0")
     }
 
     fn api_choice_is_session_compatible(
@@ -163,6 +176,7 @@ impl SettingsModel {
                 })
                 .collect();
             serde_json::json!({"api": api, "labels": self.api_stack_labels(api),
+                "disabled_reason": self.api_unavailable_reason(api),
                 "enabled": !choices.is_empty(), "choices": choices})
         })
         .collect();
@@ -251,6 +265,9 @@ impl SettingsModel {
 
     #[must_use]
     pub fn api_stack_labels(&self, api: asterion_core::GraphicsApiFamily) -> Vec<String> {
+        if let Some(reason) = self.api_unavailable_reason(api) {
+            return vec![reason.to_owned()];
+        }
         let choices = self.api_stack_choices(api);
         if choices.is_empty() {
             return vec![self.preferences.graphics.stack_for_api(api).map_or_else(
@@ -1296,6 +1313,29 @@ mod tests {
         let root = directory.keep();
         let model = SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
         (model, root)
+    }
+
+    #[test]
+    fn cgl_d3d11_picker_explains_and_rejects_unavailable_feature_level() {
+        use asterion_core::{GraphicsApiFamily, RuntimeCapabilities};
+        let (mut model, _) = model();
+        model.select_desktop_profile(2).unwrap();
+        let capabilities =
+            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
+                .unwrap();
+        model.set_capabilities(Some(&capabilities));
+        assert!(model.api_stack_choices(GraphicsApiFamily::D3d11).is_empty());
+        assert!(model.api_stack_labels(GraphicsApiFamily::D3d11)[0].contains("feature level 10.0"));
+        let previous = model.preferences().clone();
+        assert!(model.select_api_stack(GraphicsApiFamily::D3d11, 1).is_err());
+        assert_eq!(model.preferences(), &previous);
+        let inventory = model.acceptance_inventory().unwrap();
+        assert!(
+            inventory["api_rows"][0]["disabled_reason"]
+                .as_str()
+                .unwrap()
+                .contains("CGL")
+        );
     }
 
     #[test]
