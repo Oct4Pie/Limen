@@ -34,10 +34,12 @@ static VkShaderModuleCreateInfo load_shader(const char *path) {
         .codeSize = (size_t)size, .pCode = code };
 }
 
+static uint32_t dense_records = 0;
 static void *buffer(VkPhysicalDevice physical, VkDevice device, VkBufferUsageFlags usage,
                     VkBuffer *buf, VkDeviceMemory *mem) {
     VkBufferCreateInfo bi = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = 4096, .usage = usage };
+        .size = dense_records && (usage & VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT)
+            ? (VkDeviceSize)(dense_records + 2) * 24 : 4096, .usage = usage };
     CHECK(vkCreateBuffer(device, &bi, NULL, buf));
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(device, *buf, &req);
@@ -183,6 +185,21 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[argument], "--indirect-long-sparse")) {
             geometry_indirect = 1; indirect_large = 4; capacity = 1; counter = 1;
+        }
+        else if (!strcmp(argv[argument], "--indirect-65537")) {
+            geometry_indirect = 1; indirect_large = 5; capacity = 1; counter = 1;
+        }
+        else if (!strcmp(argv[argument], "--indirect-millions")) {
+            geometry_indirect = 1; indirect_large = 6; capacity = 1; counter = 1;
+        }
+        else if (!strcmp(argv[argument], "--indirect-large-mixed")) {
+            geometry_indirect = 1; indirect_large = 7; capacity = 1; counter = 1;
+        }
+        else if (!strcmp(argv[argument], "--indirect-dense-millions")) {
+            geometry_indirect = 1; indirect_large = 8; counter = 1; dense_records = 2097153;
+        }
+        else if (!strcmp(argv[argument], "--indirect-dense-mixed")) {
+            geometry_indirect = 1; indirect_large = 9; counter = 1; dense_records = 2097159;
         }
         else if (!strcmp(argv[argument], "--geometry-indexed-indirect")) {
             geometry_indirect = 1;
@@ -503,7 +520,7 @@ int main(int argc, char **argv) {
         /* Invocation 0 emits twice, invocation 1 emits nothing, invocation 2
          * emits once. Equal total output hides holes unless order is checked. */
         if (variable_emission) memcpy(expected + 6, expected, 6 * sizeof(float));
-        memset(dst, 0xcd, 4096);
+        memset(dst, 0xcd, dense_records ? (size_t)(dense_records + 2) * 24 : 4096);
         VkBuffer argument_buffer = VK_NULL_HANDLE, index_buffer = VK_NULL_HANDLE;
         VkDeviceMemory argument_memory = VK_NULL_HANDLE, index_memory = VK_NULL_HANDLE;
         ArgumentWriter argument_writer = {0};
@@ -550,11 +567,19 @@ int main(int argc, char **argv) {
              * GPU; CPU contents of argument_memory deliberately stay unused. */
             uint32_t arguments[24] = {0};
             arguments[8] = 3; arguments[9] = 1;
-            if (indirect_large) arguments[8] = indirect_large == 4 ? 4097 : indirect_large == 3 ? UINT32_MAX : indirect_large == 2 ? 1025 : 128;
+            if (indirect_large) arguments[8] = indirect_large >= 6 ? 2097153 : indirect_large == 5 ? 65537 : indirect_large == 4 ? 4097 : indirect_large == 3 ? UINT32_MAX : indirect_large == 2 ? 1025 : 128;
             if (indirect_large == 3) arguments[9] = UINT32_MAX;
             arguments[10] = geometry_indexed_indirect ? 2 : 5;
             arguments[11] = geometry_indexed_indirect ? (uint32_t)-2 : 3;
             if (geometry_indexed_indirect) arguments[12] = 3;
+            if (indirect_large == 7 || indirect_large == 9) {
+                arguments[0] = 3; arguments[1] = 1;
+                arguments[2] = 5; arguments[3] = 3;
+            }
+            if (indirect_large == 9) {
+                arguments[16] = 3; arguments[17] = 1;
+                arguments[18] = 5; arguments[19] = 3;
+            }
             if (geometry_indirect_count) memcpy(arguments + 16, arguments + 8, 8 * sizeof(uint32_t));
             if (geometry_indirect_count && !getenv("ASTERION_XFB_ARGUMENT_WRITER")) {
                 /* The third padded record is excluded by the GPU-written count.
@@ -581,7 +606,7 @@ int main(int argc, char **argv) {
             .renderPass = pass, .framebuffer = framebuffer, .renderArea = scissor };
         vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        VkDeviceSize offset = 0, size = capacity ? 48 : 4096;
+        VkDeviceSize offset = 0, size = dense_records ? (VkDeviceSize)(dense_records + 1) * 24 : capacity ? 48 : 4096;
         if (dynamic_stride) {
             PFN_vkCmdBindVertexBuffers2EXT bind2 = (PFN_vkCmdBindVertexBuffers2EXT)
                 vkGetDeviceProcAddr(device, "vkCmdBindVertexBuffers2EXT");
@@ -637,7 +662,7 @@ int main(int argc, char **argv) {
             if (!draw_count) return 2;
             draw_count(cmd, argument_buffer, 16, argument_buffer, 128, count_max_limited ? 2 : 3, 32);
         } else if (geometry_indirect) {
-            vkCmdDrawIndirect(cmd, argument_buffer, 16, 2, 32);
+            vkCmdDrawIndirect(cmd, argument_buffer, 16, indirect_large == 9 ? 3 : 2, 32);
         } else {
             if (indexed_reuse) {
                 vkCmdBindIndexBuffer(cmd, index_buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -758,12 +783,20 @@ int main(int argc, char **argv) {
             }
         }
         const int xfb_start = counter && !counter_slot_one ? 6 : 0;
-        const int expected_values = whole_primitive ? 0 : capacity ? 6 : (pause_resume || append_draw) ? 36 : (int)records * 6;
-        for (int i = 0; i < expected_values; ++i) if (expected[i % (records * 6)] != dst[xfb_start + i]) {
-            fprintf(stderr, "XFB[%d]: expected %g, got %g\n", xfb_start + i, expected[i % (records * 6)], dst[xfb_start + i]);
-            status = 1;
+        const int expected_values = dense_records ? (int)dense_records * 6 : whole_primitive ? 0 : capacity ? 6 : (pause_resume || append_draw) ? 36 : (int)records * 6;
+        for (int i = 0; i < expected_values; ++i) {
+            uint32_t vertex = (uint32_t)(i / 6);
+            if (indirect_large == 9 && vertex >= 3)
+                vertex -= vertex < 2097156 ? 3 : 2097156;
+            float want = dense_records && i % 6 == 0 ? (float)(vertex + 5)
+                : dense_records && i % 6 == 3 ? 3.0f
+                : expected[i % (dense_records ? 6 : records * 6)];
+            if (want != dst[xfb_start + i]) {
+                fprintf(stderr, "XFB[%d]: expected %g, got %g\n", xfb_start + i, want, dst[xfb_start + i]);
+                status = 1; break;
+            }
         }
-        if (capacity) {
+        if (capacity || dense_records) {
             uint32_t *bits = (uint32_t *)dst;
             for (int i = xfb_start + expected_values; i < xfb_start + expected_values + 6; ++i) {
                 if (bits[i] != 0xcdcdcdcd) {
@@ -772,7 +805,7 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        const uint32_t expected_end_counter = whole_primitive ? 24 : capacity ? 48 : (pause_resume || append_draw) ? 168 : counter_slot_one ? 72 : 24 + records * 24;
+        const uint32_t expected_end_counter = dense_records ? 24 + dense_records * 24 : whole_primitive ? 24 : capacity ? 48 : (pause_resume || append_draw) ? 168 : counter_slot_one ? 72 : 24 + records * 24;
         if (counter && counter_end_dst[counter_end_offset / sizeof(uint32_t)] != expected_end_counter) {
             fprintf(stderr, "XFB End counter: expected byte %u, got %u\n", expected_end_counter,
                 counter_end_dst[counter_end_offset / sizeof(uint32_t)]);
