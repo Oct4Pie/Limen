@@ -98,11 +98,12 @@ static void create_readback(VkPhysicalDevice physical,
                             VkDevice device,
                             VkBuffer *buffer,
                             VkDeviceMemory *memory,
-                            uint8_t **mapped) {
+                            uint8_t **mapped,
+                            VkBufferUsageFlags usage) {
     VkBufferCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = WIDTH * HEIGHT * 4,
-        .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .usage = usage,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
     if (vkCreateBuffer(device, &info, NULL, buffer) != VK_SUCCESS) exit(2);
@@ -227,16 +228,23 @@ int main(int argc, char **argv) {
         }
         sync2.pNext = &dynamic_features;
     }
-    const char *extensions[] = { "VK_KHR_portability_subset" };
+    const char *xfb_size_text = getenv("TEST_XFB_CAPTURE_BYTES");
+    VkDeviceSize xfb_size = xfb_size_text ? strtoul(xfb_size_text, NULL, 10) : 0;
+    if (xfb_size_text && (!xfb_size || xfb_size > WIDTH * HEIGHT * 4)) return 2;
+    const char *extensions[] = { "VK_KHR_portability_subset", "VK_EXT_transform_feedback" };
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT,
+        .pNext = &sync2, .transformFeedback = VK_TRUE,
+    };
     VkPhysicalDeviceFeatures enabled_features = {
         .geometryShader = adjacency_indirect, .multiDrawIndirect = multi_draw,
     };
     VkDeviceCreateInfo device_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .pNext = &sync2,
+        .pNext = xfb_size ? (void *)&xfb_features : (void *)&sync2,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue_info,
-        .enabledExtensionCount = 1,
+        .enabledExtensionCount = xfb_size ? 2u : 1u,
         .ppEnabledExtensionNames = extensions,
         .pEnabledFeatures = &enabled_features,
     };
@@ -244,6 +252,14 @@ int main(int argc, char **argv) {
     CHECK(vkCreateDevice(physical, &device_info, NULL, &device));
     VkQueue queue = VK_NULL_HANDLE;
     vkGetDeviceQueue(device, queue_family, 0, &queue);
+    VkBuffer xfb_output = VK_NULL_HANDLE, xfb_counter = VK_NULL_HANDLE;
+    VkDeviceMemory xfb_memory = VK_NULL_HANDLE, counter_memory = VK_NULL_HANDLE;
+    uint8_t *xfb_bytes = NULL, *counter_bytes = NULL;
+    if (xfb_size) {
+        create_readback(physical, device, &xfb_output, &xfb_memory, &xfb_bytes, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT);
+        create_readback(physical, device, &xfb_counter, &counter_memory, &counter_bytes, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT);
+        memset(xfb_bytes, 0xcd, WIDTH * HEIGHT * 4); memset(counter_bytes, 0, WIDTH * HEIGHT * 4);
+    }
 
     VkImage source = VK_NULL_HANDLE, target = VK_NULL_HANDLE;
     VkDeviceMemory source_memory = VK_NULL_HANDLE, target_memory = VK_NULL_HANDLE;
@@ -478,7 +494,7 @@ int main(int argc, char **argv) {
     VkBuffer readback = VK_NULL_HANDLE;
     VkDeviceMemory readback_memory = VK_NULL_HANDLE;
     uint8_t *pixels = NULL;
-    create_readback(physical, device, &readback, &readback_memory, &pixels);
+    create_readback(physical, device, &readback, &readback_memory, &pixels, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     memset(pixels, 0, WIDTH * HEIGHT * 4);
 
     VkBuffer draw_data = VK_NULL_HANDLE;
@@ -607,6 +623,14 @@ int main(int argc, char **argv) {
         vkCmdBindVertexBuffers(command_buffer, 0, 1, &draw_data, &offset);
     }
     if (topology_dynamic) vkCmdSetPrimitiveTopology(command_buffer, effective);
+    if (xfb_size) {
+        PFN_vkCmdBindTransformFeedbackBuffersEXT bind_xfb = (PFN_vkCmdBindTransformFeedbackBuffersEXT)vkGetDeviceProcAddr(device, "vkCmdBindTransformFeedbackBuffersEXT");
+        PFN_vkCmdBeginTransformFeedbackEXT begin_xfb = (PFN_vkCmdBeginTransformFeedbackEXT)vkGetDeviceProcAddr(device, "vkCmdBeginTransformFeedbackEXT");
+        if (!bind_xfb || !begin_xfb) return 2;
+        VkDeviceSize zero = 0;
+        bind_xfb(command_buffer, 0, 1, &xfb_output, &zero, &xfb_size);
+        begin_xfb(command_buffer, 0, 1, &xfb_counter, &zero);
+    }
     if (packed_probe) {
         vkCmdDraw(command_buffer, 3, 1, 5, 0);
     } else if (topology_probe && topology_direct) {
@@ -626,7 +650,22 @@ int main(int argc, char **argv) {
     } else {
         vkCmdDraw(command_buffer, 3, 1, 0, 0);
     }
+    if (xfb_size) {
+        PFN_vkCmdEndTransformFeedbackEXT end_xfb = (PFN_vkCmdEndTransformFeedbackEXT)vkGetDeviceProcAddr(device, "vkCmdEndTransformFeedbackEXT");
+        if (!end_xfb) return 2;
+        VkDeviceSize zero = 0;
+        end_xfb(command_buffer, 0, 1, &xfb_counter, &zero);
+    }
     vkCmdEndRenderPass(command_buffer);
+    if (xfb_size) {
+        VkMemoryBarrier xfb_to_host = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT | VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        };
+        vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
+            VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &xfb_to_host, 0, NULL, 0, NULL);
+    }
 
     VkBufferImageCopy copy = {
         .bufferOffset = 0,
@@ -663,11 +702,19 @@ int main(int argc, char **argv) {
     };
     CHECK(vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE));
     CHECK(vkQueueWaitIdle(queue));
+    if (xfb_size) {
+        uint32_t expected = xfb_size >= 24 ? 24u : 0u;
+        if (*(uint32_t *)counter_bytes != expected) {
+            fprintf(stderr, "XFB raster counter: %u expected %u\n", *(uint32_t *)counter_bytes, expected); return 1;
+        }
+        for (uint32_t byte = expected; byte < WIDTH * HEIGHT * 4; ++byte)
+            if (xfb_bytes[byte] != 0xcd) { fprintf(stderr, "XFB raster guard overwritten\n"); return 1; }
+    }
 
     const size_t center = ((HEIGHT / 2) * WIDTH + (WIDTH / 2)) * 4;
     const size_t begin_pixel = adjacency_indirect ? 0 : center;
     const size_t end_pixel = adjacency_indirect ? WIDTH * HEIGHT * 4 : center + 4;
-    if (topology_probe) {
+    if (topology_probe || xfb_size) {
         const char *output = getenv("TEST_OUTPUT_IMAGE");
         if (!output) return 2;
         FILE *file = fopen(output, "wb");
@@ -683,6 +730,11 @@ int main(int argc, char **argv) {
     }
 
     vkDeviceWaitIdle(device);
+    if (xfb_size) {
+        vkUnmapMemory(device, xfb_memory); vkUnmapMemory(device, counter_memory);
+        vkDestroyBuffer(device, xfb_output, NULL); vkDestroyBuffer(device, xfb_counter, NULL);
+        vkFreeMemory(device, xfb_memory, NULL); vkFreeMemory(device, counter_memory, NULL);
+    }
     vkDestroyCommandPool(device, command_pool, NULL);
     vkUnmapMemory(device, readback_memory);
     vkDestroyBuffer(device, readback, NULL);
