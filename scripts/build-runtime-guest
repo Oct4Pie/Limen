@@ -9,6 +9,15 @@ cargo_target_dir=$CARGO_TARGET_DIR
 # so a smoke run can only mutate its disposable copy of that image.
 runtime_variant=${ASTERION_RUNTIME_GUEST_VARIANT:-baseline}
 desktop_zink=${ASTERION_RUNTIME_DESKTOP_ZINK:-0}
+cursor_disable_fix=${ASTERION_RUNTIME_LABWC_CURSOR_DISABLE_FIX:-0}
+case "$cursor_disable_fix" in
+    0) ;;
+    1) test -n "${ASTERION_RUNTIME_OUTPUT_ROOT:-}" || {
+        echo 'Cursor-disable candidate requires a fresh ASTERION_RUNTIME_OUTPUT_ROOT' >&2
+        exit 2
+    } ;;
+    *) echo 'ASTERION_RUNTIME_LABWC_CURSOR_DISABLE_FIX must be 0 or 1' >&2; exit 2 ;;
+esac
 proton_runtime="$project_dir/build/runtime/proton-arm64"
 fex_runtime="$project_dir/build/runtime/fex"
 export ASTERION_PROTON_PROFILE=stable ASTERION_FEX_PROFILE=stable
@@ -202,12 +211,14 @@ test -d "$steam_runtime/steamrtarm64" || {
 docker build --platform linux/arm64 \
     --target user \
     --build-arg "LIMEN_LABWC_RENDERERS=$labwc_renderers" \
+    --build-arg "LIMEN_LABWC_CURSOR_DISABLE_FIX=$cursor_disable_fix" \
     --tag "$arm_user_image" \
     --file "$project_dir/tools/runtime-arm64.Dockerfile" \
     "$project_dir/tools"
 docker build --platform linux/arm64 \
     --target dev \
     --build-arg "LIMEN_LABWC_RENDERERS=$labwc_renderers" \
+    --build-arg "LIMEN_LABWC_CURSOR_DISABLE_FIX=$cursor_disable_fix" \
     --tag "$arm_dev_image" \
     --file "$project_dir/tools/runtime-arm64.Dockerfile" \
     "$project_dir/tools"
@@ -945,6 +956,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/build/runtime/dxvk-compat/artifacts.sha256"
     printf 'virtio_win_mesa_revision=%s\n' 9af316b3d8690c6f8a3026e4e88bd8035362d0b1
     printf 'runtime_variant=%s\n' "$runtime_variant"
+    printf 'labwc_cursor_disable_fix=%s\n' "$cursor_disable_fix"
     printf 'venus_guest_variant=%s\n' "$venus_variant"
     printf 'venus_guest_mesa_revision=%s\n' "$venus_revision"
     sed 's#  #  venus-guest/#' \
