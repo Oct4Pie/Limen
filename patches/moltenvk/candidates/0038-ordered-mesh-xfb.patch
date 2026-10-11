@@ -4,7 +4,7 @@ strip expansion, block-member offsets and whole-primitive capacity. Resource-fre
 passthrough GS for vertex-only capture. Four buffers in this opt-in build only.
 GPU indirect draws retain the preceding fixed-output research path; tessellation
 and general indirect capture are not qualified. No default qualification claim.
-Archive schema 4c4d000d; canonical and ordinary candidate schemas unchanged.
+Archive schema 4c4d0010; canonical and ordinary candidate schemas unchanged.
 
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
@@ -506,8 +506,8 @@ index ceb313b..5f97473 100644
  	uuidComponentOffset += sizeof(mtlFeatures);
  
  	// Limen archive schema: reject caches missing fork/depth-clip options.
--	*(uint32_t*)&_properties.pipelineCacheUUID[uuidComponentOffset] = NSSwapHostIntToBig(0x4c4d000c);
-+	*(uint32_t*)&_properties.pipelineCacheUUID[uuidComponentOffset] = NSSwapHostIntToBig(0x4c4d000d);
+-	*(uint32_t*)&_properties.pipelineCacheUUID[uuidComponentOffset] = NSSwapHostIntToBig(0x4c4d000f);
++	*(uint32_t*)&_properties.pipelineCacheUUID[uuidComponentOffset] = NSSwapHostIntToBig(0x4c4d0010);
  }
  
  // Combine OS major (8 bits), OS minor (8 bits), Mac GPU family (8 bits), and

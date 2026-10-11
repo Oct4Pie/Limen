@@ -1,6 +1,6 @@
 Opt-in four-buffer mesh XFB investigation. GPU-address table in reserved slot
 19; four counters, capacities and bases at the existing slots. Archive schema
-4c4d000c after aggregate lowering. Fixed-output mesh geometry only; do not advertise a four-buffer limit
+4c4d000f after aggregate lowering. Fixed-output mesh geometry only; do not advertise a four-buffer limit
 until vertex/tessellation and variable-emission primitive assembly pass.
 
 
@@ -357,8 +357,8 @@ diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUOb
  	uuidComponentOffset += sizeof(mtlFeatures);
  
  	// Limen archive schema: reject caches missing fork/depth-clip options.
--	*(uint32_t*)&_properties.pipelineCacheUUID[uuidComponentOffset] = NSSwapHostIntToBig(0x4c4d000b);
-+	*(uint32_t*)&_properties.pipelineCacheUUID[uuidComponentOffset] = NSSwapHostIntToBig(0x4c4d000c);
+-	*(uint32_t*)&_properties.pipelineCacheUUID[uuidComponentOffset] = NSSwapHostIntToBig(0x4c4d000e);
++	*(uint32_t*)&_properties.pipelineCacheUUID[uuidComponentOffset] = NSSwapHostIntToBig(0x4c4d000f);
  }
  
  // Combine OS major (8 bits), OS minor (8 bits), Mac GPU family (8 bits), and
