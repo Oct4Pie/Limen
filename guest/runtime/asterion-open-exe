@@ -73,9 +73,9 @@ status=$?
 
 if test "$status" != 0; then
     failure_notice="The program exited with status $status."
-    if test "$status" = 124 && grep -q 'ASTERION_GAME_RECOVERY:Heaven suspended loader-lock owner' "$log"; then
-        failure_notice='Heaven could not finish closing. Limen stopped the stalled game prefix. The desktop can keep running. Recovered failure (exit 124); Wine loader-lock details are above.'
-        echo 'Heaven could not finish closing: a suspended thread held Wine’s loader lock. Limen stopped this game prefix so the desktop can keep running. This was a recovered failure, not a normal game exit.' >>"$log"
+    if test "$status" = 124 && grep -q 'ASTERION_GAME_RECOVERY:closed game loader-lock owner' "$log"; then
+        failure_notice='The game could not finish closing. Limen stopped the stalled game prefix. The desktop can keep running. Recovered failure (exit 124); Wine loader-lock details are above.'
+        echo 'The game could not finish closing: Wine’s loader lock stayed blocked after its windows closed. Limen stopped this game prefix so the desktop can keep running. This was a recovered failure, not a normal game exit.' >>"$log"
     fi
     echo "launch failed (exit $status); see $log" >&2
     if test -n "${DISPLAY:-}"; then

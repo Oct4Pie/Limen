@@ -11,7 +11,7 @@ class GameFailureNoticeTests(unittest.TestCase):
     def test_reason_follows_the_wine_dump(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            target = root / 'Heaven.exe'
+            target = root / 'unrelated-game.exe'
             target.touch()
             helpers = root / 'bin'
             helpers.mkdir()
@@ -19,7 +19,7 @@ class GameFailureNoticeTests(unittest.TestCase):
             proton.write_text(f'#!{sys.executable}\nimport os\nfrom pathlib import Path\n'
                 'Path(os.environ["PROTON_LOG_DIR"], "steam-480.log").write_text('
                 '"\\n".join("wine-debug-" + str(i) for i in range(140)))\n'
-                'print("ASTERION_GAME_RECOVERY:Heaven suspended loader-lock owner 015c")\n'
+                'print("ASTERION_GAME_RECOVERY:closed game loader-lock owner 015c")\n'
                 'raise SystemExit(124)\n')
             proton.chmod(0o755)
             terminal = helpers / 'xterm'
@@ -40,7 +40,7 @@ class GameFailureNoticeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 124)
             text = transcript.read_text()
-            reason = 'Heaven could not finish closing. Limen stopped the stalled game prefix.'
+            reason = 'The game could not finish closing. Limen stopped the stalled game prefix.'
             self.assertIn(reason, text)
             self.assertGreater(text.rfind(reason), text.rfind('wine-debug-139'))
 

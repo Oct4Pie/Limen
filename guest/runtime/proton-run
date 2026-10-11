@@ -85,12 +85,12 @@ mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CAC
 python3 "$proton/proton" prepareprefix
 asterion_install_dxmt_prefix
 cd "$(dirname "$program")"
-case "$profile:$(basename "$program")" in
-    dxvk-*:Heaven.exe|dxvk-*:heaven.exe)
-        # Keep the diagnostic required for the narrowly scoped loader-lock
-        # recovery even when optional verbose game logging is off.
+case "$program" in
+    *.[Ee][Xx][Ee])
+        # Keep loader-lock diagnostics for closed-game recovery even when
+        # optional verbose game logging is off. Window ownership gates it.
         export PROTON_LOG=1
-        export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$XDG_CACHE_HOME/asterion/heaven-recovery-$$}"
+        export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$XDG_CACHE_HOME/asterion/game-recovery-$$}"
         mkdir -p "$PROTON_LOG_DIR"
         exec python3 /usr/local/bin/proton-loader-watch \
             python3 "$proton/proton" runinprefix "$program" "$@"

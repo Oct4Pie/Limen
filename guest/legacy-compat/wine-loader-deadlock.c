@@ -22,10 +22,17 @@ static DWORD WINAPI owner(void *unused)
     return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     HANDLE thread;
+    HWND window;
+    (void)argv;
     setvbuf(stdout, NULL, _IONBF, 0);
+    window = CreateWindowW(L"STATIC", L"Loader-lock recovery fixture", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                           20, 20, 400, 200, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (!window) return 2;
+    Sleep(5000);
+    if (argc == 1) DestroyWindow(window);
     lock_loader = (lock_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrLockLoaderLock");
     ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!lock_loader || !ready)
