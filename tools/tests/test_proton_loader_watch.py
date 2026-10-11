@@ -1,4 +1,4 @@
-"""Only the observed suspended-owner loader deadlock can trigger recovery."""
+"""Closed-window and persistent-lock gates protect ordinary game launches."""
 import importlib.util
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
