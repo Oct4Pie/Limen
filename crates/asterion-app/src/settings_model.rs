@@ -195,8 +195,13 @@ impl SettingsModel {
             .graphics_option_settings()?
             .into_iter()
             .map(|option| {
+                let availability: Vec<_> = (0..option.values.len()).map(|index| {
+                    let reason = self.choice_unavailable_reason(&option.id, index);
+                    serde_json::json!({"index": index, "enabled": option.supported && reason.is_none(), "disabled_reason": reason})
+                }).collect();
                 serde_json::json!({"id": option.id, "values": option.values,
-                "enabled": option.supported, "restart_required": option.restart_required})
+                "enabled": option.supported, "value_availability": availability,
+                "restart_required": option.restart_required})
             })
             .collect();
         Ok(serde_json::json!({
