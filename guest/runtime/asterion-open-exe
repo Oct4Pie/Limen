@@ -72,7 +72,9 @@ STEAM_COMPAT_DATA_PATH="$prefix" \
 status=$?
 
 if test "$status" != 0; then
+    failure_notice="The program exited with status $status."
     if test "$status" = 124 && grep -q 'ASTERION_GAME_RECOVERY:Heaven suspended loader-lock owner' "$log"; then
+        failure_notice='Heaven could not finish closing. Limen stopped the stalled game prefix. The desktop can keep running. Recovered failure (exit 124); Wine loader-lock details are above.'
         echo 'Heaven could not finish closing: a suspended thread held Wine’s loader lock. Limen stopped this game prefix so the desktop can keep running. This was a recovered failure, not a normal game exit.' >>"$log"
     fi
     echo "launch failed (exit $status); see $log" >&2
@@ -80,7 +82,7 @@ if test "$status" != 0; then
         xterm -geometry 120x34 -title "Limen - $name failed" \
             -fa "DejaVu Sans Mono" -fs 10 -bg '#14171d' -fg '#d7dce5' \
             -cr '#38bdf8' -bd '#303744' -bw 0 \
-            -e /bin/sh -c "echo 'Exit status $status. Last 60 launcher lines:'; echo; tail -n 60 '$log'; if test -n '$proton_log' && test -f '$proton_log'; then echo; echo 'Last 140 Proton/Wine lines:'; echo; tail -n 140 '$proton_log'; fi; echo; echo 'Launcher log: $log'; test -z '$proton_log' || echo 'Proton log:   $proton_log'; echo 'Press Enter to close.'; read _ignored" \
+            -e /bin/sh -c "echo 'Exit status $status. Last 60 launcher lines:'; echo; tail -n 60 '$log'; if test -n '$proton_log' && test -f '$proton_log'; then echo; echo 'Last 140 Proton/Wine lines:'; echo; tail -n 140 '$proton_log'; fi; echo; echo '$failure_notice'; echo; echo 'Launcher log: $log'; test -z '$proton_log' || echo 'Proton log:   $proton_log'; echo 'Press Enter to close.'; read _ignored" \
             >/dev/null 2>&1 || true
     fi
 fi

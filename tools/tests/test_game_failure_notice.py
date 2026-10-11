@@ -1,0 +1,49 @@
+"""The recovery explanation must remain visible after verbose diagnostics."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+class GameFailureNoticeTests(unittest.TestCase):
+    def test_reason_follows_the_wine_dump(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / 'Heaven.exe'
+            target.touch()
+            helpers = root / 'bin'
+            helpers.mkdir()
+            proton = helpers / 'proton-run'
+            proton.write_text(f'#!{sys.executable}\nimport os\nfrom pathlib import Path\n'
+                'Path(os.environ["PROTON_LOG_DIR"], "steam-480.log").write_text('
+                '"\\n".join("wine-debug-" + str(i) for i in range(140)))\n'
+                'print("ASTERION_GAME_RECOVERY:Heaven suspended loader-lock owner 015c")\n'
+                'raise SystemExit(124)\n')
+            proton.chmod(0o755)
+            terminal = helpers / 'xterm'
+            terminal.write_text(f'#!{sys.executable}\nimport os, subprocess, sys\nfrom pathlib import Path\n'
+                'command = sys.argv[sys.argv.index("-e") + 1:]\n'
+                'result = subprocess.run(command, input="\\n", text=True, capture_output=True)\n'
+                'Path(os.environ["TEST_TRANSCRIPT"]).write_text(result.stdout)\n'
+                'raise SystemExit(result.returncode)\n')
+            terminal.chmod(0o755)
+            transcript = root / 'transcript'
+            env = dict(os.environ, HOME=str(root), XDG_DATA_HOME=str(root / 'data'),
+                       XDG_CACHE_HOME=str(root / 'cache'), ASTERION_GAME_LOG_DIR=str(root / 'logs'),
+                       PROTON_LOG_DIR=str(root / 'proton-logs'), PROTON_LOG='1', SteamAppId='480',
+                       DISPLAY=':99', PATH=str(helpers) + os.pathsep + os.environ['PATH'],
+                       TEST_TRANSCRIPT=str(transcript))
+            source = Path(__file__).resolve().parents[2] / 'guest/runtime/asterion-open-exe'
+            result = subprocess.run(['sh', str(source), str(target)], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 124)
+            text = transcript.read_text()
+            reason = 'Heaven could not finish closing. Limen stopped the stalled game prefix.'
+            self.assertIn(reason, text)
+            self.assertGreater(text.rfind(reason), text.rfind('wine-debug-139'))
+
+
+if __name__ == '__main__':
+    unittest.main()
