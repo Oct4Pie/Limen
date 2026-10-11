@@ -82,6 +82,7 @@ struct SettingsViews {
     display: Retained<NSTextField>,
     graphics: Retained<NSTextField>,
     library: Retained<NSTextField>,
+    session_logs: Retained<NSTextField>,
     preferences: PreferencePickers,
     message: Retained<NSTextField>,
 }
@@ -987,6 +988,7 @@ define_class!(
             }
             if let Some(home) = self.ivars().home_views.get() {
                 if let Err(error) = objc2::rc::autoreleasepool(|_| home.presentation.poll()) {
+                    self.ivars().controller.borrow().record_session_diagnostic(&format!("Guest display failed: {error:#}"));
                     home.display_failed.set(true);
                     home.presentation.request_close();
                     self.end_home_presentation();
@@ -1896,6 +1898,7 @@ impl AppDelegate {
             mtm,
         );
         notice.setFont(Some(&NSFont::systemFontOfSize(20.0)));
+        notice.setSelectable(true);
         notice.setTextColor(Some(&NSColor::whiteColor()));
         notice.setHidden(true);
         content.addSubview(&notice);
@@ -1931,17 +1934,18 @@ impl AppDelegate {
         };
         views.presentation.set_frame(content.bounds());
         let bounds = content.bounds();
-        let notice_width = (bounds.size.width - 48.0).clamp(0.0, 480.0);
+        let notice_width = (bounds.size.width - 48.0).clamp(0.0, 760.0);
+        let notice_height = (bounds.size.height - 120.0).clamp(0.0, 280.0);
         views.stopped_notice.setFrame(NSRect::new(
             NSPoint::new(
                 (bounds.size.width - notice_width) / 2.0,
-                (bounds.size.height - 100.0) / 2.0 + 28.0,
+                (bounds.size.height - notice_height) / 2.0 + 28.0,
             ),
-            NSSize::new(notice_width, 100.0),
+            NSSize::new(notice_width, notice_height),
         ));
         views.recovery_button.setFrameOrigin(NSPoint::new(
             (bounds.size.width - 140.0) / 2.0,
-            (bounds.size.height - 100.0) / 2.0 - 20.0,
+            (bounds.size.height - notice_height) / 2.0 - 20.0,
         ));
         views.setup.layout(content.bounds());
     }
@@ -2283,7 +2287,7 @@ impl AppDelegate {
              Linux and games from changing a folder.",
             56.0,
         );
-        let advanced = SettingsForm::new(mtm, frame, 520.0, "Advanced", "Diagnostics");
+        let advanced = SettingsForm::new(mtm, frame, 620.0, "Advanced", "Diagnostics");
         let group = advanced.group(3);
         let fex_cache_policy = self.bind_settings_choice(
             &advanced.choice(
@@ -2320,6 +2324,13 @@ impl AppDelegate {
         let graphics = advanced.note("", 42.0);
         let library = advanced.note("", 42.0);
         advanced.note("Disk recovery is in the Limen menu.", 28.0);
+        let session_logs = advanced.note(
+            &format!(
+                "Session logs: {}",
+                self.ivars().disks.session_logs_root().display()
+            ),
+            56.0,
+        );
 
         let panes = vec![
             general.view,
@@ -2382,6 +2393,7 @@ impl AppDelegate {
             display,
             graphics,
             library,
+            session_logs,
             preferences,
             message,
         });
@@ -2754,6 +2766,18 @@ impl AppDelegate {
             });
         match result {
             Ok((vm, display, graphics)) => {
+                let controller = self.ivars().controller.borrow();
+                let path = controller.session_log_path().map_or_else(
+                    || self.ivars().disks.session_logs_root(),
+                    std::path::Path::to_path_buf,
+                );
+                views
+                    .session_logs
+                    .setStringValue(&NSString::from_str(&format!(
+                        "Session logs: {}",
+                        path.display()
+                    )));
+                drop(controller);
                 views
                     .vm
                     .setStringValue(&NSString::from_str(&format!("Virtual machine: {vm}")));
@@ -2946,30 +2970,27 @@ impl AppDelegate {
                     );
                 let failure_notice = if failed {
                     let controller = self.ivars().controller.borrow();
-                    match controller.lifecycle() {
-                        asterion_core::VmLifecycleState::Failed {
-                            stage: asterion_core::FailureStage::Renderer,
-                            ..
-                        } => {
-                            "The graphics renderer failed.\nLimen stopped the session.\nCheck Disk before restarting."
-                        }
-                        _ => {
-                            "Limen stopped unexpectedly.\nCheck your environment before restarting."
-                        }
-                    }
+                    controller.failure_notice()
                 } else {
-                    ""
+                    String::new()
                 };
                 let stopped_text = if owns_process && views.display_failed.get() {
                     Some("The guest display stopped.\nLimen is closing the session safely.")
                 } else if owns_process || preparing {
                     None
                 } else if failed {
-                    Some(failure_notice)
+                    Some(failure_notice.as_str())
                 } else {
                     Some("Limen is off.\nPress Play to start.")
                 };
                 if let Some(text) = stopped_text {
+                    views
+                        .stopped_notice
+                        .setFont(Some(&NSFont::systemFontOfSize(if failed {
+                            13.0
+                        } else {
+                            20.0
+                        })));
                     views
                         .stopped_notice
                         .setStringValue(&NSString::from_str(text));

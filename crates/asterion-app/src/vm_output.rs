@@ -94,9 +94,18 @@ pub(crate) struct VmOutputIngress {
 }
 
 impl VmOutputIngress {
+    #[cfg(test)]
     pub(crate) fn new(
         stdout: impl Read + Send + 'static,
         stderr: impl Read + Send + 'static,
+    ) -> Self {
+        Self::with_log(stdout, stderr, None)
+    }
+
+    pub(crate) fn with_log(
+        stdout: impl Read + Send + 'static,
+        stderr: impl Read + Send + 'static,
+        log: Option<crate::session_log::SessionLog>,
     ) -> Self {
         let (sender, receiver) = sync_channel(MAX_PENDING_LOG_LINES);
         let dropped_lines = Arc::new(AtomicUsize::new(0));
@@ -105,12 +114,14 @@ impl VmOutputIngress {
             VmLogStream::StandardOutput,
             sender.clone(),
             Arc::clone(&dropped_lines),
+            log.clone(),
         );
         let stderr_worker = pump_log_stream(
             stderr,
             VmLogStream::StandardError,
             sender,
             Arc::clone(&dropped_lines),
+            log,
         );
         Self {
             receiver,
@@ -208,8 +219,10 @@ fn pump_log_stream(
     log_stream: VmLogStream,
     sender: SyncSender<VmLogLine>,
     dropped_lines: Arc<AtomicUsize>,
+    log: Option<crate::session_log::SessionLog>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
+        let mut log = log;
         let mut chunk = [0_u8; 4096];
         let mut pending = Vec::new();
         let mut discarding_oversized_line = false;
@@ -234,6 +247,21 @@ fn pump_log_stream(
                             .trim_end_matches('\r')
                             .to_owned()
                     };
+                    if let Some(session_log) = &log
+                        && let Err(error) = session_log.line(
+                            match log_stream {
+                                VmLogStream::StandardOutput => "stdout",
+                                VmLogStream::StandardError => "stderr",
+                            },
+                            &line,
+                        )
+                    {
+                        let _ = sender.send(VmLogLine {
+                            stream: VmLogStream::StandardError,
+                            line: format!("Session log write failed: {error}"),
+                        });
+                        log = None;
+                    }
                     if !send_log_line(
                         &sender,
                         &dropped_lines,
@@ -258,6 +286,15 @@ fn pump_log_stream(
             }
         }
         if !pending.is_empty() && !discarding_oversized_line {
+            if let Some(log) = &log {
+                let _ = log.line(
+                    match log_stream {
+                        VmLogStream::StandardOutput => "stdout",
+                        VmLogStream::StandardError => "stderr",
+                    },
+                    &String::from_utf8_lossy(&pending),
+                );
+            }
             let _ = send_log_line(
                 &sender,
                 &dropped_lines,
@@ -311,6 +348,26 @@ fn is_control_log_line(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn persistence_precedes_dropping_diagnostic_queue_noise() {
+        let root = tempfile::tempdir().unwrap();
+        let log = crate::session_log::SessionLog::create(root.path()).unwrap();
+        let noise = "renderer worker noise\n".repeat(1000);
+        let mut output = super::VmOutputIngress::with_log(
+            std::io::Cursor::new(noise),
+            std::io::empty(),
+            Some(log.clone()),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !output.pumps_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(output.pumps_finished());
+        let lines = output.drain_after_process_exit();
+        assert!(lines.iter().any(|line| line.line.contains("dropped")));
+        let saved = std::fs::read_to_string(log.path().join("output.log")).unwrap();
+        assert_eq!(saved.matches("renderer worker noise").count(), 1000);
+    }
     use super::*;
 
     #[test]

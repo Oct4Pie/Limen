@@ -55,6 +55,11 @@ pub struct DiskStore {
 }
 
 impl DiskStore {
+    /// Persistent diagnostics owned by this app's data root.
+    #[must_use]
+    pub fn session_logs_root(&self) -> PathBuf {
+        self.root.join("Logs")
+    }
     /// Create a store below an absolute Application Support root.
     ///
     /// # Errors

@@ -301,21 +301,35 @@ pub fn build_bundle_launch_plan(
             "DYLD_PRINT_TO_FILE".into(),
             root.join("dyld-loader.log").into_os_string(),
         );
-        if !environment.contains_key(std::ffi::OsStr::new("VK_DRIVER_FILES")) {
-            let manifest = resources
-                .runtime_requirement()
-                .with_file_name("test-moltenvk-icd.json");
-            if !manifest.is_file() {
-                bail!("isolated bundle lacks its single-driver test manifest");
-            }
-            environment.insert("VK_DRIVER_FILES".into(), manifest.into_os_string());
-        }
+        // CGL is a separate OpenGL-only renderer. Requiring a Vulkan test
+        // manifest prevents an isolated CGL bundle from starting at all.
+        // The ordinary Venus/ANGLE paths retain their explicit ICD contract.
+        configure_test_icd(resources, &mut environment, cgl.is_some())?;
     }
     Ok(VmLaunchPlan {
         executable: cgl.map_or_else(|| resources.vmm(), |(vmm, _, _)| vmm),
         arguments: direct_vmm_arguments(request),
         environment,
     })
+}
+
+fn configure_test_icd(
+    resources: &BundleResources,
+    environment: &mut BTreeMap<OsString, OsString>,
+    cgl: bool,
+) -> Result<()> {
+    if cgl || environment.contains_key(std::ffi::OsStr::new("VK_DRIVER_FILES")) {
+        return Ok(());
+    }
+    let manifest = resources
+        .runtime_requirement()
+        .with_file_name("test-moltenvk-icd.json");
+    anyhow::ensure!(
+        manifest.is_file(),
+        "isolated bundle lacks its single-driver test manifest"
+    );
+    environment.insert("VK_DRIVER_FILES".into(), manifest.into_os_string());
+    Ok(())
 }
 
 fn graphics_environment(
@@ -818,6 +832,16 @@ pub fn presentation_configuration_identity(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn isolated_cgl_launch_does_not_require_a_vulkan_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let resources =
+            complete_bundle_resources(&root.path().join("Limen.app/Contents/MacOS/Limen"));
+        let mut environment = std::collections::BTreeMap::new();
+        super::configure_test_icd(&resources, &mut environment, true).unwrap();
+        assert!(!environment.contains_key(std::ffi::OsStr::new("VK_DRIVER_FILES")));
+        assert!(super::configure_test_icd(&resources, &mut environment, false).is_err());
+    }
     use std::os::unix::fs::PermissionsExt;
     #[test]
     fn steam_title_ids_are_canonical_nonzero_app_ids() {

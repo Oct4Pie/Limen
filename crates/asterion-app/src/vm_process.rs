@@ -41,7 +41,10 @@ impl VmmProcess {
         }
     }
 
-    pub(crate) fn start_output_capture(&mut self) -> Result<()> {
+    pub(crate) fn start_output_capture(
+        &mut self,
+        log: Option<crate::session_log::SessionLog>,
+    ) -> Result<()> {
         if self.child.stdout.is_none() || self.child.stderr.is_none() {
             bail!("VMM child output pipes were not captured");
         }
@@ -57,7 +60,7 @@ impl VmmProcess {
             .context("VMM child stderr was not captured")?;
         let stdout = EvidenceReader::from_environment(stdout, "ASTERION_VM_STDOUT_EVIDENCE")?;
         let stderr = EvidenceReader::from_environment(stderr, "ASTERION_VM_STDERR_EVIDENCE")?;
-        self.output = Some(VmOutputIngress::new(stdout, stderr));
+        self.output = Some(VmOutputIngress::with_log(stdout, stderr, log));
         Ok(())
     }
 

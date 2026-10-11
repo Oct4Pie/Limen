@@ -11,6 +11,7 @@ pub mod library_presentation;
 pub mod qualification_persistence;
 pub mod runtime_migration;
 pub mod runtime_store;
+mod session_log;
 pub mod settings_model;
 pub mod setup_control;
 #[cfg(unix)]

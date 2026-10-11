@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+#[path = "../src/session_log.rs"]
+mod session_log;
 #[path = "../src/vm_output.rs"]
 mod vm_output;
 #[path = "../src/vm_process.rs"]
@@ -23,7 +25,7 @@ fn process(script: &str, disk_session: Option<DiskSession>) -> VmmProcess {
         .stderr(Stdio::piped());
     let child = command.spawn().unwrap();
     let mut process = VmmProcess::new(child, disk_session);
-    process.start_output_capture().unwrap();
+    process.start_output_capture(None).unwrap();
     process
 }
 

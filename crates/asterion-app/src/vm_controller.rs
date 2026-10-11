@@ -28,6 +28,7 @@ use asterion_disk_lease::{DiskAccess, DiskSession};
 use asterion_xpc::PresentationRelay;
 use std::{
     collections::VecDeque,
+    fmt::Write as _,
     path::PathBuf,
     process::{ExitStatus, Stdio},
 };
@@ -48,9 +49,72 @@ pub struct VmController {
     capabilities: Option<RuntimeCapabilities>,
     steam_library: Option<SteamLibraryReport>,
     revision: u64,
+    session_logs_root: Option<PathBuf>,
+    session_log: Option<crate::session_log::SessionLog>,
+    session_selection: String,
 }
 
 impl VmController {
+    /// Configure persistent diagnostics before starting a session.
+    ///
+    /// # Errors
+    /// Refuses changing the destination of a live session or a relative root.
+    pub fn set_session_logs_root(&mut self, root: PathBuf) -> Result<()> {
+        anyhow::ensure!(
+            !self.owns_process() && root.is_absolute(),
+            "session log root must be absolute and set before boot"
+        );
+        self.session_logs_root = Some(root);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn session_log_path(&self) -> Option<&std::path::Path> {
+        self.session_log
+            .as_ref()
+            .map(crate::session_log::SessionLog::path)
+    }
+
+    /// Persist app-side presentation diagnostics alongside the child's output.
+    pub fn record_session_diagnostic(&self, message: &str) {
+        if let Some(log) = &self.session_log
+            && let Err(error) = log.line("app", message)
+        {
+            eprintln!("Session log write failed: {error}");
+        }
+    }
+
+    /// Explain the actual failing layer, retaining its diagnostic and log path.
+    #[must_use]
+    pub fn failure_notice(&self) -> String {
+        let reason = match self.lifecycle.state() {
+            VmLifecycleState::Failed { stage, message } => {
+                let layer = match stage {
+                    FailureStage::Vm => "VMM process",
+                    FailureStage::Renderer => "Graphics renderer",
+                    FailureStage::Display => "Guest display",
+                    FailureStage::Disk => "Guest disk",
+                    FailureStage::Guest => "Linux guest",
+                    FailureStage::Steam => "Steam",
+                    FailureStage::Game => "Game",
+                };
+                let safe = crate::session_log::redact(message);
+                let excerpt: String = safe.chars().take(400).collect();
+                format!(
+                    "{layer} failed: {excerpt}{}",
+                    if safe.chars().count() > 400 {
+                        "…"
+                    } else {
+                        ""
+                    }
+                )
+            }
+            _ => "The session stopped without a recorded failure.".into(),
+        };
+        self.session_log_path().map_or(reason.clone(), |path| {
+            format!("{reason}\nSession log: {}", path.display())
+        })
+    }
     /// Create a controller with no guest process or mutable-disk operation.
     #[must_use]
     pub fn new() -> Self {
@@ -321,6 +385,20 @@ impl VmController {
         presentation: Option<(&str, &str, &PresentationRelay)>,
     ) -> Result<PreparedDirectBoot> {
         self.ensure_stopped()?;
+        self.set_session_logs_root(disks.session_logs_root())?;
+        self.session_log = Some(crate::session_log::SessionLog::create(
+            &disks.session_logs_root(),
+        )?);
+        self.session_selection = format!(
+            "Desktop: {:?}\nSelected stack: {}",
+            preferences.graphics.desktop, stack.id
+        );
+        for (api, id) in &preferences.graphics.api_stacks {
+            let _ = write!(self.session_selection, "\n{api:?}: {id}");
+        }
+        if let Some(log) = &self.session_log {
+            log.summary(&format!("{}\nPreparing session", self.session_selection))?;
+        }
         self.validate_default_disk_for_start(disks)?;
         self.lifecycle.apply(VmLifecycleEvent::StartRequested)?;
         let disk_path = disks.default_disk_path();
@@ -397,6 +475,12 @@ impl VmController {
     /// Returns an error when the lifecycle does not already own a prepared
     /// disk, the command cannot start, or another child is still live.
     pub fn start_plan(&mut self, plan: &VmLaunchPlan) -> Result<()> {
+        anyhow::ensure!(
+            !self.owns_process(),
+            "Limen already owns a running VMM child"
+        );
+        self.session_log = None;
+        self.session_selection.clear();
         self.start_plan_inner(plan, None, None)
     }
 
@@ -423,6 +507,42 @@ impl VmController {
             bail!("a VMM child may start only after disk preparation");
         }
         let mut command = plan.command();
+        if let Some(root) = &self.session_logs_root {
+            if self.session_log.is_none() {
+                self.session_log = Some(crate::session_log::SessionLog::create(root)?);
+            }
+            // Only backend selectors and known driver paths; never dump argv,
+            // environment, shared folders, guest-control credentials or title data.
+            self.session_selection.push('\n');
+            self.session_selection.push_str(
+                &plan
+                    .arguments
+                    .iter()
+                    .filter_map(|s| s.to_str())
+                    .flat_map(str::split_whitespace)
+                    .filter(|s| {
+                        s.starts_with("asterion.desktop")
+                            || s.starts_with("asterion.api_profile_")
+                            || s.starts_with("asterion.vulkan_lane=")
+                            || s.starts_with("asterion.graphics_profile=")
+                            || s.starts_with("asterion.virgl_host_gl=")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            for key in ["VIRGL_VULKAN_LIBRARY", "RENDER_SERVER_EXEC_PATH"] {
+                if let Some(value) = plan.environment.get(std::ffi::OsStr::new(key)) {
+                    let _ = write!(
+                        self.session_selection,
+                        "\n{key}={}",
+                        value.to_string_lossy()
+                    );
+                }
+            }
+            if let Some(log) = &self.session_log {
+                log.summary(&format!("{}\nStarting VMM", self.session_selection))?;
+            }
+        }
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(session) = disk_session.as_mut()
             && let Err(error) = session.activate_mutable()
@@ -520,7 +640,7 @@ impl VmController {
             }
         };
         let mut process = VmmProcess::new(child, disk_session);
-        let output_error = process.start_output_capture().err();
+        let output_error = process.start_output_capture(self.session_log.clone()).err();
         self.process = Some(process);
         self.capabilities = None;
         self.steam_library = None;
@@ -582,6 +702,17 @@ impl VmController {
             }
         }
         // Process ownership changed even when no final guest line arrived.
+        if let Some(log) = &self.session_log {
+            log.summary(&format!(
+                "{}\nVMM {status}\n{}",
+                self.session_selection,
+                match self.lifecycle.state() {
+                    VmLifecycleState::Failed { stage, message } =>
+                        format!("{stage:?} failed: {message}"),
+                    _ => "Guest shutdown completed.".into(),
+                }
+            ))?;
+        }
         // Home must repaint its stopped/failure state after the VMM disappears.
         self.bump_revision();
         Ok(VmProcessObservation::Exited(status))
@@ -676,6 +807,12 @@ impl VmController {
             .context("force-stopped VMM process ownership disappeared before cleanup")?;
         process.finish_uncertain();
         self.transition_to_stopped()?;
+        if let Some(log) = &self.session_log {
+            log.summary(&format!(
+                "{}\nVMM {status}\nForce-stopped by explicit request; disk quarantined.",
+                self.session_selection
+            ))?;
+        }
         eprintln!("Limen force-stopped VMM process: {status}");
         Ok(())
     }
@@ -827,7 +964,7 @@ impl VmController {
                 line.stream == VmLogStream::StandardError && !line.line.trim().is_empty()
             })
             .take(4)
-            .map(|line| line.line.as_str())
+            .map(|line| crate::session_log::redact(&line.line))
             .collect::<Vec<_>>();
         lines.reverse();
         if lines.is_empty() {
@@ -845,6 +982,12 @@ impl VmController {
 
     fn fail(&mut self, stage: FailureStage, error: &anyhow::Error) -> anyhow::Error {
         let message = format!("{error:#}");
+        if let Some(log) = &self.session_log {
+            let _ = log.summary(&format!(
+                "{}\n{stage:?} failed: {message}",
+                self.session_selection
+            ));
+        }
         // A failure transition is accepted from every meaningful active state.
         // If the caller made an impossible request before StartRequested, keep
         // the original error rather than hiding it behind a lifecycle error.
@@ -864,6 +1007,12 @@ impl VmController {
     fn fail_recovery_required(&mut self, path: PathBuf) -> anyhow::Error {
         let error = anyhow::Error::new(DiskRecoveryRequired::new(path));
         let message = format!("{error:#}");
+        if let Some(log) = &self.session_log {
+            let _ = log.summary(&format!(
+                "{}\nDisk recovery required: {message}",
+                self.session_selection
+            ));
+        }
         if self
             .lifecycle
             .apply(VmLifecycleEvent::Failed {
@@ -979,6 +1128,33 @@ mod tests {
                 observation @ VmProcessObservation::Exited(_) => return observation,
             }
         }
+    }
+
+    #[test]
+    fn persistent_session_records_both_streams_and_failure_without_launch_secrets() {
+        let root = tempfile::tempdir().unwrap();
+        let mut controller = booting_controller();
+        controller
+            .set_session_logs_root(root.path().join("Logs"))
+            .unwrap();
+        let mut plan = shell_plan(
+            "printf '%s\\n' 'guest poweroff'; printf '%s\\n' 'renderer worker failed' 'password=never-save' >&2; exit 1",
+        );
+        plan.environment
+            .insert("CONTROL_TOKEN".into(), "never-save-env".into());
+        controller.start_plan(&plan).unwrap();
+        poll_until_exit(&mut controller);
+        let path = controller.session_log_path().unwrap();
+        let log = std::fs::read_to_string(path.join("output.log")).unwrap();
+        assert!(log.contains("[stdout] guest poweroff"));
+        assert!(log.contains("[stderr] renderer worker failed"));
+        assert!(!log.contains("never-save"));
+        let summary = std::fs::read_to_string(path.join("session.txt")).unwrap();
+        assert!(summary.contains("VMM exit status: 1"));
+        assert!(!summary.contains("never-save-env"));
+        let notice = controller.failure_notice();
+        assert!(notice.contains("VMM process failed:"));
+        assert!(notice.contains(&path.display().to_string()));
     }
 
     #[test]

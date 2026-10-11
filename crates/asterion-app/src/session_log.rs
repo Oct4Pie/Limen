@@ -1,0 +1,244 @@
+//! Private, rotating diagnostics. Never serialize launch environments or control tokens.
+use anyhow::{Context, Result};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const PART_BYTES: u64 = 2 * 1024 * 1024;
+const PARTS: usize = 4;
+const SESSIONS: usize = 10;
+
+#[derive(Debug, Clone)]
+pub(crate) struct SessionLog {
+    path: PathBuf,
+    writer: Arc<Mutex<Writer>>,
+}
+#[derive(Debug)]
+struct Writer {
+    file: File,
+    bytes: u64,
+    limit: u64,
+    private_block: bool,
+}
+
+/// Omit whole lines containing credential fields. Arbitrary user text isn't
+/// collected by the app; input tracing is not enabled for ordinary sessions.
+pub(crate) fn redact(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    if [
+        "token",
+        "password",
+        "passwd",
+        "secret",
+        "authorization",
+        "cookie",
+        "private key",
+        "private_key",
+        "api_key",
+        "apikey",
+        "credential",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+        || line.split_whitespace().any(|part| {
+            part.split_once("://").is_some_and(|(_, rest)| {
+                rest.split('/')
+                    .next()
+                    .is_some_and(|authority| authority.contains('@'))
+            })
+        })
+    {
+        "[credential-bearing diagnostic omitted]".into()
+    } else {
+        line.to_owned()
+    }
+}
+
+impl SessionLog {
+    pub(crate) fn create(root: &Path) -> Result<Self> {
+        fs::create_dir_all(root)?;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let path = root.join(format!("session-{stamp:020}-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        let file = private_file(&path.join("output.log"))?;
+        let mut sessions: Vec<_> = fs::read_dir(root)?
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name().to_string_lossy().starts_with("session-")
+                    && e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink())
+            })
+            .collect();
+        sessions.sort_by_key(std::fs::DirEntry::file_name);
+        let remove = sessions.len().saturating_sub(SESSIONS);
+        for entry in sessions.into_iter().take(remove) {
+            fs::remove_dir_all(entry.path())?;
+        }
+        Ok(Self {
+            path,
+            writer: Arc::new(Mutex::new(Writer {
+                file,
+                bytes: 0,
+                limit: PART_BYTES,
+                private_block: false,
+            })),
+        })
+    }
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+    pub(crate) fn line(&self, stream: &str, line: &str) -> Result<()> {
+        let mut w = self
+            .writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("session log lock poisoned"))?;
+        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+            w.private_block = true;
+        }
+        let safe = if w.private_block {
+            "[private key material omitted]".into()
+        } else {
+            redact(line)
+        };
+        if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
+            w.private_block = false;
+        }
+        let text = format!("[{stream}] {safe}\n");
+        if w.bytes + text.len() as u64 > w.limit {
+            w.file.flush()?;
+            let last = self.path.join(format!("output.{}.log", PARTS - 1));
+            if last.exists() {
+                fs::remove_file(last)?;
+            }
+            for part in (1..PARTS - 1).rev() {
+                let from = self.path.join(format!("output.{part}.log"));
+                if from.exists() {
+                    fs::rename(from, self.path.join(format!("output.{}.log", part + 1)))?;
+                }
+            }
+            fs::rename(self.path.join("output.log"), self.path.join("output.1.log"))?;
+            w.file = private_file(&self.path.join("output.log"))?;
+            w.bytes = 0;
+        }
+        w.file
+            .write_all(text.as_bytes())
+            .context("could not persist session output")?;
+        w.bytes += text.len() as u64;
+        Ok(())
+    }
+    pub(crate) fn summary(&self, text: &str) -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(self.path.join("session.txt"))?;
+        let mut private_block = false;
+        let safe = text
+            .lines()
+            .map(|line| {
+                if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+                    private_block = true;
+                }
+                let safe = if private_block {
+                    "[private key material omitted]".into()
+                } else {
+                    redact(line)
+                };
+                if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
+                    private_block = false;
+                }
+                safe
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        file.write_all(safe.as_bytes())?;
+        file.sync_data()?;
+        Ok(())
+    }
+}
+fn private_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn rotates_streams_retains_final_failure_and_redacts_secrets() {
+        let root = tempfile::tempdir().unwrap();
+        let log = SessionLog::create(root.path()).unwrap();
+        log.writer.lock().unwrap().limit = 80;
+        for _ in 0..10 {
+            log.line("stderr", "renderer worker diagnostic repeated")
+                .unwrap();
+        }
+        log.line("stdout", "password=do-not-save").unwrap();
+        log.summary("Renderer failed: worker disconnected").unwrap();
+        let text = fs::read_to_string(log.path.join("output.log")).unwrap();
+        assert!(text.contains("omitted"));
+        assert!(!text.contains("do-not-save"));
+        assert!(log.path.join("output.3.log").exists());
+        assert!(!log.path.join("output.4.log").exists());
+        assert!(
+            fs::read_to_string(log.path.join("session.txt"))
+                .unwrap()
+                .contains("worker disconnected")
+        );
+        assert_eq!(
+            fs::metadata(log.path.join("output.log"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    #[test]
+    fn retains_ten_sessions_without_removing_unrelated_files() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("keep"), "user").unwrap();
+        for _ in 0..12 {
+            SessionLog::create(root.path()).unwrap();
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 11);
+        assert!(root.path().join("keep").exists());
+        assert_eq!(
+            redact("Authorization: Bearer abc"),
+            "[credential-bearing diagnostic omitted]"
+        );
+        assert_eq!(
+            redact("https://alice:hunter2@server/path"),
+            "[credential-bearing diagnostic omitted]"
+        );
+        let log = SessionLog::create(root.path()).unwrap();
+        for line in [
+            concat!("-----BEGIN ", "PRIVATE KEY-----"),
+            "keybody",
+            "-----END PRIVATE KEY-----",
+        ] {
+            log.line("stderr", line).unwrap();
+        }
+        assert!(
+            !fs::read_to_string(log.path.join("output.log"))
+                .unwrap()
+                .contains("keybody")
+        );
+        log.summary(concat!("failure\n-----BEGIN ", "PRIVATE KEY-----\nkeybody\n-----END PRIVATE KEY-----"))
+            .unwrap();
+        assert!(
+            !fs::read_to_string(log.path.join("session.txt"))
+                .unwrap()
+                .contains("keybody")
+        );
+    }
+}
