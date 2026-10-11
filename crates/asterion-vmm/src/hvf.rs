@@ -1536,7 +1536,10 @@ fn run_vcpus(
                                         "host presentation event processing failed: {error:#}"
                                     ),
                                 );
-                                if control.is_none() || console.is_none() {
+                                if !graphics_failure_can_drain_guest(
+                                    control.is_some() && console.is_some(),
+                                    wait_for_poweroff,
+                                ) {
                                     return Err(error)
                                         .context("host presentation event processing failed");
                                 }
@@ -1559,14 +1562,17 @@ fn run_vcpus(
                             asterion_core::FailureStage::Renderer,
                             &format!("{error:#}"),
                         );
-                        if control.is_none() || console.is_none() {
+                        if !graphics_failure_can_drain_guest(
+                            control.is_some() && console.is_some(),
+                            wait_for_poweroff,
+                        ) {
                             return Err(error).context("accelerated graphics session failed");
                         }
                         let error = format!("{error:#}");
                         if shutdown.request_graphics_failure(error.clone(), Instant::now()) {
                             gpu.fail_graphics_session()?;
                             eprintln!(
-                                "accelerated graphics session failed; requesting controlled guest shutdown: {error}"
+                                "accelerated graphics session failed; allowing guest shutdown to complete: {error}"
                             );
                         }
                     }
@@ -2096,6 +2102,14 @@ fn handle_sysreg(vcpu: &VirtualCpu, syndrome: u64) -> Result<()> {
 fn accepts_workload_poweroff(function: u64, wait_for_poweroff: bool, goal_reached: bool) -> bool {
     const PSCI_SYSTEM_OFF: u64 = 0x8400_0008;
     function == PSCI_SYSTEM_OFF && wait_for_poweroff && goal_reached
+}
+
+fn graphics_failure_can_drain_guest(control_available: bool, wait_for_poweroff: bool) -> bool {
+    // An autonomous workload owns its shutdown too. A renderer error must not
+    // destroy the VM while PID 1 is stopping clients and remounting the root.
+    // The coordinator retains the renderer failure and enforces the existing
+    // shutdown deadline; a successful guest exit cannot hide that failure.
+    control_available || wait_for_poweroff
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3364,6 +3378,13 @@ mod tests {
         assert!(!accepts_workload_poweroff(0x8400_0008, true, false));
         assert!(!accepts_workload_poweroff(0x8400_0008, false, true));
         assert!(!accepts_workload_poweroff(0x8400_0009, true, true));
+    }
+
+    #[test]
+    fn renderer_loss_does_not_abort_a_guest_poweroff_wait() {
+        assert!(graphics_failure_can_drain_guest(false, true));
+        assert!(graphics_failure_can_drain_guest(true, false));
+        assert!(!graphics_failure_can_drain_guest(false, false));
     }
 
     #[test]
