@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
     int capacity = 0;
     int indirect_byte_count = 0;
     int geometry_indirect = 0, geometry_indexed_indirect = 0;
-    int geometry_indirect_count = 0, indirect_large = 0;
+    int geometry_indirect_count = 0, indirect_large = 0, count_max_limited = 0;
     int dynamic_stride = 0;
     int variable_emission = 0, whole_primitive = 0, vertex_only = 0;
     int first_vertex = 0, indexed_reuse = 0, instances = 0, input_fan = 0, input_strip = 0;
@@ -170,6 +170,7 @@ int main(int argc, char **argv) {
             geometry_indirect = 1;
             geometry_indirect_count = 1;
         }
+        else if (!strcmp(argv[argument], "--count-max-limited")) count_max_limited = 1;
         else if (!strcmp(argv[argument], "--indirect-large")) {
             geometry_indirect = 1;
             indirect_large = 1;
@@ -548,13 +549,13 @@ int main(int argc, char **argv) {
             if (geometry_indirect_count && !getenv("ASTERION_XFB_ARGUMENT_WRITER")) {
                 /* The third padded record is excluded by the GPU-written count.
                  * A driver that ignores the count would append extra output. */
-                const uint32_t count_value = 2;
+                const uint32_t count_value = count_max_limited ? UINT32_MAX : 2;
                 vkCmdUpdateBuffer(cmd, argument_buffer, 128, sizeof(count_value), &count_value);
             }
             int compute_written = getenv("ASTERION_XFB_ARGUMENT_WRITER") != NULL;
             if (compute_written) {
                 const uint32_t configuration[] = {
-                    (uint32_t)geometry_indexed_indirect, (uint32_t)geometry_indirect_count, (uint32_t)indirect_large };
+                    (uint32_t)geometry_indexed_indirect, count_max_limited ? 2u : (uint32_t)geometry_indirect_count, (uint32_t)indirect_large };
                 argument_writer = write_arguments(device, cmd, argument_buffer, configuration);
             } else vkCmdUpdateBuffer(cmd, argument_buffer, 16, sizeof(arguments), arguments);
             VkBufferMemoryBarrier ready = { .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
@@ -618,13 +619,13 @@ int main(int argc, char **argv) {
                 PFN_vkCmdDrawIndexedIndirectCount draw_count = (PFN_vkCmdDrawIndexedIndirectCount)
                     vkGetDeviceProcAddr(device, "vkCmdDrawIndexedIndirectCount");
                 if (!draw_count) return 2;
-                draw_count(cmd, argument_buffer, 16, argument_buffer, 128, 3, 32);
+                draw_count(cmd, argument_buffer, 16, argument_buffer, 128, count_max_limited ? 2 : 3, 32);
             } else vkCmdDrawIndexedIndirect(cmd, argument_buffer, 16, 2, 32);
         } else if (geometry_indirect_count) {
             PFN_vkCmdDrawIndirectCount draw_count = (PFN_vkCmdDrawIndirectCount)
                 vkGetDeviceProcAddr(device, "vkCmdDrawIndirectCount");
             if (!draw_count) return 2;
-            draw_count(cmd, argument_buffer, 16, argument_buffer, 128, 3, 32);
+            draw_count(cmd, argument_buffer, 16, argument_buffer, 128, count_max_limited ? 2 : 3, 32);
         } else if (geometry_indirect) {
             vkCmdDrawIndirect(cmd, argument_buffer, 16, 2, 32);
         } else {

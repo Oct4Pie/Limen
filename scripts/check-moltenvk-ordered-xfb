@@ -31,6 +31,8 @@ shaders = {
     "variable": ("geometry_xfb_variable.geom", []),
     "block": ("geometry_xfb_block.geom", []),
     "nested": ("geometry_xfb_nested.geom", []),
+    "nested-struct": ("geometry_xfb_nested.geom", ["-DTEST_NESTED_STRUCT=1"]),
+    "nested-matrix": ("geometry_xfb_nested.geom", ["-DTEST_NESTED_MATRIX=1"]),
     "strip": ("geometry_xfb_strip.geom", []),
     "count": ("xfb_indirect_count.vert", []),
     "argument-writer": ("xfb_argument_writer.comp", []),
@@ -62,8 +64,14 @@ if a.indirect_research:
         ("indexed-indirect-vertex", "vertex-four", "point", ["--vertex-only", "--geometry-indexed-indirect"]),
         ("indirect-nested", "vertex", "nested", ["--geometry-indirect"]),
         ("direct-nested", "vertex", "nested", []),
+        ("direct-nested-struct", "vertex", "nested-struct", []),
+        ("direct-nested-matrix", "vertex", "nested-matrix", []),
         ("indirect-count", "vertex", "variable", ["--variable-emission", "--geometry-indirect-count"]),
         ("indexed-indirect-count", "vertex", "variable", ["--variable-emission", "--geometry-indirect-count", "--geometry-indexed-indirect"]),
+        ("indirect-count-fixed", "vertex", "point", ["--geometry-indirect-count"]),
+        ("indexed-indirect-count-fixed", "vertex", "point", ["--geometry-indirect-count", "--geometry-indexed-indirect"]),
+        ("indirect-count-max", "vertex", "point", ["--geometry-indirect-count", "--count-max-limited"]),
+        ("indexed-indirect-count-max", "vertex", "point", ["--geometry-indirect-count", "--geometry-indexed-indirect", "--count-max-limited"]),
         ("indirect-capacity", "vertex", "variable", ["--variable-emission", "--indirect-large", "--capacity"]),
     ]
 results = []

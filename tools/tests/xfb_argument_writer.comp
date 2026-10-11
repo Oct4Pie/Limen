@@ -12,5 +12,5 @@ void main() {
     if (config.indexed != 0) arguments.words[16] = 3;
     if (config.counted != 0)
         for (uint i = 0; i < 8; ++i) arguments.words[20 + i] = arguments.words[12 + i];
-    arguments.words[32] = 2;
+    arguments.words[32] = config.counted == 2 ? 0xffffffffu : 2;
 }
