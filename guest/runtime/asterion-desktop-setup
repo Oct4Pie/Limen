@@ -22,6 +22,31 @@ def openbox_tag(name: str) -> str:
     return f"{{{OPENBOX_NS_URI}}}{name}"
 
 
+def ensure_openbox_limen_keybinds(tree: ET.ElementTree) -> bool:
+    """Bind the keys Limen's window-bar Home, Windows and Close buttons send.
+
+    Openbox's default rc.xml already has W-d and A-F4; older or edited
+    configurations may not, and none binds the window list to a key.
+    """
+    root = tree.getroot()
+    keyboard = root.find("o:keyboard", OPENBOX_NS)
+    if keyboard is None:
+        keyboard = ET.SubElement(root, openbox_tag("keyboard"))
+    existing = {bind.get("key") for bind in keyboard.findall("o:keybind", OPENBOX_NS)}
+    changed = False
+    for key, action, menu in (("W-d", "ToggleShowDesktop", None),
+                              ("W-w", "ShowMenu", "client-list-combined-menu"),
+                              ("A-F4", "Close", None)):
+        if key in existing:
+            continue
+        bind = ET.SubElement(keyboard, openbox_tag("keybind"), {"key": key})
+        node = ET.SubElement(bind, openbox_tag("action"), {"name": action})
+        if menu:
+            ET.SubElement(node, openbox_tag("menu")).text = menu
+        changed = True
+    return changed
+
+
 def ensure_openbox_window_safety(tree: ET.ElementTree, scale: int) -> bool:
     """Keep ordinary app windows inside the usable desktop.
 
@@ -202,6 +227,8 @@ def install(home: Path, scale: int) -> None:
                 theme_name.text = wanted
                 rc_changed = True
     if ensure_openbox_window_safety(tree, scale):
+        rc_changed = True
+    if ensure_openbox_limen_keybinds(tree):
         rc_changed = True
     if rc_changed:
         tree.write(rc, encoding="utf-8", xml_declaration=True)

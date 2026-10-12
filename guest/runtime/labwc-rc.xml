@@ -19,6 +19,10 @@
     <keybind key="A-Tab"><action name="NextWindow" /></keybind>
     <keybind key="A-S-Tab"><action name="PreviousWindow" /></keybind>
     <keybind key="W-a"><action name="Execute" command="/usr/local/bin/limen-apps" /></keybind>
+    <!-- Limen's window-bar Home, Windows and Close buttons send these. -->
+    <keybind key="W-d"><action name="ToggleShowDesktop" /></keybind>
+    <keybind key="W-w"><action name="ShowMenu" menu="client-list-combined-menu" atCursor="no" /></keybind>
+    <keybind key="A-F4"><action name="Close" /></keybind>
   </keyboard>
   <mouse>
     <default />

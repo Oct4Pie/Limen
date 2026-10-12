@@ -27,6 +27,28 @@ class DesktopSetupTests(unittest.TestCase):
         self.assertEqual(actions["A-Tab"], "NextWindow")
         self.assertEqual(actions["A-S-Tab"], "PreviousWindow")
         self.assertEqual(actions["W-a"], "Execute")
+        # Limen's window-bar Home, Windows and Close buttons send these.
+        self.assertEqual(actions["W-d"], "ToggleShowDesktop")
+        self.assertEqual(actions["W-w"], "ShowMenu")
+        self.assertEqual(actions["A-F4"], "Close")
+
+    def test_openbox_gets_window_bar_keys_once_without_replacing_user_binds(self):
+        tree = tree_from(
+            f'<openbox_config xmlns="{SETUP.OPENBOX_NS_URI}"><keyboard>'
+            '<keybind key="A-F4"><action name="Execute"/></keybind>'
+            "</keyboard></openbox_config>"
+        )
+        self.assertTrue(SETUP.ensure_openbox_limen_keybinds(tree))
+        self.assertFalse(SETUP.ensure_openbox_limen_keybinds(tree))
+        binds = {
+            bind.attrib["key"]: bind.find("o:action", NS)
+            for bind in tree.findall("o:keyboard/o:keybind", NS)
+        }
+        self.assertEqual(binds["A-F4"].attrib["name"], "Execute")
+        self.assertEqual(binds["W-d"].attrib["name"], "ToggleShowDesktop")
+        self.assertEqual(
+            binds["W-w"].find("o:menu", NS).text, "client-list-combined-menu"
+        )
 
     def test_first_boot_dock_items_use_current_plank_preferences_group(self):
         setup = (ROOT / "guest/runtime/asterion-desktop-setup").read_text()
