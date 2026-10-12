@@ -793,6 +793,8 @@ install -m 0644 "$project_dir/guest/runtime/openbox-menu.xml" \
     "$stage/etc/xdg/openbox/asterion-menu.xml"
 install -m 0755 "$project_dir/guest/runtime/asterion-open-exe" \
     "$stage/usr/local/bin/asterion-open-exe"
+install -m 0755 "$project_dir/guest/runtime/asterion-pe-apis" \
+    "$stage/usr/local/bin/asterion-pe-apis"
 install -m 0644 "$project_dir/guest/runtime/asterion-exe.desktop" \
     "$stage/usr/share/applications/asterion-exe.desktop"
 install -m 0644 "$project_dir/guest/runtime/asterion-terminal.desktop" \
@@ -999,6 +1001,9 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     printf 'graphics_profile_runtime:\n'
     shasum -a 256 \
         "$project_dir/guest/runtime/graphics-profile-env" \
+        "$project_dir/guest/runtime/proton-run" \
+        "$project_dir/guest/runtime/asterion-open-exe" \
+        "$project_dir/guest/runtime/asterion-pe-apis" \
         "$project_dir/guest/runtime/graphics-preflight.py" \
         "$project_dir/guest/runtime/gl-version-probe.py" \
         "$project_dir/guest/runtime/graphics-contract-preflight.py" \

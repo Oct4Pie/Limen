@@ -20,26 +20,35 @@ class DesktopGameProfileTests(unittest.TestCase):
                 ' print(os.environ.get("MESA_DRICONF_EXECUTABLE_OVERRIDE", "unset"))\n')
             profile = root / 'profile'
             profile.write_text('asterion_install_dxmt_prefix() { :; }\n')
+            # The closed-game watcher only supervises; run its command directly.
+            watch = root / 'proton-loader-watch'
+            watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
             helper = root / 'proton-run'
             helper.write_text((ROOT / 'guest/runtime/proton-run').read_text()
                 .replace('/opt/asterion/proton', str(proton))
+                .replace('/usr/local/bin/proton-loader-watch', str(watch))
                 .replace('/usr/local/lib/asterion/graphics-profile-env', str(profile)))
-            for name, stack, override, expected in [
+            for name, stack, override, expected, *api in [
                 ('Heaven.exe', 'wined3d-zink-kosmickrisp', None, 'heaven.exe'),
                 ('heaven.exe', 'wined3d-zink-moltenvk', None, 'heaven.exe'),
                 ('other.exe', 'wined3d-zink-kosmickrisp', None, 'unset'),
                 ('Heaven.exe', 'wined3d-gl', None, 'unset'),
                 ('Heaven.exe', 'wined3d-zink-kosmickrisp', 'diagnostic', 'diagnostic'),
+                # A desktop launch composes routes; its OpenGL route is Zink.
+                ('Heaven.exe', 'wined3d-zink-kosmickrisp', None, 'heaven.exe', 'auto'),
             ]:
                 with self.subTest(name=name, stack=stack, override=override):
                     program = root / name
                     program.touch()
                     env = {'PATH': os.environ['PATH'], 'HOME': temporary,
-                           'ASTERION_GAME_API': 'opengl', 'ASTERION_API_OPENGL_PROFILE': stack,
+                           'ASTERION_API_OPENGL_PROFILE': stack,
+                           'ASTERION_DESKTOP_PROFILE': 'opengl-zink-kosmickrisp',
                            'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
                            'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam')}
                     if override is not None:
                         env['MESA_DRICONF_EXECUTABLE_OVERRIDE'] = override
+                    if not api:
+                        env['ASTERION_GAME_API'] = 'opengl'
                     result = subprocess.run(['sh', str(helper), str(program)],
                                             env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)

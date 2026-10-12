@@ -1,0 +1,65 @@
+"""ADR 0006: one launch composes every per-API route without a fallback."""
+from pathlib import Path
+import os
+import subprocess
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+ENV_SCRIPT = ROOT / "guest/runtime/graphics-profile-env"
+
+
+def compose(**selected):
+    env = {
+        "PATH": os.environ["PATH"],
+        "ASTERION_GRAPHICS_PROFILE": "composed",
+        "ASTERION_VULKAN_LANE": "kosmickrisp",
+        "ASTERION_VULKAN_LANE_QUALIFIED": "1",
+    }
+    env.update({f"ASTERION_API_{key.upper()}_PROFILE": value for key, value in selected.items()})
+    script = f'. "{ENV_SCRIPT}" || exit $?; printf "%s\\n" "$WINEDLLOVERRIDES"'
+    result = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
+    return result.returncode, result.stdout.strip().splitlines(), result.stderr
+
+
+def dll_modes(overrides: str) -> dict:
+    modes = {}
+    for group in overrides.split(";"):
+        names, mode = group.split("=")
+        for name in names.split(","):
+            modes[name] = mode
+    return modes
+
+
+class ComposedRouteTests(unittest.TestCase):
+    def test_dxvk_session_routes_every_d3d_version_and_d3d12(self):
+        status, out, err = compose(d3d11="dxvk-kosmickrisp")
+        self.assertEqual(status, 0, err)
+        self.assertIn("ASTERION_GRAPHICS_ROUTES:d3d9=dxvk:d3d10=dxvk:d3d11=dxvk-kosmickrisp"
+                      ":d3d12=vkd3d-proton:opengl=none:vulkan=venus-kosmickrisp", out)
+        modes = dll_modes(out[-1])
+        for dll in ("d3d9", "d3d10core", "d3d11", "dxgi", "d3d12", "d3d12core"):
+            self.assertEqual(modes[dll], "n", dll)
+        self.assertEqual(modes["d3d8"], "b")
+
+    def test_explicit_wined3d_d3d9_keeps_dxvk_for_d3d11(self):
+        status, out, err = compose(d3d11="dxvk-kosmickrisp", d3d9="wined3d-zink-kosmickrisp")
+        self.assertEqual(status, 0, err)
+        modes = dll_modes(out[-1])
+        self.assertEqual(modes["d3d9"], "b")
+        self.assertEqual(modes["d3d11"], "n")
+
+    def test_dxmt_owns_dxgi_so_d3d12_uses_wine_vkd3d(self):
+        status, out, err = compose(d3d11="dxmt")
+        self.assertEqual(status, 0, err)
+        modes = dll_modes(out[-1])
+        self.assertEqual((modes["d3d11"], modes["dxgi"], modes["d3d9"]), ("n", "n", "n"))
+        self.assertEqual((modes["d3d10core"], modes["d3d12"]), ("b", "b"))
+
+    def test_wrong_lane_is_rejected_not_replaced(self):
+        status, _, err = compose(d3d11="dxvk-moltenvk")
+        self.assertEqual(status, 2)
+        self.assertIn("composed:dxvk-moltenvk:vulkan-lane-mismatch", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

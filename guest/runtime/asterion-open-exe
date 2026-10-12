@@ -25,6 +25,28 @@ if ! test -f "$target"; then
     exit 1
 fi
 
+# VirGL desktops (ANGLE, CGL) can't show Venus frames yet (ADR 0006
+# phase 4). Say so before launch rather than letting the program crash.
+case "${ASTERION_DESKTOP_PROFILE:-}" in
+    opengl-zink-*|'') ;;
+    *)
+        apis=$(python3 -I /usr/local/bin/asterion-pe-apis "$target" "$@" 2>/dev/null || true)
+        blocked=$(printf '%s\n' "$apis" | grep -x -E 'd3d12|vulkan' | tr '\n' ' ')
+        if test -n "$blocked"; then
+            message="$(basename "$target") needs ${blocked% }. This desktop ($ASTERION_DESKTOP_PROFILE) runs Windows games through OpenGL only. Choose the Zink desktop in Limen Settings > Graphics to run it."
+            echo "ASTERION_GAME_PROFILE_REJECTED:desktop-cannot-present:${blocked% }" >&2
+            echo "$message" >&2
+            if test -n "${DISPLAY:-}"; then
+                xterm -geometry 100x8 -title "Limen - $(basename "$target")" \
+                    -fa "DejaVu Sans Mono" -fs 10 -bg '#14171d' -fg '#d7dce5' \
+                    -e /bin/sh -c 'printf "%s\n\nPress Enter to close.\n" "$1"; read _ignored' \
+                    sh "$message" >/dev/null 2>&1 || true
+            fi
+            exit 3
+        fi
+        ;;
+esac
+
 name=$(basename "$target" | sed -e 's/\.[Ee][Xx][Ee]$//' -e 's/\.[Mm][Ss][Ii]$//')
 slug=$(printf '%s' "$name" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-*//;s/-*$//')
 test -n "$slug" || slug=program

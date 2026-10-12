@@ -15,7 +15,8 @@ unset LIBGL_DRIVERS_PATH PROTON_USE_WINED3D WINEDLLOVERRIDES
 ASTERION_XORG_CONFIG=/etc/asterion/xorg/gpu.conf
 
 asterion_install_dxmt_prefix() {
-    test "$ASTERION_GRAPHICS_PROFILE" = dxmt || return 0
+    test "$ASTERION_GRAPHICS_PROFILE" = dxmt ||
+        test "${ASTERION_COMPOSED_D3D11:-}" = dxmt || return 0
     : "${STEAM_COMPAT_DATA_PATH:?DXMT prefix requires STEAM_COMPAT_DATA_PATH}"
 
     neptune_root=/opt/asterion/neptune
@@ -58,7 +59,7 @@ PY
     # `prepareprefix` deliberately used builtin overrides to prevent Proton
     # from installing DXVK. From this point the just-checked prefix copies
     # are the only requested D3D11/DXGI implementation.
-    export WINEDLLOVERRIDES='d3d11,dxgi=n;nptunix=b'
+    export WINEDLLOVERRIDES="${ASTERION_COMPOSED_DXMT_OVERRIDES:-d3d11,dxgi=n;nptunix=b}"
     echo "ASTERION_DXMT_PREFIX_READY:$prefix_marker"
 }
 
@@ -87,7 +88,107 @@ asterion_select_zink() {
     echo "ASTERION_ZINK_COMPONENT:$zink_root"
 }
 
+# The Venus lane a profile needs, from its name; empty for non-Venus routes.
+asterion_profile_lane() {
+    case "$1" in
+        *-moltenvk) echo moltenvk ;;
+        *-kosmickrisp) echo kosmickrisp ;;
+    esac
+}
+
+asterion_require_lane() {
+    lane=$(asterion_profile_lane "$1")
+    test -n "$lane" || return 0
+    if test "$ASTERION_VULKAN_LANE" != "$lane" ||
+       { test "$lane" = kosmickrisp && test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; }; then
+        echo "ASTERION_GRAPHICS_PROFILE_REJECTED:composed:$1:vulkan-lane-mismatch" >&2
+        return 2
+    fi
+}
+
+# Translator family for a D3D profile: dxvk, dxmt or wined3d.
+asterion_d3d_family() {
+    case "$1" in
+        dxvk-*) echo dxvk ;;
+        dxmt) echo dxmt ;;
+        *) echo wined3d ;;
+    esac
+}
+
+# ADR 0006: a program's API isn't known before it starts, so a composed
+# launch installs every selected translator at once, as Proton does. Each DLL
+# follows its own API's selection; unset D3D8-10 selections follow D3D11.
+asterion_compose_profiles() {
+    lane_default="dxvk-$ASTERION_VULKAN_LANE"
+    d3d11=${ASTERION_API_D3D11_PROFILE:-$lane_default}
+    d3d11_family=$(asterion_d3d_family "$d3d11")
+    # DXVK's D3D9 stands alone; its d3d10core needs DXVK's d3d11.
+    case "$d3d11_family" in
+        dxvk) follow9=dxvk; follow10=dxvk ;;
+        dxmt) follow9=dxvk; follow10=wined3d ;;
+        *) follow9=wined3d; follow10=wined3d ;;
+    esac
+    d3d9_family=$follow9
+    test -z "${ASTERION_API_D3D9_PROFILE:-}" ||
+        d3d9_family=$(asterion_d3d_family "$ASTERION_API_D3D9_PROFILE")
+    d3d10_family=$follow10
+    test -z "${ASTERION_API_D3D10_PROFILE:-}" ||
+        d3d10_family=$(asterion_d3d_family "$ASTERION_API_D3D10_PROFILE")
+    d3d12=${ASTERION_API_D3D12_PROFILE:-vkd3d-proton}
+    opengl=${ASTERION_API_OPENGL_PROFILE:-}
+
+    for selected in "$d3d11" "${ASTERION_API_D3D9_PROFILE:-}" \
+        "${ASTERION_API_D3D10_PROFILE:-}" "$d3d12" "$opengl"; do
+        asterion_require_lane "$selected" || return $?
+    done
+
+    native=
+    builtin=d3d8
+    add_dll() {
+        if test "$2" = native; then native="${native:+$native,}$1"; else builtin="$builtin,$1"; fi
+    }
+    case "$d3d9_family" in dxvk) add_dll d3d9 native ;; *) add_dll d3d9 builtin ;; esac
+    case "$d3d10_family" in
+        dxvk) add_dll d3d10core native ;;
+        *) add_dll d3d10core builtin; builtin="$builtin,d3d10,d3d10_1" ;;
+    esac
+    case "$d3d11_family" in
+        dxvk|dxmt) add_dll d3d11 native; add_dll dxgi native ;;
+        *) add_dll d3d11 builtin; add_dll dxgi builtin ;;
+    esac
+    # VKD3D-Proton uses DXVK's DXGI. With WineD3D or DXMT owning DXGI, D3D12
+    # uses Wine's own vkd3d instead.
+    case "$d3d12:$d3d11_family" in
+        vkd3d-proton:dxvk) add_dll d3d12 native; add_dll d3d12core native ;;
+        *) add_dll d3d12 builtin; add_dll d3d12core builtin ;;
+    esac
+    overrides="${native:+$native=n;}$builtin=b"
+    test "$d3d9_family$d3d10_family$d3d11_family" = wined3dwined3dwined3d &&
+        overrides="$overrides;wined3d=b"
+    if test "$d3d11_family" = dxmt; then
+        export WINEDLLPATH="/opt/asterion/neptune${WINEDLLPATH:+:$WINEDLLPATH}"
+        export ASTERION_COMPOSED_DXMT_OVERRIDES="$overrides;nptunix=b"
+        # Prepare the prefix with DXVK's DXGI so Proton copies VKD3D-Proton and
+        # DXVK; the DXMT install then replaces d3d11 and dxgi.
+    fi
+    export ASTERION_COMPOSED_D3D11="$d3d11_family"
+    export WINEDLLOVERRIDES="$overrides"
+    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+    case "$opengl" in
+        *zink*) asterion_select_zink || return $? ;;
+        wined3d-gl|opengl-virgl|virgl-cgl)
+            export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
+            export GALLIUM_DRIVER=virgl
+            ;;
+    esac
+    export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
+    echo "ASTERION_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12:opengl=${opengl:-none}:vulkan=venus-$ASTERION_VULKAN_LANE"
+}
+
 case "$ASTERION_GRAPHICS_PROFILE" in
+    composed)
+        asterion_compose_profiles || return $?
+        ;;
     dxmt)
         # Prepare the prefix without Proton copying DXVK. The caller then
         # installs the separately staged ARM64EC Neptune PE DLLs into this

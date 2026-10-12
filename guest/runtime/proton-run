@@ -52,9 +52,16 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 # namespace before calling Proton.
 export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
 # API metadata comes from the launch resolver, not a new per-title setting.
-# The historical portable-executable adapter still supplies D3D11 implicitly;
-# other APIs require an explicit policy and never borrow that game's desktop.
-case "${ASTERION_GAME_API:-d3d11}" in
+# A desktop or Steam launch doesn't know the program's API: on a Venus
+# desktop it composes every per-API route (ADR 0006). VirGL desktops keep
+# their single explicit route until they can import Venus frames.
+case "${ASTERION_GAME_API:-auto}" in
+    auto)
+        case "${ASTERION_DESKTOP_PROFILE:-}" in
+            opengl-zink-*) profile=composed ;;
+            *) profile=${ASTERION_API_D3D11_PROFILE:-${ASTERION_GAME_GRAPHICS_PROFILE:-dxvk-moltenvk}} ;;
+        esac
+        ;;
     vulkan) profile=${ASTERION_API_VULKAN_PROFILE:-} ;;
     opengl|open-gl) profile=${ASTERION_API_OPENGL_PROFILE:-} ;;
     d3d8) profile=${ASTERION_API_D3D8_PROFILE:-} ;;
@@ -76,7 +83,9 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winedbg.exe=d"
 # Heaven.exe does not match Mesa's lowercase, case-sensitive drirc entry.
 # Select the existing upstream application profile, rather than relaxing GLSL
 # validation for every game. Preserve an explicit diagnostic/user override.
-case "$profile:$(basename "$program")" in
+heaven_gl=$profile
+test "$profile" != composed || heaven_gl=${ASTERION_API_OPENGL_PROFILE:-}
+case "$heaven_gl:$(basename "$program")" in
     wined3d-zink-*:Heaven.exe|wined3d-zink-*:heaven.exe)
         if test -z "${MESA_DRICONF_EXECUTABLE_OVERRIDE:-}"; then
             export MESA_DRICONF_EXECUTABLE_OVERRIDE=heaven.exe

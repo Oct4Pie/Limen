@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Print the graphics APIs a Windows program names, one per line.
+
+Reads the PE import table and the launch arguments. Engines can also load an
+API at run time, so an empty result proves nothing; a listed API is one the
+program will ask for.
+"""
+import struct
+import sys
+
+DLL_APIS = {
+    "d3d8.dll": "d3d8", "d3d9.dll": "d3d9", "d3d10.dll": "d3d10",
+    "d3d10_1.dll": "d3d10", "d3d10core.dll": "d3d10", "d3d11.dll": "d3d11",
+    "d3d12.dll": "d3d12", "vulkan-1.dll": "vulkan", "opengl32.dll": "opengl",
+}
+ARG_APIS = {"d3d12": "d3d12", "dx12": "d3d12", "vulkan": "vulkan"}
+
+
+def imports(path):
+    data = open(path, "rb").read()
+    if data[:2] != b"MZ":
+        return set()
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe:pe + 4] != b"PE\0\0":
+        return set()
+    sections = struct.unpack_from("<H", data, pe + 6)[0]
+    optional_size = struct.unpack_from("<H", data, pe + 20)[0]
+    optional = pe + 24
+    magic = struct.unpack_from("<H", data, optional)[0]
+    directories = optional + (96 if magic == 0x10B else 112)
+    import_rva = struct.unpack_from("<I", data, directories + 8)[0]
+    table = optional + optional_size
+    spans = [struct.unpack_from("<IIII", data, table + 40 * i + 8)
+             for i in range(sections)]
+
+    def offset(rva):
+        for size, address, raw_size, raw in spans:
+            if address <= rva < address + max(size, raw_size):
+                return raw + rva - address
+        return None
+
+    names = set()
+    entry = offset(import_rva) if import_rva else None
+    while entry is not None and entry + 20 <= len(data):
+        name_rva = struct.unpack_from("<I", data, entry + 12)[0]
+        if name_rva == 0:
+            break
+        name_at = offset(name_rva)
+        if name_at is not None:
+            names.add(data[name_at:data.index(b"\0", name_at)].decode("ascii", "replace").lower())
+        entry += 20
+    return names
+
+
+def main():
+    found = set()
+    try:
+        found |= {DLL_APIS[name] for name in imports(sys.argv[1]) if name in DLL_APIS}
+    except (OSError, struct.error, ValueError, IndexError):
+        pass
+    for argument in sys.argv[2:]:
+        found |= {api for word, api in ARG_APIS.items() if word in argument.lower()}
+    print("\n".join(sorted(found)))
+
+
+if __name__ == "__main__":
+    main()
