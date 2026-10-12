@@ -140,6 +140,8 @@ case "$reuse_mesa" in
         test "$(sed -n 's/^experimental_post_patch_sha256=//p' "$zink_reuse/build.lock")" = none
         patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch" | awk '{print $1}')
         grep -Fqx "vertex_pipeline_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
+        patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0014-tc-failed-buffer-map.patch" | awk '{print $1}')
+        grep -Fqx "tc_failed_map_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
         if test "$desktop_zink" = 1; then
             patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch" | awk '{print $1}')
             grep -Fqx "desktop_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
