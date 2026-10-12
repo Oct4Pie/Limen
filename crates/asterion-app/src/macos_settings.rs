@@ -60,6 +60,16 @@ const HOME_TOOLBAR_START: &str = "asterion.home.start";
 const HOME_TOOLBAR_FULLSCREEN: &str = "asterion.home.fullscreen";
 const HOME_TOOLBAR_SETTINGS: &str = "asterion.home.settings";
 const HOME_TOOLBAR_POWER: &str = "asterion.home.power";
+const HOME_TOOLBAR_DESKTOP: &str = "asterion.home.guest-desktop";
+const HOME_TOOLBAR_WINDOWS: &str = "asterion.home.guest-windows";
+const HOME_TOOLBAR_CLOSE_WINDOW: &str = "asterion.home.guest-close-window";
+/// Linux input codes for the guest chords bound in labwc-rc.xml and by
+/// asterion-desktop-setup for Openbox.
+const KEY_LEFTMETA: u16 = 125;
+const KEY_LEFTALT: u16 = 56;
+const KEY_D: u16 = 32;
+const KEY_W: u16 = 17;
+const KEY_F4: u16 = 62;
 
 const SETTINGS_TOOLBAR: &str = "Limen.Settings.Toolbar";
 const SETTINGS_PANES: [(&str, &str, &str); 5] = [
@@ -472,6 +482,27 @@ define_class!(
                     "Limen Settings",
                     sel!(showSettings:),
                 )),
+                HOME_TOOLBAR_DESKTOP => Some(self.make_home_toolbar_item(
+                    item_identifier,
+                    "Home",
+                    "house",
+                    "Show the Linux desktop (Super-D)",
+                    sel!(guestShowDesktop:),
+                )),
+                HOME_TOOLBAR_WINDOWS => Some(self.make_home_toolbar_item(
+                    item_identifier,
+                    "Windows",
+                    "rectangle.stack",
+                    "List open Linux windows (Super-W)",
+                    sel!(guestWindowList:),
+                )),
+                HOME_TOOLBAR_CLOSE_WINDOW => Some(self.make_home_toolbar_item(
+                    item_identifier,
+                    "Close Window",
+                    "xmark.rectangle",
+                    "Close the focused Linux window (Alt-F4)",
+                    sel!(guestCloseWindow:),
+                )),
                 HOME_TOOLBAR_POWER => Some(self.make_home_toolbar_item(
                     item_identifier,
                     "Power",
@@ -549,6 +580,21 @@ define_class!(
                 model.toggle_fullscreen();
                 Ok(())
             });
+        }
+
+        #[unsafe(method(guestShowDesktop:))]
+        fn guest_show_desktop(&self, _sender: &AnyObject) {
+            self.send_guest_chord(&[KEY_LEFTMETA, KEY_D]);
+        }
+
+        #[unsafe(method(guestWindowList:))]
+        fn guest_window_list(&self, _sender: &AnyObject) {
+            self.send_guest_chord(&[KEY_LEFTMETA, KEY_W]);
+        }
+
+        #[unsafe(method(guestCloseWindow:))]
+        fn guest_close_window(&self, _sender: &AnyObject) {
+            self.send_guest_chord(&[KEY_LEFTALT, KEY_F4]);
         }
 
         #[unsafe(method(togglePerformanceOverlay:))]
@@ -1687,7 +1733,18 @@ impl AppDelegate {
             .setSelectedItemIdentifier(Some(&NSString::from_str(SETTINGS_PANES[index].0)));
     }
 
+    fn send_guest_chord(&self, keys: &[u16]) {
+        if self.ivars().controller.borrow().owns_process()
+            && let Some(home) = self.ivars().home_views.get()
+        {
+            home.presentation.send_guest_chord(keys);
+        }
+    }
+
     fn home_toolbar_identifiers() -> Retained<NSArray<NSToolbarItemIdentifier>> {
+        let desktop = NSString::from_str(HOME_TOOLBAR_DESKTOP);
+        let windows = NSString::from_str(HOME_TOOLBAR_WINDOWS);
+        let close_window = NSString::from_str(HOME_TOOLBAR_CLOSE_WINDOW);
         let input = NSString::from_str(HOME_TOOLBAR_INPUT);
         let start = NSString::from_str(HOME_TOOLBAR_START);
         let fullscreen = NSString::from_str(HOME_TOOLBAR_FULLSCREEN);
@@ -1696,6 +1753,9 @@ impl AppDelegate {
         // SAFETY: AppKit exports this immutable standard toolbar identifier.
         let flexible_space = unsafe { NSToolbarFlexibleSpaceItemIdentifier };
         NSArray::from_slice(&[
+            &desktop,
+            &windows,
+            &close_window,
             flexible_space,
             &start,
             &input,
@@ -3106,6 +3166,13 @@ impl AppDelegate {
                     HOME_TOOLBAR_POWER,
                     owns_process,
                 );
+                for guest_item in [
+                    HOME_TOOLBAR_DESKTOP,
+                    HOME_TOOLBAR_WINDOWS,
+                    HOME_TOOLBAR_CLOSE_WINDOW,
+                ] {
+                    Self::set_home_toolbar_item_enabled(&views.toolbar, guest_item, owns_process);
+                }
             }
             Err(error) => views
                 .window

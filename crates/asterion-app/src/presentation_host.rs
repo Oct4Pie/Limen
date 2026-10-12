@@ -1054,6 +1054,17 @@ impl HomePresentationHost {
         self.update_cursor_geometry();
     }
 
+    /// Press and release a guest key chord for the window-bar desktop buttons.
+    /// Keys are Linux input codes, released in reverse order.
+    pub(crate) fn send_guest_chord(&self, keys: &[u16]) {
+        for key in keys {
+            self.view.send_key(*key, 1);
+        }
+        for key in keys.iter().rev() {
+            self.view.send_key(*key, 0);
+        }
+    }
+
     pub(crate) fn toggle_stats_overlay(&self) {
         let mut stats = self.stats.borrow_mut();
         stats.visible = !stats.visible;
