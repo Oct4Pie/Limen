@@ -297,6 +297,12 @@ pub fn build_bundle_launch_plan(
             OsString::from("custom_border"),
         );
     }
+    // Xwayland reads every DRI3 pixmap as BGRX, so on the Zink desktop
+    // Neptune converts DXMT's RGBA present images (virglrenderer patch 0023).
+    // The VirGL desktops honor the exported format and skip the conversion.
+    if preferences.graphics.desktop == asterion_core::DesktopProfile::ZinkVenusKosmickrisp {
+        environment.insert(OsString::from("LIMEN_NPT_EXPORT_BGRA"), OsString::from("1"));
+    }
     if let Some((_, _, libraries)) = &cgl {
         environment.insert(
             OsString::from("DYLD_LIBRARY_PATH"),
@@ -1526,9 +1532,23 @@ mod tests {
                 .environment
                 .contains_key(&OsString::from("NPT_BACKEND"))
         );
+        // The VirGL desktop honors Neptune's export format; no conversion.
+        assert!(
+            !plan
+                .environment
+                .contains_key(&OsString::from("LIMEN_NPT_EXPORT_BGRA"))
+        );
         assert!(
             plan.arguments
                 .contains(&OsString::from("--wait-for-poweroff"))
+        );
+
+        preferences.graphics.desktop = asterion_core::DesktopProfile::ZinkVenusKosmickrisp;
+        let plan = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("LIMEN_NPT_EXPORT_BGRA")),
+            Some(&OsString::from("1"))
         );
     }
 

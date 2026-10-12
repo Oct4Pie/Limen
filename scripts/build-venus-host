@@ -48,6 +48,8 @@ pipeline_patch="$project_dir/patches/virglrenderer/0021-pipeline-creation-errors
 pipeline_patch_sha256=951a8c3b229134ca2f944b9c479626abbb589c2e8a4bd757c0f5335c070fb238
 lane_patch="$project_dir/patches/virglrenderer/0022-per-context-vulkan-lane.patch"
 lane_patch_sha256=7ac36b42d5b276f825cc1034082c7dda980039fb824e82a65343350f81dbac89
+bgra_patch="$project_dir/patches/virglrenderer/0023-neptune-bgra-present-exports.patch"
+bgra_patch_sha256=34d80e988c17890931103f0c99c9f047409ba7d23600811cb7198ce48f0a7e82
 device_loss_header="$project_dir/tools/asterion_device_loss.h"
 device_loss_header_sha256=261079b0ba2dcf1a5bfed29acc2c5132f4910cae993a58565baff9a18c25596e
 moltenvk_dir=${ASTERION_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
@@ -152,6 +154,10 @@ test "$actual_revision" = "$revision" || {
 }
 # Later patches change the context of 0009. Peel only these known patches
 # before the existing idempotence checks, then reapply them below.
+test "$(shasum -a 256 "$bgra_patch" | awk '{print $1}')" = "$bgra_patch_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$bgra_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$bgra_patch"
+fi
 test "$(shasum -a 256 "$lane_patch" | awk '{print $1}')" = "$lane_patch_sha256" || exit 1
 if git -C "$source_dir" apply --reverse --check "$lane_patch" 2>/dev/null; then
     git -C "$source_dir" apply --reverse "$lane_patch"
@@ -289,6 +295,8 @@ git -C "$source_dir" apply --check "$pipeline_patch"
 git -C "$source_dir" apply "$pipeline_patch"
 git -C "$source_dir" apply --check "$lane_patch"
 git -C "$source_dir" apply "$lane_patch"
+git -C "$source_dir" apply --check "$bgra_patch"
+git -C "$source_dir" apply "$bgra_patch"
 git -C "$source_dir" diff --check
 export LDFLAGS="-L$epoxy_dir/lib -L$angle_dir/lib -Wl,-rpath,$epoxy_dir/lib -Wl,-rpath,$angle_dir/lib"
 
@@ -307,7 +315,7 @@ dependency_inputs=$(
         printf '%s\n' "$device_loss_patch_sha256" "$device_loss_header_sha256"
         printf '%s\n' "$context_health_patch_sha256"
         shasum -a 256 "$pipeline_patch"
-        printf '%s\n' "$lane_patch_sha256"
+        printf '%s\n' "$lane_patch_sha256" "$bgra_patch_sha256"
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256" "$linear_caps_patch_sha256" "$exact_pitch_patch_sha256"
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
     } | shasum -a 256 | awk '{print $1}'
@@ -345,7 +353,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/asterion-dependency.inputs"
     shasum -a 256 "$device_loss_patch" "$device_loss_header"
     shasum -a 256 "$context_health_patch"
     shasum -a 256 "$pipeline_patch"
-    shasum -a 256 "$lane_patch"
+    shasum -a 256 "$lane_patch" "$bgra_patch"
     printf 'host_memory_upstream_head=99697d77c56bbf2fedbdb974e7cbc0a4f88a941c\n'
     shasum -a 256 "$host_memory_patch" "$host_memory_cleanup_patch"
     shasum -a 256 "$linear_caps_patch"
