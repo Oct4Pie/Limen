@@ -18,9 +18,19 @@ asterion_install_dxmt_prefix() {
     test "$ASTERION_GRAPHICS_PROFILE" = dxmt ||
         test "${ASTERION_COMPOSED_D3D11:-}" = dxmt || return 0
     : "${STEAM_COMPAT_DATA_PATH:?DXMT prefix requires STEAM_COMPAT_DATA_PATH}"
+    if test "${ASTERION_COMPOSED_D3D11:-}" = dxmt; then
+        # A composed launch doesn't know the program's bitness: install the
+        # ARM64EC and PE32 builds so 64- and 32-bit programs both get DXMT.
+        asterion_install_dxmt_abi x86_64 || return $?
+        asterion_install_dxmt_abi i386
+        return $?
+    fi
+    asterion_install_dxmt_abi "${workload_abi:-x86_64}"
+}
 
+asterion_install_dxmt_abi() {
     neptune_root=/opt/asterion/neptune
-    if test "${workload_abi:-x86_64}" = i386; then
+    if test "$1" = i386; then
         neptune_windows=i386-windows
         prefix_windows="$STEAM_COMPAT_DATA_PATH/pfx/drive_c/windows/syswow64"
         prefix_marker=pe32-wow64-neptune
