@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DesktopGameProfileTests(unittest.TestCase):
-    def test_heaven_uses_upstream_driconf_profile_only_on_zink(self):
+    def test_heaven_uses_upstream_driconf_profile_on_mesa_gl_routes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             proton = root / 'proton'
@@ -32,7 +32,11 @@ class DesktopGameProfileTests(unittest.TestCase):
                 ('Heaven.exe', 'wined3d-zink-kosmickrisp', None, 'heaven.exe'),
                 ('heaven.exe', 'wined3d-zink-moltenvk', None, 'heaven.exe'),
                 ('other.exe', 'wined3d-zink-kosmickrisp', None, 'unset'),
-                ('Heaven.exe', 'wined3d-gl', None, 'unset'),
+                # Debian's Mesa also has the heaven.exe entry; the VirGL
+                # routes failed Heaven's mid-shader #extension without it.
+                ('Heaven.exe', 'wined3d-gl', None, 'heaven.exe'),
+                ('Heaven.exe', 'virgl-cgl', None, 'heaven.exe'),
+                ('Heaven.exe', 'dxvk-kosmickrisp', None, 'unset'),
                 ('Heaven.exe', 'wined3d-zink-kosmickrisp', 'diagnostic', 'diagnostic'),
                 # A desktop launch composes routes; its OpenGL route is Zink.
                 ('Heaven.exe', 'wined3d-zink-kosmickrisp', None, 'heaven.exe', 'auto'),

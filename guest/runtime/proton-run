@@ -90,7 +90,7 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winedbg.exe=d"
 heaven_gl=$profile
 test "$profile" != composed || heaven_gl=${ASTERION_API_OPENGL_PROFILE:-}
 case "$heaven_gl:$(basename "$program")" in
-    wined3d-zink-*:Heaven.exe|wined3d-zink-*:heaven.exe)
+    wined3d-zink-*:Heaven.exe|wined3d-zink-*:heaven.exe|wined3d-gl:Heaven.exe|wined3d-gl:heaven.exe|virgl-cgl:Heaven.exe|virgl-cgl:heaven.exe)
         if test -z "${MESA_DRICONF_EXECUTABLE_OVERRIDE:-}"; then
             export MESA_DRICONF_EXECUTABLE_OVERRIDE=heaven.exe
             echo 'ASTERION_MESA_APPLICATION_PROFILE:heaven.exe' >&2
