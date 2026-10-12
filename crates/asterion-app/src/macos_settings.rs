@@ -3096,6 +3096,30 @@ impl AppDelegate {
         }
     }
 
+    /// A Settings failure offers Settings; any other failure offers disk recovery.
+    fn point_recovery_at_failure(&self, button: &NSButton) {
+        let settings_failure = matches!(
+            self.ivars().controller.borrow().lifecycle(),
+            asterion_core::VmLifecycleState::Failed {
+                stage: asterion_core::FailureStage::Settings,
+                ..
+            }
+        );
+        button.setTitle(&NSString::from_str(if settings_failure {
+            "Open Settings"
+        } else {
+            "Check Disk"
+        }));
+        // SAFETY: the retained main-thread delegate implements both actions.
+        unsafe {
+            button.setAction(Some(if settings_failure {
+                sel!(showSettings:)
+            } else {
+                sel!(showDiskRecovery:)
+            }));
+        }
+    }
+
     fn refresh_home(&self, message: &str) {
         let Some(views) = self.ivars().home_views.get() else {
             return;
@@ -3156,28 +3180,7 @@ impl AppDelegate {
                 }
                 views.stopped_notice.setHidden(stopped_text.is_none());
                 views.recovery_button.setHidden(!failed);
-                let settings_failure = matches!(
-                    self.ivars().controller.borrow().lifecycle(),
-                    asterion_core::VmLifecycleState::Failed {
-                        stage: asterion_core::FailureStage::Settings,
-                        ..
-                    }
-                );
-                views
-                    .recovery_button
-                    .setTitle(&NSString::from_str(if settings_failure {
-                        "Open Settings"
-                    } else {
-                        "Check Disk"
-                    }));
-                // SAFETY: the retained main-thread delegate implements both actions.
-                unsafe {
-                    views.recovery_button.setAction(Some(if settings_failure {
-                        sel!(showSettings:)
-                    } else {
-                        sel!(showDiskRecovery:)
-                    }));
-                }
+                self.point_recovery_at_failure(&views.recovery_button);
                 Self::set_home_toolbar_item_enabled(
                     &views.toolbar,
                     HOME_TOOLBAR_START,
