@@ -629,6 +629,22 @@ asterion.vulkan_lane_qualified={} asterion.fex_cache={} asterion.cache_key={} as
     Ok(request)
 }
 
+/// Check the saved Settings against the selected stack before any disk work.
+///
+/// # Errors
+///
+/// Returns the same error a boot request would, in words the player can act on.
+pub(crate) fn validate_start_settings(
+    preferences: &AppPreferences,
+    stack: &GraphicsStack,
+) -> Result<()> {
+    preferences.validate()?;
+    let catalogue =
+        GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
+    validate_desktop_stack(preferences, stack, &catalogue)?;
+    Ok(())
+}
+
 pub(crate) fn validate_desktop_stack(
     preferences: &AppPreferences,
     stack: &GraphicsStack,
@@ -1008,6 +1024,27 @@ mod tests {
             "{error:#}"
         );
         assert!(error.to_string().contains("kernel"), "{error:#}");
+    }
+
+    #[test]
+    fn start_settings_check_reports_an_unselected_desktop() {
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|stack| stack.id == "dxvk-kosmickrisp")
+            .unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.graphics.desktop = asterion_core::DesktopProfile::Unselected;
+
+        let error = validate_start_settings(&preferences, stack).unwrap_err();
+
+        assert!(
+            error.to_string().contains("Settings > Graphics"),
+            "{error:#}"
+        );
     }
 
     #[test]

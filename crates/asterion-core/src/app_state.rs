@@ -67,6 +67,8 @@ pub enum VmLifecycleState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FailureStage {
+    /// The saved Settings cannot start a session; nothing was touched.
+    Settings,
     Disk,
     Vm,
     Guest,

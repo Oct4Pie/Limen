@@ -3156,6 +3156,28 @@ impl AppDelegate {
                 }
                 views.stopped_notice.setHidden(stopped_text.is_none());
                 views.recovery_button.setHidden(!failed);
+                let settings_failure = matches!(
+                    self.ivars().controller.borrow().lifecycle(),
+                    asterion_core::VmLifecycleState::Failed {
+                        stage: asterion_core::FailureStage::Settings,
+                        ..
+                    }
+                );
+                views
+                    .recovery_button
+                    .setTitle(&NSString::from_str(if settings_failure {
+                        "Open Settings"
+                    } else {
+                        "Check Disk"
+                    }));
+                // SAFETY: the retained main-thread delegate implements both actions.
+                unsafe {
+                    views.recovery_button.setAction(Some(if settings_failure {
+                        sel!(showSettings:)
+                    } else {
+                        sel!(showDiskRecovery:)
+                    }));
+                }
                 Self::set_home_toolbar_item_enabled(
                     &views.toolbar,
                     HOME_TOOLBAR_START,

@@ -93,6 +93,7 @@ impl VmController {
                     FailureStage::Vm => "VMM process",
                     FailureStage::Renderer => "Graphics renderer",
                     FailureStage::Display => "Guest display",
+                    FailureStage::Settings => "Settings",
                     FailureStage::Disk => "Guest disk",
                     FailureStage::Guest => "Linux guest",
                     FailureStage::Steam => "Steam",
@@ -401,6 +402,11 @@ impl VmController {
         }
         self.validate_default_disk_for_start(disks)?;
         self.lifecycle.apply(VmLifecycleEvent::StartRequested)?;
+        // A Settings problem is reported as one before the disk is leased, so
+        // the app offers Settings rather than disk recovery.
+        if let Err(error) = crate::vm_service::validate_start_settings(preferences, stack) {
+            return Err(self.fail(FailureStage::Settings, &error));
+        }
         let disk_path = disks.default_disk_path();
         let disk_session = match DiskSession::acquire(&disk_path, DiskAccess::Writable) {
             Ok(session) => session,
