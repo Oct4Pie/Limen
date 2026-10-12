@@ -81,9 +81,7 @@ impl SettingsModel {
         {
             return Some("Unavailable in this release: this API has no qualified game path");
         }
-        (self.preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl
-            && api == asterion_core::GraphicsApiFamily::D3d11)
-            .then_some("Unavailable on CGL: WineD3D cannot provide feature level 10.0")
+        None
     }
 
     fn api_choice_is_session_compatible(
@@ -93,8 +91,11 @@ impl SettingsModel {
     ) -> bool {
         use asterion_core::DesktopProfile;
         let desktop = self.preferences.graphics.desktop;
-        if (desktop == DesktopProfile::VirglCgl) != (stack.host_target == "cgl")
-            || (desktop == DesktopProfile::ZinkVenusKosmickrisp && stack.transport != "venus")
+        // A VirGL route needs its own desktop's host GL; Venus and Neptune
+        // routes run on every desktop (ADR 0006).
+        if stack.transport == "virgl"
+            && ((desktop == DesktopProfile::VirglCgl) != (stack.host_target == "cgl")
+                || desktop == DesktopProfile::ZinkVenusKosmickrisp)
         {
             return false;
         }
@@ -261,7 +262,7 @@ impl SettingsModel {
         self.preferences.graphics.api_stacks.clear();
         self.preferences.graphics.option_values.clear();
         let (d3d, gl) = match desktop {
-            DesktopProfile::VirglCgl => ("virgl-cgl", "virgl-cgl"),
+            DesktopProfile::VirglCgl => ("dxvk-kosmickrisp", "virgl-cgl"),
             DesktopProfile::ZinkVenusKosmickrisp => {
                 ("dxvk-kosmickrisp", "wined3d-zink-kosmickrisp")
             }
@@ -1558,25 +1559,24 @@ mod tests {
     }
 
     #[test]
-    fn cgl_d3d11_picker_explains_and_rejects_unavailable_feature_level() {
-        use asterion_core::{GraphicsApiFamily, RuntimeCapabilities};
+    fn cgl_desktop_offers_dxvk_for_d3d11() {
+        use asterion_core::GraphicsApiFamily;
         let (mut model, _) = model();
         model.select_desktop_profile(2).unwrap();
-        let capabilities =
-            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
-                .unwrap();
+        let capabilities: asterion_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
         model.set_capabilities(Some(&capabilities));
-        assert!(model.api_stack_choices(GraphicsApiFamily::D3d11).is_empty());
-        assert!(model.api_stack_labels(GraphicsApiFamily::D3d11)[0].contains("feature level 10.0"));
-        let previous = model.preferences().clone();
-        assert!(model.select_api_stack(GraphicsApiFamily::D3d11, 1).is_err());
-        assert_eq!(model.preferences(), &previous);
-        let inventory = model.acceptance_inventory().unwrap();
+        // ADR 0006 phase 4: the CGL desktop imports Venus frames.
+        let choices = model.api_stack_choices(GraphicsApiFamily::D3d11);
+        assert!(choices.iter().any(|stack| stack.transport == "venus"));
         assert!(
-            inventory["api_rows"][0]["disabled_reason"]
-                .as_str()
-                .unwrap()
-                .contains("CGL")
+            choices
+                .iter()
+                .all(|stack| stack.transport != "virgl" || stack.host_target == "cgl")
+        );
+        assert!(
+            model
+                .api_unavailable_reason(GraphicsApiFamily::D3d11)
+                .is_none()
         );
     }
 
@@ -1601,9 +1601,13 @@ mod tests {
     fn save_rejects_desktop_transport_conflicts_before_persistence() {
         let (mut model, root) = model();
         model.select_desktop_profile(2).unwrap();
+        model.preferences.graphics.api_stacks.insert(
+            asterion_core::GraphicsApiFamily::D3d11,
+            "wined3d-gl".to_owned(),
+        );
         assert!(
             model.save().is_err(),
-            "CGL desktop saved with default Venus stack"
+            "CGL desktop saved with an ANGLE VirGL stack"
         );
         assert!(!root.join("preferences.toml").exists());
         model.preferences.graphics.api_stacks.insert(

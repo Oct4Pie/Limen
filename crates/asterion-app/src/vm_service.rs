@@ -250,7 +250,9 @@ pub fn build_bundle_launch_plan(
     }
     let lane = asterion_core::resolve_session_host_vulkan_lane(&catalogue, preferences, stack)?;
     let mut artifacts = resources.graphics_launch_artifacts(&lane)?;
-    let cgl = if stack.host_target == "cgl" {
+    // The desktop picks the renderer build; programs keep their own routes
+    // (ADR 0006), so a DXVK D3D11 choice can run on the CGL desktop.
+    let cgl = if preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl {
         Some(resources.cgl_launch_artifacts()?)
     } else {
         None
@@ -559,11 +561,13 @@ asterion.vulkan_lane_qualified={} asterion.fex_cache={} asterion.cache_key={} as
         asterion_core::RetinaScale::Standard => " asterion.desktop_scale=1",
         asterion_core::RetinaScale::Retina => " asterion.desktop_scale=2",
     });
-    command_line.push_str(if stack.host_target == "cgl" {
-        " asterion.virgl_host_gl=cgl"
-    } else {
-        " asterion.virgl_host_gl=angle"
-    });
+    command_line.push_str(
+        if preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl {
+            " asterion.virgl_host_gl=cgl"
+        } else {
+            " asterion.virgl_host_gl=angle"
+        },
+    );
     // Unknown `NAME=value` kernel arguments become init's environment and
     // reach every desktop client. Qt 6 on X11 otherwise scales fonts by
     // Xft.dpi on top of QT_SCALE_FACTOR, making Qt windows (the file manager)
@@ -638,20 +642,25 @@ pub(crate) fn validate_desktop_stack(
         preferences.graphics.desktop != asterion_core::DesktopProfile::Unselected,
         "Choose an explicit desktop profile in Settings > Graphics to start this VM."
     );
+    // Venus and Neptune frames are imported by both VirGL desktops (ADR 0006
+    // phase 4); only a VirGL route must match the desktop's host GL.
     anyhow::ensure!(
-        (preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl)
-            == (stack.host_target == "cgl"),
-        "CGL desktop requires the virgl-cgl stack; mixed CGL/Venus image imports are not qualified"
+        stack.transport != "virgl"
+            || (preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl)
+                == (stack.host_target == "cgl"),
+        "{} runs on the other VirGL desktop; choose its matching desktop",
+        stack.id
     );
     let zink = preferences.graphics.desktop == asterion_core::DesktopProfile::ZinkVenusKosmickrisp;
     if zink {
+        // The Zink desktop has no VirGL renderer; every other route works.
         anyhow::ensure!(
-            stack.transport == "venus"
+            stack.transport != "virgl"
                 && preferences.graphics.api_stacks.values().all(|id| catalogue
                     .stacks
                     .iter()
-                    .any(|choice| choice.id == *id && choice.transport == "venus")),
-            "Zink desktop requires Venus API selections; choose a KosmicKrisp/Venus stack for this session"
+                    .any(|choice| choice.id == *id && choice.transport != "virgl")),
+            "The Zink desktop has no VirGL renderer; choose a Venus, Neptune or Zink route"
         );
     }
     Ok(zink)
@@ -663,36 +672,6 @@ fn append_api_profiles(
     preferences: &AppPreferences,
     host_lane: &str,
 ) -> Result<()> {
-    if preferences.graphics.desktop == asterion_core::DesktopProfile::VirglCgl {
-        // A CGL desktop cannot import Venus/Zink images yet. Keep the session
-        // on its explicitly selected stack instead of inheriting API defaults.
-        let cgl = catalogue
-            .stacks
-            .iter()
-            .find(|stack| stack.id == "virgl-cgl")
-            .context("CGL stack is missing from the catalogue")?;
-        for (api, name) in [
-            (asterion_core::GraphicsApiFamily::OpenGl, "opengl"),
-            (asterion_core::GraphicsApiFamily::D3d8, "d3d8"),
-            (asterion_core::GraphicsApiFamily::D3d9, "d3d9"),
-            (asterion_core::GraphicsApiFamily::D3d10, "d3d10"),
-            (asterion_core::GraphicsApiFamily::D3d11, "d3d11"),
-        ] {
-            anyhow::ensure!(
-                preferences
-                    .graphics
-                    .stack_for_api(api)
-                    .is_none_or(|id| id == cgl.id),
-                "CGL desktop requires CGL API selections; mixed CGL/Venus image imports are not qualified"
-            );
-            write!(
-                command_line,
-                " asterion.api_profile_{name}={}",
-                cgl.graphics_profile
-            )?;
-        }
-        return Ok(());
-    }
     for (api, name) in [
         (asterion_core::GraphicsApiFamily::Vulkan, "vulkan"),
         (asterion_core::GraphicsApiFamily::OpenGl, "opengl"),
@@ -702,6 +681,11 @@ fn append_api_profiles(
         (asterion_core::GraphicsApiFamily::D3d11, "d3d11"),
         (asterion_core::GraphicsApiFamily::D3d12, "d3d12"),
     ] {
+        // OpenGL programs on the CGL desktop default to Apple's OpenGL.
+        let cgl_gl_default = (preferences.graphics.desktop
+            == asterion_core::DesktopProfile::VirglCgl
+            && api == asterion_core::GraphicsApiFamily::OpenGl)
+            .then_some("virgl-cgl");
         let id = preferences
             .graphics
             .launch_override
@@ -712,6 +696,7 @@ fn append_api_profiles(
                 })
             })
             .or_else(|| preferences.graphics.stack_for_api(api))
+            .or(cgl_gl_default)
             .or_else(|| {
                 catalogue
                     .default_api_stacks
@@ -1044,7 +1029,7 @@ mod tests {
 
         let error = validate_desktop_stack(&preferences, stack, &catalogue).unwrap_err();
 
-        assert!(error.to_string().contains("requires Venus API selections"));
+        assert!(error.to_string().contains("no VirGL renderer"));
         assert_eq!(
             preferences
                 .graphics
