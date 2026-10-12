@@ -839,8 +839,10 @@ impl MetalWindowSink {
         let parent = self.layer.bounds();
         let scale_x = parent.size.width / f64::from(self.scanout_width);
         let scale_y = parent.size.height / f64::from(self.scanout_height);
-        let left = f64::from(self.cursor_position.x) - f64::from(self.cursor_position.hot_x);
-        let top = f64::from(self.cursor_position.y) - f64::from(self.cursor_position.hot_y);
+        // virtio-gpu cursor positions are the image's top-left (the DRM cursor
+        // plane's CRTC_X/Y); the hotspot only says where the pointer is in it.
+        let left = f64::from(self.cursor_position.x);
+        let top = f64::from(self.cursor_position.y);
 
         CATransaction::begin();
         CATransaction::setDisableActions(true);

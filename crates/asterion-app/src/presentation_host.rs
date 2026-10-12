@@ -1487,8 +1487,10 @@ impl HomePresentationHost {
         let parent = self.layer.bounds();
         let scale_x = parent.size.width / drawable.width;
         let scale_y = parent.size.height / drawable.height;
-        let left = f64::from(cursor.x) - f64::from(cursor.hot_x);
-        let top = f64::from(cursor.y) - f64::from(cursor.hot_y);
+        // virtio-gpu cursor positions are the image's top-left (the DRM cursor
+        // plane's CRTC_X/Y); the hotspot only says where the pointer is in it.
+        let left = f64::from(cursor.x);
+        let top = f64::from(cursor.y);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         self.cursor_layer.setBounds(CGRect::new(
