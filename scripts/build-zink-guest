@@ -92,7 +92,7 @@ printf '%s  %s\n' "$vertex_patch_sha256" "$vertex_patch" | shasum -a 256 -c -
 git -C "$worktree" apply --check "$vertex_patch"
 git -C "$worktree" apply "$vertex_patch"
 tc_map_patch="$project_dir/patches/mesa/0014-tc-failed-buffer-map.patch"
-tc_map_patch_sha256=a2ecf5e920c6923dde9126e835e6036fd7ab3303c46957d10fc27674ec2bac2a
+tc_map_patch_sha256=98bfe1eb476c01daad4440454adf5d6371bca4cd83d752e64d789b7e59b15a57
 printf '%s  %s\n' "$tc_map_patch_sha256" "$tc_map_patch" | shasum -a 256 -c -
 git -C "$worktree" apply --check "$tc_map_patch"
 git -C "$worktree" apply "$tc_map_patch"
