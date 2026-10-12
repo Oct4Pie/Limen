@@ -35,7 +35,7 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGEventSource,
+    CGBitmapInfo, CGColor, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGEventSource,
     CGEventSourceStateID, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSRect, NSSize};
@@ -45,7 +45,9 @@ use objc2_metal::{
     MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLOrigin,
     MTLPixelFormat, MTLResourceOptions, MTLSize, MTLTexture, MTLTextureDescriptor,
 };
-use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer, CATransaction, kCAFilterNearest};
+use objc2_quartz_core::{
+    CALayer, CAMetalDrawable, CAMetalLayer, CATextLayer, CATransaction, kCAFilterNearest,
+};
 
 const RESIZE_SNAPSHOT_HANDOFF: std::time::Duration = std::time::Duration::from_millis(650);
 
@@ -627,6 +629,71 @@ pub(crate) struct HomePresentationHost {
     pixels_per_point: Cell<f64>,
     host_visible: Cell<bool>,
     host_suspended: Cell<bool>,
+    stats_layer: Retained<CATextLayer>,
+    stats: RefCell<FrameStats>,
+}
+
+/// Frames Home actually presented, sampled for the Command-Shift-P overlay.
+/// It describes the Mac presentation path only, not guest rendering.
+#[derive(Default)]
+struct FrameStats {
+    visible: bool,
+    window_started: Option<std::time::Instant>,
+    last_frame: Option<std::time::Instant>,
+    frames_in_window: u32,
+    worst_interval: std::time::Duration,
+    skipped_in_window: u32,
+    total_frames: u64,
+    total_skipped: u64,
+}
+
+impl FrameStats {
+    fn reset_window(&mut self, now: std::time::Instant) {
+        self.window_started = Some(now);
+        self.frames_in_window = 0;
+        self.worst_interval = std::time::Duration::ZERO;
+        self.skipped_in_window = 0;
+    }
+
+    fn presented(&mut self, now: std::time::Instant) {
+        if let Some(last) = self.last_frame {
+            self.worst_interval = self.worst_interval.max(now.duration_since(last));
+        }
+        self.last_frame = Some(now);
+        self.frames_in_window = self.frames_in_window.saturating_add(1);
+        self.total_frames = self.total_frames.saturating_add(1);
+    }
+
+    fn skipped(&mut self) {
+        self.skipped_in_window = self.skipped_in_window.saturating_add(1);
+        self.total_skipped = self.total_skipped.saturating_add(1);
+    }
+
+    /// Returns the overlay text once half a second has elapsed, so the rate is
+    /// measured rather than extrapolated from a few frames.
+    fn refresh(&mut self, now: std::time::Instant, guest: (u32, u32)) -> Option<String> {
+        let started = *self.window_started.get_or_insert(now);
+        let elapsed = now.duration_since(started).as_secs_f64();
+        if elapsed < 0.5 {
+            return None;
+        }
+        let fps = f64::from(self.frames_in_window) / elapsed;
+        let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
+        let text = format!(
+            "Limen  {}x{}\n\
+             {fps:.1} fps   {frame_ms:.1} ms/frame\n\
+             worst gap {:.1} ms   skipped {}\n\
+             frames {}   skipped total {}",
+            guest.0,
+            guest.1,
+            self.worst_interval.as_secs_f64() * 1000.0,
+            self.skipped_in_window,
+            self.total_frames,
+            self.total_skipped,
+        );
+        self.reset_window(now);
+        Some(text)
+    }
 }
 
 impl HomePresentationHost {
@@ -687,6 +754,16 @@ impl HomePresentationHost {
         }
         layer.addSublayer(&cursor_layer);
 
+        let stats_layer = CATextLayer::new();
+        stats_layer.setHidden(true);
+        stats_layer.setAnchorPoint(CGPoint::new(0.0, 1.0));
+        stats_layer.setZPosition(2.0);
+        stats_layer.setFontSize(12.0);
+        stats_layer.setWrapped(false);
+        stats_layer.setForegroundColor(Some(&CGColor::new_srgb(0.84, 0.86, 0.90, 1.0)));
+        stats_layer.setBackgroundColor(Some(&CGColor::new_srgb(0.05, 0.06, 0.08, 0.82)));
+        background.addSublayer(&stats_layer);
+
         let host = Self {
             view,
             layer,
@@ -710,6 +787,8 @@ impl HomePresentationHost {
             }),
             host_visible: Cell::new(true),
             host_suspended: Cell::new(false),
+            stats_layer,
+            stats: RefCell::new(FrameStats::default()),
         };
         host.update_display(display);
         Ok(host)
@@ -973,6 +1052,54 @@ impl HomePresentationHost {
         self.view.set_viewport(v);
         self.update_native_cursor();
         self.update_cursor_geometry();
+    }
+
+    pub(crate) fn toggle_stats_overlay(&self) {
+        let mut stats = self.stats.borrow_mut();
+        stats.visible = !stats.visible;
+        // Start a fresh window so the first reading covers time on screen.
+        stats.reset_window(std::time::Instant::now());
+        stats.last_frame = None;
+        let visible = stats.visible;
+        drop(stats);
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.stats_layer.setHidden(!visible);
+        CATransaction::commit();
+    }
+
+    pub(crate) fn stats_overlay_visible(&self) -> bool {
+        self.stats.borrow().visible
+    }
+
+    fn update_stats_overlay(&self) {
+        let text = {
+            let mut stats = self.stats.borrow_mut();
+            if !stats.visible {
+                return;
+            }
+            let Some(text) = stats.refresh(std::time::Instant::now(), self.source_size.get())
+            else {
+                return;
+            };
+            text
+        };
+        let string = objc2_foundation::NSString::from_str(&text);
+        let parent = self.view.bounds();
+        let scale = self.view.window().map_or(1.0, |w| w.backingScaleFactor());
+        let line_count = u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        // SAFETY: `setString:` accepts an NSString, which is what is passed.
+        unsafe { self.stats_layer.setString(Some(&string)) };
+        self.stats_layer.setContentsScale(scale);
+        self.stats_layer.setBounds(CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(260.0, f64::from(line_count) * 15.0 + 10.0),
+        ));
+        self.stats_layer
+            .setPosition(CGPoint::new(12.0, parent.size.height - 12.0));
+        CATransaction::commit();
     }
 
     pub(crate) fn toggle_pointer_capture(&self) {
@@ -1242,6 +1369,7 @@ impl HomePresentationHost {
                 continue;
             }
             let Some(drawable) = self.layer.nextDrawable() else {
+                self.stats.borrow_mut().skipped();
                 session
                     .client
                     .frame_consumed(&session.session_id, frame.slot, frame.generation)
@@ -1252,6 +1380,7 @@ impl HomePresentationHost {
             if destination.width() != frame.frame.source_width as usize
                 || destination.height() != frame.frame.source_height as usize
             {
+                self.stats.borrow_mut().skipped();
                 session
                     .client
                     .frame_consumed(&session.session_id, frame.slot, frame.generation)
@@ -1339,6 +1468,7 @@ impl HomePresentationHost {
             *self.last_drawable.borrow_mut() = Some(drawable.clone());
             command_buffer.presentDrawable(metal_drawable);
             command_buffer.commit();
+            self.stats.borrow_mut().presented(std::time::Instant::now());
             let settled = self
                 .last_view_resize_at
                 .get()
@@ -1378,6 +1508,7 @@ impl HomePresentationHost {
         {
             self.hide_resize_snapshot();
         }
+        self.update_stats_overlay();
 
         if let Some(cursor) = cursor {
             self.apply_cursor(cursor)?;
@@ -1732,6 +1863,30 @@ fn mac_key_to_linux(key_code: u16) -> Option<u16> {
 
 #[cfg(test)]
 mod display_epoch_tests {
+    #[test]
+    fn frame_stats_report_measured_rate_and_worst_gap() {
+        let start = std::time::Instant::now();
+        let mut stats = super::FrameStats::default();
+        stats.reset_window(start);
+        for frame in 0..30 {
+            stats.presented(start + std::time::Duration::from_millis(frame * 16));
+        }
+        stats.presented(start + std::time::Duration::from_millis(29 * 16 + 100));
+        stats.skipped();
+        assert!(
+            stats
+                .refresh(start + std::time::Duration::from_millis(100), (8, 8))
+                .is_none()
+        );
+        let text = stats
+            .refresh(start + std::time::Duration::from_secs(1), (2560, 1440))
+            .unwrap();
+        assert!(text.contains("2560x1440"));
+        assert!(text.contains("31.0 fps"));
+        assert!(text.contains("worst gap 100.0 ms   skipped 1"));
+        assert_eq!(stats.frames_in_window, 0);
+    }
+
     use super::{DisplayEpoch, Ordering};
 
     #[test]

@@ -551,6 +551,14 @@ define_class!(
             });
         }
 
+        #[unsafe(method(togglePerformanceOverlay:))]
+        fn toggle_performance_overlay(&self, sender: &NSMenuItem) {
+            if let Some(home) = self.ivars().home_views.get() {
+                home.presentation.toggle_stats_overlay();
+                sender.setState(isize::from(home.presentation.stats_overlay_visible()));
+            }
+        }
+
         #[unsafe(method(togglePointerCapture:))]
         fn toggle_pointer_capture(&self, _sender: &AnyObject) {
             if let Some(home)=self.ivars().home_views.get() { home.presentation.toggle_pointer_capture(); }
@@ -1774,6 +1782,20 @@ impl AppDelegate {
         );
         unsafe { fullscreen.setTarget(Some(self)) };
         view_menu.addItem(&fullscreen);
+        let overlay = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Show Performance Overlay"),
+                Some(sel!(togglePerformanceOverlay:)),
+                &NSString::from_str("p"),
+            )
+        };
+        overlay.setKeyEquivalentModifierMask(
+            NSEventModifierFlags::Shift | NSEventModifierFlags::Command,
+        );
+        // SAFETY: this retained delegate implements togglePerformanceOverlay:.
+        unsafe { overlay.setTarget(Some(self)) };
+        view_menu.addItem(&overlay);
         let library = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
