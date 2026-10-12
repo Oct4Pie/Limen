@@ -69,6 +69,10 @@ export ASTERION_GRAPHICS_PROFILE="$profile"
 export ASTERION_VULKAN_LANE="${ASTERION_VULKAN_LANE:-moltenvk}"
 export ASTERION_VULKAN_LANE_QUALIFIED="${ASTERION_VULKAN_LANE_QUALIFIED:-0}"
 . /usr/local/lib/asterion/graphics-profile-env
+# A crashing game otherwise starts winedbg. Under FEX its crash handler can
+# crash too and leave the game's dead fullscreen window over the desktop, so
+# let the process exit; the launcher still reports its failure and log.
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winedbg.exe=d"
 # Heaven.exe does not match Mesa's lowercase, case-sensitive drirc entry.
 # Select the existing upstream application profile, rather than relaxing GLSL
 # validation for every game. Preserve an explicit diagnostic/user override.
