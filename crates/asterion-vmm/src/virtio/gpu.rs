@@ -566,6 +566,10 @@ struct GraphicsState {
     contexts: BTreeSet<u32>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     classic_contexts: BTreeSet<u32>,
+    /// Contexts whose renderer worker exited. The guest still owns their IDs
+    /// until it destroys them; commands for them fail instead of the session.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    lost_contexts: BTreeSet<u32>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     resources: BTreeMap<u32, BlobResource>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -869,6 +873,7 @@ impl GpuDevice {
             renderer,
             contexts: BTreeSet::new(),
             classic_contexts: BTreeSet::new(),
+            lost_contexts: BTreeSet::new(),
             resources: BTreeMap::new(),
             classic_resources: BTreeMap::new(),
         });
@@ -915,7 +920,7 @@ impl GpuDevice {
     }
 
     #[allow(clippy::unnecessary_wraps, clippy::unused_self, unused_variables)]
-    pub(crate) fn check_graphics_health(&self) -> Result<()> {
+    pub(crate) fn check_graphics_health(&mut self) -> Result<()> {
         #[cfg(all(target_os = "macos", feature = "venus"))]
         for read in self
             .pending_presenter_completions
@@ -938,10 +943,38 @@ impl GpuDevice {
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if let Some(graphics) = self.graphics.as_ref() {
             graphics.renderer.check_worker_health()?;
-            for context_id in &graphics.contexts {
-                graphics.renderer.check_context_health(*context_id)?;
+            let lost: Vec<u32> = graphics
+                .contexts
+                .difference(&graphics.lost_contexts)
+                .copied()
+                .filter(|context_id| graphics.renderer.check_context_health(*context_id).is_err())
+                .collect();
+            for context_id in lost {
+                self.contain_lost_context(context_id)?;
             }
         }
+        Ok(())
+    }
+
+    /// A worker exit loses one guest context, not the session, unless that
+    /// context produces what the desktop is showing. The guest sees the ring's
+    /// fatal bit as device loss; its pending fences fail at their deadline.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn contain_lost_context(&mut self, context_id: u32) -> Result<()> {
+        let graphics = self.graphics.as_mut().context("graphics state")?;
+        let scanout_producer = self
+            .blob_scanout
+            .as_ref()
+            .and_then(|scanout| graphics.resources.get(&scanout.resource_id))
+            .map(|resource| resource.producer);
+        if scanout_producer == Some(context_id) || graphics.classic_contexts.contains(&context_id) {
+            bail!("renderer worker disconnected for context {context_id}");
+        }
+        graphics.lost_contexts.insert(context_id);
+        eprintln!("ASTERION_GRAPHICS_CONTEXT_LOST:{{\"context\":{context_id}}}");
+        eprintln!(
+            "virtio-gpu renderer worker for context {context_id} exited; failing only that context"
+        );
         Ok(())
     }
 
@@ -1834,6 +1867,7 @@ impl GpuDevice {
         if !graphics.contexts.remove(&context_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
+        graphics.lost_contexts.remove(&context_id);
         graphics.classic_contexts.remove(&context_id);
         graphics.gfxstream_contexts.remove(&context_id);
         graphics.renderer.destroy_context(context_id);
@@ -2082,6 +2116,9 @@ impl GpuDevice {
         };
         if !graphics.contexts.contains(&context_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        if graphics.lost_contexts.contains(&context_id) {
+            return RESP_ERR_UNSPEC;
         }
         if let Err(error) = graphics.renderer.submit(context_id, &request[32..end]) {
             eprintln!("virtio-gpu accelerated submission failed: {error:#}");
@@ -3045,6 +3082,7 @@ impl GpuDevice {
         graphics.classic_resources.clear();
         graphics.contexts.clear();
         graphics.classic_contexts.clear();
+        graphics.lost_contexts.clear();
         graphics.gfxstream_contexts.clear();
         Ok(())
     }
