@@ -798,6 +798,7 @@ impl VirglRenderer {
         {
             flags |= 1 << 16; // Local gfxstream bridge initialization flag.
         }
+        raise_open_file_limit();
         // SAFETY: `callbacks` matches ABI v4, or the opt-in local v5, and remains
         // live for this synchronous initialization. The callbacks stored by
         // virglrenderer are function pointers with static code lifetime.
@@ -1360,6 +1361,33 @@ impl VirglRenderer {
             bail!("renderer worker disconnected for context {context_id}");
         }
         Ok(())
+    }
+}
+
+/// Render-server workers inherit this limit. macOS starts app and XPC
+/// processes with a soft limit of 256 descriptors, and each worker holds one
+/// per exported blob and shared-memory buffer of a busy guest app.
+fn raise_open_file_limit() {
+    // macOS rejects a soft limit above OPEN_MAX even when the hard limit is
+    // unlimited.
+    const MACOS_OPEN_MAX: libc::rlim_t = 10_240;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid, writable rlimit for this call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        return;
+    }
+    let wanted = limit.rlim_max.min(MACOS_OPEN_MAX);
+    if limit.rlim_cur >= wanted {
+        return;
+    }
+    let previous = limit.rlim_cur;
+    limit.rlim_cur = wanted;
+    // SAFETY: `limit` is a valid rlimit no higher than the current hard limit.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) } == 0 {
+        eprintln!("raised open-file limit for renderer workers from {previous} to {wanted}");
     }
 }
 
