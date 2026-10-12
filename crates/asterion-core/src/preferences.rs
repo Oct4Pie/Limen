@@ -158,7 +158,18 @@ pub const SHARED_FOLDERS_GUEST_ROOT: &str = "/mnt/mac/Shared";
 /// written. Users cannot name a folder this.
 pub const GAME_LOGS_SHARE: &str = "LimenLogs";
 
-/// The most folders a user shares (Limen's log share is extra).
+/// The read-only share Limen adds itself to hand Settings that apply without
+/// a restart (per-API graphics routes) to a running guest. Users cannot name
+/// a folder this.
+pub const SETTINGS_SHARE: &str = "LimenSettings";
+
+/// Whether `name` is one of the shares Limen serves itself.
+#[must_use]
+pub fn is_reserved_share_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(GAME_LOGS_SHARE) || name.eq_ignore_ascii_case(SETTINGS_SHARE)
+}
+
+/// The most folders a user shares (Limen's own shares are extra).
 pub const MAX_SHARED_FOLDERS: usize = 8;
 
 /// One Mac folder shared with the guest.
@@ -205,7 +216,7 @@ impl SharedFolder {
             "shared".clone_into(&mut base);
         }
         let in_use = |candidate: &str| {
-            candidate.eq_ignore_ascii_case(GAME_LOGS_SHARE)
+            is_reserved_share_name(candidate)
                 || taken
                     .iter()
                     .any(|folder| folder.name.eq_ignore_ascii_case(candidate))
@@ -213,9 +224,9 @@ impl SharedFolder {
         if !in_use(&base) {
             return base;
         }
-        // One of the first `taken.len() + 2` suffixes is always free (the
-        // reserved log-share name can take one more).
-        (2..=taken.len() + 3)
+        // One of the first `taken.len() + 3` suffixes is always free (the
+        // two reserved share names can take two more).
+        (2..=taken.len() + 4)
             .map(|suffix| format!("{base}-{suffix}"))
             .find(|candidate| !in_use(candidate))
             .unwrap_or(base)
@@ -281,7 +292,7 @@ impl SharedFolder {
         }
         if let Some(folder) = folders
             .iter()
-            .find(|folder| folder.name.eq_ignore_ascii_case(GAME_LOGS_SHARE))
+            .find(|folder| is_reserved_share_name(&folder.name))
         {
             return Err(PreferencesError::ReservedSharedFolderName(
                 folder.name.clone(),
@@ -952,7 +963,7 @@ pub enum PreferencesError {
         "shared folder name {0:?} must be 1-36 letters, digits, '-', '_' or '.', not starting with '.'"
     )]
     InvalidSharedFolderName(String),
-    #[error("{0:?} is reserved for Limen's log folder; choose another name")]
+    #[error("{0:?} is reserved for Limen's own folders; choose another name")]
     ReservedSharedFolderName(String),
     #[error("two shared folders are named {0:?}; names must be unique")]
     DuplicateSharedFolder(String),
@@ -1295,7 +1306,7 @@ mod tests {
     }
 
     #[test]
-    fn the_log_share_name_is_reserved_for_limen() {
+    fn limen_share_names_are_reserved() {
         assert!(matches!(
             SharedFolder::validate_all(&[share("limenlogs", "/a")]),
             Err(PreferencesError::ReservedSharedFolderName(_))
@@ -1309,6 +1320,14 @@ mod tests {
         assert_eq!(
             SharedFolder::suggested_name(Path::new("/x/LimenLogs"), &[]),
             "LimenLogs-2"
+        );
+        assert!(matches!(
+            SharedFolder::validate_all(&[share("limensettings", "/a")]),
+            Err(PreferencesError::ReservedSharedFolderName(_))
+        ));
+        assert_eq!(
+            SharedFolder::suggested_name(Path::new("/x/LimenSettings"), &[]),
+            "LimenSettings-2"
         );
     }
 

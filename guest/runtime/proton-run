@@ -51,6 +51,38 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 # the normal init path. The root-owned validator may opt into a bounded tmpfs
 # namespace before calling Proton.
 export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
+# Routes saved in Settings while the VM runs reach later launches through
+# Limen's read-only settings share; the boot-time values are the fallback.
+# A route this launch set itself (one that differs from the boot value) wins.
+live_routes=/mnt/mac/Shared/LimenSettings/graphics-routes.env
+if test -r "$live_routes"; then
+    boot_cmdline=$(cat /proc/cmdline 2>/dev/null || true)
+    while IFS='=' read -r key value; do
+        case "$key" in
+            ASTERION_API_VULKAN_PROFILE) api=vulkan ;;
+            ASTERION_API_OPENGL_PROFILE) api=opengl ;;
+            ASTERION_API_D3D8_PROFILE) api=d3d8 ;;
+            ASTERION_API_D3D9_PROFILE) api=d3d9 ;;
+            ASTERION_API_D3D10_PROFILE) api=d3d10 ;;
+            ASTERION_API_D3D11_PROFILE) api=d3d11 ;;
+            ASTERION_API_D3D12_PROFILE) api=d3d12 ;;
+            *) continue ;;
+        esac
+        case "$value" in *[!a-z0-9-]*) continue ;; esac
+        boot=
+        for word in $boot_cmdline; do
+            case "$word" in "asterion.api_profile_$api="*) boot=${word#*=} ;; esac
+        done
+        test "$api" != d3d11 || boot=${boot:-${ASTERION_GAME_GRAPHICS_PROFILE:-}}
+        eval "current=\${$key:-}"
+        test "$current" = "$boot" || continue
+        if test -n "$value"; then
+            export "$key=$value"
+        else
+            unset "$key"
+        fi
+    done < "$live_routes"
+fi
 # API metadata comes from the launch resolver, not a new per-title setting.
 # A desktop or Steam launch doesn't know the program's API: on a Venus
 # or VirGL (ANGLE, CGL) desktop it composes every per-API route (ADR 0006);

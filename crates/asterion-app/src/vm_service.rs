@@ -10,8 +10,8 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use asterion_core::{
-    ApiTranslator, AppPreferences, ControlMode, DirectBootRequest, GraphicsCatalogue,
-    GraphicsOptionValue, GraphicsStack, ResizePolicy, RetinaScale, resolve_graphics_preferences,
+    AppPreferences, ControlMode, DirectBootRequest, GraphicsCatalogue, GraphicsOptionValue,
+    GraphicsStack, ResizePolicy, RetinaScale, resolve_graphics_preferences,
 };
 use objc2_foundation::{NSBundle, NSString};
 use sha2::{Digest, Sha256};
@@ -260,7 +260,7 @@ pub fn build_bundle_launch_plan(
     if let Some((_, server, _)) = &cgl {
         artifacts.virgl_render_server.clone_from(server);
     }
-    let mut environment = graphics_environment(stack, &resolved.option_values, &artifacts);
+    let mut environment = graphics_environment(&resolved.option_values, &artifacts);
     environment.insert(
         OsString::from("RENDER_SERVER_EXEC_PATH"),
         artifacts.virgl_render_server.into_os_string(),
@@ -362,7 +362,6 @@ fn configure_test_icd(
 }
 
 fn graphics_environment(
-    stack: &GraphicsStack,
     option_values: &std::collections::BTreeMap<String, GraphicsOptionValue>,
     artifacts: &GraphicsLaunchArtifacts,
 ) -> BTreeMap<OsString, OsString> {
@@ -374,17 +373,19 @@ fn graphics_environment(
             OsString::from(drawable_count.to_string()),
         );
     }
-    if stack.translator == ApiTranslator::Dxmt {
-        environment.insert(OsString::from("NPT_BACKEND"), OsString::from("dxmt"));
-        environment.insert(
-            OsString::from("NPT_D3D11_LIBRARY_PATH"),
-            artifacts.dxmt_library.clone().into_os_string(),
-        );
-        environment.insert(
-            OsString::from("NPT_DXGI_LIBRARY_PATH"),
-            artifacts.dxmt_library.clone().into_os_string(),
-        );
-    }
+    // Neptune's only host backend is DXMT. Every session gets it, because a
+    // D3D11 route switched to DXMT while the VM runs reaches the next launch
+    // (graphics-routes.env); without NPT_BACKEND Neptune would advertise
+    // D3DMetal's capability bits to that program.
+    environment.insert(OsString::from("NPT_BACKEND"), OsString::from("dxmt"));
+    environment.insert(
+        OsString::from("NPT_D3D11_LIBRARY_PATH"),
+        artifacts.dxmt_library.clone().into_os_string(),
+    );
+    environment.insert(
+        OsString::from("NPT_DXGI_LIBRARY_PATH"),
+        artifacts.dxmt_library.clone().into_os_string(),
+    );
     if matches!(
         option_values.get("graphics-debug"),
         Some(GraphicsOptionValue::Boolean(true))
@@ -632,6 +633,16 @@ asterion.vulkan_lane_qualified={} asterion.fex_cache={} asterion.cache_key={} as
         wait_for_poweroff: true,
     };
     request.validate()?;
+    // The running guest rereads its per-API routes from here at each launch.
+    write_graphics_routes(
+        &guest_settings_dir(
+            request
+                .disk
+                .as_deref()
+                .context("boot request has no disk")?,
+        ),
+        &graphics_routes_source(&catalogue, preferences, &host_lane),
+    )?;
     Ok(request)
 }
 
@@ -688,64 +699,185 @@ pub(crate) fn validate_desktop_stack(
     Ok(zink)
 }
 
+/// The guest's per-API route variables, in kernel-parameter order.
+const API_ROUTES: [(asterion_core::GraphicsApiFamily, &str); 7] = [
+    (asterion_core::GraphicsApiFamily::Vulkan, "vulkan"),
+    (asterion_core::GraphicsApiFamily::OpenGl, "opengl"),
+    (asterion_core::GraphicsApiFamily::D3d8, "d3d8"),
+    (asterion_core::GraphicsApiFamily::D3d9, "d3d9"),
+    (asterion_core::GraphicsApiFamily::D3d10, "d3d10"),
+    (asterion_core::GraphicsApiFamily::D3d11, "d3d11"),
+    (asterion_core::GraphicsApiFamily::D3d12, "d3d12"),
+];
+
+/// Each API's guest graphics profile, or `None` where no route is chosen.
+fn api_profiles<'a>(
+    catalogue: &'a GraphicsCatalogue,
+    preferences: &AppPreferences,
+    host_lane: &str,
+) -> Vec<(&'static str, Option<&'a GraphicsStack>)> {
+    API_ROUTES
+        .iter()
+        .map(|&(api, name)| {
+            // OpenGL programs on the CGL desktop default to Apple's OpenGL.
+            let cgl_gl_default = (preferences.graphics.desktop
+                == asterion_core::DesktopProfile::VirglCgl
+                && api == asterion_core::GraphicsApiFamily::OpenGl)
+                .then_some("virgl-cgl");
+            let id = preferences
+                .graphics
+                .launch_override
+                .as_deref()
+                .filter(|id| {
+                    catalogue.stacks.iter().any(|choice| {
+                        choice.id == *id && choice.requirements.api_families.contains(&api)
+                    })
+                })
+                .or_else(|| preferences.graphics.stack_for_api(api))
+                .or(cgl_gl_default)
+                .or_else(|| {
+                    catalogue
+                        .default_api_stacks
+                        .get(&api)
+                        .map(String::as_str)
+                        .filter(|id| {
+                            catalogue.stacks.iter().any(|choice| {
+                                choice.id == *id
+                                    && (choice.transport != "venus"
+                                        || choice.host_vulkan_lane == host_lane)
+                            })
+                        })
+                });
+            let stack = id.and_then(|id| {
+                catalogue.stacks.iter().find(|choice| {
+                    choice.id == id && choice.requirements.api_families.contains(&api)
+                })
+            });
+            (name, stack)
+        })
+        .collect()
+}
+
 fn append_api_profiles(
     command_line: &mut String,
     catalogue: &GraphicsCatalogue,
     preferences: &AppPreferences,
     host_lane: &str,
 ) -> Result<()> {
-    for (api, name) in [
-        (asterion_core::GraphicsApiFamily::Vulkan, "vulkan"),
-        (asterion_core::GraphicsApiFamily::OpenGl, "opengl"),
-        (asterion_core::GraphicsApiFamily::D3d8, "d3d8"),
-        (asterion_core::GraphicsApiFamily::D3d9, "d3d9"),
-        (asterion_core::GraphicsApiFamily::D3d10, "d3d10"),
-        (asterion_core::GraphicsApiFamily::D3d11, "d3d11"),
-        (asterion_core::GraphicsApiFamily::D3d12, "d3d12"),
-    ] {
-        // OpenGL programs on the CGL desktop default to Apple's OpenGL.
-        let cgl_gl_default = (preferences.graphics.desktop
-            == asterion_core::DesktopProfile::VirglCgl
-            && api == asterion_core::GraphicsApiFamily::OpenGl)
-            .then_some("virgl-cgl");
-        let id = preferences
-            .graphics
-            .launch_override
-            .as_deref()
-            .filter(|id| {
-                catalogue.stacks.iter().any(|choice| {
-                    choice.id == *id && choice.requirements.api_families.contains(&api)
-                })
-            })
-            .or_else(|| preferences.graphics.stack_for_api(api))
-            .or(cgl_gl_default)
-            .or_else(|| {
-                catalogue
-                    .default_api_stacks
-                    .get(&api)
-                    .map(String::as_str)
-                    .filter(|id| {
-                        catalogue.stacks.iter().any(|choice| {
-                            choice.id == *id
-                                && (choice.transport != "venus"
-                                    || choice.host_vulkan_lane == host_lane)
-                        })
-                    })
-            });
-        if let Some(id) = id
-            && let Some(choice) = catalogue
-                .stacks
-                .iter()
-                .find(|choice| choice.id == id && choice.requirements.api_families.contains(&api))
-        {
+    for (name, stack) in api_profiles(catalogue, preferences, host_lane) {
+        if let Some(stack) = stack {
             write!(
                 command_line,
                 " asterion.api_profile_{name}={}",
-                choice.graphics_profile
+                stack.graphics_profile
             )?;
         }
     }
     Ok(())
+}
+
+/// The file in Limen's settings share that hands per-API routes to a running
+/// guest. `proton-run` reads it at every launch.
+pub const GRAPHICS_ROUTES_FILE: &str = "graphics-routes.env";
+
+/// The Mac folder behind Limen's read-only settings share: next to the disk.
+#[must_use]
+pub fn guest_settings_dir(disk: &std::path::Path) -> PathBuf {
+    disk.with_file_name("guest-settings")
+}
+
+/// How a Settings save reached a running guest's graphics routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveRoutes {
+    /// Programs opened from now on use the saved routes.
+    Applied,
+    /// The routes didn't change.
+    Unchanged,
+    /// The saved desktop differs from the running one; restart to apply.
+    NeedsRestart,
+}
+
+fn graphics_routes_source(
+    catalogue: &GraphicsCatalogue,
+    preferences: &AppPreferences,
+    host_lane: &str,
+) -> String {
+    let mut source = format!(
+        "# Written by Limen; proton-run reads it at each launch.\n\
+# desktop={:?}\n# lane={host_lane}\n",
+        preferences.graphics.desktop
+    );
+    for (name, stack) in api_profiles(catalogue, preferences, host_lane) {
+        // An empty value means no route, as an absent kernel parameter does.
+        let _ = writeln!(
+            source,
+            "ASTERION_API_{}_PROFILE={}",
+            name.to_ascii_uppercase(),
+            stack.map_or("", |stack| stack.graphics_profile.as_str())
+        );
+    }
+    source
+}
+
+fn write_graphics_routes(dir: &std::path::Path, source: &str) -> Result<()> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("could not create guest settings folder {}", dir.display()))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(source.as_bytes())?;
+    temporary.flush()?;
+    // The share is read-only to the guest; make the file readable there.
+    temporary
+        .as_file()
+        .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+    temporary
+        .persist(dir.join(GRAPHICS_ROUTES_FILE))
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// Hand saved per-API routes to a running VM. The file names the desktop and
+/// host Vulkan lane the VM booted with; a save for another desktop waits for
+/// the next start, and the next start rewrites the file anyway.
+///
+/// # Errors
+///
+/// Returns an error for invalid Settings or a failed write.
+pub fn update_live_graphics_routes(
+    disk: &std::path::Path,
+    preferences: &AppPreferences,
+) -> Result<LiveRoutes> {
+    let dir = guest_settings_dir(disk);
+    let Ok(current) = std::fs::read_to_string(dir.join(GRAPHICS_ROUTES_FILE)) else {
+        return Ok(LiveRoutes::NeedsRestart);
+    };
+    let header = |key: &str| {
+        current
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("# ")?
+                    .strip_prefix(key)?
+                    .strip_prefix('=')
+            })
+            .map(str::to_owned)
+    };
+    if header("desktop") != Some(format!("{:?}", preferences.graphics.desktop)) {
+        return Ok(LiveRoutes::NeedsRestart);
+    }
+    let lane = header("lane").context("the running VM's route file names no Vulkan lane")?;
+    preferences.validate()?;
+    let catalogue =
+        GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
+    let profiles = api_profiles(&catalogue, preferences, &lane);
+    for stack in profiles.iter().filter_map(|(_, stack)| *stack) {
+        validate_desktop_stack(preferences, stack, &catalogue)?;
+    }
+    let source = graphics_routes_source(&catalogue, preferences, &lane);
+    if source == current {
+        return Ok(LiveRoutes::Unchanged);
+    }
+    write_graphics_routes(&dir, &source)?;
+    Ok(LiveRoutes::Applied)
 }
 
 /// Read the guest desktop selected by an isolated, signed test bundle.
@@ -797,8 +929,9 @@ pub fn game_logs_dir(disk: &std::path::Path) -> std::path::PathBuf {
     disk.with_file_name("game-logs")
 }
 
-/// The share list a VM serves: the player's folders, plus Limen's log
-/// share when verbose game logs are on (its folder is created here).
+/// The share list a VM serves: the player's folders, Limen's read-only
+/// settings share, and its log share when verbose game logs are on (their
+/// folders are created here).
 ///
 /// # Errors
 ///
@@ -808,6 +941,18 @@ pub fn served_shared_folders(
     disk: &std::path::Path,
 ) -> Result<Vec<asterion_core::SharedFolder>> {
     let mut folders = preferences.vm.shared_folders.clone();
+    let settings = guest_settings_dir(disk);
+    std::fs::create_dir_all(&settings).with_context(|| {
+        format!(
+            "could not create guest settings folder {}",
+            settings.display()
+        )
+    })?;
+    folders.push(asterion_core::SharedFolder {
+        name: asterion_core::SETTINGS_SHARE.to_owned(),
+        path: settings,
+        read_only: true,
+    });
     if preferences.vm.game_logs == asterion_core::GameLogs::Verbose {
         let logs = game_logs_dir(disk);
         std::fs::create_dir_all(&logs)
@@ -1005,6 +1150,85 @@ mod tests {
     }
 
     #[test]
+    fn saved_routes_reach_a_running_vm_only_for_its_own_desktop() {
+        let directory = tempdir().unwrap();
+        let artifacts = RuntimeArtifacts {
+            kernel: directory.path().join("Image"),
+            initrd: directory.path().join("initrd"),
+            disk: directory.path().join("runtime.ext4"),
+        };
+        std::fs::write(&artifacts.kernel, b"kernel").unwrap();
+        std::fs::write(&artifacts.initrd, b"initrd").unwrap();
+        std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
+        let disk = artifacts.disk.clone();
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|stack| stack.id == "dxvk-kosmickrisp")
+            .unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.graphics.desktop = asterion_core::DesktopProfile::ZinkVenusKosmickrisp;
+        // Nothing booted yet: there is no running VM to update.
+        assert_eq!(
+            update_live_graphics_routes(&disk, &preferences).unwrap(),
+            LiveRoutes::NeedsRestart
+        );
+
+        let request =
+            build_direct_boot_request_with_steam(&preferences, stack, artifacts, false).unwrap();
+        let routes = guest_settings_dir(&disk).join(GRAPHICS_ROUTES_FILE);
+        let booted = std::fs::read_to_string(&routes).unwrap();
+        assert!(booted.contains("# desktop=ZinkVenusKosmickrisp\n# lane=kosmickrisp\n"));
+        // The file matches the boot parameters: D3D11 follows the lane's DXVK.
+        assert!(booted.contains("ASTERION_API_OPENGL_PROFILE=wined3d-zink-kosmickrisp\n"));
+        assert!(booted.contains("ASTERION_API_D3D11_PROFILE=\n"));
+        // The guest sees it through a read-only Limen share.
+        assert!(
+            request
+                .shared_folders
+                .iter()
+                .any(|folder| folder.name == asterion_core::SETTINGS_SHARE
+                    && folder.read_only
+                    && folder.path == guest_settings_dir(&disk))
+        );
+        assert_eq!(
+            update_live_graphics_routes(&disk, &preferences).unwrap(),
+            LiveRoutes::Unchanged
+        );
+
+        preferences
+            .graphics
+            .api_stacks
+            .insert(asterion_core::GraphicsApiFamily::D3d11, "dxmt".to_owned());
+        assert_eq!(
+            update_live_graphics_routes(&disk, &preferences).unwrap(),
+            LiveRoutes::Applied
+        );
+        let switched = std::fs::read_to_string(&routes).unwrap();
+        assert!(switched.contains("ASTERION_API_D3D11_PROFILE=dxmt\n"));
+        assert!(switched.contains("# lane=kosmickrisp\n"));
+
+        // A VirGL route can't run on the Zink desktop; the file keeps DXMT.
+        preferences.graphics.api_stacks.insert(
+            asterion_core::GraphicsApiFamily::OpenGl,
+            "wined3d-gl".to_owned(),
+        );
+        assert!(update_live_graphics_routes(&disk, &preferences).is_err());
+        assert_eq!(std::fs::read_to_string(&routes).unwrap(), switched);
+
+        // Another desktop needs a restart; the running VM's file is kept.
+        preferences.graphics.desktop = asterion_core::DesktopProfile::VirglAngle;
+        assert_eq!(
+            update_live_graphics_routes(&disk, &preferences).unwrap(),
+            LiveRoutes::NeedsRestart
+        );
+        assert_eq!(std::fs::read_to_string(&routes).unwrap(), switched);
+    }
+
+    #[test]
     fn zink_desktop_accepts_an_explicit_moltenvk_launch_on_its_own_lane() {
         let catalogue =
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
@@ -1016,10 +1240,11 @@ mod tests {
             .unwrap();
         let mut preferences = AppPreferences::default();
         preferences.graphics.desktop = asterion_core::DesktopProfile::ZinkVenusKosmickrisp;
+        let directory = tempdir().unwrap();
         let artifacts = RuntimeArtifacts {
-            kernel: "unused".into(),
-            initrd: "unused".into(),
-            disk: "unused".into(),
+            kernel: directory.path().join("unused"),
+            initrd: directory.path().join("unused"),
+            disk: directory.path().join("unused"),
         };
         // ADR 0006 phase 2: the desktop stays on KosmicKrisp and the game's
         // own process names MoltenVK, so the lanes no longer conflict. The
@@ -1527,10 +1752,10 @@ mod tests {
                 .get(&OsString::from("RENDER_SERVER_EXEC_PATH")),
             Some(&resources.virgl_render_server().into_os_string())
         );
-        assert!(
-            !plan
-                .environment
-                .contains_key(&OsString::from("NPT_BACKEND"))
+        // A DXVK session still serves DXMT to a route switched while it runs.
+        assert_eq!(
+            plan.environment.get(&OsString::from("NPT_BACKEND")),
+            Some(&OsString::from("dxmt"))
         );
         // The VirGL desktop honors Neptune's export format; no conversion.
         assert!(

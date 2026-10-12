@@ -58,6 +58,69 @@ class DesktopGameProfileTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.strip(), expected)
 
+    def test_routes_saved_while_running_reach_the_next_launch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            proton = root / 'proton'
+            proton.mkdir()
+            (proton / 'proton').write_text(
+                'import os,sys\n'
+                'if sys.argv[1] == "runinprefix":\n'
+                ' print(os.environ.get("ASTERION_GRAPHICS_PROFILE", "unset"))\n')
+            profile = root / 'profile'
+            profile.write_text('asterion_install_dxmt_prefix() { :; }\n')
+            watch = root / 'proton-loader-watch'
+            watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
+            routes = root / 'graphics-routes.env'
+            cmdline = root / 'cmdline'
+            cmdline.write_text('root=/dev/vda asterion.api_profile_d3d11=dxvk-kosmickrisp\n')
+            helper = root / 'proton-run'
+            helper.write_text((ROOT / 'guest/runtime/proton-run').read_text()
+                .replace('/opt/asterion/proton', str(proton))
+                .replace('/usr/local/bin/proton-loader-watch', str(watch))
+                .replace('/usr/local/lib/asterion/graphics-profile-env', str(profile))
+                .replace('/mnt/mac/Shared/LimenSettings/graphics-routes.env', str(routes))
+                .replace('/proc/cmdline', str(cmdline)))
+            program = root / 'game.exe'
+            program.touch()
+            for contents, launch, expected in [
+                # No file: the boot route.
+                (None, 'dxvk-kosmickrisp', 'dxvk-kosmickrisp'),
+                # Settings switched D3D11 to DXMT while the VM ran.
+                ('# desktop=ZinkVenusKosmickrisp\nASTERION_API_D3D11_PROFILE=dxmt\n',
+                 'dxvk-kosmickrisp', 'dxmt'),
+                # A route the launch chose itself wins over the file.
+                ('ASTERION_API_D3D11_PROFILE=dxmt\n', 'dxvk-moltenvk', 'dxvk-moltenvk'),
+                # Malformed values are ignored.
+                ('ASTERION_API_D3D11_PROFILE=dx;mt\n', 'dxvk-kosmickrisp', 'dxvk-kosmickrisp'),
+            ]:
+                with self.subTest(contents=contents, launch=launch):
+                    if contents is None:
+                        routes.unlink(missing_ok=True)
+                    else:
+                        routes.write_text(contents)
+                    env = {'PATH': os.environ['PATH'], 'HOME': temporary,
+                           'ASTERION_GAME_API': 'd3d11',
+                           'ASTERION_API_D3D11_PROFILE': launch,
+                           'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
+                           'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam')}
+                    result = subprocess.run(['sh', str(helper), str(program)],
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), expected)
+            # An empty value removes a route, as a missing boot parameter does.
+            cmdline.write_text('asterion.api_profile_d3d12=vkd3d-proton\n')
+            routes.write_text('ASTERION_API_D3D12_PROFILE=\n')
+            result = subprocess.run(
+                ['sh', str(helper), str(program)],
+                env={'PATH': os.environ['PATH'], 'HOME': temporary,
+                     'ASTERION_GAME_API': 'd3d12', 'ASTERION_API_D3D12_PROFILE': 'vkd3d-proton',
+                     'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
+                     'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam')},
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('no-policy-for-api', result.stderr)
+
     def test_app_zink_desktop_rejects_a_game_only_guest_component(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -2517,6 +2517,31 @@ impl AppDelegate {
         url.path().map(|path| PathBuf::from(path.to_string()))
     }
 
+    /// Hand saved per-API graphics routes to a running VM. Returns the
+    /// message to show when they changed; other Settings wait for a restart.
+    fn publish_graphics_routes(&self) -> Option<&'static str> {
+        if !self.ivars().controller.borrow().owns_process() {
+            return None;
+        }
+        let disk = self.ivars().disks.default_disk_path();
+        let model = self.ivars().model.borrow();
+        let preferences = model.as_ref()?.preferences();
+        match asterion_app::vm_service::update_live_graphics_routes(&disk, preferences) {
+            Ok(asterion_app::vm_service::LiveRoutes::Applied) => Some(
+                "Saved. Programs you open from now on use the new graphics route; \
+                 open programs keep theirs.",
+            ),
+            Ok(asterion_app::vm_service::LiveRoutes::Unchanged) => None,
+            Ok(asterion_app::vm_service::LiveRoutes::NeedsRestart) => {
+                Some("Saved. The desktop change applies when you restart the VM.")
+            }
+            Err(error) => {
+                eprintln!("could not update the running VM's graphics routes: {error:#}");
+                Some("Saved, but the running VM keeps its routes until it restarts.")
+            }
+        }
+    }
+
     /// Hand the saved share list to a running VM, which rereads it within
     /// half a second; without a VM the next start writes it anyway.
     fn publish_shared_folders(&self) {
@@ -2859,11 +2884,14 @@ impl AppDelegate {
             .and_then(|model| model.change_and_save(change));
         match result {
             Ok(()) => {
-                self.refresh("Saved. Changes apply at the next start.");
+                let message = self.publish_graphics_routes();
+                self.refresh(message.unwrap_or("Saved. Changes apply at the next start."));
                 if let Some(views) = self.ivars().settings_views.get() {
-                    views.message.setStringValue(&NSString::from_str(
-                        "Saved. Your changes will apply the next time you start Limen.",
-                    ));
+                    views
+                        .message
+                        .setStringValue(&NSString::from_str(message.unwrap_or(
+                            "Saved. Your changes will apply the next time you start Limen.",
+                        )));
                 }
             }
             Err(error) => {
