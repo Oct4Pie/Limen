@@ -25,16 +25,17 @@ if ! test -f "$target"; then
     exit 1
 fi
 
-# VirGL desktops (ANGLE, CGL) can't show Venus frames yet (ADR 0006
-# phase 4). Say so before launch rather than letting the program crash.
-case "${ASTERION_DESKTOP_PROFILE:-}" in
-    opengl-zink-*|'') ;;
-    *)
+# The CGL desktop can't show Venus frames yet (ADR 0006 phase 4). Say so
+# before launch rather than letting the program crash.
+cgl_desktop=0
+grep -qw 'asterion.virgl_host_gl=cgl' /proc/cmdline 2>/dev/null && cgl_desktop=1
+case "${ASTERION_DESKTOP_PROFILE:-}:$cgl_desktop" in
+    opengl-virgl:1)
         apis=$(python3 -I /usr/local/bin/asterion-pe-apis "$target" "$@" 2>/dev/null || true)
         blocked=$(printf '%s\n' "$apis" | grep -x -E 'd3d12|vulkan' | tr '\n' ' ')
         if test -n "$blocked"; then
-            message="$(basename "$target") needs ${blocked% }. This desktop ($ASTERION_DESKTOP_PROFILE) runs Windows games through OpenGL only. Choose the Zink desktop in Limen Settings > Graphics to run it."
-            echo "ASTERION_GAME_PROFILE_REJECTED:desktop-cannot-present:${blocked% }" >&2
+            message="$(basename "$target") needs ${blocked% }. The OpenGL.framework (CGL) desktop runs Windows games through OpenGL only. Choose the Zink desktop in Limen Settings > Graphics to run it."
+            echo "ASTERION_GAME_PROFILE_REJECTED:cgl-desktop-cannot-present:${blocked% }" >&2
             echo "$message" >&2
             if test -n "${DISPLAY:-}"; then
                 xterm -geometry 100x8 -title "Limen - $(basename "$target")" \

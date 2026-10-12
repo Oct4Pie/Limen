@@ -53,12 +53,19 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
 # API metadata comes from the launch resolver, not a new per-title setting.
 # A desktop or Steam launch doesn't know the program's API: on a Venus
-# desktop it composes every per-API route (ADR 0006). VirGL desktops keep
-# their single explicit route until they can import Venus frames.
+# or ANGLE desktop it composes every per-API route (ADR 0006). The CGL
+# desktop keeps its single route until it can import Venus frames.
 case "${ASTERION_GAME_API:-auto}" in
     auto)
-        case "${ASTERION_DESKTOP_PROFILE:-}" in
-            opengl-zink-*)
+        desktop=${ASTERION_DESKTOP_PROFILE:-}
+        # The ANGLE desktop imports Venus and Neptune frames through vrend's
+        # Metal path; the CGL desktop can't yet (ADR 0006 phase 4).
+        if test "$desktop" = opengl-virgl &&
+           ! grep -qw 'asterion.virgl_host_gl=cgl' /proc/cmdline 2>/dev/null; then
+            desktop=opengl-virgl-angle
+        fi
+        case "$desktop" in
+            opengl-zink-*|opengl-virgl-angle)
                 profile=composed
                 ASTERION_PROCESS_APIS=$(python3 -I /usr/local/bin/asterion-pe-apis "$program" "$@" 2>/dev/null || true)
                 export ASTERION_PROCESS_APIS
