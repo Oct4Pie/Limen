@@ -267,6 +267,27 @@ pub fn build_bundle_launch_plan(
         OsString::from("VIRGL_VULKAN_LIBRARY"),
         artifacts.vulkan_driver.into_os_string(),
     );
+    // ADR 0006 phase 2: a guest context that names its lane gets that
+    // driver in its own worker; unnamed contexts keep the session lane.
+    for other_lane in ["moltenvk", "kosmickrisp"] {
+        let other = resources.graphics_launch_artifacts(other_lane)?;
+        environment.insert(
+            OsString::from(format!(
+                "VIRGL_VULKAN_LIBRARY_{}",
+                other_lane.to_ascii_uppercase()
+            )),
+            other.vulkan_driver.into_os_string(),
+        );
+        if let Some(manifest) = other.vulkan_driver_files {
+            // Only the Vulkan loader reads this; MoltenVK is opened directly.
+            environment
+                .entry(OsString::from("VK_DRIVER_FILES"))
+                .or_insert_with(|| manifest.into_os_string());
+            environment
+                .entry(OsString::from("MESA_KK_EXPERIMENTAL"))
+                .or_insert_with(|| OsString::from("custom_border"));
+        }
+    }
     if let Some(manifest) = artifacts.vulkan_driver_files {
         environment.insert(OsString::from("VK_DRIVER_FILES"), manifest.into_os_string());
         environment.insert(
@@ -977,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn zink_desktop_rejects_an_explicit_moltenvk_launch() {
+    fn zink_desktop_accepts_an_explicit_moltenvk_launch_on_its_own_lane() {
         let catalogue =
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
                 .unwrap();
@@ -993,8 +1014,15 @@ mod tests {
             initrd: "unused".into(),
             disk: "unused".into(),
         };
+        // ADR 0006 phase 2: the desktop stays on KosmicKrisp and the game's
+        // own process names MoltenVK, so the lanes no longer conflict. The
+        // fake artifacts fail later, at the kernel read.
         let error = build_direct_boot_request(&preferences, stack, artifacts).unwrap_err();
-        assert!(error.to_string().contains("choose one driver"));
+        assert!(
+            !error.to_string().contains("choose one driver"),
+            "{error:#}"
+        );
+        assert!(error.to_string().contains("kernel"), "{error:#}");
     }
 
     #[test]

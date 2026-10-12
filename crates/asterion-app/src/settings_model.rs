@@ -1586,10 +1586,10 @@ mod tests {
         model.select_desktop_profile(1).unwrap();
         model.save().unwrap();
         let previous = model.preferences().clone();
-        // The default MoltenVK D3D11 path cannot share a Zink/KK session.
+        // The desktop needs virtual input devices, so Input Off is rejected.
         assert!(
             model
-                .change_and_save(|model| model.select_desktop_profile(3))
+                .change_and_save(|model| model.select_input(0))
                 .is_err()
         );
         assert_eq!(model.preferences(), &previous);
@@ -1895,7 +1895,7 @@ mod tests {
     }
 
     #[test]
-    fn api_choices_reject_a_second_host_driver() {
+    fn api_choices_allow_another_host_driver_per_process() {
         use asterion_core::GraphicsApiFamily;
         let (mut model, _) = model();
         model
@@ -1908,18 +1908,19 @@ mod tests {
             GraphicsApiFamily::D3d12,
             find("wine-vkd3d-moltenvk"),
         ));
-        assert!(!model.api_choice_is_session_compatible(
+        // ADR 0006 phase 2: each process names its own host Vulkan driver.
+        assert!(model.api_choice_is_session_compatible(
             GraphicsApiFamily::D3d12,
             find("wine-vkd3d-kosmickrisp"),
         ));
-        assert!(!model.api_choice_is_session_compatible(
+        assert!(model.api_choice_is_session_compatible(
             GraphicsApiFamily::OpenGl,
             find("wined3d-zink-kosmickrisp"),
         ));
     }
 
     #[test]
-    fn zink_desktop_filters_out_moltenvk_and_legacy_gl_choices() {
+    fn zink_desktop_offers_moltenvk_but_filters_legacy_gl_choices() {
         use asterion_core::GraphicsApiFamily;
         let (mut model, _) = model();
         model.select_desktop_profile(3).unwrap();
@@ -1931,7 +1932,7 @@ mod tests {
             )
         );
         assert!(
-            !model
+            model
                 .api_choice_is_session_compatible(GraphicsApiFamily::D3d11, find("dxvk-moltenvk"),)
         );
         assert!(
@@ -2002,12 +2003,12 @@ mod tests {
     }
 
     #[test]
-    fn zink_desktop_conflict_does_not_rewrite_or_save_moltenvk_choices() {
+    fn zink_desktop_keeps_moltenvk_choices_without_rewriting_them() {
         let (mut model, root) = model();
         model.select_desktop_profile(3).unwrap();
-        assert!(model.save().is_err());
+        model.save().unwrap();
         let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
-        assert_eq!(reopened.selected_desktop_index(), 0);
+        assert_eq!(reopened.selected_desktop_index(), 3);
         assert_eq!(
             reopened.preferences.graphics.api_stacks,
             model.preferences.graphics.api_stacks

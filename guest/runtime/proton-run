@@ -58,7 +58,11 @@ export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
 case "${ASTERION_GAME_API:-auto}" in
     auto)
         case "${ASTERION_DESKTOP_PROFILE:-}" in
-            opengl-zink-*) profile=composed ;;
+            opengl-zink-*)
+                profile=composed
+                ASTERION_PROCESS_APIS=$(python3 -I /usr/local/bin/asterion-pe-apis "$program" "$@" 2>/dev/null || true)
+                export ASTERION_PROCESS_APIS
+                ;;
             *) profile=${ASTERION_API_D3D11_PROFILE:-${ASTERION_GAME_GRAPHICS_PROFILE:-dxvk-moltenvk}} ;;
         esac
         ;;

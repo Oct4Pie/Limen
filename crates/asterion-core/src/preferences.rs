@@ -940,15 +940,6 @@ pub enum PreferencesError {
     },
     #[error("graphics stack {0:?} has no implemented launch path")]
     UnimplementedStack(String),
-    #[error(
-        "{first} requires host Vulkan driver {first_lane}, but {second} requires {second_lane}; choose one driver for this VM session"
-    )]
-    ConflictingHostDrivers {
-        first: String,
-        first_lane: String,
-        second: String,
-        second_lane: String,
-    },
     #[error("title preferences schema {0} is unsupported; expected 1")]
     UnsupportedTitleSchema(u32),
     #[error("title selection preferences schema {0} is unsupported; expected 1")]
@@ -1051,16 +1042,9 @@ pub fn resolve_session_host_vulkan_lane(
         if stack.transport != "venus" {
             continue;
         }
-        if let Some((first, lane)) = driver {
-            if lane != stack.host_vulkan_lane {
-                return Err(PreferencesError::ConflictingHostDrivers {
-                    first: first.to_owned(),
-                    first_lane: lane.to_owned(),
-                    second: stack.id.clone(),
-                    second_lane: stack.host_vulkan_lane.clone(),
-                });
-            }
-        } else {
+        // ADR 0006 phase 2: each guest process names its own host driver,
+        // so other lanes coexist; the first Venus choice sets the session's.
+        if driver.is_none() {
             driver = Some((&stack.id, &stack.host_vulkan_lane));
         }
     }
@@ -1429,7 +1413,7 @@ mod tests {
     }
 
     #[test]
-    fn session_driver_conflicts_include_title_launch_but_ignore_neutral_paths() {
+    fn session_driver_follows_first_venus_choice_and_allows_other_lanes() {
         let catalogue = catalogue();
         let find = |id: &str| {
             catalogue
@@ -1443,10 +1427,10 @@ mod tests {
             GraphicsApiFamily::D3d12,
             "wine-vkd3d-kosmickrisp".to_owned(),
         );
-        assert!(matches!(
-            resolve_session_host_vulkan_lane(&catalogue, &app, find("dxvk-moltenvk")),
-            Err(PreferencesError::ConflictingHostDrivers { .. })
-        ));
+        assert_eq!(
+            resolve_session_host_vulkan_lane(&catalogue, &app, find("dxvk-moltenvk")).unwrap(),
+            "kosmickrisp"
+        );
         assert_eq!(
             resolve_session_host_vulkan_lane(&catalogue, &app, find("dxmt")).unwrap(),
             "kosmickrisp"

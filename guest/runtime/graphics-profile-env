@@ -99,11 +99,10 @@ asterion_profile_lane() {
 asterion_require_lane() {
     lane=$(asterion_profile_lane "$1")
     test -n "$lane" || return 0
-    if test "$ASTERION_VULKAN_LANE" != "$lane" ||
-       { test "$lane" = kosmickrisp && test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; }; then
-        echo "ASTERION_GRAPHICS_PROFILE_REJECTED:composed:$1:vulkan-lane-mismatch" >&2
-        return 2
-    fi
+    case "$lane" in
+        moltenvk|kosmickrisp) ;;
+        *) echo "ASTERION_GRAPHICS_PROFILE_REJECTED:composed:$1:unknown-vulkan-lane" >&2; return 2 ;;
+    esac
 }
 
 # Translator family for a D3D profile: dxvk, dxmt or wined3d.
@@ -141,6 +140,25 @@ asterion_compose_profiles() {
         "${ASTERION_API_D3D10_PROFILE:-}" "$d3d12" "$opengl"; do
         asterion_require_lane "$selected" || return $?
     done
+    # ADR 0006 phase 2: one host driver per process, chosen from the APIs
+    # the program imports. VKD3D-Proton runs on DXVK's lane.
+    d3d_lane=$(asterion_profile_lane "$d3d11")
+    case "$d3d12" in
+        vkd3d-proton) d3d12_lane=$d3d_lane ;;
+        *) d3d12_lane=$(asterion_profile_lane "$d3d12") ;;
+    esac
+    gl_lane=$(asterion_profile_lane "$opengl")
+    apis=" $(printf '%s' "${ASTERION_PROCESS_APIS:-}" | tr '\n' ' ') "
+    case "$apis" in
+        *" d3d"*" "*) case "$apis" in
+            *" d3d12 "*) process_lane=${d3d12_lane:-$d3d_lane} ;;
+            *) process_lane=${d3d_lane:-$gl_lane} ;;
+        esac ;;
+        *" opengl "*) process_lane=${gl_lane:-$d3d_lane} ;;
+        *) process_lane=${d3d_lane:-$gl_lane} ;;
+    esac
+    process_lane=${process_lane:-$ASTERION_VULKAN_LANE}
+    export VN_LIMEN_HOST_LANE="$process_lane"
 
     native=
     builtin=d3d8
@@ -182,7 +200,7 @@ asterion_compose_profiles() {
             ;;
     esac
     export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
-    echo "ASTERION_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12:opengl=${opengl:-none}:vulkan=venus-$ASTERION_VULKAN_LANE"
+    echo "ASTERION_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12:opengl=${opengl:-none}:vulkan=venus-$process_lane"
 }
 
 case "$ASTERION_GRAPHICS_PROFILE" in

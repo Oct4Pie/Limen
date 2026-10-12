@@ -2,22 +2,32 @@
 from pathlib import Path
 import os
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV_SCRIPT = ROOT / "guest/runtime/graphics-profile-env"
 
 
-def compose(**selected):
+def compose(apis="", **selected):
     env = {
+        "ASTERION_PROCESS_APIS": apis,
         "PATH": os.environ["PATH"],
         "ASTERION_GRAPHICS_PROFILE": "composed",
         "ASTERION_VULKAN_LANE": "kosmickrisp",
         "ASTERION_VULKAN_LANE_QUALIFIED": "1",
     }
     env.update({f"ASTERION_API_{key.upper()}_PROFILE": value for key, value in selected.items()})
-    script = f'. "{ENV_SCRIPT}" || exit $?; printf "%s\\n" "$WINEDLLOVERRIDES"'
+    # Host test machines lack the guest Zink tree; its provenance check is
+    # covered by test_desktop_game_profiles.
+    source = ENV_SCRIPT.read_text().replace(
+        "asterion_select_zink() {", "asterion_select_zink() {\n    return 0")
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as handle:
+        handle.write(source)
+    script = (f'. "{handle.name}" || exit $?; '
+              'printf "lane=%s\\n%s\\n" "$VN_LIMEN_HOST_LANE" "$WINEDLLOVERRIDES"')
     result = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
+    os.unlink(handle.name)
     return result.returncode, result.stdout.strip().splitlines(), result.stderr
 
 
@@ -55,10 +65,15 @@ class ComposedRouteTests(unittest.TestCase):
         self.assertEqual((modes["d3d11"], modes["dxgi"], modes["d3d9"]), ("n", "n", "n"))
         self.assertEqual((modes["d3d10core"], modes["d3d12"]), ("b", "b"))
 
-    def test_wrong_lane_is_rejected_not_replaced(self):
-        status, _, err = compose(d3d11="dxvk-moltenvk")
-        self.assertEqual(status, 2)
-        self.assertIn("composed:dxvk-moltenvk:vulkan-lane-mismatch", err)
+    def test_process_gets_its_own_host_driver_lane(self):
+        # Session desktop on KosmicKrisp; D3D11 on MoltenVK; OpenGL on Zink/KK.
+        selected = {"d3d11": "dxvk-moltenvk", "opengl": "wined3d-zink-kosmickrisp"}
+        for apis, lane in [("d3d11", "moltenvk"), ("opengl", "kosmickrisp"),
+                           ("d3d12", "moltenvk"), ("", "moltenvk")]:
+            with self.subTest(apis=apis):
+                status, out, err = compose(apis=apis, **selected)
+                self.assertEqual(status, 0, err)
+                self.assertIn(f"lane={lane}", out)
 
 
 if __name__ == "__main__":

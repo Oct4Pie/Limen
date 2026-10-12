@@ -58,6 +58,14 @@ else
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_common.c | LC_ALL=C sort)
 fi
 patches="$patches $tls_patch"
+# ADR 0006 phase 2: a process may name its host driver lane.
+lane_patch="$project_dir/patches/mesa/0015-venus-limen-context-lane.patch"
+test "$(shasum -a 256 "$lane_patch" | awk '{print $1}')" = \
+    7462c454179423b22c61728e2109c2b01c1857e115566fee77d546de16ee97e4 || {
+    echo 'Venus context-lane patch hash mismatch' >&2; exit 1
+}
+patches="$patches $lane_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_renderer_virtgpu.c | LC_ALL=C sort -u)
 pipeline_patch="$project_dir/patches/mesa/0013-venus-pipeline-creation-errors.patch"
 case "${ASTERION_VENUS_SYNC_PIPELINES:-0}" in
     0) ;;
