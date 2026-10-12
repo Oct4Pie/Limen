@@ -56,8 +56,8 @@ impl SettingsModel {
             .iter()
             .filter(|stack| {
                 stack.launchable
-                    && self.prerelease.as_ref().is_none_or(|policy| {
-                        policy["api_stacks"][api_key(api)].as_str() == Some(stack.id.as_str())
+                    && self.restricted_api_stacks().is_none_or(|stacks| {
+                        stacks[api_key(api)].as_str() == Some(stack.id.as_str())
                     })
                     && stack.requirements.api_families.contains(&api)
                     && self.capabilities.as_ref().is_some_and(|capabilities| {
@@ -76,9 +76,8 @@ impl SettingsModel {
         api: asterion_core::GraphicsApiFamily,
     ) -> Option<&'static str> {
         if self
-            .prerelease
-            .as_ref()
-            .is_some_and(|policy| policy["api_stacks"][api_key(api)].is_null())
+            .restricted_api_stacks()
+            .is_some_and(|stacks| stacks[api_key(api)].is_null())
         {
             return Some("Unavailable in this release: this API has no qualified game path");
         }
@@ -1255,9 +1254,9 @@ impl SettingsModel {
     }
 
     fn validate_prerelease_choices(&self) -> Result<()> {
-        let Some(policy) = &self.prerelease else {
+        if self.prerelease.is_none() {
             return Ok(());
-        };
+        }
         if let Some(reason) = self.sharing_unavailable_reason() {
             anyhow::ensure!(self.preferences.vm.shared_folders.is_empty(), "{reason}");
         }
@@ -1266,27 +1265,28 @@ impl SettingsModel {
                 bail!("{group}: {reason}");
             }
         }
-        for api in [
-            asterion_core::GraphicsApiFamily::D3d11,
-            asterion_core::GraphicsApiFamily::OpenGl,
-            asterion_core::GraphicsApiFamily::Vulkan,
-            asterion_core::GraphicsApiFamily::D3d12,
-        ] {
+        if let Some(stacks) = self.restricted_api_stacks() {
+            for api in [
+                asterion_core::GraphicsApiFamily::D3d11,
+                asterion_core::GraphicsApiFamily::OpenGl,
+                asterion_core::GraphicsApiFamily::Vulkan,
+                asterion_core::GraphicsApiFamily::D3d12,
+            ] {
+                anyhow::ensure!(
+                    self.preferences.graphics.stack_for_api(api) == stacks[api_key(api)].as_str(),
+                    "{}: requires its qualified API selection",
+                    api_key(api)
+                );
+            }
             anyhow::ensure!(
-                self.preferences.graphics.stack_for_api(api)
-                    == policy["api_stacks"][api_key(api)].as_str(),
-                "{}: requires its qualified API selection",
-                api_key(api)
+                self.preferences
+                    .graphics
+                    .api_stacks
+                    .keys()
+                    .all(|api| stacks[api_key(*api)].is_string()),
+                "This API has no qualified path"
             );
         }
-        anyhow::ensure!(
-            self.preferences
-                .graphics
-                .api_stacks
-                .keys()
-                .all(|api| policy["api_stacks"][api_key(*api)].is_string()),
-            "This API has no qualified path"
-        );
         for option in self.graphics_option_settings()? {
             if let Some(reason) = self.choice_unavailable_reason(&option.id, option.selected_index)
             {
@@ -1294,6 +1294,15 @@ impl SettingsModel {
             }
         }
         Ok(())
+    }
+
+    /// A policy without `api_stacks` seeds fresh defaults but leaves every
+    /// launchable API stack selectable, for builds meant to test each option.
+    fn restricted_api_stacks(&self) -> Option<&serde_json::Value> {
+        self.prerelease
+            .as_ref()
+            .map(|policy| &policy["api_stacks"])
+            .filter(|stacks| !stacks.is_null())
     }
 
     #[must_use]
@@ -1511,6 +1520,41 @@ mod tests {
         }
         assert_eq!(model.store.load_app().unwrap(), model.preferences);
         assert!(model.acceptance_inventory().unwrap()["prerelease_policy"].is_object());
+    }
+
+    #[test]
+    fn test_all_policy_seeds_zink_but_keeps_every_choice_selectable() {
+        let root = tempdir().unwrap();
+        let catalogue = root.path().join("graphics-catalogue.toml");
+        std::fs::copy(default_catalogue_path().unwrap(), &catalogue).unwrap();
+        std::fs::write(
+            root.path().join("prerelease-settings.json"),
+            include_str!("../../../config/prerelease-settings-test-all.json"),
+        )
+        .unwrap();
+        let mut model = SettingsModel::open(root.path().join("data"), &catalogue).unwrap();
+        assert_eq!(
+            model.preferences.graphics.desktop,
+            asterion_core::DesktopProfile::ZinkVenusKosmickrisp
+        );
+        let capabilities: asterion_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+        model.set_capabilities(Some(&capabilities));
+        model.save().unwrap();
+        assert!(
+            model
+                .api_stack_choices(asterion_core::GraphicsApiFamily::D3d11)
+                .len()
+                > 1
+        );
+        assert!(model.choice_unavailable_reason("desktop", 2).is_none());
+        assert!(model.choice_unavailable_reason("input", 0).is_some());
+        assert!(model.choice_unavailable_reason("input", 1).is_none());
+        model
+            .change_and_save(|model| model.select_retina_scale(0))
+            .unwrap();
+        model
+            .change_and_save(|model| model.select_fex_cache_policy(1))
+            .unwrap();
     }
 
     #[test]
