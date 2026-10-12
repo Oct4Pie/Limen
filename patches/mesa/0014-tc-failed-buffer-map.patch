@@ -27,7 +27,7 @@ The diagnostic is disabled by default and does not change failure handling.
 +      threaded_transfer(*transfer)->cpu_storage_mapped = false;
 +   }
 +   else if (debug_get_bool_option("ASTERION_TC_FAILED_MAP_LOG", false))
-+      debug_printf("ASTERION_TC_FAILED_BUFFER_MAP: transfer metadata skipped\n");
++      mesa_logw("ASTERION_TC_FAILED_BUFFER_MAP: transfer metadata skipped");
  
     if (!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC))
        tc_clear_driver_thread(tc);

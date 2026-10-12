@@ -92,7 +92,7 @@ printf '%s  %s\n' "$vertex_patch_sha256" "$vertex_patch" | shasum -a 256 -c -
 git -C "$worktree" apply --check "$vertex_patch"
 git -C "$worktree" apply "$vertex_patch"
 tc_map_patch="$project_dir/patches/mesa/0014-tc-failed-buffer-map.patch"
-tc_map_patch_sha256=98bfe1eb476c01daad4440454adf5d6371bca4cd83d752e64d789b7e59b15a57
+tc_map_patch_sha256=15ecf3e91d8016e2db439e6c4cae97829db92859e7f4f29a106f738380478b2d
 printf '%s  %s\n' "$tc_map_patch_sha256" "$tc_map_patch" | shasum -a 256 -c -
 git -C "$worktree" apply --check "$tc_map_patch"
 git -C "$worktree" apply "$tc_map_patch"
@@ -187,6 +187,11 @@ if test "$desktop" = 1; then
 fi
 install -m 0755 "$build_dir/src/gallium/targets/dri/libgallium-$mesa_version.so" \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-$mesa_version.so"
+python3 - "$root/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-$mesa_version.so" <<'PY'
+import pathlib, sys
+if b'ASTERION_TC_FAILED_BUFFER_MAP' not in pathlib.Path(sys.argv[1]).read_bytes():
+    raise SystemExit('failed-map diagnostic was compiled out of the guest library')
+PY
 install -m 0755 "$build_dir/src/gallium/targets/dril/libdril_dri.so" \
     "$root/opt/asterion/zink/lib/aarch64-linux-gnu/dri/libdril_dri.so"
 ln -s libdril_dri.so \
