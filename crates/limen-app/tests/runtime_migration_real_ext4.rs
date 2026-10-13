@@ -16,6 +16,7 @@ use tempfile::{TempDir, tempdir_in};
 
 #[test]
 #[ignore = "requires pinned native ext4 tools and disposable build/results root"]
+#[allow(clippy::too_many_lines)] // One scenario follows warm, rollback and successive rc updates.
 fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start() {
     let (work, disks, archive, tools) = fixture();
     fs::write(
