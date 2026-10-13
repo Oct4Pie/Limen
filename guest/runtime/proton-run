@@ -156,8 +156,8 @@ esac
 mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CACHE_HOME"
 
 if test -n "$steam_verb"; then
-    # Steam's verbs update the prefix on every invocation. Install Neptune
-    # after that update, inside the Limen entry point, before starting Wine.
+    # Steam's verbs update the prefix on every invocation. Restore the selected
+    # graphics DLLs after that update, before starting Wine.
     exec python3 "$launcher_dir/limen-proton-steam" "$steam_verb" "$program" "$@"
 fi
 python3 "$proton/proton" prepareprefix

@@ -11,6 +11,62 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SteamCompatRoutingTests(unittest.TestCase):
+    def test_mixed_wined3d_route_replaces_cached_dxvk_and_can_switch_back(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            valve = root / 'proton'
+            valve.write_text('''import os
+from pathlib import Path
+root=Path(os.environ['FIXTURE_ROOT'])
+class Proton:
+ def __init__(self,path):self.wineserver_bin='wineserver'
+ def arch_pe_dir(self,family,wow64):return str(root/family/('i386' if wow64 else 'aarch64'))
+ def cleanup_legacy_dist(self):pass
+ def do_steampipe_fixups(self):pass
+ def missing_default_prefix(self):return False
+class CompatData:
+ def __init__(self,path):self.prefix_dir=str(root/'prefix/pfx')+'/'
+class Session:
+ def __init__(self):self.env=dict(os.environ)
+ def init_wine(self):pass
+ def init_session(self,update):
+  for arch in ('system32','syswow64'):
+   directory=root/'prefix/pfx/drive_c/windows'/arch
+   directory.mkdir(parents=True,exist_ok=True)
+   if not (directory/'d3d9.dll').exists():(directory/'d3d9.dll').write_bytes(b'cached DXVK')
+   (directory/'d3d11.dll').write_bytes(b'cached DXVK')
+  self.env['WINEDLLOVERRIDES']+=';d3d9=n;d3d11=n;xaudio2_7=n,b'
+ def run(self):
+  (root/'effective').write_text(self.env['WINEDLLOVERRIDES'])
+  return 0
+def setup_game_dir_drive():pass
+def setup_steam_dir_drive():pass
+''')
+            for family in ('wine', 'wine/dxvk'):
+                for arch in ('aarch64', 'i386'):
+                    directory = root / family / arch
+                    directory.mkdir(parents=True, exist_ok=True)
+                    for module in ('d3d9', 'd3d11'):
+                        (directory / (module + '.dll')).write_text(f'{family}-{arch}-{module}')
+            adapter = root / 'adapter'
+            adapter.write_text((ROOT / 'guest/runtime/limen-proton-steam').read_text()
+                              .replace('/opt/limen/proton/proton', str(valve)))
+            for mode in ('b', 'n', 'b'):
+                result = subprocess.run(['python3', str(adapter), 'run', '/game.exe'],
+                    env=dict(os.environ, FIXTURE_ROOT=str(root), STEAM_COMPAT_DATA_PATH=str(root/'prefix'),
+                             WINEDLLOVERRIDES=f'd3d9={mode};d3d11=n'), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for namespace, arch in (('system32', 'aarch64'), ('syswow64', 'i386')):
+                    directory = root / 'prefix/pfx/drive_c/windows' / namespace
+                    family = 'wine' if mode == 'b' else 'wine/dxvk'
+                    self.assertEqual((directory/'d3d9.dll').read_text(), f'{family}-{arch}-d3d9')
+                    self.assertEqual((directory/'d3d11.dll').read_text(), f'wine/dxvk-{arch}-d3d11')
+                effective = (root/'effective').read_text()
+                self.assertIn('xaudio2_7=n,b', effective)
+                self.assertIn(f'd3d9={mode}', effective)
+                if mode == 'b':
+                    self.assertNotIn('d3d9=n', effective)
+
     @unittest.skipUnless(platform.machine() == 'aarch64' and
                         os.environ.get('LIMEN_DESKTOP_LAUNCHER_TESTS') == '1',
                         'requires disposable ARM64 container; no host /opt writes')
@@ -31,11 +87,14 @@ class SteamCompatRoutingTests(unittest.TestCase):
         (valve / 'proton').write_text('''import os,sys
 class Proton:
  def __init__(self,path):self.wineserver_bin='wineserver'
+ def arch_pe_dir(self,family,wow64):return '/opt/limen/proton/'+family+('/i386/' if wow64 else '/aarch64/')
  def cleanup_legacy_dist(self):pass
  def do_steampipe_fixups(self):pass
  def missing_default_prefix(self):return False
 class CompatData:
- def __init__(self,path):pass
+ def __init__(self,path):
+  self.prefix_dir=path+'/pfx/'
+  for arch in ('system32','syswow64'):os.makedirs(self.prefix_dir+'drive_c/windows/'+arch,exist_ok=True)
 class Session:
  def __init__(self):self.env=dict(os.environ)
  def init_wine(self):pass
@@ -47,6 +106,11 @@ class Session:
 def setup_game_dir_drive():pass
 def setup_steam_dir_drive():pass
 ''')
+        for arch in ('aarch64', 'i386'):
+            directory = valve / 'wine/dxvk' / arch
+            directory.mkdir(parents=True, exist_ok=True)
+            for name in ('d3d11.dll', 'dxgi.dll'):
+                (directory / name).write_bytes(b'fake DXVK')
         for name in ('proton-run', 'limen-proton-steam', 'limen-pe-apis'):
             Path('/usr/local/bin', name).unlink(missing_ok=True)
         Path('/usr/local/lib/limen/graphics-profile-env').unlink(missing_ok=True)
@@ -72,11 +136,15 @@ def record(text):
  with open(os.environ['TRACE'],'a') as f:f.write(text+'\\n')
 class Proton:
  def __init__(self,path):self.wineserver_bin='wineserver'
+ def arch_pe_dir(self,family,wow64):return os.environ['FIXTURE_ROOT']+'/'+family+('/i386/' if wow64 else '/aarch64/')
  def cleanup_legacy_dist(self):pass
  def do_steampipe_fixups(self):pass
  def missing_default_prefix(self):return False
 class CompatData:
- def __init__(self,path):record('prefix='+path)
+ def __init__(self,path):
+  record('prefix='+path)
+  self.prefix_dir=os.environ['FIXTURE_ROOT']+'/prefix/pfx/'
+  for arch in ('system32','syswow64'):os.makedirs(self.prefix_dir+'drive_c/windows/'+arch,exist_ok=True)
 class Session:
  def __init__(self):self.env=dict(os.environ)
  def init_wine(self):pass
@@ -89,6 +157,10 @@ class Session:
 def setup_game_dir_drive():record('game-drive')
 def setup_steam_dir_drive():record('steam-drive')
 ''')
+            for arch in ('aarch64', 'i386'):
+                directory = root / 'wine/dxvk' / arch
+                directory.mkdir(parents=True)
+                (directory / 'd3d9.dll').write_bytes(b'fake DXVK')
             profile = root / 'profile'
             profile.write_text('limen_install_dxmt_prefix() { echo install >> "$TRACE"; }\n')
             adapter = root / 'adapter'
@@ -98,7 +170,7 @@ def setup_steam_dir_drive():record('steam-drive')
             for verb in ('run', 'waitforexitandrun'):
                 trace.write_text('')
                 result = subprocess.run(['python3', str(adapter), verb, '/game.exe', 'space argument'],
-                    env=dict(os.environ, TRACE=str(trace), STEAM_COMPAT_DATA_PATH='/steam/compatdata/123',
+                    env=dict(os.environ, TRACE=str(trace), FIXTURE_ROOT=str(root), STEAM_COMPAT_DATA_PATH='/steam/compatdata/123',
                              LIMEN_GRAPHICS_PROFILE='composed', LIMEN_COMPOSED_D3D11='dxmt',
                              LIMEN_COMPOSED_DXMT_OVERRIDES='d3d9,d3d11,dxgi=n;nptunix=b'), capture_output=True, text=True)
                 self.assertEqual(result.returncode, 17, result.stderr)

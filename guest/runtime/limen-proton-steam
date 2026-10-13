@@ -7,6 +7,7 @@ Session.run retains Steam integration, launch arguments and exit semantics.
 import importlib.machinery
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 
@@ -35,12 +36,57 @@ proton.g_session.init_wine()
 if proton.g_proton.missing_default_prefix():
     proton.g_proton.make_default_prefix()
 proton.g_session.init_session(True)
+# Proton's prefix update copies DXVK and appends native DLL overrides. A
+# builtin override alone cannot undo that copy. Install route-selected
+# graphics modules, preserving every other prefix file and Valve's
+# nongraphics overrides. Both PE namespaces must follow the same policy.
+route_overrides = os.environ.get("WINEDLLOVERRIDES", "")
+graphics_dlls = {"d3d8", "d3d9", "d3d10", "d3d10_1", "d3d10core", "d3d11",
+                 "dxgi", "d3d12", "d3d12core", "wined3d"}
+selected = {}
+for entry in route_overrides.split(";"):
+    names, separator, mode = entry.partition("=")
+    if separator:
+        for name in names.split(","):
+            if name in graphics_dlls:
+                selected[name] = mode
+for name, mode in selected.items():
+    if (mode == "n" and name in ("d3d11", "dxgi") and
+        os.environ.get("LIMEN_COMPOSED_D3D11") == "dxmt"):
+        # Neptune installation below owns these two native modules.
+        continue
+    if mode == "b":
+        family = "wine"
+    elif mode == "n":
+        family = "wine/vkd3d-proton" if name in ("d3d12", "d3d12core") else "wine/dxvk"
+    else:
+        raise SystemExit("LIMEN_GRAPHICS_ROUTE_REJECTED:unsupported-module-mode:" + name)
+    for wow64, namespace in ((False, "system32"), (True, "syswow64")):
+        source = os.path.join(proton.g_proton.arch_pe_dir(family, wow64), name + ".dll")
+        destination = os.path.join(proton.g_compatdata.prefix_dir, "drive_c/windows", namespace, name + ".dll")
+        if not os.path.isfile(source):
+            # Some optional Wine D3D12 modules aren't present in every ABI.
+            if name in ("d3d12", "d3d12core"):
+                continue
+            raise SystemExit("LIMEN_GRAPHICS_ROUTE_REJECTED:missing-module:" + name)
+        if os.path.islink(destination):
+            os.unlink(destination)
+        shutil.copyfile(source, destination)
+        print(f"LIMEN_GRAPHICS_ROUTE_MODULE:module={name}:namespace={namespace}:source={family}", flush=True)
+preserved = []
+for entry in proton.g_session.env.get("WINEDLLOVERRIDES", "").split(";"):
+    names, separator, mode = entry.partition("=")
+    remaining = [name for name in names.split(",") if name not in selected]
+    if separator and remaining:
+        preserved.append(",".join(remaining) + "=" + mode)
+proton.g_session.env["WINEDLLOVERRIDES"] = ";".join(preserved + [route_overrides])
 if os.environ.get("LIMEN_COMPOSED_D3D11") == "dxmt" or os.environ.get("LIMEN_GRAPHICS_PROFILE") == "dxmt":
     profile = os.path.join(os.environ['LIMEN_STEAM_TOOL_ROOT'], 'graphics-profile-env') if os.environ.get('LIMEN_STEAM_TOOL_ROOT') else '/usr/local/lib/limen/graphics-profile-env'
     subprocess.run(["/bin/sh", "-ec",
                     '. "$1"; limen_install_dxmt_prefix', 'limen-dxmt-install', profile], check=True)
-    proton.g_session.env["WINEDLLOVERRIDES"] = os.environ.get(
+    dxmt_overrides = os.environ.get(
         "LIMEN_COMPOSED_DXMT_OVERRIDES", "d3d11,dxgi=n;nptunix=b") + ";winedbg.exe=d"
+    proton.g_session.env["WINEDLLOVERRIDES"] = ";".join(preserved + [dxmt_overrides])
 if verb == "waitforexitandrun":
     proton.g_session.run_proc([proton.g_proton.wineserver_bin, "-w"])
 else:
