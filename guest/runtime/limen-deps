@@ -126,6 +126,21 @@ def details(verbs, table):
     return {verb: table.get('prerequisites', {}).get(verb, []) for verb in verbs}
 
 
+def combine(proposals):
+    """Avoid installing mutually conflicting versions of the shared v14 CRT."""
+    selected = dict(proposals)
+    v14 = [verb for verb in ('vcrun2015', 'vcrun2017', 'vcrun2019', 'vcrun2022') if verb in selected]
+    if len(v14) > 1:
+        newest = v14[-1]
+        earlier = [selected.pop(verb) for verb in v14[:-1]]
+        selected[newest] += '; also supplies the shared v14 CRT requested by: ' + '; '.join(earlier)
+    if 'd3dx9' in selected:
+        for verb in list(selected):
+            if verb.startswith('d3dx9_'):
+                selected['d3dx9'] += '; includes ' + verb + ': ' + selected.pop(verb)
+    return selected
+
+
 def selection(prefix, program, log=None, appid=None):
     table = json.loads((PAYLOAD / 'dependency-table.json').read_text())
     proposals, missing, errors = scan(program, prefix)
@@ -143,6 +158,7 @@ def selection(prefix, program, log=None, appid=None):
             source.seek(max(0, log.stat().st_size - 4 * 1024 * 1024))
             failures, unknown = classify(source.read().decode(errors='replace'))
         proposals.update(failures)
+    proposals = combine(proposals)
     done = installed(prefix)
     return {'prefix': str(prefix), 'program': str(program), 'appid': appid,
             'proposals': {verb: reason for verb, reason in sorted(proposals.items()) if verb not in done},

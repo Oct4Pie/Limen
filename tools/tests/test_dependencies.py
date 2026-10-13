@@ -21,11 +21,13 @@ def pe(dlls, machine=0x8664, delay=False):
     struct.pack_into('<I', data, 60, 128)
     data[128:132] = b'PE\0\0'
     struct.pack_into('<HH', data, 132, machine, 1)
-    struct.pack_into('<H', data, 148, 240)
-    struct.pack_into('<H', data, 152, 0x20b)
-    struct.pack_into('<I', data, 260, 16)
-    struct.pack_into('<II', data, 264 + (13 if delay else 1) * 8, 0x1000, 128)
-    struct.pack_into('<IIII', data, 400, 1536, 0x1000, 1536, 512)
+    size = 224 if machine == 0x14c else 240
+    directories = 248 if machine == 0x14c else 264
+    struct.pack_into('<H', data, 148, size)
+    struct.pack_into('<H', data, 152, 0x10b if machine == 0x14c else 0x20b)
+    struct.pack_into('<I', data, directories - 4, 16)
+    struct.pack_into('<II', data, directories + (13 if delay else 1) * 8, 0x1000, 128)
+    struct.pack_into('<IIII', data, 152 + size + 8, 1536, 0x1000, 1536, 512)
     for index, name in enumerate(dlls):
         name_at = 1024 + index * 100
         data[name_at:name_at + len(name) + 1] = name.encode() + b'\0'
@@ -37,6 +39,12 @@ def pe(dlls, machine=0x8664, delay=False):
 
 
 class DependenciesTests(unittest.TestCase):
+    def test_selection_merges_conflicting_shared_crt_and_directx_verbs(self):
+        result = deps['combine']({'vcrun2019': 'title recipe', 'vcrun2022': 'missing vcruntime140',
+                                  'vcrun2012': 'older ABI', 'd3dx9': 'title recipe', 'd3dx9_43': 'missing DLL'})
+        self.assertEqual(set(result), {'vcrun2022', 'vcrun2012', 'd3dx9'})
+        self.assertIn('title recipe', result['vcrun2022'])
+        self.assertIn('d3dx9_43', result['d3dx9'])
     def test_hardened_checksum_cannot_be_forced_or_accepted(self):
         script = payload.harden((ROOT / 'vendor/windows-dependencies/winetricks').read_text())
         function = script[script.index('w_verify_sha256sum()'):script.index('# verify any kind')]
