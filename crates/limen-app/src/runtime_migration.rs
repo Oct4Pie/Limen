@@ -124,7 +124,7 @@ fn quote(path: &Path) -> Result<String> {
     Ok(format!("\"{text}\""))
 }
 
-fn digest(path: &Path, control: &SetupControl) -> Result<String> {
+pub(crate) fn digest(path: &Path, control: &SetupControl) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
     let mut bytes = vec![0; 1024 * 1024];
@@ -428,7 +428,44 @@ pub fn migrate_4_to_5(
     tools: &MigrationTools,
     control: &SetupControl,
 ) -> Result<PreparedDisk> {
-    if disks.recorded_runtime_version()?.as_deref() != Some("4") {
+    update_runtime5(disks, archive, tools, control, None)
+}
+
+/// Refresh Runtime 5 from a verified seed, retaining the selected disk for rollback.
+/// The expected hash comes from the installed package's verified manifest.
+///
+/// # Errors
+/// Rejects changed seeds, live/quarantined disks and incomplete prepared copies.
+pub fn refresh_5(
+    disks: &DiskStore,
+    archive: &Path,
+    expected_seed_sha256: &str,
+    tools: &MigrationTools,
+    control: &SetupControl,
+) -> Result<PreparedDisk> {
+    if disks.recorded_runtime_version()?.as_deref() != Some("5") {
+        bail!("runtime refresh requires a recorded Runtime-5 machine");
+    }
+    control.check_cancelled()?;
+    if disks.recorded_seed_sha256()?.as_deref() == Some(expected_seed_sha256) {
+        return Ok(PreparedDisk::Existing(disks.default_disk_path()));
+    }
+    if digest(archive, control)? != expected_seed_sha256 {
+        bail!("runtime refresh seed doesn't match the verified package");
+    }
+    update_runtime5(disks, archive, tools, control, Some(expected_seed_sha256))
+}
+
+#[allow(clippy::too_many_lines)]
+fn update_runtime5(
+    disks: &DiskStore,
+    archive: &Path,
+    tools: &MigrationTools,
+    control: &SetupControl,
+    refresh_seed: Option<&str>,
+) -> Result<PreparedDisk> {
+    let source_version = if refresh_seed.is_some() { "5" } else { "4" };
+    if disks.recorded_runtime_version()?.as_deref() != Some(source_version) {
         bail!("Runtime 4 -> 5 migration requires a recorded Runtime-4 machine");
     }
     for tool in [&tools.debugfs, &tools.e2fsck] {
@@ -445,10 +482,22 @@ pub fn migrate_4_to_5(
     control.set_progress(SetupProgress::MigratingMachine);
     check(tools, &original, control)?;
     let parent = original.parent().context("machine has no directory")?;
-    let destination = parent.join("runtime-5.ext4");
-    let receipt_path = parent.join("runtime-5.migration.json");
     let source_sha256 = digest(&original, control)?;
     let seed_archive_sha256 = digest(archive, control)?;
+    if refresh_seed.is_some_and(|hash| hash != seed_archive_sha256) {
+        bail!("refresh seed changed during preparation");
+    }
+    let filename = if refresh_seed.is_some() {
+        let generation = format!(
+            "{:x}",
+            Sha256::digest(format!("{source_sha256}:{seed_archive_sha256}").as_bytes())
+        );
+        format!("runtime-5-{generation}.ext4")
+    } else {
+        "runtime-5.ext4".into()
+    };
+    let destination = parent.join(&filename);
+    let receipt_path = destination.with_extension("migration.json");
     if exists_without_following(&destination)? {
         for path in [&destination, &receipt_path] {
             let metadata = fs::symlink_metadata(path)?;
@@ -460,7 +509,7 @@ pub fn migrate_4_to_5(
             &fs::read(&receipt_path).context("prepared migration has no receipt")?,
         )?;
         if receipt.format_version != 1
-            || receipt.source_runtime_version != "4"
+            || receipt.source_runtime_version != source_version
             || receipt.target_runtime_version != "5"
             || receipt.source_sha256 != source_sha256
             || receipt.seed_archive_sha256 != seed_archive_sha256
@@ -504,10 +553,10 @@ pub fn migrate_4_to_5(
         }
         let receipt = Receipt {
             format_version: 1,
-            source_runtime_version: "4".into(),
+            source_runtime_version: source_version.into(),
             target_runtime_version: "5".into(),
             source_sha256,
-            seed_archive_sha256,
+            seed_archive_sha256: seed_archive_sha256.clone(),
             migrated_sha256: digest(&candidate, control)?,
             changed_files,
         };
@@ -521,7 +570,11 @@ pub fn migrate_4_to_5(
     }
     control.check_cancelled()?;
     lease.validate_identity()?;
-    disks.select_migrated_runtime5()?;
+    if refresh_seed.is_some() {
+        disks.select_refreshed_runtime5(&original, &filename, &seed_archive_sha256)?;
+    } else {
+        disks.select_migrated_runtime5(&seed_archive_sha256)?;
+    }
     lease.finish_clean()?;
     Ok(PreparedDisk::Existing(destination))
 }

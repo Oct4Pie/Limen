@@ -162,6 +162,21 @@ impl RuntimeResources {
         self.root.join(GUEST_SEED_PATH)
     }
 
+    /// Hash of the seed from the verified installed manifest.
+    ///
+    /// # Errors
+    /// Rejects an invalid manifest or missing seed record.
+    pub fn guest_seed_sha256(&self) -> Result<String> {
+        let manifest: RuntimeManifest =
+            serde_json::from_slice(&fs::read(self.root.join(MANIFEST_NAME))?)?;
+        let seed = manifest
+            .files
+            .get("guest_seed")
+            .context("runtime has no seed identity")?;
+        validate_sha256(&seed.sha256)?;
+        Ok(seed.sha256.clone())
+    }
+
     #[cfg(test)]
     pub(crate) fn from_test_root(root: PathBuf, version: &str) -> Self {
         Self {
@@ -207,7 +222,13 @@ impl RuntimeStore {
 
     #[must_use]
     pub fn installed_path(&self) -> PathBuf {
-        self.root.join(&self.requirement.runtime_version)
+        // Runtime 5 updates preserve immutable packages side by side. Older
+        // runtime versions retain their existing version-only contract.
+        self.root.join(if self.requirement.runtime_version == "5" {
+            format!("5-{}", self.requirement.package_sha256)
+        } else {
+            self.requirement.runtime_version.clone()
+        })
     }
 
     /// Resolve the required runtime if it was already installed and verified.
@@ -1260,6 +1281,54 @@ mod tests {
         assert!(store.ensure_installed_with_control(&control).is_err());
         assert_eq!(fs::read(partial).unwrap(), b"existing partial download");
         assert!(!store.installed_path().exists());
+    }
+
+    #[test]
+    fn runtime5_builds_install_side_by_side_and_verify_each_seed() {
+        let directory = tempdir().unwrap();
+        let (package, mut requirement) = package_fixture(directory.path(), "5");
+        let support = directory.path().join("support");
+        let cache = directory.path().join("cache");
+        let first = RuntimeStore::new(&support, &cache, requirement.clone())
+            .unwrap()
+            .ensure_installed()
+            .unwrap();
+        let source = directory.path().join("source");
+        fs::write(source.join(GUEST_SEED_PATH), b"next seed").unwrap();
+        let mut manifest: RuntimeManifest =
+            serde_json::from_slice(&fs::read(source.join(MANIFEST_NAME)).unwrap()).unwrap();
+        manifest.files.get_mut("guest_seed").unwrap().sha256 =
+            sha256_file(&source.join(GUEST_SEED_PATH)).unwrap();
+        manifest.files.get_mut("guest_seed").unwrap().size = 9;
+        fs::write(
+            source.join(MANIFEST_NAME),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            Command::new("/usr/bin/tar")
+                .arg("-C")
+                .arg(&source)
+                .arg("-caf")
+                .arg(&package)
+                .args([MANIFEST_NAME, KERNEL_PATH, INITRD_PATH, GUEST_SEED_PATH])
+                .status()
+                .unwrap()
+                .success()
+        );
+        requirement.package_sha256 = sha256_file(&package).unwrap();
+        requirement.package_size = fs::metadata(&package).unwrap().len();
+        let second = RuntimeStore::new(&support, &cache, requirement)
+            .unwrap()
+            .ensure_installed()
+            .unwrap();
+        assert_ne!(first.root(), second.root());
+        assert_eq!(fs::read(first.guest_seed()).unwrap(), b"seed");
+        assert_eq!(fs::read(second.guest_seed()).unwrap(), b"next seed");
+        assert_ne!(
+            first.guest_seed_sha256().unwrap(),
+            second.guest_seed_sha256().unwrap()
+        );
     }
 
     #[test]

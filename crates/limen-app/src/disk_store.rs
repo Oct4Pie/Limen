@@ -27,6 +27,8 @@ struct MachineRecord {
     source_runtime_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     disk_filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seed_sha256: Option<String>,
 }
 
 /// Result of preparing the one app-owned default machine disk.
@@ -80,23 +82,16 @@ impl DiskStore {
     pub fn default_disk_path(&self) -> PathBuf {
         let parent = self.root.join("machines/default");
         let record_path = parent.join("machine.json");
-        let migrated = fs::symlink_metadata(&record_path)
+        let selected = fs::symlink_metadata(&record_path)
             .ok()
             .filter(|metadata| {
                 metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() <= 4096
             })
             .and_then(|_| fs::read(&record_path).ok())
             .and_then(|bytes| serde_json::from_slice::<MachineRecord>(&bytes).ok())
-            .is_some_and(|record| {
-                record.format_version == 2
-                    && record.source_runtime_version == "5"
-                    && record.disk_filename.as_deref() == Some("runtime-5.ext4")
-            });
-        parent.join(if migrated {
-            "runtime-5.ext4"
-        } else {
-            "runtime.ext4"
-        })
+            .filter(valid_selection)
+            .and_then(|record| record.disk_filename);
+        parent.join(selected.as_deref().unwrap_or("runtime.ext4"))
     }
 
     #[must_use]
@@ -144,18 +139,11 @@ impl DiskStore {
                 .with_context(|| format!("could not read machine record {}", path.display()))?,
         )
         .with_context(|| format!("invalid machine record {}", path.display()))?;
-        if record.format_version != MACHINE_RECORD_FORMAT_VERSION && record.format_version != 2 {
+        if !valid_selection(&record) {
             bail!(
                 "unsupported Limen machine record format {}",
                 record.format_version
             );
-        }
-        if (record.format_version == 1 && record.disk_filename.is_some())
-            || (record.format_version == 2
-                && (record.source_runtime_version != "5"
-                    || record.disk_filename.as_deref() != Some("runtime-5.ext4")))
-        {
-            bail!("invalid migrated machine selection");
         }
         validate_runtime_version(&record.source_runtime_version)?;
         Ok(Some(record.source_runtime_version))
@@ -271,6 +259,11 @@ impl DiskStore {
         // the disk was linked. Reuse only that exact runtime generation.
         if self.default_machine_record_path().try_exists()? {
             self.verify_machine_runtime(runtime_version)?;
+            if let Some(seed) = self.recorded_seed_sha256()? {
+                if crate::runtime_migration::digest(archive, control)? != seed {
+                    bail!("interrupted machine creation belongs to a different seed");
+                }
+            }
         }
         let parent = destination
             .parent()
@@ -324,7 +317,12 @@ impl DiskStore {
         // Publish the synced generation record first, so an interrupted
         // transaction cannot leave a bootable disk with unknown provenance.
         // A record without a disk is safely resumable by this method.
-        self.install_machine_record(runtime_version)?;
+        let seed_sha256 = if runtime_version == "5" {
+            Some(crate::runtime_migration::digest(archive, control)?)
+        } else {
+            None
+        };
+        self.install_machine_record(runtime_version, seed_sha256)?;
         match fs::hard_link(&extracted, &destination) {
             Ok(()) => {
                 fs::File::open(parent)?
@@ -348,7 +346,11 @@ impl DiskStore {
         }
     }
 
-    fn install_machine_record(&self, runtime_version: &str) -> Result<()> {
+    fn install_machine_record(
+        &self,
+        runtime_version: &str,
+        seed_sha256: Option<String>,
+    ) -> Result<()> {
         let destination = self.default_machine_record_path();
         let parent = destination
             .parent()
@@ -362,6 +364,7 @@ impl DiskStore {
                 format_version: MACHINE_RECORD_FORMAT_VERSION,
                 source_runtime_version: runtime_version.to_owned(),
                 disk_filename: None,
+                seed_sha256,
             },
         )
         .context("could not serialize Limen machine record")?;
@@ -385,7 +388,7 @@ impl DiskStore {
         }
     }
 
-    pub(crate) fn select_migrated_runtime5(&self) -> Result<()> {
+    pub(crate) fn select_migrated_runtime5(&self, seed: &str) -> Result<()> {
         if self.recorded_runtime_version()?.as_deref() != Some("4") {
             bail!("machine generation changed while migration was prepared");
         }
@@ -404,8 +407,50 @@ impl DiskStore {
                 format_version: 2,
                 source_runtime_version: "5".into(),
                 disk_filename: Some("runtime-5.ext4".into()),
+                seed_sha256: Some(seed.into()),
             },
         )
+    }
+
+    /// Seed identity recorded only after a complete, checked refresh.
+    ///
+    /// # Errors
+    /// Rejects an unreadable or invalid machine record.
+    pub fn recorded_seed_sha256(&self) -> Result<Option<String>> {
+        self.recorded_runtime_version()?;
+        let record: MachineRecord =
+            serde_json::from_slice(&fs::read(self.default_machine_record_path())?)?;
+        Ok(record.seed_sha256)
+    }
+
+    pub(crate) fn select_refreshed_runtime5(
+        &self,
+        original: &Path,
+        filename: &str,
+        seed: &str,
+    ) -> Result<()> {
+        if self.recorded_runtime_version()?.as_deref() != Some("5")
+            || self.default_disk_path() != original
+        {
+            bail!("machine generation changed while refresh was prepared");
+        }
+        let record = self.default_machine_record_path();
+        let backup = original.with_extension("machine.json");
+        if !backup.try_exists()? {
+            fs::hard_link(&record, &backup)?;
+        } else if fs::read(&backup)? != fs::read(&record)? {
+            bail!("rollback record doesn't match this machine");
+        }
+        let next = MachineRecord {
+            format_version: 3,
+            source_runtime_version: "5".into(),
+            disk_filename: Some(filename.into()),
+            seed_sha256: Some(seed.into()),
+        };
+        if !valid_selection(&next) {
+            bail!("invalid refreshed machine selection");
+        }
+        crate::runtime_migration::write_json(&record, &next)
     }
 
     /// Keep the rollback runtime installed while its original disk is retained.
@@ -439,6 +484,33 @@ impl DiskStore {
         }
         Ok(())
     }
+}
+
+fn valid_selection(record: &MachineRecord) -> bool {
+    match record.format_version {
+        1 => record.disk_filename.is_none() && record.seed_sha256.as_deref().is_none_or(valid_hash),
+        2 => {
+            record.source_runtime_version == "5"
+                && record.disk_filename.as_deref() == Some("runtime-5.ext4")
+        }
+        3 => {
+            record.source_runtime_version == "5"
+                && record.seed_sha256.as_deref().is_some_and(valid_hash)
+                && record.disk_filename.as_deref().is_some_and(|name| {
+                    name.strip_prefix("runtime-5-")
+                        .and_then(|s| s.strip_suffix(".ext4"))
+                        .is_some_and(valid_hash)
+                })
+        }
+        _ => false,
+    }
+}
+
+fn valid_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn validate_archive(path: &Path) -> Result<()> {
@@ -870,7 +942,7 @@ mod tests {
         let archive = archive_fixture(directory.path());
         let store = DiskStore::new(directory.path().join("support")).unwrap();
         fs::create_dir_all(store.default_disk_path().parent().unwrap()).unwrap();
-        store.install_machine_record("runtime-1").unwrap();
+        store.install_machine_record("runtime-1", None).unwrap();
         assert!(!store.default_disk_path().exists());
         assert!(matches!(
             store
@@ -888,7 +960,7 @@ mod tests {
         let archive = archive_fixture(directory.path());
         let store = DiskStore::new(directory.path().join("support")).unwrap();
         fs::create_dir_all(store.default_disk_path().parent().unwrap()).unwrap();
-        store.install_machine_record("runtime-1").unwrap();
+        store.install_machine_record("runtime-1", None).unwrap();
         assert!(
             store
                 .prepare_default_disk_from_archive(&archive, "runtime-2")

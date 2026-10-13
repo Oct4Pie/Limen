@@ -2,9 +2,10 @@
 
 use limen_app::{
     disk_store::DiskStore,
-    runtime_migration::{MigrationTools, migrate_4_to_5},
+    runtime_migration::{MigrationTools, migrate_4_to_5, refresh_5},
     setup_control::SetupControl,
 };
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     os::unix::fs::symlink,
@@ -12,6 +13,71 @@ use std::{
     process::Command,
 };
 use tempfile::{TempDir, tempdir_in};
+
+#[test]
+#[ignore = "requires pinned native ext4 tools and disposable build/results root"]
+fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start() {
+    let (work, disks, archive, tools) = fixture();
+    fs::write(
+        disks.default_machine_record_path(),
+        b"{\"format_version\":1,\"source_runtime_version\":\"5\"}",
+    )
+    .unwrap();
+    let original = disks.default_disk_path();
+    let before = fs::read(&original).unwrap();
+    let hash = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+    assert!(
+        refresh_5(
+            &disks,
+            &archive,
+            &"0".repeat(64),
+            &tools,
+            &SetupControl::default()
+        )
+        .is_err()
+    );
+    assert_eq!(disks.default_disk_path(), original);
+    refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
+    let refreshed = disks.default_disk_path();
+    assert_ne!(refreshed, original);
+    assert_eq!(fs::read(&original).unwrap(), before);
+    assert_eq!(
+        cat(&tools, &refreshed, "/home/limen/save"),
+        b"personal save"
+    );
+    assert_eq!(
+        cat(
+            &tools,
+            &refreshed,
+            "/var/lib/limen/proton-prefix/pfx/drive_c/users/steamuser/prefix-marker"
+        ),
+        b"prefix survives"
+    );
+    assert_eq!(cat(&tools, &refreshed, "/opt/limen/proton/proton"), b"new");
+    let record = fs::read(disks.default_machine_record_path()).unwrap();
+    refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
+    assert_eq!(
+        fs::read(disks.default_machine_record_path()).unwrap(),
+        record
+    );
+    fs::copy(
+        original.with_extension("machine.json"),
+        disks.default_machine_record_path(),
+    )
+    .unwrap();
+    assert_eq!(disks.default_disk_path(), original);
+    refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
+    assert_eq!(disks.default_disk_path(), refreshed);
+    // Cancellation keeps the current selection even when another seed is requested.
+    let control = SetupControl::default();
+    control.cancel();
+    assert!(refresh_5(&disks, &archive, &hash, &tools, &control).is_err());
+    assert_eq!(disks.default_disk_path(), refreshed);
+    assert_eq!(
+        fs::read(work.path().join("support/preferences.toml")).unwrap(),
+        b"saved explicit settings"
+    );
+}
 
 fn required(name: &str) -> PathBuf {
     std::env::var_os(name).map_or_else(

@@ -29,6 +29,18 @@ pub fn prepare(arguments: impl IntoIterator<Item = OsString>) -> Result<()> {
     let runtime = store.ensure_installed()?;
     let disks = DiskStore::new(root)?;
     disks.prepare_default_disk_from_archive(&runtime.guest_seed(), runtime.version())?;
+    if runtime.version() == "5" {
+        crate::runtime_migration::refresh_5(
+            &disks,
+            &runtime.guest_seed(),
+            &runtime.guest_seed_sha256()?,
+            &crate::runtime_migration::MigrationTools {
+                debugfs: resources.debugfs(),
+                e2fsck: resources.e2fsck(),
+            },
+            &crate::setup_control::SetupControl::default(),
+        )?;
+    }
     println!(
         "Prepared runtime {} without starting a VM",
         runtime.version()

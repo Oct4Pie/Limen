@@ -1309,20 +1309,39 @@ impl AppDelegate {
                 .default_disk_state(&self.ivars().disks),
             VmDiskState::MissingCanCreate { .. }
         );
-        if runtime_missing || disk_missing || migration_needed {
+        // Every Runtime-5 boot checks the seed identity on the worker; warm
+        // starts skip refresh, while rc/production updates get a new disk.
+        if runtime_missing
+            || disk_missing
+            || migration_needed
+            || self.ivars().runtime_store.required_version() == "5"
+        {
             let disks = self.ivars().disks.clone();
             let runtime_store = self.ivars().runtime_store.clone();
+            let migration_tools = limen_app::runtime_migration::MigrationTools {
+                debugfs: self.ivars().resources.debugfs(),
+                e2fsck: self.ivars().resources.e2fsck(),
+            };
             let (sender, receiver) = sync_channel(1);
             let control = SetupControl::default();
             let worker_control = control.clone();
             thread::spawn(move || {
                 let result = (|| {
                     let runtime = runtime_store.ensure_installed_with_control(&worker_control)?;
-                    let prepared = disks.prepare_default_disk_with_control(
+                    let mut prepared = disks.prepare_default_disk_with_control(
                         &runtime.guest_seed(),
                         runtime.version(),
                         &worker_control,
                     )?;
+                    if runtime.version() == "5" {
+                        prepared = limen_app::runtime_migration::refresh_5(
+                            &disks,
+                            &runtime.guest_seed(),
+                            &runtime.guest_seed_sha256()?,
+                            &migration_tools,
+                            &worker_control,
+                        )?;
+                    }
                     let machine_runtime = disks.retained_runtime_version()?;
                     runtime_store.prune_unreferenced_versions(machine_runtime.as_deref())?;
                     Ok(prepared)
