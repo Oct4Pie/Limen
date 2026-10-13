@@ -23,6 +23,17 @@ def check_result(status: int, text: str = "") -> subprocess.CompletedProcess[str
 
 
 class Ext4ImageTests(unittest.TestCase):
+    def test_read_only_check_disables_optional_compaction_without_relaxing_verdict(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory) / 'runtime.ext4'
+            disk.write_bytes(b'not a valid filesystem')
+            with mock.patch.object(ext4_image.subprocess, 'run', return_value=check_result(0)) as run:
+                ext4_image.read_only_check(disk, e2fsck=Path('/owned/e2fsck'))
+                self.assertEqual(run.call_args.args[0],
+                    ['/owned/e2fsck', '-fn', '-E', 'no_optimize_extents', str(disk)])
+            # A declined correction still fails even with process exit zero.
+            self.assertIn('diagnostic: ? no', ext4_image.diagnostic_reasons('Fix? no'))
+
     def test_clean_vm_and_clean_fsck_clear_quarantine(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

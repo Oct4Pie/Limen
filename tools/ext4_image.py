@@ -99,7 +99,7 @@ def read_only_check(
     checker = _resolve_e2fsck(e2fsck)
     before = image.stat()
     check = subprocess.run(
-        [str(checker), "-fn", str(image)],
+        [str(checker), "-fn", "-E", "no_optimize_extents", str(image)],
         capture_output=True,
         text=True,
         check=False,

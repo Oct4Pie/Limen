@@ -182,7 +182,11 @@ fn expected_host_ownership_warning(line: &str) -> bool {
 
 fn check(tools: &MigrationTools, disk: &Path, control: &SetupControl) -> Result<()> {
     let output = control.run(
-        Command::new(&tools.e2fsck).args(["-f", "-n"]).arg(disk),
+        // Full consistency checking, without proposing optional rewrites
+        // which a read-only check must decline (and our verdict rejects).
+        Command::new(&tools.e2fsck)
+            .args(["-f", "-n", "-E", "no_optimize_extents"])
+            .arg(disk),
         None,
     )?;
     let text = format!(

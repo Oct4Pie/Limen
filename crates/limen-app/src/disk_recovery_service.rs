@@ -649,10 +649,12 @@ impl DiskRecoveryService {
 
     fn run_e2fsck(&self, disk: &Path, repair: bool) -> Result<Output> {
         let flag = if repair { "-fy" } else { "-fn" };
-        Command::new(&self.e2fsck)
-            .env("LC_ALL", "C")
-            .env("LANG", "C")
-            .arg(flag)
+        let mut command = Command::new(&self.e2fsck);
+        command.env("LC_ALL", "C").env("LANG", "C").arg(flag);
+        if !repair {
+            command.args(["-E", "no_optimize_extents"]);
+        }
+        command
             .arg(disk)
             .output()
             .with_context(|| format!("could not run bundled e2fsck {}", self.e2fsck.display()))
