@@ -95,11 +95,7 @@ impl GraphicsCatalogue {
             if stack.requirements.api_families.is_empty() {
                 return Err(CatalogueError::MissingApiFamily(stack.id.clone()));
             }
-            if stack.api_blockers.iter().any(|(api, reason)| {
-                !stack.requirements.api_families.contains(api) || reason.trim().is_empty()
-            }) {
-                return Err(CatalogueError::InvalidStack(stack.id.clone()));
-            }
+            stack.validate_api_blockers()?;
             if stack.requirements.main_bitness.is_empty() {
                 return Err(CatalogueError::MissingMainBitness(stack.id.clone()));
             }
@@ -304,6 +300,17 @@ pub struct GraphicsStack {
 
 const fn launchable() -> bool {
     true
+}
+
+impl GraphicsStack {
+    fn validate_api_blockers(&self) -> Result<(), CatalogueError> {
+        if self.api_blockers.iter().any(|(api, reason)| {
+            !self.requirements.api_families.contains(api) || reason.trim().is_empty()
+        }) {
+            return Err(CatalogueError::InvalidStack(self.id.clone()));
+        }
+        Ok(())
+    }
 }
 
 /// Hard eligibility constraints owned by the shared catalogue. These are not
