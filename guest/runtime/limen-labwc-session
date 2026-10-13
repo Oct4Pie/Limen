@@ -66,8 +66,9 @@ fi
 # scale as well would make controls 4x on a 2x output.
 unset GDK_SCALE QT_SCALE_FACTOR
 # X11 clients (Steam's UI, Wine games) look their cursor up by theme name
-# through Xwayland. With no theme named, Steam set no cursor and the pointer
-# vanished over its windows; Adwaita is the theme the image installs.
+# through Xwayland. The system default already inherits Adwaita through
+# Debian's x-cursor-theme alternative; name it here too for clients whose
+# own runtime doesn't follow that symlink chain.
 export XCURSOR_THEME=Adwaita
 # Cursor surfaces on the 2x Wayland output are scaled again for display.
 # A 32 px request made the Terminal I-beam visibly oversized in the pilot.
