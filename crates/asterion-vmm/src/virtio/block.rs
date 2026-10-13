@@ -11,15 +11,23 @@ use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTran
 const DEVICE_ID: u32 = 2;
 const QUEUE_SIZE: u16 = 256;
 const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
+const VIRTIO_BLK_F_DISCARD: u64 = 1 << 13;
 const VIRTIO_BLK_T_IN: u32 = 0;
 const VIRTIO_BLK_T_OUT: u32 = 1;
 const VIRTIO_BLK_T_FLUSH: u32 = 4;
+const VIRTIO_BLK_T_DISCARD: u32 = 11;
 const VIRTIO_BLK_S_OK: u8 = 0;
 const VIRTIO_BLK_S_IOERR: u8 = 1;
 const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 const SECTOR_SIZE: u64 = 512;
 const SECTOR_SIZE_USIZE: usize = 512;
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+// Discard frees whole APFS blocks in the disk file; Linux trims in these
+// units and ranges, and the device punches holes only for whole blocks.
+const DISCARD_ALIGNMENT_SECTORS: u32 = 8;
+const MAX_DISCARD_SECTORS: u32 = 1 << 22;
+const MAX_DISCARD_SEGMENTS: u32 = 16;
+const DISCARD_SEGMENT_BYTES: usize = 16;
 
 pub(crate) struct BlockDevice {
     file: File,
@@ -41,7 +49,11 @@ impl BlockDevice {
         Ok(Self {
             file,
             capacity_bytes,
-            transport: MmioTransport::new(DEVICE_ID, VIRTIO_BLK_F_FLUSH, &[QUEUE_SIZE]),
+            transport: MmioTransport::new(
+                DEVICE_ID,
+                VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_DISCARD,
+                &[QUEUE_SIZE],
+            ),
         })
     }
 
@@ -49,7 +61,18 @@ impl BlockDevice {
         if offset < 0x100 {
             return Ok(u64::from(self.transport.read(offset, size)?));
         }
-        read_config(&self.capacity_sectors().to_le_bytes(), offset - 0x100, size)
+        read_config(&self.config(), offset - 0x100, size)
+    }
+
+    /// `struct virtio_blk_config` up to the discard fields; the fields
+    /// between them belong to features this device doesn't offer.
+    fn config(&self) -> [u8; 48] {
+        let mut config = [0_u8; 48];
+        config[0..8].copy_from_slice(&self.capacity_sectors().to_le_bytes());
+        config[36..40].copy_from_slice(&MAX_DISCARD_SECTORS.to_le_bytes());
+        config[40..44].copy_from_slice(&MAX_DISCARD_SEGMENTS.to_le_bytes());
+        config[44..48].copy_from_slice(&DISCARD_ALIGNMENT_SECTORS.to_le_bytes());
+        config
     }
 
     pub(crate) fn write(
@@ -139,6 +162,7 @@ impl BlockDevice {
                 .sync_data()
                 .context("could not flush virtio block image")
                 .map(|()| 0),
+            VIRTIO_BLK_T_DISCARD => self.discard_request(&request[16..]),
             _ => {
                 write_status(memory, writable, VIRTIO_BLK_S_UNSUPP)?;
                 return Ok(1);
@@ -182,6 +206,15 @@ impl BlockDevice {
         Ok(0)
     }
 
+    /// Return the space of discarded ranges to the Mac by punching holes in
+    /// the sparse disk file. Reads of a hole return zeros.
+    fn discard_request(&mut self, segments: &[u8]) -> Result<usize> {
+        for (start, length) in discard_ranges(segments, self.capacity_bytes)? {
+            punch_hole(&self.file, start, length)?;
+        }
+        Ok(0)
+    }
+
     fn disk_offset(&self, sector: u64, bytes: usize) -> Result<u64> {
         let offset = sector
             .checked_mul(SECTOR_SIZE)
@@ -199,6 +232,71 @@ impl BlockDevice {
     }
 }
 
+/// Byte ranges to free for a discard request: each segment is
+/// `{le64 sector; le32 num_sectors; le32 flags}`, trimmed inward to whole
+/// 4 KiB blocks. Rejects out-of-range segments and unknown flags.
+fn discard_ranges(segments: &[u8], capacity_bytes: u64) -> Result<Vec<(u64, u64)>> {
+    if segments.is_empty()
+        || !segments.len().is_multiple_of(DISCARD_SEGMENT_BYTES)
+        || segments.len() / DISCARD_SEGMENT_BYTES > MAX_DISCARD_SEGMENTS as usize
+    {
+        bail!(
+            "virtio block discard has {} bytes of segments",
+            segments.len()
+        );
+    }
+    let block = u64::from(DISCARD_ALIGNMENT_SECTORS) * SECTOR_SIZE;
+    let mut ranges = Vec::new();
+    for segment in segments.as_chunks::<DISCARD_SEGMENT_BYTES>().0 {
+        let sector = u64::from_le_bytes(segment[0..8].try_into().unwrap());
+        let sectors = u32::from_le_bytes(segment[8..12].try_into().unwrap());
+        let flags = u32::from_le_bytes(segment[12..16].try_into().unwrap());
+        if flags != 0 || sectors > MAX_DISCARD_SECTORS {
+            bail!("virtio block discard segment has flags {flags:#x}, {sectors} sectors");
+        }
+        let start = sector
+            .checked_mul(SECTOR_SIZE)
+            .context("virtio block discard offset overflows")?;
+        let end = start
+            .checked_add(u64::from(sectors) * SECTOR_SIZE)
+            .context("virtio block discard range overflows")?;
+        if end > capacity_bytes {
+            bail!("virtio block discard ends at {end}, beyond capacity {capacity_bytes}");
+        }
+        let (start, end) = (start.next_multiple_of(block), end / block * block);
+        if end > start {
+            ranges.push((start, end - start));
+        }
+    }
+    Ok(ranges)
+}
+
+// macOS exposes hole punching only through fcntl(F_PUNCHHOLE).
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn punch_hole(file: &File, offset: u64, length: u64) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let argument = libc::fpunchhole_t {
+        fp_flags: 0,
+        reserved: 0,
+        fp_offset: libc::off_t::try_from(offset)?,
+        fp_length: libc::off_t::try_from(length)?,
+    };
+    // SAFETY: the descriptor is open for writing and `argument` outlives the
+    // call; F_PUNCHHOLE only reads it.
+    let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &argument) };
+    if result == -1 {
+        return Err(std::io::Error::last_os_error())
+            .context("could not free discarded virtio block space");
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn punch_hole(_file: &File, _offset: u64, _length: u64) -> Result<()> {
+    Ok(())
+}
+
 fn read_config(config: &[u8], offset: u64, size: usize) -> Result<u64> {
     if !matches!(size, 1 | 2 | 4) || !offset.is_multiple_of(size as u64) {
         bail!("invalid virtio block config access: offset={offset:#x}, size={size}");
@@ -208,7 +306,7 @@ fn read_config(config: &[u8], offset: u64, size: usize) -> Result<u64> {
         .context("config offset does not fit usize")?;
     let end = start.checked_add(size).context("config range overflows")?;
     if end > config.len() {
-        bail!("virtio block config read exceeds capacity field");
+        bail!("virtio block config read exceeds the device configuration");
     }
     let mut value = [0_u8; 8];
     value[..size].copy_from_slice(&config[start..end]);
@@ -304,5 +402,73 @@ mod tests {
     fn rejects_non_sector_sized_data() {
         assert!(validate_data_length(513).is_err());
         assert!(validate_data_length(4096).is_ok());
+    }
+
+    fn segment(sector: u64, sectors: u32, flags: u32) -> Vec<u8> {
+        let mut bytes = sector.to_le_bytes().to_vec();
+        bytes.extend(sectors.to_le_bytes());
+        bytes.extend(flags.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn discard_frees_only_whole_blocks_inside_the_disk() {
+        let capacity = 1024 * 1024;
+        // Sectors 1..17 cover bytes 512..8704: only block 4096..8192 is whole.
+        assert_eq!(
+            discard_ranges(&segment(1, 16, 0), capacity).unwrap(),
+            [(4096, 4096)]
+        );
+        let mut two = segment(0, 8, 0);
+        two.extend(segment(8, 3, 0));
+        assert_eq!(discard_ranges(&two, capacity).unwrap(), [(0, 4096)]);
+        assert!(discard_ranges(&segment(2040, 16, 0), capacity).is_err());
+        assert!(discard_ranges(&segment(0, 8, 1), capacity).is_err());
+        assert!(discard_ranges(&[], capacity).is_err());
+        assert!(discard_ranges(&[0; 15], capacity).is_err());
+        assert!(discard_ranges(&segment(0, 8, 0).repeat(17), capacity).is_err());
+    }
+
+    #[test]
+    fn config_offers_discard_limits_after_the_capacity() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("disk");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(1 << 20)
+            .unwrap();
+        let device = BlockDevice::open(&path).unwrap();
+        assert_eq!(device.read(0x100, 4).unwrap(), 2048);
+        assert_eq!(
+            device.read(0x100 + 36, 4).unwrap(),
+            u64::from(MAX_DISCARD_SECTORS)
+        );
+        assert_eq!(device.read(0x100 + 40, 4).unwrap(), 16);
+        assert_eq!(device.read(0x100 + 44, 4).unwrap(), 8);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn punched_hole_reads_zeros_and_releases_space() {
+        use std::os::unix::fs::MetadataExt;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("disk");
+        std::fs::write(&path, vec![0xa5_u8; 4 << 20]).unwrap();
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.sync_all().unwrap();
+        let before = file.metadata().unwrap().blocks();
+        punch_hole(&file, 1 << 20, 2 << 20).unwrap();
+        file.sync_all().unwrap();
+        assert!(file.metadata().unwrap().blocks() < before);
+        let mut data = vec![0_u8; 4 << 20];
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.read_exact(&mut data).unwrap();
+        assert!(data[..1 << 20].iter().all(|byte| *byte == 0xa5));
+        assert!(data[1 << 20..3 << 20].iter().all(|byte| *byte == 0));
+        assert!(data[3 << 20..].iter().all(|byte| *byte == 0xa5));
     }
 }

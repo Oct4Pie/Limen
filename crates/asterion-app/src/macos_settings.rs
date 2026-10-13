@@ -2205,7 +2205,7 @@ impl AppDelegate {
                 &group,
                 5,
                 "Linux disk size",
-                "Grows at next start, never shrinks · uses Mac space only as filled",
+                "Grows at next start · uses Mac space only as filled; freed space returns at start",
                 &SettingsModel::disk_size_labels(),
             ),
             sel!(selectDiskSize:),
