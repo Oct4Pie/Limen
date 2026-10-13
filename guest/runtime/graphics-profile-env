@@ -130,6 +130,16 @@ asterion_d3d_family() {
 asterion_compose_profiles() {
     lane_default="dxvk-$ASTERION_VULKAN_LANE"
     d3d11=${ASTERION_API_D3D11_PROFILE:-$lane_default}
+    apis=" $(printf '%s' "${ASTERION_PROCESS_APIS:-}" | tr '\n' ' ') "
+    # DXMT has no D3D12, and Wine's d3d12 can't create a device on DXMT's
+    # DXGI (Godot: "D3D12CreateDevice failed with error 0x8007000e"). A
+    # program that names D3D12 keeps DXVK's DXGI for VKD3D-Proton.
+    case "$(asterion_d3d_family "$d3d11"):$apis" in
+        dxmt:*" d3d12 "*)
+            echo "ASTERION_GRAPHICS_ROUTE_ADJUSTED:d3d11=dxmt->$lane_default:reason=d3d12-program-needs-dxvk-dxgi"
+            d3d11=$lane_default
+            ;;
+    esac
     d3d11_family=$(asterion_d3d_family "$d3d11")
     # DXVK's D3D9 stands alone; its d3d10core needs DXVK's d3d11.
     case "$d3d11_family" in
@@ -158,7 +168,6 @@ asterion_compose_profiles() {
         *) d3d12_lane=$(asterion_profile_lane "$d3d12") ;;
     esac
     gl_lane=$(asterion_profile_lane "$opengl")
-    apis=" $(printf '%s' "${ASTERION_PROCESS_APIS:-}" | tr '\n' ' ') "
     case "$apis" in
         *" d3d"*" "*) case "$apis" in
             *" d3d12 "*) process_lane=${d3d12_lane:-$d3d_lane} ;;
@@ -184,11 +193,13 @@ asterion_compose_profiles() {
         dxvk|dxmt) add_dll d3d11 native; add_dll dxgi native ;;
         *) add_dll d3d11 builtin; add_dll dxgi builtin ;;
     esac
-    # VKD3D-Proton uses DXVK's DXGI. With WineD3D or DXMT owning DXGI, D3D12
-    # uses Wine's own vkd3d instead.
+    # VKD3D-Proton uses DXVK's DXGI. With WineD3D owning DXGI, D3D12 uses
+    # Wine's own vkd3d instead; with DXMT's DXGI it has no working D3D12.
+    d3d12_route=$d3d12
     case "$d3d12:$d3d11_family" in
         vkd3d-proton:dxvk) add_dll d3d12 native; add_dll d3d12core native ;;
-        *) add_dll d3d12 builtin; add_dll d3d12core builtin ;;
+        *:dxmt) d3d12_route=none-dxmt-dxgi; add_dll d3d12 builtin; add_dll d3d12core builtin ;;
+        *) d3d12_route=wine-d3d12; add_dll d3d12 builtin; add_dll d3d12core builtin ;;
     esac
     overrides="${native:+$native=n;}$builtin=b"
     test "$d3d9_family$d3d10_family$d3d11_family" = wined3dwined3dwined3d &&
@@ -210,7 +221,7 @@ asterion_compose_profiles() {
             ;;
     esac
     export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
-    echo "ASTERION_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12:opengl=${opengl:-none}:vulkan=venus-$process_lane"
+    echo "ASTERION_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12_route:opengl=${opengl:-none}:vulkan=venus-$process_lane"
 }
 
 case "$ASTERION_GRAPHICS_PROFILE" in

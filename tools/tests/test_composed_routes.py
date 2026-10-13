@@ -58,12 +58,26 @@ class ComposedRouteTests(unittest.TestCase):
         self.assertEqual(modes["d3d9"], "b")
         self.assertEqual(modes["d3d11"], "n")
 
-    def test_dxmt_owns_dxgi_so_d3d12_uses_wine_vkd3d(self):
+    def test_dxmt_owns_dxgi_for_a_program_without_d3d12(self):
         status, out, err = compose(d3d11="dxmt")
         self.assertEqual(status, 0, err)
         modes = dll_modes(out[-1])
         self.assertEqual((modes["d3d11"], modes["dxgi"], modes["d3d9"]), ("n", "n", "n"))
         self.assertEqual((modes["d3d10core"], modes["d3d12"]), ("b", "b"))
+        # Wine's d3d12 can't use DXMT's DXGI; the route line says so.
+        self.assertTrue(any(":d3d12=none-dxmt-dxgi:" in line for line in out), out)
+
+    def test_d3d12_program_keeps_dxvk_dxgi_when_d3d11_is_dxmt(self):
+        status, out, err = compose(apis="d3d12", d3d11="dxmt")
+        self.assertEqual(status, 0, err)
+        self.assertIn("ASTERION_GRAPHICS_ROUTE_ADJUSTED:d3d11=dxmt->dxvk-kosmickrisp"
+                      ":reason=d3d12-program-needs-dxvk-dxgi", out)
+        self.assertTrue(any(":d3d11=dxvk-kosmickrisp:d3d12=vkd3d-proton:" in line
+                            for line in out), out)
+        modes = dll_modes(out[-1])
+        for dll in ("d3d11", "dxgi", "d3d12", "d3d12core"):
+            self.assertEqual(modes[dll], "n", dll)
+        self.assertNotIn("nptunix", out[-1])
 
     def test_process_gets_its_own_host_driver_lane(self):
         # Session desktop on KosmicKrisp; D3D11 on MoltenVK; OpenGL on Zink/KK.
