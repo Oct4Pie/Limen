@@ -56,6 +56,7 @@ docker run --rm \
     --platform linux/arm64 \
     --env "LIMEN_HOST_UID=$(id -u)" \
     --env "LIMEN_HOST_GID=$(id -g)" \
+    --env "LIMEN_BUILD_JOBS=${LIMEN_BUILD_JOBS:-8}" \
     --volume "$project_dir:/workspace" \
     --volume "$volume:/build" \
     "$builder" "$version" 4k

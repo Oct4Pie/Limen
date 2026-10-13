@@ -69,6 +69,7 @@ else
 fi
 $config --disable ARM64_64K_PAGES
 $config --enable BLK_DEV_INITRD
+$config --enable BINFMT_MISC
 $config --enable RD_GZIP
 $config --enable DEVTMPFS
 $config --enable DEVTMPFS_MOUNT
@@ -101,7 +102,7 @@ $config --enable SERIAL_AMBA_PL011_CONSOLE
 $config --disable DEBUG_INFO_BTF
 
 make -C "$source_dir" O="$build_dir" olddefconfig
-make -C "$source_dir" O="$build_dir" -j"$(nproc)" Image
+make -C "$source_dir" O="$build_dir" -j"${LIMEN_BUILD_JOBS:-8}" Image
 
 mkdir -p "$output_dir"
 cp "$build_dir/arch/arm64/boot/Image" "$output_dir/Image"

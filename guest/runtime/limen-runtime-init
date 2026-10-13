@@ -55,6 +55,17 @@ mountpoint -q /proc || mount -t proc proc /proc
 mountpoint -q /sys || mount -t sysfs sysfs /sys
 mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
 exec > /dev/ttyAMA0 2>&1
+# Executable PE files must reach the same launcher as their MIME handler.
+# No credential/preserve-argv flags: run as the caller with the pathname first.
+mkdir -p /proc/sys/fs/binfmt_misc
+if mountpoint -q /proc/sys/fs/binfmt_misc || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc; then
+    if test ! -e /proc/sys/fs/binfmt_misc/limen-pe; then
+        printf ':limen-pe:M::MZ::/usr/local/bin/limen-open-exe:\n' > /proc/sys/fs/binfmt_misc/register
+    fi
+    echo LIMEN_PE_EXEC_HANDLER:limen-open-exe
+else
+    echo LIMEN_PE_EXEC_HANDLER_REJECTED:binfmt-misc-unavailable
+fi
 # Runtimes up to 5 kept state under the project's earlier name. Move it
 # once, before anything recreates the new directories: Proton prefixes and
 # saves live in ~/.local/share, shader and log caches in ~/.cache.
