@@ -12,6 +12,12 @@
 unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_ALWAYS_SOFTWARE
 unset LIBGL_DRIVERS_PATH PROTON_USE_WINED3D WINEDLLOVERRIDES
 unset PROTON_DXVK_D3D8
+# The desktop exports pinned Zink libraries. A non-Zink child must select its
+# own GL implementation, rather than retaining those libraries by soname.
+if test -n "${LD_LIBRARY_PATH:-}"; then
+    LD_LIBRARY_PATH=$(printf '%s' "$LD_LIBRARY_PATH" | tr ':' '\n' | awk '$0 != "/opt/limen/zink/lib/aarch64-linux-gnu"' | paste -sd ':' -)
+    export LD_LIBRARY_PATH
+fi
 
 LIMEN_XORG_CONFIG=/etc/limen/xorg/gpu.conf
 
@@ -119,9 +125,29 @@ limen_require_lane() {
 # Translator family for a D3D profile: dxvk, dxmt or wined3d.
 limen_d3d_family() {
     case "$1" in
-        dxvk-*) echo dxvk ;;
+        dxvk-*|vulkan-software) echo dxvk ;;
         dxmt) echo dxmt ;;
         *) echo wined3d ;;
+    esac
+}
+
+limen_api_profile() {
+    case "$1" in
+        d3d12) echo "$d3d12" ;;
+        d3d11) echo "$d3d11" ;;
+        d3d10) echo "$d3d10_profile" ;;
+        d3d9) echo "$d3d9_profile" ;;
+        d3d8) echo "$d3d8_profile" ;;
+        vulkan) echo "${vulkan:-venus-$LIMEN_VULKAN_LANE}" ;;
+        opengl) echo "$opengl" ;;
+    esac
+}
+
+limen_profile_device() {
+    case "$1" in
+        vulkan-software) echo lavapipe ;;
+        vkd3d-proton) echo "${d3d_lane:-$LIMEN_VULKAN_LANE}" ;;
+        *) limen_profile_lane "$1" ;;
     esac
 }
 
@@ -145,14 +171,14 @@ limen_compose_profiles() {
     # and Wine's d3d12 needs Wine's own (it asks for IWineDXGIAdapter). DXMT
     # has no D3D12.
     case "$d3d12" in
-        vkd3d-proton) d3d12_dxgi=dxvk ;;
+        vkd3d-proton|vkd3d-proton-*) d3d12_dxgi=dxvk ;;
         *) d3d12_dxgi=wined3d ;;
     esac
     d3d11_family=$(limen_d3d_family "$d3d11")
     case "$apis" in
         *" d3d12 "*) if test "$d3d11_family" != "$d3d12_dxgi"; then
             case "$d3d12_dxgi" in
-                dxvk) adjusted=$lane_default ;;
+                dxvk) adjusted="dxvk-$(limen_profile_lane "$d3d12")"; test "$adjusted" != dxvk- || adjusted=$lane_default ;;
                 *) adjusted=wined3d ;;
             esac
             echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=$d3d11->$adjusted:reason=d3d12-program-needs-$d3d12_dxgi-dxgi"
@@ -172,9 +198,18 @@ limen_compose_profiles() {
     d3d10_family=$follow10
     test -z "${LIMEN_API_D3D10_PROFILE:-}" ||
         d3d10_family=$(limen_d3d_family "$LIMEN_API_D3D10_PROFILE")
-    d3d8_profile=${LIMEN_API_D3D8_PROFILE:-}
-    d3d8_family=wined3d
-    test -z "$d3d8_profile" || d3d8_family=$(limen_d3d_family "$d3d8_profile")
+    d3d9_default=$d3d11
+    d3d10_default=$d3d11
+    if test "$d3d11_family" = dxmt; then
+        d3d9_default=$lane_default
+        d3d10_default=${LIMEN_API_OPENGL_PROFILE:-wined3d}
+    fi
+    d3d9_profile=${LIMEN_API_D3D9_PROFILE:-$d3d9_default}
+    d3d10_profile=${LIMEN_API_D3D10_PROFILE:-$d3d10_default}
+    d3d8_default=$d3d11
+    test "$d3d11_family" != dxmt || d3d8_default=$lane_default
+    d3d8_profile=${LIMEN_API_D3D8_PROFILE:-$d3d8_default}
+    d3d8_family=$(limen_d3d_family "$d3d8_profile")
     case "$apis:$d3d8_family" in
         *" d3d8 "*:dxvk)
             if test "$d3d9_family" != dxvk; then
@@ -189,49 +224,31 @@ limen_compose_profiles() {
         "${LIMEN_API_D3D10_PROFILE:-}" "$d3d12" "$opengl" "$vulkan"; do
         limen_require_lane "$selected" || return $?
     done
-    # ADR 0006 phase 2: one host driver per process, chosen from the APIs
-    # the program imports. VKD3D-Proton runs on DXVK's lane.
+    # One Vulkan device per process. Neptune, VirGL and LLVMpipe don't
+    # consume Vulkan, so only Vulkan consumers participate in this choice.
     d3d_lane=$(limen_profile_lane "$d3d11")
-    case "$d3d12" in
-        vkd3d-proton) d3d12_lane=$d3d_lane ;;
-        *) d3d12_lane=$(limen_profile_lane "$d3d12") ;;
-    esac
-    gl_lane=$(limen_profile_lane "$opengl")
-    # A Vulkan program follows the Vulkan choice, else the desktop's driver;
-    # it never borrows D3D11's. Its renderer argument outranks an incidental
-    # opengl32 import.
-    vk_lane=$(limen_profile_lane "$vulkan")
-    case "$apis" in
-        *" d3d"*" "*) case "$apis" in
-            *" d3d12 "*) process_lane=${d3d12_lane:-$d3d_lane} ;;
-            *" d3d11 "*) process_lane=${d3d_lane:-$gl_lane} ;;
-            *" d3d10 "*) process_lane=$(limen_profile_lane "${LIMEN_API_D3D10_PROFILE:-$d3d11}") ;;
-            *" d3d9 "*) process_lane=$(limen_profile_lane "${LIMEN_API_D3D9_PROFILE:-$d3d11}") ;;
-            *" d3d8 "*) process_lane=$(limen_profile_lane "${d3d8_profile:-$opengl}") ;;
-            *) process_lane=${d3d_lane:-$gl_lane} ;;
-        esac ;;
-        *" vulkan "*) process_lane=${vk_lane:-$LIMEN_VULKAN_LANE} ;;
-        *" opengl "*) process_lane=${gl_lane:-$d3d_lane} ;;
-        *) process_lane=${d3d_lane:-$gl_lane} ;;
-    esac
-    process_lane=${process_lane:-$LIMEN_VULKAN_LANE}
-    # A Venus context has one host driver. Highest D3D API wins, followed by
-    # Vulkan, then OpenGL. Report every conflicting imported route.
+    process_device=$(limen_profile_device "$d3d11")
+    test -n "$process_device" || process_device=$(limen_profile_device "$opengl")
+    process_device=${process_device:-$LIMEN_VULKAN_LANE}
     for api in d3d12 d3d11 d3d10 d3d9 d3d8 vulkan opengl; do
         case "$apis" in *" $api "*) ;; *) continue ;; esac
-        case "$api" in
-            d3d12) requested_lane=$d3d12_lane ;;
-            d3d11) requested_lane=$d3d_lane ;;
-            d3d10) requested_lane=$(limen_profile_lane "${LIMEN_API_D3D10_PROFILE:-$d3d11}") ;;
-            d3d9) requested_lane=$(limen_profile_lane "${LIMEN_API_D3D9_PROFILE:-$d3d11}") ;;
-            d3d8) requested_lane=$(limen_profile_lane "$d3d8_profile") ;;
-            vulkan) requested_lane=$vk_lane ;;
-            opengl) requested_lane=$gl_lane ;;
-        esac
-        if test -n "$requested_lane" && test "$requested_lane" != "$process_lane"; then
-            echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:$api:host-lane=$requested_lane->$process_lane:reason=one-host-lane-per-process-highest-api-wins"
-        fi
+        candidate_device=$(limen_profile_device "$(limen_api_profile "$api")")
+        test -n "$candidate_device" || continue
+        process_device=$candidate_device
+        break
     done
+    for api in d3d12 d3d11 d3d10 d3d9 d3d8 vulkan opengl; do
+        case "$apis" in *" $api "*) ;; *) continue ;; esac
+        requested_device=$(limen_profile_device "$(limen_api_profile "$api")")
+        test -n "$requested_device" && test "$requested_device" != "$process_device" || continue
+        case "$requested_device:$process_device" in
+            *lavapipe*)
+                echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:$api:vulkan-device=$requested_device->$process_device:reason=one-vulkan-device-per-process-highest-api-wins" ;;
+            *) echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:$api:host-lane=$requested_device->$process_device:reason=one-host-lane-per-process-highest-api-wins" ;;
+        esac
+    done
+    process_lane=$process_device
+    test "$process_device" != lavapipe || process_lane=$LIMEN_VULKAN_LANE
     export VN_LIMEN_HOST_LANE="$process_lane"
 
     native=
@@ -254,8 +271,8 @@ limen_compose_profiles() {
     # isn't the one its D3D12 route needs, the route line says D3D12 won't work.
     d3d12_route=$d3d12
     test "$d3d11_family" = "$d3d12_dxgi" || d3d12_route="none-$d3d11_family-dxgi"
-    case "$d3d12:$d3d11_family" in
-        vkd3d-proton:dxvk) add_dll d3d12 native; add_dll d3d12core native ;;
+    case "$d3d12_dxgi:$d3d11_family" in
+        dxvk:dxvk) add_dll d3d12 native; add_dll d3d12core native ;;
         *) add_dll d3d12 builtin; add_dll d3d12core builtin ;;
     esac
     overrides="${native:+$native=n;}$builtin=b"
@@ -277,8 +294,8 @@ limen_compose_profiles() {
         case "$apis" in *" $api "*) ;; *) continue ;; esac
         case "$api" in
             d3d11) family=$d3d11_family; gl_profile=$d3d11 ;;
-            d3d10) family=$d3d10_family; gl_profile=${LIMEN_API_D3D10_PROFILE:-$d3d11} ;;
-            d3d9) family=$d3d9_family; gl_profile=${LIMEN_API_D3D9_PROFILE:-$opengl} ;;
+            d3d10) family=$d3d10_family; gl_profile=$d3d10_profile ;;
+            d3d9) family=$d3d9_family; gl_profile=$d3d9_profile ;;
             d3d8) family=$d3d8_family; gl_profile=${d3d8_profile:-$opengl} ;;
         esac
         test "$family" = wined3d || continue
@@ -296,9 +313,20 @@ limen_compose_profiles() {
             export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
             export GALLIUM_DRIVER=virgl
             ;;
+        wined3d-llvmpipe|opengl-software)
+            export LIBGL_ALWAYS_SOFTWARE=true
+            export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+            export GALLIUM_DRIVER=llvmpipe
+            ;;
     esac
+    process_vulkan="venus-$process_lane"
+    if test "$process_device" = lavapipe; then
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+        process_vulkan=lavapipe
+        echo 'LIMEN_GRAPHICS_ROUTE_ADJUSTED:process-vulkan=lavapipe:reason=selected-software-api-route'
+    fi
     export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
-    echo "LIMEN_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12_route:opengl=${opengl:-none}:vulkan=venus-$process_lane:d3d8=$d3d8_family"
+    echo "LIMEN_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12_route:opengl=${process_gl:-none}:vulkan=$process_vulkan:d3d8=$d3d8_family"
 }
 
 case "$LIMEN_GRAPHICS_PROFILE" in
@@ -405,6 +433,12 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         # A program that declared Vulkan: no translator, only its host driver.
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
         export VN_LIMEN_HOST_LANE="${LIMEN_GRAPHICS_PROFILE#venus-}"
+        ;;
+    vkd3d-proton-moltenvk|vkd3d-proton-kosmickrisp)
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        export VN_LIMEN_HOST_LANE="${LIMEN_GRAPHICS_PROFILE#vkd3d-proton-}"
+        export WINEDLLOVERRIDES='d3d11,dxgi,d3d12,d3d12core=n'
+        export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
     opengl-virgl)
         export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu

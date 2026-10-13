@@ -51,7 +51,7 @@ if test -z "${STEAM_COMPAT_CLIENT_INSTALL_PATH:-}"; then
     fi
 fi
 export SteamAppId="${SteamAppId:-480}"
-export SteamGameId="$SteamAppId"
+export SteamGameId="${SteamGameId:-$SteamAppId}"
 export PROTON_USE_ARM64=1
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
 export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
@@ -102,7 +102,9 @@ case "${LIMEN_GAME_API:-auto}" in
         case "${LIMEN_DESKTOP_PROFILE:-}" in
             opengl-zink-*|opengl-virgl)
                 profile=composed
-                LIMEN_PROCESS_APIS=$(python3 -I /usr/local/bin/limen-pe-apis "$program" "$@" 2>/dev/null || true)
+                if test -z "${LIMEN_PROCESS_APIS:-}"; then
+                    LIMEN_PROCESS_APIS=$(python3 -I /usr/local/bin/limen-pe-apis "$program" "$@" 2>/dev/null || true)
+                fi
                 export LIMEN_PROCESS_APIS
                 ;;
             *) profile=${LIMEN_API_D3D11_PROFILE:-${LIMEN_GAME_GRAPHICS_PROFILE:-dxvk-moltenvk}} ;;

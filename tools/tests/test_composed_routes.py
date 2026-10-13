@@ -41,6 +41,34 @@ def dll_modes(overrides: str) -> dict:
 
 
 class ComposedRouteTests(unittest.TestCase):
+    def test_pinned_vkd3d_route_owns_dxgi_and_host_lane(self):
+        status, out, err = compose(apis="d3d12", d3d11="dxmt", d3d12="vkd3d-proton-moltenvk")
+        self.assertEqual(status, 0, err)
+        self.assertIn("lane=moltenvk", out)
+        modes = dll_modes(out[-1])
+        self.assertEqual((modes["d3d11"], modes["dxgi"], modes["d3d12"]), ("n", "n", "n"))
+        self.assertTrue(any("d3d11=dxmt->dxvk-moltenvk" in line for line in out))
+
+    def test_neptune_does_not_replace_an_imported_d3d9_lane(self):
+        status, out, err = compose(apis="d3d9\nd3d11", d3d9="dxvk-moltenvk", d3d11="dxmt")
+        self.assertEqual(status, 0, err)
+        self.assertIn("lane=moltenvk", out)
+        self.assertFalse(any("d3d9:host-lane=moltenvk->" in line for line in out))
+
+    def test_software_d3d_route_is_named_as_lavapipe(self):
+        status, out, err = compose(apis="d3d9", d3d9="vulkan-software", d3d11="dxvk-kosmickrisp")
+        self.assertEqual(status, 0, err)
+        self.assertTrue(any(":vulkan=lavapipe:" in line for line in out))
+        self.assertEqual(dll_modes(out[-1])["d3d9"], "n")
+
+    def test_hardware_software_conflicts_are_explicit_and_neptune_is_neutral(self):
+        for d3d11, expected in [('dxvk-kosmickrisp', 'venus-kosmickrisp'), ('dxmt', 'lavapipe')]:
+            status, out, err = compose(apis='d3d9\nd3d11', d3d9='vulkan-software', d3d11=d3d11)
+            self.assertEqual(status, 0, err)
+            self.assertTrue(any(f':vulkan={expected}:' in line for line in out))
+            if d3d11 != 'dxmt':
+                self.assertTrue(any('d3d9:vulkan-device=lavapipe->kosmickrisp' in line for line in out))
+
     def test_legacy_apis_follow_their_own_lane(self):
         for api, dll in (("d3d8", "d3d8"), ("d3d9", "d3d9"), ("d3d10", "d3d10core")):
             with self.subTest(api=api):
@@ -61,11 +89,11 @@ class ComposedRouteTests(unittest.TestCase):
         status, out, err = compose(d3d11="dxvk-kosmickrisp")
         self.assertEqual(status, 0, err)
         self.assertIn("LIMEN_GRAPHICS_ROUTES:d3d9=dxvk:d3d10=dxvk:d3d11=dxvk-kosmickrisp"
-                      ":d3d12=vkd3d-proton:opengl=none:vulkan=venus-kosmickrisp:d3d8=wined3d", out)
+                      ":d3d12=vkd3d-proton:opengl=none:vulkan=venus-kosmickrisp:d3d8=dxvk", out)
         modes = dll_modes(out[-1])
         for dll in ("d3d9", "d3d10core", "d3d11", "dxgi", "d3d12", "d3d12core"):
             self.assertEqual(modes[dll], "n", dll)
-        self.assertEqual(modes["d3d8"], "b")
+        self.assertEqual(modes["d3d8"], "n")
 
     def test_explicit_wined3d_d3d9_keeps_dxvk_for_d3d11(self):
         status, out, err = compose(d3d11="dxvk-kosmickrisp", d3d9="wined3d-zink-kosmickrisp")

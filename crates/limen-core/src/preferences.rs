@@ -56,6 +56,9 @@ impl AppPreferences {
                     .find(|stack| stack.id == id)
                     .ok_or_else(|| PreferencesError::UnknownStack(id.clone()))?;
                 for api in &stack.requirements.api_families {
+                    if stack.api_blockers.contains_key(api) {
+                        continue;
+                    }
                     preferences
                         .graphics
                         .api_stacks

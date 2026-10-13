@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 """Print the graphics APIs a Windows program names, one per line.
 
-Reads the PE import table and the launch arguments. Engines can also load an
-API at run time, so an empty result proves nothing; a listed API is one the
-program will ask for.
+Reads imports, DLL references and launch arguments. References are hints:
+engines can keep unused renderer names in their binaries. Explicit renderer
+arguments win; an empty result still proves nothing about runtime DLL loads.
 """
 import struct
 import sys
+import re
+from pathlib import Path
 
 DLL_APIS = {
     "d3d8.dll": "d3d8", "d3d9.dll": "d3d9", "d3d10.dll": "d3d10",
     "d3d10_1.dll": "d3d10", "d3d10core.dll": "d3d10", "d3d11.dll": "d3d11",
     "d3d12.dll": "d3d12", "vulkan-1.dll": "vulkan", "opengl32.dll": "opengl",
 }
-ARG_APIS = {"d3d12": "d3d12", "dx12": "d3d12", "vulkan": "vulkan"}
+ARG_APIS = {"d3d8": "d3d8", "dx8": "d3d8", "d3d9": "d3d9", "dx9": "d3d9",
+            "d3d10": "d3d10", "dx10": "d3d10", "d3d11": "d3d11", "dx11": "d3d11",
+            "d3d12": "d3d12", "dx12": "d3d12", "vulkan": "vulkan", "opengl": "opengl"}
 
 
 def imports(path):
-    data = open(path, "rb").read()
+    data = Path(path).read_bytes()
     if data[:2] != b"MZ":
         return set()
     pe = struct.unpack_from("<I", data, 0x3C)[0]
@@ -58,8 +62,21 @@ def main():
         found |= {DLL_APIS[name] for name in imports(sys.argv[1]) if name in DLL_APIS}
     except (OSError, struct.error, ValueError, IndexError):
         pass
+    try:
+        data = Path(sys.argv[1]).read_bytes().lower()
+        if data[:2] == b"mz":
+            # LoadLibrary callers (including the D3D8 validation program) have
+            # no graphics import. Match exact, terminated ASCII/UTF-16 names.
+            found |= {api for dll, api in DLL_APIS.items()
+                      if re.search(rb"(?<![a-z0-9_.-])" + re.escape(dll.encode()) + b"\0", data)
+                      or re.search(rb"(?<![a-z0-9_.-]\x00)" + re.escape(dll.encode("utf-16le")) + b"\0\0", data)}
+    except (OSError, struct.error, ValueError, IndexError):
+        pass
+    arguments = set()
     for argument in sys.argv[2:]:
-        found |= {api for word, api in ARG_APIS.items() if word in argument.lower()}
+        arguments |= {api for word, api in ARG_APIS.items() if word in argument.lower()}
+    if arguments:
+        found = arguments
     print("\n".join(sorted(found)))
 
 

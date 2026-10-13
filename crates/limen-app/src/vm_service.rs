@@ -1092,7 +1092,7 @@ mod tests {
         let mut command_line = String::new();
         append_api_profiles(&mut command_line, &catalogue, &preferences, "moltenvk").unwrap();
         assert!(command_line.contains("limen.api_profile_d3d11=dxmt"));
-        assert!(!command_line.contains("limen.api_profile_d3d10="));
+        assert!(command_line.contains("limen.api_profile_d3d10=dxvk-moltenvk"));
         assert_eq!(
             preferences
                 .graphics

@@ -669,7 +669,7 @@ write_runtime_manifest() {
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json
     write_backend venus-kosmickrisp "$venus_revision" \
-        '["dxvk", "wine-vkd3d", "native-vulkan"]' '["vulkan", "virtio-gpu"]' \
+        '["dxvk", "vkd3d-proton", "wine-vkd3d", "native-vulkan"]' '["vulkan", "virtio-gpu"]' \
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json
     write_backend zink-venus-molten-vk "$zink_revision" \

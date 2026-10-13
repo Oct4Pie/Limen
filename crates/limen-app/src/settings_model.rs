@@ -64,13 +64,9 @@ impl SettingsModel {
     #[must_use]
     pub fn api_stack_entries(
         &self,
-        api: limen_core::GraphicsApiFamily,
+        _api: limen_core::GraphicsApiFamily,
     ) -> Vec<&limen_core::GraphicsStack> {
-        self.catalogue
-            .stacks
-            .iter()
-            .filter(|stack| stack.requirements.api_families.contains(&api))
-            .collect()
+        self.catalogue.stacks.iter().collect()
     }
 
     #[must_use]
@@ -81,6 +77,12 @@ impl SettingsModel {
     ) -> Option<String> {
         if let Some(reason) = self.api_unavailable_reason(api) {
             return Some(reason.to_owned());
+        }
+        if !stack.requirements.api_families.contains(&api) {
+            return Some(format!(
+                "This route has no {api:?} implementation. Its API families are {:?}",
+                stack.requirements.api_families
+            ));
         }
         if !stack.launchable {
             return Some(
@@ -2152,17 +2154,36 @@ mod tests {
     #[test]
     fn picker_selects_only_catalogue_stacks() {
         let (mut model, _root) = model();
-        assert_eq!(model.graphics_stack_labels().len(), 14);
-        model.select_graphics_stack(4).unwrap();
+        assert_eq!(model.graphics_stack_labels().len(), 23);
+        let index = model
+            .catalogue
+            .stacks
+            .iter()
+            .position(|s| s.id == "dxmt")
+            .unwrap();
+        model.select_graphics_stack(index).unwrap();
         assert_eq!(model.selected_graphics_stack().unwrap().id, "dxmt");
-        model.select_graphics_stack(7).unwrap();
+        let index = model
+            .catalogue
+            .stacks
+            .iter()
+            .position(|s| s.id == "wined3d-llvmpipe")
+            .unwrap();
+        model.select_graphics_stack(index).unwrap();
         assert_eq!(
             model.selected_graphics_stack().unwrap().id,
             "wined3d-llvmpipe"
         );
         assert!(model.selected_drawable_depth_index().is_err());
-        assert!(model.select_graphics_stack(10).is_err());
-        assert!(model.select_graphics_stack(11).is_err());
+        for id in ["dxvk-gfxstream-moltenvk", "dxvk-gfxstream-kosmickrisp"] {
+            let index = model
+                .catalogue
+                .stacks
+                .iter()
+                .position(|s| s.id == id)
+                .unwrap();
+            assert!(model.select_graphics_stack(index).is_err());
+        }
         assert_eq!(
             model.selected_graphics_stack().unwrap().id,
             "wined3d-llvmpipe"
