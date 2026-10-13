@@ -103,7 +103,7 @@ case "${LIMEN_GAME_API:-auto}" in
             opengl-zink-*|opengl-virgl)
                 profile=composed
                 if test -z "${LIMEN_PROCESS_APIS:-}"; then
-                    LIMEN_PROCESS_APIS=$(python3 -I /usr/local/bin/limen-pe-apis "$program" "$@" 2>/dev/null || true)
+                    LIMEN_PROCESS_APIS=$(python3 -I /usr/local/bin/limen-pe-apis "$program" "$@" || true)
                 fi
                 export LIMEN_PROCESS_APIS
                 ;;

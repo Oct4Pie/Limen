@@ -347,10 +347,6 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
     dxvk-moltenvk)
-        if test "$LIMEN_VULKAN_LANE" != moltenvk; then
-            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:dxvk-moltenvk:vulkan-lane-mismatch' >&2
-            return 2
-        fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
         export VN_LIMEN_HOST_LANE=moltenvk
         export WINEDLLOVERRIDES='d3d9,d3d10core,d3d11,dxgi=n'
@@ -360,11 +356,6 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         fi
         ;;
     dxvk-kosmickrisp)
-        if test "$LIMEN_VULKAN_LANE" != kosmickrisp ||
-           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:dxvk-kosmickrisp:vulkan-lane-unqualified' >&2
-            return 2
-        fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
         export VN_LIMEN_HOST_LANE=kosmickrisp
         export WINEDLLOVERRIDES='d3d9,d3d10core,d3d11,dxgi=n'
@@ -374,22 +365,14 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         fi
         ;;
     wine-vkd3d-moltenvk)
-        if test "$LIMEN_VULKAN_LANE" != moltenvk ||
-           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-moltenvk:vulkan-lane-unqualified' >&2
-            return 2
-        fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        export VN_LIMEN_HOST_LANE=moltenvk
         export WINEDLLOVERRIDES='d3d12,d3d12core,dxgi=b'
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
     wine-vkd3d-kosmickrisp)
-        if test "$LIMEN_VULKAN_LANE" != kosmickrisp ||
-           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-kosmickrisp:vulkan-lane-unqualified' >&2
-            return 2
-        fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        export VN_LIMEN_HOST_LANE=kosmickrisp
         export WINEDLLOVERRIDES='d3d12,d3d12core,dxgi=b'
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
@@ -454,20 +437,12 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
         ;;
     opengl-zink-moltenvk)
-        if test "$LIMEN_VULKAN_LANE" != moltenvk ||
-           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:opengl-zink-moltenvk:vulkan-lane-unqualified' >&2
-            return 2
-        fi
         limen_select_zink || return $?
+        export VN_LIMEN_HOST_LANE=moltenvk
         ;;
     opengl-zink-kosmickrisp|wined3d-zink-kosmickrisp)
-        if test "$LIMEN_VULKAN_LANE" != kosmickrisp ||
-           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
-            echo "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:vulkan-lane-unqualified" >&2
-            return 2
-        fi
         limen_select_zink || return $?
+        export VN_LIMEN_HOST_LANE=kosmickrisp
         if test "$LIMEN_GRAPHICS_PROFILE" = wined3d-zink-kosmickrisp; then
             export PROTON_USE_WINED3D=1
             export WINEDLLOVERRIDES='d3d8,d3d9,d3d10,d3d10_1,d3d10core,d3d11,dxgi,wined3d=b'

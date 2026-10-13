@@ -38,4 +38,6 @@ if verb == "waitforexitandrun":
 else:
     proton.setup_game_dir_drive()
     proton.setup_steam_dir_drive()
-raise SystemExit(proton.g_session.run())
+status = proton.g_session.run()
+print(f"LIMEN_STEAM_GAME_EXIT:appid={os.environ.get('SteamAppId', 'unknown')}:status={status}", flush=True)
+raise SystemExit(status)

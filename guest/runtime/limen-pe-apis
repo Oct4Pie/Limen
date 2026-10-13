@@ -58,6 +58,7 @@ def imports(path):
 
 def main():
     found = set()
+    references = set()
     try:
         found |= {DLL_APIS[name] for name in imports(sys.argv[1]) if name in DLL_APIS}
     except (OSError, struct.error, ValueError, IndexError):
@@ -67,7 +68,7 @@ def main():
         if data[:2] == b"mz":
             # LoadLibrary callers (including the D3D8 validation program) have
             # no graphics import. Match exact, terminated ASCII/UTF-16 names.
-            found |= {api for dll, api in DLL_APIS.items()
+            references = {api for dll, api in DLL_APIS.items()
                       if re.search(rb"(?<![a-z0-9_.-])" + re.escape(dll.encode()) + b"\0", data)
                       or re.search(rb"(?<![a-z0-9_.-]\x00)" + re.escape(dll.encode("utf-16le")) + b"\0\0", data)}
     except (OSError, struct.error, ValueError, IndexError):
@@ -77,6 +78,11 @@ def main():
         arguments |= {api for word, api in ARG_APIS.items() if word in argument.lower()}
     if arguments:
         found = arguments
+    elif not found and len(references) == 1:
+        found = references
+    elif not found and references:
+        print("LIMEN_GRAPHICS_ROUTE_UNRESOLVED:multiple-dynamic-api-references=" +
+              ",".join(sorted(references)) + ":provide-renderer-arguments-or-LIMEN_PROCESS_APIS", file=sys.stderr)
     print("\n".join(sorted(found)))
 
 

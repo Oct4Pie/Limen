@@ -21,6 +21,7 @@ export LIMEN_GRAPHICS_PROFILE LIMEN_VULKAN_LANE LIMEN_VULKAN_LANE_QUALIFIED
 . {PROFILE_ENV}
 printf 'VK_DRIVER_FILES=%s\n' "$VK_DRIVER_FILES"
 printf 'WINEDLLOVERRIDES=%s\n' "${{WINEDLLOVERRIDES-}}"
+printf 'VN_LIMEN_HOST_LANE=%s\n' "${{VN_LIMEN_HOST_LANE-}}"
 """
     return subprocess.run(
         ("/bin/sh", "-c", script),
@@ -126,13 +127,12 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
             "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json", result.stdout
         )
 
-    def test_wine_vkd3d_rejects_mismatched_lane(self):
-        result = run_profile("moltenvk", "1", "wine-vkd3d-kosmickrisp")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(
-            "LIMEN_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-kosmickrisp:vulkan-lane-unqualified",
-            result.stderr,
-        )
+    def test_production_vulkan_profiles_choose_context_lane_independent_of_boot(self):
+        for profile in ("dxvk", "wine-vkd3d"):
+            for lane, boot in (("moltenvk", "kosmickrisp"), ("kosmickrisp", "moltenvk")):
+                result = run_profile(boot, "0", f"{profile}-{lane}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"VN_LIMEN_HOST_LANE={lane}\n", result.stdout)
 
 
 if __name__ == "__main__":

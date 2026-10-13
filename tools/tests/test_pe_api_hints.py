@@ -14,14 +14,18 @@ class PeApiHintTests(unittest.TestCase):
         struct.pack_into('<I', payload, 0x3c, 0x80)
         payload[0x80:0x84] = b'PE\0\0'
         struct.pack_into('<H', payload, 0x80+24, 0x20b)
-        payload += b'd3d8.dll\0myd3d12.dll\0\0' + 'd3d9.dll\0'.encode('utf-16le')
+        payload += b'd3d8.dll\0myd3d12.dll\0'
         with tempfile.TemporaryDirectory() as temporary:
             exe = Path(temporary) / 'dynamic.exe'
             exe.write_bytes(payload)
             result = subprocess.check_output(['python3', str(SCRIPT), str(exe)], text=True)
-            self.assertEqual(result.splitlines(), ['d3d8', 'd3d9'])
+            self.assertEqual(result.splitlines(), ['d3d8'])
             result = subprocess.check_output(['python3', str(SCRIPT), str(exe), '-force-d3d11'], text=True)
             self.assertEqual(result.splitlines(), ['d3d11'])
+            exe.write_bytes(payload + b'\0' + 'd3d9.dll\0'.encode('utf-16le'))
+            result = subprocess.run(['python3', str(SCRIPT), str(exe)], capture_output=True, text=True)
+            self.assertEqual(result.stdout.strip(), '')
+            self.assertIn('LIMEN_GRAPHICS_ROUTE_UNRESOLVED:', result.stderr)
 
     def test_non_pe_dll_text_does_not_select_a_windows_route(self):
         with tempfile.TemporaryDirectory() as temporary:

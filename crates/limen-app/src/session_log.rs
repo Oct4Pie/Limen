@@ -95,7 +95,12 @@ impl SessionLog {
         &self,
         capabilities: &limen_core::RuntimeCapabilities,
     ) -> Result<()> {
-        let mut file = private_file(&self.path.join("capabilities.json"))?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(self.path.join("capabilities.json"))?;
         serde_json::to_writer_pretty(&mut file, capabilities)?;
         Ok(())
     }
@@ -181,6 +186,21 @@ fn private_file(path: &Path) -> std::io::Result<File> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn capability_refresh_replaces_the_previous_json_report() {
+        let root = tempfile::tempdir().unwrap();
+        let log = SessionLog::create(root.path()).unwrap();
+        let mut capabilities = limen_core::RuntimeCapabilities::from_toml(include_str!(
+            "../../../examples/capabilities.toml"
+        ))
+        .unwrap();
+        log.capabilities(&capabilities).unwrap();
+        capabilities.backends.clear();
+        log.capabilities(&capabilities).unwrap();
+        let saved: limen_core::RuntimeCapabilities =
+            serde_json::from_slice(&fs::read(log.path.join("capabilities.json")).unwrap()).unwrap();
+        assert!(saved.backends.is_empty());
+    }
     #[test]
     fn rotates_streams_retains_final_failure_and_redacts_secrets() {
         let root = tempfile::tempdir().unwrap();
