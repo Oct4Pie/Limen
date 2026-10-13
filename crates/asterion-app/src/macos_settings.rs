@@ -2276,21 +2276,30 @@ impl AppDelegate {
         );
         let group = graphics_form.group(4);
         let mut api_stacks = Vec::new();
-        for (index, api, label) in [
-            (0, asterion_core::GraphicsApiFamily::Vulkan, "Vulkan"),
-            (1, asterion_core::GraphicsApiFamily::OpenGl, "OpenGL"),
-            (2, asterion_core::GraphicsApiFamily::D3d12, "Direct3D 12"),
+        for (index, api, label, detail) in [
+            (
+                0,
+                asterion_core::GraphicsApiFamily::Vulkan,
+                "Vulkan",
+                "Vulkan programs always use Venus",
+            ),
+            (
+                1,
+                asterion_core::GraphicsApiFamily::OpenGl,
+                "OpenGL",
+                "Used by programs you open next",
+            ),
+            (
+                2,
+                asterion_core::GraphicsApiFamily::D3d12,
+                "Direct3D 12",
+                "Used by programs you open next",
+            ),
         ] {
             let model = self.ivars().model.borrow();
             let model = model.as_ref().expect("settings model is open");
             let picker = self.bind_settings_choice(
-                &graphics_form.choice(
-                    &group,
-                    index,
-                    label,
-                    "One host Vulkan driver per VM",
-                    &model.api_stack_labels(api),
-                ),
+                &graphics_form.choice(&group, index, label, detail, &model.api_stack_labels(api)),
                 sel!(selectApiStack:),
             );
             picker.setEnabled(!model.api_stack_choices(api).is_empty());

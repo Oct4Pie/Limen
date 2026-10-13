@@ -79,6 +79,25 @@ class ComposedRouteTests(unittest.TestCase):
             self.assertEqual(modes[dll], "n", dll)
         self.assertNotIn("nptunix", out[-1])
 
+    def test_wine_vkd3d_program_gets_wines_own_dxgi(self):
+        # Wine's d3d12 asks the adapter for IWineDXGIAdapter.
+        for d3d11 in ("dxmt", "dxvk-kosmickrisp"):
+            with self.subTest(d3d11=d3d11):
+                status, out, err = compose(apis="d3d12", d3d11=d3d11,
+                                           d3d12="wine-vkd3d-kosmickrisp")
+                self.assertEqual(status, 0, err)
+                self.assertIn(f"ASTERION_GRAPHICS_ROUTE_ADJUSTED:d3d11={d3d11}->wined3d"
+                              ":reason=d3d12-program-needs-wined3d-dxgi", out)
+                modes = dll_modes(out[-1])
+                for dll in ("d3d11", "dxgi", "d3d12", "d3d12core"):
+                    self.assertEqual(modes[dll], "b", dll)
+                self.assertIn("lane=kosmickrisp", out)
+
+    def test_route_line_says_when_d3d12_has_the_wrong_dxgi(self):
+        status, out, err = compose(d3d11="dxvk-kosmickrisp", d3d12="wine-vkd3d-kosmickrisp")
+        self.assertEqual(status, 0, err)
+        self.assertTrue(any(":d3d12=none-dxvk-dxgi:" in line for line in out), out)
+
     def test_process_gets_its_own_host_driver_lane(self):
         # Session desktop on KosmicKrisp; D3D11 on MoltenVK; OpenGL on Zink/KK.
         selected = {"d3d11": "dxvk-moltenvk", "opengl": "wined3d-zink-kosmickrisp"}

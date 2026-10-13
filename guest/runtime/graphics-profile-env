@@ -130,17 +130,27 @@ asterion_d3d_family() {
 asterion_compose_profiles() {
     lane_default="dxvk-$ASTERION_VULKAN_LANE"
     d3d11=${ASTERION_API_D3D11_PROFILE:-$lane_default}
+    d3d12=${ASTERION_API_D3D12_PROFILE:-vkd3d-proton}
     apis=" $(printf '%s' "${ASTERION_PROCESS_APIS:-}" | tr '\n' ' ') "
-    # DXMT has no D3D12, and Wine's d3d12 can't create a device on DXMT's
-    # DXGI (Godot: "D3D12CreateDevice failed with error 0x8007000e"). A
-    # program that names D3D12 keeps DXVK's DXGI for VKD3D-Proton.
-    case "$(asterion_d3d_family "$d3d11"):$apis" in
-        dxmt:*" d3d12 "*)
-            echo "ASTERION_GRAPHICS_ROUTE_ADJUSTED:d3d11=dxmt->$lane_default:reason=d3d12-program-needs-dxvk-dxgi"
-            d3d11=$lane_default
-            ;;
+    # D3D12 can't use another translator's DXGI: VKD3D-Proton needs DXVK's,
+    # and Wine's d3d12 needs Wine's own (it asks for IWineDXGIAdapter). DXMT
+    # has no D3D12.
+    case "$d3d12" in
+        vkd3d-proton) d3d12_dxgi=dxvk ;;
+        *) d3d12_dxgi=wined3d ;;
     esac
     d3d11_family=$(asterion_d3d_family "$d3d11")
+    case "$apis" in
+        *" d3d12 "*) if test "$d3d11_family" != "$d3d12_dxgi"; then
+            case "$d3d12_dxgi" in
+                dxvk) adjusted=$lane_default ;;
+                *) adjusted=wined3d ;;
+            esac
+            echo "ASTERION_GRAPHICS_ROUTE_ADJUSTED:d3d11=$d3d11->$adjusted:reason=d3d12-program-needs-$d3d12_dxgi-dxgi"
+            d3d11=$adjusted
+            d3d11_family=$d3d12_dxgi
+        fi ;;
+    esac
     # DXVK's D3D9 stands alone; its d3d10core needs DXVK's d3d11.
     case "$d3d11_family" in
         dxvk) follow9=dxvk; follow10=dxvk ;;
@@ -153,7 +163,6 @@ asterion_compose_profiles() {
     d3d10_family=$follow10
     test -z "${ASTERION_API_D3D10_PROFILE:-}" ||
         d3d10_family=$(asterion_d3d_family "$ASTERION_API_D3D10_PROFILE")
-    d3d12=${ASTERION_API_D3D12_PROFILE:-vkd3d-proton}
     opengl=${ASTERION_API_OPENGL_PROFILE:-}
 
     for selected in "$d3d11" "${ASTERION_API_D3D9_PROFILE:-}" \
@@ -193,13 +202,13 @@ asterion_compose_profiles() {
         dxvk|dxmt) add_dll d3d11 native; add_dll dxgi native ;;
         *) add_dll d3d11 builtin; add_dll dxgi builtin ;;
     esac
-    # VKD3D-Proton uses DXVK's DXGI. With WineD3D owning DXGI, D3D12 uses
-    # Wine's own vkd3d instead; with DXMT's DXGI it has no working D3D12.
+    # A program that loads D3D12 only at run time keeps D3D11's DXGI; if that
+    # isn't the one its D3D12 route needs, the route line says D3D12 won't work.
     d3d12_route=$d3d12
+    test "$d3d11_family" = "$d3d12_dxgi" || d3d12_route="none-$d3d11_family-dxgi"
     case "$d3d12:$d3d11_family" in
         vkd3d-proton:dxvk) add_dll d3d12 native; add_dll d3d12core native ;;
-        *:dxmt) d3d12_route=none-dxmt-dxgi; add_dll d3d12 builtin; add_dll d3d12core builtin ;;
-        *) d3d12_route=wine-d3d12; add_dll d3d12 builtin; add_dll d3d12core builtin ;;
+        *) add_dll d3d12 builtin; add_dll d3d12core builtin ;;
     esac
     overrides="${native:+$native=n;}$builtin=b"
     test "$d3d9_family$d3d10_family$d3d11_family" = wined3dwined3dwined3d &&

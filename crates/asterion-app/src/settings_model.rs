@@ -287,8 +287,15 @@ impl SettingsModel {
         }
         let choices = self.api_stack_choices(api);
         if choices.is_empty() {
+            // Vulkan programs need no translator: they always use Venus on
+            // their own host driver, so the catalogue has nothing to choose.
+            let none = if api == asterion_core::GraphicsApiFamily::Vulkan {
+                "Venus (built in, nothing to choose)"
+            } else {
+                "No eligible launch path available"
+            };
             return vec![self.preferences.graphics.stack_for_api(api).map_or_else(
-                || "No eligible launch path available".to_owned(),
+                || none.to_owned(),
                 |id| format!("Saved choice unavailable: {id} (retained)"),
             )];
         }
