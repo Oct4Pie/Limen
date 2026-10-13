@@ -14,11 +14,14 @@ Four uncompressed 8-bit RGB(A) formats plus RGBA16F/RGBX16F are the
 experimental scope. Bound sampler imports acquire once per batch even when
 their cached layout does not need an ordinary barrier. The native Wayland
 producer control exposes RGBA16F import failures in the compositor when
-attachment usage leaks into the linear backing image.
+attachment usage leaks into the linear backing image. Host image copy
+(VK_EXT_host_image_copy) uploads bypass the acquire, so the next acquire
+copied the stale export over them; Xwayland cursors read back fully
+transparent. Shadow images always upload on the GPU.
 
 ---
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
-index c615d47..3a8de16 100644
+index 1f0ae16..080581b 100644
 --- a/src/gallium/drivers/zink/zink_batch.c
 +++ b/src/gallium/drivers/zink/zink_batch.c
 @@ -7,6 +7,7 @@
@@ -29,7 +32,7 @@ index c615d47..3a8de16 100644
  
  #ifdef VK_USE_PLATFORM_METAL_EXT
  #include "QuartzCore/CAMetalLayer.h"
-@@ -362,6 +363,7 @@ create_batch_state(struct zink_context *ctx)
+@@ -363,6 +364,7 @@ create_batch_state(struct zink_context *ctx)
     SET_CREATE(&bs->programs);
     SET_CREATE(&bs->active_queries);
     SET_CREATE(&bs->dmabuf_exports);
@@ -37,7 +40,7 @@ index c615d47..3a8de16 100644
     bs->signal_semaphores = UTIL_DYNARRAY_INIT;
     bs->user_signal_semaphores = UTIL_DYNARRAY_INIT;
     bs->user_signal_semaphore_values = UTIL_DYNARRAY_INIT;
-@@ -865,6 +867,26 @@ void
+@@ -866,6 +868,26 @@ void
  zink_end_batch(struct zink_context *ctx)
  {
     MESA_TRACE_FUNC();
@@ -206,7 +209,7 @@ index 4945d2c..2bb51ee 100644
  struct blitter_context;
  struct list_head;
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 263676f..1f400d9 100644
+index 263676f..ff8f296 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -266,6 +266,7 @@ zink_resource_destroy(struct pipe_screen *pscreen,
@@ -279,8 +282,22 @@ index 263676f..1f400d9 100644
     if (tex->target == PIPE_BUFFER)
        tc_buffer_disable_cpu_storage(tex);
  #ifdef HAVE_LIBDRM
+@@ -2974,8 +3016,11 @@ zink_image_subdata(struct pipe_context *pctx,
+    if (!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC) &&
+        (res->obj->vkusage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT))
+       zink_fb_clears_apply_or_discard(ctx, pres, zink_rect_from_box(box), box->z, box->depth, false);
+-   /* only use HIC if supported on image and no pending usage */
+-   while (res->obj->vkusage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT &&
++   /* only use HIC if supported on image and no pending usage; a desktop
++    * shadow must take the GPU path so it acquires the export first and
++    * publishes the write, or the next acquire overwrites host copies */
++   while (!res->desktop_export &&
++          res->obj->vkusage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT &&
+           zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_RW)) {
+       /* uninit images are always supported */
+       bool change_layout = res->layout == VK_IMAGE_LAYOUT_UNDEFINED || res->layout == VK_IMAGE_LAYOUT_PREINITIALIZED;
 diff --git a/src/gallium/drivers/zink/zink_resource.h b/src/gallium/drivers/zink/zink_resource.h
-index e6baa54..1b615ff 100644
+index 4349554..6bd4fa1 100644
 --- a/src/gallium/drivers/zink/zink_resource.h
 +++ b/src/gallium/drivers/zink/zink_resource.h
 @@ -171,6 +171,17 @@ zink_resource_usage_wait(struct zink_context *ctx, struct zink_resource *res, en
@@ -332,10 +349,10 @@ index c11c6a2..35ef663 100644
  }
  
 diff --git a/src/gallium/drivers/zink/zink_synchronization.cpp b/src/gallium/drivers/zink/zink_synchronization.cpp
-index 6f26602..1a98ad9 100644
+index d47b052..33a1231 100644
 --- a/src/gallium/drivers/zink/zink_synchronization.cpp
 +++ b/src/gallium/drivers/zink/zink_synchronization.cpp
-@@ -426,6 +426,7 @@ template <barrier_type BARRIER_API, bool UNSYNCHRONIZED, bool GENERAL>
+@@ -432,6 +432,7 @@ template <barrier_type BARRIER_API, bool UNSYNCHRONIZED, bool GENERAL>
  void
  zink_resource_image_barrier(struct zink_context *ctx, struct zink_resource *res, VkImageLayout new_layout, VkAccessFlags flags, VkPipelineStageFlags pipeline)
  {
@@ -343,7 +360,7 @@ index 6f26602..1a98ad9 100644
     bool is_write = zink_resource_access_is_write(flags);
     if (is_write && zink_is_swapchain(res))
        zink_kopper_set_readback_needs_update(res);
-@@ -703,6 +704,7 @@ template <bool UNSYNCHRONIZED>
+@@ -714,6 +715,7 @@ template <bool UNSYNCHRONIZED>
  void
  zink_resource_image_barrier_general(struct zink_context *ctx, struct zink_resource *res, VkImageLayout new_layout, VkAccessFlags flags, VkPipelineStageFlags pipeline)
  {
@@ -352,7 +369,7 @@ index 6f26602..1a98ad9 100644
     /* if this requires an actual image barrier, send it through to the image barrier handlers */
     if (res->obj->needs_zs_evaluate || res->layout != new_layout ||
 diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
-index 9c461cf..cbc8ec5 100644
+index 00cdffc..370c548 100644
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
 @@ -645,6 +645,7 @@ struct zink_batch_state {
@@ -363,7 +380,7 @@ index 9c461cf..cbc8ec5 100644
  
  #define BUFFER_HASHLIST_SIZE 32768
     /* buffer_indices_hashlist[hash(bo)] returns -1 if the bo
-@@ -1271,6 +1272,11 @@ struct zink_resource {
+@@ -1272,6 +1273,11 @@ struct zink_resource {
     enum pipe_format internal_format:16;
  
     struct zink_resource_object *obj;
@@ -375,7 +392,7 @@ index 9c461cf..cbc8ec5 100644
     struct zink_resource *transient; //for msrtt without EXT_multisampled_render_to_single_sampled and format view shadowing
     uint32_t queue;
     union {
-@@ -1337,6 +1343,14 @@ struct zink_resource {
+@@ -1338,6 +1344,14 @@ struct zink_resource {
  #endif
  };
  
