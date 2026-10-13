@@ -117,8 +117,10 @@ if status and os.environ.get('LIMEN_DEPS_RELAUNCH') != '1' and not os.path.basen
             os.environ['LIMEN_DEPS_RELAUNCH'] = '1'
             try:
                 fcntl.flock(9, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except OSError:
-                pass
+            except OSError as error:
+                import errno
+                if error.errno != errno.EBADF:
+                    raise SystemExit('LIMEN_DEPS:prefix installer started before relaunch; relaunch stopped')
             # Reapply the physical graphics route after installer prefix updates.
             os.execv(sys.executable, [sys.executable, __file__, *sys.argv[1:]])
 raise SystemExit(status)
