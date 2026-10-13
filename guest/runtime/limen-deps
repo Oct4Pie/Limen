@@ -155,7 +155,7 @@ def record(prefix, event, **fields):
 def confirm(message):
     # GTK is already shipped. Headless launches never consent on behalf of a
     # user. The CLI has explicit --yes for unattended disposable-prefix checks.
-    if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+    if os.environ.get('LIMEN_DEPS_INTERACTIVE', '1') == '0' or (not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY')):
         return False
     try:
         import gi
@@ -181,10 +181,11 @@ def prefix_busy(prefix):
             if not any(word in exe for word in ('wine', 'fex')):
                 continue
             environment = (process / 'environ').read_bytes().split(b'\0')
-            if any(value in environment for value in (
-                    ('WINEPREFIX=' + str(prefix / 'pfx')).encode(),
-                    ('STEAM_COMPAT_DATA_PATH=' + str(prefix)).encode())):
-                return True
+            for value in environment:
+                key, _, path = value.partition(b'=')
+                expected = prefix / 'pfx' if key == b'WINEPREFIX' else prefix if key == b'STEAM_COMPAT_DATA_PATH' else None
+                if expected and Path(os.fsdecode(path)).resolve() == expected.resolve():
+                    return True
         except (OSError, RuntimeError):
             continue
     return False
@@ -203,7 +204,10 @@ def install(prefix, verbs, yes=False):
         raise ValueError('Mac dependency share is unavailable: ' + str(CACHE))
     # Shared lock prevents multiple guests/processes downloading the same file.
     with (prefix / 'limen-dependencies.lock').open('a') as lock, (CACHE / '.lock').open('a') as cache_lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('this prefix has a launch or installer in progress; close it first')
         fcntl.flock(cache_lock, fcntl.LOCK_EX)
         if prefix_busy(prefix):
             raise ValueError('this prefix still has Wine/FEX processes; close them before installing')

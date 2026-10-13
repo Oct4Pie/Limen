@@ -1459,14 +1459,26 @@ mod tests {
         assert!(arguments.contains(&OsString::from("--keep-control-session")));
         assert!(arguments.contains(&OsString::from("--clipboard")));
         assert!(arguments.contains(&OsString::from("off")));
-        // Verbose game logs (the default) add only Limen's own log share.
+        // Dependency downloads are always shared, even with game logs off.
         let share = arguments.iter().position(|a| a == "--share").unwrap();
         assert!(
             arguments[share + 1]
                 .to_string_lossy()
-                .starts_with("LimenLogs=")
+                .starts_with("LimenDependencies=")
         );
-        assert_eq!(arguments.iter().filter(|a| *a == "--share").count(), 1);
+        assert_eq!(arguments.iter().filter(|a| *a == "--share").count(), 2);
+        assert!(
+            arguments
+                .iter()
+                .any(|a| a.to_string_lossy().starts_with("LimenLogs="))
+        );
+        let dependencies = quiet_request
+            .shared_folders
+            .iter()
+            .find(|folder| folder.name == limen_core::DEPENDENCIES_SHARE)
+            .unwrap();
+        assert!(dependencies.path.is_dir());
+        assert!(!dependencies.read_only);
         assert!(request.shared_folders[0].path.is_dir());
         assert!(
             request

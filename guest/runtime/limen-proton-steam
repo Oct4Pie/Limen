@@ -94,4 +94,31 @@ else:
     proton.setup_steam_dir_drive()
 status = proton.g_session.run()
 print(f"LIMEN_STEAM_GAME_EXIT:appid={os.environ.get('SteamAppId', 'unknown')}:status={status}", flush=True)
+if status and os.environ.get('LIMEN_DEPS_RELAUNCH') != '1' and not os.path.basename(sys.argv[2]).lower().startswith(('iscriptevaluator', 'steam.', 'wineboot')):
+    from pathlib import Path
+    helpers = Path(os.environ.get('LIMEN_STEAM_TOOL_ROOT', '/usr/local/bin'))
+    log = Path(os.environ.get('PROTON_LOG_DIR', os.environ.get('HOME', '/home/limen'))) / ('steam-' + os.environ.get('SteamGameId', os.environ.get('SteamAppId', '480')) + '.log')
+    if log.is_file():
+        import fcntl
+        # The game has returned; don't retain the launch's shared lock while
+        # the separate installer asks for its exclusive prefix transaction.
+        try:
+            fcntl.flock(9, fcntl.LOCK_UN)
+        except OSError:
+            pass  # Native adapter fixtures don't enter through proton-run.
+        if proton.g_session.log_file:
+            proton.g_session.log_file.flush()
+        result = subprocess.call(['python3', '-I', str(helpers / 'limen-deps'),
+                                  os.environ['STEAM_COMPAT_DATA_PATH'], '--offer',
+                                  '--program', sys.argv[2], '--appid', os.environ.get('SteamAppId', ''),
+                                  '--log', str(log)])
+        if result == 10:
+            shutil.copyfile(log, str(log) + '.before-dependencies')
+            os.environ['LIMEN_DEPS_RELAUNCH'] = '1'
+            try:
+                fcntl.flock(9, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError:
+                pass
+            # Reapply the physical graphics route after installer prefix updates.
+            os.execv(sys.executable, [sys.executable, __file__, *sys.argv[1:]])
 raise SystemExit(status)

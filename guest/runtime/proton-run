@@ -155,6 +155,28 @@ case "$heaven_gl:$(basename "$program")" in
 esac
 mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CACHE_HOME"
 
+# Steam's iscriptevaluator and tool probes retain Valve's own install-script
+# path. Only game EXEs are scanned; never select dependencies for an installer.
+case "$(basename "$program" | tr '[:upper:]' '[:lower:]')" in
+    iscriptevaluator.exe|steam.exe|wineboot.exe|*setup*.exe|*install*.exe) ;;
+    *.exe)
+        if test "${LIMEN_DEPS_RELAUNCH:-0}" != 1 && test -x "$launcher_dir/limen-deps"; then
+            if python3 -I "$launcher_dir/limen-deps" "$STEAM_COMPAT_DATA_PATH" \
+                --offer --program "$program" --appid "$SteamAppId"; then
+                :
+            else
+                deps_status=$?
+                test "$deps_status" = 10 || exit "$deps_status"
+            fi
+        fi
+        ;;
+esac
+
+# Installer transactions take an exclusive lock; launches retain a shared
+# lock until Proton exits. A second title cannot mutate this active prefix.
+exec 9>"$STEAM_COMPAT_DATA_PATH/limen-dependencies.lock"
+flock -s -n 9 || { echo 'LIMEN_DEPS:prefix installer in progress; launch stopped' >&2; exit 1; }
+
 if test -n "$steam_verb"; then
     # Steam's verbs update the prefix on every invocation. Restore the selected
     # graphics DLLs after that update, before starting Wine.

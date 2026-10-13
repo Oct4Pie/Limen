@@ -79,6 +79,22 @@ STEAM_COMPAT_DATA_PATH="$prefix" \
 status=$?
 echo "LIMEN_GAME_EXIT:status=$status" >>"$log"
 
+if test "$status" != 0 && test -n "$proton_log" && test -f "$proton_log"; then
+    if python3 -I /usr/local/bin/limen-deps "$prefix" --offer --program "$target" \
+        --log "$proton_log" --appid "${SteamAppId:-}" >>"$log" 2>&1; then
+        :
+    else
+        deps_status=$?
+        if test "$deps_status" = 10; then
+            cp "$proton_log" "$proton_log.before-dependencies"
+            LIMEN_DEPS_RELAUNCH=1 STEAM_COMPAT_DATA_PATH="$prefix" \
+                proton-run "$target" "$@" >>"$log" 2>&1
+            status=$?
+            echo "LIMEN_GAME_RELAUNCH_EXIT:status=$status" >>"$log"
+        fi
+    fi
+fi
+
 if test "$status" != 0; then
     failure_notice="The program exited with status $status."
     if test "$status" = 124 && grep -q 'LIMEN_GAME_RECOVERY:closed game loader-lock owner' "$log"; then
