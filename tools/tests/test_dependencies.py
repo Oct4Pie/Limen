@@ -39,6 +39,40 @@ def pe(dlls, machine=0x8664, delay=False):
 
 
 class DependenciesTests(unittest.TestCase):
+    def test_mac_reset_is_bound_to_observed_prefix_and_keeps_saves(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cache = root / 'cache'
+            (cache / 'requests').mkdir(parents=True)
+            prefix = root / 'prefix'
+            (prefix / 'pfx/drive_c/game').mkdir(parents=True)
+            (prefix / 'pfx/drive_c/game/save').write_text('saved game')
+            request = cache / 'requests/123.json'
+            row = {'format': 1, 'appid': 123, 'prefix_id': 'a' * 64, 'action': 'reset', 'verbs': []}
+            request.write_text(json.dumps(row))
+            globals_ = deps['request_action'].__globals__
+            with patch.dict(globals_, CACHE=cache, prefix_busy=lambda *a: False):
+                deps['request_action'](prefix, '123')
+                self.assertTrue(request.exists())
+                self.assertTrue((prefix / 'pfx/drive_c/game/save').exists())
+                row['prefix_id'] = deps['prefix_id'](prefix)
+                request.write_text(json.dumps(row))
+                deps['request_action'](prefix, '123')
+                self.assertFalse(request.exists())
+                backup = next(prefix.glob('pfx.before-reset-*'))
+                self.assertEqual((backup / 'drive_c/game/save').read_text(), 'saved game')
+                report = json.loads((cache / 'titles/123.json').read_text())
+                self.assertNotIn('prefix', report)
+                self.assertEqual(report['installed'], [])
+                self.assertIn('retained', report['last_result'])
+
+    def test_mac_report_records_steam_redists_without_exporting_registry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            prefix = Path(temp)
+            (prefix / 'pfx').mkdir()
+            (prefix / 'pfx/system.reg').write_text('[Software\\\\Valve\\\\Steam\\\\Apps\\\\CommonRedist\\\\vcredist\\\\2012]\n"x86 Update 4"=dword:00000001\n\n[Account]\n"private"="secret"\n')
+            self.assertEqual(deps['reported_components'](prefix), ['steam:vcredist/2012'])
+
     def test_selection_merges_conflicting_shared_crt_and_directx_verbs(self):
         result = deps['combine']({'vcrun2019': 'title recipe', 'vcrun2022': 'missing vcruntime140',
                                   'vcrun2012': 'older ABI', 'd3dx9': 'title recipe', 'd3dx9_43': 'missing DLL'})

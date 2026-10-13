@@ -94,6 +94,11 @@ else:
     proton.setup_steam_dir_drive()
 status = proton.g_session.run()
 print(f"LIMEN_STEAM_GAME_EXIT:appid={os.environ.get('SteamAppId', 'unknown')}:status={status}", flush=True)
+helpers = os.environ.get('LIMEN_STEAM_TOOL_ROOT', '/usr/local/bin')
+if os.path.isfile(os.path.join(helpers, 'limen-deps')):
+    subprocess.run(['python3', '-I', os.path.join(helpers, 'limen-deps'),
+                    os.environ['STEAM_COMPAT_DATA_PATH'], '--publish',
+                    '--appid', os.environ.get('SteamAppId', '')], check=False)
 if status and os.environ.get('LIMEN_DEPS_RELAUNCH') != '1' and not os.path.basename(sys.argv[2]).lower().startswith(('iscriptevaluator', 'steam.', 'wineboot')):
     from pathlib import Path
     helpers = Path(os.environ.get('LIMEN_STEAM_TOOL_ROOT', '/usr/local/bin'))

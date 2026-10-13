@@ -37,6 +37,8 @@ ASSETS = {
     "limen-deps": "/usr/local/bin/limen-deps",
     "limen-deps-wine": "/usr/local/bin/limen-deps-wine",
     "limen-pe-apis": "/usr/local/bin/limen-pe-apis",
+    "proton-run": "/usr/local/bin/proton-run",
+    "limen-proton-steam": "/usr/local/bin/limen-proton-steam",
     "tint2rc": "/etc/xdg/tint2/limen.tint2rc",
     "asound.conf": "/etc/asound.conf",
     "openbox-menu.xml": "/etc/xdg/openbox/limen-menu.xml",

@@ -7,6 +7,7 @@ No recipe Python is executed. No vendor installer is part of the payload.
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -120,6 +121,96 @@ def installed(prefix):
         return set((prefix / 'pfx/winetricks.log').read_text().splitlines())
     except OSError:
         return set()
+
+
+def prefix_id(prefix):
+    return hashlib.sha256(os.fsencode(prefix.resolve())).hexdigest()
+
+
+def reported_components(prefix):
+    components = installed(prefix)
+    registry = prefix / 'pfx/system.reg'
+    if registry.is_file() and registry.stat().st_size < 16 * 1024 * 1024:
+        for section in registry.read_text(errors='replace').split('\n['):
+            header, _, body = section.partition('\n')
+            if 'CommonRedist' in header and re.search(r'=dword:00000001\b', body):
+                name = header.split('CommonRedist', 1)[1].split(']', 1)[0].strip('\\').replace('\\\\', '/')
+                if name and len(name) <= 100:
+                    components.add('steam:' + name)
+    return sorted(components)
+
+
+def publish(prefix, appid, result=None):
+    if not str(appid or '').isdigit() or not 0 < int(appid) <= 0xffffffff or not CACHE.is_dir():
+        return
+    directory = CACHE / 'titles'
+    directory.mkdir(exist_ok=True)
+    if directory.is_symlink():
+        raise ValueError('unsafe component report directory')
+    target = directory / (str(int(appid)) + '.json')
+    temporary = directory / ('.' + str(int(appid)) + '-' + str(os.getpid()) + '.tmp')
+    previous = {}
+    if result is None and target.is_file() and not target.is_symlink() and target.stat().st_size <= 32768:
+        try:
+            previous = json.loads(target.read_text())
+        except (ValueError, OSError):
+            pass
+    identity = prefix_id(prefix)
+    if result is None:
+        result = previous.get('last_result', 'Prefix observed') if previous.get('prefix_id') == identity else 'Prefix observed'
+    row = {'format': 1, 'appid': int(appid), 'prefix_id': identity,
+           'installed': reported_components(prefix), 'last_result': str(result).replace('\n', ' ')[:512]}
+    with temporary.open('x') as output:
+        json.dump(row, output)
+    temporary.replace(target)
+
+
+def request_action(prefix, appid):
+    """Consume only a Mac request bound to this observed title/prefix."""
+    if not str(appid or '').isdigit() or not CACHE.is_dir():
+        return
+    request = CACHE / 'requests' / (str(int(appid)) + '.json')
+    if not request.exists():
+        return
+    if request.parent.is_symlink() or request.is_symlink() or not request.is_file() or request.stat().st_size > 32768:
+        raise ValueError('unsafe dependency request')
+    data = json.loads(request.read_text())
+    if set(data) != {'format', 'appid', 'prefix_id', 'action', 'verbs'} or data['format'] != 1 or data['appid'] != int(appid):
+        raise ValueError('invalid dependency request identity')
+    if data['prefix_id'] != prefix_id(prefix):
+        record(prefix, 'request-refused', reason='Mac request belongs to a different prefix')
+        return
+    if data['action'] not in ('install', 'reset') or not isinstance(data['verbs'], list):
+        raise ValueError('unsupported dependency action')
+    claimed = request.with_name('.claimed-' + str(appid) + '-' + str(time.time_ns()) + '.json')
+    request.rename(claimed)
+    record(prefix, 'mac-request', action=data['action'], verbs=data['verbs'])
+    try:
+        if data['action'] == 'install':
+            # The Mac queued a request; this offer still shows the complete
+            # pinned prerequisite plan before any installation happens.
+            accepted = install(prefix, data['verbs'])
+            publish(prefix, appid, 'Installed requested components' if accepted else 'Installation declined')
+        else:
+            if data['verbs']:
+                raise ValueError('reset request must not contain components')
+            with (prefix / 'limen-dependencies.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if prefix_busy(prefix):
+                    raise ValueError('prefix is still busy; reset refused')
+                pfx = prefix / 'pfx'
+                if pfx.is_symlink():
+                    raise ValueError('symlinked pfx cannot be reset')
+                backup = prefix / ('pfx.before-reset-' + str(time.time_ns()))
+                if pfx.exists():
+                    pfx.rename(backup)
+                    record(prefix, 'reset', backup=str(backup), saves='preserved in backup')
+                publish(prefix, appid, 'Prefix reset; old prefix and saves retained in guest backup')
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        publish(prefix, appid, 'Request failed: ' + str(error).replace('\n', ' ')[:400])
+        raise
+    finally:
+        claimed.unlink(missing_ok=True)
 
 
 def details(verbs, table):
@@ -268,6 +359,10 @@ def install(prefix, verbs, yes=False):
 
 
 def offer(prefix, program, log=None, appid=None):
+    prefix.mkdir(parents=True, exist_ok=True)
+    if not log:
+        request_action(prefix, appid)
+    publish(prefix, appid)
     plan = selection(prefix, program, log, appid)
     record(prefix, 'selection', **{key: value for key, value in plan.items() if key != 'prefix'})
     if not plan['proposals']:
@@ -279,7 +374,9 @@ def offer(prefix, program, log=None, appid=None):
     if not confirm(message):
         record(prefix, 'declined', proposals=plan['proposals'])
         return False
-    return install(prefix, list(plan['proposals']), yes=True)
+    accepted = install(prefix, list(plan['proposals']), yes=True)
+    publish(prefix, appid, 'Installed selected components' if accepted else 'Installation declined')
+    return accepted
 
 
 def main():
@@ -293,10 +390,13 @@ def main():
     parser.add_argument('--scan', action='store_true')
     parser.add_argument('--offer', action='store_true')
     parser.add_argument('--list', action='store_true')
+    parser.add_argument('--publish', action='store_true', help='refresh the Mac component report')
     args = parser.parse_args()
     prefix = args.prefix.resolve()
     try:
-        if args.list:
+        if args.publish:
+            publish(prefix, args.appid)
+        elif args.list:
             print(json.dumps(sorted(installed(prefix))))
         elif args.scan or args.offer:
             if not args.program:

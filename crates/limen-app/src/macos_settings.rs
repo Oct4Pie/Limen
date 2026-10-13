@@ -127,6 +127,13 @@ struct LibraryViews {
     selected_title_id: RefCell<Option<String>>,
 }
 
+struct DependencyViews {
+    window: Retained<NSWindow>,
+    summary: Retained<NSTextField>,
+    picker: Retained<NSPopUpButton>,
+    message: Retained<NSTextField>,
+}
+
 struct PreferencePickers {
     graphics_stack: Retained<NSPopUpButton>,
     api_stacks: Vec<(limen_core::GraphicsApiFamily, Retained<NSPopUpButton>)>,
@@ -169,6 +176,7 @@ struct AppDelegateIvars {
     home_views: OnceCell<HomeViews>,
     settings_views: OnceCell<SettingsViews>,
     library_views: OnceCell<LibraryViews>,
+    dependency_views: OnceCell<DependencyViews>,
     recovery_views: OnceCell<RecoveryViews>,
     resources: BundleResources,
     runtime_store: RuntimeStore,
@@ -1146,6 +1154,41 @@ define_class!(
             }
         }
 
+        #[unsafe(method(showDependencies:))]
+        fn show_dependencies(&self, _sender: &AnyObject) {
+            let views = self.create_dependency_window(self.mtm());
+            self.refresh_dependencies();
+            views.window.makeKeyAndOrderFront(None);
+        }
+
+        #[unsafe(method(refreshDependencies:))]
+        fn refresh_dependencies_action(&self, _sender: &AnyObject) {
+            self.refresh_dependencies();
+        }
+
+        #[unsafe(method(selectDependency:))]
+        fn select_dependency(&self, _sender: &AnyObject) {}
+
+        #[unsafe(method(installComponent:))]
+        fn install_component(&self, _sender: &AnyObject) {
+            self.queue_dependency(false);
+        }
+
+        #[unsafe(method(resetGamePrefix:))]
+        fn reset_game_prefix(&self, _sender: &AnyObject) {
+            self.queue_dependency(true);
+        }
+
+        #[unsafe(method(cancelDependencies:))]
+        fn cancel_dependencies(&self, _sender: &AnyObject) {
+            let result = self.dependency_title().and_then(|title|
+                limen_app::dependency_model::DependencyModel::for_disk(&self.ivars().disks.default_disk_path()).cancel(&title));
+            if let Some(views) = self.ivars().dependency_views.get() {
+                views.message.setStringValue(&NSString::from_str(&result.map_or_else(
+                    |error| format!("Could not cancel: {error:#}"), |()| "Canceled an unclaimed request. An action already started in the guest cannot be canceled here.".to_owned())));
+            }
+        }
+
         #[unsafe(method(revertLibraryGraphicsStack:))]
         fn revert_library_graphics_stack(&self, _sender: &AnyObject) {
             let result = (|| -> Result<String> {
@@ -1197,6 +1240,7 @@ impl AppDelegate {
             home_views: OnceCell::new(),
             settings_views: OnceCell::new(),
             library_views: OnceCell::new(),
+            dependency_views: OnceCell::new(),
             recovery_views: OnceCell::new(),
             resources,
             runtime_store,
@@ -2826,6 +2870,14 @@ impl AppDelegate {
                 self,
                 &content,
                 mtm,
+                "Components…",
+                42.0,
+                sel!(showDependencies:),
+            );
+            Self::add_button(
+                self,
+                &content,
+                mtm,
                 "Use App Default",
                 76.0,
                 sel!(revertLibraryGraphicsStack:),
@@ -2842,6 +2894,128 @@ impl AppDelegate {
                 selected_title_id: RefCell::new(None),
             }
         })
+    }
+
+    fn create_dependency_window(&self, mtm: MainThreadMarker) -> &DependencyViews {
+        self.ivars().dependency_views.get_or_init(|| {
+            let window = unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(720.0, 450.0)),
+                    NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+                    NSBackingStoreType::Buffered, false)
+            };
+            unsafe { window.setReleasedWhenClosed(false) };
+            window.setTitle(&NSString::from_str("Limen — Game components"));
+            window.center();
+            let content = window.contentView().expect("component window needs content");
+            Self::add_label(&content, mtm, "Windows components for the selected Library title", 400.0);
+            let summary = Self::add_multiline_label(&content, mtm, "", 256.0, 128.0);
+            let picker = self.add_empty_picker(&content, mtm, "Add component", 218.0, sel!(selectDependency:));
+            for component in limen_app::dependency_model::COMPONENTS {
+                picker.addItemWithTitle(&NSString::from_str(component));
+            }
+            picker.setEnabled(true);
+            Self::add_button(self, &content, mtm, "Install at Next Game Launch", 176.0, sel!(installComponent:));
+            Self::add_button(self, &content, mtm, "Reset Prefix at Next Launch", 140.0, sel!(resetGamePrefix:));
+            Self::add_button(self, &content, mtm, "Refresh Components", 104.0, sel!(refreshDependencies:));
+            Self::add_button(self, &content, mtm, "Cancel Pending Request", 104.0, sel!(cancelDependencies:));
+            Self::add_multiline_label(&content, mtm,
+                "Individual removal is unavailable: these installers have no reliable per-component uninstall. Reset keeps the old prefix, including saves, as a guest backup.", 62.0, 36.0);
+            let message = Self::add_multiline_label(&content, mtm, "", 8.0, 48.0);
+            DependencyViews { window, summary, picker, message }
+        })
+    }
+
+    fn dependency_title(&self) -> Result<String> {
+        let snapshot = self.library_snapshot()?;
+        let LibrarySnapshot::Reported(report) = snapshot else {
+            anyhow::bail!("refresh the Steam Library first");
+        };
+        self.selected_library_title_id(&report)
+    }
+
+    fn refresh_dependencies(&self) {
+        let Some(views) = self.ivars().dependency_views.get() else {
+            return;
+        };
+        let result = (|| -> Result<String> {
+            let title = self.dependency_title()?;
+            let model = limen_app::dependency_model::DependencyModel::for_disk(
+                &self.ivars().disks.default_disk_path(),
+            );
+            let Some(report) = model.report(&title)? else {
+                return Ok(format!(
+                    "{title}: launch this title once to report its prefix and installed components."
+                ));
+            };
+            let list = if report.installed.is_empty() {
+                "None recorded by Winetricks/Steam yet".to_owned()
+            } else {
+                report
+                    .installed
+                    .iter()
+                    .take(20)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            Ok(format!(
+                "{title}\nRecorded components ({}): {list}\nLast dependency result: {}\nRequests apply at the next launch of this reported prefix.",
+                report.installed.len(),
+                report.last_result
+            ))
+        })();
+        views.summary.setStringValue(&NSString::from_str(
+            &result.unwrap_or_else(|error| format!("Could not read components: {error:#}")),
+        ));
+    }
+
+    fn queue_dependency(&self, reset: bool) {
+        let Some(views) = self.ivars().dependency_views.get() else {
+            return;
+        };
+        let result = (|| -> Result<()> {
+            let title = self.dependency_title()?;
+            let component = if reset {
+                None
+            } else {
+                let index = usize::try_from(views.picker.indexOfSelectedItem())
+                    .context("choose a component")?;
+                Some(
+                    *limen_app::dependency_model::COMPONENTS
+                        .get(index)
+                        .context("choose a component")?,
+                )
+            };
+            let model = limen_app::dependency_model::DependencyModel::for_disk(
+                &self.ivars().disks.default_disk_path(),
+            );
+            let observed = model
+                .report(&title)?
+                .context("launch this title once to report its prefix")?;
+            let alert = objc2_app_kit::NSAlert::new(self.mtm());
+            alert.setMessageText(&NSString::from_str(if reset {
+                "Reset this game's Windows prefix?"
+            } else {
+                "Install this Windows component?"
+            }));
+            alert.setInformativeText(&NSString::from_str(&format!("Title: {title}. Applies at its next launch. {}",
+                component.map_or("The guest keeps the old prefix and saves in a backup; the game starts with a new prefix.".to_owned(),
+                    |verb| format!("Install {verb} from checksum-checked downloads. .NET can replace Wine-Mono; the guest shows internal prerequisites before installation.")))));
+            alert.addButtonWithTitle(&NSString::from_str("Queue Request"));
+            alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+            if alert.runModal() != 1000 {
+                return Ok(());
+            }
+            model.queue(&title, component, &observed.prefix_id)?;
+            views.message.setStringValue(&NSString::from_str("Queued for this title's next launch. The guest logs the result. Refresh Components afterward."));
+            Ok(())
+        })();
+        if let Err(error) = result {
+            views.message.setStringValue(&NSString::from_str(&format!(
+                "Could not queue dependency action: {error:#}"
+            )));
+        }
     }
 
     fn add_label(
@@ -2916,7 +3090,11 @@ impl AppDelegate {
         };
         let x = if matches!(
             title,
-            "Shut Down Guest" | "Check VM status" | "Use App Default"
+            "Shut Down Guest"
+                | "Check VM status"
+                | "Use App Default"
+                | "Components…"
+                | "Cancel Pending Request"
         ) {
             284.0
         } else {
