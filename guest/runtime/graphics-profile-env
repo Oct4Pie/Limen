@@ -164,9 +164,10 @@ asterion_compose_profiles() {
     test -z "${ASTERION_API_D3D10_PROFILE:-}" ||
         d3d10_family=$(asterion_d3d_family "$ASTERION_API_D3D10_PROFILE")
     opengl=${ASTERION_API_OPENGL_PROFILE:-}
+    vulkan=${ASTERION_API_VULKAN_PROFILE:-}
 
     for selected in "$d3d11" "${ASTERION_API_D3D9_PROFILE:-}" \
-        "${ASTERION_API_D3D10_PROFILE:-}" "$d3d12" "$opengl"; do
+        "${ASTERION_API_D3D10_PROFILE:-}" "$d3d12" "$opengl" "$vulkan"; do
         asterion_require_lane "$selected" || return $?
     done
     # ADR 0006 phase 2: one host driver per process, chosen from the APIs
@@ -177,11 +178,16 @@ asterion_compose_profiles() {
         *) d3d12_lane=$(asterion_profile_lane "$d3d12") ;;
     esac
     gl_lane=$(asterion_profile_lane "$opengl")
+    # A Vulkan program follows the Vulkan choice, else the desktop's driver;
+    # it never borrows D3D11's. Its renderer argument outranks an incidental
+    # opengl32 import.
+    vk_lane=$(asterion_profile_lane "$vulkan")
     case "$apis" in
         *" d3d"*" "*) case "$apis" in
             *" d3d12 "*) process_lane=${d3d12_lane:-$d3d_lane} ;;
             *) process_lane=${d3d_lane:-$gl_lane} ;;
         esac ;;
+        *" vulkan "*) process_lane=${vk_lane:-$ASTERION_VULKAN_LANE} ;;
         *" opengl "*) process_lane=${gl_lane:-$d3d_lane} ;;
         *) process_lane=${d3d_lane:-$gl_lane} ;;
     esac
@@ -322,6 +328,11 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         export GALLIUM_DRIVER=llvmpipe
         ASTERION_XORG_CONFIG=/etc/asterion/xorg/software.conf
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
+        ;;
+    venus-moltenvk|venus-kosmickrisp)
+        # A program that declared Vulkan: no translator, only its host driver.
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
+        export VN_LIMEN_HOST_LANE="${ASTERION_GRAPHICS_PROFILE#venus-}"
         ;;
     opengl-virgl)
         export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu

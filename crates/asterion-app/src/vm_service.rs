@@ -1258,6 +1258,41 @@ mod tests {
     }
 
     #[test]
+    fn vulkan_choice_routes_vulkan_programs_without_moving_the_session_driver() {
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let d3d11 = catalogue
+            .stacks
+            .iter()
+            .find(|stack| stack.id == "dxvk-kosmickrisp")
+            .unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.graphics.desktop = asterion_core::DesktopProfile::VirglAngle;
+        preferences.graphics.api_stacks.insert(
+            asterion_core::GraphicsApiFamily::Vulkan,
+            "venus-moltenvk".to_owned(),
+        );
+        preferences.graphics.api_stacks.insert(
+            asterion_core::GraphicsApiFamily::D3d11,
+            "dxvk-kosmickrisp".to_owned(),
+        );
+
+        let lane = asterion_core::resolve_session_host_vulkan_lane(&catalogue, &preferences, d3d11)
+            .unwrap();
+        assert_eq!(lane, "kosmickrisp");
+        let profiles = api_profiles(&catalogue, &preferences, &lane);
+        let profile = |name: &str| {
+            profiles
+                .iter()
+                .find(|(api, _)| *api == name)
+                .and_then(|(_, stack)| stack.map(|stack| stack.graphics_profile.as_str()))
+        };
+        assert_eq!(profile("vulkan"), Some("venus-moltenvk"));
+        assert_eq!(profile("d3d11"), Some("dxvk-kosmickrisp"));
+    }
+
+    #[test]
     fn start_settings_check_reports_an_unselected_desktop() {
         let catalogue =
             GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))

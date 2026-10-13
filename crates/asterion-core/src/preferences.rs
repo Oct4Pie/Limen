@@ -1043,11 +1043,14 @@ pub fn resolve_session_host_vulkan_lane(
             });
         }
     }
+    // A Vulkan choice routes only Vulkan programs; it never moves the
+    // session's driver, which D3D routes and the desktop use.
     for stack in app
         .graphics
         .api_stacks
-        .values()
-        .filter_map(|id| catalogue.stacks.iter().find(|stack| &stack.id == id))
+        .iter()
+        .filter(|(api, _)| **api != GraphicsApiFamily::Vulkan)
+        .filter_map(|(_, id)| catalogue.stacks.iter().find(|stack| &stack.id == id))
         .chain(std::iter::once(launch_stack))
     {
         if stack.transport != "venus" {

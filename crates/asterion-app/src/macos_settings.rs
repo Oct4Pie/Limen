@@ -2281,7 +2281,7 @@ impl AppDelegate {
                 0,
                 asterion_core::GraphicsApiFamily::Vulkan,
                 "Vulkan",
-                "Vulkan programs always use Venus",
+                "Mac driver for Vulkan programs only",
             ),
             (
                 1,

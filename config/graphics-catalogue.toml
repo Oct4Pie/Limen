@@ -847,3 +847,53 @@ helper_bitness = ["x86", "x86-64"]
 installer_bitness = ["x86", "x86-64"]
 minimum_vulkan_api = "1.3"
 backend_features = ["vulkan"]
+
+[[stacks]]
+id = "venus-kosmickrisp"
+label = "Venus / KosmicKrisp"
+description = "Native Vulkan program -> Venus -> KosmicKrisp -> Metal; only Vulkan programs use it (ADR 0006)"
+status = "experimental"
+backend = "venus-kosmickrisp"
+translator = "native-vulkan"
+translator_label = "None (native Vulkan)"
+transport = "venus"
+transport_label = "Venus"
+host_target = "kosmickrisp"
+host_driver = "KosmicKrisp"
+graphics_profile = "venus-kosmickrisp"
+host_vulkan_lane = "kosmickrisp"
+launcher_contract = "proton-graphics-v1"
+options = ["drawable-count", "graphics-debug"]
+
+[stacks.requirements]
+api_families = ["vulkan"]
+main_bitness = ["x86", "x86-64"]
+helper_bitness = ["x86", "x86-64"]
+installer_bitness = ["x86", "x86-64"]
+minimum_vulkan_api = "1.0"
+backend_features = ["vulkan", "virtio-gpu"]
+
+[[stacks]]
+id = "venus-moltenvk"
+label = "Venus / MoltenVK"
+description = "Native Vulkan program -> Venus -> MoltenVK -> Metal; only Vulkan programs use it (ADR 0006)"
+status = "experimental"
+backend = "venus-molten-vk"
+translator = "native-vulkan"
+translator_label = "None (native Vulkan)"
+transport = "venus"
+transport_label = "Venus"
+host_target = "moltenvk"
+host_driver = "MoltenVK"
+graphics_profile = "venus-moltenvk"
+host_vulkan_lane = "moltenvk"
+launcher_contract = "proton-graphics-v1"
+options = ["drawable-count", "graphics-debug"]
+
+[stacks.requirements]
+api_families = ["vulkan"]
+main_bitness = ["x86", "x86-64"]
+helper_bitness = ["x86", "x86-64"]
+installer_bitness = ["x86", "x86-64"]
+minimum_vulkan_api = "1.0"
+backend_features = ["vulkan", "virtio-gpu"]

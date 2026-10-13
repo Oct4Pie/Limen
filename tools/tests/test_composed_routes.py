@@ -108,6 +108,38 @@ class ComposedRouteTests(unittest.TestCase):
                 self.assertEqual(status, 0, err)
                 self.assertIn(f"lane={lane}", out)
 
+    def test_vulkan_program_follows_the_vulkan_choice_only(self):
+        # The desktop runs on KosmicKrisp in compose().
+        cases = [
+            # No Vulkan choice: the desktop's driver, not D3D11's MoltenVK.
+            ({"d3d11": "dxvk-moltenvk"}, "vulkan", "kosmickrisp"),
+            ({"d3d11": "dxvk-kosmickrisp", "vulkan": "venus-moltenvk"}, "vulkan", "moltenvk"),
+            ({"d3d11": "dxmt", "vulkan": "venus-moltenvk"}, "vulkan", "moltenvk"),
+            # A renderer argument outranks an incidental opengl32 import.
+            ({"opengl": "wined3d-zink-kosmickrisp", "vulkan": "venus-moltenvk"},
+             "opengl\nvulkan", "moltenvk"),
+            # A D3D11 program keeps D3D11's driver whatever Vulkan says.
+            ({"d3d11": "dxvk-kosmickrisp", "vulkan": "venus-moltenvk"}, "d3d11", "kosmickrisp"),
+        ]
+        for selected, apis, lane in cases:
+            with self.subTest(selected=selected, apis=apis):
+                status, out, err = compose(apis=apis, **selected)
+                self.assertEqual(status, 0, err)
+                self.assertIn(f"lane={lane}", out)
+
+    def test_declared_vulkan_launch_names_its_host_driver(self):
+        source = ENV_SCRIPT.read_text()
+        env = {"PATH": os.environ["PATH"], "ASTERION_GRAPHICS_PROFILE": "venus-moltenvk"}
+        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as handle:
+            handle.write(source)
+        result = subprocess.run(
+            ["sh", "-c", f'. "{handle.name}" || exit $?; echo "$VN_LIMEN_HOST_LANE $VK_DRIVER_FILES"'],
+            env=env, capture_output=True, text=True)
+        os.unlink(handle.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split()[-2:],
+                         ["moltenvk", "/usr/share/vulkan/icd.d/virtio_icd.json"])
+
 
 if __name__ == "__main__":
     unittest.main()

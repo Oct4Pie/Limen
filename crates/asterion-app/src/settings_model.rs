@@ -287,15 +287,8 @@ impl SettingsModel {
         }
         let choices = self.api_stack_choices(api);
         if choices.is_empty() {
-            // Vulkan programs need no translator: they always use Venus on
-            // their own host driver, so the catalogue has nothing to choose.
-            let none = if api == asterion_core::GraphicsApiFamily::Vulkan {
-                "Venus (built in, nothing to choose)"
-            } else {
-                "No eligible launch path available"
-            };
             return vec![self.preferences.graphics.stack_for_api(api).map_or_else(
-                || none.to_owned(),
+                || "No eligible launch path available".to_owned(),
                 |id| format!("Saved choice unavailable: {id} (retained)"),
             )];
         }
@@ -1084,6 +1077,11 @@ impl SettingsModel {
             .get(index)
             .context("selected graphics stack is no longer in the catalogue")?;
         anyhow::ensure!(
+            !Self::vulkan_only(stack),
+            "{} routes Vulkan programs only; choose it under Vulkan",
+            stack.label
+        );
+        anyhow::ensure!(
             stack.launchable,
             "{}",
             stack
@@ -1145,8 +1143,18 @@ impl SettingsModel {
     ///
     /// Returns an error if the current saved stack cannot resolve.
     pub fn cycle_graphics_stack(&mut self) -> Result<()> {
-        let next = (self.selected_graphics_stack_index()? + 1) % self.catalogue.stacks.len();
+        let count = self.catalogue.stacks.len();
+        let current = self.selected_graphics_stack_index()?;
+        // Vulkan-only routes (Venus to a host driver) aren't game stacks.
+        let next = (1..=count)
+            .map(|step| (current + step) % count)
+            .find(|&index| !Self::vulkan_only(&self.catalogue.stacks[index]))
+            .unwrap_or(current);
         self.select_graphics_stack(next)
+    }
+
+    fn vulkan_only(stack: &asterion_core::GraphicsStack) -> bool {
+        stack.requirements.api_families == [asterion_core::GraphicsApiFamily::Vulkan]
     }
 
     /// Toggle the selected stack's supported Metal drawable depth.
@@ -2056,7 +2064,7 @@ mod tests {
     #[test]
     fn picker_selects_only_catalogue_stacks() {
         let (mut model, _root) = model();
-        assert_eq!(model.graphics_stack_labels().len(), 12);
+        assert_eq!(model.graphics_stack_labels().len(), 14);
         model.select_graphics_stack(4).unwrap();
         assert_eq!(model.selected_graphics_stack().unwrap().id, "dxmt");
         model.select_graphics_stack(7).unwrap();
