@@ -1,0 +1,41 @@
+#!/usr/bin/python3
+"""Run the pinned Proton Steam verbs with routing after its prefix update.
+
+Limen owns this adapter; Valve's source and Steam's compatdata remain intact.
+Session.run retains Steam integration, launch arguments and exit semantics.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import subprocess
+import sys
+
+path = "/opt/limen/proton/proton"
+sys.path.insert(0, os.path.dirname(path))  # Valve ships its own filelock module.
+loader = importlib.machinery.SourceFileLoader("limen_valve_proton", path)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+proton = importlib.util.module_from_spec(spec)
+loader.exec_module(proton)
+verb = sys.argv[1]
+if verb not in ("run", "waitforexitandrun"):
+    raise SystemExit("unsupported routed Steam verb")
+proton.g_proton = proton.Proton(os.path.dirname(path))
+proton.g_proton.cleanup_legacy_dist()
+proton.g_proton.do_steampipe_fixups()
+proton.g_compatdata = proton.CompatData(os.environ["STEAM_COMPAT_DATA_PATH"])
+proton.g_session = proton.Session()
+proton.g_session.init_wine()
+if proton.g_proton.missing_default_prefix():
+    proton.g_proton.make_default_prefix()
+proton.g_session.init_session(True)
+if os.environ.get("LIMEN_COMPOSED_D3D11") == "dxmt" or os.environ.get("LIMEN_GRAPHICS_PROFILE") == "dxmt":
+    subprocess.run(["/bin/sh", "-ec",
+                    ". /usr/local/lib/limen/graphics-profile-env; limen_install_dxmt_prefix"], check=True)
+    proton.g_session.env["WINEDLLOVERRIDES"] = os.environ.get(
+        "LIMEN_COMPOSED_DXMT_OVERRIDES", "d3d11,dxgi=n;nptunix=b") + ";winedbg.exe=d"
+if verb == "waitforexitandrun":
+    proton.g_session.run_proc([proton.g_proton.wineserver_bin, "-w"])
+else:
+    proton.setup_game_dir_drive()
+    proton.setup_steam_dir_drive()
+raise SystemExit(proton.g_session.run())

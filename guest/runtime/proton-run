@@ -7,6 +7,16 @@ if test "$#" -lt 1; then
 fi
 
 proton=/opt/limen/proton
+steam_verb=
+if test "$1" = --steam; then
+    shift
+    steam_verb=${1:?Steam verb required}
+    shift
+    case "$steam_verb" in
+        run|waitforexitandrun) ;;
+        *) exec python3 "$proton/proton" "$steam_verb" "$@" ;;
+    esac
+fi
 program=$1
 shift
 
@@ -131,6 +141,11 @@ case "$heaven_gl:$(basename "$program")" in
 esac
 mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CACHE_HOME"
 
+if test -n "$steam_verb"; then
+    # Steam's verbs update the prefix on every invocation. Install Neptune
+    # after that update, inside the Limen entry point, before starting Wine.
+    exec python3 /usr/local/bin/limen-proton-steam "$steam_verb" "$program" "$@"
+fi
 python3 "$proton/proton" prepareprefix
 limen_install_dxmt_prefix
 cd "$(dirname "$program")"

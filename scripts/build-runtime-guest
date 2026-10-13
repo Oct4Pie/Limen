@@ -626,6 +626,11 @@ write_runtime_manifest() {
     write_component desktop "$control_version" \
         'https://github.com/example/limen' "$project_revision" \
         /usr/local/bin/proton-run \
+        /usr/local/bin/limen-proton-steam \
+        /usr/local/bin/limen-steam-prefix \
+        /opt/limen/steam-compat/proton \
+        /opt/limen/steam-compat/toolmanifest.vdf \
+        /opt/limen/steam-compat/compatibilitytool.vdf \
         /usr/local/bin/limen-desktop-session \
         /usr/local/bin/limen-desktop-setup \
         /usr/local/bin/limen-status \
@@ -745,6 +750,11 @@ install -m 0644 "$project_dir/guest/runtime/picom.conf" \
     "$stage/etc/skel/.config/picom/picom.conf"
 install -m 0755 "$project_dir/guest/runtime/proton-run" \
     "$stage/usr/local/bin/proton-run"
+install -m 0755 "$project_dir/guest/runtime/limen-proton-steam" "$stage/usr/local/bin/limen-proton-steam"
+install -m 0755 "$project_dir/guest/runtime/limen-steam-prefix" "$stage/usr/local/bin/limen-steam-prefix"
+install -d "$stage/opt/limen/steam-compat"
+install -m 0755 "$project_dir/guest/runtime/steam-compat/proton" "$stage/opt/limen/steam-compat/proton"
+install -m 0644 "$project_dir/guest/runtime/steam-compat/toolmanifest.vdf" "$project_dir/guest/runtime/steam-compat/compatibilitytool.vdf" "$stage/opt/limen/steam-compat/"
 install -m 0755 "$project_dir/guest/runtime/proton-loader-watch" \
     "$stage/usr/local/bin/proton-loader-watch"
 install -m 0755 "$project_dir/guest/runtime/limen-desktop-session" \
@@ -1005,6 +1015,11 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     shasum -a 256 \
         "$project_dir/guest/runtime/graphics-profile-env" \
         "$project_dir/guest/runtime/proton-run" \
+        "$project_dir/guest/runtime/limen-proton-steam" \
+        "$project_dir/guest/runtime/limen-steam-prefix" \
+        "$project_dir/guest/runtime/steam-compat/proton" \
+        "$project_dir/guest/runtime/steam-compat/toolmanifest.vdf" \
+        "$project_dir/guest/runtime/steam-compat/compatibilitytool.vdf" \
         "$project_dir/guest/runtime/limen-open-exe" \
         "$project_dir/guest/runtime/limen-pe-apis" \
         "$project_dir/guest/runtime/limen-grow-root" \

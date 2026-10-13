@@ -38,6 +38,12 @@ user_home=${HOME:-/home/limen}
 user_data_root=${XDG_DATA_HOME:-"$user_home/.local/share"}/limen
 user_cache_root=${XDG_CACHE_HOME:-"$user_home/.cache"}/limen
 prefix="$user_data_root/proton-prefixes/$slug-$prefix_key"
+steam_prefix=$(python3 -I /usr/local/bin/limen-steam-prefix "$target")
+if test -n "$steam_prefix"; then
+    SteamAppId=$(printf '%s\n' "$steam_prefix" | head -n 1)
+    prefix=$(printf '%s\n' "$steam_prefix" | tail -n 1)
+    export SteamAppId
+fi
 
 # Limen.app points this at its log share (/mnt/mac/Shared/LimenLogs) so the
 # logs land on the Mac as they are written.
@@ -63,6 +69,7 @@ fi
     echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') ==="
     echo "program: $target"
     echo "prefix:  $prefix"
+    test -z "$steam_prefix" || echo "LIMEN_STEAM_PREFIX_REUSED:appid=$SteamAppId"
     test -z "$proton_log" || echo "proton log: $proton_log"
     echo
 } >>"$log"
