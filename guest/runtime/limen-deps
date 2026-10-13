@@ -1,0 +1,286 @@
+#!/usr/bin/python3
+"""Visible, prefix-local dependency selection and installation.
+
+Suggestions aren't proof of a missing implementation. Builtin modules count as
+supplied; title recipes and concrete failure messages can request native ones.
+No recipe Python is executed. No vendor installer is part of the payload.
+"""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import struct
+import subprocess
+import sys
+import time
+
+HELPERS = Path(__file__).resolve().parent
+PAYLOAD = Path('/opt/limen/dependencies')
+PROTON = Path('/opt/limen/proton')
+CACHE = Path('/mnt/mac/Shared/LimenDependencies')
+
+
+def dll_verb(name):
+    name = name.lower()
+    match = re.fullmatch(r'd3dx9_(\d+)\.dll', name)
+    if match and 24 <= int(match[1]) <= 43:
+        return 'd3dx9_' + match[1]
+    if name in ('d3dcompiler_43.dll', 'd3dcompiler_47.dll'):
+        return name[:-4]
+    if name in ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'concrt140.dll'):
+        return 'vcrun2022'
+    match = re.fullmatch(r'msv(?:cr|cp)(80|90|100|110|120)\.dll', name)
+    if match:
+        return {'80': 'vcrun2005', '90': 'vcrun2008', '100': 'vcrun2010',
+                '110': 'vcrun2012', '120': 'vcrun2013'}[match[1]]
+    if re.fullmatch(r'physx(?:loader|loader64)\.dll', name):
+        return 'physx'
+    if name == 'openal32.dll':
+        return 'openal'
+    return None
+
+
+def classify(text):
+    proposals, unknown = {}, set()
+    for name in re.findall(r'import_dll.*?Library\s+([\w.-]+\.dll).*?not found', text, re.I):
+        verb = dll_verb(name)
+        if verb:
+            proposals[verb] = 'Proton reported missing ' + name
+        else:
+            unknown.add('Missing ' + name + ': no reviewed installer mapping')
+    for line in text.splitlines():
+        lower = line.lower()
+        if 'mscoree' in lower and any(word in lower for word in ('failed', 'not found', 'not installed')):
+            if 'v4.' in lower or '4.8' in lower:
+                proposals['dotnet48'] = 'CLR 4 startup failed: ' + line[-500:]
+            else:
+                unknown.add('CLR startup failed; .NET version needs a title recipe')
+        if 'microsoft.xna.framework' in lower and any(word in lower for word in ('could not load', 'not found')):
+            if '4.0' in lower:
+                proposals['xna40'] = 'XNA Framework 4 assembly failed to load'
+            else:
+                unknown.add('XNA assembly missing; version is not XNA 4')
+        if any(word in lower for word in ('codec', 'mfplat', 'quartz')) and any(word in lower for word in ('not found', 'not installed', 'failed')):
+            unknown.add('Media/codec failure: no reviewed installer mapping')
+    return proposals, sorted(unknown)
+
+
+def names(directory):
+    try:
+        return {path.name.lower() for path in directory.iterdir() if path.is_file()}
+    except OSError:
+        return set()
+
+
+def scan(program, prefix, proton=PROTON):
+    imports = runpy.run_path(str(HELPERS / 'limen-pe-apis'))['imports']
+    root = program.resolve().parent
+    proposals, missing, errors = {}, [], []
+    # Check each module's bitness. A DLL in another plugin directory isn't
+    # necessarily on the loader search path and must not mask a missing import.
+    system = {}
+    for namespace, abi in (('system32', 'aarch64-windows'), ('syswow64', 'i386-windows')):
+        system[namespace] = names(prefix / 'pfx/drive_c/windows' / namespace)
+        system[namespace] |= names(proton / 'files/lib/wine' / abi)
+    for directory, subdirs, files in os.walk(root, followlinks=False):
+        subdirs[:] = [name for name in subdirs if not (Path(directory) / name).is_symlink()]
+        local = names(Path(directory)) | names(root)
+        for filename in sorted(files):
+            path = Path(directory) / filename
+            if path.is_symlink() or path.suffix.lower() not in ('.exe', '.dll'):
+                continue
+            try:
+                with path.open('rb') as source:
+                    header = source.read(64)
+                    if header[:2] != b'MZ':
+                        continue
+                    source.seek(struct.unpack_from('<I', header, 60)[0] + 4)
+                    machine = struct.unpack('<H', source.read(2))[0]
+                if machine not in (0x14c, 0x8664, 0xaa64, 0xa641):
+                    errors.append(str(path.relative_to(root)) + ': unsupported PE machine')
+                    continue
+                supplied = local | system['syswow64' if machine == 0x14c else 'system32']
+                for dll in sorted(imports(path)):
+                    if dll in supplied or dll.startswith(('api-ms-', 'ext-ms-')):
+                        continue
+                    reason = str(path.relative_to(root)) + ' imports ' + dll + '; not supplied in its namespace'
+                    missing.append(reason)
+                    if dll_verb(dll):
+                        proposals[dll_verb(dll)] = reason
+            except (OSError, ValueError, struct.error, IndexError) as error:
+                errors.append(str(path.relative_to(root)) + ': ' + str(error))
+    return proposals, missing, errors
+
+
+def installed(prefix):
+    try:
+        return set((prefix / 'pfx/winetricks.log').read_text().splitlines())
+    except OSError:
+        return set()
+
+
+def selection(prefix, program, log=None, appid=None):
+    table = json.loads((PAYLOAD / 'dependency-table.json').read_text())
+    proposals, missing, errors = scan(program, prefix)
+    entry = table['steam'].get(str(appid), {}) if appid else table['direct'].get(program.name.lower(), {})
+    for verb in entry.get('verbs', []):
+        proposals[verb] = 'Pinned title recipe ' + str(appid or program.name) + ' (' + table['revision'] + ')'
+    unknown = []
+    if log and log.is_file():
+        # Keep the tail: large Wine logs must not allocate gigabytes on launch.
+        with log.open('rb') as source:
+            source.seek(max(0, log.stat().st_size - 4 * 1024 * 1024))
+            failures, unknown = classify(source.read().decode(errors='replace'))
+        proposals.update(failures)
+    done = installed(prefix)
+    return {'prefix': str(prefix), 'program': str(program), 'appid': appid,
+            'proposals': {verb: reason for verb, reason in sorted(proposals.items()) if verb not in done},
+            'installed': sorted(done), 'missing': missing, 'scan_errors': errors,
+            'unmapped': unknown, 'recipe_skipped': entry.get('skipped', [])}
+
+
+def record(prefix, event, **fields):
+    prefix.mkdir(parents=True, exist_ok=True)
+    row = {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+           'event': event, **fields}
+    line = json.dumps(row, sort_keys=True)
+    print('LIMEN_DEPS:' + line, flush=True)
+    with (prefix / 'limen-dependencies.jsonl').open('a') as output:
+        output.write(line + '\n')
+
+
+def confirm(message):
+    # GTK is already shipped. Headless launches never consent on behalf of a
+    # user. The CLI has explicit --yes for unattended disposable-prefix checks.
+    if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+        return False
+    try:
+        import gi
+        gi.require_version('Gtk', '3.0')
+        from gi.repository import Gtk
+        if not Gtk.init_check()[0]:
+            return False
+        dialog = Gtk.MessageDialog(text='Limen — Windows dependencies',
+                                   secondary_text=message, message_type=Gtk.MessageType.QUESTION)
+        dialog.add_button('Continue without installing', Gtk.ResponseType.CANCEL)
+        dialog.add_button('Install', Gtk.ResponseType.OK)
+        answer = dialog.run() == Gtk.ResponseType.OK
+        dialog.destroy()
+        return answer
+    except (ImportError, ValueError):
+        return False
+
+
+def prefix_busy(prefix):
+    for process in Path('/proc').glob('[0-9]*'):
+        try:
+            exe = (process / 'exe').resolve().name.lower()
+            if not any(word in exe for word in ('wine', 'fex')):
+                continue
+            environment = (process / 'environ').read_bytes().split(b'\0')
+            if any(value in environment for value in (
+                    ('WINEPREFIX=' + str(prefix / 'pfx')).encode(),
+                    ('STEAM_COMPAT_DATA_PATH=' + str(prefix)).encode())):
+                return True
+        except (OSError, RuntimeError):
+            continue
+    return False
+
+
+def install(prefix, verbs, yes=False):
+    table = json.loads((PAYLOAD / 'dependency-table.json').read_text())
+    if not verbs or any(verb not in table['supported'] for verb in verbs):
+        raise ValueError('unsupported dependency verb; no graphics/settings verbs accepted')
+    record(prefix, 'requested', verbs=verbs)
+    warning = 'Install into ' + str(prefix) + ':\n' + ', '.join(verbs) + '\n\nDownloads are checksum-checked. Installers change this prefix. .NET can replace Wine-Mono. Individual removal is not supported; keep a prefix backup.'
+    if not yes and not confirm(warning):
+        record(prefix, 'declined', verbs=verbs)
+        return False
+    if not CACHE.is_dir():
+        raise ValueError('Mac dependency share is unavailable: ' + str(CACHE))
+    # Shared lock prevents multiple guests/processes downloading the same file.
+    with (prefix / 'limen-dependencies.lock').open('a') as lock, (CACHE / '.lock').open('a') as cache_lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.flock(cache_lock, fcntl.LOCK_EX)
+        if prefix_busy(prefix):
+            raise ValueError('this prefix still has Wine/FEX processes; close them before installing')
+        env = os.environ.copy()
+        env.update(STEAM_COMPAT_DATA_PATH=str(prefix), WINEPREFIX=str(prefix / 'pfx'),
+                   PROTON_USE_ARM64='1', FEX_DISKCACHE='0', PROTON_LOG='0', WINEDEBUG='-all',
+                   STEAM_COMPAT_CLIENT_INSTALL_PATH=env.get('STEAM_COMPAT_CLIENT_INSTALL_PATH', '/opt/limen/steam-stub'))
+        subprocess.run(['python3', str(PROTON / 'proton'), 'prepareprefix'], env=env, check=True)
+        wrapper = str(HELPERS / 'limen-deps-wine')
+        env.update(WINE=wrapper, WINE64=wrapper, WINESERVER=str(HELPERS / 'limen-deps-wineserver'),
+                   WINE_BIN=str(PROTON / 'files/bin-arm64/wine'),
+                   WINESERVER_BIN=str(PROTON / 'files/bin-arm64/wineserver'),
+                   W_CACHE=str(CACHE), WINETRICKS_NO_ARCHIVE_ORG='1',
+                   WINETRICKS_DOWNLOADER='curl', WINETRICKS_STATS_REPORT='0',
+                   WINETRICKS_POST='/opt/limen/dependencies/no-user-hooks',
+                   WINETRICKS_LATEST_VERSION_CHECK='disabled')
+        env['PATH'] = str(PAYLOAD / 'native') + ':' + env.get('PATH', '/usr/bin:/bin')
+        env['LD_LIBRARY_PATH'] = str(PAYLOAD / 'native') + ':' + env.get('LD_LIBRARY_PATH', '')
+        # Do not inherit a force switch or user hook that bypasses the pin.
+        for key in ('WINETRICKS_FORCE', 'WINETRICKS_DIR', 'WINEARCH'):
+            env.pop(key, None)
+        log = prefix / ('limen-deps-' + str(time.time_ns()) + '.log')
+        with log.open('w') as output:
+            status = subprocess.call([str(PAYLOAD / 'winetricks'), '--unattended', *verbs], env=env,
+                                     stdout=output, stderr=subprocess.STDOUT)
+        record(prefix, 'result', verbs=verbs, status=status, log=str(log), installed=sorted(installed(prefix)))
+        if status:
+            print(log.read_text(errors='replace')[-10000:], file=sys.stderr)
+            raise ValueError('installer failed; see ' + str(log))
+        return True
+
+
+def offer(prefix, program, log=None, appid=None):
+    plan = selection(prefix, program, log, appid)
+    record(prefix, 'selection', **{key: value for key, value in plan.items() if key != 'prefix'})
+    if not plan['proposals']:
+        return False
+    message = '\n'.join(verb + ': ' + reason for verb, reason in plan['proposals'].items())
+    message += '\n\nPrefix: ' + str(prefix) + '\nInstall and ' + ('relaunch once?' if log else 'continue launch?')
+    message += '\nInstallers change this prefix; .NET can replace Wine-Mono. Keep a backup. No individual uninstall.'
+    if not confirm(message):
+        record(prefix, 'declined', proposals=plan['proposals'])
+        return False
+    return install(prefix, list(plan['proposals']), yes=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('prefix', type=Path, help='Proton compatdata directory (containing pfx)')
+    parser.add_argument('verbs', nargs='*')
+    parser.add_argument('--yes', action='store_true', help='explicit consent for unattended installation')
+    parser.add_argument('--program', type=Path)
+    parser.add_argument('--log', type=Path)
+    parser.add_argument('--appid')
+    parser.add_argument('--scan', action='store_true')
+    parser.add_argument('--offer', action='store_true')
+    parser.add_argument('--list', action='store_true')
+    args = parser.parse_args()
+    prefix = args.prefix.resolve()
+    try:
+        if args.list:
+            print(json.dumps(sorted(installed(prefix))))
+        elif args.scan or args.offer:
+            if not args.program:
+                parser.error('--program is required')
+            if args.scan:
+                print(json.dumps(selection(prefix, args.program, args.log, args.appid), indent=2))
+            elif offer(prefix, args.program, args.log, args.appid):
+                return 10  # caller may relaunch once; never a recursive retry
+        else:
+            install(prefix, args.verbs, args.yes)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        record(prefix, 'error', reason=str(error))
+        print(str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

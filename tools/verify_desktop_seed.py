@@ -34,6 +34,9 @@ ASSETS = {
     "limen-steam": "/usr/local/bin/limen-steam",
     "limen-steam-policy": "/usr/local/bin/limen-steam-policy",
     "limen-open-exe": "/usr/local/bin/limen-open-exe",
+    "limen-deps": "/usr/local/bin/limen-deps",
+    "limen-deps-wine": "/usr/local/bin/limen-deps-wine",
+    "limen-pe-apis": "/usr/local/bin/limen-pe-apis",
     "tint2rc": "/etc/xdg/tint2/limen.tint2rc",
     "asound.conf": "/etc/asound.conf",
     "openbox-menu.xml": "/etc/xdg/openbox/limen-menu.xml",
@@ -50,6 +53,14 @@ ASSETS = {
 # desktop/Steam closure that has previously caused a packaged app to look
 # healthy while failing only after the native Steam updater completed.
 REQUIRED_PATHS = (
+    "/usr/bin/cabextract",
+    "/usr/bin/unzip",
+    "/opt/limen/dependencies/winetricks",
+    "/opt/limen/dependencies/dependency-table.json",
+    "/opt/limen/dependencies/native/cabextract",
+    "/opt/limen/dependencies/native/libmspack.so.0",
+    "/opt/limen/steam-compat/limen-deps",
+    "/opt/limen/steam-compat/limen-deps-wineserver",
     "/home/limen",
     "/usr/bin/amixer",
     "/usr/bin/aplay",

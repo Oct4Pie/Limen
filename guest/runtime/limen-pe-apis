@@ -31,15 +31,19 @@ def imports(path):
     optional_size = struct.unpack_from("<H", data, pe + 20)[0]
     optional = pe + 24
     magic = struct.unpack_from("<H", data, optional)[0]
+    if magic not in (0x10B, 0x20B):
+        return set()
     directories = optional + (96 if magic == 0x10B else 112)
     import_rva = struct.unpack_from("<I", data, directories + 8)[0]
+    directory_count = struct.unpack_from("<I", data, directories - 4)[0]
+    delay_rva = struct.unpack_from("<I", data, directories + 13 * 8)[0] if directory_count > 13 else 0
     table = optional + optional_size
     spans = [struct.unpack_from("<IIII", data, table + 40 * i + 8)
              for i in range(sections)]
 
     def offset(rva):
         for size, address, raw_size, raw in spans:
-            if address <= rva < address + max(size, raw_size):
+            if address <= rva < address + raw_size:
                 return raw + rva - address
         return None
 
@@ -53,6 +57,19 @@ def imports(path):
         if name_at is not None:
             names.add(data[name_at:data.index(b"\0", name_at)].decode("ascii", "replace").lower())
         entry += 20
+    entry = offset(delay_rva) if delay_rva else None
+    while entry is not None and entry + 32 <= len(data):
+        attributes, name_rva = struct.unpack_from("<II", data, entry)
+        if name_rva == 0:
+            break
+        if not attributes & 1:
+            image_base = struct.unpack_from("<I" if magic == 0x10B else "<Q", data,
+                                            optional + (28 if magic == 0x10B else 24))[0]
+            name_rva -= image_base
+        name_at = offset(name_rva)
+        if name_at is not None:
+            names.add(data[name_at:data.index(b"\0", name_at)].decode("ascii", "replace").lower())
+        entry += 32
     return names
 
 
