@@ -111,6 +111,20 @@ pub struct VmPreferences {
     /// left no trace.
     #[serde(default)]
     pub game_logs: GameLogs,
+    /// Size of the Linux disk in GiB. Limen only grows it, while the VM is
+    /// off; the file is sparse, so unused space costs nothing on the Mac.
+    #[serde(default = "default_disk_gib")]
+    pub disk_gib: u32,
+}
+
+/// Disks are created at 32 GiB; a fresh preference asks for room for games.
+pub const DEFAULT_DISK_GIB: u32 = 128;
+/// The smallest disk: the size every runtime image is built at.
+pub const MIN_DISK_GIB: u32 = 32;
+const MAX_DISK_GIB: u32 = 4096;
+
+const fn default_disk_gib() -> u32 {
+    DEFAULT_DISK_GIB
 }
 
 /// How much Proton logs for programs started inside Linux.
@@ -137,6 +151,7 @@ impl Default for VmPreferences {
             fex_cache_policy: FexCachePolicy::Disabled,
             shared_folders: Vec::new(),
             game_logs: GameLogs::Verbose,
+            disk_gib: DEFAULT_DISK_GIB,
         }
     }
 }
@@ -387,6 +402,9 @@ impl VmPreferences {
         }
         if self.memory_mib < 1024 {
             return Err(PreferencesError::InvalidMemory(self.memory_mib));
+        }
+        if !(MIN_DISK_GIB..=MAX_DISK_GIB).contains(&self.disk_gib) {
+            return Err(PreferencesError::InvalidDiskSize(self.disk_gib));
         }
         SharedFolder::validate_all(&self.shared_folders)
     }
@@ -959,6 +977,8 @@ pub enum PreferencesError {
     InvalidCpuCount(u8),
     #[error("guest memory {0} MiB is below the supported 1024 MiB minimum")]
     InvalidMemory(u32),
+    #[error("Linux disk size {0} GiB is outside the supported 32..=4096 GiB range")]
+    InvalidDiskSize(u32),
     #[error(
         "shared folder name {0:?} must be 1-36 letters, digits, '-', '_' or '.', not starting with '.'"
     )]
@@ -1263,6 +1283,28 @@ mod tests {
         }];
         let source = toml::to_string_pretty(&app).unwrap();
         assert_eq!(AppPreferences::from_toml(&source).unwrap(), app);
+    }
+
+    #[test]
+    fn disk_size_defaults_for_old_files_and_rejects_out_of_range_values() {
+        let mut app = AppPreferences::default();
+        let source = toml::to_string_pretty(&app)
+            .unwrap()
+            .replace("disk_gib = 128\n", "");
+        assert!(!source.contains("disk_gib"));
+        assert_eq!(
+            AppPreferences::from_toml(&source).unwrap().vm.disk_gib,
+            DEFAULT_DISK_GIB
+        );
+        for bad in [0, 16, 31, 4097] {
+            app.vm.disk_gib = bad;
+            assert!(
+                matches!(app.validate(), Err(PreferencesError::InvalidDiskSize(size)) if size == bad),
+                "{bad}"
+            );
+        }
+        app.vm.disk_gib = MIN_DISK_GIB;
+        app.validate().unwrap();
     }
 
     #[test]

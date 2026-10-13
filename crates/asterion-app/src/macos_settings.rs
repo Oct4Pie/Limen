@@ -141,6 +141,7 @@ struct PreferencePickers {
     resize_policy: Retained<NSPopUpButton>,
     refresh_target: Retained<NSPopUpButton>,
     vm_resources: Retained<NSPopUpButton>,
+    disk_size: Retained<NSPopUpButton>,
     networking: Retained<NSPopUpButton>,
     audio: Retained<NSPopUpButton>,
     input: Retained<NSPopUpButton>,
@@ -731,6 +732,11 @@ define_class!(
         #[unsafe(method(selectVmResources:))]
         fn select_vm_resources(&self, _sender: &AnyObject) {
             self.change_selected(|views| &views.preferences.vm_resources, SettingsModel::select_vm_resources);
+        }
+
+        #[unsafe(method(selectDiskSize:))]
+        fn select_disk_size(&self, _sender: &AnyObject) {
+            self.change_selected(|views| &views.preferences.disk_size, SettingsModel::select_disk_size);
         }
 
         #[unsafe(method(selectNetworking:))]
@@ -2138,8 +2144,8 @@ impl AppDelegate {
             NSSize::new(640.0, content.bounds().size.height - 44.0),
         );
 
-        let general = SettingsForm::new(mtm, frame, 456.0, "General", "Hardware and sharing");
-        let group = general.group(5);
+        let general = SettingsForm::new(mtm, frame, 520.0, "General", "Hardware and sharing");
+        let group = general.group(6);
         let vm_resources = self.bind_settings_choice(
             &general.choice(
                 &group,
@@ -2193,6 +2199,16 @@ impl AppDelegate {
                 &SettingsModel::clipboard_labels(),
             ),
             sel!(selectClipboard:),
+        );
+        let disk_size = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                5,
+                "Linux disk size",
+                "Grows at next start, never shrinks · uses Mac space only as filled",
+                &SettingsModel::disk_size_labels(),
+            ),
+            sel!(selectDiskSize:),
         );
         let display_form = SettingsForm::new(mtm, frame, 456.0, "Display", "Screen and window");
         let group = display_form.group(4);
@@ -2475,6 +2491,7 @@ impl AppDelegate {
             resize_policy,
             refresh_target,
             vm_resources,
+            disk_size,
             networking,
             audio,
             input,
@@ -2651,6 +2668,7 @@ impl AppDelegate {
             ("resize", &views.resize_policy),
             ("refresh", &views.refresh_target),
             ("resources", &views.vm_resources),
+            ("disk", &views.disk_size),
             ("network", &views.networking),
             ("audio", &views.audio),
             ("input", &views.input),
@@ -3030,6 +3048,10 @@ impl AppDelegate {
                     Self::select_picker(
                         &views.preferences.vm_resources,
                         model.selected_vm_resource_index(),
+                    );
+                    Self::select_picker(
+                        &views.preferences.disk_size,
+                        model.selected_disk_size_index(),
                     );
                     Self::select_picker(
                         &views.preferences.networking,

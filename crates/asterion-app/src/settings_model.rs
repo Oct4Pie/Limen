@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 const DISPLAY_PRESETS: &[(u16, u16)] = &[(1280, 720), (1920, 1080), (2560, 1440)];
 const REFRESH_PRESETS: &[u16] = &[60, 120, 144];
+/// Linux disk sizes in GiB. The disk only grows; 32 is the size it's built at.
+const DISK_SIZE_PRESETS: [u32; 6] = [32, 64, 128, 256, 512, 1024];
+
 const VM_RESOURCE_PRESETS: &[(u8, u32)] = &[(2, 4096), (4, 8192), (8, 16_384)];
 
 /// A catalogue option in the form the native Settings view needs to render it.
@@ -210,7 +213,7 @@ impl SettingsModel {
             "desktop": Self::desktop_labels(), "api_rows": api_rows, "options": options,
             "resolution": Self::resolution_labels(), "retina": Self::retina_scale_labels(),
             "fullscreen": Self::fullscreen_labels(), "resize": Self::resize_policy_labels(),
-            "refresh_target": Self::refresh_target_labels(), "vm_resources": Self::vm_resource_labels(),
+            "refresh_target": Self::refresh_target_labels(), "vm_resources": Self::vm_resource_labels(), "disk_size": Self::disk_size_labels(),
             "network_audio_input": Self::enabled_labels(), "clipboard": Self::clipboard_labels(),
             "fex_cache": Self::fex_cache_policy_labels(), "game_logs": Self::game_log_labels(),
             "sharing": {"access": Self::shared_folder_access_labels(), "maximum_folders": 8},
@@ -576,6 +579,20 @@ impl SettingsModel {
     }
 
     #[must_use]
+    pub fn disk_size_labels() -> Vec<String> {
+        DISK_SIZE_PRESETS
+            .iter()
+            .map(|gib| {
+                if *gib >= 1024 {
+                    format!("{} TB", gib / 1024)
+                } else {
+                    format!("{gib} GB")
+                }
+            })
+            .collect()
+    }
+
+    #[must_use]
     pub fn enabled_labels() -> [&'static str; 2] {
         ["Off", "On"]
     }
@@ -644,6 +661,15 @@ impl SettingsModel {
                 *candidate == (self.preferences.vm.cpus, self.preferences.vm.memory_mib)
             })
             .unwrap_or(1)
+    }
+
+    #[must_use]
+    pub fn selected_disk_size_index(&self) -> usize {
+        // A size saved outside the presets shows the largest preset below it.
+        DISK_SIZE_PRESETS
+            .iter()
+            .rposition(|gib| *gib <= self.preferences.vm.disk_gib)
+            .unwrap_or(0)
     }
 
     #[must_use]
@@ -789,6 +815,19 @@ impl SettingsModel {
             .get(index)
             .context("selected VM resource preset is no longer available")?;
         (self.preferences.vm.cpus, self.preferences.vm.memory_mib) = (cpus, memory_mib);
+        Ok(())
+    }
+
+    /// Choose the Linux disk size. It takes effect at the next VM start and
+    /// never shrinks an existing disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_disk_size(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.disk_gib = *DISK_SIZE_PRESETS
+            .get(index)
+            .context("selected disk size is no longer available")?;
         Ok(())
     }
 
@@ -1326,7 +1365,7 @@ impl SettingsModel {
         self.prerelease.as_ref()?["sharing_disabled_reason"].as_str()
     }
 
-    fn selected_picker_indices(&self) -> [(&str, usize); 13] {
+    fn selected_picker_indices(&self) -> [(&str, usize); 14] {
         [
             ("desktop", self.selected_desktop_index()),
             ("resolution", self.selected_resolution_index()),
@@ -1335,6 +1374,7 @@ impl SettingsModel {
             ("resize", self.selected_resize_policy_index()),
             ("refresh", self.selected_refresh_target_index()),
             ("resources", self.selected_vm_resource_index()),
+            ("disk", self.selected_disk_size_index()),
             ("network", self.selected_networking_index()),
             ("audio", self.selected_audio_index()),
             ("input", self.selected_input_index()),
@@ -1730,12 +1770,16 @@ mod tests {
                 SettingsModel::select_fex_cache_policy,
             ),
             (
+                SettingsModel::disk_size_labels().len(),
+                SettingsModel::select_disk_size,
+            ),
+            (
                 SettingsModel::game_log_labels().len(),
                 SettingsModel::select_game_logs,
             ),
         ];
         let count = fields.iter().map(|(count, _)| count).product::<usize>();
-        assert_eq!(count, 27_648);
+        assert_eq!(count, 165_888);
         for desktop in 1..=3 {
             let (mut model, _) = model();
             model.switch_desktop_profile(desktop).unwrap();

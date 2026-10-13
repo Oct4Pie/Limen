@@ -92,6 +92,10 @@ mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777,size=512m tmpfs /dev/shm
 # UI/backend transport and other desktop applications.
 ip link set dev lo up
 hostname limen
+# Limen enlarges the disk file only while the VM is off (Settings > Disk
+# size); grow the mounted root to match. A failure keeps the old size.
+test ! -b /dev/vda || python3 -I /usr/local/bin/asterion-grow-root \
+    /dev/vda /sys/block/vda/size / || true
 
 # All exit paths share the same bounded, ordinary read-only transition.
 remount_runtime_readonly() {

@@ -589,8 +589,104 @@ pub(crate) fn clone_or_copy(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What [`grow_disk`] did to the Linux disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskGrowth {
+    Unchanged { bytes: u64 },
+    Grown { from: u64, to: u64 },
+}
+
+/// Grow the Linux disk file to `gib` GiB, never shrinking it. The guest
+/// grows its filesystem to match at boot (`asterion-grow-root`).
+///
+/// Call only while holding the disk's writable lease and before the VM
+/// starts. The new space is a sparse hole, so it costs nothing until Linux
+/// writes to it; the Mac must still have room for the whole disk, so a full
+/// guest can't fill the Mac's own disk.
+///
+/// # Errors
+/// Fails without changing the file when the Mac lacks the space, or when
+/// the file can't be resized.
+pub fn grow_disk(path: &Path, gib: u32) -> Result<DiskGrowth> {
+    use std::os::unix::fs::MetadataExt;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let target = u64::from(gib) * GIB;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .with_context(|| format!("could not open the Linux disk {}", path.display()))?;
+    let metadata = file.metadata()?;
+    let current = metadata.len();
+    if target <= current {
+        return Ok(DiskGrowth::Unchanged { bytes: current });
+    }
+    let allocated = metadata.blocks().saturating_mul(512);
+    require_available_bytes(
+        path,
+        target.saturating_sub(allocated) + MACHINE_MARGIN_BYTES,
+        &format!("grow the Linux disk to {gib} GB"),
+    )?;
+    file.set_len(target)
+        .with_context(|| format!("could not grow the Linux disk to {gib} GB"))?;
+    file.sync_all()?;
+    Ok(DiskGrowth::Grown {
+        from: current,
+        to: target,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn disk_grows_sparsely_and_never_shrinks() {
+        use std::os::unix::fs::MetadataExt;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("runtime.ext4");
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(32 * 1024 * 1024 * 1024).unwrap();
+        drop(file);
+
+        assert_eq!(
+            grow_disk(&path, 32).unwrap(),
+            DiskGrowth::Unchanged {
+                bytes: 32 * 1024 * 1024 * 1024
+            }
+        );
+        assert_eq!(
+            grow_disk(&path, 64).unwrap(),
+            DiskGrowth::Grown {
+                from: 32 * 1024 * 1024 * 1024,
+                to: 64 * 1024 * 1024 * 1024
+            }
+        );
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.len(), 64 * 1024 * 1024 * 1024);
+        // Sparse: growing allocated nothing.
+        assert!(metadata.blocks() * 512 < 1024 * 1024);
+        assert_eq!(
+            grow_disk(&path, 48).unwrap(),
+            DiskGrowth::Unchanged {
+                bytes: 64 * 1024 * 1024 * 1024
+            }
+        );
+    }
+
+    #[test]
+    fn disk_growth_refuses_more_than_the_mac_could_hold() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("runtime.ext4");
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(1024 * 1024)
+            .unwrap();
+        let error = grow_disk(&path, 4096 * 1024).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("grow the Linux disk"),
+            "{error:#}"
+        );
+        assert_eq!(fs::metadata(&path).unwrap().len(), 1024 * 1024);
+    }
+
     use super::*;
     use std::io::{Seek, SeekFrom, Write};
     use tempfile::tempdir;

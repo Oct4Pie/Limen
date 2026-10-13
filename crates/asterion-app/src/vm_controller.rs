@@ -448,6 +448,21 @@ impl VmController {
                 anyhow::Error::from(error).context("could not write the shared-folder list");
             return Err(self.fail(FailureStage::Disk, &error));
         }
+        // Settings > Disk size takes effect here, under the writable lease
+        // and before the VM opens the disk; Linux grows its filesystem at boot.
+        match crate::disk_store::grow_disk(&disk_path, preferences.vm.disk_gib) {
+            Ok(crate::disk_store::DiskGrowth::Grown { from, to }) => {
+                if let Some(log) = &self.session_log {
+                    log.line(
+                        "disk",
+                        &format!("grew the Linux disk from {from} to {to} bytes"),
+                    )?;
+                }
+            }
+            Ok(crate::disk_store::DiskGrowth::Unchanged { .. }) => {}
+            // Not enough room on the Mac is fixed in Settings, not by recovery.
+            Err(error) => return Err(self.fail(FailureStage::Settings, &error)),
+        }
         if let Some((session, configuration, _)) = presentation {
             if session.is_empty() || configuration.is_empty() {
                 let error = anyhow::anyhow!("embedded presentation launch metadata is empty");
