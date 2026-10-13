@@ -4,6 +4,7 @@ from pathlib import Path
 import runpy
 import struct
 import tempfile
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -36,6 +37,17 @@ def pe(dlls, machine=0x8664, delay=False):
 
 
 class DependenciesTests(unittest.TestCase):
+    def test_hardened_checksum_cannot_be_forced_or_accepted(self):
+        script = payload.harden((ROOT / 'vendor/windows-dependencies/winetricks').read_text())
+        function = script[script.index('w_verify_sha256sum()'):script.index('# verify any kind')]
+        harness = ('w_die() { echo "$*"; exit 19; }\n'
+                   'w_get_sha256sum() { _W_gotsha256sum=bad; }\n'
+                   'w_askpermission() { exit 0; }\n' + function +
+                   '\nWINETRICKS_FORCE=1\nw_verify_sha256sum expected cached.exe\n')
+        result = subprocess.run(['/bin/sh'], input=harness, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 19)
+        self.assertIn('LIMEN_DEPS_CHECKSUM_REJECTED', result.stdout)
+
     def test_classifier_requires_actual_failures_and_versions(self):
         classify = deps['classify']
         verbs, unknown = classify('err:module:import_dll Library VCRUNTIME140_1.dll (which is needed by x) not found\n'
@@ -89,7 +101,9 @@ def main():
             payload.build(ROOT / 'vendor/windows-dependencies', output)
             table = json.loads((output / 'dependency-table.json').read_text())
             self.assertIn('physx', table['steam']['49520']['verbs'])
-            self.assertEqual(table['direct'], {})
+            self.assertEqual(table['direct']['gtaiv.exe']['verbs'], ['vcrun2012', 'd3dx9'])
+            self.assertEqual(table['prerequisites']['dotnet48'], ['dotnet40', 'remove_mono', 'winxp'])
+            self.assertEqual(table['prerequisites']['xna40'], ['dotnet40', 'remove_mono', 'winxp'])
             script = (output / 'winetricks').read_text()
             self.assertIn('LIMEN_DEPS_CHECKSUM_REJECTED', script)
             self.assertIn('LIMEN_DEPS_CHECKSUM_REQUIRED', script)
@@ -105,6 +119,8 @@ def main():
             with patch.dict(globals_, PAYLOAD=root / 'payload', scan=lambda *a: ({}, [], [])):
                 self.assertEqual(deps['selection'](root / 'prefix', root / 'game.exe', appid='49520')['proposals'], {})
                 self.assertEqual(deps['selection'](root / 'prefix', root / 'game.exe', appid='999999999')['proposals'], {})
+                direct = deps['selection'](root / 'prefix', root / 'GTAIV.exe', appid='480')
+                self.assertEqual(set(direct['proposals']), {'vcrun2012', 'd3dx9'})
             with patch.dict(os_environ(), {}, clear=True):
                 self.assertFalse(deps['confirm']('headless does not consent'))
 

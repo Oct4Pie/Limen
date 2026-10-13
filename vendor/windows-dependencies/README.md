@@ -17,3 +17,10 @@ It extracts supported unconditional `util.protontricks` calls inside `main`
 without executing recipes. Conditional calls and other fixes aren't adopted;
 the table records them as skipped. Steam-source modules remain in the pinned
 archive for review. Refresh pins deliberately and rerun the payload tests.
+
+XNA 4 uses Microsoft's working vendor endpoint with locked SHA256
+`47260420773a20443fb1e38a89b7f39c5237a80a842de598e6c8f7f90a3bbd6d`
+(7,054,848 bytes). The downloaded MSI identifies Microsoft XNA Framework
+Redistributable 4.0, Intel ABI, August 23, 2010. Its bytes differ from the
+archived copy in upstream's verb; the payload explicitly updates URL and hash,
+and does not accept either file by disabling checks. Checked 2026-10-13.

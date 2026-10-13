@@ -781,7 +781,7 @@ python3 "$project_dir/tools/build_dependency_payload.py" "$stage/opt/limen/depen
 install -d "$stage/opt/limen/dependencies/native"
 install -m 0755 "$stage/usr/bin/cabextract" "$stage/usr/bin/unzip" "$stage/opt/limen/dependencies/native/"
 cp -a "$stage/usr/lib/aarch64-linux-gnu/"libmspack.so.* "$stage/opt/limen/dependencies/native/"
-for package in cabextract libmspack0 unzip; do
+for package in cabextract libmspack0t64 unzip; do
     install -m 0644 "$stage/usr/share/doc/$package/copyright" "$stage/opt/limen/dependencies/$package.copyright"
 done
 for helper in limen-deps limen-deps-wine; do
@@ -1067,7 +1067,8 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     shasum -a 256 "$project_dir/tools/build_dependency_payload.py" \
         "$project_dir/guest/runtime/limen-deps" "$project_dir/guest/runtime/limen-deps-wine" \
         "$project_dir/vendor/windows-dependencies/winetricks" \
-        "$project_dir/vendor/windows-dependencies/umu-protonfixes.tar.gz"
+        "$project_dir/vendor/windows-dependencies/umu-protonfixes.tar.gz" \
+        "$project_dir/config/windows-dependencies.json"
     shasum -a 256 \
         "$project_dir/guest/runtime/graphics-profile-env" \
         "$project_dir/guest/runtime/proton-run" \

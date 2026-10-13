@@ -122,12 +122,20 @@ def installed(prefix):
         return set()
 
 
+def details(verbs, table):
+    return {verb: table.get('prerequisites', {}).get(verb, []) for verb in verbs}
+
+
 def selection(prefix, program, log=None, appid=None):
     table = json.loads((PAYLOAD / 'dependency-table.json').read_text())
     proposals, missing, errors = scan(program, prefix)
-    entry = table['steam'].get(str(appid), {}) if appid else table['direct'].get(program.name.lower(), {})
+    entry = table['steam'].get(str(appid), {}) if appid else {}
+    if not entry.get('verbs'):
+        own = table['direct'].get(program.name.lower(), {})
+        if own:
+            entry = {**entry, **own}
     for verb in entry.get('verbs', []):
-        proposals[verb] = 'Pinned title recipe ' + str(appid or program.name) + ' (' + table['revision'] + ')'
+        proposals[verb] = entry.get('reason', 'Pinned title recipe ' + str(appid or program.name) + ' (' + table['revision'] + ')')
     unknown = []
     if log and log.is_file():
         # Keep the tail: large Wine logs must not allocate gigabytes on launch.
@@ -139,7 +147,8 @@ def selection(prefix, program, log=None, appid=None):
     return {'prefix': str(prefix), 'program': str(program), 'appid': appid,
             'proposals': {verb: reason for verb, reason in sorted(proposals.items()) if verb not in done},
             'installed': sorted(done), 'missing': missing, 'scan_errors': errors,
-            'unmapped': unknown, 'recipe_skipped': entry.get('skipped', [])}
+            'unmapped': unknown, 'recipe_skipped': entry.get('skipped', []),
+            'may_also_run': details(proposals, table)}
 
 
 def record(prefix, event, **fields):
@@ -195,8 +204,10 @@ def install(prefix, verbs, yes=False):
     table = json.loads((PAYLOAD / 'dependency-table.json').read_text())
     if not verbs or any(verb not in table['supported'] for verb in verbs):
         raise ValueError('unsupported dependency verb; no graphics/settings verbs accepted')
-    record(prefix, 'requested', verbs=verbs)
+    prerequisites = details(verbs, table)
+    record(prefix, 'requested', verbs=verbs, may_also_run=prerequisites)
     warning = 'Install into ' + str(prefix) + ':\n' + ', '.join(verbs) + '\n\nDownloads are checksum-checked. Installers change this prefix. .NET can replace Wine-Mono. Individual removal is not supported; keep a prefix backup.'
+    warning += '\nMay also run prerequisites/settings: ' + json.dumps(prerequisites)
     if not yes and not confirm(warning):
         record(prefix, 'declined', verbs=verbs)
         return False
@@ -248,6 +259,7 @@ def offer(prefix, program, log=None, appid=None):
     message = '\n'.join(verb + ': ' + reason for verb, reason in plan['proposals'].items())
     message += '\n\nPrefix: ' + str(prefix) + '\nInstall and ' + ('relaunch once?' if log else 'continue launch?')
     message += '\nInstallers change this prefix; .NET can replace Wine-Mono. Keep a backup. No individual uninstall.'
+    message += '\nMay also run prerequisites/settings: ' + json.dumps(plan['may_also_run'])
     if not confirm(message):
         record(prefix, 'declined', proposals=plan['proposals'])
         return False

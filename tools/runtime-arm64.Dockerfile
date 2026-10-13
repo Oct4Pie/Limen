@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     busybox-static=1:1.37.0-6+b9 \
     ca-certificates=20250419 \
     cabextract=1.11-2+b2 \
+    libmspack0t64=0.11-1.1+b1 \
     unzip=6.0-29+deb13u1 \
     curl=8.14.1-2+deb13u5 \
     dbus=1.16.2-2 \
