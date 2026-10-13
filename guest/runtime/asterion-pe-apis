@@ -13,7 +13,7 @@ DLL_APIS = {
     "d3d10_1.dll": "d3d10", "d3d10core.dll": "d3d10", "d3d11.dll": "d3d11",
     "d3d12.dll": "d3d12", "vulkan-1.dll": "vulkan", "opengl32.dll": "opengl",
 }
-ARG_APIS = {"d3d12": "d3d12", "dx12": "d3d12", "directx12": "d3d12", "vulkan": "vulkan"}
+ARG_APIS = {"d3d12": "d3d12", "dx12": "d3d12", "vulkan": "vulkan"}
 
 
 def imports(path):
