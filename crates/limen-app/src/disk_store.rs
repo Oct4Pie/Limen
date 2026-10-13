@@ -257,14 +257,7 @@ impl DiskStore {
         }
         // A record can remain if first-use publication was interrupted before
         // the disk was linked. Reuse only that exact runtime generation.
-        if self.default_machine_record_path().try_exists()? {
-            self.verify_machine_runtime(runtime_version)?;
-            if let Some(seed) = self.recorded_seed_sha256()? {
-                if crate::runtime_migration::digest(archive, control)? != seed {
-                    bail!("interrupted machine creation belongs to a different seed");
-                }
-            }
-        }
+        self.verify_interrupted_creation(runtime_version, archive, control)?;
         let parent = destination
             .parent()
             .context("the app-owned default disk path has no parent")?;
@@ -344,6 +337,23 @@ impl DiskStore {
                 )
             }),
         }
+    }
+
+    fn verify_interrupted_creation(
+        &self,
+        version: &str,
+        archive: &Path,
+        control: &SetupControl,
+    ) -> Result<()> {
+        if self.default_machine_record_path().try_exists()? {
+            self.verify_machine_runtime(version)?;
+            if let Some(seed) = self.recorded_seed_sha256()?
+                && crate::runtime_migration::digest(archive, control)? != seed
+            {
+                bail!("interrupted machine creation belongs to a different seed");
+            }
+        }
+        Ok(())
     }
 
     fn install_machine_record(
