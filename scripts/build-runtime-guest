@@ -231,9 +231,9 @@ docker build --platform linux/amd64 \
 
 mkdir -p "$runtime_dir" "$guest_dir"
 stage=$(mktemp -d "/tmp/asterion-runtime-root-$runtime_variant.XXXXXX")
-arm_tar=$(mktemp /tmp/asterion-runtime-arm64.XXXXXX.tar)
-arm_dev_tar=$(mktemp /tmp/asterion-runtime-arm64-dev.XXXXXX.tar)
-x86_tar=$(mktemp /tmp/asterion-runtime-x86.XXXXXX.tar)
+arm_tar=$(mktemp /tmp/asterion-runtime-arm64.XXXXXX)
+arm_dev_tar=$(mktemp /tmp/asterion-runtime-arm64-dev.XXXXXX)
+x86_tar=$(mktemp /tmp/asterion-runtime-x86.XXXXXX)
 disk_temporary=$(mktemp "$guest_dir/runtime-root.ext4.XXXXXX")
 dev_disk_temporary=$(mktemp "$guest_dir/runtime-dev.ext4.XXXXXX")
 arm_container=
