@@ -93,7 +93,7 @@ class SteamPolicyTests(unittest.TestCase):
             tree = policy.parse(updated)
             for key in policy.PATH:
                 tree = policy.find(tree, key)[1]
-            self.assertEqual(policy.find(policy.find(tree, '0')[1], 'priority')[1], '0')
+            self.assertEqual(policy.find(policy.find(tree, '0')[1], 'priority')[1], '75')
             self.assertEqual(policy.find(policy.find(tree, '2938050')[1], 'priority')[1], '250')
 
 

@@ -84,7 +84,7 @@ def enforce_text(text, appids, excluded=()):
     def fields(appid):
         # Steam's global default is a recommendation, not a forced Windows
         # platform wildcard. Only explicit game entries use force priority.
-        return [("name", TOOL), ("config", ""), ("priority", "0" if appid == '0' else "250")]
+        return [("name", TOOL), ("config", ""), ("priority", "75" if appid == '0' else "250")]
     tree = parse(text)
     current = tree
     for depth, key in enumerate(PATH):
