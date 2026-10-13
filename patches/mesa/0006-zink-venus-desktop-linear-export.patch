@@ -17,7 +17,10 @@ producer control exposes RGBA16F import failures in the compositor when
 attachment usage leaks into the linear backing image. Host image copy
 (VK_EXT_host_image_copy) uploads bypass the acquire, so the next acquire
 copied the stale export over them; Xwayland cursors read back fully
-transparent. Shadow images always upload on the GPU.
+transparent. Shadow images always upload on the GPU, and the
+transfer-destination barrier acquires even when it skips itself as
+redundant: the previous batch's acquire leaves the shadow in that layout, so
+an upload starting a batch was never acquired either.
 
 ---
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
@@ -349,7 +352,7 @@ index c11c6a2..35ef663 100644
  }
  
 diff --git a/src/gallium/drivers/zink/zink_synchronization.cpp b/src/gallium/drivers/zink/zink_synchronization.cpp
-index d47b052..33a1231 100644
+index d47b052..aafb160 100644
 --- a/src/gallium/drivers/zink/zink_synchronization.cpp
 +++ b/src/gallium/drivers/zink/zink_synchronization.cpp
 @@ -432,6 +432,7 @@ template <barrier_type BARRIER_API, bool UNSYNCHRONIZED, bool GENERAL>
@@ -360,7 +363,16 @@ index d47b052..33a1231 100644
     bool is_write = zink_resource_access_is_write(flags);
     if (is_write && zink_is_swapchain(res))
        zink_kopper_set_readback_needs_update(res);
-@@ -714,6 +715,7 @@ template <bool UNSYNCHRONIZED>
+@@ -508,6 +509,8 @@ zink_check_valid_buffer_src_access(struct zink_context *ctx, struct zink_resourc
+ void
+ zink_resource_image_transfer_dst_barrier(struct zink_context *ctx, struct zink_resource *res, unsigned level, const struct pipe_box *box, bool unsync)
+ {
++   /* acquire even when the barrier below is skipped as redundant */
++   zink_desktop_acquire(ctx, res);
+    if (res->obj->copies_need_reset)
+       zink_resource_copies_reset(res);
+    /* skip TRANSFER_DST barrier if no intersection from previous copies */
+@@ -714,6 +717,7 @@ template <bool UNSYNCHRONIZED>
  void
  zink_resource_image_barrier_general(struct zink_context *ctx, struct zink_resource *res, VkImageLayout new_layout, VkAccessFlags flags, VkPipelineStageFlags pipeline)
  {
