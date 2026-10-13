@@ -133,7 +133,7 @@ def installed_ids(root):
 
 def enforce(root):
     if subprocess.run(['pidof', 'steam'], stdout=subprocess.DEVNULL).returncode == 0:
-        print('LIMEN_STEAM_POLICY:running-client-config-unchanged', flush=True)
+        print('LIMEN_STEAM_POLICY:running-client-config-unchanged', file=sys.stderr, flush=True)
         return
     config = root / 'config/config.vdf'
     config.parent.mkdir(parents=True, exist_ok=True)
@@ -162,7 +162,8 @@ def enforce(root):
                 os.fsync(file.fileno())
             os.chmod(temporary, stat.S_IMODE(before.st_mode) if before else 0o600)
             now = config.lstat() if config.exists() or config.is_symlink() else None
-            if before != now or subprocess.run(['pidof', 'steam'], stdout=subprocess.DEVNULL).returncode == 0:
+            identity = lambda value: None if value is None else (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+            if identity(before) != identity(now) or subprocess.run(['pidof', 'steam'], stdout=subprocess.DEVNULL).returncode == 0:
                 raise ValueError("Steam started or changed config during policy update")
             os.replace(temporary, config)
             directory = os.open(config.parent, os.O_RDONLY)
@@ -173,7 +174,7 @@ def enforce(root):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-    print(f'LIMEN_STEAM_POLICY:tool={TOOL}:installed={len(installed_ids(root))}', flush=True)
+    print(f'LIMEN_STEAM_POLICY:tool={TOOL}:installed={len(installed_ids(root))}', file=sys.stderr, flush=True)
 
 
 def sanitize(environment):
