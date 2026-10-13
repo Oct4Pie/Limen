@@ -81,12 +81,16 @@ def render(pairs):
 
 
 def enforce_text(text, appids, excluded=()):
+    def fields(appid):
+        # Steam's global default is a recommendation, not a forced Windows
+        # platform wildcard. Only explicit game entries use force priority.
+        return [("name", TOOL), ("config", ""), ("priority", "0" if appid == '0' else "250")]
     tree = parse(text)
     current = tree
     for depth, key in enumerate(PATH):
         pair = find(current, key)
         if pair is None:
-            mapping = [(appid, [("name", TOOL), ("config", ""), ("priority", "250")])
+            mapping = [(appid, fields(appid))
                        for appid in sorted(set(appids) | {'0'}, key=int)]
             addition = mapping
             for ancestor in reversed(PATH[depth:]):
@@ -111,9 +115,9 @@ def enforce_text(text, appids, excluded=()):
             if not isinstance(value, list):
                 raise ValueError("Steam app mapping is not an object")
             value = [(k, v) for k, v, *_ in value if k.lower() not in ('name', 'config', 'priority')]
-            value += [("name", TOOL), ("config", ""), ("priority", "250")]
+            value += fields(key)
         mapping.append((key, value))
-    mapping += [(key, [("name", TOOL), ("config", ""), ("priority", "250")])
+    mapping += [(key, fields(key))
                 for key in sorted(desired, key=int)]
     replacement = render([(PATH[-1], mapping)])
     return text[:parent[2]] + replacement + text[parent[3]:]

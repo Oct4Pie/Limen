@@ -90,6 +90,11 @@ class SteamPolicyTests(unittest.TestCase):
             self.assertNotIn('4185400', updated)
             self.assertIn('"name"\t"user-tool"', updated)
             self.assertEqual(updated.count(policy.TOOL), 2)  # global + game
+            tree = policy.parse(updated)
+            for key in policy.PATH:
+                tree = policy.find(tree, key)[1]
+            self.assertEqual(policy.find(policy.find(tree, '0')[1], 'priority')[1], '0')
+            self.assertEqual(policy.find(policy.find(tree, '2938050')[1], 'priority')[1], '250')
 
 
 if __name__ == '__main__':
