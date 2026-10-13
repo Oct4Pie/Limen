@@ -209,6 +209,7 @@ def sanitize(environment):
              'MESA_LOADER_DRIVER_OVERRIDE', 'LIBGL_ALWAYS_SOFTWARE',
              'LIMEN_GAME_API', 'LIMEN_PROCESS_APIS', 'LIMEN_GRAPHICS_PROFILE',
              'LIMEN_DESKTOP_PROFILE', 'LIMEN_GAME_GRAPHICS_PROFILE'}
+    exact.add('LIMEN_STEAM_TOOL_ROOT')
     prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_')
     harmless = {'DXVK_HUD', 'DXVK_LOG_LEVEL', 'DXVK_LOG_PATH', 'VKD3D_DEBUG', 'VKD3D_SHADER_DEBUG'}
     removed = []
@@ -231,6 +232,8 @@ def main():
     elif sys.argv[1] == 'run':
         environment = sanitize(dict(os.environ))
         environment['PATH'] = '/usr/local/bin:/usr/bin:/bin'
+        tool = Path(__file__).resolve().parent
+        environment['LIMEN_STEAM_TOOL_ROOT'] = str(tool)
         # Recover boot policy from a trusted source, then proton-run applies
         # live host Settings unconditionally for Steam launches.
         cmdline = Path('/proc/cmdline').read_text().split()
@@ -242,7 +245,7 @@ def main():
                 environment['LIMEN_DESKTOP_PROFILE'] = word.partition('=')[2]
             elif word.startswith('limen.graphics_profile='):
                 environment['LIMEN_GAME_GRAPHICS_PROFILE'] = word.partition('=')[2]
-        os.execve('/usr/local/bin/proton-run', ['proton-run', '--steam', *sys.argv[2:]], environment)
+        os.execve(str(tool / 'proton-run'), ['proton-run', '--steam', *sys.argv[2:]], environment)
     else:
         raise ValueError('unknown Steam policy operation')
 

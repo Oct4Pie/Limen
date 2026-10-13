@@ -7,6 +7,9 @@ if test "$#" -lt 1; then
 fi
 
 proton=/opt/limen/proton
+launcher_dir=${LIMEN_STEAM_TOOL_ROOT:-/usr/local/bin}
+profile_env=/usr/local/lib/limen/graphics-profile-env
+test -z "${LIMEN_STEAM_TOOL_ROOT:-}" || profile_env="$LIMEN_STEAM_TOOL_ROOT/graphics-profile-env"
 steam_verb=
 if test "$1" = --steam; then
     shift
@@ -105,7 +108,7 @@ case "${LIMEN_GAME_API:-auto}" in
             opengl-zink-*|opengl-virgl)
                 profile=composed
                 if test -z "${LIMEN_PROCESS_APIS:-}"; then
-                    LIMEN_PROCESS_APIS=$(python3 -I /usr/local/bin/limen-pe-apis "$program" "$@" || true)
+                    LIMEN_PROCESS_APIS=$(python3 -I "$launcher_dir/limen-pe-apis" "$program" "$@" || true)
                 fi
                 export LIMEN_PROCESS_APIS
                 ;;
@@ -125,7 +128,14 @@ test -n "$profile" || { echo 'LIMEN_GAME_PROFILE_REJECTED:no-policy-for-api' >&2
 export LIMEN_GRAPHICS_PROFILE="$profile"
 export LIMEN_VULKAN_LANE="${LIMEN_VULKAN_LANE:-moltenvk}"
 export LIMEN_VULKAN_LANE_QUALIFIED="${LIMEN_VULKAN_LANE_QUALIFIED:-0}"
-. /usr/local/lib/limen/graphics-profile-env
+. "$profile_env"
+# Steam Runtime owns /usr, so the tool carries the exact same pinned Venus
+# driver/manifest in its own read-only /opt payload. Preserve explicit CPU
+# ICD selections; unavailable routes fail rather than changing translators.
+if test -n "${LIMEN_STEAM_TOOL_ROOT:-}" &&
+   test "$VK_DRIVER_FILES" = /usr/share/vulkan/icd.d/virtio_icd.json; then
+    export VK_DRIVER_FILES="$LIMEN_STEAM_TOOL_ROOT/virtio_icd.json"
+fi
 # A crashing game otherwise starts winedbg. Under FEX its crash handler can
 # crash too and leave the game's dead fullscreen window over the desktop, so
 # let the process exit; the launcher still reports its failure and log.
@@ -148,7 +158,7 @@ mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CAC
 if test -n "$steam_verb"; then
     # Steam's verbs update the prefix on every invocation. Install Neptune
     # after that update, inside the Limen entry point, before starting Wine.
-    exec python3 /usr/local/bin/limen-proton-steam "$steam_verb" "$program" "$@"
+    exec python3 "$launcher_dir/limen-proton-steam" "$steam_verb" "$program" "$@"
 fi
 python3 "$proton/proton" prepareprefix
 limen_install_dxmt_prefix

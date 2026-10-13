@@ -36,8 +36,9 @@ if proton.g_proton.missing_default_prefix():
     proton.g_proton.make_default_prefix()
 proton.g_session.init_session(True)
 if os.environ.get("LIMEN_COMPOSED_D3D11") == "dxmt" or os.environ.get("LIMEN_GRAPHICS_PROFILE") == "dxmt":
+    profile = os.path.join(os.environ['LIMEN_STEAM_TOOL_ROOT'], 'graphics-profile-env') if os.environ.get('LIMEN_STEAM_TOOL_ROOT') else '/usr/local/lib/limen/graphics-profile-env'
     subprocess.run(["/bin/sh", "-ec",
-                    ". /usr/local/lib/limen/graphics-profile-env; limen_install_dxmt_prefix"], check=True)
+                    '. "$1"; limen_install_dxmt_prefix', 'limen-dxmt-install', profile], check=True)
     proton.g_session.env["WINEDLLOVERRIDES"] = os.environ.get(
         "LIMEN_COMPOSED_DXMT_OVERRIDES", "d3d11,dxgi=n;nptunix=b") + ";winedbg.exe=d"
 if verb == "waitforexitandrun":

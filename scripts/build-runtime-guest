@@ -632,6 +632,13 @@ write_runtime_manifest() {
         /opt/limen/steam-compat/proton \
         /opt/limen/steam-compat/toolmanifest.vdf \
         /opt/limen/steam-compat/compatibilitytool.vdf \
+        /opt/limen/steam-compat/limen-steam-policy \
+        /opt/limen/steam-compat/proton-run \
+        /opt/limen/steam-compat/graphics-profile-env \
+        /opt/limen/steam-compat/limen-pe-apis \
+        /opt/limen/steam-compat/limen-proton-steam \
+        /opt/limen/steam-compat/libvulkan_virtio.so \
+        /opt/limen/steam-compat/virtio_icd.json \
         /usr/local/bin/limen-desktop-session \
         /usr/local/bin/limen-desktop-setup \
         /usr/local/bin/limen-status \
@@ -758,6 +765,17 @@ install -m 0755 "$project_dir/guest/runtime/limen-proton-steam" "$stage/usr/loca
 install -m 0755 "$project_dir/guest/runtime/limen-steam-policy" "$stage/usr/local/bin/limen-steam-policy"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-prefix" "$stage/usr/local/bin/limen-steam-prefix"
 install -d "$stage/opt/limen/steam-compat"
+for helper in limen-steam-policy proton-run graphics-profile-env limen-pe-apis limen-proton-steam; do
+    install -m 0755 "$project_dir/guest/runtime/$helper" "$stage/opt/limen/steam-compat/$helper"
+done
+install -m 0644 "$venus_runtime/lib/libvulkan_virtio.so" "$stage/opt/limen/steam-compat/libvulkan_virtio.so"
+python3 - "$venus_runtime/icd.d/virtio_icd.json" "$stage/opt/limen/steam-compat/virtio_icd.json" <<'PY'
+import json, sys
+from pathlib import Path
+manifest = json.loads(Path(sys.argv[1]).read_text())
+manifest['ICD']['library_path'] = '/opt/limen/steam-compat/libvulkan_virtio.so'
+Path(sys.argv[2]).write_text(json.dumps(manifest, indent=2) + "\n")
+PY
 install -m 0755 "$project_dir/guest/runtime/steam-compat/proton" "$stage/opt/limen/steam-compat/proton"
 install -m 0644 "$project_dir/guest/runtime/steam-compat/toolmanifest.vdf" "$project_dir/guest/runtime/steam-compat/compatibilitytool.vdf" "$stage/opt/limen/steam-compat/"
 install -m 0755 "$project_dir/guest/runtime/proton-loader-watch" \
