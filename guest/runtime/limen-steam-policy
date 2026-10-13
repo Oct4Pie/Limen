@@ -14,6 +14,10 @@ import sys
 import tempfile
 
 TOOL = "limen-proton-11.0-2c"
+# These are native compatibility/runtime packages, not games. Their files can
+# be absent during an update, so manifest discovery alone isn't sufficient.
+NATIVE_TOOLS = {'1070560', '1391110', '1628350', '4183110', '4185400',
+                '1493710', '2805730', '3127680'}
 PATH = ("InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping")
 TOKEN = re.compile(r'\s+|//[^\n]*|"(?:\\.|[^"\\])*"|[{}]|[^\s{}"]+')
 
@@ -76,7 +80,7 @@ def render(pairs):
                                   else '\t' + quoted(v)) for k, v, *_ in pairs)
 
 
-def enforce_text(text, appids):
+def enforce_text(text, appids, excluded=()):
     tree = parse(text)
     current = tree
     for depth, key in enumerate(PATH):
@@ -97,6 +101,10 @@ def enforce_text(text, appids):
     desired = set(appids) | {'0'}
     mapping = []
     for key, value, *_ in current:
+        if key in excluded and isinstance(value, list):
+            name = find(value, 'name')
+            if name and name[1] == TOOL:
+                continue  # Undo our earlier mapping, never another user's tool.
         if key in desired:
             desired.remove(key)
             # Preserve unknown per-tool metadata, replacing policy fields only.
@@ -111,7 +119,7 @@ def enforce_text(text, appids):
     return text[:parent[2]] + replacement + text[parent[3]:]
 
 
-def installed_ids(root):
+def installed_ids(root, tools=False):
     libraries = {root / 'steamapps'}
     folders = root / 'steamapps/libraryfolders.vdf'
     if folders.is_file():
@@ -127,7 +135,20 @@ def installed_ids(root):
         for manifest in library.glob('appmanifest_*.acf'):
             match = re.fullmatch(r'appmanifest_([1-9][0-9]*)\.acf', manifest.name)
             if match:
-                ids.add(match[1])
+                appid = match[1]
+                native_tool = appid in NATIVE_TOOLS
+                data = parse(manifest.read_text()) if manifest.stat().st_size else []
+                state = find(data, 'AppState')
+                directory = find(state[1], 'installdir') if state and isinstance(state[1], list) else None
+                if directory and isinstance(directory[1], str):
+                    name = directory[1]
+                    if name in ('.', '..') or '/' in name or '\\' in name:
+                        raise ValueError('unsafe Steam install directory')
+                    install = library / 'common' / name
+                    native_tool |= any((install / filename).is_file() for filename in
+                                       ('toolmanifest.vdf', 'compatibilitytool.vdf'))
+                if native_tool == tools:
+                    ids.add(appid)
     return ids
 
 
@@ -141,7 +162,8 @@ def enforce(root):
     if before and not stat.S_ISREG(before.st_mode):
         raise ValueError("Steam config is not a regular file")
     original = config.read_bytes() if before else b''
-    updated = enforce_text(original.decode('utf-8'), installed_ids(root)).encode('utf-8')
+    updated = enforce_text(original.decode('utf-8'), installed_ids(root),
+                           NATIVE_TOOLS | installed_ids(root, tools=True)).encode('utf-8')
     if updated != original:
         if before:
             backup = config.with_name('config.vdf.limen-' + hashlib.sha256(original).hexdigest() + '.bak')

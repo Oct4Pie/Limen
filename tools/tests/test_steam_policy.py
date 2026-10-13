@@ -76,6 +76,21 @@ class SteamPolicyTests(unittest.TestCase):
         result = policy.sanitize(environment)
         self.assertEqual(result, dict(PROTON_LOG='1', DXVK_HUD='fps', PROTON_NO_FSYNC='1', STEAM_COMPAT_CONFIG='nofsync'))
 
+    def test_native_runtime_tools_are_not_reconfigured_as_windows_games(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'steamapps').mkdir()
+            for appid in ('2938050', '4185400', '1493710'):
+                (root / f'steamapps/appmanifest_{appid}.acf').write_text('"AppState" { "appid" "'+appid+'" }')
+            self.assertEqual(policy.installed_ids(root), {'2938050'})
+            self.assertEqual(policy.installed_ids(root, tools=True), {'4185400', '1493710'})
+            text = '"InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" {' \
+                '"4185400" { "name" "'+policy.TOOL+'" } "1493710" { "name" "user-tool" } } } } } }'
+            updated = policy.enforce_text(text, {'2938050'}, policy.NATIVE_TOOLS)
+            self.assertNotIn('4185400', updated)
+            self.assertIn('"name"\t"user-tool"', updated)
+            self.assertEqual(updated.count(policy.TOOL), 2)  # global + game
+
 
 if __name__ == '__main__':
     unittest.main()
