@@ -181,10 +181,15 @@ pub const GAME_LOGS_SHARE: &str = "LimenLogs";
 /// a folder this.
 pub const SETTINGS_SHARE: &str = "LimenSettings";
 
+/// Pinned redistributable downloads shared by all prefixes of this machine.
+pub const DEPENDENCIES_SHARE: &str = "LimenDependencies";
+
 /// Whether `name` is one of the shares Limen serves itself.
 #[must_use]
 pub fn is_reserved_share_name(name: &str) -> bool {
-    name.eq_ignore_ascii_case(GAME_LOGS_SHARE) || name.eq_ignore_ascii_case(SETTINGS_SHARE)
+    name.eq_ignore_ascii_case(GAME_LOGS_SHARE)
+        || name.eq_ignore_ascii_case(SETTINGS_SHARE)
+        || name.eq_ignore_ascii_case(DEPENDENCIES_SHARE)
 }
 
 /// The most folders a user shares (Limen's own shares are extra).
@@ -243,8 +248,8 @@ impl SharedFolder {
             return base;
         }
         // One of the first `taken.len() + 3` suffixes is always free (the
-        // two reserved share names can take two more).
-        (2..=taken.len() + 4)
+        // three reserved share names can take three more).
+        (2..=taken.len() + 5)
             .map(|suffix| format!("{base}-{suffix}"))
             .find(|candidate| !in_use(candidate))
             .unwrap_or(base)
@@ -1355,6 +1360,10 @@ mod tests {
 
     #[test]
     fn limen_share_names_are_reserved() {
+        assert!(matches!(
+            SharedFolder::validate_all(&[share("limendependencies", "/deps")]),
+            Err(PreferencesError::ReservedSharedFolderName(_))
+        ));
         assert!(matches!(
             SharedFolder::validate_all(&[share("limenlogs", "/a")]),
             Err(PreferencesError::ReservedSharedFolderName(_))

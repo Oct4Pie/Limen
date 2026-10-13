@@ -956,6 +956,18 @@ pub fn served_shared_folders(
         path: settings,
         read_only: true,
     });
+    let dependencies = disk.with_file_name("dependency-downloads");
+    std::fs::create_dir_all(&dependencies).with_context(|| {
+        format!(
+            "could not create dependency download cache {}",
+            dependencies.display()
+        )
+    })?;
+    folders.push(limen_core::SharedFolder {
+        name: limen_core::DEPENDENCIES_SHARE.to_owned(),
+        path: dependencies,
+        read_only: false,
+    });
     if preferences.vm.game_logs == limen_core::GameLogs::Verbose {
         let logs = game_logs_dir(disk);
         std::fs::create_dir_all(&logs)
