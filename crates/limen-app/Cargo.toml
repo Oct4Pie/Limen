@@ -16,7 +16,9 @@ limen-core = { path = "../limen-core" }
 limen-disk-lease = { path = "../limen-disk-lease" }
 limen-xpc = { path = "../limen-xpc" }
 tempfile.workspace = true
-sha2.workspace = true
+# Runtime refresh verifies large personal images; use the pinned library's
+# runtime-detected ARM SHA implementation, with its software fallback.
+sha2 = { workspace = true, features = ["asm-aarch64"] }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
