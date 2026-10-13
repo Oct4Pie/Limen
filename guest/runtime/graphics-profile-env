@@ -318,6 +318,13 @@ limen_compose_profiles() {
             break
         fi
     done
+    case "$apis:$d3d12" in
+        *" d3d12 "*:wine-vkd3d-lavapipe)
+            if test "$process_gl" != wined3d-llvmpipe; then
+                echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:opengl=$process_gl->wined3d-llvmpipe:reason=wine-d3d12-cpu-adapter-needs-software-gl"
+            fi
+            process_gl=wined3d-llvmpipe ;;
+    esac
     case "$process_gl" in
         *zink*) limen_select_zink || return $? ;;
         wined3d-gl|opengl-virgl|virgl-cgl)
@@ -440,6 +447,9 @@ case "$LIMEN_GRAPHICS_PROFILE" in
             export WINEDLLOVERRIDES='d3d11,dxgi,d3d12,d3d12core=n'
         else
             export WINEDLLOVERRIDES='d3d12,d3d12core,dxgi=b'
+            export LIBGL_ALWAYS_SOFTWARE=true
+            export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+            export GALLIUM_DRIVER=llvmpipe
         fi
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;

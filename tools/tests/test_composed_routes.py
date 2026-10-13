@@ -48,6 +48,8 @@ class ComposedRouteTests(unittest.TestCase):
             self.assertTrue(any(":vulkan=lavapipe:" in line for line in out))
             modes = dll_modes(out[-1])
             self.assertEqual((modes["dxgi"], modes["d3d12"]), (mode, mode))
+            if mode == "b":
+                self.assertTrue(any("wine-d3d12-cpu-adapter-needs-software-gl" in line for line in out))
 
     def test_unshipped_gfxstream_never_runs_as_venus(self):
         for translator in ("wine-vkd3d", "vkd3d-proton"):
