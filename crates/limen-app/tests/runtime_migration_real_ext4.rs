@@ -68,11 +68,58 @@ fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start(
     assert_eq!(disks.default_disk_path(), original);
     refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
     assert_eq!(disks.default_disk_path(), refreshed);
+    // A later rc refresh must preserve the selected generation and its state,
+    // rather than reusing the first update's fixed destination.
+    let next_payload = work.path().join("next-proton");
+    fs::write(&next_payload, "next rc payload").unwrap();
+    let seed = work.path().join("runtime-root.ext4");
+    for request in [
+        "rm /opt/limen/proton/proton".to_owned(),
+        format!("write {} /opt/limen/proton/proton", next_payload.display()),
+    ] {
+        assert!(
+            Command::new(&tools.debugfs)
+                .args(["-w", "-R"])
+                .arg(request)
+                .arg(&seed)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert!(
+        Command::new("/usr/bin/tar")
+            .arg("-cf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(work.path())
+            .arg("runtime-root.ext4")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let next_hash = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+    refresh_5(
+        &disks,
+        &archive,
+        &next_hash,
+        &tools,
+        &SetupControl::default(),
+    )
+    .unwrap();
+    let next = disks.default_disk_path();
+    assert_ne!(next, refreshed);
+    assert_eq!(
+        cat(&tools, &next, "/opt/limen/proton/proton"),
+        b"next rc payload"
+    );
+    assert_eq!(cat(&tools, &refreshed, "/opt/limen/proton/proton"), b"new");
+    assert_eq!(cat(&tools, &next, "/home/limen/save"), b"personal save");
     // Cancellation keeps the current selection even when another seed is requested.
     let control = SetupControl::default();
     control.cancel();
     assert!(refresh_5(&disks, &archive, &hash, &tools, &control).is_err());
-    assert_eq!(disks.default_disk_path(), refreshed);
+    assert_eq!(disks.default_disk_path(), next);
     assert_eq!(
         fs::read(work.path().join("support/preferences.toml")).unwrap(),
         b"saved explicit settings"
