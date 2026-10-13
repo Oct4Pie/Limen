@@ -6,7 +6,7 @@ set -eu
 bundle=${1:?usage: run-bundled-xpc-service-smoke /path/to/Limen.app}
 bundle=$(CDPATH='' cd -- "$bundle" && pwd)
 app="$bundle/Contents/MacOS/Limen"
-service="$bundle/Contents/XPCServices/LimenVMMService.xpc/Contents/MacOS/asterion-vmm-service"
+service="$bundle/Contents/XPCServices/LimenVMMService.xpc/Contents/MacOS/limen-vmm-service"
 
 test -x "$app" || {
     printf '%s\n' "missing Limen executable: $app" >&2

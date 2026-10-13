@@ -57,7 +57,7 @@ if test -e "$image"; then
     printf '%s\n' "verified existing $image"
 else
     cargo run --quiet --manifest-path "$project_dir/Cargo.toml" \
-        -p asterion-vmm -- prepare-kernel \
+        -p limen-vmm -- prepare-kernel \
         --input "$boot_dir/vmlinuz-virt" \
         --output "$image"
     if ! verify "$image_sha256" "$image"; then

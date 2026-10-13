@@ -5,7 +5,7 @@ Begin snapshots an immutable byte base, geometry invocations derive deterministi
 record addresses from primitive index plus emitted-vertex index, and the live End
 counter advances with atomic max. This keeps Begin-read -> internal progress ->
 End-write semantics while preserving primitive order for the fixed-emission
-geometry scope covered by Asterion's native regressions.
+geometry scope covered by Limen's native regressions.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.hpp b/External/SPIRV-Cross/spirv_msl.hpp
 --- a/External/SPIRV-Cross/spirv_msl.hpp

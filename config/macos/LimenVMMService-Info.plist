@@ -5,7 +5,7 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleExecutable</key>
-  <string>asterion-vmm-service</string>
+  <string>limen-vmm-service</string>
   <key>CFBundleIdentifier</key>
   <string>dev.limen.vm.vmm-service</string>
   <key>CFBundleInfoDictionaryVersion</key>

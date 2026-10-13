@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 import unittest
 
-INIT = Path(__file__).resolve().parents[2] / 'guest/runtime/asterion-runtime-init'
+INIT = Path(__file__).resolve().parents[2] / 'guest/runtime/limen-runtime-init'
 
 
 class InitFailureTests(unittest.TestCase):
@@ -35,7 +35,7 @@ echo BUG_RETURNED
         self.assertNotIn('BUG_RETURNED', result.stdout)
         self.assertIn('readonly', result.stdout)
         self.assertEqual(result.stdout.count('poweroff\n'), 2)
-        self.assertIn('ASTERION_RUNTIME_POWEROFF_RETURNED', result.stdout)
+        self.assertIn('LIMEN_RUNTIME_POWEROFF_RETURNED', result.stdout)
 
     def test_errexit_uses_guard_and_preserves_exit_status(self):
         source = INIT.read_text().split('# The bootstrap initramfs', 1)[0]
@@ -48,7 +48,7 @@ echo BUG_RETURNED
 '''
         result = subprocess.run(['sh'], input=script, text=True, capture_output=True, timeout=5)
         self.assertNotIn('BUG_RETURNED', result.stdout)
-        self.assertIn('ASTERION_RUNTIME_INIT_FAILED:exit=2', result.stdout)
+        self.assertIn('LIMEN_RUNTIME_INIT_FAILED:exit=2', result.stdout)
         self.assertIn('guarded_poweroff', result.stdout)
 
 

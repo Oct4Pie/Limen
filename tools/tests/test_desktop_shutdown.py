@@ -4,8 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
-INIT = (Path(__file__).resolve().parents[2] / "guest/runtime/asterion-runtime-init").read_text()
-SESSION = Path(__file__).resolve().parents[2] / "guest/runtime/asterion-desktop-session"
+INIT = (Path(__file__).resolve().parents[2] / "guest/runtime/limen-runtime-init").read_text()
+SESSION = Path(__file__).resolve().parents[2] / "guest/runtime/limen-desktop-session"
 STUBS = """
 stop_desktop_account() { echo stopped-whole-account; }
 kill() { :; }
@@ -37,7 +37,7 @@ class WindowManagerRestartTests(unittest.TestCase):
                 marker.touch()
             # Run the production loop, replacing processes and time rather
             # than opening a display or waiting through real restart delays.
-            source = source.replace("/run/asterion/control.shutdown", str(root / "control"))
+            source = source.replace("/run/limen/control.shutdown", str(root / "control"))
             stubs = f'''
 shutdown_request="{marker}"
 log_dir="{root}"
@@ -60,15 +60,15 @@ log_session_event() {{ printf '%s\\n' "$1"; }}
     def test_unexpected_wm_exit_restarts_three_times_then_fails(self):
         result = self.run_supervisor()
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout.count("ASTERION_DESKTOP_WM_RESTART:"), 3)
+        self.assertEqual(result.stdout.count("LIMEN_DESKTOP_WM_RESTART:"), 3)
         self.assertIn("window-manager-restart-limit:status=7", result.stdout)
-        self.assertNotIn("ASTERION_DESKTOP_SHUTDOWN_REQUESTED", result.stdout)
+        self.assertNotIn("LIMEN_DESKTOP_SHUTDOWN_REQUESTED", result.stdout)
 
     def test_explicit_shutdown_does_not_restart_the_window_manager(self):
         result = self.run_supervisor(shutdown_requested=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("ASTERION_DESKTOP_SHUTDOWN_REQUESTED", result.stdout)
-        self.assertNotIn("ASTERION_DESKTOP_WM_RESTART:", result.stdout)
+        self.assertIn("LIMEN_DESKTOP_SHUTDOWN_REQUESTED", result.stdout)
+        self.assertNotIn("LIMEN_DESKTOP_WM_RESTART:", result.stdout)
 
 
 class FailedDesktopShutdownTests(unittest.TestCase):
@@ -81,26 +81,26 @@ class FailedDesktopShutdownTests(unittest.TestCase):
 
     def test_startup_failure_stops_all_clients_and_attempts_remount(self):
         source = INIT.split('    if test "$desktop_ready" != 1; then', 1)[1].split(
-            "    echo ASTERION_LINUX_SHELL_READY", 1)[0]
+            "    echo LIMEN_LINUX_SHELL_READY", 1)[0]
         source = 'if test "$desktop_ready" != 1; then' + source
         for ok in [True, False]:
             result = self.run_branch(source, ok)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("stopped-whole-account", result.stdout)
             self.assertIn("powered-off", result.stdout)
-            self.assertIn("ASTERION_RUNTIME_ROOT_READONLY" if ok else "root-remount-failed", result.stdout)
-            self.assertNotIn("ASTERION_RUNTIME_COMPLETE", result.stdout)
+            self.assertIn("LIMEN_RUNTIME_ROOT_READONLY" if ok else "root-remount-failed", result.stdout)
+            self.assertNotIn("LIMEN_RUNTIME_COMPLETE", result.stdout)
 
     def test_failed_workload_still_remounts_without_claiming_success(self):
         source = INIT.split('    wait "$desktop_session_pid" 2>/dev/null || true\n    test -z "$display_pid"', 1)[1].split(
-            "\nfi\n\nif grep -qw asterion.vulkan_window", 1)[0]
+            "\nfi\n\nif grep -qw limen.vulkan_window", 1)[0]
         source = 'status=7\n test -z "$display_pid"' + source
         for ok in [True, False]:
             result = self.run_branch(source, ok)
             self.assertEqual(result.returncode, 7 if ok else 1, result.stderr)
             self.assertIn("powered-off", result.stdout)
-            self.assertIn("ASTERION_RUNTIME_ROOT_READONLY" if ok else "root-remount-failed", result.stdout)
-            self.assertNotIn("ASTERION_RUNTIME_COMPLETE", result.stdout)
+            self.assertIn("LIMEN_RUNTIME_ROOT_READONLY" if ok else "root-remount-failed", result.stdout)
+            self.assertNotIn("LIMEN_RUNTIME_COMPLETE", result.stdout)
 
     def test_menu_shutdown_stops_clients_before_waiting_for_wrappers(self):
         source = INIT.split('    # Stop the desktop account before waiting', 1)[1]
@@ -122,26 +122,26 @@ steam_pid=456
 
     def test_shutdown_during_startup_stops_clients_and_powers_off_cleanly(self):
         branch = INIT.split('    if test "$desktop_ready" != 1; then', 1)[1].split(
-            '    echo ASTERION_LINUX_SHELL_READY', 1)[0]
+            '    echo LIMEN_LINUX_SHELL_READY', 1)[0]
         source = 'controlled_shutdown=1\nif test "$desktop_ready" != 1; then' + branch
 
         result = self.run_branch(source, mount_ok=True)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('ASTERION_CONTROL_SHUTDOWN_REQUESTED', result.stdout)
+        self.assertIn('LIMEN_CONTROL_SHUTDOWN_REQUESTED', result.stdout)
         self.assertIn('stopped-whole-account', result.stdout)
-        self.assertIn('ASTERION_RUNTIME_ROOT_READONLY', result.stdout)
-        self.assertIn('ASTERION_RUNTIME_COMPLETE', result.stdout)
+        self.assertIn('LIMEN_RUNTIME_ROOT_READONLY', result.stdout)
+        self.assertIn('LIMEN_RUNTIME_COMPLETE', result.stdout)
         self.assertIn('powered-off', result.stdout)
         self.assertNotIn('desktop-startup', result.stdout)
 
     def test_startup_shutdown_does_not_hide_a_failed_remount(self):
         branch = INIT.split('    if test "$desktop_ready" != 1; then', 1)[1].split(
-            '    echo ASTERION_LINUX_SHELL_READY', 1)[0]
+            '    echo LIMEN_LINUX_SHELL_READY', 1)[0]
         source = 'controlled_shutdown=1\nif test "$desktop_ready" != 1; then' + branch
 
         result = self.run_branch(source, mount_ok=False)
 
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('root-remount-failed', result.stdout)
-        self.assertNotIn('ASTERION_RUNTIME_COMPLETE', result.stdout)
+        self.assertNotIn('LIMEN_RUNTIME_COMPLETE', result.stdout)

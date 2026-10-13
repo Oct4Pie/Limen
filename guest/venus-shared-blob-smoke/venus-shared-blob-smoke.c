@@ -164,9 +164,9 @@ main(void)
 
    const VkApplicationInfo app_info = {
       .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-      .pApplicationName = "asterion-venus-shared-blob-smoke",
+      .pApplicationName = "limen-venus-shared-blob-smoke",
       .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
-      .pEngineName = "asterion",
+      .pEngineName = "limen",
       .engineVersion = VK_MAKE_VERSION(1, 0, 0),
       .apiVersion = VK_API_VERSION_1_1,
    };
@@ -201,7 +201,7 @@ main(void)
 
    VkPhysicalDeviceProperties physical_props;
    vkGetPhysicalDeviceProperties(physical, &physical_props);
-   printf("ASTERION_VENUS_SHARED_BLOB_DEVICE:%s\n", physical_props.deviceName);
+   printf("LIMEN_VENUS_SHARED_BLOB_DEVICE:%s\n", physical_props.deviceName);
 
    uint32_t queue_count = 0;
    vkGetPhysicalDeviceQueueFamilyProperties(physical, &queue_count, NULL);
@@ -318,7 +318,7 @@ main(void)
    const VkMemoryPropertyFlags upload_flags = mem_props.memoryTypes[upload_type].propertyFlags;
    const VkMemoryPropertyFlags device_flags = mem_props.memoryTypes[device_type].propertyFlags;
    const VkMemoryPropertyFlags readback_flags = mem_props.memoryTypes[readback_type].propertyFlags;
-   printf("ASTERION_VENUS_SHARED_BLOB_MEMORY:upload=%u/0x%x device=%u/0x%x readback=%u/0x%x\n",
+   printf("LIMEN_VENUS_SHARED_BLOB_MEMORY:upload=%u/0x%x device=%u/0x%x readback=%u/0x%x\n",
           upload_type, upload_flags, device_type, device_flags, readback_type,
           readback_flags);
 
@@ -343,10 +343,10 @@ main(void)
       .memoryTypeIndex = readback_type,
    };
    CHECK_VK(vkAllocateMemory(device, &upload_alloc, NULL, &upload_memory));
-   printf("ASTERION_VENUS_SHARED_BLOB_DEVICE_ALLOCATE_BEGIN:type=%u bytes=%" PRIu64 "\n",
+   printf("LIMEN_VENUS_SHARED_BLOB_DEVICE_ALLOCATE_BEGIN:type=%u bytes=%" PRIu64 "\n",
           device_type, (uint64_t)device_req.size);
    CHECK_VK(vkAllocateMemory(device, &device_alloc, NULL, &device_memory));
-   printf("ASTERION_VENUS_SHARED_BLOB_DEVICE_ALLOCATE_OK\n");
+   printf("LIMEN_VENUS_SHARED_BLOB_DEVICE_ALLOCATE_OK\n");
    CHECK_VK(vkAllocateMemory(device, &readback_alloc, NULL, &readback_memory));
 
    CHECK_VK(vkBindBufferMemory(device, upload, upload_memory, 0));
@@ -443,7 +443,7 @@ main(void)
       }
       goto fail;
    }
-   printf("ASTERION_VENUS_SHARED_BLOB_OK:bytes=%u fnv64=%016" PRIx64 "\n",
+   printf("LIMEN_VENUS_SHARED_BLOB_OK:bytes=%u fnv64=%016" PRIx64 "\n",
           BUFFER_BYTES, hash_bytes(readback_map, BUFFER_BYTES));
    status = 0;
 

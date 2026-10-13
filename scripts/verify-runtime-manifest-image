@@ -24,7 +24,7 @@ test -r "$public_key" || {
     exit 1
 }
 
-work_dir=$(mktemp -d /tmp/asterion-runtime-manifest.XXXXXX)
+work_dir=$(mktemp -d /tmp/limen-runtime-manifest.XXXXXX)
 cleanup() { rm -rf "$work_dir"; }
 trap cleanup EXIT HUP INT TERM
 
@@ -62,16 +62,16 @@ for image in "$@"; do
     manifest="$work_dir/$image_name.toml"
     signature="$work_dir/$image_name.toml.sig"
     artifacts="$work_dir/$image_name.artifacts"
-    "$debugfs" -R "dump -p /usr/local/share/asterion/runtime-manifest.toml $manifest" \
+    "$debugfs" -R "dump -p /usr/local/share/limen/runtime-manifest.toml $manifest" \
         "$image" >/dev/null 2>&1
-    "$debugfs" -R "dump -p /usr/local/share/asterion/runtime-manifest.toml.sig $signature" \
+    "$debugfs" -R "dump -p /usr/local/share/limen/runtime-manifest.toml.sig $signature" \
         "$image" >/dev/null 2>&1
     cargo run --quiet --manifest-path "$project_dir/Cargo.toml" \
-        -p asterion-core --bin asterion-manifest-tool -- \
+        -p limen-core --bin limen-manifest-tool -- \
         verify --manifest "$manifest" --signature "$signature" \
         --public-key "$public_key" --key-id "$key_id"
     cargo run --quiet --manifest-path "$project_dir/Cargo.toml" \
-        -p asterion-core --bin asterion-manifest-tool -- \
+        -p limen-core --bin limen-manifest-tool -- \
         validate --manifest "$manifest"
     python3 - "$manifest" <<'PY'
 from pathlib import Path

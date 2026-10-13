@@ -3,8 +3,8 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir=${ASTERION_MOLTENVK_SOURCE_DIR:-"$project_dir/build/agent1-moltenvk-retirement"}
-output_dir=${ASTERION_MOLTENVK_RESIDENCY_TRACKER_OUTPUT:-"$project_dir/build/results/moltenvk-residency-tracker"}
+source_dir=${LIMEN_MOLTENVK_SOURCE_DIR:-"$project_dir/build/agent1-moltenvk-retirement"}
+output_dir=${LIMEN_MOLTENVK_RESIDENCY_TRACKER_OUTPUT:-"$project_dir/build/results/moltenvk-residency-tracker"}
 header_dir="$source_dir/MoltenVK/MoltenVK/GPUObjects"
 
 test -f "$header_dir/MVKResidencyTracker.h" || {

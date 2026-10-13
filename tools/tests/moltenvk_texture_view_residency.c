@@ -173,7 +173,7 @@ int main(int argc, char **argv) {
 
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "asterion-moltenvk-texture-view-residency",
+        .pApplicationName = "limen-moltenvk-texture-view-residency",
         .apiVersion = VK_API_VERSION_1_3,
     };
     VkInstanceCreateInfo instance_info = {

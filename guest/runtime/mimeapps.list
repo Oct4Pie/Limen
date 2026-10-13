@@ -1,17 +1,17 @@
 [Default Applications]
-application/x-msdownload=asterion-exe.desktop
-application/vnd.microsoft.portable-executable=asterion-exe.desktop
-application/x-dosexec=asterion-exe.desktop
-application/x-ms-dos-executable=asterion-exe.desktop
-application/x-ms-ne-executable=asterion-exe.desktop
-application/x-msi=asterion-exe.desktop
-application/x-ms-installer=asterion-exe.desktop
+application/x-msdownload=limen-exe.desktop
+application/vnd.microsoft.portable-executable=limen-exe.desktop
+application/x-dosexec=limen-exe.desktop
+application/x-ms-dos-executable=limen-exe.desktop
+application/x-ms-ne-executable=limen-exe.desktop
+application/x-msi=limen-exe.desktop
+application/x-ms-installer=limen-exe.desktop
 
 [Added Associations]
-application/x-msdownload=asterion-exe.desktop;
-application/vnd.microsoft.portable-executable=asterion-exe.desktop;
-application/x-dosexec=asterion-exe.desktop;
-application/x-ms-dos-executable=asterion-exe.desktop;
-application/x-ms-ne-executable=asterion-exe.desktop;
-application/x-msi=asterion-exe.desktop;
-application/x-ms-installer=asterion-exe.desktop;
+application/x-msdownload=limen-exe.desktop;
+application/vnd.microsoft.portable-executable=limen-exe.desktop;
+application/x-dosexec=limen-exe.desktop;
+application/x-ms-dos-executable=limen-exe.desktop;
+application/x-ms-ne-executable=limen-exe.desktop;
+application/x-msi=limen-exe.desktop;
+application/x-ms-installer=limen-exe.desktop;

@@ -2,8 +2,8 @@
 # Explicit builds; validation itself must not silently rebuild kernels or disks.
 set -eu
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-export CARGO_BUILD_JOBS="${ASTERION_BUILD_JOBS:-2}"
-export ASTERION_BUILD_JOBS="${ASTERION_BUILD_JOBS:-2}"
+export CARGO_BUILD_JOBS="${LIMEN_BUILD_JOBS:-2}"
+export LIMEN_BUILD_JOBS="${LIMEN_BUILD_JOBS:-2}"
 if test "${1:-}" = --build-runtime; then
     "$project_dir/scripts/build-runtime-guest"
 elif test "$#" -ne 0; then
@@ -12,7 +12,7 @@ elif test "$#" -ne 0; then
 fi
 for artifact in \
     build/boot/linux-6.18.52-4k/Image \
-    build/boot/alpine-3.24.2/initramfs-asterion \
+    build/boot/alpine-3.24.2/initramfs-limen \
     build/guest/runtime-dev.ext4; do
     test -s "$project_dir/$artifact" || {
         echo "missing prepared artifact: $artifact; run the documented builder explicitly" >&2
@@ -20,17 +20,17 @@ for artifact in \
     }
 done
 "$project_dir/scripts/build-venus-host"
-lib_dir="$project_dir/build/upstream/virglrenderer/build-asterion/src"
-ASTERION_VIRGL_LIB_DIR="$lib_dir" \
-ASTERION_ANGLE_LIB_DIR="$project_dir/build/runtime/angle/lib" \
+lib_dir="$project_dir/build/upstream/virglrenderer/build-limen/src"
+LIMEN_VIRGL_LIB_DIR="$lib_dir" \
+LIMEN_ANGLE_LIB_DIR="$project_dir/build/runtime/angle/lib" \
     cargo build --release --manifest-path "$project_dir/Cargo.toml" \
-        -p asterion-vmm -p asterion-cli --features asterion-vmm/venus
-codesign --force --sign - --entitlements "$project_dir/config/asterion-vmm.entitlements" \
-    "$project_dir/target/release/asterion-vmm"
-"$project_dir/target/release/asterion" host audit \
-    "$project_dir/target/release/asterion-vmm" \
+        -p limen-vmm -p limen-cli --features limen-vmm/venus
+codesign --force --sign - --entitlements "$project_dir/config/limen-vmm.entitlements" \
+    "$project_dir/target/release/limen-vmm"
+"$project_dir/target/release/limen" host audit \
+    "$project_dir/target/release/limen-vmm" \
     "$lib_dir/libvirglrenderer.1.dylib" \
-    "$project_dir/build/upstream/virglrenderer/build-asterion/server/virgl_render_server" \
+    "$project_dir/build/upstream/virglrenderer/build-limen/server/virgl_render_server" \
     "$project_dir/build/runtime/moltenvk/libMoltenVK.dylib" \
     "$project_dir/build/runtime/epoxy-angle/lib/libepoxy.0.dylib" \
     "$project_dir/build/runtime/angle/lib/libEGL.dylib" \

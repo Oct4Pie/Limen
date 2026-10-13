@@ -6,11 +6,11 @@ set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 
-if test -n "${ASTERION_RUNTIME_MANIFEST_SIGNING_KEY:-}"; then
-    public_key=${ASTERION_RUNTIME_MANIFEST_PUBLIC_KEY_PATH:-}
-    key_id=${ASTERION_RUNTIME_MANIFEST_KEY_ID:-release}
+if test -n "${LIMEN_RUNTIME_MANIFEST_SIGNING_KEY:-}"; then
+    public_key=${LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY_PATH:-}
+    key_id=${LIMEN_RUNTIME_MANIFEST_KEY_ID:-release}
     test -n "$public_key" || {
-        printf '%s\n' 'release manifest signing requires ASTERION_RUNTIME_MANIFEST_PUBLIC_KEY_PATH' >&2
+        printf '%s\n' 'release manifest signing requires LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY_PATH' >&2
         exit 2
     }
     test -r "$public_key" || {
@@ -23,9 +23,9 @@ if test -n "${ASTERION_RUNTIME_MANIFEST_SIGNING_KEY:-}"; then
     }
     configured_public=$(tr -d '[:space:]' < "$public_key")
     derived_public=$(cargo run --quiet --manifest-path "$project_dir/Cargo.toml" \
-        -p asterion-core --bin asterion-manifest-tool -- public-key)
+        -p limen-core --bin limen-manifest-tool -- public-key)
     test "$configured_public" = "$derived_public" || {
-        printf '%s\n' 'release runtime-manifest public key does not match ASTERION_RUNTIME_MANIFEST_SIGNING_KEY' >&2
+        printf '%s\n' 'release runtime-manifest public key does not match LIMEN_RUNTIME_MANIFEST_SIGNING_KEY' >&2
         exit 2
     }
     # The secret stays in the caller's environment. The output's first field
@@ -38,6 +38,6 @@ key_dir="$project_dir/build/keys"
 secret="$key_dir/runtime-manifest-development.key"
 public="$key_dir/runtime-manifest-development.pub"
 cargo run --quiet --manifest-path "$project_dir/Cargo.toml" \
-    -p asterion-core --bin asterion-manifest-tool -- \
+    -p limen-core --bin limen-manifest-tool -- \
     generate-development-key --secret "$secret" --public "$public"
 printf '%s|%s|%s\n' "$secret" "$public" development

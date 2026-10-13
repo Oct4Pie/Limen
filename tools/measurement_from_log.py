@@ -11,11 +11,11 @@ from pathlib import Path
 
 
 FRAME_RE = re.compile(
-    r"^ASTERION_FRAME index=(\d+) frame_ns=(\d+) render_ns=(\d+)(?: present_ns=(\d+))?$",
+    r"^LIMEN_FRAME index=(\d+) frame_ns=(\d+) render_ns=(\d+)(?: present_ns=(\d+))?$",
     re.MULTILINE,
 )
 PRESENT_RE = re.compile(r"flush_to_present_callback_us=(\d+)")
-ARCH_RE = re.compile(r"^(ASTERION_[A-Z0-9_]+):(.*)$", re.MULTILINE)
+ARCH_RE = re.compile(r"^(LIMEN_[A-Z0-9_]+):(.*)$", re.MULTILINE)
 
 DEFAULT_TRANSLATORS = {
     "neptune-dxmt": "dxmt",
@@ -75,10 +75,10 @@ def parse_arguments() -> argparse.Namespace:
     )
     parser.add_argument("--exit-status", type=int, required=True)
     parser.add_argument("--power-note")
-    parser.add_argument("--profile-id", default="asterion-d3d11-loop")
+    parser.add_argument("--profile-id", default="limen-d3d11-loop")
     parser.add_argument("--runtime-bundle", required=True)
-    parser.add_argument("--workload-marker", default="ASTERION_D3D11_LOOP_OK")
-    parser.add_argument("--proton-marker", default="ASTERION_PROTON_BENCHMARK_OK")
+    parser.add_argument("--workload-marker", default="LIMEN_D3D11_LOOP_OK")
+    parser.add_argument("--proton-marker", default="LIMEN_PROTON_BENCHMARK_OK")
     parser.add_argument("--presented-window", action="store_true")
     return parser.parse_args()
 
@@ -175,8 +175,8 @@ def main() -> int:
         )
     workload_present = arguments.workload_marker in log
     if (
-        arguments.workload_marker == "ASTERION_D3D11_LOOP_OK"
-        and "ASTERION_D3D11_LOOP_END" in log
+        arguments.workload_marker == "LIMEN_D3D11_LOOP_OK"
+        and "LIMEN_D3D11_LOOP_END" in log
     ):
         workload_present = True
     if not workload_present:
@@ -193,28 +193,28 @@ def main() -> int:
                 "message": f"Proton success marker is missing: {arguments.proton_marker}",
             }
         )
-    if "ASTERION_RUNTIME_COMPLETE" not in log:
+    if "LIMEN_RUNTIME_COMPLETE" not in log:
         failures.append(
             {"stage": "guest", "message": "guest completion marker is missing"}
         )
 
     architectures = {}
     for key, value in ARCH_RE.findall(log):
-        if key == "ASTERION_RUNTIME_ARCH":
+        if key == "LIMEN_RUNTIME_ARCH":
             architectures["guest_kernel"] = value.strip()
-        elif key == "ASTERION_PROTON_WORKLOAD":
+        elif key == "LIMEN_PROTON_WORKLOAD":
             architectures["workload"] = value.strip()
-        elif key == "ASTERION_PROTON_UNIX_WINE":
+        elif key == "LIMEN_PROTON_UNIX_WINE":
             architectures["wine_unix"] = value.strip()
-        elif key == "ASTERION_PROTON_WINDOWS_NTDLL":
+        elif key == "LIMEN_PROTON_WINDOWS_NTDLL":
             architectures["wine_windows_system"] = value.strip()
-        elif key == "ASTERION_PROTON_DXVK_ABI":
+        elif key == "LIMEN_PROTON_DXVK_ABI":
             architectures["dxvk"] = value.strip()
-        elif key == "ASTERION_PROTON_DXMT_ABI":
+        elif key == "LIMEN_PROTON_DXMT_ABI":
             architectures["dxmt"] = value.strip()
-        elif key == "ASTERION_PROTON_WINED3D_ABI":
+        elif key == "LIMEN_PROTON_WINED3D_ABI":
             architectures["wined3d"] = value.strip()
-        elif key == "ASTERION_EXECUTION_PATH":
+        elif key == "LIMEN_EXECUTION_PATH":
             architectures["active_path"] = value.strip()
 
     markers = dict(ARCH_RE.findall(log))
@@ -228,19 +228,19 @@ def main() -> int:
     if translator == "dxvk":
         notes.extend(
             [
-                f"DXVK variant: {markers.get('ASTERION_DXVK_VARIANT', 'unknown').strip()}",
-                f"DXVK d3d11 SHA256: {markers.get('ASTERION_PROTON_DXVK_SHA256', 'unknown').strip()}",
+                f"DXVK variant: {markers.get('LIMEN_DXVK_VARIANT', 'unknown').strip()}",
+                f"DXVK d3d11 SHA256: {markers.get('LIMEN_PROTON_DXVK_SHA256', 'unknown').strip()}",
             ]
         )
     elif translator == "dxmt":
         notes.append(
-            f"DXMT/Neptune d3d11 SHA256: {markers.get('ASTERION_PROTON_DXMT_SHA256', 'unknown').strip()}"
+            f"DXMT/Neptune d3d11 SHA256: {markers.get('LIMEN_PROTON_DXMT_SHA256', 'unknown').strip()}"
         )
     elif translator == "wined3d":
         notes.extend(
             [
-                f"WineD3D d3d11 SHA256: {markers.get('ASTERION_PROTON_WINED3D_D3D11_SHA256', 'unknown').strip()}",
-                f"WineD3D core SHA256: {markers.get('ASTERION_PROTON_WINED3D_CORE_SHA256', 'unknown').strip()}",
+                f"WineD3D d3d11 SHA256: {markers.get('LIMEN_PROTON_WINED3D_D3D11_SHA256', 'unknown').strip()}",
+                f"WineD3D core SHA256: {markers.get('LIMEN_PROTON_WINED3D_CORE_SHA256', 'unknown').strip()}",
             ]
         )
     if arguments.presented_window:

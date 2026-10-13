@@ -79,7 +79,7 @@ class DiskLeaseTests(unittest.TestCase):
                 lease.mark_unclean("test\nforced exit")
                 marker = dirty_marker_path(disk)
                 text = marker.read_text()
-                self.assertIn("asterion-session-state=unclean", text)
+                self.assertIn("limen-session-state=unclean", text)
                 self.assertIn("reason=test forced exit", text)
 
             with DiskLease(disk) as lease:

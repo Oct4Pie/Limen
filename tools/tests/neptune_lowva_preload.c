@@ -21,7 +21,7 @@ static void *low_mapping;
 
 static int cmdline_has_target(void)
 {
-    const char *target = getenv("ASTERION_LOWVA_PRELOAD_TARGET");
+    const char *target = getenv("LIMEN_LOWVA_PRELOAD_TARGET");
     char buf[4096];
     int fd;
     ssize_t n;

@@ -25,15 +25,15 @@ translators = ["dxmt"]
 features = ["d3d11"]
 
 [[backends.neptune-dxmt.artifacts]]
-path = "/usr/local/lib/asterion/neptune/d3d11.dll"
+path = "/usr/local/lib/limen/neptune/d3d11.dll"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
 [[backends.neptune-dxmt.artifacts]]
-path = "/usr/local/lib/asterion/neptune/dxgi.dll"
+path = "/usr/local/lib/limen/neptune/dxgi.dll"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
 [[backends.neptune-dxmt.artifacts]]
-path = "/usr/local/lib/asterion/neptune/nptunix.so"
+path = "/usr/local/lib/limen/neptune/nptunix.so"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
 [backends.venus-molten-vk]

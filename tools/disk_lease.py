@@ -1,7 +1,7 @@
 """Cross-process writer ownership and quarantine for Limen disk images.
 
 This module is the Python source of truth for the lease protocol shared with
-``asterion-disk-lease`` in Rust. Launchers should import the protocol names and
+``limen-disk-lease`` in Rust. Launchers should import the protocol names and
 child-inheritance helpers from here rather than reproducing them.
 """
 
@@ -16,9 +16,9 @@ import tempfile
 from collections.abc import Mapping
 from typing import BinaryIO
 
-LEASE_FD_ENV = "ASTERION_DISK_LEASE_FD"
-LOCK_DIRECTORY_NAME = "asterion-disk-locks"
-DIRTY_MARKER_SUFFIX = ".asterion-unclean"
+LEASE_FD_ENV = "LIMEN_DISK_LEASE_FD"
+LOCK_DIRECTORY_NAME = "limen-disk-locks"
+DIRTY_MARKER_SUFFIX = ".limen-unclean"
 
 
 class DiskLeaseError(RuntimeError):
@@ -202,7 +202,7 @@ class DiskLease:
         marker.parent.mkdir(parents=True, exist_ok=True)
         safe_reason = reason.replace("\n", " ").replace("\r", " ")
         with marker.open("w") as out:
-            out.write("asterion-session-state=unclean\n")
+            out.write("limen-session-state=unclean\n")
             out.write(f"disk={self.disk}\n")
             out.write(f"reason={safe_reason}\n")
             out.flush()

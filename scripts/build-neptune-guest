@@ -23,7 +23,7 @@ wow64_patch="$project_dir/patches/neptune/0004-pe32-wow64-unixlib.patch"
 lowva_patch="$project_dir/patches/neptune/0005-pe32-lowva-mappings.patch"
 nullable_rtv_patch="$project_dir/patches/neptune/0006-null-render-target-outputs.patch"
 timeline_sync_patch="$project_dir/patches/neptune/0007-timeline-explicit-sync-present.patch"
-jobs=${ASTERION_BUILD_JOBS:-2}
+jobs=${LIMEN_BUILD_JOBS:-2}
 
 for command in docker git shasum file python3 cmp; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -37,7 +37,7 @@ test -x "$llvm_readobj" || {
 }
 case "$jobs" in
     ''|*[!0-9]*|0)
-        printf '%s\n' 'ASTERION_BUILD_JOBS must be a positive integer' >&2
+        printf '%s\n' 'LIMEN_BUILD_JOBS must be a positive integer' >&2
         exit 1
         ;;
 esac
@@ -67,7 +67,7 @@ test "$actual_revision" = "$mesa_revision" || {
     printf '%s\n' "virtio-win-mesa is at $actual_revision, expected $mesa_revision" >&2
     exit 1
 }
-patch_index=$(mktemp /tmp/asterion-neptune-index.XXXXXX)
+patch_index=$(mktemp /tmp/limen-neptune-index.XXXXXX)
 rm -f "$patch_index"
 GIT_INDEX_FILE="$patch_index" git -C "$source_dir" read-tree HEAD
 for patch in "$arm64ec_patch" "$wsi_patch" "$wsi_sessions_patch" "$wow64_patch" "$lowva_patch" "$nullable_rtv_patch" "$timeline_sync_patch"; do
@@ -97,7 +97,7 @@ done
 
 ensure_pinned_container_image "$sdk_image"
 
-expected_inputs=$(mktemp /tmp/asterion-neptune-inputs.XXXXXX)
+expected_inputs=$(mktemp /tmp/limen-neptune-inputs.XXXXXX)
 {
     printf 'schema=7\n'
     printf 'virtio_win_mesa_revision=%s\n' "$mesa_revision"
@@ -117,7 +117,7 @@ expected_inputs=$(mktemp /tmp/asterion-neptune-inputs.XXXXXX)
         "$project_dir/tools/neptune-native-aarch64.ini"
 } >"$expected_inputs"
 
-if test -d "$build_dir" && { test ! -f "$build_dir/.asterion-inputs" || ! cmp -s "$expected_inputs" "$build_dir/.asterion-inputs"; }; then
+if test -d "$build_dir" && { test ! -f "$build_dir/.limen-inputs" || ! cmp -s "$expected_inputs" "$build_dir/.limen-inputs"; }; then
     # Generated project-local cache, keyed above. Never reuse an x86 Meson
     # configure tree for an ARM64EC artifact.
     if test -d "$patched_source_dir"; then
@@ -127,7 +127,7 @@ if test -d "$build_dir" && { test ! -f "$build_dir/.asterion-inputs" || ! cmp -s
     find "$build_dir" -depth -delete
 fi
 mkdir -p "$build_dir" "$output_dir" "$pe32_output_dir"
-cp "$expected_inputs" "$build_dir/.asterion-inputs"
+cp "$expected_inputs" "$build_dir/.limen-inputs"
 if ! test -f "$patched_source_dir/.git"; then
     git -C "$source_dir" worktree add --detach "$patched_source_dir" "$mesa_revision"
     git -C "$patched_source_dir" apply "$arm64ec_patch"
@@ -138,7 +138,7 @@ if ! test -f "$patched_source_dir/.git"; then
     git -C "$patched_source_dir" apply "$nullable_rtv_patch"
     git -C "$patched_source_dir" apply "$timeline_sync_patch"
 fi
-patch_index=$(mktemp /tmp/asterion-neptune-verify-index.XXXXXX)
+patch_index=$(mktemp /tmp/limen-neptune-verify-index.XXXXXX)
 rm -f "$patch_index"
 GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" read-tree HEAD
 GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" add -u

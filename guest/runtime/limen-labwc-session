@@ -1,0 +1,106 @@
+#!/bin/sh
+# Experimental direct-DRM Wayland desktop. The X11 desktop remains the default
+# until real VM input, resize, Steam, and game checks qualify this path.
+set -eu
+
+export HOME=${HOME:-/home/limen}
+export USER=limen
+export PATH=/usr/local/bin:/usr/bin:/bin
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/1000}
+export XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
+export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$HOME/.cache}
+export XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Limen
+export XDG_SESSION_DESKTOP=limen
+export DESKTOP_SESSION=limen
+export GTK_THEME=Adwaita:dark
+export LIBSEAT_BACKEND=seatd
+export WLR_BACKENDS=drm,libinput
+# wlroots' hardware cursor path does not emit a virtio-gpu cursor image in
+# this pilot. Keep the pointer in the composited scanout until that path works.
+export WLR_NO_HARDWARE_CURSORS=1
+export LANG=C.UTF-8
+unset DISPLAY WAYLAND_DISPLAY
+
+if test -z "${DBUS_SESSION_BUS_ADDRESS:-}" && test "${LIMEN_DESKTOP_DBUS:-0}" != 1; then
+    export LIMEN_DESKTOP_DBUS=1
+    exec dbus-run-session -- "$0"
+fi
+
+. /usr/local/lib/limen/graphics-profile-env
+mkdir -p "$XDG_CACHE_HOME/limen/log" "$HOME/Desktop" "$HOME/Downloads" "$HOME/Shared"
+log="$XDG_CACHE_HOME/limen/log/labwc.log"
+shutdown_request="$XDG_RUNTIME_DIR/limen-desktop.shutdown"
+rm -f "$shutdown_request" "$XDG_RUNTIME_DIR/limen-desktop.ready"
+
+LIMEN_DESKTOP_SCALE=1
+for argument in $(cat /proc/cmdline); do
+    case "$argument" in
+        limen.desktop_scale=2) LIMEN_DESKTOP_SCALE=2 ;;
+        limen.labwc_renderer=gles2|limen.labwc_renderer=virgl)
+            export WLR_RENDERER=gles2 ;;
+        limen.labwc_renderer=vulkan) export WLR_RENDERER=vulkan ;;
+        limen.desktop_probe=1)
+            export VK_LOADER_DEBUG=driver
+            export VN_DEBUG=init,result,wsi
+            export LD_DEBUG=libs
+            ;;
+        limen.desktop_image_trace=1)
+            export VK_INSTANCE_LAYERS=VK_LAYER_LIMEN_desktop_image
+            export VK_LAYER_PATH=/opt/limen/desktop-probe
+            ;;
+    esac
+done
+export LIMEN_DESKTOP_SCALE
+if grep -qw limen.desktop_probe=1 /proc/cmdline; then
+    python3 /opt/limen/desktop-probe/cpu.py > "$log.cpu-sampler" 2>&1 &
+    sampler_pid=$!
+    cleanup_probe_sampler() {
+        kill "$sampler_pid" 2>/dev/null || true
+        wait "$sampler_pid" 2>/dev/null || true
+    }
+    trap cleanup_probe_sampler EXIT
+fi
+# Native Wayland clients receive output scale from labwc. Forcing toolkit
+# scale as well would make controls 4x on a 2x output.
+unset GDK_SCALE QT_SCALE_FACTOR
+# Cursor surfaces on the 2x Wayland output are scaled again for display.
+# A 32 px request made the Terminal I-beam visibly oversized in the pilot.
+if test "$LIMEN_DESKTOP_SCALE" = 2; then
+    export XCURSOR_SIZE=16
+else
+    export XCURSOR_SIZE=24
+fi
+
+cd "$HOME"
+restart_count=0
+restart_window=$(date +%s)
+while :; do
+    if labwc -d -C /etc/xdg/labwc >> "$log" 2>&1; then
+        status=0
+    else
+        status=$?
+    fi
+    rm -f "$XDG_RUNTIME_DIR/limen-desktop.ready"
+    if test -e "$shutdown_request" || test -e /run/limen/control.shutdown; then
+        echo LIMEN_DESKTOP_SHUTDOWN_REQUESTED
+        exit 0
+    fi
+    if grep -qw limen.desktop_probe=1 /proc/cmdline; then
+        echo "LIMEN_DESKTOP_FAILED:labwc-probe-exit:status=$status" >&2
+        exit 1
+    fi
+    now=$(date +%s)
+    if test $((now - restart_window)) -ge 60; then
+        restart_window=$now
+        restart_count=0
+    fi
+    restart_count=$((restart_count + 1))
+    if test "$restart_count" -gt 3; then
+        echo "LIMEN_DESKTOP_FAILED:labwc-restart-limit:status=$status" >&2
+        exit 1
+    fi
+    echo "LIMEN_DESKTOP_WM_RESTART:labwc:attempt=$restart_count:status=$status" >&2
+    sleep 1
+done

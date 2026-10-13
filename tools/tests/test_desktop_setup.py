@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 SETUP = SourceFileLoader(
-    "asterion_desktop_setup", str(ROOT / "guest/runtime/asterion-desktop-setup")
+    "limen_desktop_setup", str(ROOT / "guest/runtime/limen-desktop-setup")
 ).load_module()
 NS = {"o": SETUP.OPENBOX_NS_URI}
 
@@ -51,7 +51,7 @@ class DesktopSetupTests(unittest.TestCase):
         )
 
     def test_first_boot_dock_items_use_current_plank_preferences_group(self):
-        setup = (ROOT / "guest/runtime/asterion-desktop-setup").read_text()
+        setup = (ROOT / "guest/runtime/limen-desktop-setup").read_text()
         self.assertIn('dest.write_text("[PlankDockItemPreferences]\\n"', setup)
         self.assertNotIn('dest.write_text("[PlankItemsDockItemPreferences]\\n"', setup)
 
@@ -92,13 +92,13 @@ class DesktopSetupTests(unittest.TestCase):
                 SETUP.scaled_status_panel("", scale)
 
     def test_desktop_typography_and_wallpaper_contract(self):
-        terminal = (ROOT / "guest/runtime/asterion-terminal").read_text()
+        terminal = (ROOT / "guest/runtime/limen-terminal").read_text()
         desktop = (ROOT / "guest/runtime/pcmanfm-desktop.conf").read_text()
         self.assertIn('-fa "DejaVu Sans Mono"', terminal)
         self.assertIn('-fs 10', terminal)
         self.assertIn('desktop_font=DejaVu Sans 10', desktop)
         self.assertIn('wallpaper_mode=crop', desktop)
-        self.assertIn('/usr/share/backgrounds/asterion/asterion-wallpaper.png', desktop)
+        self.assertIn('/usr/share/backgrounds/limen/limen-wallpaper.png', desktop)
 
     def test_only_steam_gets_forced_onscreen_without_moving_the_dock(self):
         tree = tree_from(

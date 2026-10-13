@@ -1,4 +1,4 @@
-"""Render Asterion's original vector branding; developer tooling only.
+"""Render Limen's original vector branding; developer tooling only.
 
 Requires the built ARM64 guest image, Docker, ImageMagick and macOS iconutil.
 Uses the guest's librsvg renderer, not ImageMagick's limited MSVG fallback.
@@ -23,32 +23,32 @@ def main() -> None:
     if not magick or not iconutil or not docker:
         raise SystemExit("Rendering branding requires Docker, ImageMagick and macOS iconutil")
     # Colima shares /Users, not macOS's per-process /var/folders temp tree.
-    cache_root = Path.home() / "Library/Caches/Asterion"
+    cache_root = Path.home() / "Library/Caches/Limen"
     cache_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="branding-", dir=cache_root) as directory:
         temporary = Path(directory)
-        wallpaper = temporary / "asterion-wallpaper.png"
-        master = temporary / "Asterion.png"
-        for name, size, output in (("asterion-wallpaper", 3840, wallpaper),
-                                   ("Asterion", 1024, master)):
+        wallpaper = temporary / "limen-wallpaper.png"
+        master = temporary / "Limen.png"
+        for name, size, output in (("limen-wallpaper", 3840, wallpaper),
+                                   ("Limen", 1024, master)):
             subprocess.run([docker, "run", "--rm", "--network", "none",
                             "-v", f"{ROOT / 'assets/branding'}:/source:ro",
                             "-v", f"{temporary}:/output",
-                            "asterion-runtime-arm64:debian-trixie",
+                            "limen-runtime-arm64:debian-trixie",
                             "gdk-pixbuf-thumbnailer", "-s", str(size),
                             f"/source/{name}.svg", f"/output/{output.name}"], check=True)
-        iconset = temporary / "Asterion.iconset"
+        iconset = temporary / "Limen.iconset"
         iconset.mkdir()
         for size in (16, 32, 128, 256, 512):
             for scale in (1, 2):
                 suffix = "@2x" if scale == 2 else ""
                 subprocess.run([magick, str(master), "-resize", f"{size * scale}x{size * scale}",
                                 str(iconset / f"icon_{size}x{size}{suffix}.png")], check=True)
-        icon = temporary / "Asterion.icns"
+        icon = temporary / "Limen.icns"
         subprocess.run([iconutil, "-c", "icns", str(iconset), "-o", str(icon)], check=True)
-        for source, destination in ((wallpaper, ROOT / "guest/runtime/asterion-wallpaper.png"),
-                                    (master, ROOT / "assets/branding/Asterion.png"),
-                                    (icon, ROOT / "config/macos/Asterion.icns")):
+        for source, destination in ((wallpaper, ROOT / "guest/runtime/limen-wallpaper.png"),
+                                    (master, ROOT / "assets/branding/Limen.png"),
+                                    (icon, ROOT / "config/macos/Limen.icns")):
             staging = destination.with_suffix(destination.suffix + ".rendering")
             shutil.copyfile(source, staging)
             os.replace(staging, destination)

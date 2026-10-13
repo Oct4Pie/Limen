@@ -18,10 +18,10 @@ import sys
 
 
 DRI_DIRECTORY = pathlib.Path("/usr/lib/aarch64-linux-gnu/dri")
-PINNED_ZINK_DRI_DIRECTORY = pathlib.Path("/opt/asterion/zink/lib/aarch64-linux-gnu/dri")
+PINNED_ZINK_DRI_DIRECTORY = pathlib.Path("/opt/limen/zink/lib/aarch64-linux-gnu/dri")
 VIRTIO_ICD = pathlib.Path("/usr/share/vulkan/icd.d/virtio_icd.json")
 LAVAPIPE_ICD = pathlib.Path("/usr/share/vulkan/icd.d/lvp_icd.json")
-WINE_D3D = "/opt/asterion/proton/files/lib/wine/*-windows/wined3d.dll"
+WINE_D3D = "/opt/limen/proton/files/lib/wine/*-windows/wined3d.dll"
 
 PROFILE_REQUIREMENTS = {
     "wined3d-gl": ("virtio_gpu_dri.so", "wined3d.dll"),
@@ -37,7 +37,7 @@ PROFILE_REQUIREMENTS = {
 
 
 def fail(reason: str) -> None:
-    print(f"ASTERION_GRAPHICS_PREFLIGHT_REJECTED:{reason}")
+    print(f"LIMEN_GRAPHICS_PREFLIGHT_REJECTED:{reason}")
     raise SystemExit(1)
 
 
@@ -274,7 +274,7 @@ def query_lavapipe() -> None:
     summary = result.stdout
     device_lines = [line.strip() for line in summary.splitlines() if "GPU" in line]
     for line in device_lines:
-        print(f"ASTERION_VULKAN_SOFTWARE_DEVICE:{line}")
+        print(f"LIMEN_VULKAN_SOFTWARE_DEVICE:{line}")
     if "llvmpipe" not in summary.lower() or "cpu" not in summary.lower():
         fail("vulkan-software:unexpected-device")
 
@@ -305,20 +305,20 @@ def main() -> None:
             fail(f"{args.profile}:gl-loader:{error}")
         except RuntimeError as error:
             fail(f"{args.profile}:gl-context:{error}")
-        print(f"ASTERION_GL_VENDOR:{observed['vendor']}")
-        print(f"ASTERION_GL_RENDERER:{observed['renderer']}")
-        print(f"ASTERION_GL_VERSION:{observed['version']}")
-        print(f"ASTERION_GLSL_VERSION:{observed['glsl_version']}")
-        print(f"ASTERION_GL_PROFILE:{observed['profile']}")
-        print(f"ASTERION_GL_FRAMEBUFFER_RGBA_BITS:{observed['framebuffer_rgba_bits']}")
-        print(f"ASTERION_GL_DEPTH_BITS:{observed['depth_bits']}")
-        print(f"ASTERION_GL_STENCIL_BITS:{observed['stencil_bits']}")
-        print(f"ASTERION_GL_READBACK_RGBA8:{observed['readback_rgba8']}")
-        print(f"ASTERION_GL_PRESENT:{observed['present']}")
-        print(f"ASTERION_GL_EXTENSIONS:{observed['extensions']}")
+        print(f"LIMEN_GL_VENDOR:{observed['vendor']}")
+        print(f"LIMEN_GL_RENDERER:{observed['renderer']}")
+        print(f"LIMEN_GL_VERSION:{observed['version']}")
+        print(f"LIMEN_GLSL_VERSION:{observed['glsl_version']}")
+        print(f"LIMEN_GL_PROFILE:{observed['profile']}")
+        print(f"LIMEN_GL_FRAMEBUFFER_RGBA_BITS:{observed['framebuffer_rgba_bits']}")
+        print(f"LIMEN_GL_DEPTH_BITS:{observed['depth_bits']}")
+        print(f"LIMEN_GL_STENCIL_BITS:{observed['stencil_bits']}")
+        print(f"LIMEN_GL_READBACK_RGBA8:{observed['readback_rgba8']}")
+        print(f"LIMEN_GL_PRESENT:{observed['present']}")
+        print(f"LIMEN_GL_EXTENSIONS:{observed['extensions']}")
         if renderer not in observed["renderer"].lower():
             fail(f"{args.profile}:unexpected-renderer:{observed['renderer']}")
-    print(f"ASTERION_GRAPHICS_PREFLIGHT_OK:{args.profile}")
+    print(f"LIMEN_GRAPHICS_PREFLIGHT_OK:{args.profile}")
 
 
 if __name__ == "__main__":

@@ -15,11 +15,11 @@ llvm_readobj=/opt/homebrew/opt/llvm@15/bin/llvm-readobj
 revision=3b10bd7a7ec6a7347e616cf8bea59333afec2255
 version=3.0.1
 sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
-jobs=${ASTERION_BUILD_JOBS:-2}
+jobs=${LIMEN_BUILD_JOBS:-2}
 
 case "$jobs" in
     ''|*[!0-9]*|0)
-        printf '%s\n' 'ASTERION_BUILD_JOBS must be a positive integer' >&2
+        printf '%s\n' 'LIMEN_BUILD_JOBS must be a positive integer' >&2
         exit 2
         ;;
 esac
@@ -84,7 +84,7 @@ build_inputs=$(
         git -C "$source_dir" submodule status --recursive
     } | shasum -a 256 | awk '{print $1}'
 )
-input_stamp="$build_dir/.asterion-inputs"
+input_stamp="$build_dir/.limen-inputs"
 if test ! -f "$input_stamp" || test "$(cat "$input_stamp")" != "$build_inputs"; then
     rm -rf "$build_dir"
 fi

@@ -7,35 +7,35 @@ cargo_target_dir=$CARGO_TARGET_DIR
 # A candidate guest image must never replace the reference disk.  The selected
 # Venus artifact and every generated disk/lock live below a named variant root,
 # so a smoke run can only mutate its disposable copy of that image.
-runtime_variant=${ASTERION_RUNTIME_GUEST_VARIANT:-baseline}
-desktop_zink=${ASTERION_RUNTIME_DESKTOP_ZINK:-0}
-cursor_disable_fix=${ASTERION_RUNTIME_LABWC_CURSOR_DISABLE_FIX:-0}
+runtime_variant=${LIMEN_RUNTIME_GUEST_VARIANT:-baseline}
+desktop_zink=${LIMEN_RUNTIME_DESKTOP_ZINK:-0}
+cursor_disable_fix=${LIMEN_RUNTIME_LABWC_CURSOR_DISABLE_FIX:-0}
 case "$cursor_disable_fix" in
     0) ;;
-    1) test -n "${ASTERION_RUNTIME_OUTPUT_ROOT:-}" || {
-        echo 'Cursor-disable candidate requires a fresh ASTERION_RUNTIME_OUTPUT_ROOT' >&2
+    1) test -n "${LIMEN_RUNTIME_OUTPUT_ROOT:-}" || {
+        echo 'Cursor-disable candidate requires a fresh LIMEN_RUNTIME_OUTPUT_ROOT' >&2
         exit 2
     } ;;
-    *) echo 'ASTERION_RUNTIME_LABWC_CURSOR_DISABLE_FIX must be 0 or 1' >&2; exit 2 ;;
+    *) echo 'LIMEN_RUNTIME_LABWC_CURSOR_DISABLE_FIX must be 0 or 1' >&2; exit 2 ;;
 esac
 proton_runtime="$project_dir/build/runtime/proton-arm64"
 fex_runtime="$project_dir/build/runtime/fex"
-export ASTERION_PROTON_PROFILE=stable ASTERION_FEX_PROFILE=stable
+export LIMEN_PROTON_PROFILE=stable LIMEN_FEX_PROFILE=stable
 case "$desktop_zink" in
     0) labwc_renderers=gles2 ;;
     1)
         labwc_renderers=gles2,vulkan
-        test -n "${ASTERION_RUNTIME_OUTPUT_ROOT:-}" || {
-            echo 'Experimental desktop build requires a fresh ASTERION_RUNTIME_OUTPUT_ROOT' >&2
+        test -n "${LIMEN_RUNTIME_OUTPUT_ROOT:-}" || {
+            echo 'Experimental desktop build requires a fresh LIMEN_RUNTIME_OUTPUT_ROOT' >&2
             exit 2
         }
         ;;
-    *) echo 'ASTERION_RUNTIME_DESKTOP_ZINK must be 0 or 1' >&2; exit 2 ;;
+    *) echo 'LIMEN_RUNTIME_DESKTOP_ZINK must be 0 or 1' >&2; exit 2 ;;
 esac
 case "$runtime_variant" in
     mesa-26.2-stable)
         . "$project_dir/config/guest-mesa-stable.env"
-        test -n "${ASTERION_RUNTIME_OUTPUT_ROOT:-}" || {
+        test -n "${LIMEN_RUNTIME_OUTPUT_ROOT:-}" || {
             echo 'Mesa stable candidate requires a fresh output root' >&2; exit 2
         }
         runtime_dir="$project_dir/build/runtime/linux-guest-mesa-stable"
@@ -43,7 +43,7 @@ case "$runtime_variant" in
         venus_variant=mesa-26.2-stable
         venus_runtime="$project_dir/build/runtime/venus-guest-stable"
         venus_revision=$guest_mesa_stable_revision
-        export ASTERION_ZINK_MESA_VARIANT=mesa-26.2-stable
+        export LIMEN_ZINK_MESA_VARIANT=mesa-26.2-stable
         ;;
     baseline|fex-2610-candidate)
         runtime_dir="$project_dir/build/runtime/linux-guest"
@@ -52,11 +52,11 @@ case "$runtime_variant" in
         venus_runtime="$project_dir/build/runtime/venus-guest"
         venus_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
         if test "$runtime_variant" = fex-2610-candidate; then
-            test -n "${ASTERION_RUNTIME_OUTPUT_ROOT:-}" || {
-                echo 'FEX candidate requires a fresh ASTERION_RUNTIME_OUTPUT_ROOT' >&2
+            test -n "${LIMEN_RUNTIME_OUTPUT_ROOT:-}" || {
+                echo 'FEX candidate requires a fresh LIMEN_RUNTIME_OUTPUT_ROOT' >&2
                 exit 2
             }
-            export ASTERION_PROTON_PROFILE=fex-2610-candidate ASTERION_FEX_PROFILE=fex-2610-candidate
+            export LIMEN_PROTON_PROFILE=fex-2610-candidate LIMEN_FEX_PROFILE=fex-2610-candidate
             proton_runtime="$project_dir/build/runtime/proton-fex-2610-candidate"
             fex_runtime="$project_dir/build/runtime/fex-2610-candidate"
         fi
@@ -76,20 +76,20 @@ case "$runtime_variant" in
         venus_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
         ;;
     *)
-        printf '%s\n' "unsupported ASTERION_RUNTIME_GUEST_VARIANT: $runtime_variant" >&2
+        printf '%s\n' "unsupported LIMEN_RUNTIME_GUEST_VARIANT: $runtime_variant" >&2
         printf '%s\n' 'supported values: baseline, mesa-26.2.3, mesa-26.2-stable, vkd3d-3.0.1, fex-2610-candidate' >&2
         exit 2
         ;;
 esac
 # Product/desktop qualification uses this same builder with a fresh output
 # root, not a second runtime recipe or an overwrite of the reference images.
-if test -n "${ASTERION_RUNTIME_OUTPUT_ROOT:-}"; then
-    case "$ASTERION_RUNTIME_OUTPUT_ROOT" in
+if test -n "${LIMEN_RUNTIME_OUTPUT_ROOT:-}"; then
+    case "$LIMEN_RUNTIME_OUTPUT_ROOT" in
         /*) ;;
-        *) printf '%s\n' 'ASTERION_RUNTIME_OUTPUT_ROOT must be absolute' >&2; exit 2 ;;
+        *) printf '%s\n' 'LIMEN_RUNTIME_OUTPUT_ROOT must be absolute' >&2; exit 2 ;;
     esac
-    runtime_dir="$ASTERION_RUNTIME_OUTPUT_ROOT/runtime"
-    guest_dir="$ASTERION_RUNTIME_OUTPUT_ROOT/guest"
+    runtime_dir="$LIMEN_RUNTIME_OUTPUT_ROOT/runtime"
+    guest_dir="$LIMEN_RUNTIME_OUTPUT_ROOT/guest"
     if test -e "$guest_dir/runtime-root.ext4" || test -e "$guest_dir/runtime-dev.ext4"; then
         printf '%s\n' 'refusing to overwrite candidate images; choose a fresh output root' >&2
         exit 2
@@ -98,9 +98,9 @@ fi
 # Two disks from one source of truth. Nothing developer-only reaches the
 # persistent disk, and the dev disk cannot drift away from what users actually
 # run.
-arm_user_image=asterion-runtime-arm64:debian-trixie
-arm_dev_image=asterion-runtime-arm64:debian-trixie-dev
-x86_image=asterion-runtime-x86_64:debian-trixie
+arm_user_image=limen-runtime-arm64:debian-trixie
+arm_dev_image=limen-runtime-arm64:debian-trixie-dev
+x86_image=limen-runtime-x86_64:debian-trixie
 base_digest=sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
 # New personal environments need room beyond the runtime and Steam updater.
 # mke2fs creates a sparse file: 32 GiB is capacity, not an eager host allocation.
@@ -125,9 +125,9 @@ if test "$runtime_variant" = fex-2610-candidate; then
 fi
 "$project_dir/scripts/build-fex-guest"
 "$project_dir/scripts/build-neptune-guest"
-reuse_mesa=${ASTERION_RUNTIME_REUSE_MESA:-0}
+reuse_mesa=${LIMEN_RUNTIME_REUSE_MESA:-0}
 case "$reuse_mesa" in
-    0) ASTERION_VENUS_DESKTOP_WSI="$desktop_zink" ASTERION_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest" ;;
+    0) LIMEN_VENUS_DESKTOP_WSI="$desktop_zink" LIMEN_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest" ;;
     1)
         test "$runtime_variant" = mesa-26.2-stable || {
             echo 'Mesa reuse is limited to the explicit stable candidate' >&2; exit 2
@@ -162,7 +162,7 @@ case "$reuse_mesa" in
         (cd "$venus_runtime" && shasum -a 256 -c artifacts.sha256 >/dev/null)
         (cd "$zink_reuse/root" && shasum -a 256 -c ../artifacts.sha256 >/dev/null)
         ;;
-    *) echo 'ASTERION_RUNTIME_REUSE_MESA must be 0 or 1' >&2; exit 2 ;;
+    *) echo 'LIMEN_RUNTIME_REUSE_MESA must be 0 or 1' >&2; exit 2 ;;
 esac
 "$project_dir/scripts/build-d3d11-smoke"
 "$project_dir/scripts/build-d3d12-smoke"
@@ -171,7 +171,7 @@ esac
 "$project_dir/scripts/build-proton-guest"
 "$project_dir/scripts/build-dxvk-compat"
 if test "$reuse_mesa" = 0; then
-    ASTERION_ZINK_DESKTOP="$desktop_zink" ASTERION_ZINK_DESKTOP_SHADOW="$desktop_zink" "$project_dir/scripts/build-zink-guest"
+    LIMEN_ZINK_DESKTOP="$desktop_zink" LIMEN_ZINK_DESKTOP_SHADOW="$desktop_zink" "$project_dir/scripts/build-zink-guest"
 fi
 "$project_dir/scripts/stage-steam-arm64"
 "$project_dir/scripts/build-guest-control"
@@ -193,7 +193,7 @@ test -r "$manifest_public_key" || {
 if test "$signing_key" != environment; then
     runtime_manifest_signing_key=$(cat "$signing_key")
 else
-    runtime_manifest_signing_key=${ASTERION_RUNTIME_MANIFEST_SIGNING_KEY:?missing release runtime-manifest signing key}
+    runtime_manifest_signing_key=${LIMEN_RUNTIME_MANIFEST_SIGNING_KEY:?missing release runtime-manifest signing key}
 fi
 
 steam_version=$(python3 - "$project_dir/config/steam-client-linuxarm64.lock.toml" <<'PY'
@@ -230,10 +230,10 @@ docker build --platform linux/amd64 \
     "$project_dir/tools"
 
 mkdir -p "$runtime_dir" "$guest_dir"
-stage=$(mktemp -d "/tmp/asterion-runtime-root-$runtime_variant.XXXXXX")
-arm_tar=$(mktemp /tmp/asterion-runtime-arm64.XXXXXX)
-arm_dev_tar=$(mktemp /tmp/asterion-runtime-arm64-dev.XXXXXX)
-x86_tar=$(mktemp /tmp/asterion-runtime-x86.XXXXXX)
+stage=$(mktemp -d "/tmp/limen-runtime-root-$runtime_variant.XXXXXX")
+arm_tar=$(mktemp /tmp/limen-runtime-arm64.XXXXXX)
+arm_dev_tar=$(mktemp /tmp/limen-runtime-arm64-dev.XXXXXX)
+x86_tar=$(mktemp /tmp/limen-runtime-x86.XXXXXX)
 disk_temporary=$(mktemp "$guest_dir/runtime-root.ext4.XXXXXX")
 dev_disk_temporary=$(mktemp "$guest_dir/runtime-dev.ext4.XXXXXX")
 arm_container=
@@ -256,17 +256,17 @@ install_venus_guest() {
     install -d \
         "$stage/usr/lib/aarch64-linux-gnu" \
         "$stage/usr/share/vulkan/icd.d" \
-        "$stage/opt/asterion/venus-guest"
+        "$stage/opt/limen/venus-guest"
     install -m 0755 "$venus_runtime/lib/libvulkan_virtio.so" \
         "$stage/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so"
     install -m 0644 "$venus_runtime/icd.d/virtio_icd.json" \
         "$stage/usr/share/vulkan/icd.d/virtio_icd.json"
     for file in build.lock artifacts.sha256 needed.lock builder-packages.lock; do
         install -m 0644 "$venus_runtime/$file" \
-            "$stage/opt/asterion/venus-guest/$file"
+            "$stage/opt/limen/venus-guest/$file"
     done
     (
-        cd "$stage/opt/asterion/venus-guest"
+        cd "$stage/opt/limen/venus-guest"
         shasum -a 256 \
             ../../../usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
             ../../../usr/share/vulkan/icd.d/virtio_icd.json \
@@ -290,13 +290,13 @@ install_zink_guest() {
         printf '%s\n' "Zink build identity is missing: $zink_runtime/build.lock" >&2
         exit 1
     }
-    install -d "$stage/opt/asterion/zink"
-    cp -a "$zink_runtime/root/opt/asterion/zink/." "$stage/opt/asterion/zink/"
-    install -m 0644 "$zink_runtime/build.lock" "$stage/opt/asterion/zink/build.lock"
-    install -m 0644 "$zink_runtime/artifacts.sha256" "$stage/opt/asterion/zink/artifacts.sha256"
+    install -d "$stage/opt/limen/zink"
+    cp -a "$zink_runtime/root/opt/limen/zink/." "$stage/opt/limen/zink/"
+    install -m 0644 "$zink_runtime/build.lock" "$stage/opt/limen/zink/build.lock"
+    install -m 0644 "$zink_runtime/artifacts.sha256" "$stage/opt/limen/zink/artifacts.sha256"
     (
         cd "$stage"
-        sha256sum -c opt/asterion/zink/artifacts.sha256 >/dev/null
+        sha256sum -c opt/limen/zink/artifacts.sha256 >/dev/null
     )
 }
 
@@ -309,22 +309,22 @@ install_steam_client() {
     # Limen releases cannot overwrite client updates, credentials or games.
     install -d \
         "$stage/home/limen/.local/share/Steam" \
-        "$stage/opt/asterion/steam-client"
+        "$stage/opt/limen/steam-client"
     cp -a "$steam_runtime/." "$stage/home/limen/.local/share/Steam/"
-    rm -f "$stage/home/limen/.local/share/Steam/asterion-steam-stage.lock"
+    rm -f "$stage/home/limen/.local/share/Steam/limen-steam-stage.lock"
     install -m 0644 "$project_dir/config/steam-client-linuxarm64.lock.toml" \
-        "$stage/opt/asterion/steam-client/manifest.lock.toml"
-    install -m 0644 "$steam_runtime/asterion-steam-stage.lock" \
-        "$stage/opt/asterion/steam-client/stage.lock"
+        "$stage/opt/limen/steam-client/manifest.lock.toml"
+    install -m 0644 "$steam_runtime/limen-steam-stage.lock" \
+        "$stage/opt/limen/steam-client/stage.lock"
     (
         cd "$stage"
         shasum -a 256 \
             home/limen/.local/share/Steam/steamrtarm64/steam \
             home/limen/.local/share/Steam/package/steam_client_publicbeta_linuxarm64.installed \
             home/limen/.local/share/Steam/package/steam_client_publicbeta_linuxarm64.manifest \
-            opt/asterion/steam-client/stage.lock \
-            opt/asterion/steam-client/manifest.lock.toml \
-            > opt/asterion/steam-client/preinstalled-client.sha256
+            opt/limen/steam-client/stage.lock \
+            opt/limen/steam-client/manifest.lock.toml \
+            > opt/limen/steam-client/preinstalled-client.sha256
     )
 }
 
@@ -361,8 +361,8 @@ docker rm "$dev_container" >/dev/null
 dev_container=
 
 tar -xf "$arm_tar" -C "$stage"
-install -d "$stage/opt/asterion/x86-rootfs"
-tar -xf "$x86_tar" -C "$stage/opt/asterion/x86-rootfs"
+install -d "$stage/opt/limen/x86-rootfs"
+tar -xf "$x86_tar" -C "$stage/opt/limen/x86-rootfs"
 cp -a "$fex_runtime/root/." "$stage/"
 install_venus_guest
 install_zink_guest
@@ -372,44 +372,44 @@ install_steam_client
 # creation opens the architecture-independent wine.inf at this absolute host
 # path. Expose that data in the ARM root while keeping executable Wine code in
 # the nested x86 root used by FEX.
-cp -a "$stage/opt/asterion/x86-rootfs/usr/share/wine" "$stage/usr/share/"
+cp -a "$stage/opt/limen/x86-rootfs/usr/share/wine" "$stage/usr/share/"
 
 install -d \
     "$stage/usr/share/fex-emu" \
-    "$stage/opt/asterion/proton" \
-    "$stage/opt/asterion/fex-steam" \
-    "$stage/opt/asterion/steam-stub/steamapps" \
-    "$stage/opt/asterion/neptune/aarch64-windows" \
-    "$stage/opt/asterion/neptune/i386-windows" \
-    "$stage/opt/asterion/neptune/aarch64-unix"
+    "$stage/opt/limen/proton" \
+    "$stage/opt/limen/fex-steam" \
+    "$stage/opt/limen/steam-stub/steamapps" \
+    "$stage/opt/limen/neptune/aarch64-windows" \
+    "$stage/opt/limen/neptune/i386-windows" \
+    "$stage/opt/limen/neptune/aarch64-unix"
 install -m 0644 "$project_dir/guest/runtime/fex-config.json" \
     "$stage/usr/share/fex-emu/Config.json"
 # The FEX Steam compatibility-tool payload is staged separately from the
 # system install. Steam sees it through the player's persistent library,
 # while the native ARM64 client remains responsible for Limen Proton itself.
 install -m 0755 "$fex_runtime/root/FEXCompatTool" \
-    "$stage/opt/asterion/fex-steam/FEXCompatTool"
-install -d "$stage/opt/asterion/fex-steam/bin"
+    "$stage/opt/limen/fex-steam/FEXCompatTool"
+install -d "$stage/opt/limen/fex-steam/bin"
 install -m 0755 "$fex_runtime/root/usr/bin/FEXServerManager" \
-    "$stage/opt/asterion/fex-steam/bin/FEXServerManager"
+    "$stage/opt/limen/fex-steam/bin/FEXServerManager"
 cp -a "$fex_runtime/root/usr" \
-    "$stage/opt/asterion/fex-steam/"
+    "$stage/opt/limen/fex-steam/"
 for file in VERSIONS.txt ConfigTemplate.json emulator.json toolmanifest.vdf; do
     install -m 0644 "$fex_runtime/root/$file" \
-        "$stage/opt/asterion/fex-steam/$file"
+        "$stage/opt/limen/fex-steam/$file"
 done
-install -m 0755 "$project_dir/guest/runtime/asterion-runtime-init" \
-    "$stage/sbin/asterion-runtime-init"
-install -d "$stage/usr/local/bin" "$stage/usr/local/lib/asterion" \
-    "$stage/usr/local/sbin" "$stage/usr/local/share/asterion"
+install -m 0755 "$project_dir/guest/runtime/limen-runtime-init" \
+    "$stage/sbin/limen-runtime-init"
+install -d "$stage/usr/local/bin" "$stage/usr/local/lib/limen" \
+    "$stage/usr/local/sbin" "$stage/usr/local/share/limen"
 install -m 0755 \
-    "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-agent" \
-    "$stage/usr/local/bin/asterion-agent"
+    "$cargo_target_dir/aarch64-unknown-linux-musl/release/limen-agent" \
+    "$stage/usr/local/bin/limen-agent"
 install -m 0755 \
-    "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-probe" \
-    "$stage/usr/local/bin/asterion-probe"
-install -m 0755 "$project_dir/guest/runtime/asterion-agent-service" \
-    "$stage/usr/local/sbin/asterion-agent-service"
+    "$cargo_target_dir/aarch64-unknown-linux-musl/release/limen-probe" \
+    "$stage/usr/local/bin/limen-probe"
+install -m 0755 "$project_dir/guest/runtime/limen-agent-service" \
+    "$stage/usr/local/sbin/limen-agent-service"
 # Guest-control crates inherit the workspace package version, so take it from
 # the workspace manifest rather than treating an inherited package field as a
 # concrete version.
@@ -424,25 +424,25 @@ project_revision=$(git -C "$project_dir" rev-parse HEAD)
 # to be copied later in this builder, which made an otherwise correct manifest
 # name a file that did not exist at signing time.
 cp -a "$proton_runtime/." \
-    "$stage/opt/asterion/proton/"
-proton_build_lock="$stage/opt/asterion/proton/build.lock"
+    "$stage/opt/limen/proton/"
+proton_build_lock="$stage/opt/limen/proton/build.lock"
 proton_version=$(sed -n 's/^proton_tag=//p' "$proton_build_lock")
 proton_revision=$(sed -n 's/^proton_revision=//p' "$proton_build_lock")
 proton_fex_version=$(sed -n 's/^fex_description=//p' "$proton_build_lock")
 proton_fex_revision=$(sed -n 's/^fex_revision=//p' "$proton_build_lock")
 vkd3d_revision=$(sed -n 's/^vkd3d_revision=//p' "$proton_build_lock")
 wine_revision=$(awk '$2 == "wine" { print $1; exit }' \
-    "$stage/opt/asterion/proton/submodules.lock" | sed 's/^-//')
-zink_build_lock="$stage/opt/asterion/zink/build.lock"
+    "$stage/opt/limen/proton/submodules.lock" | sed 's/^-//')
+zink_build_lock="$stage/opt/limen/zink/build.lock"
 zink_revision=$(sed -n 's/^mesa_revision=//p' "$zink_build_lock")
 zink_version=$(sed -n 's/^mesa_version=//p' "$zink_build_lock")
 if test -z "$proton_fex_revision"; then
     proton_fex_revision=$(awk '$2 == "FEX" { print $1; exit }' \
-        "$stage/opt/asterion/proton/submodules.lock")
+        "$stage/opt/limen/proton/submodules.lock")
 fi
 if test -z "$vkd3d_revision"; then
     vkd3d_revision=$(awk '$2 == "vkd3d-proton" { print $1; exit }' \
-        "$stage/opt/asterion/proton/submodules.lock" | sed 's/^-//')
+        "$stage/opt/limen/proton/submodules.lock" | sed 's/^-//')
 fi
 test -n "$proton_version" && test -n "$proton_revision" && \
     test -n "$proton_fex_version" && test -n "$proton_fex_revision" && \
@@ -451,7 +451,7 @@ test -n "$proton_version" && test -n "$proton_revision" && \
     printf '%s\n' 'Proton build metadata is incomplete; rebuild the pinned Proton runtime' >&2
     exit 1
 }
-manifest_path="$stage/usr/local/share/asterion/runtime-manifest.toml"
+manifest_path="$stage/usr/local/share/limen/runtime-manifest.toml"
 manifest_signature_path="$manifest_path.sig"
 
 # All paths in the document are guest paths, and every digest comes from the
@@ -514,13 +514,13 @@ write_backend() {
 
 write_runtime_manifest() {
 {
-    printf 'schema_version = 1\nid = "asterion-runtime-%s"\n' "$runtime_variant"
+    printf 'schema_version = 1\nid = "limen-runtime-%s"\n' "$runtime_variant"
     write_component guest-control "$control_version" \
-        'https://github.com/example/asterion' "$project_revision" \
-        /usr/local/bin/asterion-agent \
-        /usr/local/bin/asterion-probe \
-        /usr/local/sbin/asterion-agent-service \
-        /sbin/asterion-runtime-init
+        'https://github.com/example/limen' "$project_revision" \
+        /usr/local/bin/limen-agent \
+        /usr/local/bin/limen-probe \
+        /usr/local/sbin/limen-agent-service \
+        /sbin/limen-runtime-init
     fex_linux_revision=$(sed -n 's/^revision=//p' "$fex_runtime/build.lock")
     fex_linux_version=2609
     test "$runtime_variant" != fex-2610-candidate || fex_linux_version=2610
@@ -529,24 +529,24 @@ write_runtime_manifest() {
         /usr/bin/FEX \
         /usr/bin/FEXServerManager \
         /usr/share/fex-emu/Config.json \
-        /opt/asterion/fex-steam/FEXCompatTool \
-        /opt/asterion/fex-steam/bin/FEXServerManager
+        /opt/limen/fex-steam/FEXCompatTool \
+        /opt/limen/fex-steam/bin/FEXServerManager
     write_component proton "$proton_version" \
         'https://github.com/ValveSoftware/Proton' "$proton_revision" \
-        /opt/asterion/proton/proton \
-        /opt/asterion/proton/build.lock \
-        /opt/asterion/proton/submodules.lock \
-        /opt/asterion/proton/files/bin-arm64/wine \
-        /opt/asterion/proton/files/bin-arm64/wineserver \
-        /opt/asterion/proton/files/lib/wine/aarch64-windows/ntdll.dll \
-        /opt/asterion/proton/files/lib/wine/dxvk/aarch64-windows/d3d11.dll \
-        /opt/asterion/proton/files/lib/wine/dxvk/aarch64-windows/dxgi.dll
+        /opt/limen/proton/proton \
+        /opt/limen/proton/build.lock \
+        /opt/limen/proton/submodules.lock \
+        /opt/limen/proton/files/bin-arm64/wine \
+        /opt/limen/proton/files/bin-arm64/wineserver \
+        /opt/limen/proton/files/lib/wine/aarch64-windows/ntdll.dll \
+        /opt/limen/proton/files/lib/wine/dxvk/aarch64-windows/d3d11.dll \
+        /opt/limen/proton/files/lib/wine/dxvk/aarch64-windows/dxgi.dll
     write_component proton-fex "$proton_fex_version" \
         'https://github.com/FEX-Emu/FEX' "$proton_fex_revision" \
-        /opt/asterion/proton/files/lib/wine/aarch64-unix/libarm64ecfex.so \
-        /opt/asterion/proton/files/lib/wine/aarch64-unix/libwow64fex.so \
-        /opt/asterion/proton/files/lib/wine/aarch64-windows/libarm64ecfex.dll \
-        /opt/asterion/proton/files/lib/wine/aarch64-windows/libwow64fex.dll
+        /opt/limen/proton/files/lib/wine/aarch64-unix/libarm64ecfex.so \
+        /opt/limen/proton/files/lib/wine/aarch64-unix/libwow64fex.so \
+        /opt/limen/proton/files/lib/wine/aarch64-windows/libarm64ecfex.dll \
+        /opt/limen/proton/files/lib/wine/aarch64-windows/libwow64fex.dll
     write_component_patches proton \
         "$project_dir/patches/proton/0001-add-offline-prefix-verb.patch" \
         "$project_dir/patches/proton/0002-upstream-8438318967-shared-image-clears.patch"
@@ -554,23 +554,23 @@ write_runtime_manifest() {
         "$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
     write_component vkd3d-proton "$vkd3d_revision" \
         'https://github.com/HansKristian-Work/vkd3d-proton' "$vkd3d_revision" \
-        /opt/asterion/proton/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12.dll \
-        /opt/asterion/proton/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll
+        /opt/limen/proton/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12.dll \
+        /opt/limen/proton/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12core.dll
     write_component wine-vkd3d 2.1 \
         'https://gitlab.winehq.org/wine/wine' "$wine_revision" \
-        /opt/asterion/proton/files/lib/wine/aarch64-windows/d3d12.dll \
-        /opt/asterion/proton/files/lib/wine/aarch64-windows/d3d12core.dll \
-        /opt/asterion/proton/files/lib/wine/aarch64-windows/dxgi.dll
+        /opt/limen/proton/files/lib/wine/aarch64-windows/d3d12.dll \
+        /opt/limen/proton/files/lib/wine/aarch64-windows/d3d12core.dll \
+        /opt/limen/proton/files/lib/wine/aarch64-windows/dxgi.dll
     write_component zink "$zink_version" \
         'https://gitlab.freedesktop.org/mesa/mesa' "$zink_revision" \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
-        "/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-$zink_version.so" \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/dri/libdril_dri.so \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/dri/zink_dri.so \
-        /opt/asterion/zink/bin/zink_check_requirements \
-        /opt/asterion/zink/share/VP_ZINK_requirements.json \
-        /opt/asterion/zink/build.lock \
-        /opt/asterion/zink/artifacts.sha256
+        /opt/limen/zink/lib/aarch64-linux-gnu/libGL.so.1 \
+        "/opt/limen/zink/lib/aarch64-linux-gnu/libgallium-$zink_version.so" \
+        /opt/limen/zink/lib/aarch64-linux-gnu/dri/libdril_dri.so \
+        /opt/limen/zink/lib/aarch64-linux-gnu/dri/zink_dri.so \
+        /opt/limen/zink/bin/zink_check_requirements \
+        /opt/limen/zink/share/VP_ZINK_requirements.json \
+        /opt/limen/zink/build.lock \
+        /opt/limen/zink/artifacts.sha256
     write_component_patches zink "$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch"
     if test "$runtime_variant" != mesa-26.2-stable; then
         write_component_patches zink "$project_dir/patches/mesa/0009-upstream-zink-ordered-read-sync.patch"
@@ -578,23 +578,23 @@ write_runtime_manifest() {
     if test "$desktop_zink" = 1; then
         write_component zink-desktop "$zink_version" \
             'https://gitlab.freedesktop.org/mesa/mesa' "$zink_revision" \
-            /opt/asterion/zink/lib/aarch64-linux-gnu/libEGL.so.1 \
-            /opt/asterion/zink/lib/aarch64-linux-gnu/libgbm.so.1 \
-            /opt/asterion/zink/lib/aarch64-linux-gnu/libGLESv2.so.2 \
-            /opt/asterion/zink/lib/aarch64-linux-gnu/gbm/dri_gbm.so
+            /opt/limen/zink/lib/aarch64-linux-gnu/libEGL.so.1 \
+            /opt/limen/zink/lib/aarch64-linux-gnu/libgbm.so.1 \
+            /opt/limen/zink/lib/aarch64-linux-gnu/libGLESv2.so.2 \
+            /opt/limen/zink/lib/aarch64-linux-gnu/gbm/dri_gbm.so
         write_component_patches zink-desktop \
             "$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch" \
             "$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch"
     fi
     write_component neptune 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         'https://gitlab.freedesktop.org/mesa/mesa' 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
-        /opt/asterion/neptune/aarch64-windows/d3d11.dll \
-        /opt/asterion/neptune/aarch64-windows/dxgi.dll \
-        /opt/asterion/neptune/aarch64-windows/nptunix.dll \
-        /opt/asterion/neptune/i386-windows/d3d11.dll \
-        /opt/asterion/neptune/i386-windows/dxgi.dll \
-        /opt/asterion/neptune/i386-windows/nptunix.dll \
-        /opt/asterion/neptune/aarch64-unix/nptunix.so
+        /opt/limen/neptune/aarch64-windows/d3d11.dll \
+        /opt/limen/neptune/aarch64-windows/dxgi.dll \
+        /opt/limen/neptune/aarch64-windows/nptunix.dll \
+        /opt/limen/neptune/i386-windows/d3d11.dll \
+        /opt/limen/neptune/i386-windows/dxgi.dll \
+        /opt/limen/neptune/i386-windows/nptunix.dll \
+        /opt/limen/neptune/aarch64-unix/nptunix.so
     write_component_patches neptune \
         "$project_dir/patches/neptune/0001-neptune-arm64ec-llvm-mingw.patch" \
         "$project_dir/patches/neptune/0002-wsi-validation-and-retirement.patch" \
@@ -624,41 +624,41 @@ write_runtime_manifest() {
         write_component_patches venus "$project_dir/patches/mesa/0010-upstream-venus-tls-unload.patch"
     fi
     write_component desktop "$control_version" \
-        'https://github.com/example/asterion' "$project_revision" \
+        'https://github.com/example/limen' "$project_revision" \
         /usr/local/bin/proton-run \
-        /usr/local/bin/asterion-desktop-session \
-        /usr/local/bin/asterion-desktop-setup \
-        /usr/local/bin/asterion-status \
+        /usr/local/bin/limen-desktop-session \
+        /usr/local/bin/limen-desktop-setup \
+        /usr/local/bin/limen-status \
         /usr/local/bin/limen-quick-settings \
         /usr/local/bin/limen-apps \
         /etc/xdg/pcmanfm-qt/limen/settings.conf \
         /usr/local/bin/limen-shutdown \
         /usr/local/bin/limen-display-dimmer \
-        /usr/local/bin/asterion-display-follow \
+        /usr/local/bin/limen-display-follow \
         /usr/lib/aarch64-linux-gnu/libplank.so.1.0.0 \
         /usr/share/doc/libplank1/limen-build/source.sha256 \
-        /usr/local/bin/asterion-terminal \
-        /usr/share/backgrounds/asterion/asterion-wallpaper.png \
-        /etc/xdg/tint2/asterion.tint2rc \
+        /usr/local/bin/limen-terminal \
+        /usr/share/backgrounds/limen/limen-wallpaper.png \
+        /etc/xdg/tint2/limen.tint2rc \
         /etc/asound.conf \
-        /etc/xdg/openbox/asterion-menu.xml \
+        /etc/xdg/openbox/limen-menu.xml \
         /etc/skel/.config/picom/picom.conf \
-        /etc/skel/.config/pcmanfm/asterion/desktop-items-0.conf \
-        /usr/local/bin/asterion-steam \
-        /usr/local/bin/asterion-steam-autostart \
-        /usr/local/lib/asterion/graphics-profile-env \
-        /etc/asterion/xorg/gpu.conf \
-        /etc/asterion/xorg/software.conf
+        /etc/skel/.config/pcmanfm/limen/desktop-items-0.conf \
+        /usr/local/bin/limen-steam \
+        /usr/local/bin/limen-steam-autostart \
+        /usr/local/lib/limen/graphics-profile-env \
+        /etc/limen/xorg/gpu.conf \
+        /etc/limen/xorg/software.conf
     write_component_patches desktop \
         "$project_dir/tools/plank-limen-geometry.patch" \
         "$project_dir/tools/plank-window-position-refresh.patch" \
         "$project_dir/tools/plank-gio-theme-attributes.patch"
     write_backend neptune-dxmt 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 \
         '["dxmt"]' '["d3d11", "arm64ec"]' \
-        /opt/asterion/neptune/aarch64-windows/d3d11.dll \
-        /opt/asterion/neptune/aarch64-windows/dxgi.dll \
-        /opt/asterion/neptune/aarch64-windows/nptunix.dll \
-        /opt/asterion/neptune/aarch64-unix/nptunix.so
+        /opt/limen/neptune/aarch64-windows/d3d11.dll \
+        /opt/limen/neptune/aarch64-windows/dxgi.dll \
+        /opt/limen/neptune/aarch64-windows/nptunix.dll \
+        /opt/limen/neptune/aarch64-unix/nptunix.so
     write_backend venus-molten-vk "$venus_revision" \
         '["dxvk", "vkd3d-proton", "wine-vkd3d", "native-vulkan"]' '["vulkan", "virtio-gpu"]' \
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
@@ -671,14 +671,14 @@ write_runtime_manifest() {
         '["wined3d", "native-opengl"]' '["opengl", "vulkan", "virtio-gpu"]' \
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
-        "/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-$zink_version.so"
+        /opt/limen/zink/lib/aarch64-linux-gnu/libGL.so.1 \
+        "/opt/limen/zink/lib/aarch64-linux-gnu/libgallium-$zink_version.so"
     write_backend zink-venus-kosmickrisp "$zink_revision" \
         '["wined3d", "native-opengl"]' '["opengl", "vulkan", "virtio-gpu"]' \
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \
         /usr/share/vulkan/icd.d/virtio_icd.json \
-        /opt/asterion/zink/lib/aarch64-linux-gnu/libGL.so.1 \
-        "/opt/asterion/zink/lib/aarch64-linux-gnu/libgallium-$zink_version.so"
+        /opt/limen/zink/lib/aarch64-linux-gnu/libGL.so.1 \
+        "/opt/limen/zink/lib/aarch64-linux-gnu/libgallium-$zink_version.so"
     write_backend virgl-angle "$project_revision" \
         '["wined3d", "native-opengl"]' '["opengl", "virgl"]' \
         /usr/lib/aarch64-linux-gnu/dri/virtio_gpu_dri.so
@@ -699,40 +699,40 @@ write_runtime_manifest() {
         /usr/share/vulkan/icd.d/lvp_icd.json \
         /usr/lib/aarch64-linux-gnu/libvulkan_lvp.so
 } >"$manifest_path"
-ASTERION_RUNTIME_MANIFEST_SIGNING_KEY="$runtime_manifest_signing_key" \
+LIMEN_RUNTIME_MANIFEST_SIGNING_KEY="$runtime_manifest_signing_key" \
     cargo run --quiet --manifest-path "$project_dir/Cargo.toml" \
-    -p asterion-core --bin asterion-manifest-tool -- \
+    -p limen-core --bin limen-manifest-tool -- \
     sign --manifest "$manifest_path" --signature "$manifest_signature_path" \
     --key-id "$manifest_key_id"
 }
 install -m 0755 "$project_dir/guest/runtime/graphics-profile-env" \
-    "$stage/usr/local/lib/asterion/graphics-profile-env"
+    "$stage/usr/local/lib/limen/graphics-profile-env"
 install -m 0444 "$project_dir/guest/runtime/machine-id" \
     "$stage/etc/machine-id"
 # Keep selectable profiles outside Xorg's auto-discovery directory. Passing a
 # profile with -config does not stop Xorg from also loading every file under
 # /etc/X11/xorg.conf.d; installing both profiles there made the software device
 # primary and silently disabled DRI3 for accelerated backends.
-install -d "$stage/etc/asterion/xorg"
-install -m 0644 "$project_dir/guest/runtime/20-asterion-gpu.conf" \
-    "$stage/etc/asterion/xorg/gpu.conf"
-install -m 0644 "$project_dir/guest/runtime/20-asterion-gpu-software.conf" \
-    "$stage/etc/asterion/xorg/software.conf"
+install -d "$stage/etc/limen/xorg"
+install -m 0644 "$project_dir/guest/runtime/20-limen-gpu.conf" \
+    "$stage/etc/limen/xorg/gpu.conf"
+install -m 0644 "$project_dir/guest/runtime/20-limen-gpu-software.conf" \
+    "$stage/etc/limen/xorg/software.conf"
 install -d \
-    "$stage/usr/share/backgrounds/asterion" \
+    "$stage/usr/share/backgrounds/limen" \
     "$stage/etc/xdg/tint2" \
     "$stage/etc/skel/.config/picom" \
-    "$stage/etc/skel/.config/pcmanfm/asterion"
-install -m 0644 "$project_dir/guest/runtime/asterion-wallpaper.png" \
-    "$stage/usr/share/backgrounds/asterion/asterion-wallpaper.png"
+    "$stage/etc/skel/.config/pcmanfm/limen"
+install -m 0644 "$project_dir/guest/runtime/limen-wallpaper.png" \
+    "$stage/usr/share/backgrounds/limen/limen-wallpaper.png"
 python3 "$project_dir/tools/build-openbox-theme.py" \
     "$project_dir/guest/runtime/openbox-themerc" "$stage/usr/share/themes"
 install -m 0644 "$project_dir/guest/runtime/tint2rc" \
-    "$stage/etc/xdg/tint2/asterion.tint2rc"
+    "$stage/etc/xdg/tint2/limen.tint2rc"
 install -m 0644 "$project_dir/guest/runtime/asound.conf" \
     "$stage/etc/asound.conf"
-install -m 0755 "$project_dir/guest/runtime/asterion-status" \
-    "$stage/usr/local/bin/asterion-status"
+install -m 0755 "$project_dir/guest/runtime/limen-status" \
+    "$stage/usr/local/bin/limen-status"
 install -m 0755 "$project_dir/guest/runtime/limen-quick-settings" \
     "$stage/usr/local/bin/limen-quick-settings"
 install -m 0755 "$project_dir/guest/runtime/limen-apps" \
@@ -747,26 +747,26 @@ install -m 0755 "$project_dir/guest/runtime/proton-run" \
     "$stage/usr/local/bin/proton-run"
 install -m 0755 "$project_dir/guest/runtime/proton-loader-watch" \
     "$stage/usr/local/bin/proton-loader-watch"
-install -m 0755 "$project_dir/guest/runtime/asterion-desktop-session" \
-    "$stage/usr/local/bin/asterion-desktop-session"
-install -m 0755 "$project_dir/guest/runtime/asterion-labwc-session" \
-    "$stage/usr/local/bin/asterion-labwc-session"
-install -m 0755 "$project_dir/guest/runtime/asterion-desktop-setup" \
-    "$stage/usr/local/bin/asterion-desktop-setup"
-install -m 0755 "$project_dir/guest/runtime/asterion-display-follow" \
-    "$stage/usr/local/bin/asterion-display-follow"
-install -m 0755 "$project_dir/guest/runtime/asterion-wayland-display-follow" \
-    "$stage/usr/local/bin/asterion-wayland-display-follow"
-install -m 0755 "$project_dir/guest/runtime/asterion-desktop-smoke" \
-    "$stage/usr/local/bin/asterion-desktop-smoke"
-install -m 0755 "$project_dir/guest/runtime/asterion-steam" \
-    "$stage/usr/local/bin/asterion-steam"
-install -m 0755 "$project_dir/guest/runtime/asterion-steam-autostart" \
-    "$stage/usr/local/bin/asterion-steam-autostart"
-install -m 0755 "$project_dir/guest/runtime/asterion-terminal" \
-    "$stage/usr/local/bin/asterion-terminal"
+install -m 0755 "$project_dir/guest/runtime/limen-desktop-session" \
+    "$stage/usr/local/bin/limen-desktop-session"
+install -m 0755 "$project_dir/guest/runtime/limen-labwc-session" \
+    "$stage/usr/local/bin/limen-labwc-session"
+install -m 0755 "$project_dir/guest/runtime/limen-desktop-setup" \
+    "$stage/usr/local/bin/limen-desktop-setup"
+install -m 0755 "$project_dir/guest/runtime/limen-display-follow" \
+    "$stage/usr/local/bin/limen-display-follow"
+install -m 0755 "$project_dir/guest/runtime/limen-wayland-display-follow" \
+    "$stage/usr/local/bin/limen-wayland-display-follow"
+install -m 0755 "$project_dir/guest/runtime/limen-desktop-smoke" \
+    "$stage/usr/local/bin/limen-desktop-smoke"
+install -m 0755 "$project_dir/guest/runtime/limen-steam" \
+    "$stage/usr/local/bin/limen-steam"
+install -m 0755 "$project_dir/guest/runtime/limen-steam-autostart" \
+    "$stage/usr/local/bin/limen-steam-autostart"
+install -m 0755 "$project_dir/guest/runtime/limen-terminal" \
+    "$stage/usr/local/bin/limen-terminal"
 install -m 0644 "$project_dir/guest/runtime/pcmanfm-desktop.conf" \
-    "$stage/etc/skel/.config/pcmanfm/asterion/desktop-items-0.conf"
+    "$stage/etc/skel/.config/pcmanfm/limen/desktop-items-0.conf"
 install -d "$stage/etc/xdg/pcmanfm-qt/limen"
 install -m 0644 "$project_dir/guest/runtime/pcmanfm-qt-settings.conf" \
     "$stage/etc/xdg/pcmanfm-qt/limen/settings.conf"
@@ -791,30 +791,30 @@ install -d \
     "$stage/usr/share/applications" \
     "$stage/root/.config"
 install -m 0644 "$project_dir/guest/runtime/openbox-menu.xml" \
-    "$stage/etc/xdg/openbox/asterion-menu.xml"
-install -m 0755 "$project_dir/guest/runtime/asterion-open-exe" \
-    "$stage/usr/local/bin/asterion-open-exe"
-install -m 0755 "$project_dir/guest/runtime/asterion-pe-apis" \
-    "$stage/usr/local/bin/asterion-pe-apis"
-install -m 0755 "$project_dir/guest/runtime/asterion-grow-root" \
-    "$stage/usr/local/bin/asterion-grow-root"
-install -m 0644 "$project_dir/guest/runtime/asterion-exe.desktop" \
-    "$stage/usr/share/applications/asterion-exe.desktop"
-install -m 0644 "$project_dir/guest/runtime/asterion-terminal.desktop" \
-    "$stage/usr/share/applications/asterion-terminal.desktop"
+    "$stage/etc/xdg/openbox/limen-menu.xml"
+install -m 0755 "$project_dir/guest/runtime/limen-open-exe" \
+    "$stage/usr/local/bin/limen-open-exe"
+install -m 0755 "$project_dir/guest/runtime/limen-pe-apis" \
+    "$stage/usr/local/bin/limen-pe-apis"
+install -m 0755 "$project_dir/guest/runtime/limen-grow-root" \
+    "$stage/usr/local/bin/limen-grow-root"
+install -m 0644 "$project_dir/guest/runtime/limen-exe.desktop" \
+    "$stage/usr/share/applications/limen-exe.desktop"
+install -m 0644 "$project_dir/guest/runtime/limen-terminal.desktop" \
+    "$stage/usr/share/applications/limen-terminal.desktop"
 install -m 0644 "$project_dir/guest/runtime/limen-settings.desktop" \
     "$stage/usr/share/applications/limen-settings.desktop"
 # Debian's own pcmanfm.desktop names an icon Adwaita no longer ships as a
 # full-colour variant, so the panel drew a generic placeholder. Ship our own
 # entry naming the symbolic icon that exists.
-install -m 0644 "$project_dir/guest/runtime/asterion-files.desktop" \
-    "$stage/usr/share/applications/asterion-files.desktop"
-install -m 0644 "$project_dir/guest/runtime/asterion-browser.desktop" \
-    "$stage/usr/share/applications/asterion-browser.desktop"
-install -m 0644 "$project_dir/guest/runtime/asterion-downloads.desktop" \
-    "$stage/usr/share/applications/asterion-downloads.desktop"
-install -m 0644 "$project_dir/guest/runtime/asterion-steam.desktop" \
-    "$stage/usr/share/applications/asterion-steam.desktop"
+install -m 0644 "$project_dir/guest/runtime/limen-files.desktop" \
+    "$stage/usr/share/applications/limen-files.desktop"
+install -m 0644 "$project_dir/guest/runtime/limen-browser.desktop" \
+    "$stage/usr/share/applications/limen-browser.desktop"
+install -m 0644 "$project_dir/guest/runtime/limen-downloads.desktop" \
+    "$stage/usr/share/applications/limen-downloads.desktop"
+install -m 0644 "$project_dir/guest/runtime/limen-steam.desktop" \
+    "$stage/usr/share/applications/limen-steam.desktop"
 install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
     "$stage/usr/share/applications/mimeapps.list"
 install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
@@ -824,21 +824,21 @@ install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
 
 for dll in d3d11.dll dxgi.dll nptunix.dll; do
     install -m 0644 "$project_dir/build/runtime/neptune-arm64ec/$dll" \
-        "$stage/opt/asterion/neptune/aarch64-windows/$dll"
+        "$stage/opt/limen/neptune/aarch64-windows/$dll"
     install -m 0644 "$project_dir/build/runtime/neptune-pe32/$dll" \
-        "$stage/opt/asterion/neptune/i386-windows/$dll"
+        "$stage/opt/limen/neptune/i386-windows/$dll"
 done
 install -m 0755 "$project_dir/build/runtime/neptune-arm64ec/nptunix.so" \
-    "$stage/opt/asterion/neptune/aarch64-unix/nptunix.so"
+    "$stage/opt/limen/neptune/aarch64-unix/nptunix.so"
 install -m 0644 "$project_dir/build/runtime/neptune-arm64ec/build.lock" \
-    "$stage/opt/asterion/neptune/build.lock"
+    "$stage/opt/limen/neptune/build.lock"
 install -m 0644 "$project_dir/build/runtime/neptune-pe32/build.lock" \
-    "$stage/opt/asterion/neptune/pe32.build.lock"
+    "$stage/opt/limen/neptune/pe32.build.lock"
 # The builder's manifest records host absolute paths. Recreate it inside the
 # guest with relative names so the runtime can check the exact four staged
 # pieces before it changes an isolated Proton prefix.
 (
-    cd "$stage/opt/asterion/neptune"
+    cd "$stage/opt/limen/neptune"
     shasum -a 256 \
         aarch64-windows/d3d11.dll \
         aarch64-windows/dxgi.dll \
@@ -847,14 +847,14 @@ install -m 0644 "$project_dir/build/runtime/neptune-pe32/build.lock" \
         i386-windows/dxgi.dll \
         i386-windows/nptunix.dll \
         aarch64-unix/nptunix.so
-) > "$stage/opt/asterion/neptune/artifacts.sha256"
+) > "$stage/opt/limen/neptune/artifacts.sha256"
 # Every user-facing executable, profile, and backend artifact is staged now.
 # Generate and sign this final tree immediately before sealing it into ext4.
 write_runtime_manifest
 # The staged tree is now exactly the release runtime. Seal it before any
 # developer payload is added, so contamination is impossible by construction
 # rather than by review.
-"$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L asterion-runtime \
+"$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L limen-runtime \
     -U 6d7a3033-b97a-49d6-b59b-270f86be6d67 \
     -d "$stage" "$disk_temporary" "$user_disk_blocks"
 set_guest_user_ownership "$disk_temporary"
@@ -867,33 +867,33 @@ mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
 tar -xf "$arm_dev_tar" -C "$stage"
 install_venus_guest
 install -d \
-    "$stage/opt/asterion/workloads" \
-    "$stage/opt/asterion/dxvk-compat"
+    "$stage/opt/limen/workloads" \
+    "$stage/opt/limen/dxvk-compat"
 install -m 0755 "$project_dir/guest/runtime/graphics-preflight.py" \
-    "$stage/opt/asterion/graphics-preflight.py"
+    "$stage/opt/limen/graphics-preflight.py"
 install -m 0755 "$project_dir/guest/runtime/gl-version-probe.py" \
-    "$stage/opt/asterion/gl-version-probe.py"
+    "$stage/opt/limen/gl-version-probe.py"
 install -m 0755 "$project_dir/guest/runtime/graphics-contract-preflight.py" \
-    "$stage/opt/asterion/graphics-contract-preflight.py"
+    "$stage/opt/limen/graphics-contract-preflight.py"
 install -m 0644 "$project_dir/config/graphics-catalogue.toml" \
-    "$stage/opt/asterion/graphics-catalogue.toml"
+    "$stage/opt/limen/graphics-catalogue.toml"
 install -m 0644 "$project_dir/guest/runtime/vulkan-probe.py" \
-    "$stage/opt/asterion/vulkan-probe.py"
+    "$stage/opt/limen/vulkan-probe.py"
 install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-smoke.exe" \
-    "$stage/opt/asterion/workloads/d3d11-smoke.exe"
+    "$stage/opt/limen/workloads/d3d11-smoke.exe"
 install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-smoke-i386.exe" \
-    "$stage/opt/asterion/workloads/d3d11-smoke-i386.exe"
+    "$stage/opt/limen/workloads/d3d11-smoke-i386.exe"
 install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d9-smoke-i386.exe" \
-    "$stage/opt/asterion/workloads/d3d9-smoke-i386.exe"
+    "$stage/opt/limen/workloads/d3d9-smoke-i386.exe"
 install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-loop.exe" \
-    "$stage/opt/asterion/workloads/d3d11-loop.exe"
+    "$stage/opt/limen/workloads/d3d11-loop.exe"
 install -m 0755 "$project_dir/build/runtime/d3d11-smoke/ordering-smoke.exe" \
-    "$stage/opt/asterion/workloads/ordering-smoke.exe"
+    "$stage/opt/limen/workloads/ordering-smoke.exe"
 install -m 0755 "$project_dir/build/runtime/d3d11-smoke/ordering-smoke-i386.exe" \
-    "$stage/opt/asterion/workloads/ordering-smoke-i386.exe"
+    "$stage/opt/limen/workloads/ordering-smoke-i386.exe"
 # Proton's ARM64EC D3D11 DLL includes the shared-backbuffer clear fix. The older
 # DXVK overlay remains a separately identified, explicitly requested path.
-install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-window.exe" "$stage/opt/asterion/workloads/d3d11-window.exe"
+install -m 0755 "$project_dir/build/runtime/d3d11-smoke/d3d11-window.exe" "$stage/opt/limen/workloads/d3d11-window.exe"
 for exe in \
     legacy-helper-i386.exe \
     d3d8-window-i386.exe d3d8-window-x86_64.exe \
@@ -901,25 +901,25 @@ for exe in \
     d3d10-window-i386.exe d3d10-window-x86_64.exe \
     d3d11-window-i386.exe; do
     install -m 0755 "$project_dir/build/runtime/legacy-compat/$exe" \
-        "$stage/opt/asterion/workloads/$exe"
+        "$stage/opt/limen/workloads/$exe"
 done
 for file in d3d11.dll dxgi.dll artifacts.sha256 build.lock; do
-    install -m 0644 "$project_dir/build/runtime/dxvk-compat/$file" "$stage/opt/asterion/dxvk-compat/$file"
+    install -m 0644 "$project_dir/build/runtime/dxvk-compat/$file" "$stage/opt/limen/dxvk-compat/$file"
 done
 for exe in d3d11-smoke.exe d3d11-loop.exe d3d11-window.exe; do
-    install -m 0755 "$project_dir/build/runtime/d3d11-smoke/$exe" "$stage/opt/asterion/dxvk-compat/$exe"
+    install -m 0755 "$project_dir/build/runtime/d3d11-smoke/$exe" "$stage/opt/limen/dxvk-compat/$exe"
 done
 install -m 0755 "$project_dir/build/runtime/d3d12-smoke/d3d12-smoke.exe" \
-    "$stage/opt/asterion/workloads/d3d12-smoke.exe"
+    "$stage/opt/limen/workloads/d3d12-smoke.exe"
 if test "$runtime_variant" = vkd3d-3.0.1; then
     candidate="$project_dir/build/runtime/vkd3d-proton-3.0.1-arm64ec"
-    install -d "$stage/opt/asterion/vkd3d-candidate"
-    cp -a "$candidate/." "$stage/opt/asterion/vkd3d-candidate/"
+    install -d "$stage/opt/limen/vkd3d-candidate"
+    cp -a "$candidate/." "$stage/opt/limen/vkd3d-candidate/"
 fi
 install -m 0755 "$project_dir/build/runtime/device-smoke/input-smoke" \
-    "$stage/opt/asterion/input-smoke"
+    "$stage/opt/limen/input-smoke"
 
-"$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L asterion-runtime-dev \
+"$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L limen-runtime-dev \
     -U 6d7a3033-b97a-49d6-b59b-270f86be6d68 \
     -d "$stage" "$dev_disk_temporary" "$disk_blocks"
 set_guest_user_ownership "$dev_disk_temporary"
@@ -956,7 +956,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     printf 'steam_client_seed:\n'
     shasum -a 256 \
         "$project_dir/config/steam-client-linuxarm64.lock.toml" \
-        "$steam_runtime/asterion-steam-stage.lock" \
+        "$steam_runtime/limen-steam-stage.lock" \
         "$steam_runtime/steamrtarm64/steam"
     printf 'dxvk_compat_version=%s\n' "$(awk -F= '$1 == "dxvk_version" { print $2; exit }' "$project_dir/build/runtime/dxvk-compat/build.lock")"
     printf 'dxvk_compat_revision=%s\n' "$(awk -F= '$1 == "dxvk_revision" { print $2; exit }' "$project_dir/build/runtime/dxvk-compat/build.lock")"
@@ -1005,15 +1005,15 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     shasum -a 256 \
         "$project_dir/guest/runtime/graphics-profile-env" \
         "$project_dir/guest/runtime/proton-run" \
-        "$project_dir/guest/runtime/asterion-open-exe" \
-        "$project_dir/guest/runtime/asterion-pe-apis" \
-        "$project_dir/guest/runtime/asterion-grow-root" \
+        "$project_dir/guest/runtime/limen-open-exe" \
+        "$project_dir/guest/runtime/limen-pe-apis" \
+        "$project_dir/guest/runtime/limen-grow-root" \
         "$project_dir/guest/runtime/graphics-preflight.py" \
         "$project_dir/guest/runtime/gl-version-probe.py" \
         "$project_dir/guest/runtime/graphics-contract-preflight.py" \
         "$project_dir/config/graphics-catalogue.toml" \
-        "$project_dir/guest/runtime/20-asterion-gpu.conf" \
-        "$project_dir/guest/runtime/20-asterion-gpu-software.conf"
+        "$project_dir/guest/runtime/20-limen-gpu.conf" \
+        "$project_dir/guest/runtime/20-limen-gpu-software.conf"
     if test "$runtime_variant" = vkd3d-3.0.1; then
         printf 'vkd3d_candidate_runtime:\n'
         shasum -a 256 \
@@ -1025,18 +1025,18 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     fi
     printf 'desktop_runtime:\n'
     shasum -a 256 \
-        "$project_dir/guest/runtime/asterion-runtime-init" \
-        "$project_dir/guest/runtime/asterion-agent-service" \
-        "$project_dir/guest/runtime/asterion-desktop-session" \
-        "$project_dir/guest/runtime/asterion-labwc-session" \
+        "$project_dir/guest/runtime/limen-runtime-init" \
+        "$project_dir/guest/runtime/limen-agent-service" \
+        "$project_dir/guest/runtime/limen-desktop-session" \
+        "$project_dir/guest/runtime/limen-labwc-session" \
         "$project_dir/guest/runtime/labwc-autostart" \
         "$project_dir/guest/runtime/labwc-rc.xml" \
         "$project_dir/guest/runtime/labwc-menu.xml" \
         "$project_dir/guest/runtime/labwc-waybar-top.json" \
         "$project_dir/guest/runtime/labwc-waybar-dock.json" \
         "$project_dir/guest/runtime/labwc-waybar.css" \
-        "$project_dir/guest/runtime/asterion-desktop-setup" \
-        "$project_dir/guest/runtime/asterion-status" \
+        "$project_dir/guest/runtime/limen-desktop-setup" \
+        "$project_dir/guest/runtime/limen-status" \
         "$project_dir/guest/runtime/limen-quick-settings" \
         "$project_dir/guest/runtime/limen-apps" \
         "$project_dir/guest/runtime/limen-settings.desktop" \
@@ -1045,14 +1045,14 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/openbox-themerc" \
         "$project_dir/tools/build-openbox-theme.py" \
         "$project_dir/guest/runtime/asound.conf" \
-        "$project_dir/guest/runtime/asterion-display-follow" \
-        "$project_dir/guest/runtime/asterion-wayland-display-follow" \
+        "$project_dir/guest/runtime/limen-display-follow" \
+        "$project_dir/guest/runtime/limen-wayland-display-follow" \
         "$project_dir/tools/plank-limen-geometry.patch" \
         "$project_dir/tools/plank-window-position-refresh.patch" \
         "$project_dir/tools/plank-gio-theme-attributes.patch" \
-        "$project_dir/guest/runtime/asterion-steam" \
-        "$project_dir/guest/runtime/asterion-steam-autostart" \
-        "$project_dir/guest/runtime/asterion-terminal" \
+        "$project_dir/guest/runtime/limen-steam" \
+        "$project_dir/guest/runtime/limen-steam-autostart" \
+        "$project_dir/guest/runtime/limen-terminal" \
         "$project_dir/guest/runtime/pcmanfm-desktop.conf" \
         "$project_dir/guest/runtime/pcmanfm-qt-settings.conf" \
         "$project_dir/guest/runtime/picom.conf" \
@@ -1060,8 +1060,8 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/openbox-menu.xml"
     printf 'guest_control_runtime:\n'
     shasum -a 256 \
-        "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-agent" \
-        "$cargo_target_dir/aarch64-unknown-linux-musl/release/asterion-probe"
+        "$cargo_target_dir/aarch64-unknown-linux-musl/release/limen-agent" \
+        "$cargo_target_dir/aarch64-unknown-linux-musl/release/limen-probe"
     sed 's#  .*/#  proton/#' \
         "$proton_runtime/artifacts.lock"
 } >"$runtime_dir/artifacts.lock"

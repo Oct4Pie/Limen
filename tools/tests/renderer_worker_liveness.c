@@ -40,9 +40,9 @@ int main(int argc, char **argv) {
         .version = 4, .write_fence = fence, .write_context_fence = context_fence };
     const int flags = VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_RENDER_SERVER |
         (capset == 3 ? (1 << 16) : VIRGL_RENDERER_VENUS);
-    const char doomed[] = "asterion-worker-doomed";
-    const char survivor[] = "asterion-worker-survivor";
-    const char replacement[] = "asterion-worker-after-failure";
+    const char doomed[] = "limen-worker-doomed";
+    const char survivor[] = "limen-worker-survivor";
+    const char replacement[] = "limen-worker-after-failure";
 
     if (virgl_renderer_init(&cookie, flags, &callbacks)) return 2;
     if (create_context(1, doomed, sizeof(doomed) - 1)) return 3;

@@ -48,7 +48,7 @@ def checked_plan(bundle, data_root):
 
 def quiet_ui(plan, output):
     # Refuse alongside any VMM. Never stop an existing app or worker.
-    for name in ("asterion-vmm", "Limen"):
+    for name in ("limen-vmm", "Limen"):
         if subprocess.run(["pgrep", "-x", name], capture_output=True).returncode == 0:
             raise ValueError(f"{name} already exists; leave it alone")
     power = subprocess.check_output(["pmset", "-g"], text=True)

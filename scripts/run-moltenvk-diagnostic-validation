@@ -19,7 +19,7 @@ import run_proton_validation as validation  # noqa: E402
 def main() -> int:
     library = Path(
         os.environ.get(
-            "ASTERION_MOLTENVK_DIAGNOSTIC_LIBRARY",
+            "LIMEN_MOLTENVK_DIAGNOSTIC_LIBRARY",
             ROOT / "build/runtime/moltenvk-semaphore-debug/libMoltenVK.dylib",
         )
     ).expanduser().resolve()
@@ -39,8 +39,8 @@ def main() -> int:
 
     validation.configure_host_vulkan_environment = configure
     digest = hashlib.sha256(library.read_bytes()).hexdigest()
-    print(f"ASTERION_MOLTENVK_DIAGNOSTIC_LIBRARY:{library}", flush=True)
-    print(f"ASTERION_MOLTENVK_DIAGNOSTIC_SHA256:{digest}", flush=True)
+    print(f"LIMEN_MOLTENVK_DIAGNOSTIC_LIBRARY:{library}", flush=True)
+    print(f"LIMEN_MOLTENVK_DIAGNOSTIC_SHA256:{digest}", flush=True)
     return validation.main()
 
 

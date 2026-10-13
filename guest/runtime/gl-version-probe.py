@@ -330,14 +330,14 @@ def emit(requested: str, requested_profile: str, result: dict[str, str]) -> None
         f"requested_profile={requested_profile}",
     ]
     fields.extend(f"{key}={value}" for key, value in result.items())
-    print("ASTERION_GL_REQUEST_RESULT:" + " ".join(fields))
+    print("LIMEN_GL_REQUEST_RESULT:" + " ".join(fields))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", required=True)
     args = parser.parse_args()
-    print(f"ASTERION_GL_REQUEST_MATRIX_BEGIN:{args.profile}")
+    print(f"LIMEN_GL_REQUEST_MATRIX_BEGIN:{args.profile}")
     probe = GLXProbe()
     try:
         for major, minor, profile in (
@@ -358,7 +358,7 @@ def main() -> int:
             emit(f"{major}.{minor}", profile, result)
     finally:
         probe.close()
-    print(f"ASTERION_GL_REQUEST_MATRIX_END:{args.profile}")
+    print(f"LIMEN_GL_REQUEST_MATRIX_END:{args.profile}")
     return 0
 
 

@@ -226,7 +226,7 @@ def write_metadata(
 
 
 def relocation_smoke(stage: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="asterion-ext4-relocation-") as directory:
+    with tempfile.TemporaryDirectory(prefix="limen-ext4-relocation-") as directory:
         root = Path(directory)
         relocated = root / "moved/ext4-tools"
         shutil.copytree(stage, relocated)
@@ -317,7 +317,7 @@ def build(output: Path, jobs: int) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--jobs", type=int, default=int(os.environ.get("ASTERION_BUILD_JOBS", "4")))
+    parser.add_argument("--jobs", type=int, default=int(os.environ.get("LIMEN_BUILD_JOBS", "4")))
     args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error("--jobs must be positive")

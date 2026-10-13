@@ -2,9 +2,9 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-runtime_dir=${ASTERION_KOSMICKRISP_RUNTIME_DIR:-"$project_dir/build/runtime/kosmickrisp"}
+runtime_dir=${LIMEN_KOSMICKRISP_RUNTIME_DIR:-"$project_dir/build/runtime/kosmickrisp"}
 loader_dir="$project_dir/build/runtime/kosmickrisp/loader"
-result_dir=${ASTERION_KOSMICKRISP_REUSE_RESULTS_DIR:-"$project_dir/build/results/kosmickrisp-large-bo-reuse"}
+result_dir=${LIMEN_KOSMICKRISP_REUSE_RESULTS_DIR:-"$project_dir/build/results/kosmickrisp-large-bo-reuse"}
 manifest="$runtime_dir/icd.d/kosmickrisp_mesa_icd.aarch64.json"
 mkdir -p "$result_dir"
 test "$(uname -m)" = arm64
@@ -34,7 +34,7 @@ test "$(lipo -archs "$result_dir/geometry-reuse")" = arm64
 for mode in 0 1; do
     /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin \
         KK_LARGE_BO_CACHE="$mode" KK_LARGE_BO_CACHE_STATS=1 \
-        ASTERION_GEOMETRY_REUSE_ROUNDS=32 \
+        LIMEN_GEOMETRY_REUSE_ROUNDS=32 \
         DYLD_LIBRARY_PATH="$loader_dir/lib:$runtime_dir/lib" \
         DYLD_PRINT_LIBRARIES=1 VK_DRIVER_FILES="$manifest" \
         MESA_SHADER_CACHE_DIR="$result_dir/shader-cache" \

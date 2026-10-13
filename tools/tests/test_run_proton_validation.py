@@ -16,15 +16,15 @@ SPEC.loader.exec_module(MODULE)
 
 class ValidationLogTests(unittest.TestCase):
     def test_pe32_mouse_requires_guest_motion_and_both_button_edges(self):
-        lines = ["ASTERION_WINDOW_MOUSE:move x=10 y=20",
-                 "ASTERION_WINDOW_MOUSE:button=down x=10 y=20",
-                 "ASTERION_WINDOW_MOUSE:button=up x=10 y=20"]
+        lines = ["LIMEN_WINDOW_MOUSE:move x=10 y=20",
+                 "LIMEN_WINDOW_MOUSE:button=down x=10 y=20",
+                 "LIMEN_WINDOW_MOUSE:button=up x=10 y=20"]
         self.assertTrue(MODULE.pe32_mouse_consumed('\n'.join(lines)))
         for omitted in range(3):
             self.assertFalse(MODULE.pe32_mouse_consumed('\n'.join(
                 line for index, line in enumerate(lines) if index != omitted)))
         self.assertFalse(MODULE.pe32_mouse_consumed(
-            'ASTERION_INPUT_STAGE:virtio-input-queued:PointerButton pressed=true'))
+            'LIMEN_INPUT_STAGE:virtio-input-queued:PointerButton pressed=true'))
 
     def test_all_pe32_window_backends_require_host_input(self):
         for backend in ("dxmt", "dxvk-moltenvk", "dxvk-kosmickrisp", "dxvk-lavapipe"):
@@ -69,7 +69,7 @@ class ValidationLogTests(unittest.TestCase):
             root = Path(temporary)
             artifacts = MODULE.HostLaunchArtifacts(
                 label="application-bundle",
-                vmm=root / "Contents/MacOS/asterion-vmm",
+                vmm=root / "Contents/MacOS/limen-vmm",
                 renderer=root / "Contents/MacOS/virgl_render_server",
                 kernel=root / "kernel",
                 initrd=root / "initrd",
@@ -88,9 +88,9 @@ class ValidationLogTests(unittest.TestCase):
 
     def test_bundle_launch_audit_uses_the_desktop_not_a_developer_workload(self):
         source = MODULE.Path(MODULE.__file__).read_text()
-        self.assertIn('" asterion.linux_shell=1 asterion.linux_shell_test=1"', source)
+        self.assertIn('" limen.linux_shell=1 limen.linux_shell_test=1"', source)
         self.assertIn('if arguments.host_launch_audit', source)
-        self.assertIn('"ASTERION_LINUX_XTERM_OK"', source)
+        self.assertIn('"LIMEN_LINUX_XTERM_OK"', source)
 
     def test_host_failures_are_rejected(self):
         text = "\n".join(
@@ -122,8 +122,8 @@ class ValidationLogTests(unittest.TestCase):
     def test_dxmt_wsi_accepts_swapchain_recreation(self):
         self.assertEqual(
             MODULE.dxmt_wsi_pixmap_count(
-                "ASTERION_DXMT_WSI_READY:pixmaps=6\n"
-                "ASTERION_DXMT_WSI_PRESENTED:1\n"
+                "LIMEN_DXMT_WSI_READY:pixmaps=6\n"
+                "LIMEN_DXMT_WSI_PRESENTED:1\n"
             ),
             6,
         )
@@ -148,7 +148,7 @@ class ValidationLogTests(unittest.TestCase):
         self.assertEqual(backend.supported_modes, ("window",))
         self.assertEqual(backend.measurement_backend, "virgl-angle")
         self.assertEqual(backend.translator, "wined3d")
-        self.assertIn("ASTERION_WINED3D_LOADED", backend.extra_markers)
+        self.assertIn("LIMEN_WINED3D_LOADED", backend.extra_markers)
 
     def test_wined3d_zink_validation_uses_kosmickrisp(self):
         backend = MODULE.validation_backend("wined3d-zink-kosmickrisp")
@@ -161,11 +161,11 @@ class ValidationLogTests(unittest.TestCase):
     def test_legacy_vm_lifecycle_uses_read_only_root_marker_not_render_success(self):
         self.assertEqual(
             MODULE.validation_vm_success_marker("d3d10"),
-            "ASTERION_RUNTIME_ROOT_READONLY",
+            "LIMEN_RUNTIME_ROOT_READONLY",
         )
         self.assertEqual(
             MODULE.validation_vm_success_marker(None),
-            "ASTERION_RUNTIME_COMPLETE",
+            "LIMEN_RUNTIME_COMPLETE",
         )
 
     def test_llvmpipe_wined3d_is_a_software_smoke_control(self):
@@ -173,7 +173,7 @@ class ValidationLogTests(unittest.TestCase):
         self.assertEqual(backend.supported_modes, ("smoke",))
         self.assertEqual(backend.measurement_backend, "llvmpipe")
         self.assertEqual(backend.graphics_profile, "wined3d-llvmpipe")
-        self.assertIn("ASTERION_WINED3D_LOADED", backend.extra_markers)
+        self.assertIn("LIMEN_WINED3D_LOADED", backend.extra_markers)
 
     def test_legacy_api_and_bitness_fail_closed_before_launch(self):
         invalid_argv = (
@@ -203,7 +203,7 @@ class ValidationLogTests(unittest.TestCase):
         self.assertEqual(backend.supported_modes, ("smoke",))
         self.assertEqual(backend.measurement_backend, "lavapipe")
         self.assertEqual(backend.graphics_profile, "vulkan-software")
-        self.assertIn("ASTERION_VULKAN_SOFTWARE_DEVICE:", backend.extra_markers)
+        self.assertIn("LIMEN_VULKAN_SOFTWARE_DEVICE:", backend.extra_markers)
 
     def test_hardware_backends_can_run_the_non_graphical_fex_ordering_gate(self):
         self.assertIn("ordering", MODULE.validation_backend("dxvk-moltenvk").supported_modes)
@@ -213,18 +213,18 @@ class ValidationLogTests(unittest.TestCase):
     def test_ordering_gate_validates_integrated_fex_semantics_without_claiming_mode(self):
         source = MODULE.Path(MODULE.__file__).read_text()
         self.assertIn('if arguments.mode == "ordering"', source)
-        self.assertIn('"ASTERION_PROTON_FEX_TSO_SEMANTICS:validated"', source)
+        self.assertIn('"LIMEN_PROTON_FEX_TSO_SEMANTICS:validated"', source)
         self.assertIn('"mp_forbidden=0"', source)
         self.assertIn('"fenced_sb_forbidden=0"', source)
-        self.assertIn('"ASTERION_PROTON_FEX_VERSION:"', source)
-        self.assertNotIn('"ASTERION_PROTON_FEX_VERSION:FEX-2607"', source)
+        self.assertIn('"LIMEN_PROTON_FEX_VERSION:"', source)
+        self.assertNotIn('"LIMEN_PROTON_FEX_VERSION:FEX-2607"', source)
 
     def test_dxmt_keeps_neptune_specific_evidence(self):
         backend = MODULE.validation_backend("dxmt")
         self.assertTrue(backend.dxmt)
         self.assertEqual(backend.measurement_backend, "neptune-dxmt")
         self.assertIn(
-            "ASTERION_DXMT_PREFIX_READY:arm64ec-neptune",
+            "LIMEN_DXMT_PREFIX_READY:arm64ec-neptune",
             backend.extra_markers,
         )
 
@@ -233,11 +233,11 @@ class ValidationLogTests(unittest.TestCase):
         # This small test catches a future refactor that would reduce the check
         # to merely finding /dev/ntsync or trusting an unbounded FEX default.
         source = MODULE.Path(MODULE.__file__).read_text()
-        self.assertIn('"ASTERION_WINE_SYNC_MODE:ntsync"', source)
-        self.assertIn('"ASTERION_PROTON_FEX_LOADED:1"', source)
-        self.assertIn('"ASTERION_PROTON_FEX_TSO_REQUEST:enabled"', source)
-        self.assertIn('"ASTERION_PROTON_FEX_GPR_TSO:"', source)
-        self.assertIn('"ASTERION_STANDALONE_FEX_GPR_TSO:"', source)
+        self.assertIn('"LIMEN_WINE_SYNC_MODE:ntsync"', source)
+        self.assertIn('"LIMEN_PROTON_FEX_LOADED:1"', source)
+        self.assertIn('"LIMEN_PROTON_FEX_TSO_REQUEST:enabled"', source)
+        self.assertIn('"LIMEN_PROTON_FEX_GPR_TSO:"', source)
+        self.assertIn('"LIMEN_STANDALONE_FEX_GPR_TSO:"', source)
         self.assertIn('"--fex-cache-mode"', source)
 
     def test_fex_strategy_override_is_explicitly_standalone_only(self):
@@ -249,9 +249,9 @@ class ValidationLogTests(unittest.TestCase):
     def test_i386_validation_requires_its_own_workload_and_abi_markers(self):
         source = MODULE.Path(MODULE.__file__).read_text()
         self.assertIn('"--workload-abi"', source)
-        self.assertIn('asterion.proton_{boot_mode}=1', source)
-        self.assertIn('ASTERION_PROTON_DXVK_I386_ABI:i386-pe', source)
-        self.assertIn('ASTERION_PROTON_D3D11_I386_OK', source)
+        self.assertIn('limen.proton_{boot_mode}=1', source)
+        self.assertIn('LIMEN_PROTON_DXVK_I386_ABI:i386-pe', source)
+        self.assertIn('LIMEN_PROTON_D3D11_I386_OK', source)
 
     def test_i386_nonlegacy_matrix_includes_kosmickrisp_window(self):
         self.assertTrue(MODULE.supports_i386_nonlegacy("dxvk-moltenvk", "smoke"))
@@ -272,8 +272,8 @@ class ValidationLogTests(unittest.TestCase):
         source = MODULE.Path(MODULE.__file__).read_text()
         self.assertIn('"--legacy-d3d9"', source)
         self.assertIn('"d3d9smoke"', source)
-        self.assertIn('ASTERION_PROTON_DXVK_D3D9_I386_ABI:i386-pe', source)
-        self.assertIn('ASTERION_PROTON_D3D9_I386_OK', source)
+        self.assertIn('LIMEN_PROTON_DXVK_D3D9_I386_ABI:i386-pe', source)
+        self.assertIn('LIMEN_PROTON_D3D9_I386_OK', source)
 
     def test_d3d12_candidate_is_isolated_and_not_a_product_backend(self):
         source = MODULE.Path(MODULE.__file__).read_text()
@@ -283,13 +283,13 @@ class ValidationLogTests(unittest.TestCase):
         self.assertIn('"vkd3d-3.0.1"', source)
         self.assertIn('"vkd3d-moltenvk-candidate"', source)
         self.assertIn('"translator": "vkd3d-proton"', source)
-        self.assertIn("ASTERION_PROTON_VKD3D_ABI:arm64ec-chpe", source)
+        self.assertIn("LIMEN_PROTON_VKD3D_ABI:arm64ec-chpe", source)
         self.assertIn(
-            "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk",
+            "LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk",
             source,
         )
         self.assertIn(
-            "ASTERION_VKD3D_CAPABILITY_GATE_OK:vkd3d-proton-3.0.1-3b10bd7a",
+            "LIMEN_VKD3D_CAPABILITY_GATE_OK:vkd3d-proton-3.0.1-3b10bd7a",
             source,
         )
         self.assertIn("bytes=4096 hash=406208e429e24325", source)
@@ -298,10 +298,10 @@ class ValidationLogTests(unittest.TestCase):
         source = MODULE.Path(MODULE.__file__).read_text()
         guest_init = (
             MODULE.Path(MODULE.__file__).resolve().parents[1]
-            / "guest/runtime/asterion-runtime-init"
+            / "guest/runtime/limen-runtime-init"
         ).read_text()
         self.assertIn(
-            "ASTERION_DXVK_CAPABILITY_GATE_OK:dxvk-3.1.1-b1a1c99a",
+            "LIMEN_DXVK_CAPABILITY_GATE_OK:dxvk-3.1.1-b1a1c99a",
             source,
         )
         self.assertIn('"dxvk-3.1.1-b1a1c99a"', source)
@@ -317,7 +317,7 @@ class ValidationLogTests(unittest.TestCase):
     def test_wine_vkd3d_runtime_proof_requires_builtin_d3d12_and_vkd3d(self):
         guest_init = (
             MODULE.Path(MODULE.__file__).resolve().parents[1]
-            / "guest/runtime/asterion-runtime-init"
+            / "guest/runtime/limen-runtime-init"
         ).read_text()
         proof = guest_init.split(
             'if test "$status" = 0 && test "$wine_vkd3d" = 1; then',

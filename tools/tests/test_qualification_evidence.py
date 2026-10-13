@@ -127,23 +127,23 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
     def ksl_guest(extra: str = "") -> str:
         return "\n".join(
             [
-                "ASTERION_GRAPHICS_PROFILE:dxmt",
-                "ASTERION_PROTON_DXMT_SHA256:" + "b" * 64,
-                "ASTERION_PROTON_WORKLOAD_ABI:x86_64",
-                "ASTERION_PROTON_LAUNCH:/game.exe",
+                "LIMEN_GRAPHICS_PROFILE:dxmt",
+                "LIMEN_PROTON_DXMT_SHA256:" + "b" * 64,
+                "LIMEN_PROTON_WORKLOAD_ABI:x86_64",
+                "LIMEN_PROTON_LAUNCH:/game.exe",
                 extra,
-                "ASTERION_PROTON_GAME_CONTROLLED_SHUTDOWN",
-                "ASTERION_PROTON_STALL_X11_TREE_BEGIN",
+                "LIMEN_PROTON_GAME_CONTROLLED_SHUTDOWN",
+                "LIMEN_PROTON_STALL_X11_TREE_BEGIN",
                 '  0x100001 "KSl Beta": ("steam_app_480" "steam_app_480")  1280x720+0+0  +0+0',
-                "ASTERION_PROTON_STALL_X11_TREE_END",
-                "ASTERION_PROTON_GAME_FAILED:125",
-                "ASTERION_RUNTIME_ROOT_READONLY",
+                "LIMEN_PROTON_STALL_X11_TREE_END",
+                "LIMEN_PROTON_GAME_FAILED:125",
+                "LIMEN_RUNTIME_ROOT_READONLY",
                 "completion: control protocol completed and guest powered off",
             ]
         )
 
     def test_hashes_exact_capability_payload(self):
-        text = 'prefix\nASTERION_CAPABILITIES_REPORT:{"runtime_bundle":"runtime-a"}\n'
+        text = 'prefix\nLIMEN_CAPABILITIES_REPORT:{"runtime_bundle":"runtime-a"}\n'
         report = capability_report(text)
         self.assertIsNotNone(report)
         document, digest = report
@@ -153,10 +153,10 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
     def test_input_stages_combine_native_trace_and_visual_transition(self):
         host = "\n".join(
             [
-                "ASTERION_INPUT_STAGE:appkit-accepted:event=KeyDown:key_code=36",
-                "ASTERION_INPUT_STAGE:asterion-translated:events=1",
-                "ASTERION_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
-                "ASTERION_INPUT_STAGE:virtio-input-delivered:device=Limen Keyboard:type=1:code=28:value=1",
+                "LIMEN_INPUT_STAGE:appkit-accepted:event=KeyDown:key_code=36",
+                "LIMEN_INPUT_STAGE:limen-translated:events=1",
+                "LIMEN_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
+                "LIMEN_INPUT_STAGE:virtio-input-delivered:device=Limen Keyboard:type=1:code=28:value=1",
             ]
         )
         with tempfile.TemporaryDirectory() as temporary:
@@ -221,9 +221,9 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
     def test_guest_cursor_feedback_proves_guest_input_consumption_without_app_transition(self):
         host = "\n".join(
             [
-                "ASTERION_INPUT_STAGE:appkit-accepted:event=NSEventType(5)",
-                "ASTERION_INPUT_STAGE:asterion-translated:events=1",
-                "ASTERION_INPUT_STAGE:virtio-input-queued:device=Limen Relative Pointer",
+                "LIMEN_INPUT_STAGE:appkit-accepted:event=NSEventType(5)",
+                "LIMEN_INPUT_STAGE:limen-translated:events=1",
+                "LIMEN_INPUT_STAGE:virtio-input-queued:device=Limen Relative Pointer",
             ]
         )
         with tempfile.TemporaryDirectory() as temporary:
@@ -238,15 +238,15 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
         self.assertNotIn("application-state-changed", stages)
 
     def test_appkit_housekeeping_event_is_not_input_evidence(self):
-        host = "ASTERION_INPUT_STAGE:appkit-accepted:event=NSEventType(13)"
+        host = "LIMEN_INPUT_STAGE:appkit-accepted:event=NSEventType(13)"
         self.assertEqual(input_stage_evidence(host), [])
 
     def test_incidental_native_events_do_not_count_without_scripted_input(self):
         host = "\n".join(
             [
-                "ASTERION_INPUT_STAGE:appkit-accepted:event=NSEventType(12):key_code=59",
-                "ASTERION_INPUT_STAGE:asterion-translated:events=1",
-                "ASTERION_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
+                "LIMEN_INPUT_STAGE:appkit-accepted:event=NSEventType(12):key_code=59",
+                "LIMEN_INPUT_STAGE:limen-translated:events=1",
+                "LIMEN_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
             ]
         )
         with tempfile.TemporaryDirectory() as temporary:
@@ -291,14 +291,14 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
             }
             guest = "\n".join(
                 [
-                    "ASTERION_GRAPHICS_PROFILE:wined3d-gl",
-                    "ASTERION_PROTON_LAUNCH:/opt/asterion/workloads/d3d9-window-x86_64.exe",
-                    "ASTERION_D3D9_CREATE_DEVICE_BEGIN",
-                    "ASTERION_D3D9_WINDOW_OK:frames=180 keys=1 resizes=2 arch=x86-64 texture=green",
-                    "ASTERION_MIXED_BITNESS_OK:parent=x86-64 child=x86",
-                    "ASTERION_INSTALLER_PATTERN_OK:bootstrap=x86-64 helper=x86 child_window=1",
-                    "ASTERION_PROTON_LEGACY_OK",
-                    "ASTERION_RUNTIME_ROOT_READONLY",
+                    "LIMEN_GRAPHICS_PROFILE:wined3d-gl",
+                    "LIMEN_PROTON_LAUNCH:/opt/limen/workloads/d3d9-window-x86_64.exe",
+                    "LIMEN_D3D9_CREATE_DEVICE_BEGIN",
+                    "LIMEN_D3D9_WINDOW_OK:frames=180 keys=1 resizes=2 arch=x86-64 texture=green",
+                    "LIMEN_MIXED_BITNESS_OK:parent=x86-64 child=x86",
+                    "LIMEN_INSTALLER_PATTERN_OK:bootstrap=x86-64 helper=x86 child_window=1",
+                    "LIMEN_PROTON_LEGACY_OK",
+                    "LIMEN_RUNTIME_ROOT_READONLY",
                     "completion: workload completed and guest powered off",
                 ]
             )
@@ -352,12 +352,12 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
             }
             guest = "\n".join(
                 [
-                    "ASTERION_GRAPHICS_PROFILE:wined3d-gl",
-                    "ASTERION_PROTON_LAUNCH:/opt/asterion/workloads/d3d10-window-x86_64.exe",
-                    "ASTERION_D3D10_CREATE_DEVICE_BEGIN",
-                    "ASTERION_LEGACY_FAILED:d3d10:D3D10CreateDeviceAndSwapChain:0x80004005",
-                    "ASTERION_PROTON_LEGACY_FAILED:1",
-                    "ASTERION_RUNTIME_ROOT_READONLY",
+                    "LIMEN_GRAPHICS_PROFILE:wined3d-gl",
+                    "LIMEN_PROTON_LAUNCH:/opt/limen/workloads/d3d10-window-x86_64.exe",
+                    "LIMEN_D3D10_CREATE_DEVICE_BEGIN",
+                    "LIMEN_LEGACY_FAILED:d3d10:D3D10CreateDeviceAndSwapChain:0x80004005",
+                    "LIMEN_PROTON_LEGACY_FAILED:1",
+                    "LIMEN_RUNTIME_ROOT_READONLY",
                     "completion: workload completed and guest powered off",
                 ]
             )
@@ -389,10 +389,10 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
                 api="d3d11",
                 guest_text="\n".join(
                     [
-                        "ASTERION_GRAPHICS_PROFILE:dxvk-moltenvk",
-                        "ASTERION_PROTON_WORKLOAD_ABI:x86_64",
+                        "LIMEN_GRAPHICS_PROFILE:dxvk-moltenvk",
+                        "LIMEN_PROTON_WORKLOAD_ABI:x86_64",
                         "completion: control protocol completed and guest powered off",
-                        "ASTERION_RUNTIME_ROOT_READONLY",
+                        "LIMEN_RUNTIME_ROOT_READONLY",
                     ]
                 ),
                 host_text="",
@@ -407,12 +407,12 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
         host = "npt: loaded D3D11 library: /tmp/libdxmt-native.dylib"
         guest = "\n".join(
             [
-                "ASTERION_GRAPHICS_PROFILE:dxmt",
-                "ASTERION_PROTON_DXMT_SHA256:" + "b" * 64,
-                "ASTERION_PROTON_WORKLOAD_ABI:x86_64",
-                "ASTERION_PROTON_LAUNCH:/game.exe",
-                "ASTERION_PROTON_GAME_FAILED:125",
-                "ASTERION_RUNTIME_ROOT_READONLY",
+                "LIMEN_GRAPHICS_PROFILE:dxmt",
+                "LIMEN_PROTON_DXMT_SHA256:" + "b" * 64,
+                "LIMEN_PROTON_WORKLOAD_ABI:x86_64",
+                "LIMEN_PROTON_LAUNCH:/game.exe",
+                "LIMEN_PROTON_GAME_FAILED:125",
+                "LIMEN_RUNTIME_ROOT_READONLY",
                 "completion: control protocol completed and guest powered off",
             ]
         )
@@ -434,17 +434,17 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
         host = "npt: loaded D3D11 library: /tmp/libdxmt-native.dylib"
         guest = "\n".join(
             [
-                "ASTERION_GRAPHICS_PROFILE:dxmt",
-                "ASTERION_PROTON_DXMT_SHA256:" + "b" * 64,
-                "ASTERION_PROTON_WORKLOAD_ABI:x86_64",
-                "ASTERION_PROTON_LAUNCH:/game.exe",
-                "ASTERION_PROTON_GAME_CONTROLLED_SHUTDOWN",
+                "LIMEN_GRAPHICS_PROFILE:dxmt",
+                "LIMEN_PROTON_DXMT_SHA256:" + "b" * 64,
+                "LIMEN_PROTON_WORKLOAD_ABI:x86_64",
+                "LIMEN_PROTON_LAUNCH:/game.exe",
+                "LIMEN_PROTON_GAME_CONTROLLED_SHUTDOWN",
                 '  0x100001 "Game": ("steam_app_480" "steam_app_480")  640x480+0+0  +0+0',
-                "ASTERION_PROTON_STALL_X11_TREE_BEGIN",
+                "LIMEN_PROTON_STALL_X11_TREE_BEGIN",
                 '  0x100001 "Game": ("steam_app_480" "steam_app_480")  640x480+0+0  +0+0',
-                "ASTERION_PROTON_STALL_X11_TREE_END",
-                "ASTERION_PROTON_GAME_FAILED:125",
-                "ASTERION_RUNTIME_ROOT_READONLY",
+                "LIMEN_PROTON_STALL_X11_TREE_END",
+                "LIMEN_PROTON_GAME_FAILED:125",
+                "LIMEN_RUNTIME_ROOT_READONLY",
                 "completion: control protocol completed and guest powered off",
             ]
         )
@@ -473,12 +473,12 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
         host = "npt: loaded D3D11 library: /tmp/libdxmt-native.dylib"
         guest = "\n".join(
             [
-                "ASTERION_GRAPHICS_PROFILE:dxmt",
-                "ASTERION_PROTON_DXMT_SHA256:" + "b" * 64,
-                "ASTERION_PROTON_WORKLOAD_ABI:x86_64",
-                "ASTERION_PROTON_LAUNCH:/game.exe",
-                "ASTERION_PROTON_GAME_CONTROLLED_SHUTDOWN",
-                "ASTERION_RUNTIME_ROOT_READONLY",
+                "LIMEN_GRAPHICS_PROFILE:dxmt",
+                "LIMEN_PROTON_DXMT_SHA256:" + "b" * 64,
+                "LIMEN_PROTON_WORKLOAD_ABI:x86_64",
+                "LIMEN_PROTON_LAUNCH:/game.exe",
+                "LIMEN_PROTON_GAME_CONTROLLED_SHUTDOWN",
+                "LIMEN_RUNTIME_ROOT_READONLY",
                 "completion: control protocol completed and guest powered off",
             ]
         )
@@ -505,18 +505,18 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
     def test_game_capture_does_not_infer_correct_rendering_or_gameplay(self):
         host = "\n".join(
             [
-                'ASTERION_CAPABILITIES_REPORT:{"runtime_bundle":"runtime-a","backends":{"neptune-dxmt":{"implementation_version":"neptune-a"}}}',
+                'LIMEN_CAPABILITIES_REPORT:{"runtime_bundle":"runtime-a","backends":{"neptune-dxmt":{"implementation_version":"neptune-a"}}}',
                 "npt: loaded D3D11 library: /tmp/libdxmt-native.dylib",
             ]
         )
         guest = "\n".join(
             [
-                "ASTERION_GRAPHICS_PROFILE:dxmt",
-                "ASTERION_PROTON_DXMT_SHA256:" + "b" * 64,
-                "ASTERION_PROTON_WORKLOAD_ABI:x86_64",
-                "ASTERION_PROTON_LAUNCH:/game.exe",
+                "LIMEN_GRAPHICS_PROFILE:dxmt",
+                "LIMEN_PROTON_DXMT_SHA256:" + "b" * 64,
+                "LIMEN_PROTON_WORKLOAD_ABI:x86_64",
+                "LIMEN_PROTON_LAUNCH:/game.exe",
                 "completion: control protocol completed and guest powered off",
-                "ASTERION_RUNTIME_ROOT_READONLY",
+                "LIMEN_RUNTIME_ROOT_READONLY",
             ]
         )
         with tempfile.TemporaryDirectory() as temporary:
@@ -568,22 +568,22 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
     def test_gameplay_level_requires_explicit_gameplay_milestones(self):
         host = "\n".join(
             [
-                'ASTERION_CAPABILITIES_REPORT:{"runtime_bundle":"runtime-a","backends":{"neptune-dxmt":{"implementation_version":"neptune-a"}}}',
+                'LIMEN_CAPABILITIES_REPORT:{"runtime_bundle":"runtime-a","backends":{"neptune-dxmt":{"implementation_version":"neptune-a"}}}',
                 "npt: loaded D3D11 library: /tmp/libdxmt-native.dylib",
-                "ASTERION_INPUT_STAGE:appkit-accepted:event=KeyDown:key_code=13",
-                "ASTERION_INPUT_STAGE:asterion-translated:events=1",
-                "ASTERION_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
-                "ASTERION_INPUT_STAGE:virtio-input-delivered:device=Limen Keyboard:type=1:code=17:value=1",
+                "LIMEN_INPUT_STAGE:appkit-accepted:event=KeyDown:key_code=13",
+                "LIMEN_INPUT_STAGE:limen-translated:events=1",
+                "LIMEN_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
+                "LIMEN_INPUT_STAGE:virtio-input-delivered:device=Limen Keyboard:type=1:code=17:value=1",
             ]
         )
         guest = "\n".join(
             [
-                "ASTERION_GRAPHICS_PROFILE:dxmt",
-                "ASTERION_PROTON_DXMT_SHA256:" + "b" * 64,
-                "ASTERION_PROTON_WORKLOAD_ABI:x86_64",
-                "ASTERION_PROTON_LAUNCH:/game.exe",
+                "LIMEN_GRAPHICS_PROFILE:dxmt",
+                "LIMEN_PROTON_DXMT_SHA256:" + "b" * 64,
+                "LIMEN_PROTON_WORKLOAD_ABI:x86_64",
+                "LIMEN_PROTON_LAUNCH:/game.exe",
                 "completion: control protocol completed and guest powered off",
-                "ASTERION_RUNTIME_ROOT_READONLY",
+                "LIMEN_RUNTIME_ROOT_READONLY",
             ]
         )
         with tempfile.TemporaryDirectory() as temporary:
@@ -617,12 +617,12 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
     def test_verified_trace_roles_can_supply_gameplay_milestones(self):
         host = "\n".join(
             [
-                'ASTERION_CAPABILITIES_REPORT:{"runtime_bundle":"runtime-a","backends":{"neptune-dxmt":{"implementation_version":"neptune-a"}}}',
+                'LIMEN_CAPABILITIES_REPORT:{"runtime_bundle":"runtime-a","backends":{"neptune-dxmt":{"implementation_version":"neptune-a"}}}',
                 "npt: loaded D3D11 library: /tmp/libdxmt-native.dylib",
-                "ASTERION_INPUT_STAGE:appkit-accepted:event=KeyDown:key_code=13",
-                "ASTERION_INPUT_STAGE:asterion-translated:events=1",
-                "ASTERION_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
-                "ASTERION_INPUT_STAGE:virtio-input-delivered:device=Limen Keyboard:type=1:code=17:value=1",
+                "LIMEN_INPUT_STAGE:appkit-accepted:event=KeyDown:key_code=13",
+                "LIMEN_INPUT_STAGE:limen-translated:events=1",
+                "LIMEN_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
+                "LIMEN_INPUT_STAGE:virtio-input-delivered:device=Limen Keyboard:type=1:code=17:value=1",
             ]
         )
         with tempfile.TemporaryDirectory() as temporary:
@@ -652,9 +652,9 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
         host = "\n".join(
             [
                 "npt: loaded D3D11 library: /tmp/libdxmt-native.dylib",
-                "ASTERION_INPUT_STAGE:appkit-accepted:event=KeyDown:key_code=13",
-                "ASTERION_INPUT_STAGE:asterion-translated:events=1",
-                "ASTERION_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
+                "LIMEN_INPUT_STAGE:appkit-accepted:event=KeyDown:key_code=13",
+                "LIMEN_INPUT_STAGE:limen-translated:events=1",
+                "LIMEN_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
             ]
         )
         with tempfile.TemporaryDirectory() as temporary:
@@ -677,9 +677,9 @@ class QualificationEvidenceAdapterTests(unittest.TestCase):
         host = "\n".join(
             [
                 "npt: loaded D3D11 library: /tmp/libdxmt-native.dylib",
-                "ASTERION_INPUT_STAGE:appkit-accepted:event=KeyDown:key_code=13",
-                "ASTERION_INPUT_STAGE:asterion-translated:events=1",
-                "ASTERION_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
+                "LIMEN_INPUT_STAGE:appkit-accepted:event=KeyDown:key_code=13",
+                "LIMEN_INPUT_STAGE:limen-translated:events=1",
+                "LIMEN_INPUT_STAGE:virtio-input-queued:device=Limen Keyboard",
             ]
         )
         handled = "\n".join(

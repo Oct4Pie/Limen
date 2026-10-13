@@ -58,7 +58,7 @@ static int submit_wait(VkQueue queue, VkSemaphore semaphore) {
 int main(void) {
     VkApplicationInfo application = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "asterion-moltenvk-external-semaphore-fd",
+        .pApplicationName = "limen-moltenvk-external-semaphore-fd",
         .apiVersion = VK_API_VERSION_1_3,
     };
     VkInstanceCreateInfo instance_info = {

@@ -79,7 +79,7 @@ class ClosedGame:
         return now - self.absent_since >= self.timeout
 
 
-def supervise(command, prefix, log, wineserver='/opt/asterion/proton/files/bin-arm64/wineserver',
+def supervise(command, prefix, log, wineserver='/opt/limen/proton/files/bin-arm64/wineserver',
               poll_interval=0.5, windows=None, closed_timeout=120):
     detector = LoaderLockWait()
     closed = ClosedGame(closed_timeout)
@@ -116,7 +116,7 @@ def supervise(command, prefix, log, wineserver='/opt/asterion/proton/files/bin-a
         lock = detector.lock
         if (ready and lock is not None and detector.waits.get(lock, 0) >= 2
                 and detector.last_wait is not None and now - detector.last_wait <= detector.interval + 5):
-            print('ASTERION_GAME_RECOVERY:closed game loader-lock owner '
+            print('LIMEN_GAME_RECOVERY:closed game loader-lock owner '
                   f'{lock[1]:04x}; waiter {lock[0]:04x}; two Wine timeouts; '
                   'no prefix windows for 120 seconds; '
                   'terminating this game prefix; normal_exit=false', file=sys.stderr, flush=True)
@@ -124,11 +124,11 @@ def supervise(command, prefix, log, wineserver='/opt/asterion/proton/files/bin-a
             try:
                 stopped = subprocess.run([wineserver, '-k'],
                                          env=env, timeout=20, check=False)
-                print(f'ASTERION_GAME_RECOVERY:wineserver_exit={stopped.returncode}',
+                print(f'LIMEN_GAME_RECOVERY:wineserver_exit={stopped.returncode}',
                       file=sys.stderr, flush=True)
                 child.wait(timeout=20)
             except (subprocess.TimeoutExpired, OSError) as error:
-                print(f'ASTERION_GAME_RECOVERY:prefix cleanup failed ({error}); stopping launch group',
+                print(f'LIMEN_GAME_RECOVERY:prefix cleanup failed ({error}); stopping launch group',
                       file=sys.stderr, flush=True)
                 for sig in (signal.SIGTERM, signal.SIGKILL):
                     try:

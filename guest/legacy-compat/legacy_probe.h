@@ -1,5 +1,5 @@
-#ifndef ASTERION_LEGACY_PROBE_H
-#define ASTERION_LEGACY_PROBE_H
+#ifndef LIMEN_LEGACY_PROBE_H
+#define LIMEN_LEGACY_PROBE_H
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -19,12 +19,12 @@
 #define IMAGE_FILE_MACHINE_ARM64 0xaa64
 #endif
 
-static const char *asterion_process_arch(void)
+static const char *limen_process_arch(void)
 {
     return sizeof(void *) == 4 ? "x86" : "x86-64";
 }
 
-static int asterion_probe_system_dll(const char *name)
+static int limen_probe_system_dll(const char *name)
 {
     HMODULE module = GetModuleHandleA(name);
     char path[MAX_PATH];
@@ -32,21 +32,21 @@ static int asterion_probe_system_dll(const char *name)
     if (!module)
         module = LoadLibraryA(name);
     if (!module) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:dll:%s:error=%lu\n",
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:dll:%s:error=%lu\n",
                 name, (unsigned long)GetLastError());
         return 0;
     }
     length = GetModuleFileNameA(module, path, (DWORD)sizeof(path));
     if (!length || length >= sizeof(path)) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:dll-path:%s:error=%lu\n",
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:dll-path:%s:error=%lu\n",
                 name, (unsigned long)GetLastError());
         return 0;
     }
-    printf("ASTERION_SYSTEM_DLL:name=%s path=%s\n", name, path);
+    printf("LIMEN_SYSTEM_DLL:name=%s path=%s\n", name, path);
     return 1;
 }
 
-static void asterion_print_process_architecture(const char *role)
+static void limen_print_process_architecture(const char *role)
 {
     typedef BOOL (WINAPI *is_wow64_process2_fn)(HANDLE, USHORT *, USHORT *);
     HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
@@ -57,61 +57,61 @@ static void asterion_print_process_architecture(const char *role)
     USHORT native_machine = IMAGE_FILE_MACHINE_UNKNOWN;
 
     if (query && query(GetCurrentProcess(), &process_machine, &native_machine)) {
-        printf("ASTERION_PROCESS_ARCH:role=%s pointer_bits=%u process=%s process_machine=0x%04x native_machine=0x%04x\n",
-               role, (unsigned)(sizeof(void *) * 8), asterion_process_arch(),
+        printf("LIMEN_PROCESS_ARCH:role=%s pointer_bits=%u process=%s process_machine=0x%04x native_machine=0x%04x\n",
+               role, (unsigned)(sizeof(void *) * 8), limen_process_arch(),
                (unsigned)process_machine, (unsigned)native_machine);
     } else {
         SYSTEM_INFO info;
         GetNativeSystemInfo(&info);
-        printf("ASTERION_PROCESS_ARCH:role=%s pointer_bits=%u process=%s native_processor_arch=%u wow64_process2=unavailable\n",
-               role, (unsigned)(sizeof(void *) * 8), asterion_process_arch(),
+        printf("LIMEN_PROCESS_ARCH:role=%s pointer_bits=%u process=%s native_processor_arch=%u wow64_process2=unavailable\n",
+               role, (unsigned)(sizeof(void *) * 8), limen_process_arch(),
                (unsigned)info.wProcessorArchitecture);
     }
 }
 
-static int asterion_probe_runtime(const char *role, const char *graphics_dll)
+static int limen_probe_runtime(const char *role, const char *graphics_dll)
 {
     static const char *const dlls[] = {
         "ntdll.dll", "kernel32.dll", "user32.dll", "gdi32.dll"
     };
     unsigned i;
-    asterion_print_process_architecture(role);
+    limen_print_process_architecture(role);
     for (i = 0; i < sizeof(dlls) / sizeof(dlls[0]); ++i) {
-        if (!asterion_probe_system_dll(dlls[i]))
+        if (!limen_probe_system_dll(dlls[i]))
             return 0;
     }
-    if (graphics_dll && !asterion_probe_system_dll(graphics_dll))
+    if (graphics_dll && !limen_probe_system_dll(graphics_dll))
         return 0;
-    printf("ASTERION_RUNTIME_DLLS_OK:role=%s arch=%s\n", role, asterion_process_arch());
+    printf("LIMEN_RUNTIME_DLLS_OK:role=%s arch=%s\n", role, limen_process_arch());
     return 1;
 }
 
-static int __attribute__((unused)) asterion_spawn_i386_helper(void)
+static int __attribute__((unused)) limen_spawn_i386_helper(void)
 {
     static const char application[] =
-        "Z:\\opt\\asterion\\workloads\\legacy-helper-i386.exe";
+        "Z:\\opt\\limen\\workloads\\legacy-helper-i386.exe";
     char command[] =
-        "\"Z:\\opt\\asterion\\workloads\\legacy-helper-i386.exe\" --installer-helper";
+        "\"Z:\\opt\\limen\\workloads\\legacy-helper-i386.exe\" --installer-helper";
     STARTUPINFOA startup = {0};
     PROCESS_INFORMATION process = {0};
     DWORD exit_code = 0;
 
     if (sizeof(void *) != 8) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:mixed-parent-not-x64\n");
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:mixed-parent-not-x64\n");
         return 0;
     }
 
     startup.cb = sizeof(startup);
-    printf("ASTERION_MIXED_LAUNCH_BEGIN:parent=x86-64 child=x86\n");
+    printf("LIMEN_MIXED_LAUNCH_BEGIN:parent=x86-64 child=x86\n");
     if (!CreateProcessA(application, command, NULL, NULL, TRUE, 0, NULL, NULL,
                         &startup, &process)) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:CreateProcessA:error=%lu\n",
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:CreateProcessA:error=%lu\n",
                 (unsigned long)GetLastError());
         return 0;
     }
     if (WaitForSingleObject(process.hProcess, 15000) != WAIT_OBJECT_0 ||
         !GetExitCodeProcess(process.hProcess, &exit_code)) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:helper-wait:error=%lu\n",
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:helper-wait:error=%lu\n",
                 (unsigned long)GetLastError());
         TerminateProcess(process.hProcess, 125);
         CloseHandle(process.hThread);
@@ -121,12 +121,12 @@ static int __attribute__((unused)) asterion_spawn_i386_helper(void)
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     if (exit_code != 0) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:helper-exit:%lu\n",
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:helper-exit:%lu\n",
                 (unsigned long)exit_code);
         return 0;
     }
-    printf("ASTERION_MIXED_BITNESS_OK:parent=x86-64 child=x86\n");
-    printf("ASTERION_INSTALLER_PATTERN_OK:bootstrap=x86-64 helper=x86 child_window=1\n");
+    printf("LIMEN_MIXED_BITNESS_OK:parent=x86-64 child=x86\n");
+    printf("LIMEN_INSTALLER_PATTERN_OK:bootstrap=x86-64 helper=x86 child_window=1\n");
     return 1;
 }
 

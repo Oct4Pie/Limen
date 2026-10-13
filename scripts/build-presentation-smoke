@@ -2,7 +2,7 @@
 set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-builder=asterion-presentation-smoke-builder:alpine-3.24.2-arm64
+builder=limen-presentation-smoke-builder:alpine-3.24.2-arm64
 output_dir="$project_dir/build/guest/presentation-smoke"
 
 docker build \
@@ -14,8 +14,8 @@ mkdir -p "$output_dir"
 docker run --rm \
     --platform linux/arm64 \
     --entrypoint /bin/sh \
-    --env "ASTERION_HOST_UID=$(id -u)" \
-    --env "ASTERION_HOST_GID=$(id -g)" \
+    --env "LIMEN_HOST_UID=$(id -u)" \
+    --env "LIMEN_HOST_GID=$(id -g)" \
     --volume "$project_dir:/workspace" \
     "$builder" -c '
         set -eu
@@ -29,7 +29,7 @@ docker run --rm \
             /workspace/guest/presentation-smoke/venus-scanout.c \
             -o /workspace/build/guest/presentation-smoke/venus-scanout \
             $(pkg-config --libs libdrm vulkan)
-        chown "$ASTERION_HOST_UID:$ASTERION_HOST_GID" \
+        chown "$LIMEN_HOST_UID:$LIMEN_HOST_GID" \
             /workspace/build/guest/presentation-smoke/blob-scanout \
             /workspace/build/guest/presentation-smoke/venus-scanout
     '

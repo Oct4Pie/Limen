@@ -177,13 +177,13 @@ int main(void)
         goto out;
     }
 
-    printf("ASTERION_D3D11_LOOP_BEGIN frames=%u width=%u height=%u target_fps=%u feature_level=0x%04x\n",
+    printf("LIMEN_D3D11_LOOP_BEGIN frames=%u width=%u height=%u target_fps=%u feature_level=0x%04x\n",
            TEST_FRAMES, TEST_WIDTH, TEST_HEIGHT, TARGET_FPS,
            (unsigned)feature_level);
     for (frame = 0; frame < TEST_FRAMES; ++frame)
-        printf("ASTERION_FRAME index=%u frame_ns=%" PRIu64 " render_ns=%" PRIu64 "\n",
+        printf("LIMEN_FRAME index=%u frame_ns=%" PRIu64 " render_ns=%" PRIu64 "\n",
                frame, frame_times_ns[frame], render_times_ns[frame]);
-    printf("ASTERION_D3D11_LOOP_OK hash=%016" PRIx64 "\n", observed_hash);
+    printf("LIMEN_D3D11_LOOP_OK hash=%016" PRIx64 "\n", observed_hash);
     status = 0;
 
 out:

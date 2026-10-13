@@ -158,9 +158,9 @@ int main(void) {
     }
 
     sleep(2);
-    printf("ASTERION_PRESENTATION_PIXELS_OK:fnv64=%016" PRIx64 "\n",
+    printf("LIMEN_PRESENTATION_PIXELS_OK:fnv64=%016" PRIx64 "\n",
            fnv64(pixels, (size_t)byte_length));
-    printf("ASTERION_PRESENTATION_OK\n");
+    printf("LIMEN_PRESENTATION_OK\n");
     fflush(stdout);
 
     drmModeRmFB(fd, framebuffer);

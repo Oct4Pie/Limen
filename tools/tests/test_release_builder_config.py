@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 @unittest.skipUnless(sys.platform == "darwin", "requires macOS builder commands")
 class ReleaseBuilderConfigTests(unittest.TestCase):
     def run_guard(self, identity, support="", cache=""):
-        with tempfile.TemporaryDirectory(prefix="asterion-release-guard-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="limen-release-guard-") as temporary:
             root = Path(temporary)
             requirement = root / "requirement.json"
             requirement.write_text(json.dumps({
@@ -25,15 +25,15 @@ class ReleaseBuilderConfigTests(unittest.TestCase):
                 "package_url": "https://releases.example.com/runtime.tar.zst",
             }))
             env = os.environ.copy()
-            for name in ("ASTERION_RUNTIME_PACKAGE", "ASTERION_RUNTIME_PACKAGE_URL"):
+            for name in ("LIMEN_RUNTIME_PACKAGE", "LIMEN_RUNTIME_PACKAGE_URL"):
                 env.pop(name, None)
             env.update({
-                "ASTERION_RELEASE_BUILD": "1",
-                "ASTERION_RUNTIME_REQUIREMENT": str(requirement),
-                "ASTERION_RUNTIME_VERSION": "guard-test",
-                "ASTERION_CODESIGN_IDENTITY": identity,
-                "ASTERION_TEST_APPLICATION_SUPPORT_ROOT": support,
-                "ASTERION_TEST_CACHE_ROOT": cache,
+                "LIMEN_RELEASE_BUILD": "1",
+                "LIMEN_RUNTIME_REQUIREMENT": str(requirement),
+                "LIMEN_RUNTIME_VERSION": "guard-test",
+                "LIMEN_CODESIGN_IDENTITY": identity,
+                "LIMEN_TEST_APPLICATION_SUPPORT_ROOT": support,
+                "LIMEN_TEST_CACHE_ROOT": cache,
             })
             app = root / "Limen.app"
             result = subprocess.run([str(ROOT / "scripts/build-macos-app"), str(app)],

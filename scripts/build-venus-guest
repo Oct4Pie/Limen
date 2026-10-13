@@ -2,7 +2,7 @@
 set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-variant=${ASTERION_VENUS_VARIANT:-baseline}
+variant=${LIMEN_VENUS_VARIANT:-baseline}
 case "$variant" in
     mesa-26.2-stable)
         . "$project_dir/config/guest-mesa-stable.env"
@@ -37,7 +37,7 @@ case "$variant" in
         wsi_fence_strategy=upstream-renderer-sync
         ;;
     *)
-        printf '%s\n' "unsupported ASTERION_VENUS_VARIANT: $variant" >&2
+        printf '%s\n' "unsupported LIMEN_VENUS_VARIANT: $variant" >&2
         printf '%s\n' 'supported values: baseline, mesa-26.2.3, mesa-26.2-stable' >&2
         exit 2
         ;;
@@ -67,7 +67,7 @@ test "$(shasum -a 256 "$lane_patch" | awk '{print $1}')" = \
 patches="$patches $lane_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_renderer_virtgpu.c | LC_ALL=C sort -u)
 pipeline_patch="$project_dir/patches/mesa/0013-venus-pipeline-creation-errors.patch"
-case "${ASTERION_VENUS_SYNC_PIPELINES:-0}" in
+case "${LIMEN_VENUS_SYNC_PIPELINES:-0}" in
     0) ;;
     1)
         test "$(shasum -a 256 "$pipeline_patch" | awk '{print $1}')" = \
@@ -75,22 +75,22 @@ case "${ASTERION_VENUS_SYNC_PIPELINES:-0}" in
         patches="$patches $pipeline_patch"
         expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_pipeline.c | LC_ALL=C sort)
         ;;
-    *) echo 'ASTERION_VENUS_SYNC_PIPELINES must be 0 or 1' >&2; exit 2 ;;
+    *) echo 'LIMEN_VENUS_SYNC_PIPELINES must be 0 or 1' >&2; exit 2 ;;
 esac
-desktop_wsi=${ASTERION_VENUS_DESKTOP_WSI:-0}
+desktop_wsi=${LIMEN_VENUS_DESKTOP_WSI:-0}
 case "$desktop_wsi" in
     0) ;;
     1)
         desktop_patch="$project_dir/patches/mesa/0007-venus-wsi-renderable-modifiers.patch"
         test "$(shasum -a 256 "$desktop_patch" | awk '{print $1}')" = \
-            682919c6efc216d0ecacb652f701150a08f27808050f6f1c5952d9d4e0b49b72 || {
+            da736cdda6a001c4095726f3509418290a2baaf1ac28ad5711fe28e880f5f87b || {
             printf '%s\n' 'desktop WSI patch hash mismatch' >&2
             exit 1
         }
         patches="$patches $desktop_patch"
         pitch_patch="$project_dir/patches/mesa/0008-venus-wsi-prime-native-linear-pitch.patch"
         test "$(shasum -a 256 "$pitch_patch" | awk '{print $1}')" = \
-            37b24eeb37fde27b5db3eeebbf34048d86b5eb77c1134f96e303dc66eca842bf || {
+            a174624cb60650da1ea2353769a67a1c9812a4cea0fe7a9e68dab5e2e072cad4 || {
             printf '%s\n' 'desktop PRIME pitch patch hash mismatch' >&2
             exit 1
         }
@@ -99,9 +99,9 @@ case "$desktop_wsi" in
             src/vulkan/wsi/wsi_common.c src/vulkan/wsi/wsi_common_drm.c \
             src/vulkan/wsi/wsi_common_private.h | LC_ALL=C sort)
         ;;
-    *) printf '%s\n' 'ASTERION_VENUS_DESKTOP_WSI must be 0 or 1' >&2; exit 2 ;;
+    *) printf '%s\n' 'LIMEN_VENUS_DESKTOP_WSI must be 0 or 1' >&2; exit 2 ;;
 esac
-experimental_root=${ASTERION_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
+experimental_root=${LIMEN_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")
     case "$experimental_root" in
@@ -116,9 +116,9 @@ patched_source_dir="$build_root/source"
 meson_build_dir="$build_root/meson"
 lock_dir="$build_root.lock"
 base_digest=sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
-builder_image=asterion-venus-builder:debian-trixie-arm64
+builder_image=limen-venus-builder:debian-trixie-arm64
 builder_dockerfile="$project_dir/tools/venus-guest-builder.Dockerfile"
-jobs=${ASTERION_BUILD_JOBS:-2}
+jobs=${LIMEN_BUILD_JOBS:-2}
 
 for command in docker git shasum file python3 cmp; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -128,7 +128,7 @@ for command in docker git shasum file python3 cmp; do
 done
 case "$jobs" in
     ''|*[!0-9]*|0)
-        printf '%s\n' 'ASTERION_BUILD_JOBS must be a positive integer' >&2
+        printf '%s\n' 'LIMEN_BUILD_JOBS must be a positive integer' >&2
         exit 2
         ;;
 esac
@@ -170,7 +170,7 @@ for patch in $patches; do
         exit 1
     }
 done
-patch_index=$(mktemp /tmp/asterion-venus-index.XXXXXX)
+patch_index=$(mktemp /tmp/limen-venus-index.XXXXXX)
 rm -f "$patch_index"
 GIT_INDEX_FILE="$patch_index" git -C "$source_dir" read-tree HEAD
 for patch in $patches; do
@@ -185,7 +185,7 @@ docker build --platform linux/arm64 \
     "$project_dir/tools" >/dev/null
 builder_id=$(docker image inspect --format '{{.Id}}' "$builder_image")
 
-expected_inputs=$(mktemp /tmp/asterion-venus-inputs.XXXXXX)
+expected_inputs=$(mktemp /tmp/limen-venus-inputs.XXXXXX)
 {
     printf 'schema=2\n'
     printf 'variant=%s\n' "$variant"
@@ -205,8 +205,8 @@ expected_inputs=$(mktemp /tmp/asterion-venus-inputs.XXXXXX)
 } >"$expected_inputs"
 
 if test -d "$build_root" && {
-    test ! -f "$build_root/.asterion-inputs" ||
-    ! cmp -s "$expected_inputs" "$build_root/.asterion-inputs"
+    test ! -f "$build_root/.limen-inputs" ||
+    ! cmp -s "$expected_inputs" "$build_root/.limen-inputs"
 }; then
     if test -e "$patched_source_dir/.git"; then
         git -C "$source_dir" worktree remove --force "$patched_source_dir" || \
@@ -215,7 +215,7 @@ if test -d "$build_root" && {
     find "$build_root" -depth -delete
 fi
 mkdir -p "$build_root" "$output_dir"
-cp "$expected_inputs" "$build_root/.asterion-inputs"
+cp "$expected_inputs" "$build_root/.limen-inputs"
 if test ! -e "$patched_source_dir/.git"; then
     git -C "$source_dir" worktree add --detach "$patched_source_dir" "$mesa_revision" >/dev/null
     for patch in $patches; do

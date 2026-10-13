@@ -2,15 +2,15 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir=${ASTERION_VULKAN_CTS_SOURCE_DIR:-"$project_dir/build/upstream/vk-gl-cts-1.4.6.2"}
-build_dir=${ASTERION_VULKAN_CTS_BUILD_DIR:-"$project_dir/build/upstream/vk-gl-cts-1.4.6.2-build"}
-output_dir=${ASTERION_VULKAN_CTS_OUTPUT_DIR:-"$project_dir/build/runtime/vulkan-cts-1.4.6.2"}
+source_dir=${LIMEN_VULKAN_CTS_SOURCE_DIR:-"$project_dir/build/upstream/vk-gl-cts-1.4.6.2"}
+build_dir=${LIMEN_VULKAN_CTS_BUILD_DIR:-"$project_dir/build/upstream/vk-gl-cts-1.4.6.2-build"}
+output_dir=${LIMEN_VULKAN_CTS_OUTPUT_DIR:-"$project_dir/build/runtime/vulkan-cts-1.4.6.2"}
 revision=f6a29701220f34dd1407513bfe80d74ca7b392ce
-jobs=${ASTERION_BUILD_JOBS:-2}
+jobs=${LIMEN_BUILD_JOBS:-2}
 
 case "$jobs" in
     ''|*[!0-9]*|0)
-        echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2
+        echo 'LIMEN_BUILD_JOBS must be a positive integer' >&2
         exit 2
         ;;
 esac

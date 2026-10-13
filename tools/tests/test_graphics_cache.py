@@ -6,7 +6,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-INIT = ROOT / "guest/runtime/asterion-runtime-init"
+INIT = ROOT / "guest/runtime/limen-runtime-init"
 KEY = "a" * 64
 
 
@@ -20,8 +20,8 @@ class GraphicsCacheTests(unittest.TestCase):
         script = """
 kernel_parameter() {
     case "$1" in
-        asterion.graphics_cache) printf '%s' "$TEST_MODE" ;;
-        asterion.cache_key) printf '%s' "$TEST_KEY" ;;
+        limen.graphics_cache) printf '%s' "$TEST_MODE" ;;
+        limen.cache_key) printf '%s' "$TEST_KEY" ;;
     esac
 }
 mkdir() { printf 'mkdir:%s\n' "$*"; }
@@ -49,7 +49,7 @@ env | sort
     def test_default_preserves_driver_policy(self):
         result = self.configure("")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("ASTERION_GRAPHICS_CACHE:driver-default:unbounded", result.stdout)
+        self.assertIn("LIMEN_GRAPHICS_CACHE:driver-default:unbounded", result.stdout)
         self.assertNotIn("mount:", result.stdout)
         self.assertNotIn("MESA_SHADER_CACHE_DIR=", result.stdout)
 
@@ -70,7 +70,7 @@ env | sort
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("mount:"), 1)
         self.assertIn("mount:-t tmpfs -o mode=0755,size=256m", result.stdout)
-        root = f"/run/asterion/graphics-cache/{KEY}"
+        root = f"/run/limen/graphics-cache/{KEY}"
         for setting in (
             f"MESA_SHADER_CACHE_DIR={root}/mesa",
             f"DXVK_SHADER_CACHE_PATH={root}/dxvk",
@@ -100,13 +100,13 @@ env | sort
             with self.subTest(key=key):
                 result = self.configure("ephemeral-bounded", key=key)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("ASTERION_GRAPHICS_CACHE_FAILED:invalid-key", result.stdout)
+                self.assertIn("LIMEN_GRAPHICS_CACHE_FAILED:invalid-key", result.stdout)
                 self.assertNotIn("mount:", result.stdout)
 
     def test_mount_failure_does_not_enable_cache(self):
         result = self.configure("ephemeral-bounded", mount_status=1)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ASTERION_GRAPHICS_CACHE_FAILED:mount", result.stdout)
+        self.assertIn("LIMEN_GRAPHICS_CACHE_FAILED:mount", result.stdout)
         self.assertNotIn("install:", result.stdout)
         self.assertNotIn("size_mib=256:key=", result.stdout)
 

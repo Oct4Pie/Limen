@@ -13,5 +13,5 @@ RUN apt-get update \
         libssl-dev=3.0.20-1~deb12u2 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY build.sh /usr/local/bin/asterion-build-linux
-ENTRYPOINT ["/usr/local/bin/asterion-build-linux"]
+COPY build.sh /usr/local/bin/limen-build-linux
+ENTRYPOINT ["/usr/local/bin/limen-build-linux"]

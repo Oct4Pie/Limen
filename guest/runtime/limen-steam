@@ -1,0 +1,238 @@
+#!/bin/sh
+# Start only Steam's native ARM64 client. An x86 Steam client under FEX cannot
+# use Limen's ARM64 Proton build, so failing loudly here is safer than
+# offering a compatibility selector that cannot launch the chosen runtime.
+set -eu
+export PATH=/usr/local/bin:/usr/bin:/bin
+export LANG=${LANG:-C.UTF-8}
+# Desktop activation must not fail invisibly. Do not copy account/session
+# files or log input; this dialog reports only the launcher exit status.
+temporary=
+finish_launch() {
+    launch_status=$?
+    trap - EXIT HUP INT TERM
+    if test -n "$temporary" && test -d "$temporary"; then
+        rm -rf "$temporary"
+    fi
+    if test "$launch_status" -ne 0 && test "$launch_status" -ne 130 \
+        && test "$launch_status" -ne 143 && test -n "${DISPLAY:-}"; then
+        /usr/local/bin/limen-quick-settings --error 'Steam could not start' \
+            "Steam could not start (status $launch_status). Your environment has not been reset. Details are in ~/build/limen/log/steam-launch.log." || true
+    fi
+    exit "$launch_status"
+}
+trap finish_launch EXIT
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
+
+user_home=${HOME:?HOME must name the desktop user home}
+data_home=${XDG_DATA_HOME:-$user_home/.local/share}
+steam_root="$data_home/Steam"
+native_steam="$steam_root/steamrtarm64/steam"
+steam_seed=/opt/limen/steam-client
+steam_seed_client="$steam_seed/client"
+proton_source=/opt/limen/proton
+proton_target="$steam_root/compatibilitytools.d/limen-proton-11.0-2c"
+fex_source=/opt/limen/fex-steam
+fex_target="$steam_root/compatibilitytools.d/limen-fex-2609"
+
+# Capture the complete launch, including bootstrap/configuration failures. The
+# failure dialog below promises this exact log, so redirection must happen
+# before any operation that can fail.
+if test -n "${DISPLAY:-}"; then
+    log_dir="${XDG_CACHE_HOME:-$user_home/.cache}/limen/log"
+    mkdir -p "$log_dir"
+    exec >> "$log_dir/steam-launch.log" 2>&1
+fi
+
+# Serialize only the initial copy/configuration, not the running Steam client.
+# Steam itself handles repeated activations once its persistent pipe exists.
+umask 077
+mkdir -p "$data_home" "$user_home/.steam"
+exec 9>"$data_home/.limen-steam-bootstrap.lock"
+flock 9
+
+# Current images preinstall the complete pinned client directly in mutable user
+# state, so a normal first dock click performs no multi-gigabyte copy. Keep the
+# older immutable-seed layout as an explicit compatibility path for personal
+# disks created by earlier Limen builds; never replace an incomplete or
+# user-managed Steam directory.
+if ! test -e "$native_steam"; then
+    if test -e "$steam_root"; then
+        echo "LIMEN_STEAM_NATIVE_CLIENT_REJECTED:incomplete user-managed $steam_root" >&2
+        exit 1
+    fi
+    if test -d "$steam_seed_client"; then
+        if ! test -f "$steam_seed/artifacts.sha256" \
+            || ! (cd "$steam_seed" && sha256sum -c artifacts.sha256 >/dev/null); then
+            echo "LIMEN_STEAM_NATIVE_SEED_REJECTED:$steam_seed" >&2
+            exit 1
+        fi
+        mkdir -p "$data_home"
+        temporary=$(mktemp -d "$data_home/.Steam.XXXXXX")
+        cp -a "$steam_seed_client/." "$temporary/"
+        test -x "$temporary/steamrtarm64/steam" || {
+            echo "LIMEN_STEAM_NATIVE_SEED_REJECTED:missing executable" >&2
+            exit 1
+        }
+        mv -T "$temporary" "$steam_root"
+        temporary=
+    else
+        echo "LIMEN_STEAM_NATIVE_CLIENT_MISSING:preinstalled client is absent" >&2
+        exit 1
+    fi
+fi
+
+if ! test -x "$native_steam"; then
+    echo "LIMEN_STEAM_NATIVE_CLIENT_MISSING:$native_steam" >&2
+    exit 1
+fi
+
+client_type=$(file -b "$native_steam")
+case "$client_type" in
+    *ELF*64-bit*AArch64*|*ELF*64-bit*ARM*aarch64*) ;;
+    *)
+        echo "LIMEN_STEAM_NATIVE_CLIENT_REJECTED:$client_type" >&2
+        exit 1
+        ;;
+esac
+
+# Valve's ARM64 client is distributed through the Steam Deck public-beta
+# channel. Keep that channel explicit in the persistent client state so a
+# later client self-update cannot silently switch to a different stream.
+# Refuse an existing different choice rather than changing user state behind
+# the player's back.
+channel_file="$steam_root/package/beta"
+mkdir -p "$steam_root/package" "$steam_root/compatibilitytools.d"
+if test -e "$channel_file" && test ! -f "$channel_file"; then
+    echo "LIMEN_STEAM_CHANNEL_REJECTED:$channel_file is not a regular file" >&2
+    exit 1
+fi
+if test -f "$channel_file"; then
+    channel=$(tr -d '\r\n' < "$channel_file")
+fi
+if test -f "$channel_file" && test "$channel" != publicbeta; then
+    echo "LIMEN_STEAM_CHANNEL_REJECTED:expected publicbeta in $channel_file" >&2
+    exit 1
+fi
+if test ! -f "$channel_file"; then
+    printf '%s\n' publicbeta >"$channel_file"
+fi
+
+if test -e "$proton_target" && test ! -L "$proton_target"; then
+    echo "Limen will not replace a user-managed Proton directory: $proton_target" >&2
+    exit 1
+fi
+ln -sfn "$proton_source" "$proton_target"
+if test -e "$fex_target" && test ! -L "$fex_target"; then
+    echo "Limen will not replace a user-managed FEX directory: $fex_target" >&2
+    exit 1
+fi
+ln -sfn "$fex_source" "$fex_target"
+
+# The native updater requires the standard Steam data links BEFORE it creates
+# its named pipe or opens the updater. A bare binary without these exits with
+# "Steam data link does not exist". Never replace another Steam installation.
+for link in "$user_home/.steam/steam" "$user_home/.steam/root"; do
+    if test -e "$link" || test -L "$link"; then
+        if test "$(readlink -f "$link")" != "$(readlink -f "$steam_root")"; then
+            echo "LIMEN_STEAM_DATA_LINK_REJECTED:existing different installation" >&2
+            exit 1
+        fi
+    else
+        ln -s "$steam_root" "$link"
+    fi
+done
+# Valve launches ARM64 games through ~/.steam/sdkarm64/steam-launch-wrapper.
+# The staged client has that executable under linuxarm64, but Steam does not
+# create this link when started directly through its native ARM64 binary.
+test -x "$steam_root/linuxarm64/steam-launch-wrapper" || {
+    echo "LIMEN_STEAM_ARM64_WRAPPER_MISSING:$steam_root/linuxarm64/steam-launch-wrapper" >&2
+    exit 1
+}
+sdk_link="$user_home/.steam/sdkarm64"
+if test -e "$sdk_link" || test -L "$sdk_link"; then
+    if test "$(readlink -f "$sdk_link")" != "$(readlink -f "$steam_root/linuxarm64")"; then
+        echo "LIMEN_STEAM_DATA_LINK_REJECTED:existing different $sdk_link" >&2
+        exit 1
+    fi
+else
+    ln -s "$steam_root/linuxarm64" "$sdk_link"
+fi
+flock -u 9
+exec 9>&-
+export STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam_root"
+cd "$steam_root"
+
+# The ARM64 client loads several UI modules by bare soname (for example
+# `vgui2_s.so`) after the updater has installed the complete client.  Unlike a
+# DT_NEEDED edge, a bare dlopen/dlmopen request does not inherit the main
+# executable's $ORIGIN RUNPATH.  Keep only Valve's native ARM64 module
+# directory at the front of the process loader path; this is the same client
+# directory that was architecture-checked above.
+native_library_path="$steam_root/steamrtarm64"
+export LD_LIBRARY_PATH="$native_library_path${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+# Limen seeds one complete, pinned ARM64 client, so a fresh guest should not
+# need the old full-client bootstrap download. Valve may still legitimately
+# update that client later. Coalesce repeated dock clicks during any such update
+# so they cannot start competing updater processes; once Steam is running, the
+# dock/window manager owns normal activation.
+exec 8>"$data_home/.limen-steam-launch.lock"
+if ! flock -n 8; then
+    # The running client uses WM_CLASS steamwebhelper.steam. If its window was
+    # closed to the tray, there is no X11 window to focus. Forward Steam's
+    # open-main URI to that same client rather than swallowing the dock click.
+    # Explicit URI arguments must always reach Steam, even when a window exists.
+    if test "$#" -eq 0 && test -n "${DISPLAY:-}" && command -v wmctrl >/dev/null 2>&1; then
+        if wmctrl -x -a steamwebhelper.steam 2>/dev/null || wmctrl -a Steam 2>/dev/null; then
+            exit 0
+        fi
+    fi
+    if pidof steam >/dev/null 2>&1; then
+        if test "$#" -eq 0; then set -- steam://open/main; fi
+        "$native_steam" "$@"
+        exit $?
+    fi
+    # Another launcher still owns the first-use setup lock. Let it finish.
+    exit 0
+fi
+
+# Valve's updater returns 42 after replacing the client. This is the same
+# restart contract used by Valve's steam.sh, not a launch failure. Re-enter
+# ONLY the native ARM64 client; the upstream root steam.sh still contains
+# x86 client selection and is not the Limen entry point.
+restart_count=0
+# CEF's accelerated ANGLE/OpenGL view currently fails DMA-BUF export on
+# Zink/Venus/KK and presents a black login window. Keep Steam's UI usable
+# without changing persistent Steam preferences or game rendering. Explicit
+# GPU opt-in is for diagnosis until the external-image path is qualified.
+case "${LIMEN_STEAM_CEF_GPU:-0}" in
+    0) set -- "$@" -cef-disable-gpu -cef-disable-gpu-compositing
+       echo 'LIMEN_STEAM_CEF_MODE:software' >&2 ;;
+    1) echo 'LIMEN_STEAM_CEF_MODE:gpu-opt-in' >&2 ;;
+    *) echo 'LIMEN_STEAM_CEF_GPU_REJECTED:expected 0 or 1' >&2; exit 2 ;;
+esac
+while :; do
+    client_type=$(file -b "$native_steam")
+    case "$client_type" in
+        *ELF*64-bit*AArch64*|*ELF*64-bit*ARM*aarch64*) ;;
+        *) echo "LIMEN_STEAM_NATIVE_CLIENT_REJECTED:updated client is not ARM64" >&2; exit 1 ;;
+    esac
+    if "$native_steam" "$@"; then
+        exit 0
+    else
+        launch_status=$?
+    fi
+    if test "$launch_status" -ne 42; then
+        echo "LIMEN_STEAM_CLIENT_EXIT:$launch_status" >&2
+        exit "$launch_status"
+    fi
+    restart_count=$((restart_count + 1))
+    if test "$restart_count" -gt 3; then
+        echo 'LIMEN_STEAM_RESTART_LIMIT:client repeatedly requested restart' >&2
+        exit 1
+    fi
+    echo "LIMEN_STEAM_UPDATE_RESTART:$restart_count" >&2
+    sleep 1
+done

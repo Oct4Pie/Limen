@@ -63,10 +63,10 @@ def validate_record(record: dict, version: str, release: bool) -> dict:
 
 def from_package(package: Path, version: str, url: str | None, release: bool) -> dict:
     if not package.is_file() or package.stat().st_size == 0:
-        raise ValueError(f"missing runtime package: {package}; build it or supply ASTERION_RUNTIME_REQUIREMENT")
+        raise ValueError(f"missing runtime package: {package}; build it or supply LIMEN_RUNTIME_REQUIREMENT")
     if not url:
         if release:
-            raise ValueError("ASTERION_RUNTIME_PACKAGE_URL is required for a release build")
+            raise ValueError("LIMEN_RUNTIME_PACKAGE_URL is required for a release build")
         url = package.resolve().as_uri()
     validate_url(url, release)
     output = subprocess.run(["/usr/bin/tar", "-xOf", str(package), "manifest.json"],

@@ -2,13 +2,13 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-runtime_dir=${ASTERION_KOSMICKRISP_RUNTIME_DIR:-"$project_dir/build/runtime/kosmickrisp"}
-loader_dir=${ASTERION_KOSMICKRISP_LOADER_DIR:-"$project_dir/build/runtime/kosmickrisp/loader"}
+runtime_dir=${LIMEN_KOSMICKRISP_RUNTIME_DIR:-"$project_dir/build/runtime/kosmickrisp"}
+loader_dir=${LIMEN_KOSMICKRISP_LOADER_DIR:-"$project_dir/build/runtime/kosmickrisp/loader"}
 manifest="$runtime_dir/icd.d/kosmickrisp_mesa_icd.aarch64.json"
 driver="$runtime_dir/lib/libvulkan_kosmickrisp.dylib"
 spirv_tools="$runtime_dir/lib/libSPIRV-Tools.dylib"
 binary="$runtime_dir/bin/kosmickrisp-host-smoke"
-result_dir=${ASTERION_KOSMICKRISP_HOST_RESULTS_DIR:-"$project_dir/build/results/kosmickrisp-host-smoke"}
+result_dir=${LIMEN_KOSMICKRISP_HOST_RESULTS_DIR:-"$project_dir/build/results/kosmickrisp-host-smoke"}
 mkdir -p "$runtime_dir/bin" "$result_dir"
 
 test "$(uname -m)" = arm64 || { printf '%s\n' 'KosmicKrisp host smoke requires ARM64' >&2; exit 1; }

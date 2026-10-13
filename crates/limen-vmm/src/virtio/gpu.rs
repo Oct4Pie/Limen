@@ -1,0 +1,5284 @@
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use std::collections::BTreeSet;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use std::rc::Rc;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ffi::c_void,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+
+use super::{
+    Descriptor, DescriptorChain, GuestAddressSpace, HostInputEvent, MmioAction, MmioTransport,
+};
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use super::gpu_sync::{FenceRetirement, FenceRetirementPolicy, FenceRetirementStatus};
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use super::mmio::SharedMemoryRegion;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+use crate::virgl::{
+    GuestIovec, MetalScanoutHandle, RendererResource3d, RendererTransfer3d, VirglRenderer,
+};
+
+const DEVICE_ID: u32 = 16;
+const CONTROL_QUEUE: u16 = 0;
+const CURSOR_QUEUE: u16 = 1;
+const CONTROL_QUEUE_SIZE: u16 = 256;
+const CURSOR_QUEUE_SIZE: u16 = 16;
+const MAX_QUEUE_CHAINS_PER_SERVICE: usize = 64;
+const QUEUE_SERVICE_BUDGET: Duration = Duration::from_millis(2);
+const HEADER_BYTES: usize = 24;
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const MAX_RESOURCE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_BACKING_ENTRIES: usize = 16_384;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const MAX_BLOB_BYTES: u64 = 1024 * 1024 * 1024;
+const DISPLAY_WIDTH: u32 = 1280;
+const DISPLAY_HEIGHT: u32 = 720;
+const MAX_DISPLAY_DIMENSION: u32 = 16_384;
+const EVENT_DISPLAY: u32 = 1;
+const BYTES_PER_PIXEL: usize = 4;
+#[cfg(any(test, all(target_os = "macos", feature = "venus")))]
+const BYTES_PER_PIXEL_U32: u32 = 4;
+
+const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
+const CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
+const CMD_RESOURCE_UNREF: u32 = 0x0102;
+const CMD_SET_SCANOUT: u32 = 0x0103;
+const CMD_RESOURCE_FLUSH: u32 = 0x0104;
+const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
+const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
+const CMD_GET_CAPSET_INFO: u32 = 0x0108;
+const CMD_GET_CAPSET: u32 = 0x0109;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_RESOURCE_CREATE_BLOB: u32 = 0x010c;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_SET_SCANOUT_BLOB: u32 = 0x010d;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_CTX_CREATE: u32 = 0x0200;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_CTX_DESTROY: u32 = 0x0201;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_TRANSFER_TO_HOST_3D: u32 = 0x0205;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_SUBMIT_3D: u32 = 0x0207;
+// Presentation fences share the renderer's legacy fence namespace with the
+// guest's own. Guest identifiers start from zero and count up, so Limen's
+// are taken from the top of the 31-bit legacy range instead.
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const SCANOUT_FENCE_ID_BASE: u64 = 0x4000_0000;
+// Below this the renderer had already finished and the wait was free.
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const SCANOUT_FENCE_STALL_THRESHOLD: Duration = Duration::from_micros(50);
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_RESOURCE_MAP_BLOB: u32 = 0x0208;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CMD_RESOURCE_UNMAP_BLOB: u32 = 0x0209;
+const CMD_UPDATE_CURSOR: u32 = 0x0300;
+const CMD_MOVE_CURSOR: u32 = 0x0301;
+
+const RESP_OK_NODATA: u32 = 0x1100;
+const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+const RESP_OK_CAPSET_INFO: u32 = 0x1102;
+const RESP_OK_CAPSET: u32 = 0x1103;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const RESP_OK_MAP_INFO: u32 = 0x1106;
+const RESP_ERR_UNSPEC: u32 = 0x1200;
+const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
+const RESP_ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
+const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const RESP_ERR_INVALID_CONTEXT_ID: u32 = 0x1204;
+const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
+
+const FLAG_FENCE: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const FLAG_INFO_RING_INDEX: u32 = 1 << 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const SUPPORTED_HEADER_FLAGS: u32 = FLAG_FENCE | FLAG_INFO_RING_INDEX;
+#[cfg(not(all(target_os = "macos", feature = "venus")))]
+const SUPPORTED_HEADER_FLAGS: u32 = FLAG_FENCE;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const FEATURE_VIRGL: u64 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const FEATURE_RESOURCE_BLOB: u64 = 1 << 3;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const FEATURE_CONTEXT_INIT: u64 = 1 << 4;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CAPSET_VIRGL: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CAPSET_VIRGL2: u32 = 2;
+#[cfg(any(test, all(target_os = "macos", feature = "venus")))]
+const CAPSET_VENUS: u32 = 4;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const CAPSET_NEPTUNE: u32 = 7;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BLOB_MEMORY_GUEST: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BLOB_MEMORY_HOST_3D: u32 = 2;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BLOB_MEMORY_HOST_3D_GUEST: u32 = 3;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BLOB_FLAG_MAPPABLE: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const BLOB_FLAGS_VALID: u32 = 0x7;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const HOST_VISIBLE_REGION_ID: u32 = 1;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+// Keep the sparse host-visible aperture well above normal guest RAM and large
+// enough for modern Vulkan/D3D upload heaps. This reserves guest physical
+// address space only; individual renderer blobs are mapped on demand.
+const HOST_VISIBLE_START: u64 = 0xE_0000_0000;
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const HOST_VISIBLE_LENGTH: u64 = 4 * 1024 * 1024 * 1024;
+const SUPPORTED_FORMATS: [u32; 8] = [1, 2, 3, 4, 67, 68, 121, 134];
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn graphics_trace_enabled() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("LIMEN_GRAPHICS_TRACE").is_some())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PresentationRectangle {
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+pub(crate) struct CpuFrame<'a> {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) stride: usize,
+    pub(crate) format: u32,
+    pub(crate) source: PresentationRectangle,
+    pub(crate) pixels: &'a [u8],
+    pub(crate) flush_received_at: Instant,
+    pub(crate) path: PresentationPath,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum PresentationPath {
+    TwoDimensional,
+    GuestBlob,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum MetalFramePath {
+    Direct,
+    ClassicVirgl,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub(crate) struct MetalFrame {
+    pub(crate) texture: *mut c_void,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) source: PresentationRectangle,
+    pub(crate) flush_received_at: Instant,
+    pub(crate) path: MetalFramePath,
+    /// Identifies the retained scanout handle behind `texture`. Handles are
+    /// released and reallocated as the guest reconfigures its scanout, so a
+    /// recycled address alone cannot tell a presentation cache that the
+    /// underlying texture is still the same one.
+    pub(crate) source_generation: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PresentationReceipt {
+    pub(crate) frame_number: u64,
+    pub(crate) enqueued_after: Duration,
+}
+
+/// Completion of the GPU read from guest-owned scanout backing. This is
+/// deliberately independent of renderer fences and drawable presentation.
+#[derive(Clone)]
+pub(crate) struct SourceReadCompletion {
+    state: Arc<AtomicU8>,
+    wakeup: SourceReadWakeup,
+    before_finish: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+#[derive(Clone, Default)]
+struct SourceReadWakeup(Arc<Mutex<Option<CompletionCallback>>>);
+
+type CompletionCallback = Box<dyn Fn() + Send + Sync>;
+
+impl SourceReadWakeup {
+    fn wake(&self) {
+        if let Some(wakeup) = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            wakeup();
+        }
+    }
+}
+
+impl SourceReadCompletion {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_wakeup(callback: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            state: Arc::new(AtomicU8::new(0)),
+            wakeup: SourceReadWakeup(Arc::new(Mutex::new(Some(Box::new(callback))))),
+            before_finish: None,
+        }
+    }
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pub(crate) fn with_before_finish(
+        release: impl Fn() -> bool + Send + Sync + 'static,
+        wakeup: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let mut completion = Self::with_wakeup(wakeup);
+        completion.before_finish = Some(Arc::new(release));
+        completion
+    }
+    #[cfg(any(test, all(target_os = "macos", feature = "venus")))]
+    fn new(wakeup: SourceReadWakeup) -> Self {
+        Self {
+            state: Arc::new(AtomicU8::new(0)),
+            wakeup,
+            before_finish: None,
+        }
+    }
+
+    pub(crate) fn finish(&self, success: bool) {
+        if self
+            .state
+            .compare_exchange(
+                0,
+                3, // Claimed by one callback, but not released/published yet.
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            let released = self.before_finish.as_ref().is_none_or(|release| release());
+            self.state
+                .store(if success && released { 1 } else { 2 }, Ordering::Release);
+            self.wakeup.wake();
+        }
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn result(&self) -> Option<bool> {
+        match self.state.load(Ordering::Acquire) {
+            0 | 3 => None,
+            1 => Some(true),
+            _ => Some(false),
+        }
+    }
+}
+
+pub(crate) struct CursorFrame<'a> {
+    pub(crate) pixels: &'a [u8],
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) format: u32,
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) hot_x: u32,
+    pub(crate) hot_y: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CursorPosition {
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) hot_x: u32,
+    pub(crate) hot_y: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostPresentationEvent {
+    Continue,
+    Resize { width: u32, height: u32 },
+    ClipboardMode { mode: u8 },
+    CloseRequested,
+}
+
+pub(crate) trait FrameSink {
+    fn present_cpu(&mut self, frame: CpuFrame<'_>) -> Result<PresentationReceipt>;
+    #[allow(dead_code)]
+    fn present_metal(&mut self, frame: MetalFrame) -> Result<PresentationReceipt>;
+    /// A successful enqueue must eventually finish `completion`, including
+    /// GPU errors. The encoder must retain its source texture/backing through
+    /// that completion even if the device is reset in the meantime.
+    /// An error must mean no source read was submitted. Callers may release
+    /// protection on that error; asynchronous GPU failures use the callback.
+    #[allow(dead_code)]
+    fn present_metal_with_release(
+        &mut self,
+        _frame: MetalFrame,
+        _completion: SourceReadCompletion,
+    ) -> Result<PresentationReceipt> {
+        bail!("presentation sink has no scanout source-release contract")
+    }
+    fn update_cursor(&mut self, frame: CursorFrame<'_>) -> Result<()>;
+    fn move_cursor(&mut self, position: CursorPosition) -> Result<()>;
+    fn clear_cursor(&mut self) -> Result<()>;
+    fn clear(&mut self) -> Result<()>;
+    fn pump_events(
+        &mut self,
+        input: &mut VecDeque<HostInputEvent>,
+    ) -> Result<HostPresentationEvent>;
+}
+
+pub(crate) struct NullFrameSink {
+    epoch: Instant,
+    frame_count: u64,
+}
+
+impl NullFrameSink {
+    pub(crate) fn boxed() -> Box<dyn FrameSink> {
+        Box::new(Self {
+            epoch: Instant::now(),
+            frame_count: 0,
+        })
+    }
+
+    fn receipt(&mut self) -> PresentationReceipt {
+        self.frame_count = self.frame_count.saturating_add(1);
+        PresentationReceipt {
+            frame_number: self.frame_count,
+            enqueued_after: self.epoch.elapsed(),
+        }
+    }
+}
+
+impl FrameSink for NullFrameSink {
+    fn present_cpu(&mut self, _frame: CpuFrame<'_>) -> Result<PresentationReceipt> {
+        Ok(self.receipt())
+    }
+
+    fn present_metal(&mut self, _frame: MetalFrame) -> Result<PresentationReceipt> {
+        Ok(self.receipt())
+    }
+
+    fn present_metal_with_release(
+        &mut self,
+        frame: MetalFrame,
+        completion: SourceReadCompletion,
+    ) -> Result<PresentationReceipt> {
+        let receipt = self.present_metal(frame)?;
+        completion.finish(true);
+        Ok(receipt)
+    }
+
+    fn update_cursor(&mut self, _frame: CursorFrame<'_>) -> Result<()> {
+        Ok(())
+    }
+
+    fn move_cursor(&mut self, _position: CursorPosition) -> Result<()> {
+        Ok(())
+    }
+
+    fn clear_cursor(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn pump_events(
+        &mut self,
+        _input: &mut VecDeque<HostInputEvent>,
+    ) -> Result<HostPresentationEvent> {
+        Ok(HostPresentationEvent::Continue)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ControlHeader {
+    flags: u32,
+    fence_id: u64,
+    context_id: u32,
+    ring_index: u8,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn fence_timeline(header: ControlHeader) -> Option<(u32, u8)> {
+    (header.flags & FLAG_FENCE != 0).then(|| header_timeline(header))
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn header_timeline(header: ControlHeader) -> (u32, u8) {
+    if header.flags & FLAG_INFO_RING_INDEX != 0 {
+        (header.context_id, header.ring_index)
+    } else {
+        // Without INFO_RING_IDX, virglrenderer uses the legacy global fence
+        // namespace. A different ctx_id does not create a new timeline.
+        (0, 0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rectangle {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MemoryEntry {
+    address: u64,
+    length: u32,
+}
+
+#[derive(Debug)]
+struct Resource {
+    format: u32,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    backing: Vec<MemoryEntry>,
+}
+
+impl Resource {
+    fn rectangle_is_valid(&self, rectangle: Rectangle) -> bool {
+        rectangle.width != 0
+            && rectangle.height != 0
+            && rectangle
+                .x
+                .checked_add(rectangle.width)
+                .is_some_and(|right| right <= self.width)
+            && rectangle
+                .y
+                .checked_add(rectangle.height)
+                .is_some_and(|bottom| bottom <= self.height)
+    }
+
+    fn byte_len(&self) -> usize {
+        self.pixels.len()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Scanout {
+    resource_id: u32,
+    rectangle: Rectangle,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct CursorState {
+    resource_id: u32,
+    x: u32,
+    y: u32,
+    hot_x: u32,
+    hot_y: u32,
+}
+
+/// Minimum correct virtio-gpu 2D device used to validate Linux transport and
+/// resource lifetime before accelerated capsets are enabled.
+pub(crate) struct GpuDevice {
+    transport: MmioTransport,
+    resources: BTreeMap<u32, Resource>,
+    scanout: Option<Scanout>,
+    cursor: CursorState,
+    events_read: u32,
+    flush_count: u64,
+    last_frame_checksum: Option<u64>,
+    /// Last successful delivery to the host presentation sink. This is host
+    /// observation, not a guest fence or an assumption that a flush was seen.
+    last_presentation_at: Option<Instant>,
+    /// Initial mode advertised to Linux by `GET_DISPLAY_INFO`. This is a guest
+    /// display contract, distinct from the `AppKit` point scale in the frame sink.
+    display_width: u32,
+    display_height: u32,
+    frame_sink: Box<dyn FrameSink>,
+    graphics_failed: bool,
+    queue_service_pending: [bool; 2],
+    profile_queue_notified: [Option<Instant>; 2],
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pending_renderer_completions: VecDeque<PendingRendererCompletion>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pending_presenter_completions: BTreeMap<u32, Vec<PendingPresenterCompletion>>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    cancelled_source_reads: Vec<SourceRead>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    source_read_wakeup: SourceReadWakeup,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    blob_scanout_generation: u64,
+    /// Popped commands waiting on resource/context/timeline dependencies.
+    /// Independent commands may pass; conflicting successors may not.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    blocked_control_chains: VecDeque<BlockedControlChain>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    context_resources: BTreeMap<u32, BTreeSet<u32>>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    blob_scanout: Option<BlobScanout>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    classic_scanout_generation: u64,
+    /// The classic 3D context that last submitted rendering commands. Its GPU
+    /// work has to complete before the scanout texture may be sampled.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    classic_render_context: Option<u32>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    scanout_fence_id: u64,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    scanout_fence_stalls: u64,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    scanout_fence_stall_us: u128,
+    graphics: Option<GraphicsState>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+#[path = "gpu_scanout_check.rs"]
+pub(crate) mod scanout_check;
+
+struct GraphicsState {
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    image_api: Option<crate::gfxstream_image::acquisition::Api>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    gfxstream_contexts: BTreeSet<u32>,
+    capsets: Vec<GraphicsCapset>,
+    /// Opt-in command-lifecycle trace used to diagnose guest/renderer protocol
+    /// mismatches without making ordinary launches noisy.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    trace_classic_resources: bool,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    renderer: VirglRenderer,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    contexts: BTreeSet<u32>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    classic_contexts: BTreeSet<u32>,
+    /// Contexts whose renderer worker exited. The guest still owns their IDs
+    /// until it destroys them; commands for them fail instead of the session.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    lost_contexts: BTreeSet<u32>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    resources: BTreeMap<u32, BlobResource>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    classic_resources: BTreeMap<u32, ClassicResource>,
+}
+
+struct GraphicsCapset {
+    id: u32,
+    name: &'static str,
+    version: u32,
+    capset: Vec<u8>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct BlobResource {
+    producer: u32,
+    size: u64,
+    flags: u32,
+    blob_memory: u32,
+    backing: Vec<MemoryEntry>,
+    mapping: Option<BlobMapping>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct ClassicResource {
+    width: u32,
+    height: u32,
+    scanout_handle: Option<MetalScanoutHandle>,
+    scanout_generation: u64,
+    backing: Vec<MemoryEntry>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+impl ClassicResource {
+    fn rectangle_is_valid(&self, rectangle: Rectangle) -> bool {
+        rectangle.width != 0
+            && rectangle.height != 0
+            && rectangle
+                .x
+                .checked_add(rectangle.width)
+                .is_some_and(|right| right <= self.width)
+            && rectangle
+                .y
+                .checked_add(rectangle.height)
+                .is_some_and(|bottom| bottom <= self.height)
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+#[derive(Debug, Clone, Copy)]
+struct BlobMapping {
+    guest_address: u64,
+    length: usize,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct BlobScanout {
+    resource_id: u32,
+    rectangle: Rectangle,
+    width: u32,
+    height: u32,
+    format: u32,
+    stride: u32,
+    offset: u32,
+    byte_len: usize,
+    source: BlobScanoutSource,
+    generation: u64,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+enum BlobScanoutSource {
+    Guest,
+    Gfxstream,
+    Metal(Rc<MetalScanoutHandle>),
+}
+
+enum ChainCompletion {
+    Immediate(u32),
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    PendingRenderer(Box<PendingRendererCompletion>),
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    PendingPresenter(Box<PendingPresenterCompletion>),
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    Blocked,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct PendingClassicPresentation {
+    resource_id: u32,
+    frame: MetalFrame,
+    fence_started_at: Instant,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+enum PendingPresentation {
+    Classic(PendingClassicPresentation),
+    Gfxstream {
+        token: limen_renderer_protocol::image::ImageGeneration,
+        source: PresentationRectangle,
+        layout: (u32, u32, u32, u32),
+        generation: u64,
+        started: Instant,
+    },
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+enum DeferredRendererWork {
+    Renderer {
+        retirement: FenceRetirement,
+        presentation: Option<PendingPresentation>,
+    },
+    Presenter(SourceRead),
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct SourceRead {
+    producer: u32,
+    completion: SourceReadCompletion,
+    resource_id: u32,
+    generation: u64,
+    started: Instant,
+    mapping: Option<BlobMapping>,
+    // Production reads always retain a handle. Unit controls can exercise the
+    // queue contract without allocating a native renderer resource.
+    _handle: Option<Rc<MetalScanoutHandle>>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct PendingPresenterCompletion {
+    header: ControlHeader,
+    read: SourceRead,
+    head: u16,
+    writable: Vec<Descriptor>,
+    response: Vec<u8>,
+    error_response: Vec<u8>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct BlockedControlChain {
+    chain: DescriptorChain,
+    request: Vec<u8>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+#[derive(Default, Clone)]
+struct CommandDependencies {
+    resources: BTreeSet<u32>,
+    contexts: BTreeSet<u32>,
+    timeline: Option<(u32, u8)>,
+    read_only: bool,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+impl CommandDependencies {
+    fn conflicts(&self, other: &Self) -> bool {
+        let has_writer = !self.read_only || !other.read_only;
+        let shares_resource = !self.resources.is_disjoint(&other.resources);
+        (has_writer && shares_resource)
+            || !self.contexts.is_disjoint(&other.contexts)
+            || (self.timeline.is_some() && self.timeline == other.timeline)
+    }
+}
+
+#[cfg(not(all(target_os = "macos", feature = "venus")))]
+enum DeferredRendererWork {}
+
+struct CommandExecution {
+    response: Vec<u8>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    deferred_renderer_work: Option<DeferredRendererWork>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+struct PendingRendererCompletion {
+    fence_ready: bool,
+    dependencies: CommandDependencies,
+    profile_started: Option<Instant>,
+    command: u32,
+    header: ControlHeader,
+    head: u16,
+    writable: Vec<Descriptor>,
+    response: Vec<u8>,
+    error_response: Vec<u8>,
+    retirement: FenceRetirement,
+    presentation: Option<PendingPresentation>,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+impl PendingRendererCompletion {
+    fn timeline(&self) -> (u32, u8) {
+        header_timeline(self.header)
+    }
+}
+
+impl GpuDevice {
+    pub(crate) fn new() -> Self {
+        Self::new_with_frame_sink(NullFrameSink::boxed())
+    }
+
+    pub(crate) fn new_with_frame_sink(frame_sink: Box<dyn FrameSink>) -> Self {
+        Self {
+            transport: MmioTransport::new(DEVICE_ID, 0, &[CONTROL_QUEUE_SIZE, CURSOR_QUEUE_SIZE]),
+            resources: BTreeMap::new(),
+            scanout: None,
+            cursor: CursorState::default(),
+            events_read: 0,
+            flush_count: 0,
+            last_frame_checksum: None,
+            last_presentation_at: None,
+            display_width: DISPLAY_WIDTH,
+            display_height: DISPLAY_HEIGHT,
+            frame_sink,
+            graphics_failed: false,
+            queue_service_pending: [false; 2],
+            profile_queue_notified: [None; 2],
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            pending_renderer_completions: VecDeque::new(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            pending_presenter_completions: BTreeMap::new(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            cancelled_source_reads: Vec::new(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            source_read_wakeup: SourceReadWakeup::default(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            blob_scanout_generation: 0,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            blocked_control_chains: VecDeque::new(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            context_resources: BTreeMap::new(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            blob_scanout: None,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            classic_scanout_generation: 0,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            classic_render_context: None,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            scanout_fence_id: SCANOUT_FENCE_ID_BASE,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            scanout_fence_stalls: 0,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            scanout_fence_stall_us: 0,
+            graphics: None,
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pub(crate) fn new_graphics() -> Result<Self> {
+        Self::new_graphics_with_frame_sink(NullFrameSink::boxed())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pub(crate) fn new_graphics_with_frame_sink(frame_sink: Box<dyn FrameSink>) -> Result<Self> {
+        let renderer = VirglRenderer::initialize()?;
+        let mut requested_capsets = vec![
+            (CAPSET_VIRGL, "VirGL"),
+            (CAPSET_VIRGL2, "VirGL2"),
+            (CAPSET_VENUS, "Venus"),
+            (CAPSET_NEPTUNE, "Neptune"),
+        ];
+        // Developer bring-up only: the experimental renderer must return the
+        // capset generated by its isolated probe. Never substitute Venus.
+        if std::env::var_os("LIMEN_GFXSTREAM_CAPSET_FILE").is_some() {
+            requested_capsets.push((3, "gfxstream"));
+        }
+        let mut capsets = Vec::with_capacity(requested_capsets.len());
+        for (id, name) in requested_capsets {
+            let (version, capset) = VirglRenderer::capset(id, name)?;
+            eprintln!(
+                "virtio-gpu {name} enabled: capset version {version}, {} bytes",
+                capset.len()
+            );
+            capsets.push(GraphicsCapset {
+                id,
+                name,
+                version,
+                capset,
+            });
+        }
+        let mut device = Self::new_with_frame_sink(frame_sink);
+        device.transport = MmioTransport::new(
+            DEVICE_ID,
+            FEATURE_VIRGL | FEATURE_RESOURCE_BLOB | FEATURE_CONTEXT_INIT,
+            &[CONTROL_QUEUE_SIZE, CURSOR_QUEUE_SIZE],
+        )
+        .with_shared_memory_region(SharedMemoryRegion {
+            id: HOST_VISIBLE_REGION_ID,
+            base: HOST_VISIBLE_START,
+            length: HOST_VISIBLE_LENGTH,
+        });
+        device.graphics = Some(GraphicsState {
+            image_api: if std::env::var_os("LIMEN_GFXSTREAM_SCANOUT").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                Some(crate::gfxstream_image::acquisition::Api::load()?)
+            } else {
+                None
+            },
+            gfxstream_contexts: BTreeSet::new(),
+            capsets,
+            trace_classic_resources: std::env::var_os("LIMEN_VIRGL_TRACE").is_some(),
+            renderer,
+            contexts: BTreeSet::new(),
+            classic_contexts: BTreeSet::new(),
+            lost_contexts: BTreeSet::new(),
+            resources: BTreeMap::new(),
+            classic_resources: BTreeMap::new(),
+        });
+        Ok(device)
+    }
+
+    pub(crate) fn pump_host_events(
+        &mut self,
+        input: &mut VecDeque<HostInputEvent>,
+    ) -> Result<HostPresentationEvent> {
+        match self.frame_sink.pump_events(input)? {
+            HostPresentationEvent::Resize { width, height } => {
+                self.set_runtime_display_mode(width, height)?;
+                Ok(HostPresentationEvent::Continue)
+            }
+            event => Ok(event),
+        }
+    }
+
+    /// Set the initial mode reported before guest boot. Runtime mode changes
+    /// need a separate virtio display-event and Xorg reconfiguration contract.
+    pub(crate) fn set_initial_display_mode(&mut self, width: u32, height: u32) {
+        self.display_width = width;
+        self.display_height = height;
+    }
+
+    fn set_runtime_display_mode(&mut self, width: u32, height: u32) -> Result<()> {
+        if width == 0
+            || height == 0
+            || width > MAX_DISPLAY_DIMENSION
+            || height > MAX_DISPLAY_DIMENSION
+        {
+            bail!("invalid runtime guest display mode {width}x{height}");
+        }
+        if (self.display_width, self.display_height) == (width, height) {
+            return Ok(());
+        }
+        self.display_width = width;
+        self.display_height = height;
+        self.events_read |= EVENT_DISPLAY;
+        self.transport.raise_config_change_interrupt();
+        eprintln!("virtio-gpu display mode changed to {width}x{height}");
+        Ok(())
+    }
+
+    #[allow(clippy::unnecessary_wraps, clippy::unused_self, unused_variables)]
+    pub(crate) fn check_graphics_health(&mut self) -> Result<()> {
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        for read in self
+            .pending_presenter_completions
+            .values()
+            .flatten()
+            .map(|p| &p.read)
+            .chain(self.cancelled_source_reads.iter())
+        {
+            if read.completion.result().is_none() && read.started.elapsed() > Duration::from_secs(2)
+            {
+                // Use the existing controlled graphics-failure shutdown path.
+                // Timing out does not mean the GPU released the source backing.
+                bail!(
+                    "Metal scanout source read timed out: resource={}, generation={}",
+                    read.resource_id,
+                    read.generation
+                );
+            }
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if let Some(graphics) = self.graphics.as_ref() {
+            graphics.renderer.check_worker_health()?;
+            let lost: Vec<u32> = graphics
+                .contexts
+                .difference(&graphics.lost_contexts)
+                .copied()
+                .filter(|context_id| graphics.renderer.check_context_health(*context_id).is_err())
+                .collect();
+            for context_id in lost {
+                self.contain_lost_context(context_id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A worker exit loses one guest context, not the session, unless that
+    /// context produces what the desktop is showing. The guest sees the ring's
+    /// fatal bit as device loss; its pending fences fail at their deadline.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn contain_lost_context(&mut self, context_id: u32) -> Result<()> {
+        let graphics = self.graphics.as_mut().context("graphics state")?;
+        let scanout_producer = self
+            .blob_scanout
+            .as_ref()
+            .and_then(|scanout| graphics.resources.get(&scanout.resource_id))
+            .map(|resource| resource.producer);
+        if scanout_producer == Some(context_id) || graphics.classic_contexts.contains(&context_id) {
+            bail!("renderer worker disconnected for context {context_id}");
+        }
+        graphics.lost_contexts.insert(context_id);
+        eprintln!("LIMEN_GRAPHICS_CONTEXT_LOST:{{\"context\":{context_id}}}");
+        eprintln!(
+            "virtio-gpu renderer worker for context {context_id} exited; failing only that context"
+        );
+        Ok(())
+    }
+
+    /// Returns elapsed host time since a frame reached the presentation sink.
+    /// `None` deliberately means that this VM has not presented yet, so a
+    /// stall watchdog cannot mistake a long first load for a frozen scene.
+    pub(crate) fn presentation_idle_for(&self, now: Instant) -> Option<Duration> {
+        self.last_presentation_at
+            .map(|last| now.saturating_duration_since(last))
+    }
+
+    fn note_presentation(&mut self) {
+        self.last_presentation_at = Some(Instant::now());
+    }
+
+    pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u64> {
+        if offset < 0x100 {
+            return Ok(u64::from(self.transport.read(offset, size)?));
+        }
+        let config = self.config_bytes();
+        read_config(&config, offset - 0x100, size)
+    }
+
+    pub(crate) fn write(
+        &mut self,
+        offset: u64,
+        size: usize,
+        value: u64,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        if offset >= 0x100 {
+            return self.write_config(offset - 0x100, size, value);
+        }
+        let value: u32 = value
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("virtio-gpu MMIO control write does not fit u32"))?;
+        match self.transport.write(offset, size, value)? {
+            MmioAction::None => {}
+            MmioAction::Reset => self.reset(memory)?,
+            MmioAction::Notify(queue) => {
+                self.mark_queue_for_service(queue)?;
+                self.service_queue(queue, memory)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_queue_for_service(&mut self, queue_index: u16) -> Result<()> {
+        if !matches!(queue_index, CONTROL_QUEUE | CURSOR_QUEUE) {
+            bail!("virtio-gpu queue {queue_index} does not exist");
+        }
+        if crate::profiling::enabled()
+            && self.profile_queue_notified[usize::from(queue_index)].is_none()
+        {
+            self.profile_queue_notified[usize::from(queue_index)] = Some(Instant::now());
+        }
+        self.queue_service_pending[usize::from(queue_index)] = true;
+        Ok(())
+    }
+
+    pub(crate) fn has_pending_work(&self) -> bool {
+        self.queue_service_pending.iter().any(|pending| *pending) || {
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            {
+                !self.pending_renderer_completions.is_empty()
+                    || !self.pending_presenter_completions.is_empty()
+                    || !self.cancelled_source_reads.is_empty()
+            }
+            #[cfg(not(all(target_os = "macos", feature = "venus")))]
+            {
+                false
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pub(crate) fn set_renderer_wakeup(&self, wakeup: Option<Box<dyn Fn() + Send + Sync>>) {
+        let enabled = wakeup.is_some();
+        *self
+            .source_read_wakeup
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = wakeup;
+        if let Some(graphics) = &self.graphics {
+            let signal = self.source_read_wakeup.clone();
+            graphics.renderer.set_completion_wakeup(
+                enabled.then(|| Box::new(move || signal.wake()) as Box<dyn Fn() + Send + Sync>),
+            );
+        }
+    }
+
+    pub(crate) fn service_pending_work(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.service_renderer_completions(memory)?;
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.service_presenter_completion(memory)?;
+
+        if self.queue_service_pending[usize::from(CONTROL_QUEUE)] {
+            self.service_queue(CONTROL_QUEUE, memory)?;
+        }
+        if self.queue_service_pending[usize::from(CURSOR_QUEUE)] {
+            self.service_queue(CURSOR_QUEUE, memory)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn interrupt_asserted(&self) -> bool {
+        self.transport.interrupt_asserted()
+    }
+
+    fn config_bytes(&self) -> [u8; 20] {
+        let mut config = [0_u8; 20];
+        config[0..4].copy_from_slice(&self.events_read.to_le_bytes());
+        config[8..12].copy_from_slice(&1_u32.to_le_bytes());
+        let capset_count = self.graphics.as_ref().map_or(0, |graphics| {
+            u32::try_from(graphics.capsets.len()).unwrap_or(u32::MAX)
+        });
+        config[12..16].copy_from_slice(&capset_count.to_le_bytes());
+        if self.graphics.is_some() {
+            config[16..20].copy_from_slice(&(16 * 1024_u32).to_le_bytes());
+        }
+        config
+    }
+
+    fn write_config(&mut self, offset: u64, size: usize, value: u64) -> Result<()> {
+        if offset != 4 || size != 4 {
+            bail!("virtio-gpu configuration only permits 32-bit events_clear writes");
+        }
+        let clear: u32 = value
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("virtio-gpu events_clear does not fit u32"))?;
+        self.events_read &= !clear;
+        Ok(())
+    }
+
+    #[allow(clippy::unnecessary_wraps, unused_variables)]
+    fn reset(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.cancel_presenter_response();
+        self.resources.clear();
+        self.scanout = None;
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        {
+            self.blob_scanout = None;
+        }
+        self.frame_sink.clear()?;
+        self.frame_sink.clear_cursor()?;
+        self.cursor = CursorState::default();
+        self.events_read = 0;
+        self.last_frame_checksum = None;
+        self.last_presentation_at = None;
+        self.queue_service_pending = [false; 2];
+        self.profile_queue_notified = [None; 2];
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        {
+            self.pending_renderer_completions.clear();
+            self.blocked_control_chains.clear();
+            self.context_resources.clear();
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.reset_renderer(memory)?;
+        Ok(())
+    }
+
+    #[allow(clippy::unnecessary_wraps, clippy::unused_self, unused_variables)]
+    pub(crate) fn shutdown(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        self.cancel_presenter_response();
+        self.frame_sink.clear()?;
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        {
+            // Teardown cancels responses; it never writes descriptors after
+            // the guest has stopped. Renderer reset joins producer work.
+            self.reset_renderer(memory)?;
+            self.pending_renderer_completions.clear();
+            self.blocked_control_chains.clear();
+            self.context_resources.clear();
+            self.queue_service_pending = [false; 2];
+        }
+        Ok(())
+    }
+
+    /// Stop publishing frames before controlled shutdown. Retain descriptors
+    /// so queue service can return failures and unblock guest teardown. Source
+    /// reads still hold backing until their actual completion.
+    pub(crate) fn fail_graphics_session(&mut self) -> Result<()> {
+        self.graphics_failed = true;
+        self.frame_sink.clear_cursor()?;
+        self.frame_sink.clear()
+    }
+
+    fn service_queue(
+        &mut self,
+        queue_index: u16,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        let _profile = crate::profiling::span("gpu.queue_service", 0);
+        if !matches!(queue_index, CONTROL_QUEUE | CURSOR_QUEUE) {
+            bail!("virtio-gpu queue {queue_index} does not exist");
+        }
+        if let Some(notified) = self.profile_queue_notified[usize::from(queue_index)].take() {
+            crate::profiling::observe("gpu.notify_to_service", notified.elapsed(), 0);
+        }
+        self.queue_service_pending[usize::from(queue_index)] = true;
+
+        let started = Instant::now();
+        for _ in 0..MAX_QUEUE_CHAINS_PER_SERVICE {
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            if queue_index == CONTROL_QUEUE
+                && self.pending_renderer_completions.len() >= MAX_QUEUE_CHAINS_PER_SERVICE
+            {
+                return Ok(());
+            }
+            if started.elapsed() >= QUEUE_SERVICE_BUDGET {
+                return Ok(());
+            }
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            let held = if queue_index == CONTROL_QUEUE {
+                self.take_ready_control_chain()
+            } else {
+                None
+            };
+            #[cfg(not(all(target_os = "macos", feature = "venus")))]
+            let held: Option<DescriptorChain> = None;
+            let retrying = held.is_some();
+            let chain = if retrying {
+                held
+            } else {
+                self.transport
+                    .queue_mut(queue_index)?
+                    .pop_available(memory)?
+            };
+            let Some(chain) = chain else {
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                if queue_index == CONTROL_QUEUE && !self.blocked_control_chains.is_empty() {
+                    return Ok(());
+                }
+                self.queue_service_pending[usize::from(queue_index)] = false;
+                return Ok(());
+            };
+            match self.process_chain_ordered(queue_index, memory, &chain, !retrying)? {
+                ChainCompletion::Immediate(written) => {
+                    self.complete_chain(queue_index, chain.head, written, memory)?;
+                }
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                ChainCompletion::PendingRenderer(pending) => {
+                    debug_assert_eq!(queue_index, CONTROL_QUEUE);
+                    self.pending_renderer_completions.push_back(*pending);
+                }
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                ChainCompletion::PendingPresenter(pending) => {
+                    debug_assert_eq!(queue_index, CONTROL_QUEUE);
+                    let resource = pending.read.resource_id;
+                    self.pending_presenter_completions
+                        .entry(resource)
+                        .or_default()
+                        .push(*pending);
+                }
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                ChainCompletion::Blocked => {
+                    debug_assert_eq!(queue_index, CONTROL_QUEUE);
+                    let first_writable = chain
+                        .descriptors
+                        .iter()
+                        .position(|d| d.writable)
+                        .context("blocked request lost response descriptor")?;
+                    let request = read_descriptors(memory, &chain.descriptors[..first_writable])?;
+                    self.blocked_control_chains
+                        .push_back(BlockedControlChain { chain, request });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn complete_chain(
+        &mut self,
+        queue_index: u16,
+        head: u16,
+        written: u32,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        let notify = self
+            .transport
+            .queue_mut(queue_index)?
+            .add_used(memory, head, written)?;
+        if notify {
+            self.transport.raise_used_interrupt();
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn process_chain(
+        &mut self,
+        queue_index: u16,
+        memory: &mut impl GuestAddressSpace,
+        chain: &DescriptorChain,
+    ) -> Result<ChainCompletion> {
+        self.process_chain_ordered(queue_index, memory, chain, true)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn process_chain_ordered(
+        &mut self,
+        queue_index: u16,
+        memory: &mut impl GuestAddressSpace,
+        chain: &DescriptorChain,
+        check_predecessors: bool,
+    ) -> Result<ChainCompletion> {
+        #[cfg(not(all(target_os = "macos", feature = "venus")))]
+        let _ = check_predecessors;
+        let first_writable = chain
+            .descriptors
+            .iter()
+            .position(|descriptor| descriptor.writable);
+        if queue_index == CURSOR_QUEUE && first_writable.is_none() {
+            // The virtio-gpu cursor queue is fire-and-forget: UPDATE_CURSOR
+            // and MOVE_CURSOR have no response descriptor. Completion is
+            // reported only by placing the request in the used ring.
+            let request = read_descriptors(memory, &chain.descriptors)?;
+            let _ = self.command(queue_index, memory, &request);
+            return Ok(ChainCompletion::Immediate(0));
+        }
+        let first_writable =
+            first_writable.context("virtio-gpu request has no writable response descriptor")?;
+        if first_writable == 0 {
+            bail!("virtio-gpu request has no readable command descriptor");
+        }
+        let request = read_descriptors(memory, &chain.descriptors[..first_writable])?;
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if queue_index == CONTROL_QUEUE
+            && (self.control_command_blocked(&request)
+                || (check_predecessors
+                    && self.blocked_control_chains.iter().any(|held| {
+                        self.command_dependencies(&held.request)
+                            .conflicts(&self.command_dependencies(&request))
+                    })))
+        {
+            return Ok(ChainCompletion::Blocked);
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if let Ok((command, header)) = parse_header(&request)
+            && header.flags & FLAG_FENCE != 0
+        {
+            crate::virgl::trace_context_fence(
+                "received",
+                header.context_id,
+                u32::from(header.ring_index),
+                header.fence_id,
+                command as usize,
+            );
+        }
+        let writable = &chain.descriptors[first_writable..];
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        let dependencies = self.command_dependencies(&request);
+        let execution = self.command(queue_index, memory, &request);
+        let response = execution.response;
+
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if let Some(deferred) = execution.deferred_renderer_work {
+            let (command, header) = parse_header(&request)?;
+            return Ok(match deferred {
+                DeferredRendererWork::Presenter(read) => {
+                    ChainCompletion::PendingPresenter(Box::new(PendingPresenterCompletion {
+                        header,
+                        read,
+                        head: chain.head,
+                        writable: writable.to_vec(),
+                        error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+                        response,
+                    }))
+                }
+                DeferredRendererWork::Renderer {
+                    retirement,
+                    presentation,
+                } => {
+                    let mut dependencies = dependencies;
+                    if let Some(PendingPresentation::Gfxstream { token, .. }) = &presentation {
+                        dependencies.contexts.insert(token.producer);
+                    }
+                    ChainCompletion::PendingRenderer(Box::new(PendingRendererCompletion {
+                        fence_ready: false,
+                        dependencies,
+                        profile_started: crate::profiling::enabled().then(Instant::now),
+                        command,
+                        header,
+                        head: chain.head,
+                        writable: writable.to_vec(),
+                        error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+                        response,
+                        retirement,
+                        presentation,
+                    }))
+                }
+            });
+        }
+
+        // A fenced virtqueue response is the guest-visible completion point.
+        // Keep the descriptor out of the used ring until the renderer retires
+        // the matching timeline fence, but do not block the VMM coordinator.
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if queue_index == CONTROL_QUEUE
+            && serialized_response_is_success(&response)
+            && let Ok((command, header)) = parse_header(&request)
+            && requires_renderer_fence(command)
+            && header.flags & FLAG_FENCE != 0
+        {
+            match self.begin_renderer_fence(header, FenceRetirementPolicy::DeferredGuestResponse) {
+                Ok(retirement) => {
+                    return Ok(ChainCompletion::PendingRenderer(Box::new(
+                        PendingRendererCompletion {
+                            fence_ready: false,
+                            dependencies,
+                            profile_started: crate::profiling::enabled().then(Instant::now),
+                            command,
+                            header,
+                            head: chain.head,
+                            writable: writable.to_vec(),
+                            error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+                            response,
+                            retirement,
+                            presentation: None,
+                        },
+                    )));
+                }
+                Err(error) => {
+                    eprintln!("virtio-gpu could not create renderer fence: {error:#}");
+                    let response = response_header(RESP_ERR_UNSPEC, Some(header));
+                    write_descriptors(memory, writable, &response)?;
+                    let written = response
+                        .len()
+                        .try_into()
+                        .context("virtio-gpu response length exceeds u32")?;
+                    return Ok(ChainCompletion::Immediate(written));
+                }
+            }
+        }
+
+        write_descriptors(memory, writable, &response)?;
+        let written = response
+            .len()
+            .try_into()
+            .context("virtio-gpu response length exceeds u32")?;
+        Ok(ChainCompletion::Immediate(written))
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn control_command_blocked(&self, request: &[u8]) -> bool {
+        if self.graphics_failed {
+            // Failed commands only return an error; they cannot mutate backing.
+            return false;
+        }
+        let dependencies = self.command_dependencies(request);
+        let writes_resource = !dependencies.read_only;
+        if self
+            .pending_presenter_completions
+            .values()
+            .flatten()
+            .any(|pending| {
+                (pending.read.producer != 0
+                    && (dependencies.contexts.contains(&pending.read.producer)
+                        || dependencies.resources.contains(&pending.read.resource_id)))
+                    || (writes_resource
+                        && dependencies.resources.contains(&pending.read.resource_id))
+                    || (dependencies.timeline.is_some()
+                        && dependencies.timeline == fence_timeline(pending.header))
+            })
+        {
+            return true;
+        }
+        // Cancelled reads belong to the old device namespace. Their retained
+        // handles keep backing alive; they must not block new IDs after reset.
+        // A failed enqueue can still have an unreleased live mapping before
+        // the next service pass; don't let that address be rebound first.
+        if writes_resource
+            && self.cancelled_source_reads.iter().any(|read| {
+                read.mapping.is_some() && dependencies.resources.contains(&read.resource_id)
+            })
+        {
+            return true;
+        }
+        if self.can_pipeline_request(request)
+            || !self
+                .pending_renderer_completions
+                .iter()
+                .any(|p| dependencies.conflicts(&p.dependencies))
+        {
+            return false;
+        }
+        if let Ok((command, header)) = parse_header(request) {
+            crate::virgl::trace_context_fence(
+                "queue_held",
+                header.context_id,
+                u32::from(header.ring_index),
+                header.fence_id,
+                command as usize,
+            );
+        }
+        true
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn take_ready_control_chain(&mut self) -> Option<DescriptorChain> {
+        let ready = self
+            .blocked_control_chains
+            .iter()
+            .enumerate()
+            .find_map(|(index, held)| {
+                let access = self.command_dependencies(&held.request);
+                (!self.control_command_blocked(&held.request)
+                    && self
+                        .blocked_control_chains
+                        .iter()
+                        .take(index)
+                        .all(|earlier| {
+                            !self
+                                .command_dependencies(&earlier.request)
+                                .conflicts(&access)
+                        }))
+                .then_some(index)
+            })?;
+        self.blocked_control_chains
+            .remove(ready)
+            .map(|held| held.chain)
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn command_dependencies(&self, request: &[u8]) -> CommandDependencies {
+        let mut access = CommandDependencies::default();
+        let Ok((command, header)) = parse_header(request) else {
+            return access;
+        };
+        access.timeline = fence_timeline(header);
+        access.read_only = matches!(
+            command,
+            CMD_RESOURCE_FLUSH | CMD_SET_SCANOUT | CMD_SET_SCANOUT_BLOB
+        );
+        let offset = match command {
+            CMD_RESOURCE_FLUSH => Some(40),
+            CMD_SET_SCANOUT | CMD_SET_SCANOUT_BLOB => Some(44),
+            CMD_TRANSFER_TO_HOST_2D => Some(48),
+            CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D => Some(56),
+            CMD_RESOURCE_CREATE_2D
+            | CMD_RESOURCE_CREATE_3D
+            | CMD_RESOURCE_CREATE_BLOB
+            | CMD_RESOURCE_UNREF
+            | CMD_RESOURCE_ATTACH_BACKING
+            | CMD_RESOURCE_DETACH_BACKING
+            | CMD_RESOURCE_MAP_BLOB
+            | CMD_RESOURCE_UNMAP_BLOB
+            | CMD_CTX_ATTACH_RESOURCE
+            | CMD_CTX_DETACH_RESOURCE => Some(24),
+            _ => None,
+        };
+        if let Some(resource) = offset
+            .and_then(|offset| get_u32(request, offset))
+            .filter(|id| *id != 0)
+        {
+            access.resources.insert(resource);
+        }
+        if matches!(
+            command,
+            CMD_SUBMIT_3D
+                | CMD_CTX_CREATE
+                | CMD_CTX_DESTROY
+                | CMD_CTX_ATTACH_RESOURCE
+                | CMD_CTX_DETACH_RESOURCE
+                | CMD_TRANSFER_TO_HOST_3D
+                | CMD_TRANSFER_FROM_HOST_3D
+                | CMD_RESOURCE_CREATE_BLOB
+        ) {
+            access.contexts.insert(header.context_id);
+        }
+        // Opaque translator streams cannot be decoded safely by the device.
+        // Treat a submit/destroy as touching every resource visible to that context.
+        if matches!(command, CMD_SUBMIT_3D | CMD_CTX_DESTROY)
+            && let Some(resources) = self.context_resources.get(&header.context_id)
+        {
+            access.resources.extend(resources);
+        }
+        access
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn can_pipeline_request(&self, request: &[u8]) -> bool {
+        parse_header(request).is_ok_and(|(command, _)| command == CMD_SUBMIT_3D)
+            && self
+                .pending_renderer_completions
+                .iter()
+                .all(|p| p.command == CMD_SUBMIT_3D && p.presentation.is_none())
+    }
+
+    fn command(
+        &mut self,
+        queue_index: u16,
+        memory: &mut impl GuestAddressSpace,
+        request: &[u8],
+    ) -> CommandExecution {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let Ok((command, header)) = parse_header(request) else {
+            return CommandExecution {
+                response: response_header(RESP_ERR_UNSPEC, None),
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                deferred_renderer_work: None,
+            };
+        };
+        let trace = *TRACE.get_or_init(|| std::env::var_os("LIMEN_GRAPHICS_TRACE").is_some());
+        let _profile = crate::profiling::span(
+            match command {
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                CMD_SUBMIT_3D => "gpu.submit_3d",
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                CMD_RESOURCE_MAP_BLOB => "gpu.map_blob",
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                CMD_RESOURCE_UNMAP_BLOB => "gpu.unmap_blob",
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                CMD_RESOURCE_CREATE_BLOB => "gpu.create_blob",
+                CMD_RESOURCE_FLUSH => "gpu.resource_flush",
+                _ => "gpu.other_command",
+            },
+            request.len() as u64,
+        );
+        let started = Instant::now();
+        if trace {
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            if !self.pending_presenter_completions.is_empty() {
+                eprintln!(
+                    "gpu independent command during presenter read: command={command:#x}, context={}, pending_resources={:?}",
+                    header.context_id,
+                    self.pending_presenter_completions
+                        .keys()
+                        .collect::<Vec<_>>()
+                );
+            }
+            eprintln!(
+                "gpu command begin: command={command:#x}, context={}, fence={}, flags={:#x}, bytes={}",
+                header.context_id,
+                header.fence_id,
+                header.flags,
+                request.len()
+            );
+        }
+        #[allow(unused_mut)]
+        let mut deferred_renderer_work = None;
+        let response_type = if self.graphics_failed {
+            CommandResponse::Header(RESP_ERR_UNSPEC)
+        } else if queue_index == CURSOR_QUEUE {
+            CommandResponse::Header(self.cursor_command(command, request))
+        } else {
+            self.control_command_with_deferred(
+                command,
+                memory,
+                request,
+                &mut deferred_renderer_work,
+            )
+        };
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if queue_index == CONTROL_QUEUE && response_type.is_success() {
+            self.track_context_resources(command, header.context_id, request);
+        }
+        if trace {
+            eprintln!(
+                "gpu command end: command={command:#x}, context={}, fence={}, elapsed_us={}, success={}",
+                header.context_id,
+                header.fence_id,
+                started.elapsed().as_micros(),
+                response_type.is_success()
+            );
+        }
+        let response = match response_type {
+            CommandResponse::Header(kind) => response_header(kind, Some(header)),
+            CommandResponse::DisplayInfo => self.display_info_response(header),
+            CommandResponse::CapsetInfo {
+                capset_id,
+                version,
+                size,
+            } => capset_info_response(header, capset_id, version, size),
+            CommandResponse::Capset(capset) => capset_response(header, &capset),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CommandResponse::MapInfo(map_info) => map_info_response(header, map_info),
+        };
+        CommandExecution {
+            response,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            deferred_renderer_work,
+        }
+    }
+
+    #[cfg(test)]
+    fn control_command(
+        &mut self,
+        command: u32,
+        memory: &mut impl GuestAddressSpace,
+        request: &[u8],
+    ) -> CommandResponse {
+        let mut deferred_renderer_work = None;
+        let response = self.control_command_with_deferred(
+            command,
+            memory,
+            request,
+            &mut deferred_renderer_work,
+        );
+        debug_assert!(deferred_renderer_work.is_none());
+        response
+    }
+
+    fn control_command_with_deferred(
+        &mut self,
+        command: u32,
+        memory: &mut impl GuestAddressSpace,
+        request: &[u8],
+        deferred_renderer_work: &mut Option<DeferredRendererWork>,
+    ) -> CommandResponse {
+        if self.graphics_failed {
+            return CommandResponse::Header(RESP_ERR_UNSPEC);
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if let Some(graphics) = self.graphics.as_ref() {
+            // virglrenderer requires a current host GL context for synchronous
+            // resource allocation. Mirror upstream QEMU's per-control-command
+            // transition instead of inheriting whichever guest context last
+            // submitted work.
+            graphics.renderer.force_context_0();
+        }
+        let kind = match command {
+            CMD_GET_DISPLAY_INFO if request.len() >= HEADER_BYTES => {
+                return CommandResponse::DisplayInfo;
+            }
+            CMD_RESOURCE_CREATE_2D => self.create_resource(request),
+            CMD_RESOURCE_UNREF => self.unref_resource(memory, request),
+            CMD_SET_SCANOUT => self.set_scanout(request),
+            CMD_RESOURCE_FLUSH => self.flush_resource(memory, request, deferred_renderer_work),
+            CMD_TRANSFER_TO_HOST_2D => self.transfer_to_host(memory, request),
+            CMD_RESOURCE_ATTACH_BACKING => self.attach_backing(memory, request),
+            CMD_RESOURCE_DETACH_BACKING => self.detach_backing(request),
+            CMD_GET_CAPSET_INFO => {
+                return self.capset_info(request);
+            }
+            CMD_GET_CAPSET => {
+                return self.capset(request);
+            }
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_RESOURCE_CREATE_BLOB => self.create_blob(memory, request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_SET_SCANOUT_BLOB => self.set_scanout_blob(request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_CTX_CREATE => self.create_context(request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_CTX_DESTROY => self.destroy_context(request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_CTX_ATTACH_RESOURCE => self.context_resource(request, true),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_CTX_DETACH_RESOURCE => self.context_resource(request, false),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_RESOURCE_CREATE_3D => self.create_resource_3d(request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_TRANSFER_TO_HOST_3D => self.transfer_3d(request, false),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_TRANSFER_FROM_HOST_3D => self.transfer_3d(request, true),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_SUBMIT_3D => self.submit_3d(request),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_RESOURCE_MAP_BLOB => {
+                return self.map_blob(memory, request);
+            }
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            CMD_RESOURCE_UNMAP_BLOB => self.unmap_blob(memory, request),
+            _ => RESP_ERR_UNSPEC,
+        };
+        CommandResponse::Header(kind)
+    }
+
+    fn display_info_response(&self, header: ControlHeader) -> Vec<u8> {
+        display_info_response(header, self.display_width, self.display_height)
+    }
+
+    fn capset_info(&self, request: &[u8]) -> CommandResponse {
+        let Some(index) = get_u32(request, 24) else {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        let Some(capset) = self
+            .graphics
+            .as_ref()
+            .and_then(|graphics| graphics.capsets.get(index as usize))
+        else {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        let Ok(size) = u32::try_from(capset.capset.len()) else {
+            return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
+        };
+        CommandResponse::CapsetInfo {
+            capset_id: capset.id,
+            version: capset.version,
+            size,
+        }
+    }
+
+    fn capset(&self, request: &[u8]) -> CommandResponse {
+        let (Some(capset_id), Some(version)) = (get_u32(request, 24), get_u32(request, 28)) else {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        let Some(capset) = self
+            .graphics
+            .as_ref()
+            .and_then(|graphics| {
+                graphics
+                    .capsets
+                    .iter()
+                    .find(|capset| capset.id == capset_id)
+            })
+            .filter(|capset| version <= capset.version)
+        else {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        eprintln!(
+            "virtio-gpu guest requested {} capset version {version}: {} bytes",
+            capset.name,
+            capset.capset.len()
+        );
+        CommandResponse::Capset(capset.capset.clone())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn create_context(&mut self, request: &[u8]) -> u32 {
+        if request.len() < 96 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let (Some(context_id), Some(name_length), Some(context_flags)) = (
+            get_u32(request, 16),
+            get_u32(request, 24),
+            get_u32(request, 28),
+        ) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Ok(name_length) = usize::try_from(name_length) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if context_id == 0
+            || name_length > 64
+            || self.graphics.as_ref().is_none_or(|graphics| {
+                !context_capset_is_supported(
+                    context_flags,
+                    graphics.capsets.iter().map(|capset| capset.id),
+                )
+            })
+            || self
+                .graphics
+                .as_ref()
+                .is_none_or(|graphics| graphics.contexts.contains(&context_id))
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let name = &request[32..32 + name_length];
+        let graphics = self.graphics.as_mut().expect("validated graphics state");
+        let requested_capset = context_flags & 0xff;
+        let renderer_flags = if requested_capset == 0 {
+            (context_flags & !0xff) | CAPSET_VIRGL2
+        } else {
+            context_flags
+        };
+        if let Err(error) = graphics
+            .renderer
+            .create_context(context_id, renderer_flags, name)
+        {
+            eprintln!("virtio-gpu could not create accelerated context {context_id}: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        graphics.contexts.insert(context_id);
+        if requested_capset == 3 {
+            graphics.gfxstream_contexts.insert(context_id);
+        }
+        if matches!(requested_capset, 0 | CAPSET_VIRGL | CAPSET_VIRGL2) {
+            graphics.classic_contexts.insert(context_id);
+        }
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn destroy_context(&mut self, request: &[u8]) -> u32 {
+        let Some(context_id) = get_u32(request, 16) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(graphics) = self.graphics.as_mut() else {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        };
+        if !graphics.contexts.remove(&context_id) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        graphics.lost_contexts.remove(&context_id);
+        graphics.classic_contexts.remove(&context_id);
+        graphics.gfxstream_contexts.remove(&context_id);
+        graphics.renderer.destroy_context(context_id);
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self.classic_render_context == Some(context_id) {
+            self.classic_render_context = None;
+        }
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn context_resource(&mut self, request: &[u8], attach: bool) -> u32 {
+        let (Some(context_id), Some(resource_id)) = (get_u32(request, 16), get_u32(request, 24))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(graphics) = self.graphics.as_ref() else {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        };
+        if !graphics.contexts.contains(&context_id) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        if !graphics.resources.contains_key(&resource_id)
+            && !graphics.classic_resources.contains_key(&resource_id)
+        {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        let result = if attach {
+            graphics.renderer.attach_resource(context_id, resource_id)
+        } else {
+            graphics.renderer.detach_resource(context_id, resource_id)
+        };
+        if let Err(error) = result {
+            eprintln!("virtio-gpu accelerated context/resource operation failed: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        if graphics.trace_classic_resources {
+            eprintln!(
+                "virtio-gpu classic resource {}: context={context_id}, resource={resource_id}",
+                if attach { "attach" } else { "detach" }
+            );
+        }
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn track_context_resources(&mut self, command: u32, context: u32, request: &[u8]) {
+        let resource = get_u32(request, 24).unwrap_or(0);
+        match command {
+            CMD_CTX_ATTACH_RESOURCE | CMD_RESOURCE_CREATE_BLOB if context != 0 => {
+                self.context_resources
+                    .entry(context)
+                    .or_default()
+                    .insert(resource);
+            }
+            CMD_CTX_DETACH_RESOURCE => {
+                if let Some(resources) = self.context_resources.get_mut(&context) {
+                    resources.remove(&resource);
+                }
+            }
+            CMD_CTX_DESTROY => {
+                self.context_resources.remove(&context);
+            }
+            CMD_RESOURCE_UNREF => {
+                for resources in self.context_resources.values_mut() {
+                    resources.remove(&resource);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn create_resource_3d(&mut self, request: &[u8]) -> u32 {
+        if request.len() < 72 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let (
+            Some(resource_id),
+            Some(target),
+            Some(format),
+            Some(bind),
+            Some(width),
+            Some(height),
+            Some(depth),
+            Some(array_size),
+            Some(last_level),
+            Some(samples),
+            Some(flags),
+        ) = (
+            get_u32(request, 24),
+            get_u32(request, 28),
+            get_u32(request, 32),
+            get_u32(request, 36),
+            get_u32(request, 40),
+            get_u32(request, 44),
+            get_u32(request, 48),
+            get_u32(request, 52),
+            get_u32(request, 56),
+            get_u32(request, 60),
+            get_u32(request, 64),
+        )
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(graphics) = self.graphics.as_mut() else {
+            return RESP_ERR_UNSPEC;
+        };
+        if resource_id == 0
+            || width == 0
+            || height == 0
+            || depth == 0
+            || self.resources.contains_key(&resource_id)
+            || graphics.resources.contains_key(&resource_id)
+            || graphics.classic_resources.contains_key(&resource_id)
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let info = RendererResource3d {
+            target,
+            format,
+            bind,
+            width,
+            height,
+            depth,
+            array_size,
+            last_level,
+            samples,
+            flags,
+        };
+        if let Err(error) = graphics.renderer.create_resource_3d(resource_id, info) {
+            eprintln!("virtio-gpu could not create classic 3D resource {resource_id}: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        if graphics.trace_classic_resources {
+            eprintln!(
+                "virtio-gpu classic resource create: resource={resource_id}, target={target}, format={format}, bind={bind}, {width}x{height}x{depth}, array={array_size}, level={last_level}, samples={samples}, flags={flags}"
+            );
+        }
+        graphics.classic_resources.insert(
+            resource_id,
+            ClassicResource {
+                width,
+                height,
+                scanout_handle: None,
+                scanout_generation: 0,
+                backing: Vec::new(),
+            },
+        );
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn transfer_3d(&mut self, request: &[u8], read: bool) -> u32 {
+        if request.len() < 72 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let Some(context_id) = get_u32(request, 16) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let (
+            Some(x),
+            Some(y),
+            Some(z),
+            Some(width),
+            Some(height),
+            Some(depth),
+            Some(offset),
+            Some(resource_id),
+            Some(level),
+            Some(stride),
+            Some(layer_stride),
+        ) = (
+            get_u32(request, 24),
+            get_u32(request, 28),
+            get_u32(request, 32),
+            get_u32(request, 36),
+            get_u32(request, 40),
+            get_u32(request, 44),
+            get_u64(request, 48),
+            get_u32(request, 56),
+            get_u32(request, 60),
+            get_u32(request, 64),
+            get_u32(request, 68),
+        )
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(graphics) = self.graphics.as_ref() else {
+            return RESP_ERR_UNSPEC;
+        };
+        if !graphics.classic_resources.contains_key(&resource_id)
+            || (context_id != 0 && !graphics.contexts.contains(&context_id))
+            || width == 0
+            || height == 0
+            || depth == 0
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let transfer = RendererTransfer3d {
+            x,
+            y,
+            z,
+            width,
+            height,
+            depth,
+            level,
+            stride,
+            layer_stride,
+            offset,
+        };
+        let result = if read {
+            graphics
+                .renderer
+                .transfer_from_host_3d(context_id, resource_id, transfer)
+        } else {
+            graphics
+                .renderer
+                .transfer_to_host_3d(context_id, resource_id, transfer)
+        };
+        if let Err(error) = result {
+            eprintln!(
+                "virtio-gpu classic 3D transfer failed: resource={resource_id}, context={context_id}, read={read}: {error:#}"
+            );
+            return RESP_ERR_UNSPEC;
+        }
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn submit_3d(&mut self, request: &[u8]) -> u32 {
+        let (Some(context_id), Some(size)) = (get_u32(request, 16), get_u32(request, 24)) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Ok(size) = usize::try_from(size) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(end) = 32_usize.checked_add(size) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if !size.is_multiple_of(4) || end != request.len() {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let Some(graphics) = self.graphics.as_ref() else {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        };
+        if !graphics.contexts.contains(&context_id) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        if graphics.lost_contexts.contains(&context_id) {
+            return RESP_ERR_UNSPEC;
+        }
+        if let Err(error) = graphics.renderer.submit(context_id, &request[32..end]) {
+            eprintln!("virtio-gpu accelerated submission failed: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        if graphics.classic_contexts.contains(&context_id) {
+            self.classic_render_context = Some(context_id);
+        }
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[allow(clippy::too_many_lines)]
+    fn create_blob(&mut self, memory: &impl GuestAddressSpace, request: &[u8]) -> u32 {
+        if request.len() < 56 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let (
+            Some(context_id),
+            Some(resource_id),
+            Some(blob_memory),
+            Some(blob_flags),
+            Some(entry_count),
+            Some(blob_id),
+            Some(size),
+        ) = (
+            get_u32(request, 16),
+            get_u32(request, 24),
+            get_u32(request, 28),
+            get_u32(request, 32),
+            get_u32(request, 36),
+            get_u64(request, 40),
+            get_u64(request, 48),
+        )
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Ok(entry_count) = usize::try_from(entry_count) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(expected_length) = entry_count
+            .checked_mul(16)
+            .and_then(|entries| 56_usize.checked_add(entries))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if resource_id == 0
+            || size == 0
+            || size > MAX_BLOB_BYTES
+            || entry_count > MAX_BACKING_ENTRIES
+            || expected_length != request.len()
+            || !matches!(
+                blob_memory,
+                BLOB_MEMORY_GUEST | BLOB_MEMORY_HOST_3D | BLOB_MEMORY_HOST_3D_GUEST
+            )
+            || blob_flags & !BLOB_FLAGS_VALID != 0
+            || (blob_memory == BLOB_MEMORY_HOST_3D && entry_count != 0)
+            || (blob_memory != BLOB_MEMORY_HOST_3D && entry_count == 0)
+            || self.resources.contains_key(&resource_id)
+            || self
+                .graphics
+                .as_ref()
+                .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let Some(graphics) = self.graphics.as_ref() else {
+            return RESP_ERR_UNSPEC;
+        };
+        let context_is_valid = if blob_memory == BLOB_MEMORY_GUEST {
+            context_id == 0
+        } else {
+            graphics.contexts.contains(&context_id)
+        };
+        if !context_is_valid || graphics.resources.contains_key(&resource_id) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+
+        let mut iovecs = Vec::with_capacity(entry_count);
+        let mut backing = Vec::with_capacity(entry_count);
+        let mut total_length = 0_u64;
+        for index in 0..entry_count {
+            let offset = 56 + index * 16;
+            let (Some(address), Some(length)) =
+                (get_u64(request, offset), get_u32(request, offset + 8))
+            else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            let Ok(length) = usize::try_from(length) else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            if length == 0 {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            let Ok(host_address) = memory.host_address(address, length) else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            total_length = match total_length.checked_add(length as u64) {
+                Some(total) => total,
+                None => return RESP_ERR_INVALID_PARAMETER,
+            };
+            iovecs.push(GuestIovec {
+                host_address,
+                length,
+            });
+            backing.push(MemoryEntry {
+                address,
+                length: length
+                    .try_into()
+                    .expect("entry length originated in a guest u32"),
+            });
+        }
+        if blob_memory != BLOB_MEMORY_HOST_3D && total_length < size {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        if let Err(error) = graphics.renderer.create_blob(
+            resource_id,
+            context_id,
+            blob_memory,
+            blob_flags,
+            blob_id,
+            size,
+            &iovecs,
+        ) {
+            eprintln!(
+                "virtio-gpu could not create accelerated blob {resource_id}: context={context_id}, memory={blob_memory}, flags={blob_flags:#x}, blob_id={blob_id}, bytes={size}, backing_entries={entry_count}: {error:#}"
+            );
+            return RESP_ERR_UNSPEC;
+        }
+        self.graphics
+            .as_mut()
+            .expect("validated graphics state")
+            .resources
+            .insert(
+                resource_id,
+                BlobResource {
+                    producer: context_id,
+                    size,
+                    flags: blob_flags,
+                    blob_memory,
+                    backing,
+                    mapping: None,
+                },
+            );
+        eprintln!(
+            "virtio-gpu created blob {resource_id}: memory={blob_memory}, bytes={size}, backing_entries={entry_count}"
+        );
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[allow(clippy::too_many_lines)]
+    fn set_scanout_blob(&mut self, request: &[u8]) -> u32 {
+        if request.len() < 96 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let (
+            Some(rectangle),
+            Some(scanout_id),
+            Some(resource_id),
+            Some(width),
+            Some(height),
+            Some(format),
+            Some(padding),
+            Some(stride),
+            Some(offset),
+        ) = (
+            parse_rectangle(request, 24),
+            get_u32(request, 40),
+            get_u32(request, 44),
+            get_u32(request, 48),
+            get_u32(request, 52),
+            get_u32(request, 56),
+            get_u32(request, 60),
+            get_u32(request, 64),
+            get_u32(request, 80),
+        )
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if scanout_id != 0 {
+            return RESP_ERR_INVALID_SCANOUT_ID;
+        }
+        if resource_id == 0 {
+            self.blob_scanout = None;
+            if let Err(error) = self.frame_sink.clear() {
+                eprintln!("virtio-gpu could not clear Metal scanout: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+            eprintln!("virtio-gpu cleared blob scanout");
+            return RESP_OK_NODATA;
+        }
+        let valid_rectangle = rectangle.width != 0
+            && rectangle.height != 0
+            && rectangle
+                .x
+                .checked_add(rectangle.width)
+                .is_some_and(|right| right <= width)
+            && rectangle
+                .y
+                .checked_add(rectangle.height)
+                .is_some_and(|bottom| bottom <= height);
+        let Some(graphics) = self.graphics.as_ref() else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(resource) = graphics.resources.get(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let byte_len = blob_scanout_byte_len(width, height, stride, offset, resource.size);
+        if width < 16
+            || height < 16
+            || !valid_rectangle
+            || !SUPPORTED_FORMATS.contains(&format)
+            || byte_len.is_none()
+            // Only a single packed plane is supported. Ignoring extra plane
+            // layout would present a different buffer than the guest described.
+            || padding != 0
+            || request[68..80].iter().any(|byte| *byte != 0)
+            || request[84..96].iter().any(|byte| *byte != 0)
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let source = if resource.blob_memory == BLOB_MEMORY_GUEST {
+            BlobScanoutSource::Guest
+        } else if graphics.image_api.is_some()
+            && graphics.gfxstream_contexts.contains(&resource.producer)
+        {
+            if !matches!(format, 1 | 2) {
+                eprintln!("gfxstream scanout requires BGRA8/XRGB8, received format {format}");
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            BlobScanoutSource::Gfxstream
+        } else {
+            match graphics.renderer.create_scanout_handle(
+                resource_id,
+                width,
+                height,
+                format,
+                padding,
+                stride,
+                offset,
+            ) {
+                Ok(handle) => BlobScanoutSource::Metal(Rc::new(handle)),
+                Err(error) => {
+                    eprintln!("virtio-gpu could not create Metal scanout: {error:#}");
+                    return RESP_ERR_UNSPEC;
+                }
+            }
+        };
+        self.scanout = None;
+        self.blob_scanout_generation = self.blob_scanout_generation.saturating_add(1);
+        self.blob_scanout = Some(BlobScanout {
+            generation: self.blob_scanout_generation,
+            resource_id,
+            rectangle,
+            width,
+            height,
+            format,
+            stride,
+            offset,
+            byte_len: byte_len.expect("validated scanout byte range"),
+            source,
+        });
+        eprintln!(
+            "virtio-gpu selected blob scanout: resource={resource_id}, format={format}, {width}x{height}, stride={stride}"
+        );
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[allow(clippy::too_many_lines)]
+    fn flush_blob(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+        request: &[u8],
+        resource_id: u32,
+        deferred_renderer_work: &mut Option<DeferredRendererWork>,
+    ) -> u32 {
+        let Some(rectangle) = parse_rectangle(request, 24) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(graphics) = self.graphics.as_ref() else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(resource) = graphics.resources.get(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(scanout) = self
+            .blob_scanout
+            .as_ref()
+            .filter(|scanout| scanout.resource_id == resource_id)
+        else {
+            eprintln!(
+                "virtio-gpu ignored blob flush without an active scanout: resource={resource_id}"
+            );
+            return RESP_OK_NODATA;
+        };
+        let damage_is_valid = rectangle.width != 0
+            && rectangle.height != 0
+            && rectangle
+                .x
+                .checked_add(rectangle.width)
+                .is_some_and(|right| right <= scanout.width)
+            && rectangle
+                .y
+                .checked_add(rectangle.height)
+                .is_some_and(|bottom| bottom <= scanout.height);
+        if !damage_is_valid {
+            eprintln!(
+                "virtio-gpu rejected blob damage: resource={resource_id}, {}x{}+{},{}",
+                rectangle.width, rectangle.height, rectangle.x, rectangle.y
+            );
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let started = Instant::now();
+        if matches!(scanout.source, BlobScanoutSource::Gfxstream) {
+            let result = (|| -> Result<_> {
+                self.scanout_fence_id = self
+                    .scanout_fence_id
+                    .checked_add(1)
+                    .context("gfxstream scanout fence ID exhausted")?
+                    .max(SCANOUT_FENCE_ID_BASE);
+                let token = graphics
+                    .image_api
+                    .as_ref()
+                    .context("gfxstream acquisition disabled")?
+                    .begin(resource_id, resource.producer, self.scanout_fence_id)?;
+                let fence =
+                    graphics
+                        .renderer
+                        .create_fence(resource.producer, 0, token.fence, true)?;
+                Ok((token, fence))
+            })();
+            return match result {
+                Ok((token, fence)) => {
+                    *deferred_renderer_work = Some(DeferredRendererWork::Renderer {
+                        retirement: FenceRetirement::new(
+                            fence,
+                            FenceRetirementPolicy::PresentationReadiness,
+                        ),
+                        presentation: Some(PendingPresentation::Gfxstream {
+                            token,
+                            source: scanout.rectangle.into(),
+                            layout: (
+                                scanout.width,
+                                scanout.height,
+                                scanout.stride,
+                                scanout.offset,
+                            ),
+                            generation: scanout.generation,
+                            started,
+                        }),
+                    });
+                    RESP_OK_NODATA
+                }
+                Err(error) => {
+                    eprintln!("gfxstream scanout release failed: {error:#}");
+                    RESP_ERR_UNSPEC
+                }
+            };
+        }
+        let mut source_read = None;
+        let presentation = match &scanout.source {
+            BlobScanoutSource::Gfxstream => unreachable!("deferred above"),
+            BlobScanoutSource::Guest => {
+                let mut pixels = vec![0_u8; scanout.byte_len];
+                if read_backing(
+                    memory,
+                    &resource.backing,
+                    u64::from(scanout.offset),
+                    &mut pixels,
+                )
+                .is_err()
+                {
+                    eprintln!(
+                        "virtio-gpu could not read guest blob backing: resource={resource_id}, offset={}, bytes={}",
+                        scanout.offset, scanout.byte_len
+                    );
+                    return RESP_ERR_INVALID_PARAMETER;
+                }
+                self.last_frame_checksum = Some(checksum(&pixels));
+                self.frame_sink.present_cpu(CpuFrame {
+                    width: scanout.width,
+                    height: scanout.height,
+                    stride: scanout.stride as usize,
+                    format: scanout.format,
+                    source: scanout.rectangle.into(),
+                    pixels: &pixels,
+                    flush_received_at: started,
+                    path: PresentationPath::GuestBlob,
+                })
+            }
+            BlobScanoutSource::Metal(handle) => {
+                // Guest-backed aliases cannot be protected with the host-visible
+                // aperture. Reject rather than race a guest CPU producer.
+                if resource.blob_memory != BLOB_MEMORY_HOST_3D {
+                    eprintln!("virtio-gpu refuses asynchronous Metal read of guest-backed blob");
+                    return RESP_ERR_UNSPEC;
+                }
+                if let Some(mapping) = resource.mapping
+                    && let Err(error) =
+                        memory.protect_external(mapping.guest_address, mapping.length, 1)
+                {
+                    eprintln!("virtio-gpu could not protect presenter source: {error:#}");
+                    return RESP_ERR_UNSPEC;
+                }
+                self.last_frame_checksum = None;
+                let completion = SourceReadCompletion::new(self.source_read_wakeup.clone());
+                source_read = Some(SourceRead {
+                    producer: 0,
+                    completion: completion.clone(),
+                    resource_id,
+                    generation: scanout.generation,
+                    started,
+                    mapping: resource.mapping,
+                    _handle: Some(Rc::clone(handle)),
+                });
+                self.frame_sink.present_metal_with_release(
+                    MetalFrame {
+                        texture: handle.as_ptr(),
+                        width: scanout.width,
+                        height: scanout.height,
+                        source: scanout.rectangle.into(),
+                        flush_received_at: started,
+                        path: MetalFramePath::Direct,
+                        source_generation: scanout.generation,
+                    },
+                    completion,
+                )
+            }
+        };
+        match presentation {
+            Ok(receipt) => {
+                if let Some(read) = source_read {
+                    eprintln!(
+                        "virtio-gpu blob source read queued: resource={}, generation={}",
+                        read.resource_id, read.generation
+                    );
+                    *deferred_renderer_work = Some(DeferredRendererWork::Presenter(read));
+                }
+                self.flush_count = self.flush_count.saturating_add(1);
+                self.note_presentation();
+                eprintln!(
+                    "virtio-gpu presented blob frame {}: enqueue_us={}, sink_clock_us={}, checksum={}",
+                    receipt.frame_number,
+                    started.elapsed().as_micros(),
+                    receipt.enqueued_after.as_micros(),
+                    self.last_frame_checksum.map_or_else(
+                        || "native-metal".to_owned(),
+                        |value| format!("{value:#018x}")
+                    ),
+                );
+                RESP_OK_NODATA
+            }
+            Err(error) => {
+                if let Some(read) = source_read {
+                    read.completion.finish(false);
+                    self.cancelled_source_reads.push(read);
+                }
+                eprintln!("virtio-gpu Metal presentation failed: {error:#}");
+                RESP_ERR_UNSPEC
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn map_blob(&mut self, memory: &mut impl GuestAddressSpace, request: &[u8]) -> CommandResponse {
+        let (Some(resource_id), Some(offset)) = (get_u32(request, 24), get_u64(request, 32)) else {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        let Some(graphics) = self.graphics.as_mut() else {
+            return CommandResponse::Header(RESP_ERR_INVALID_RESOURCE_ID);
+        };
+        let Some(resource) = graphics.resources.get(&resource_id) else {
+            return CommandResponse::Header(RESP_ERR_INVALID_RESOURCE_ID);
+        };
+        if resource.mapping.is_some() || resource.flags & BLOB_FLAG_MAPPABLE == 0 {
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        }
+        let mapping = match graphics.renderer.map_resource(resource_id) {
+            Ok(mapping) => mapping,
+            Err(error) => {
+                eprintln!("virtio-gpu could not map accelerated blob {resource_id}: {error:#}");
+                return CommandResponse::Header(RESP_ERR_UNSPEC);
+            }
+        };
+        let Ok(logical_length) = usize::try_from(mapping.length) else {
+            let _ = graphics.renderer.unmap_resource(resource_id);
+            return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
+        };
+        let Some(length) = align_up(logical_length, 4 * 1024) else {
+            let _ = graphics.renderer.unmap_resource(resource_id);
+            return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
+        };
+        let Some(guest_address) = HOST_VISIBLE_START.checked_add(offset) else {
+            let _ = graphics.renderer.unmap_resource(resource_id);
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        };
+        let range_is_valid = offset
+            .checked_add(length as u64)
+            .is_some_and(|end| end <= HOST_VISIBLE_LENGTH)
+            && mapping.length >= resource.size
+            && resource.size > 0
+            && resource.size.is_multiple_of(4096);
+        if !range_is_valid {
+            let _ = graphics.renderer.unmap_resource(resource_id);
+            return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
+        }
+        if let Err(error) = memory.map_external(guest_address, mapping.host_address, length) {
+            let _ = graphics.renderer.unmap_resource(resource_id);
+            eprintln!("virtio-gpu could not install accelerated blob mapping: {error:#}");
+            return CommandResponse::Header(RESP_ERR_UNSPEC);
+        }
+        graphics
+            .resources
+            .get_mut(&resource_id)
+            .expect("resource stayed live")
+            .mapping = Some(BlobMapping {
+            guest_address,
+            length,
+        });
+        CommandResponse::MapInfo(mapping.map_info)
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn unmap_blob(&mut self, memory: &mut impl GuestAddressSpace, request: &[u8]) -> u32 {
+        let Some(resource_id) = get_u32(request, 24) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(graphics) = self.graphics.as_mut() else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(mapping) = graphics
+            .resources
+            .get(&resource_id)
+            .and_then(|resource| resource.mapping)
+        else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if let Err(error) = memory.unmap_external(mapping.guest_address, mapping.length) {
+            eprintln!("virtio-gpu could not remove accelerated blob mapping: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        if let Err(error) = graphics.renderer.unmap_resource(resource_id) {
+            eprintln!("virtio-gpu renderer could not unmap accelerated blob: {error:#}");
+            return RESP_ERR_UNSPEC;
+        }
+        graphics
+            .resources
+            .get_mut(&resource_id)
+            .expect("resource stayed live")
+            .mapping = None;
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn unref_blob(&mut self, memory: &mut impl GuestAddressSpace, resource_id: u32) -> u32 {
+        if self
+            .blob_scanout
+            .as_ref()
+            .is_some_and(|scanout| scanout.resource_id == resource_id)
+        {
+            self.blob_scanout = None;
+            if let Err(error) = self.frame_sink.clear() {
+                eprintln!("virtio-gpu could not clear released Metal scanout: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+        }
+        let Some(graphics) = self.graphics.as_mut() else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(resource) = graphics.resources.remove(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if let Some(mapping) = resource.mapping {
+            if let Err(error) = memory.unmap_external(mapping.guest_address, mapping.length) {
+                eprintln!("virtio-gpu could not remove accelerated blob mapping: {error:#}");
+                graphics.resources.insert(resource_id, resource);
+                return RESP_ERR_UNSPEC;
+            }
+            if let Err(error) = graphics.renderer.unmap_resource(resource_id) {
+                eprintln!("virtio-gpu renderer could not unmap accelerated blob: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+        }
+        graphics.renderer.unref_resource(resource_id);
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn begin_renderer_fence(
+        &self,
+        header: ControlHeader,
+        policy: FenceRetirementPolicy,
+    ) -> Result<FenceRetirement> {
+        let graphics = self
+            .graphics
+            .as_ref()
+            .context("accelerated renderer is disabled")?;
+        let has_explicit_ring = header.flags & FLAG_INFO_RING_INDEX != 0;
+        if header.context_id == 0 && has_explicit_ring {
+            bail!("legacy context-zero fence cannot name a context ring");
+        }
+        if header.context_id != 0 && !graphics.contexts.contains(&header.context_id) {
+            bail!(
+                "renderer fence references missing context {}",
+                header.context_id
+            );
+        }
+        let fence = graphics.renderer.create_fence(
+            header.context_id,
+            header.ring_index,
+            header.fence_id,
+            has_explicit_ring,
+        )?;
+        Ok(FenceRetirement::new(fence, policy))
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn service_renderer_completions(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        let mut index = 0;
+        while index < self.pending_renderer_completions.len() {
+            if self.response_has_predecessor(index)
+                || !self.service_renderer_completion(index, memory)?
+            {
+                index += 1;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn cancel_presenter_response(&mut self) {
+        for pending in std::mem::take(&mut self.pending_presenter_completions)
+            .into_values()
+            .flatten()
+        {
+            // Reset cancels the guest descriptor, not the Metal read. Keep the
+            // source handle alive until its callback reports completion.
+            self.cancelled_source_reads.push(pending.read);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn service_presenter_completion(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        let mut index = 0;
+        while index < self.cancelled_source_reads.len() {
+            let read = &self.cancelled_source_reads[index];
+            if read.completion.result().is_some() {
+                let other_cancelled_reader =
+                    self.cancelled_source_reads
+                        .iter()
+                        .enumerate()
+                        .any(|(other_index, other)| {
+                            other_index != index
+                                && other.resource_id == read.resource_id
+                                && other.mapping.is_some()
+                        });
+                if !self
+                    .pending_presenter_completions
+                    .contains_key(&read.resource_id)
+                    && !other_cancelled_reader
+                {
+                    Self::release_source_mapping(read, memory)?;
+                }
+                self.cancelled_source_reads.remove(index);
+            } else {
+                index += 1;
+            }
+        }
+        let resources: Vec<_> = self.pending_presenter_completions.keys().copied().collect();
+        for resource in resources {
+            while let Some(index) =
+                self.pending_presenter_completions
+                    .get(&resource)
+                    .and_then(|readers| {
+                        readers
+                            .iter()
+                            .position(|pending| pending.read.completion.result().is_some())
+                    })
+            {
+                let pending = self
+                    .pending_presenter_completions
+                    .get_mut(&resource)
+                    .expect("observed resource")
+                    .remove(index);
+                if self.pending_presenter_completions[&resource].is_empty() {
+                    Self::release_source_mapping(&pending.read, memory)?;
+                    self.pending_presenter_completions.remove(&resource);
+                }
+                let success = !self.graphics_failed
+                    && pending
+                        .read
+                        .completion
+                        .result()
+                        .expect("observed source read");
+                let response = if success {
+                    &pending.response
+                } else {
+                    &pending.error_response
+                };
+                write_descriptors(memory, &pending.writable, response)?;
+                let written = response
+                    .len()
+                    .try_into()
+                    .context("presenter response length exceeds u32")?;
+                self.complete_chain(CONTROL_QUEUE, pending.head, written, memory)?;
+                eprintln!(
+                    "virtio-gpu blob source released: resource={}, generation={}, source_read_us={}, success={success}",
+                    pending.read.resource_id,
+                    pending.read.generation,
+                    pending.read.started.elapsed().as_micros()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn release_source_mapping(
+        read: &SourceRead,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        if let Some(mapping) = read.mapping {
+            memory.protect_external(mapping.guest_address, mapping.length, 3)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pub(crate) fn presenter_write_blocked(&self, address: u64) -> bool {
+        self.pending_presenter_completions
+            .values()
+            .flatten()
+            .map(|p| &p.read)
+            .chain(self.cancelled_source_reads.iter())
+            .any(|read| {
+                read.mapping.is_some_and(|mapping| {
+                    address >= mapping.guest_address
+                        && address - mapping.guest_address < mapping.length as u64
+                })
+            })
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    pub(crate) fn is_blob_mapping_address(address: u64) -> bool {
+        (HOST_VISIBLE_START..HOST_VISIBLE_START + HOST_VISIBLE_LENGTH).contains(&address)
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn response_has_predecessor(&self, index: usize) -> bool {
+        let timeline = self.pending_renderer_completions[index].timeline();
+        for earlier in self.pending_renderer_completions.iter().take(index) {
+            if earlier.timeline() == timeline {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[allow(clippy::too_many_lines)] // One deferred descriptor's renderer/presenter state transition.
+    fn service_renderer_completion(
+        &mut self,
+        index: usize,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<bool> {
+        let pending = &mut self.pending_renderer_completions[index];
+        let expected_policy = if pending.presentation.is_some() {
+            FenceRetirementPolicy::PresentationReadiness
+        } else {
+            FenceRetirementPolicy::DeferredGuestResponse
+        };
+        if pending.retirement.policy() != expected_policy {
+            bail!("renderer completion carries a mismatched fence retirement policy");
+        }
+        let mut response_failed = if self.graphics_failed {
+            true
+        } else if pending.fence_ready {
+            false
+        } else {
+            let graphics = self
+                .graphics
+                .as_ref()
+                .context("accelerated renderer disappeared with a pending fence")?;
+            match pending.retirement.poll(&graphics.renderer) {
+                Ok(status) if status.permits_new_presentation() => {
+                    pending.fence_ready = true;
+                    false
+                }
+                Ok(FenceRetirementStatus::Pending) => return Ok(false),
+                Ok(FenceRetirementStatus::TimedOut) => {
+                    eprintln!("virtio-gpu renderer fence timed out; returning an error response");
+                    true
+                }
+                Ok(FenceRetirementStatus::Complete) => {
+                    unreachable!("completed renderer fences permit presentation")
+                }
+                Err(error) => {
+                    eprintln!("virtio-gpu renderer fence retirement failed: {error:#}");
+                    true
+                }
+            }
+        };
+
+        if let Some(PendingPresentation::Gfxstream {
+            token, generation, ..
+        }) = &pending.presentation
+            && self.blob_scanout.as_ref().is_none_or(|scanout| {
+                scanout.resource_id != token.resource || scanout.generation != *generation
+            })
+        {
+            response_failed = true;
+        }
+        if !response_failed
+            && let Some(PendingPresentation::Gfxstream {
+                token,
+                source,
+                layout,
+                generation,
+                started,
+            }) = &pending.presentation
+        {
+            let token = *token;
+            let resource_id = token.resource;
+            let signal = self.source_read_wakeup.clone();
+            let result = self
+                .graphics
+                .as_ref()
+                .context("renderer disappeared")?
+                .image_api
+                .as_ref()
+                .context("gfxstream acquisition disabled")?
+                .present(
+                    token,
+                    *source,
+                    *layout,
+                    self.frame_sink.as_mut(),
+                    move || {
+                        signal.wake();
+                    },
+                );
+            match result {
+                Ok(None) => return Ok(false), // Retry only on the renderer's callback wakeup.
+                Ok(Some(completion)) => {
+                    let read = SourceRead {
+                        producer: token.producer,
+                        completion,
+                        resource_id,
+                        generation: *generation,
+                        started: *started,
+                        mapping: None,
+                        _handle: None,
+                    };
+                    let pending = self
+                        .pending_renderer_completions
+                        .remove(index)
+                        .expect("observed pending release");
+                    self.pending_presenter_completions
+                        .entry(resource_id)
+                        .or_default()
+                        .push(PendingPresenterCompletion {
+                            header: pending.header,
+                            read,
+                            head: pending.head,
+                            writable: pending.writable,
+                            response: pending.response,
+                            error_response: pending.error_response,
+                        });
+                    self.flush_count = self.flush_count.saturating_add(1);
+                    self.note_presentation();
+                    return Ok(true);
+                }
+                Err(error) => {
+                    eprintln!("gfxstream scanout acquisition/presentation failed: {error:#}");
+                    response_failed = true;
+                }
+            }
+        }
+        let pending = self
+            .pending_renderer_completions
+            .remove(index)
+            .expect("pending fence was observed above");
+        if let Some(started) = pending.profile_started {
+            crate::profiling::observe("renderer.deferred_fence_retirement", started.elapsed(), 0);
+        }
+        if !response_failed
+            && let Some(PendingPresentation::Classic(presentation)) = pending.presentation
+        {
+            let waited = presentation.fence_started_at.elapsed();
+            self.record_classic_fence_wait(waited);
+            self.last_frame_checksum = None;
+            match self.frame_sink.present_metal(presentation.frame) {
+                Ok(receipt) => {
+                    self.flush_count = self.flush_count.saturating_add(1);
+                    self.note_presentation();
+                    if receipt.frame_number <= 2 {
+                        eprintln!(
+                            "virtio-gpu presented classic 3D frame {}: resource={}, texture={}x{}, fence_wait_us={}, sink_clock_us={}",
+                            receipt.frame_number,
+                            presentation.resource_id,
+                            presentation.frame.width,
+                            presentation.frame.height,
+                            waited.as_micros(),
+                            receipt.enqueued_after.as_micros()
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!(
+                        "virtio-gpu classic 3D Metal presentation failed resource={}: {error:#}",
+                        presentation.resource_id
+                    );
+                    response_failed = true;
+                }
+            }
+        }
+        let response = if response_failed {
+            &pending.error_response
+        } else {
+            &pending.response
+        };
+        write_descriptors(memory, &pending.writable, response)?;
+        let written = response
+            .len()
+            .try_into()
+            .context("virtio-gpu deferred response length exceeds u32")?;
+        self.complete_chain(CONTROL_QUEUE, pending.head, written, memory)?;
+        if let Ok((_, header)) = parse_header(response) {
+            crate::virgl::trace_context_fence(
+                "response",
+                header.context_id,
+                u32::from(header.ring_index),
+                header.fence_id,
+                usize::from(response_failed),
+            );
+        }
+        Ok(true)
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn reset_renderer(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        self.blob_scanout = None;
+        // Reset owns the mapping teardown. Late callbacks must not restore
+        // permissions at addresses a subsequent device generation may reuse.
+        for read in &mut self.cancelled_source_reads {
+            read.mapping = None;
+        }
+        let Some(graphics) = self.graphics.as_mut() else {
+            return Ok(());
+        };
+        // Renderer context cancellation precedes unmapping guest-visible host
+        // storage. Reset/shutdown never acknowledge the cancelled responses.
+        graphics.renderer.reset();
+        for resource in graphics.resources.values_mut() {
+            if let Some(mapping) = resource.mapping.take() {
+                memory.unmap_external(mapping.guest_address, mapping.length)?;
+            }
+        }
+        graphics.resources.clear();
+        graphics.classic_resources.clear();
+        graphics.contexts.clear();
+        graphics.classic_contexts.clear();
+        graphics.lost_contexts.clear();
+        graphics.gfxstream_contexts.clear();
+        Ok(())
+    }
+
+    fn create_resource(&mut self, request: &[u8]) -> u32 {
+        let Some(resource_id) = get_u32(request, 24) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let (Some(format), Some(width), Some(height)) = (
+            get_u32(request, 28),
+            get_u32(request, 32),
+            get_u32(request, 36),
+        ) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if resource_id == 0
+            || self.resources.contains_key(&resource_id)
+            || width == 0
+            || height == 0
+            || !SUPPORTED_FORMATS.contains(&format)
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let Some(byte_len) = resource_byte_len(width, height) else {
+            return RESP_ERR_OUT_OF_MEMORY;
+        };
+        let mut pixels = Vec::new();
+        if pixels.try_reserve_exact(byte_len).is_err() {
+            return RESP_ERR_OUT_OF_MEMORY;
+        }
+        pixels.resize(byte_len, 0);
+        self.resources.insert(
+            resource_id,
+            Resource {
+                format,
+                width,
+                height,
+                pixels,
+                backing: Vec::new(),
+            },
+        );
+        RESP_OK_NODATA
+    }
+
+    #[allow(unused_variables)]
+    fn unref_resource(&mut self, memory: &mut impl GuestAddressSpace, request: &[u8]) -> u32 {
+        let Some(resource_id) = get_u32(request, 24) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.resources.contains_key(&resource_id))
+        {
+            return self.unref_blob(memory, resource_id);
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
+        {
+            let was_scanout = self
+                .scanout
+                .is_some_and(|scanout| scanout.resource_id == resource_id);
+            {
+                let graphics = self.graphics.as_mut().expect("validated graphics state");
+                graphics.classic_resources.remove(&resource_id);
+                graphics.renderer.unref_resource(resource_id);
+                if graphics.trace_classic_resources {
+                    eprintln!("virtio-gpu classic resource unref: resource={resource_id}");
+                }
+            }
+            if was_scanout {
+                self.scanout = None;
+                if let Err(error) = self.frame_sink.clear() {
+                    eprintln!("virtio-gpu could not clear released classic 3D scanout: {error:#}");
+                    return RESP_ERR_UNSPEC;
+                }
+            }
+            return RESP_OK_NODATA;
+        }
+        if self.resources.remove(&resource_id).is_none() {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        if self
+            .scanout
+            .is_some_and(|scanout| scanout.resource_id == resource_id)
+        {
+            self.scanout = None;
+        }
+        if self.cursor.resource_id == resource_id {
+            self.cursor.resource_id = 0;
+            if let Err(error) = self.frame_sink.clear_cursor() {
+                eprintln!("virtio-gpu could not clear released cursor: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+        }
+        RESP_OK_NODATA
+    }
+
+    fn attach_backing(&mut self, memory: &impl GuestAddressSpace, request: &[u8]) -> u32 {
+        #[cfg(not(all(target_os = "macos", feature = "venus")))]
+        let _ = memory;
+        let (Some(resource_id), Some(entry_count)) = (get_u32(request, 24), get_u32(request, 28))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Ok(entry_count) = usize::try_from(entry_count) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if entry_count == 0 || entry_count > MAX_BACKING_ENTRIES {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let Some(expected) = entry_count
+            .checked_mul(16)
+            .and_then(|bytes| 32_usize.checked_add(bytes))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if request.len() < expected {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+
+        let mut entries = Vec::with_capacity(entry_count);
+        let mut total = 0_u64;
+        for index in 0..entry_count {
+            let offset = 32 + index * 16;
+            let (Some(address), Some(length)) =
+                (get_u64(request, offset), get_u32(request, offset + 8))
+            else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            if address == 0 || length == 0 {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            let Some(next_total) = total.checked_add(u64::from(length)) else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            total = next_total;
+            entries.push(MemoryEntry { address, length });
+        }
+
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
+        {
+            let graphics = self.graphics.as_mut().expect("validated graphics state");
+            let resource = graphics
+                .classic_resources
+                .get_mut(&resource_id)
+                .expect("validated classic resource");
+            if !resource.backing.is_empty() {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            let mut iovecs = Vec::with_capacity(entries.len());
+            for entry in &entries {
+                let Ok(length) = usize::try_from(entry.length) else {
+                    return RESP_ERR_INVALID_PARAMETER;
+                };
+                let Ok(host_address) = memory.host_address(entry.address, length) else {
+                    return RESP_ERR_INVALID_PARAMETER;
+                };
+                iovecs.push(GuestIovec {
+                    host_address,
+                    length,
+                });
+            }
+            if let Err(error) = graphics.renderer.attach_backing(resource_id, &iovecs) {
+                eprintln!("virtio-gpu could not attach classic 3D backing: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+            resource.backing = entries;
+            return RESP_OK_NODATA;
+        }
+
+        let Some(resource) = self.resources.get_mut(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if !resource.backing.is_empty() || total < resource.byte_len() as u64 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        resource.backing = entries;
+        RESP_OK_NODATA
+    }
+
+    fn detach_backing(&mut self, request: &[u8]) -> u32 {
+        let Some(resource_id) = get_u32(request, 24) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
+        {
+            let graphics = self.graphics.as_mut().expect("validated graphics state");
+            let resource = graphics
+                .classic_resources
+                .get_mut(&resource_id)
+                .expect("validated classic resource");
+            if resource.backing.is_empty() {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            if let Err(error) = graphics.renderer.detach_backing(resource_id) {
+                eprintln!("virtio-gpu could not detach classic 3D backing: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+            resource.backing.clear();
+            return RESP_OK_NODATA;
+        }
+        let Some(resource) = self.resources.get_mut(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if resource.backing.is_empty() {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        resource.backing.clear();
+        RESP_OK_NODATA
+    }
+
+    fn transfer_to_host(&mut self, memory: &impl GuestAddressSpace, request: &[u8]) -> u32 {
+        let (Some(rectangle), Some(offset), Some(resource_id)) = (
+            parse_rectangle(request, 24),
+            get_u64(request, 40),
+            get_u32(request, 48),
+        ) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(resource) = self.resources.get_mut(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if resource.backing.is_empty() || !resource.rectangle_is_valid(rectangle) {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let stride = usize::try_from(resource.width)
+            .ok()
+            .and_then(|width| width.checked_mul(BYTES_PER_PIXEL));
+        let row_bytes = usize::try_from(rectangle.width)
+            .ok()
+            .and_then(|width| width.checked_mul(BYTES_PER_PIXEL));
+        let (Some(stride), Some(row_bytes)) = (stride, row_bytes) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        for row in 0..rectangle.height {
+            let Some(source_offset) = offset.checked_add(u64::from(row) * stride as u64) else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            let destination = (rectangle.y as usize + row as usize)
+                .checked_mul(stride)
+                .and_then(|start| start.checked_add(rectangle.x as usize * BYTES_PER_PIXEL));
+            let Some(destination) = destination else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            if read_backing(
+                memory,
+                &resource.backing,
+                source_offset,
+                &mut resource.pixels[destination..destination + row_bytes],
+            )
+            .is_err()
+            {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+        }
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn clear_classic_scanout_handles(&mut self) {
+        if let Some(graphics) = self.graphics.as_mut() {
+            for resource in graphics.classic_resources.values_mut() {
+                resource.scanout_handle = None;
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn select_classic_scanout(&mut self, rectangle: Rectangle, resource_id: u32) -> Option<u32> {
+        let graphics = self.graphics.as_ref()?;
+        let resource = graphics.classic_resources.get(&resource_id)?;
+        if !resource.rectangle_is_valid(rectangle) {
+            return Some(RESP_ERR_INVALID_PARAMETER);
+        }
+
+        let (handle, native_width, native_height) = match graphics
+            .renderer
+            .create_classic_scanout_handle(resource_id)
+        {
+            Ok(scanout) => scanout,
+            Err(error) => {
+                eprintln!(
+                    "virtio-gpu could not create classic 3D scanout handle for resource {resource_id}: {error:#}"
+                );
+                return Some(RESP_ERR_UNSPEC);
+            }
+        };
+
+        let generation = self.classic_scanout_generation.saturating_add(1);
+        self.classic_scanout_generation = generation;
+        let graphics = self.graphics.as_mut().expect("validated graphics state");
+        for resource in graphics.classic_resources.values_mut() {
+            resource.scanout_handle = None;
+        }
+        let resource = graphics
+            .classic_resources
+            .get_mut(&resource_id)
+            .expect("validated classic resource");
+        if resource.width != native_width || resource.height != native_height {
+            eprintln!(
+                "virtio-gpu classic scanout size mismatch: resource={resource_id}, guest={}x{}, renderer={}x{}",
+                resource.width, resource.height, native_width, native_height
+            );
+            return Some(RESP_ERR_UNSPEC);
+        }
+        resource.scanout_handle = Some(handle);
+        resource.scanout_generation = generation;
+
+        self.scanout = Some(Scanout {
+            resource_id,
+            rectangle,
+        });
+        self.blob_scanout = None;
+        eprintln!(
+            "virtio-gpu selected classic 3D scanout: resource={resource_id}, {}x{}+{},{}",
+            rectangle.width, rectangle.height, rectangle.x, rectangle.y
+        );
+        Some(RESP_OK_NODATA)
+    }
+    fn set_scanout(&mut self, request: &[u8]) -> u32 {
+        let (Some(rectangle), Some(scanout_id), Some(resource_id)) = (
+            parse_rectangle(request, 24),
+            get_u32(request, 40),
+            get_u32(request, 44),
+        ) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if scanout_id != 0 {
+            return RESP_ERR_INVALID_SCANOUT_ID;
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if graphics_trace_enabled() {
+            eprintln!(
+                "virtio-gpu scanout request: resource={resource_id}, {}x{}+{},{}",
+                rectangle.width, rectangle.height, rectangle.x, rectangle.y
+            );
+        }
+        if resource_id == 0 {
+            self.scanout = None;
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            {
+                self.blob_scanout = None;
+                self.clear_classic_scanout_handles();
+            }
+            if let Err(error) = self.frame_sink.clear() {
+                eprintln!("virtio-gpu could not clear scanout: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+            eprintln!("virtio-gpu cleared scanout");
+            return RESP_OK_NODATA;
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if let Some(response) = self.select_classic_scanout(rectangle, resource_id) {
+            return response;
+        }
+
+        let Some(resource) = self.resources.get(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if !resource.rectangle_is_valid(rectangle) {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        self.scanout = Some(Scanout {
+            resource_id,
+            rectangle,
+        });
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        {
+            self.blob_scanout = None;
+            self.clear_classic_scanout_handles();
+        }
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    /// Starts a fence that must retire before the scanout texture is sampled.
+    ///
+    /// `SUBMIT_3D` only makes vrend *issue* the guest's GL calls; they sit in
+    /// the renderer's command buffer until something submits them. Sampling
+    /// the scanout texture before then reads a half-drawn frame, which shows
+    /// up as flat regions with tile-aligned edges — worst under pointer
+    /// motion, when Xorg floods small damage flushes. The fence is polled by
+    /// the coordinator; this function never waits for GPU completion itself.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn begin_classic_rendering_retirement(&mut self) -> Result<Option<FenceRetirement>> {
+        let Some(context_id) = self.classic_render_context else {
+            return Ok(None);
+        };
+        let fence_id = self
+            .scanout_fence_id
+            .wrapping_add(1)
+            .max(SCANOUT_FENCE_ID_BASE);
+        self.scanout_fence_id = fence_id;
+        let Some(graphics) = self.graphics.as_ref() else {
+            return Ok(None);
+        };
+        if !graphics.contexts.contains(&context_id) {
+            self.classic_render_context = None;
+            return Ok(None);
+        }
+        let fence = graphics
+            .renderer
+            .create_fence(context_id, 0, fence_id, false)
+            .with_context(|| {
+                format!("could not create classic 3D presentation fence for context {context_id}")
+            })?;
+        Ok(Some(FenceRetirement::new(
+            fence,
+            FenceRetirementPolicy::PresentationReadiness,
+        )))
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn record_classic_fence_wait(&mut self, waited: Duration) {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        crate::profiling::observe("present.classic_producer_fence", waited, 0);
+        if waited >= SCANOUT_FENCE_STALL_THRESHOLD {
+            self.scanout_fence_stalls = self.scanout_fence_stalls.saturating_add(1);
+            self.scanout_fence_stall_us = self
+                .scanout_fence_stall_us
+                .saturating_add(waited.as_micros());
+            let trace = *TRACE.get_or_init(|| std::env::var_os("LIMEN_GRAPHICS_TRACE").is_some());
+            if trace {
+                eprintln!(
+                    "virtio-gpu waited for classic 3D rendering: stalls={}, this_wait_us={}, mean_wait_us={}",
+                    self.scanout_fence_stalls,
+                    waited.as_micros(),
+                    self.scanout_fence_stall_us / u128::from(self.scanout_fence_stalls),
+                );
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn classic_scanout_frame(
+        &self,
+        rectangle: Rectangle,
+        resource_id: u32,
+        started: Instant,
+    ) -> std::result::Result<Option<MetalFrame>, u32> {
+        let Some(scanout) = self
+            .scanout
+            .filter(|scanout| scanout.resource_id == resource_id)
+        else {
+            // Off-screen DRI3 pixmaps are flushed routinely. They only need
+            // host presentation after KMS selects them as the active scanout.
+            return Ok(None);
+        };
+
+        let Some(graphics) = self.graphics.as_ref() else {
+            return Err(RESP_ERR_INVALID_RESOURCE_ID);
+        };
+        let Some(resource) = graphics.classic_resources.get(&resource_id) else {
+            return Err(RESP_ERR_INVALID_RESOURCE_ID);
+        };
+        if !resource.rectangle_is_valid(rectangle) {
+            return Err(RESP_ERR_INVALID_PARAMETER);
+        }
+        let Some(handle) = resource.scanout_handle.as_ref() else {
+            eprintln!(
+                "virtio-gpu classic 3D resource {resource_id} is active without a retained scanout handle"
+            );
+            return Err(RESP_ERR_UNSPEC);
+        };
+
+        let source_right = scanout.rectangle.x.checked_add(scanout.rectangle.width);
+        let source_bottom = scanout.rectangle.y.checked_add(scanout.rectangle.height);
+        if source_right.is_none_or(|right| right > resource.width)
+            || source_bottom.is_none_or(|bottom| bottom > resource.height)
+        {
+            eprintln!(
+                "virtio-gpu classic scanout exceeds native texture: resource={resource_id}, texture={}x{}, source={}x{}+{},{}",
+                resource.width,
+                resource.height,
+                scanout.rectangle.width,
+                scanout.rectangle.height,
+                scanout.rectangle.x,
+                scanout.rectangle.y
+            );
+            return Err(RESP_ERR_INVALID_PARAMETER);
+        }
+
+        Ok(Some(MetalFrame {
+            texture: handle.as_ptr(),
+            width: resource.width,
+            height: resource.height,
+            source: scanout.rectangle.into(),
+            flush_received_at: started,
+            path: MetalFramePath::ClassicVirgl,
+            source_generation: resource.scanout_generation,
+        }))
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn flush_classic_resource(
+        &mut self,
+        rectangle: Rectangle,
+        resource_id: u32,
+        deferred_renderer_work: &mut Option<DeferredRendererWork>,
+    ) -> u32 {
+        let started = Instant::now();
+        let frame = match self.classic_scanout_frame(rectangle, resource_id, started) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return RESP_OK_NODATA,
+            Err(response) => return response,
+        };
+        let texture_width = frame.width;
+        let texture_height = frame.height;
+        match self.begin_classic_rendering_retirement() {
+            Ok(Some(retirement)) => {
+                debug_assert!(deferred_renderer_work.is_none());
+                *deferred_renderer_work = Some(DeferredRendererWork::Renderer {
+                    retirement,
+                    presentation: Some(PendingPresentation::Classic(PendingClassicPresentation {
+                        resource_id,
+                        frame,
+                        fence_started_at: started,
+                    })),
+                });
+                return RESP_OK_NODATA;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!(
+                    "virtio-gpu refused to present unfinished classic 3D resource {resource_id}: {error:#}"
+                );
+                return RESP_ERR_UNSPEC;
+            }
+        }
+
+        self.last_frame_checksum = None;
+        match self.frame_sink.present_metal(frame) {
+            Ok(receipt) => {
+                self.flush_count = self.flush_count.saturating_add(1);
+                self.note_presentation();
+                if receipt.frame_number <= 2 {
+                    eprintln!(
+                        "virtio-gpu presented classic 3D frame {}: resource={resource_id}, texture={}x{}, enqueue_us={}, sink_clock_us={}",
+                        receipt.frame_number,
+                        texture_width,
+                        texture_height,
+                        started.elapsed().as_micros(),
+                        receipt.enqueued_after.as_micros()
+                    );
+                }
+                RESP_OK_NODATA
+            }
+            Err(error) => {
+                eprintln!(
+                    "virtio-gpu classic 3D Metal presentation failed resource={resource_id}: {error:#}"
+                );
+                RESP_ERR_UNSPEC
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn has_classic_resource(&self, resource_id: u32) -> bool {
+        self.graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
+    }
+
+    #[allow(unused_variables)]
+    fn flush_resource(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+        request: &[u8],
+        deferred_renderer_work: &mut Option<DeferredRendererWork>,
+    ) -> u32 {
+        let (Some(rectangle), Some(resource_id)) =
+            (parse_rectangle(request, 24), get_u32(request, 40))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if graphics_trace_enabled() {
+            let active = self
+                .scanout
+                .is_some_and(|scanout| scanout.resource_id == resource_id);
+            eprintln!(
+                "virtio-gpu flush: resource={resource_id}, active={active}, {}x{}+{},{}",
+                rectangle.width, rectangle.height, rectangle.x, rectangle.y
+            );
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.resources.contains_key(&resource_id))
+        {
+            eprintln!("virtio-gpu received blob flush: resource={resource_id}");
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.resources.contains_key(&resource_id))
+        {
+            return self.flush_blob(memory, request, resource_id, deferred_renderer_work);
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self.has_classic_resource(resource_id) {
+            return self.flush_classic_resource(rectangle, resource_id, deferred_renderer_work);
+        }
+        let Some(resource) = self.resources.get(&resource_id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if !resource.rectangle_is_valid(rectangle) {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        self.flush_count = self.flush_count.saturating_add(1);
+        self.last_frame_checksum = Some(checksum(&resource.pixels) ^ u64::from(resource.format));
+        let mut presented = false;
+        if let Some(scanout) = self
+            .scanout
+            .filter(|scanout| scanout.resource_id == resource_id)
+        {
+            let Some(stride) = usize::try_from(resource.width)
+                .ok()
+                .and_then(|width| width.checked_mul(BYTES_PER_PIXEL))
+            else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            let started = Instant::now();
+            let frame = CpuFrame {
+                width: resource.width,
+                height: resource.height,
+                stride,
+                format: resource.format,
+                source: scanout.rectangle.into(),
+                pixels: &resource.pixels,
+                flush_received_at: started,
+                path: PresentationPath::TwoDimensional,
+            };
+            match self.frame_sink.present_cpu(frame) {
+                Ok(receipt) => {
+                    presented = true;
+                    if self.flush_count == 1 {
+                        eprintln!(
+                            "virtio-gpu presented frame {}: enqueue_us={}, sink_clock_us={}",
+                            receipt.frame_number,
+                            started.elapsed().as_micros(),
+                            receipt.enqueued_after.as_micros(),
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!("virtio-gpu presentation failed: {error:#}");
+                    return RESP_ERR_UNSPEC;
+                }
+            }
+        }
+        if self.flush_count == 1 {
+            self.log_first_cpu_frame(resource_id, resource);
+        }
+        if presented {
+            self.note_presentation();
+        }
+        RESP_OK_NODATA
+    }
+
+    fn log_first_cpu_frame(&self, resource_id: u32, resource: &Resource) {
+        let scanout = self
+            .scanout
+            .filter(|scanout| scanout.resource_id == resource_id)
+            .map_or_else(
+                || "detached".to_owned(),
+                |scanout| {
+                    format!(
+                        "{}x{}+{},{}",
+                        scanout.rectangle.width,
+                        scanout.rectangle.height,
+                        scanout.rectangle.x,
+                        scanout.rectangle.y
+                    )
+                },
+            );
+        eprintln!(
+            "virtio-gpu first frame: resource={resource_id}, format={}, {}x{}, scanout={scanout}, checksum={:#018x}",
+            resource.format,
+            resource.width,
+            resource.height,
+            self.last_frame_checksum
+                .expect("checksum was just recorded")
+        );
+    }
+
+    fn cursor_command(&mut self, command: u32, request: &[u8]) -> u32 {
+        if !matches!(command, CMD_UPDATE_CURSOR | CMD_MOVE_CURSOR) {
+            return RESP_ERR_UNSPEC;
+        }
+        let (Some(scanout_id), Some(x), Some(y)) = (
+            get_u32(request, 24),
+            get_u32(request, 28),
+            get_u32(request, 32),
+        ) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if scanout_id != 0 {
+            return RESP_ERR_INVALID_SCANOUT_ID;
+        }
+        self.cursor.x = x;
+        self.cursor.y = y;
+        if command == CMD_MOVE_CURSOR {
+            if let Err(error) = self.frame_sink.move_cursor(CursorPosition {
+                x,
+                y,
+                hot_x: self.cursor.hot_x,
+                hot_y: self.cursor.hot_y,
+            }) {
+                eprintln!("virtio-gpu could not move cursor: {error:#}");
+                return RESP_ERR_UNSPEC;
+            }
+        } else {
+            let (Some(resource_id), Some(hot_x), Some(hot_y)) = (
+                get_u32(request, 40),
+                get_u32(request, 44),
+                get_u32(request, 48),
+            ) else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            self.cursor.resource_id = resource_id;
+            self.cursor.hot_x = hot_x;
+            self.cursor.hot_y = hot_y;
+            if resource_id == 0 {
+                if let Err(error) = self.frame_sink.clear_cursor() {
+                    eprintln!("virtio-gpu could not hide cursor: {error:#}");
+                    return RESP_ERR_UNSPEC;
+                }
+            } else {
+                let Some(resource) = self.resources.get(&resource_id) else {
+                    return RESP_ERR_INVALID_RESOURCE_ID;
+                };
+                if resource.width != 64 || resource.height != 64 {
+                    return RESP_ERR_INVALID_PARAMETER;
+                }
+                if let Err(error) = self.frame_sink.update_cursor(CursorFrame {
+                    pixels: &resource.pixels,
+                    width: resource.width,
+                    height: resource.height,
+                    format: resource.format,
+                    x,
+                    y,
+                    hot_x,
+                    hot_y,
+                }) {
+                    eprintln!("virtio-gpu could not update cursor: {error:#}");
+                    return RESP_ERR_UNSPEC;
+                }
+            }
+        }
+        RESP_OK_NODATA
+    }
+}
+
+impl From<Rectangle> for PresentationRectangle {
+    fn from(value: Rectangle) -> Self {
+        Self {
+            x: value.x,
+            y: value.y,
+            width: value.width,
+            height: value.height,
+        }
+    }
+}
+
+enum CommandResponse {
+    Header(u32),
+    DisplayInfo,
+    CapsetInfo {
+        capset_id: u32,
+        version: u32,
+        size: u32,
+    },
+    Capset(Vec<u8>),
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    MapInfo(u32),
+}
+
+impl CommandResponse {
+    fn is_success(&self) -> bool {
+        match self {
+            Self::Header(kind) => *kind == RESP_OK_NODATA,
+            Self::DisplayInfo | Self::CapsetInfo { .. } | Self::Capset(_) => true,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            Self::MapInfo(_) => true,
+        }
+    }
+}
+
+fn parse_header(request: &[u8]) -> Result<(u32, ControlHeader)> {
+    if request.len() < HEADER_BYTES {
+        bail!("virtio-gpu request header is shorter than {HEADER_BYTES} bytes");
+    }
+    let command = get_u32(request, 0).expect("validated request header");
+    let flags = get_u32(request, 4).expect("validated request header");
+    if flags & !SUPPORTED_HEADER_FLAGS != 0 {
+        bail!("virtio-gpu request contains unsupported flags {flags:#x}");
+    }
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    if flags & FLAG_INFO_RING_INDEX != 0 && flags & FLAG_FENCE == 0 {
+        bail!("virtio-gpu ring-index flag requires a fence");
+    }
+    Ok((
+        command,
+        ControlHeader {
+            flags,
+            fence_id: get_u64(request, 8).expect("validated request header"),
+            context_id: get_u32(request, 16).expect("validated request header"),
+            ring_index: request[20],
+        },
+    ))
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn serialized_response_is_success(response: &[u8]) -> bool {
+    get_u32(response, 0).is_some_and(|kind| (0x1100..0x1200).contains(&kind))
+}
+
+fn response_header(response_type: u32, request: Option<ControlHeader>) -> Vec<u8> {
+    let mut response = vec![0_u8; HEADER_BYTES];
+    response[0..4].copy_from_slice(&response_type.to_le_bytes());
+    if let Some(request) = request.filter(|request| request.flags & FLAG_FENCE != 0) {
+        response[4..8].copy_from_slice(&FLAG_FENCE.to_le_bytes());
+        response[8..16].copy_from_slice(&request.fence_id.to_le_bytes());
+        response[16..20].copy_from_slice(&request.context_id.to_le_bytes());
+        response[20] = request.ring_index;
+    }
+    response
+}
+
+fn display_info_response(header: ControlHeader, width: u32, height: u32) -> Vec<u8> {
+    let mut response = response_header(RESP_OK_DISPLAY_INFO, Some(header));
+    response.resize(HEADER_BYTES + 16 * 24, 0);
+    response[32..36].copy_from_slice(&width.to_le_bytes());
+    response[36..40].copy_from_slice(&height.to_le_bytes());
+    response[40..44].copy_from_slice(&1_u32.to_le_bytes());
+    response
+}
+
+fn capset_info_response(header: ControlHeader, capset_id: u32, version: u32, size: u32) -> Vec<u8> {
+    let mut response = response_header(RESP_OK_CAPSET_INFO, Some(header));
+    response.resize(40, 0);
+    response[24..28].copy_from_slice(&capset_id.to_le_bytes());
+    response[28..32].copy_from_slice(&version.to_le_bytes());
+    response[32..36].copy_from_slice(&size.to_le_bytes());
+    response
+}
+
+fn capset_response(header: ControlHeader, capset: &[u8]) -> Vec<u8> {
+    let mut response = response_header(RESP_OK_CAPSET, Some(header));
+    response.extend_from_slice(capset);
+    response
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn map_info_response(header: ControlHeader, map_info: u32) -> Vec<u8> {
+    let mut response = response_header(RESP_OK_MAP_INFO, Some(header));
+    response.resize(32, 0);
+    response[24..28].copy_from_slice(&map_info.to_le_bytes());
+    response
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn requires_renderer_fence(command: u32) -> bool {
+    // Most accelerated commands mutate renderer bookkeeping synchronously and
+    // are complete when their API call returns. Only submissions and 3D
+    // transfers can leave work queued on a renderer context and therefore
+    // need a callback-backed virtqueue completion. Blob RESOURCE_FLUSH uses
+    // the presenter's source-read completion instead: a renderer fence added
+    // after the flush cannot signal when Metal stopped reading shared backing.
+    matches!(
+        command,
+        CMD_SUBMIT_3D | CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D
+    )
+}
+
+fn resource_byte_len(width: u32, height: u32) -> Option<usize> {
+    let bytes = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(BYTES_PER_PIXEL)?;
+    (bytes <= MAX_RESOURCE_BYTES).then_some(bytes)
+}
+
+/// The complete producer pitch, including the final row's padding, must fit
+/// inside the backing. Metal wraps that layout unchanged; the renderer checks
+/// the selected device's linear alignment rather than guessing it here.
+#[cfg(any(test, all(target_os = "macos", feature = "venus")))]
+fn blob_scanout_byte_len(
+    width: u32,
+    height: u32,
+    stride: u32,
+    offset: u32,
+    backing_size: u64,
+) -> Option<usize> {
+    let row_bytes = width.checked_mul(BYTES_PER_PIXEL_U32)?;
+    if width == 0 || height == 0 || stride < row_bytes {
+        return None;
+    }
+    let length = u64::from(height).checked_mul(u64::from(stride))?;
+    let end = u64::from(offset).checked_add(length)?;
+    (end <= backing_size)
+        .then(|| usize::try_from(length).ok())
+        .flatten()
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn align_up(value: usize, alignment: usize) -> Option<usize> {
+    debug_assert!(alignment.is_power_of_two());
+    value
+        .checked_add(alignment - 1)
+        .map(|rounded| rounded & !(alignment - 1))
+}
+
+fn parse_rectangle(bytes: &[u8], offset: usize) -> Option<Rectangle> {
+    Some(Rectangle {
+        x: get_u32(bytes, offset)?,
+        y: get_u32(bytes, offset + 4)?,
+        width: get_u32(bytes, offset + 8)?,
+        height: get_u32(bytes, offset + 12)?,
+    })
+}
+
+#[cfg(any(test, all(target_os = "macos", feature = "venus")))]
+fn context_capset_is_supported(flags: u32, mut advertised: impl Iterator<Item = u32>) -> bool {
+    let requested = flags & 0xff;
+    requested == 0 || advertised.any(|id| id == requested)
+}
+
+fn get_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
+}
+
+fn get_u64(bytes: &[u8], offset: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(
+        bytes.get(offset..offset + 8)?.try_into().ok()?,
+    ))
+}
+
+fn read_backing(
+    memory: &impl GuestAddressSpace,
+    entries: &[MemoryEntry],
+    mut offset: u64,
+    output: &mut [u8],
+) -> Result<()> {
+    let mut written = 0;
+    for entry in entries {
+        if offset >= u64::from(entry.length) {
+            offset -= u64::from(entry.length);
+            continue;
+        }
+        let available = u64::from(entry.length) - offset;
+        let count = usize::try_from(available)
+            .unwrap_or(usize::MAX)
+            .min(output.len() - written);
+        let address = entry
+            .address
+            .checked_add(offset)
+            .context("virtio-gpu backing address overflows")?;
+        memory.read(address, &mut output[written..written + count])?;
+        written += count;
+        offset = 0;
+        if written == output.len() {
+            return Ok(());
+        }
+    }
+    bail!("virtio-gpu backing is too short for transfer")
+}
+
+fn checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+fn descriptor_bytes(descriptors: &[Descriptor]) -> Result<usize> {
+    descriptors.iter().try_fold(0_usize, |total, descriptor| {
+        let length: usize = descriptor.length.try_into()?;
+        let total = total
+            .checked_add(length)
+            .context("descriptor length overflow")?;
+        if total > MAX_REQUEST_BYTES {
+            bail!("virtio-gpu descriptor chain exceeds {MAX_REQUEST_BYTES} bytes");
+        }
+        Ok(total)
+    })
+}
+
+fn read_descriptors(
+    memory: &impl GuestAddressSpace,
+    descriptors: &[Descriptor],
+) -> Result<Vec<u8>> {
+    let total = descriptor_bytes(descriptors)?;
+    let mut result = Vec::with_capacity(total);
+    for descriptor in descriptors {
+        let length: usize = descriptor.length.try_into()?;
+        let start = result.len();
+        result.resize(start + length, 0);
+        memory.read(descriptor.address, &mut result[start..])?;
+    }
+    Ok(result)
+}
+
+fn write_descriptors(
+    memory: &mut impl GuestAddressSpace,
+    descriptors: &[Descriptor],
+    bytes: &[u8],
+) -> Result<()> {
+    let mut consumed = 0;
+    for descriptor in descriptors {
+        if consumed == bytes.len() {
+            break;
+        }
+        let length: usize = descriptor.length.try_into()?;
+        let count = length.min(bytes.len() - consumed);
+        memory.write(descriptor.address, &bytes[consumed..consumed + count])?;
+        consumed += count;
+    }
+    if consumed != bytes.len() {
+        bail!("virtio-gpu response descriptors are too short");
+    }
+    Ok(())
+}
+
+fn read_config(config: &[u8], offset: u64, size: usize) -> Result<u64> {
+    if !matches!(size, 1 | 2 | 4) || !offset.is_multiple_of(size as u64) {
+        bail!("invalid virtio-gpu config access: offset={offset:#x}, size={size}");
+    }
+    let start: usize = offset
+        .try_into()
+        .context("config offset does not fit usize")?;
+    let end = start.checked_add(size).context("config range overflows")?;
+    if end > config.len() {
+        bail!("virtio-gpu config read exceeds the device configuration");
+    }
+    let mut value = [0_u8; 8];
+    value[..size].copy_from_slice(&config[start..end]);
+    Ok(u64::from_le_bytes(value))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn context_creation_requires_an_advertised_capset() {
+        use super::context_capset_is_supported;
+        assert!(context_capset_is_supported(0, [1, 2, 4, 7].into_iter()));
+        assert!(!context_capset_is_supported(3, [1, 2, 4, 7].into_iter()));
+        assert!(context_capset_is_supported(3, [1, 2, 3, 4, 7].into_iter()));
+        assert!(!context_capset_is_supported(
+            255,
+            [1, 2, 3, 4, 7].into_iter()
+        ));
+    }
+    use super::*;
+
+    #[test]
+    fn source_completion_signals_once_and_keeps_the_first_result() {
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wakeup = SourceReadWakeup::default();
+        let count = Arc::clone(&wakes);
+        *wakeup.0.lock().unwrap() = Some(Box::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        }));
+        let completion = SourceReadCompletion::new(wakeup);
+        assert_eq!(completion.result(), None);
+        completion.finish(true);
+        completion.finish(false);
+        assert_eq!(completion.result(), Some(true));
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn source_completion_reports_gpu_failure() {
+        let completion = SourceReadCompletion::new(SourceReadWakeup::default());
+        completion.finish(false);
+        assert_eq!(completion.result(), Some(false));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn source_lease_release_precedes_visible_completion_and_wakeup() {
+        let releases = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = releases.clone();
+        let observed = releases.clone();
+        let completion = SourceReadCompletion::with_before_finish(
+            move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+            move || assert_eq!(observed.load(Ordering::SeqCst), 1),
+        );
+        completion.finish(false);
+        completion.finish(true);
+        assert_eq!(completion.result(), Some(false));
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn source_completion_is_pending_until_release_hook_returns() {
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let resume = Arc::new(std::sync::Barrier::new(2));
+        let hook_entered = entered.clone();
+        let hook_resume = resume.clone();
+        let completion = SourceReadCompletion::with_before_finish(
+            move || {
+                hook_entered.wait();
+                hook_resume.wait();
+                true
+            },
+            || {},
+        );
+        let callback = completion.clone();
+        let thread = std::thread::spawn(move || callback.finish(false));
+        entered.wait();
+        assert_eq!(completion.result(), None);
+        completion.finish(true); // A duplicate cannot win while release runs.
+        assert_eq!(completion.result(), None);
+        resume.wait();
+        thread.join().unwrap();
+        assert_eq!(completion.result(), Some(false));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn source_lease_release_failure_cannot_publish_success() {
+        let completion = SourceReadCompletion::with_before_finish(|| false, || {});
+        completion.finish(true);
+        assert_eq!(completion.result(), Some(false));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn gfxstream_source_read_parks_opaque_producer_and_duplicate_flush() {
+        let mut gpu = GpuDevice::new();
+        let completion = pending_presenter(&mut gpu);
+        gpu.pending_presenter_completions.get_mut(&11).unwrap()[0]
+            .read
+            .producer = 9;
+        // Even an opaque submission without a resource list must wait.
+        let mut submit = request(CMD_SUBMIT_3D, 32);
+        put_u32(&mut submit, 16, 9);
+        assert!(gpu.control_command_blocked(&submit));
+        put_u32(&mut submit, 16, 8);
+        assert!(!gpu.control_command_blocked(&submit));
+        let mut flush = request(CMD_RESOURCE_FLUSH, 48);
+        put_u32(&mut flush, 40, 11);
+        assert!(gpu.control_command_blocked(&flush));
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut TestMemory::new())
+            .unwrap();
+        assert!(!gpu.control_command_blocked(&flush));
+        put_u32(&mut submit, 16, 9);
+        assert!(!gpu.control_command_blocked(&submit));
+    }
+
+    #[test]
+    fn failed_graphics_session_rejects_commands_without_creating_resources() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let mut create = request(CMD_RESOURCE_CREATE_2D, 40);
+        put_u32(&mut create, 24, 7);
+        put_u32(&mut create, 28, 2);
+        put_u32(&mut create, 32, 16);
+        put_u32(&mut create, 36, 16);
+        assert!(
+            gpu.control_command(CMD_RESOURCE_CREATE_2D, &mut memory, &create)
+                .is_success()
+        );
+        gpu.fail_graphics_session().unwrap();
+        put_u32(&mut create, 24, 8);
+        let result = gpu.control_command(CMD_RESOURCE_CREATE_2D, &mut memory, &create);
+        assert!(matches!(result, CommandResponse::Header(RESP_ERR_UNSPEC)));
+        assert_eq!(gpu.resources.len(), 1);
+        assert!(gpu.resources.contains_key(&7));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn graphics_loss_returns_errors_without_releasing_pending_source_reads() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let source = pending_presenter(&mut gpu);
+        let mut renderer = pending(7, 1, 90);
+        renderer.head = 4;
+        renderer.writable.push(Descriptor {
+            address: MEMORY_BASE + 64,
+            length: 24,
+            writable: true,
+        });
+        gpu.pending_renderer_completions.push_back(renderer);
+        gpu.fail_graphics_session().unwrap();
+        gpu.fail_graphics_session().unwrap();
+        assert_eq!(gpu.pending_presenter_completions.len(), 1);
+        assert_eq!(gpu.pending_renderer_completions.len(), 1);
+        assert!(gpu.cancelled_source_reads.is_empty());
+        assert_eq!(source.result(), None);
+        gpu.service_renderer_completions(&mut memory).unwrap();
+        assert!(gpu.pending_renderer_completions.is_empty());
+        assert_eq!(get_u32(&memory.0, 64), Some(RESP_ERR_UNSPEC));
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(gpu.pending_presenter_completions.len(), 1);
+        assert_eq!(get_u32(&memory.0, 0), Some(0));
+        source.finish(true);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.pending_presenter_completions.is_empty());
+        assert_eq!(get_u32(&memory.0, 0), Some(RESP_ERR_UNSPEC));
+    }
+
+    #[test]
+    fn guest_device_reset_cannot_revive_a_failed_graphics_session() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        gpu.fail_graphics_session().unwrap();
+        gpu.reset(&mut memory).unwrap();
+        let result = gpu.control_command(
+            CMD_GET_DISPLAY_INFO,
+            &mut memory,
+            &request(CMD_GET_DISPLAY_INFO, 24),
+        );
+        assert!(matches!(result, CommandResponse::Header(RESP_ERR_UNSPEC)));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn graphics_failure_unblocks_held_mutations_as_errors() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        let mut unref = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut unref, 24, 11);
+        assert!(gpu.control_command_blocked(&unref));
+        gpu.blocked_control_chains.push_back(BlockedControlChain {
+            chain: DescriptorChain {
+                head: 6,
+                descriptors: Vec::new(),
+            },
+            request: unref.clone(),
+        });
+        gpu.fail_graphics_session().unwrap();
+        assert_eq!(gpu.take_ready_control_chain().unwrap().head, 6);
+        assert!(matches!(
+            gpu.control_command(CMD_RESOURCE_UNREF, &mut memory, &unref),
+            CommandResponse::Header(RESP_ERR_UNSPEC)
+        ));
+        assert_eq!(completion.result(), None);
+        assert_eq!(gpu.pending_presenter_completions.len(), 1);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn pending_presenter(gpu: &mut GpuDevice) -> SourceReadCompletion {
+        let queue = gpu.transport.queue_mut(CONTROL_QUEUE).unwrap();
+        queue.set_size(8).unwrap();
+        queue.set_descriptor_low(0x3000).unwrap();
+        queue.set_driver_low(0x4000).unwrap();
+        queue.set_device_low(0x5000).unwrap();
+        queue.set_ready(1).unwrap();
+        let completion = SourceReadCompletion::new(gpu.source_read_wakeup.clone());
+        let header = ControlHeader {
+            flags: FLAG_FENCE,
+            fence_id: 41,
+            context_id: 0,
+            ring_index: 0,
+        };
+        gpu.pending_presenter_completions
+            .entry(11)
+            .or_default()
+            .push(PendingPresenterCompletion {
+                header,
+                read: SourceRead {
+                    producer: 0,
+                    completion: completion.clone(),
+                    resource_id: 11,
+                    generation: 8,
+                    started: Instant::now(),
+                    mapping: None,
+                    _handle: None,
+                },
+                head: 3,
+                writable: vec![Descriptor {
+                    address: MEMORY_BASE,
+                    length: 24,
+                    writable: true,
+                }],
+                response: response_header(RESP_OK_NODATA, Some(header)),
+                error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+            });
+        completion
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn presenter_response_and_resource_mutation_wait_for_source_read() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.has_pending_work());
+        assert!(memory.0.iter().all(|byte| *byte == 0));
+        for command in [
+            CMD_SUBMIT_3D,
+            CMD_RESOURCE_UNREF,
+            CMD_RESOURCE_DETACH_BACKING,
+            CMD_SET_SCANOUT_BLOB,
+            CMD_RESOURCE_FLUSH,
+        ] {
+            let mut bytes = request(command, 96);
+            put_u32(&mut bytes, 4, FLAG_FENCE);
+            let offset = match command {
+                CMD_RESOURCE_FLUSH => 40,
+                CMD_SET_SCANOUT_BLOB => 44,
+                _ => 24,
+            };
+            put_u32(&mut bytes, offset, 11);
+            gpu.context_resources.entry(0).or_default().insert(11);
+            assert!(gpu.control_command_blocked(&bytes));
+        }
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(get_u32(&memory.0, 0), Some(RESP_OK_NODATA));
+        assert_eq!(get_u32(&memory.0, 4), Some(FLAG_FENCE));
+        assert_eq!(get_u64(&memory.0, 8), Some(41));
+        let mut used = [0; 12];
+        memory.read(0x5000, &mut used).unwrap();
+        assert_eq!(u16::from_le_bytes([used[2], used[3]]), 1);
+        assert_eq!(get_u32(&used, 4), Some(3));
+        assert!(!gpu.has_pending_work());
+        assert!(!gpu.control_command_blocked(&request(CMD_SUBMIT_3D, 32)));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn presenter_failure_returns_an_error_instead_of_success() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        completion.finish(false);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(get_u32(&memory.0, 0), Some(RESP_ERR_UNSPEC));
+        assert_eq!(get_u64(&memory.0, 8), Some(41));
+        assert!(gpu.pending_presenter_completions.is_empty());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn pending_source_does_not_block_other_resources_or_contexts() {
+        let mut gpu = GpuDevice::new();
+        pending_presenter(&mut gpu);
+        gpu.context_resources.insert(7, BTreeSet::from([11]));
+        gpu.context_resources.insert(8, BTreeSet::from([12]));
+
+        let mut unref = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut unref, 24, 12);
+        assert!(!gpu.control_command_blocked(&unref));
+        put_u32(&mut unref, 24, 11);
+        assert!(gpu.control_command_blocked(&unref));
+
+        let mut submit = request(CMD_SUBMIT_3D, 32);
+        put_u32(&mut submit, 16, 8);
+        assert!(!gpu.control_command_blocked(&submit));
+        put_u32(&mut submit, 16, 7);
+        assert!(gpu.control_command_blocked(&submit));
+        assert!(!gpu.control_command_blocked(&request(CMD_GET_DISPLAY_INFO, 24)));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn read_only_scanout_commands_can_share_a_pending_source() {
+        let mut gpu = GpuDevice::new();
+        pending_presenter(&mut gpu);
+        for (command, offset) in [
+            (CMD_RESOURCE_FLUSH, 40),
+            (CMD_SET_SCANOUT, 44),
+            (CMD_SET_SCANOUT_BLOB, 44),
+        ] {
+            let mut bytes = request(command, 96);
+            put_u32(&mut bytes, offset, 11);
+            assert!(
+                !gpu.control_command_blocked(&bytes),
+                "read-only {command:#x}"
+            );
+        }
+        let mut map = request(CMD_RESOURCE_MAP_BLOB, 40);
+        put_u32(&mut map, 24, 11);
+        assert!(gpu.control_command_blocked(&map));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn read_only_successor_can_bypass_a_read_held_on_another_fence() {
+        let mut gpu = GpuDevice::new();
+        pending_presenter(&mut gpu);
+        let mut held_read = request(CMD_RESOURCE_FLUSH, 48);
+        put_u32(&mut held_read, 4, FLAG_FENCE);
+        put_u32(&mut held_read, 40, 11);
+        let mut read = held_read.clone();
+        put_u32(&mut read, 4, 0);
+        let mut write = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut write, 24, 11);
+        gpu.blocked_control_chains.extend([
+            held_request(1, held_read),
+            held_request(2, read),
+            held_request(3, write),
+        ]);
+        assert_eq!(gpu.take_ready_control_chain().unwrap().head, 2);
+        assert!(gpu.take_ready_control_chain().is_none());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn last_reader_releases_cpu_mapping_and_resource_mutations() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let first = pending_presenter(&mut gpu);
+        let second = SourceReadCompletion::new(gpu.source_read_wakeup.clone());
+        let address = MEMORY_BASE + 0x8000;
+        let mapping = BlobMapping {
+            guest_address: address,
+            length: 4096,
+        };
+        memory.1.insert(address, (4096, 1));
+        gpu.pending_presenter_completions.get_mut(&11).unwrap()[0]
+            .read
+            .mapping = Some(mapping);
+        let header = ControlHeader {
+            flags: FLAG_FENCE | FLAG_INFO_RING_INDEX,
+            context_id: 8,
+            ring_index: 1,
+            fence_id: 42,
+        };
+        gpu.pending_presenter_completions
+            .get_mut(&11)
+            .unwrap()
+            .push(PendingPresenterCompletion {
+                header,
+                read: SourceRead {
+                    producer: 0,
+                    completion: second.clone(),
+                    resource_id: 11,
+                    generation: 8,
+                    started: Instant::now(),
+                    mapping: Some(mapping),
+                    _handle: None,
+                },
+                head: 4,
+                writable: vec![Descriptor {
+                    address: MEMORY_BASE + 0x100,
+                    length: 24,
+                    writable: true,
+                }],
+                response: response_header(RESP_OK_NODATA, Some(header)),
+                error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+            });
+        let mut unref = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut unref, 24, 11);
+        first.finish(true);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(gpu.pending_presenter_completions[&11].len(), 1);
+        assert_eq!(get_u32(&memory.0, 0), Some(RESP_OK_NODATA));
+        assert!(gpu.control_command_blocked(&unref));
+        assert!(gpu.presenter_write_blocked(address));
+        assert!(memory.write(address, &[1]).is_err());
+        second.finish(false);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(get_u32(&memory.0, 0x100), Some(RESP_ERR_UNSPEC));
+        assert!(!gpu.control_command_blocked(&unref));
+        assert!(!gpu.presenter_write_blocked(address));
+        memory.write(address, &[1]).unwrap();
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn pending_source_orders_only_its_fence_timeline() {
+        let mut gpu = GpuDevice::new();
+        pending_presenter(&mut gpu);
+        let mut query = request(CMD_GET_DISPLAY_INFO, 24);
+        put_u32(&mut query, 4, FLAG_FENCE | FLAG_INFO_RING_INDEX);
+        assert!(gpu.control_command_blocked(&query));
+        query[20] = 1;
+        assert!(!gpu.control_command_blocked(&query));
+        query[20] = 0;
+        put_u32(&mut query, 16, 7);
+        assert!(!gpu.control_command_blocked(&query));
+        put_u32(&mut query, 4, FLAG_FENCE);
+        assert!(gpu.control_command_blocked(&query));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn held_request(head: u16, request: Vec<u8>) -> BlockedControlChain {
+        BlockedControlChain {
+            chain: DescriptorChain {
+                head,
+                descriptors: vec![],
+            },
+            request,
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn held_submit_orders_later_mutation_of_another_attached_resource() {
+        let mut gpu = GpuDevice::new();
+        let completion = pending_presenter(&mut gpu);
+        gpu.context_resources.insert(7, BTreeSet::from([11, 12]));
+        let mut submit = request(CMD_SUBMIT_3D, 32);
+        put_u32(&mut submit, 16, 7);
+        let mut unref = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut unref, 24, 12);
+        gpu.blocked_control_chains.extend([
+            held_request(1, submit),
+            held_request(2, unref),
+            held_request(3, request(CMD_GET_DISPLAY_INFO, 24)),
+        ]);
+        assert_eq!(gpu.take_ready_control_chain().unwrap().head, 3);
+        assert!(gpu.take_ready_control_chain().is_none());
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut TestMemory::new())
+            .unwrap();
+        assert_eq!(gpu.take_ready_control_chain().unwrap().head, 1);
+        assert_eq!(gpu.take_ready_control_chain().unwrap().head, 2);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn retrying_oldest_chain_does_not_wait_for_its_own_successor() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        let mut query = request(CMD_GET_DISPLAY_INFO, 24);
+        put_u32(&mut query, 4, FLAG_FENCE);
+        let chain = DescriptorChain {
+            head: 1,
+            descriptors: vec![
+                Descriptor {
+                    address: MEMORY_BASE + 0x1000,
+                    length: 24,
+                    writable: false,
+                },
+                Descriptor {
+                    address: MEMORY_BASE + 0x2000,
+                    length: 512,
+                    writable: true,
+                },
+            ],
+        };
+        memory.write(MEMORY_BASE + 0x1000, &query).unwrap();
+        gpu.blocked_control_chains.push_back(BlockedControlChain {
+            chain,
+            request: query.clone(),
+        });
+        gpu.blocked_control_chains.push_back(held_request(2, query));
+        assert!(gpu.take_ready_control_chain().is_none());
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        let oldest = gpu.take_ready_control_chain().unwrap();
+        assert_eq!(oldest.head, 1);
+        assert!(matches!(
+            gpu.process_chain_ordered(CONTROL_QUEUE, &mut memory, &oldest, false)
+                .unwrap(),
+            ChainCompletion::Immediate(_)
+        ));
+        assert_eq!(gpu.take_ready_control_chain().unwrap().head, 2);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn existing_cpu_mapping_waits_until_actual_read_completion() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        let address = MEMORY_BASE + 0x8000;
+        memory.1.insert(address, (4096, 3));
+        memory.protect_external(address, 4096, 1).unwrap();
+        gpu.pending_presenter_completions
+            .get_mut(&11)
+            .unwrap()
+            .first_mut()
+            .unwrap()
+            .read
+            .mapping = Some(BlobMapping {
+            guest_address: address,
+            length: 4096,
+        });
+
+        assert!(gpu.presenter_write_blocked(address));
+        assert!(gpu.presenter_write_blocked(address + 4095));
+        assert!(!gpu.presenter_write_blocked(address + 4096));
+        assert!(memory.write(address, &[1]).is_err());
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(memory.write(address, &[1]).is_err());
+        completion.finish(false);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(!gpu.presenter_write_blocked(address));
+        memory.write(address, &[1]).unwrap();
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn cancellation_does_not_grant_cpu_reuse_before_callback() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        let address = MEMORY_BASE + 0x8000;
+        memory.1.insert(address, (4096, 1));
+        gpu.pending_presenter_completions
+            .get_mut(&11)
+            .unwrap()
+            .first_mut()
+            .unwrap()
+            .read
+            .mapping = Some(BlobMapping {
+            guest_address: address,
+            length: 4096,
+        });
+        gpu.cancel_presenter_response();
+        assert!(gpu.presenter_write_blocked(address));
+        assert!(memory.write(address, &[1]).is_err());
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(!gpu.presenter_write_blocked(address));
+        memory.write(address, &[1]).unwrap();
+        assert_eq!(get_u32(&memory.0, 0), Some(0));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn reset_callback_cannot_unprotect_a_reused_mapping() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        let address = MEMORY_BASE + 0x8000;
+        gpu.pending_presenter_completions
+            .get_mut(&11)
+            .unwrap()
+            .first_mut()
+            .unwrap()
+            .read
+            .mapping = Some(BlobMapping {
+            guest_address: address,
+            length: 4096,
+        });
+        gpu.reset(&mut memory).unwrap();
+        let mut unref = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut unref, 24, 11);
+        assert!(!gpu.control_command_blocked(&unref));
+        // Model a new generation mapping at the same address, protected by
+        // its own reader. The old callback must leave this permission alone.
+        memory.1.insert(address, (4096, 1));
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(memory.write(address, &[1]).is_err());
+        assert_eq!(get_u32(&memory.0, 0), Some(0));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn context_ownership_tracks_creation_detach_unref_and_destroy() {
+        let mut gpu = GpuDevice::new();
+        let mut bytes = request(CMD_RESOURCE_CREATE_BLOB, 96);
+        put_u32(&mut bytes, 24, 11);
+        gpu.track_context_resources(CMD_RESOURCE_CREATE_BLOB, 7, &bytes);
+        gpu.track_context_resources(CMD_CTX_ATTACH_RESOURCE, 8, &bytes);
+        assert!(gpu.context_resources[&7].contains(&11));
+        assert!(gpu.context_resources[&8].contains(&11));
+        gpu.track_context_resources(CMD_CTX_DETACH_RESOURCE, 7, &bytes);
+        assert!(!gpu.context_resources[&7].contains(&11));
+        assert!(gpu.context_resources[&8].contains(&11));
+        gpu.track_context_resources(CMD_RESOURCE_UNREF, 0, &bytes);
+        assert!(!gpu.context_resources[&8].contains(&11));
+        gpu.track_context_resources(CMD_CTX_DESTROY, 8, &bytes);
+        assert!(!gpu.context_resources.contains_key(&8));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn reset_cancels_guest_response_and_retains_source_until_callback() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        gpu.reset(&mut memory).unwrap();
+        assert!(gpu.pending_presenter_completions.is_empty());
+        assert_eq!(gpu.cancelled_source_reads.len(), 1);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert_eq!(gpu.cancelled_source_reads.len(), 1);
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.cancelled_source_reads.is_empty());
+        assert!(memory.0.iter().all(|byte| *byte == 0));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn source_timeout_keeps_backing_and_response_pending() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let completion = pending_presenter(&mut gpu);
+        gpu.pending_presenter_completions
+            .get_mut(&11)
+            .unwrap()
+            .first_mut()
+            .unwrap()
+            .read
+            .started = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.check_graphics_health().is_err());
+        assert!(!gpu.pending_presenter_completions.is_empty());
+        assert_eq!(completion.result(), None);
+        assert!(memory.0.iter().all(|byte| *byte == 0));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn cancelled_read_timeout_still_fails_health_without_releasing_backing() {
+        let mut gpu = GpuDevice::new();
+        let completion = pending_presenter(&mut gpu);
+        gpu.cancel_presenter_response();
+        gpu.cancelled_source_reads[0].started =
+            Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+        assert!(gpu.check_graphics_health().is_err());
+        assert_eq!(gpu.cancelled_source_reads.len(), 1);
+        assert_eq!(completion.result(), None);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn pending(context_id: u32, ring_index: u8, fence_id: u64) -> PendingRendererCompletion {
+        let header = ControlHeader {
+            flags: FLAG_FENCE | FLAG_INFO_RING_INDEX,
+            fence_id,
+            context_id,
+            ring_index,
+        };
+        PendingRendererCompletion {
+            fence_ready: false,
+            dependencies: CommandDependencies {
+                resources: BTreeSet::from([11]),
+                contexts: BTreeSet::from([context_id]),
+                timeline: fence_timeline(header),
+                read_only: false,
+            },
+            profile_started: None,
+            command: CMD_SUBMIT_3D,
+            header,
+            head: 0,
+            writable: vec![],
+            response: response_header(RESP_OK_NODATA, Some(header)),
+            error_response: response_header(RESP_ERR_UNSPEC, Some(header)),
+            retirement: FenceRetirement::new(
+                crate::virgl::RendererFence::test_context(
+                    context_id,
+                    u32::from(ring_index),
+                    fence_id,
+                ),
+                FenceRetirementPolicy::DeferredGuestResponse,
+            ),
+            presentation: None,
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn pending_responses_retire_in_submission_order_per_context_ring() {
+        let mut gpu = GpuDevice::new();
+        gpu.pending_renderer_completions.extend([
+            pending(7, 1, 90),
+            pending(7, 1, 10),
+            pending(7, 2, 80),
+            pending(8, 1, 20),
+        ]);
+        assert!(!gpu.response_has_predecessor(0));
+        assert!(gpu.response_has_predecessor(1));
+        assert!(!gpu.response_has_predecessor(2));
+        assert!(!gpu.response_has_predecessor(3));
+        gpu.pending_renderer_completions.pop_front();
+        assert!(!gpu.response_has_predecessor(0));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn shutdown_cancels_pending_responses_and_held_dispatch_without_guest_writes() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let source = pending_presenter(&mut gpu);
+        gpu.pending_renderer_completions
+            .extend([pending(7, 1, 90), pending(7, 2, 10)]);
+        gpu.blocked_control_chains.push_back(BlockedControlChain {
+            request: vec![],
+            chain: DescriptorChain {
+                head: 9,
+                descriptors: vec![],
+            },
+        });
+        gpu.queue_service_pending = [true; 2];
+        let before = memory.0.clone();
+        gpu.shutdown(&mut memory).unwrap();
+        assert!(gpu.has_pending_work()); // Cancelled GPU reads still own backing.
+        assert!(gpu.pending_renderer_completions.is_empty());
+        assert!(gpu.blocked_control_chains.is_empty());
+        assert!(gpu.pending_presenter_completions.is_empty());
+        assert_eq!(gpu.cancelled_source_reads.len(), 1);
+        assert_eq!(source.result(), None);
+        source.finish(false);
+        gpu.service_presenter_completion(&mut memory).unwrap();
+        assert!(gpu.cancelled_source_reads.is_empty());
+        assert!(!gpu.has_pending_work());
+        assert_eq!(memory.0, before);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn resource_and_scanout_commands_wait_for_pending_renderer_responses() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        gpu.pending_renderer_completions
+            .push_back(pending(7, 1, 90));
+        for command in [
+            CMD_CTX_DESTROY,
+            CMD_CTX_DETACH_RESOURCE,
+            CMD_RESOURCE_UNREF,
+            CMD_RESOURCE_DETACH_BACKING,
+            CMD_RESOURCE_UNMAP_BLOB,
+            CMD_RESOURCE_FLUSH,
+            CMD_SET_SCANOUT_BLOB,
+        ] {
+            let mut bytes = request(command, 96);
+            put_u32(&mut bytes, 16, 7);
+            let offset = match command {
+                CMD_RESOURCE_FLUSH => 40,
+                CMD_SET_SCANOUT_BLOB => 44,
+                _ => 24,
+            };
+            put_u32(&mut bytes, offset, 11);
+            memory.write(MEMORY_BASE, &bytes).unwrap();
+            let chain = DescriptorChain {
+                head: 1,
+                descriptors: vec![
+                    Descriptor {
+                        address: MEMORY_BASE,
+                        length: 96,
+                        writable: false,
+                    },
+                    Descriptor {
+                        address: MEMORY_BASE + 0x100,
+                        length: 24,
+                        writable: true,
+                    },
+                ],
+            };
+            assert!(
+                matches!(
+                    gpu.process_chain(CONTROL_QUEUE, &mut memory, &chain)
+                        .unwrap(),
+                    ChainCompletion::Blocked
+                ),
+                "command {command:#x}"
+            );
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn transfers_and_presentations_are_dependencies_even_for_following_submits() {
+        let mut gpu = GpuDevice::new();
+        let submit = request(CMD_SUBMIT_3D, 32);
+        gpu.pending_renderer_completions
+            .push_back(pending(7, 1, 90));
+        assert!(gpu.can_pipeline_request(&submit));
+        gpu.pending_renderer_completions[0].command = CMD_TRANSFER_TO_HOST_3D;
+        assert!(!gpu.can_pipeline_request(&submit));
+        gpu.pending_renderer_completions[0].command = CMD_RESOURCE_FLUSH;
+        assert!(!gpu.can_pipeline_request(&submit));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn pending_response_capacity_stops_consuming_control_descriptors() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        for fence in 0..MAX_QUEUE_CHAINS_PER_SERVICE {
+            gpu.pending_renderer_completions
+                .push_back(pending(7, 1, fence as u64));
+        }
+        gpu.blocked_control_chains.push_back(BlockedControlChain {
+            request: vec![],
+            chain: DescriptorChain {
+                head: 9,
+                descriptors: vec![],
+            },
+        });
+        gpu.service_queue(CONTROL_QUEUE, &mut memory).unwrap();
+        assert_eq!(
+            gpu.pending_renderer_completions.len(),
+            MAX_QUEUE_CHAINS_PER_SERVICE
+        );
+        assert_eq!(gpu.blocked_control_chains.front().unwrap().chain.head, 9);
+    }
+
+    const MEMORY_BASE: u64 = 0x1000;
+
+    struct TestMemory(Vec<u8>, BTreeMap<u64, (usize, u64)>);
+
+    impl TestMemory {
+        fn new() -> Self {
+            Self(vec![0; 0x10_000], BTreeMap::new())
+        }
+
+        fn range(&self, address: u64, length: usize) -> Result<std::ops::Range<usize>> {
+            let start: usize = address
+                .checked_sub(MEMORY_BASE)
+                .context("below memory")?
+                .try_into()?;
+            let end = start.checked_add(length).context("range overflow")?;
+            if end > self.0.len() {
+                bail!("outside memory");
+            }
+            Ok(start..end)
+        }
+    }
+
+    impl GuestAddressSpace for TestMemory {
+        fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()> {
+            bytes.copy_from_slice(&self.0[self.range(address, bytes.len())?]);
+            Ok(())
+        }
+
+        fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+            if self.1.iter().any(|(&base, &(length, flags))| {
+                address >= base && address - base < length as u64 && flags & 2 == 0
+            }) {
+                bail!("external mapping is read-only");
+            }
+            let range = self.range(address, bytes.len())?;
+            self.0[range].copy_from_slice(bytes);
+            Ok(())
+        }
+
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        fn protect_external(&mut self, address: u64, length: usize, flags: u64) -> Result<()> {
+            let mapping = self
+                .1
+                .get_mut(&address)
+                .context("unmapped external address")?;
+            if mapping.0 != length {
+                bail!("mapping length changed");
+            }
+            mapping.1 = flags;
+            Ok(())
+        }
+    }
+
+    fn request(command: u32, bytes: usize) -> Vec<u8> {
+        let mut request = vec![0; bytes];
+        request[0..4].copy_from_slice(&command.to_le_bytes());
+        request
+    }
+
+    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    #[test]
+    fn exposes_one_scanout_and_no_accelerated_capsets() {
+        let gpu = GpuDevice::new();
+        assert_eq!(gpu.read(0x108, 4).unwrap(), 1);
+        assert_eq!(gpu.read(0x10c, 4).unwrap(), 0);
+        let (_, header) = parse_header(&request(CMD_GET_DISPLAY_INFO, 24)).unwrap();
+        let response = gpu.display_info_response(header);
+        assert_eq!(get_u32(&response, 0), Some(RESP_OK_DISPLAY_INFO));
+        assert_eq!(get_u32(&response, 32), Some(DISPLAY_WIDTH));
+        assert_eq!(get_u32(&response, 36), Some(DISPLAY_HEIGHT));
+        assert_eq!(get_u32(&response, 40), Some(1));
+    }
+
+    #[test]
+    fn preserves_fence_identity_in_responses() {
+        let mut request = request(CMD_GET_DISPLAY_INFO, 24);
+        request[4..8].copy_from_slice(&FLAG_FENCE.to_le_bytes());
+        request[8..16].copy_from_slice(&42_u64.to_le_bytes());
+        let (_, header) = parse_header(&request).unwrap();
+        let response = GpuDevice::new().display_info_response(header);
+        assert_eq!(get_u32(&response, 4), Some(FLAG_FENCE));
+        assert_eq!(get_u64(&response, 8), Some(42));
+    }
+
+    #[test]
+    fn reports_the_requested_initial_guest_display_mode() {
+        let mut gpu = GpuDevice::new();
+        gpu.set_initial_display_mode(2560, 1440);
+        let (_, header) = parse_header(&request(CMD_GET_DISPLAY_INFO, 24)).unwrap();
+        let response = gpu.display_info_response(header);
+        assert_eq!(get_u32(&response, 32), Some(2560));
+        assert_eq!(get_u32(&response, 36), Some(1440));
+    }
+
+    #[test]
+    fn runtime_display_mode_sets_display_event_and_config_interrupt() {
+        let mut gpu = GpuDevice::new();
+        gpu.set_runtime_display_mode(1920, 1080).unwrap();
+        let (_, header) = parse_header(&request(CMD_GET_DISPLAY_INFO, 24)).unwrap();
+        let response = gpu.display_info_response(header);
+        assert_eq!(get_u32(&response, 32), Some(1920));
+        assert_eq!(get_u32(&response, 36), Some(1080));
+        assert_eq!(gpu.read(0x100, 4).unwrap(), u64::from(EVENT_DISPLAY));
+        assert!(gpu.interrupt_asserted());
+        gpu.write_config(4, 4, u64::from(EVENT_DISPLAY)).unwrap();
+        assert_eq!(gpu.read(0x100, 4).unwrap(), 0);
+    }
+
+    #[test]
+    fn cursor_queue_accepts_request_only_descriptor_chains() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let mut move_cursor = request(CMD_MOVE_CURSOR, 40);
+        move_cursor[28..32].copy_from_slice(&11_u32.to_le_bytes());
+        move_cursor[32..36].copy_from_slice(&22_u32.to_le_bytes());
+        memory.write(MEMORY_BASE, &move_cursor).unwrap();
+        let chain = DescriptorChain {
+            head: 0,
+            descriptors: vec![Descriptor {
+                address: MEMORY_BASE,
+                length: u32::try_from(move_cursor.len()).unwrap(),
+                writable: false,
+            }],
+        };
+
+        assert!(matches!(
+            gpu.process_chain(CURSOR_QUEUE, &mut memory, &chain)
+                .unwrap(),
+            ChainCompletion::Immediate(0)
+        ));
+        assert_eq!(gpu.cursor.x, 11);
+        assert_eq!(gpu.cursor.y, 22);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn accepts_context_specific_fence_headers() {
+        let mut request = request(CMD_SUBMIT_3D, 24);
+        request[4..8].copy_from_slice(&(FLAG_FENCE | FLAG_INFO_RING_INDEX).to_le_bytes());
+        request[8..16].copy_from_slice(&42_u64.to_le_bytes());
+        request[16..20].copy_from_slice(&7_u32.to_le_bytes());
+        request[20] = 3;
+        let (_, header) = parse_header(&request).unwrap();
+        assert_eq!(header.flags, FLAG_FENCE | FLAG_INFO_RING_INDEX);
+        assert_eq!(header.fence_id, 42);
+        assert_eq!(header.context_id, 7);
+        assert_eq!(header.ring_index, 3);
+
+        request[4..8].copy_from_slice(&FLAG_INFO_RING_INDEX.to_le_bytes());
+        assert!(parse_header(&request).is_err());
+    }
+
+    #[test]
+    fn serializes_venus_capset_metadata_and_bytes() {
+        let (_, header) = parse_header(&request(CMD_GET_CAPSET, 32)).unwrap();
+        let info = capset_info_response(header, CAPSET_VENUS, 7, 3);
+        assert_eq!(info.len(), 40);
+        assert_eq!(get_u32(&info, 0), Some(RESP_OK_CAPSET_INFO));
+        assert_eq!(get_u32(&info, 24), Some(CAPSET_VENUS));
+        assert_eq!(get_u32(&info, 28), Some(7));
+        assert_eq!(get_u32(&info, 32), Some(3));
+
+        let capset = capset_response(header, &[0xaa, 0xbb, 0xcc]);
+        assert_eq!(get_u32(&capset, 0), Some(RESP_OK_CAPSET));
+        assert_eq!(&capset[24..], &[0xaa, 0xbb, 0xcc]);
+    }
+
+    #[test]
+    fn transfers_backing_into_a_scanned_out_resource() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+
+        let mut create = request(CMD_RESOURCE_CREATE_2D, 40);
+        create[24..28].copy_from_slice(&1_u32.to_le_bytes());
+        create[28..32].copy_from_slice(&1_u32.to_le_bytes());
+        create[32..36].copy_from_slice(&2_u32.to_le_bytes());
+        create[36..40].copy_from_slice(&2_u32.to_le_bytes());
+        assert_eq!(
+            gpu.control_command(CMD_RESOURCE_CREATE_2D, &mut memory, &create)
+                .header(),
+            RESP_OK_NODATA
+        );
+
+        memory.write(0x2000, &[1; 16]).unwrap();
+        let mut attach = request(CMD_RESOURCE_ATTACH_BACKING, 48);
+        attach[24..28].copy_from_slice(&1_u32.to_le_bytes());
+        attach[28..32].copy_from_slice(&1_u32.to_le_bytes());
+        attach[32..40].copy_from_slice(&0x2000_u64.to_le_bytes());
+        attach[40..44].copy_from_slice(&16_u32.to_le_bytes());
+        assert_eq!(
+            gpu.control_command(CMD_RESOURCE_ATTACH_BACKING, &mut memory, &attach)
+                .header(),
+            RESP_OK_NODATA
+        );
+
+        let mut transfer = request(CMD_TRANSFER_TO_HOST_2D, 56);
+        transfer[32..36].copy_from_slice(&2_u32.to_le_bytes());
+        transfer[36..40].copy_from_slice(&2_u32.to_le_bytes());
+        transfer[48..52].copy_from_slice(&1_u32.to_le_bytes());
+        assert_eq!(
+            gpu.control_command(CMD_TRANSFER_TO_HOST_2D, &mut memory, &transfer)
+                .header(),
+            RESP_OK_NODATA
+        );
+        assert_eq!(gpu.resources[&1].pixels, vec![1; 16]);
+    }
+
+    #[test]
+    fn rejects_short_backing_without_reading_guest_memory() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let mut create = request(CMD_RESOURCE_CREATE_2D, 40);
+        create[24..28].copy_from_slice(&1_u32.to_le_bytes());
+        create[28..32].copy_from_slice(&1_u32.to_le_bytes());
+        create[32..36].copy_from_slice(&64_u32.to_le_bytes());
+        create[36..40].copy_from_slice(&64_u32.to_le_bytes());
+        assert_eq!(
+            gpu.control_command(CMD_RESOURCE_CREATE_2D, &mut memory, &create)
+                .header(),
+            RESP_OK_NODATA
+        );
+        let mut attach = request(CMD_RESOURCE_ATTACH_BACKING, 48);
+        attach[24..28].copy_from_slice(&1_u32.to_le_bytes());
+        attach[28..32].copy_from_slice(&1_u32.to_le_bytes());
+        attach[32..40].copy_from_slice(&0x2000_u64.to_le_bytes());
+        attach[40..44].copy_from_slice(&4_u32.to_le_bytes());
+        assert_eq!(
+            gpu.control_command(CMD_RESOURCE_ATTACH_BACKING, &mut memory, &attach)
+                .header(),
+            RESP_ERR_INVALID_PARAMETER
+        );
+    }
+
+    #[test]
+    fn blob_scanout_preserves_odd_width_pitch_and_offset() {
+        assert_eq!(blob_scanout_byte_len(101, 19, 416, 16, 7920), Some(7904));
+        assert_eq!(
+            blob_scanout_byte_len(1280, 720, 5120, 0, 3_686_400),
+            Some(3_686_400)
+        );
+    }
+
+    #[test]
+    fn blob_scanout_requires_final_row_padding_inside_backing() {
+        // A last-pixel-only check would accept 7908 bytes. The Metal texture
+        // covers the complete 7920-byte pitch/offset footprint instead.
+        assert_eq!(blob_scanout_byte_len(101, 19, 416, 16, 7908), None);
+        assert_eq!(blob_scanout_byte_len(101, 19, 416, 16, 7919), None);
+        assert_eq!(blob_scanout_byte_len(101, 19, 416, 16, 7920), Some(7904));
+    }
+
+    #[test]
+    fn blob_scanout_rejects_empty_and_short_rows() {
+        for (width, height, stride) in [(0, 19, 416), (101, 0, 416), (101, 19, 403), (101, 19, 0)] {
+            assert_eq!(
+                blob_scanout_byte_len(width, height, stride, 0, u64::MAX),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn blob_scanout_checks_size_arithmetic_before_wrapping_texture() {
+        assert_eq!(
+            blob_scanout_byte_len(u32::MAX, 1, u32::MAX, 0, u64::MAX),
+            None
+        );
+        assert_eq!(blob_scanout_byte_len(16, 16, 64, u32::MAX, 1024), None);
+    }
+
+    impl CommandResponse {
+        fn header(self) -> u32 {
+            match self {
+                Self::Header(header) => header,
+                Self::DisplayInfo | Self::CapsetInfo { .. } | Self::Capset(_) => {
+                    panic!("expected header response")
+                }
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                Self::MapInfo(_) => panic!("expected header response"),
+            }
+        }
+    }
+}

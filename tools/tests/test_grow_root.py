@@ -1,4 +1,4 @@
-"""asterion-grow-root grows the guest's ext4 root only when its disk grew."""
+"""limen-grow-root grows the guest's ext4 root only when its disk grew."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "guest/runtime/asterion-grow-root"
+SCRIPT = ROOT / "guest/runtime/limen-grow-root"
 MKE2FS = shutil.which("mke2fs") or "/opt/homebrew/opt/e2fsprogs/sbin/mke2fs"
 
 
@@ -38,14 +38,14 @@ class GrowRootTests(unittest.TestCase):
     def test_reports_the_grow_it_would_make(self):
         self.sectors(256)
         self.assertEqual(run("--dry-run", str(self.image), str(self.size), "/"),
-                         (0, f"ASTERION_ROOT_SIZE:grown:{64 << 20}->{256 << 20}"))
+                         (0, f"LIMEN_ROOT_SIZE:grown:{64 << 20}->{256 << 20}"))
 
     def test_never_shrinks_or_regrows(self):
         for mib in (64, 32):
             with self.subTest(mib=mib):
                 self.sectors(mib)
                 self.assertEqual(run(str(self.image), str(self.size), "/"),
-                                 (0, f"ASTERION_ROOT_SIZE:unchanged:{64 << 20}"))
+                                 (0, f"LIMEN_ROOT_SIZE:unchanged:{64 << 20}"))
 
     def test_a_disk_without_ext4_fails_without_growing(self):
         self.sectors(256)
@@ -53,7 +53,7 @@ class GrowRootTests(unittest.TestCase):
         other.write_bytes(bytes(4096))
         status, out = run(str(other), str(self.size), "/")
         self.assertEqual(status, 1)
-        self.assertTrue(out.startswith("ASTERION_ROOT_SIZE:grow-failed:"), out)
+        self.assertTrue(out.startswith("LIMEN_ROOT_SIZE:grow-failed:"), out)
 
 
 if __name__ == "__main__":

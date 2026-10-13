@@ -50,7 +50,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         if (host_test) {
             ++host_mouse_moves;
             if (host_mouse_moves == 1)
-                printf("ASTERION_WINDOW_MOUSE:move x=%d y=%d\n", (short)LOWORD(lparam), (short)HIWORD(lparam));
+                printf("LIMEN_WINDOW_MOUSE:move x=%d y=%d\n", (short)LOWORD(lparam), (short)HIWORD(lparam));
         }
         return 0;
     case WM_LBUTTONDOWN:
@@ -60,7 +60,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
                 ++host_mouse_down;
             else
                 ++host_mouse_up;
-            printf("ASTERION_WINDOW_MOUSE:button=%s x=%d y=%d\n",
+            printf("LIMEN_WINDOW_MOUSE:button=%s x=%d y=%d\n",
                    message == WM_LBUTTONDOWN ? "down" : "up",
                    (short)LOWORD(lparam), (short)HIWORD(lparam));
         }
@@ -69,7 +69,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         running = 0;
         return 0;
     case WM_KEYDOWN:
-        printf("ASTERION_WINDOW_KEY:message=WM_KEYDOWN key=%u scan=%u repeat=%u ctrl=%d alt=%d shift=%d keys_before=%u\n",
+        printf("LIMEN_WINDOW_KEY:message=WM_KEYDOWN key=%u scan=%u repeat=%u ctrl=%d alt=%d shift=%d keys_before=%u\n",
                (unsigned)wparam, (unsigned)((lparam >> 16) & 255), (unsigned)(lparam & 65535),
                GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_MENU) < 0, GetKeyState(VK_SHIFT) < 0, keys);
         if (wparam == VK_ESCAPE)
@@ -85,11 +85,11 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         return 0;
     case WM_SYSKEYDOWN:
     case WM_SYSKEYUP:
-        printf("ASTERION_WINDOW_KEY:message=WM_SYSKEY%s key=%u alt=%d\n",
+        printf("LIMEN_WINDOW_KEY:message=WM_SYSKEY%s key=%u alt=%d\n",
                message == WM_SYSKEYDOWN ? "DOWN" : "UP", (unsigned)wparam, GetKeyState(VK_MENU) < 0);
         return DefWindowProcA(window, message, wparam, lparam);
     case WM_KEYUP:
-        printf("ASTERION_WINDOW_KEY:message=WM_KEYUP key=%u keys=%u\n", (unsigned)wparam, keys);
+        printf("LIMEN_WINDOW_KEY:message=WM_KEYUP key=%u keys=%u\n", (unsigned)wparam, keys);
         return 0;
     case WM_SIZE:
         if (LOWORD(lparam) && HIWORD(lparam)) {
@@ -118,7 +118,7 @@ static int check(const char *call, HRESULT result)
 {
     if (SUCCEEDED(result))
         return 1;
-    fprintf(stderr, "ASTERION_WINDOW_FAILED:%s:0x%08lx\n", call, (unsigned long)result);
+    fprintf(stderr, "LIMEN_WINDOW_FAILED:%s:0x%08lx\n", call, (unsigned long)result);
     return 0;
 }
 
@@ -149,9 +149,9 @@ int main(int argc, char **argv)
     unsigned start_resizes;
     LARGE_INTEGER frequency = {0};
     setvbuf(stdout, NULL, _IONBF, 0);
-    printf("ASTERION_WINDOW_PROCESS:bits=%u host_test=%d\n", (unsigned)(sizeof(void *) * 8), host_test);
+    printf("LIMEN_WINDOW_PROCESS:bits=%u host_test=%d\n", (unsigned)(sizeof(void *) * 8), host_test);
     if (benchmark && (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)) {
-        fputs("ASTERION_WINDOW_FAILED:QueryPerformanceFrequency\n", stderr);
+        fputs("LIMEN_WINDOW_FAILED:QueryPerformanceFrequency\n", stderr);
         return 1;
     }
     cls.lpfnWndProc = window_proc;
@@ -176,7 +176,7 @@ int main(int argc, char **argv)
     desc.OutputWindow = window;
     desc.Windowed = TRUE;
     desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-    puts("ASTERION_WINDOW_CREATE_DEVICE_BEGIN");
+    puts("LIMEN_WINDOW_CREATE_DEVICE_BEGIN");
     fflush(stdout);
     if (!check("D3D11CreateDeviceAndSwapChain", D3D11CreateDeviceAndSwapChain(
         NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
@@ -246,7 +246,7 @@ int main(int argc, char **argv)
                     pixel[1] != (uint8_t)(color[1] * 255.0f) ||
                     pixel[2] != (uint8_t)(color[2] * 255.0f) || pixel[3] != 255) {
                     fprintf(stderr,
-                        "ASTERION_WINDOW_FAILED:readback:frame=%u rgba=%u,%u,%u,%u\n",
+                        "LIMEN_WINDOW_FAILED:readback:frame=%u rgba=%u,%u,%u,%u\n",
                         frames, pixel[0], pixel[1], pixel[2], pixel[3]);
                     ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)staging, 0);
                     goto out;
@@ -263,7 +263,7 @@ int main(int argc, char **argv)
                 query_result = ID3D11DeviceContext_GetData(context,
                     (ID3D11Asynchronous *)completion, NULL, 0, 0);
                 if (GetTickCount() - wait_start > 5000) {
-                    fputs("ASTERION_WINDOW_FAILED:query-timeout\n", stderr);
+                    fputs("LIMEN_WINDOW_FAILED:query-timeout\n", stderr);
                     goto out;
                 }
                 if (query_result == S_FALSE) Sleep(1);
@@ -277,7 +277,7 @@ int main(int argc, char **argv)
         if (!check("Present", IDXGISwapChain_Present(swapchain, 1, 0)))
             goto out;
         if (host_test && logged_keys != color_keys) {
-            printf("ASTERION_WINDOW_PRESENT:frame=%u keys=%u rgba=%.0f,%.0f,%.0f,%.0f\n",
+            printf("LIMEN_WINDOW_PRESENT:frame=%u keys=%u rgba=%.0f,%.0f,%.0f,%.0f\n",
                    frames, color_keys, color[0] * 255, color[1] * 255, color[2] * 255, color[3] * 255);
             logged_keys = color_keys;
         }
@@ -306,7 +306,7 @@ int main(int argc, char **argv)
             Sleep(10);
     }
     if (automatic && (frames != 180 || keys <= start_keys || resizes <= start_resizes)) {
-        fprintf(stderr, "ASTERION_WINDOW_FAILED:events:frames=%u keys=%u resizes=%u\n", frames, keys, resizes);
+        fprintf(stderr, "LIMEN_WINDOW_FAILED:events:frames=%u keys=%u resizes=%u\n", frames, keys, resizes);
         goto out;
     }
     if (host_test && (frames < 180 || keys <= start_keys || !host_mouse_moves ||
@@ -314,27 +314,27 @@ int main(int argc, char **argv)
                       !host_size2_width || !host_size2_height ||
                       (host_size1_width == host_size2_width && host_size1_height == host_size2_height))) {
         fprintf(stderr,
-                "ASTERION_WINDOW_FAILED:host-events:frames=%u keys=%u resizes=%u host_resizes=%u size1=%ux%u size2=%ux%u\n",
+                "LIMEN_WINDOW_FAILED:host-events:frames=%u keys=%u resizes=%u host_resizes=%u size1=%ux%u size2=%ux%u\n",
                 frames, keys, resizes, host_resize_events, host_size1_width, host_size1_height,
                 host_size2_width, host_size2_height);
         goto out;
     }
     if (benchmark) {
         unsigned frame;
-        printf("ASTERION_WINDOW_BENCHMARK_BEGIN frames=%u width=%u height=%u feature=0x%04x\n",
+        printf("LIMEN_WINDOW_BENCHMARK_BEGIN frames=%u width=%u height=%u feature=0x%04x\n",
                frames, width, height, (unsigned)feature);
         for (frame = 0; frame < frames; ++frame)
-            printf("ASTERION_FRAME index=%u frame_ns=%" PRIu64
+            printf("LIMEN_FRAME index=%u frame_ns=%" PRIu64
                    " render_ns=%" PRIu64 " present_ns=%" PRIu64 "\n",
                    frame, frame_times_ns[frame], render_times_ns[frame],
                    present_times_ns[frame]);
-        printf("ASTERION_WINDOW_BENCHMARK_OK:frames=%u feature=0x%04x\n",
+        printf("LIMEN_WINDOW_BENCHMARK_OK:frames=%u feature=0x%04x\n",
                frames, (unsigned)feature);
     } else {
-        printf("ASTERION_WINDOW_OK:frames=%u keys=%u resizes=%u feature=0x%04x\n",
+        printf("LIMEN_WINDOW_OK:frames=%u keys=%u resizes=%u feature=0x%04x\n",
                frames, keys, resizes, (unsigned)feature);
         if (host_test)
-            printf("ASTERION_WINDOW_HOST_INPUT_OK:frames=%u keys=%u host_resizes=%u size1=%ux%u size2=%ux%u mouse_moves=%u mouse_down=%u mouse_up=%u\n",
+            printf("LIMEN_WINDOW_HOST_INPUT_OK:frames=%u keys=%u host_resizes=%u size1=%ux%u size2=%ux%u mouse_moves=%u mouse_down=%u mouse_up=%u\n",
                    frames, keys, host_resize_events, host_size1_width, host_size1_height,
                    host_size2_width, host_size2_height, host_mouse_moves, host_mouse_down, host_mouse_up);
     }

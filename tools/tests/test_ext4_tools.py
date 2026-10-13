@@ -88,7 +88,7 @@ class Ext4ToolsResolverTests(unittest.TestCase):
             mock.patch.object(
                 ext4_tools,
                 "DEFAULT_RUNTIME_ROOT",
-                Path("/definitely/not/an/asterion/runtime"),
+                Path("/definitely/not/an/limen/runtime"),
             ),
             mock.patch.object(ext4_image, "e2fsck_path", side_effect=ext4_tools.Ext4ToolsError("missing")),
         ):

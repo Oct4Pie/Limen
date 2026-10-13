@@ -61,7 +61,7 @@ static unsigned char *read_file(const char *path, size_t *size_out) {
 
 int main(int argc, char **argv) {
     const char *shader_path = argc > 1 ? argv[1] :
-        "/usr/local/share/asterion/venus-smoke.spv";
+        "/usr/local/share/limen/venus-smoke.spv";
     void *loader = NULL;
     PFN_vkGetInstanceProcAddr get_instance = NULL;
     PFN_vkGetDeviceProcAddr get_device = NULL;
@@ -146,9 +146,9 @@ int main(int argc, char **argv) {
 
     VkApplicationInfo app_info = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "asterion-venus-smoke",
+        .pApplicationName = "limen-venus-smoke",
         .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
-        .pEngineName = "asterion",
+        .pEngineName = "limen",
         .engineVersion = VK_MAKE_VERSION(1, 0, 0),
         .apiVersion = VK_API_VERSION_1_1,
     };
@@ -421,7 +421,7 @@ int main(int argc, char **argv) {
             hash *= UINT64_C(1099511628211);
         }
     }
-    printf("ASTERION_VENUS_PIXELS_OK:fnv64=%016" PRIx64 "\n", hash);
+    printf("LIMEN_VENUS_PIXELS_OK:fnv64=%016" PRIx64 "\n", hash);
     status = 0;
 
 fail:

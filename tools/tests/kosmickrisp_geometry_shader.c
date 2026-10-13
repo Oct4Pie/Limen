@@ -103,7 +103,7 @@ main(int argc, char **argv)
         return 2;
     }
     const VkDeviceSize readback_bytes = (VkDeviceSize)IMAGE_BYTES * layers;
-    const char *rounds_env = getenv("ASTERION_GEOMETRY_REUSE_ROUNDS");
+    const char *rounds_env = getenv("LIMEN_GEOMETRY_REUSE_ROUNDS");
     uint32_t rounds = rounds_env ? (uint32_t)strtoul(rounds_env, NULL, 0) : 1;
     if (!rounds || rounds > 64) {
         fprintf(stderr, "reuse rounds must be between one and 64\n");
@@ -139,7 +139,7 @@ main(int argc, char **argv)
 
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "asterion-kosmickrisp-gs",
+        .pApplicationName = "limen-kosmickrisp-gs",
         .apiVersion = VK_API_VERSION_1_2,
     };
     VkInstanceCreateInfo ici = {

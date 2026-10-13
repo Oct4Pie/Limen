@@ -30,7 +30,7 @@ except ImportError:  # direct execution from tools/
 EXPECTED_MEMBERS = (
     "manifest.json",
     "kernel/Image",
-    "initrd/initramfs-asterion",
+    "initrd/initramfs-limen",
     "guest-seed/runtime-root.ext4.tar.zst",
 )
 PAYLOAD_MEMBERS = EXPECTED_MEMBERS[1:]
@@ -184,7 +184,7 @@ def _validate_manifest(manifest: dict, version: str | None = None) -> dict[str, 
         raise GateError("runtime manifest must contain exactly kernel/initrd/guest_seed records")
     expected_paths = {
         "kernel": "kernel/Image",
-        "initrd": "initrd/initramfs-asterion",
+        "initrd": "initrd/initramfs-limen",
         "guest_seed": "guest-seed/runtime-root.ext4.tar.zst",
     }
     for key, expected_path in expected_paths.items():
@@ -235,7 +235,7 @@ def inspect_package(
     files = _validate_manifest(manifest, version)
     for key, name in (
         ("kernel", "kernel/Image"),
-        ("initrd", "initrd/initramfs-asterion"),
+        ("initrd", "initrd/initramfs-limen"),
         ("guest_seed", "guest-seed/runtime-root.ext4.tar.zst"),
     ):
         size, digest, _ = seen[name]
@@ -338,7 +338,7 @@ def validate_stage(stage: Path) -> str:
     file_records = _validate_manifest(manifest)
     for key, relative in (
         ("kernel", "kernel/Image"),
-        ("initrd", "initrd/initramfs-asterion"),
+        ("initrd", "initrd/initramfs-limen"),
         ("guest_seed", "guest-seed/runtime-root.ext4.tar.zst"),
     ):
         path = _stage_member(stage, relative)
@@ -357,7 +357,7 @@ def pack_stage(stage: Path, output: Path) -> dict:
     if not zstd:
         raise GateError("zstd is required")
 
-    tar_fd, tar_name = tempfile.mkstemp(prefix=".asterion-runtime-", suffix=".tar",
+    tar_fd, tar_name = tempfile.mkstemp(prefix=".limen-runtime-", suffix=".tar",
                                         dir=output.parent)
     os.close(tar_fd)
     zst_name = tar_name + ".zst"
@@ -471,7 +471,7 @@ def inspect_bundle(app: Path) -> dict:
                 raise GateError(f"Linux runtime directory embedded in host app: {rel}")
             if rel.endswith(".ext4") or (rel.endswith(".tar.zst") and rel != "Contents/Resources/runtime-package.tar.zst"):
                 raise GateError(f"Linux runtime payload embedded in host app: {rel}")
-            if path.name in {"Image", "initramfs-asterion"}:
+            if path.name in {"Image", "initramfs-limen"}:
                 raise GateError(f"Linux boot payload embedded in host app: {rel}")
 
             arch = _macho_arch(path)

@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
 
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "asterion-geometry-no-fragment-color-regression",
+        .pApplicationName = "limen-geometry-no-fragment-color-regression",
         .apiVersion = VK_API_VERSION_1_2,
     };
     VkInstanceCreateInfo instance_info = {

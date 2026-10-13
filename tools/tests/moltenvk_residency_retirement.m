@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
 
         VkApplicationInfo application = {
             .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-            .pApplicationName = "asterion-moltenvk-residency-retirement",
+            .pApplicationName = "limen-moltenvk-residency-retirement",
             .apiVersion = VK_API_VERSION_1_3,
         };
         VkInstanceCreateInfo instance_info = {

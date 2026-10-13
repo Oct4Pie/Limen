@@ -5,10 +5,10 @@
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-runtime_dir=${ASTERION_KOSMICKRISP_RUNTIME_DIR:-"$project_dir/build/runtime/kosmickrisp"}
+runtime_dir=${LIMEN_KOSMICKRISP_RUNTIME_DIR:-"$project_dir/build/runtime/kosmickrisp"}
 driver="$runtime_dir/lib/libvulkan_kosmickrisp.dylib"
 spirv_tools="$runtime_dir/lib/libSPIRV-Tools.dylib"
-build_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
+build_dir="$project_dir/build/upstream/virglrenderer/build-limen"
 lib_dir="$build_dir/src"
 server="$build_dir/server/virgl_render_server"
 
@@ -19,16 +19,16 @@ test -x "$server" || { printf '%s\n' 'missing pinned VirGL render server' >&2; e
 
 cd "$project_dir"
 scripts/run-kosmickrisp-host-smoke
-ASTERION_VIRGL_LIB_DIR="$lib_dir" \
-    cargo build -p asterion-vmm --features venus
+LIMEN_VIRGL_LIB_DIR="$lib_dir" \
+    cargo build -p limen-vmm --features venus
 
 VIRGL_VULKAN_LIBRARY="$driver" \
 RENDER_SERVER_EXEC_PATH="$server" \
 DYLD_LIBRARY_PATH="$project_dir/build/runtime/angle/lib:$project_dir/build/runtime/epoxy-angle/lib:$runtime_dir/lib:$lib_dir:$project_dir/build/runtime/dxmt/lib:/opt/homebrew/lib" \
-    target/debug/asterion-vmm venus-host-smoke
+    target/debug/limen-vmm venus-host-smoke
 
-target/release/asterion host audit \
-    target/release/asterion-vmm \
+target/release/limen host audit \
+    target/release/limen-vmm \
     "$lib_dir/libvirglrenderer.1.dylib" \
     "$server" \
     "$driver" \

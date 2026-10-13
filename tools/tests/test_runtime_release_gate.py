@@ -45,9 +45,9 @@ def manifest(version: str, payloads: dict[str, bytes]) -> dict:
                 "sha256": digest(payloads["kernel/Image"]),
             },
             "initrd": {
-                "path": "initrd/initramfs-asterion",
-                "size": len(payloads["initrd/initramfs-asterion"]),
-                "sha256": digest(payloads["initrd/initramfs-asterion"]),
+                "path": "initrd/initramfs-limen",
+                "size": len(payloads["initrd/initramfs-limen"]),
+                "sha256": digest(payloads["initrd/initramfs-limen"]),
             },
             "guest_seed": {
                 "path": "guest-seed/runtime-root.ext4.tar.zst",
@@ -61,12 +61,12 @@ def manifest(version: str, payloads: dict[str, bytes]) -> dict:
 @unittest.skipUnless(shutil.which("zstd"), "zstd is required")
 class GateFixture(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="asterion-release-gate-")
+        self.temp = tempfile.TemporaryDirectory(prefix="limen-release-gate-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.payloads = {
             "kernel/Image": b"kernel\n",
-            "initrd/initramfs-asterion": b"initrd\n",
+            "initrd/initramfs-limen": b"initrd\n",
             "guest-seed/runtime-root.ext4.tar.zst": b"seed-archive\n",
         }
 
@@ -108,7 +108,7 @@ class GateFixture(unittest.TestCase):
         return [
             ("manifest.json", json.dumps(m, sort_keys=True).encode(), "file"),
             ("kernel/Image", self.payloads["kernel/Image"], "file"),
-            ("initrd/initramfs-asterion", self.payloads["initrd/initramfs-asterion"], "file"),
+            ("initrd/initramfs-limen", self.payloads["initrd/initramfs-limen"], "file"),
             ("guest-seed/runtime-root.ext4.tar.zst",
              self.payloads["guest-seed/runtime-root.ext4.tar.zst"], "file"),
         ]
@@ -363,7 +363,7 @@ class SeedCacheTests(GateFixture):
 
 class BundleTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="asterion-bundle-gate-")
+        self.temp = tempfile.TemporaryDirectory(prefix="limen-bundle-gate-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.app = self.root / "Limen.app"
@@ -433,7 +433,7 @@ class BundleTests(unittest.TestCase):
             gate.inspect_bundle(self.app)
 
     def test_bundle_rejects_initrd_payload(self):
-        path = self.app / "Contents/Resources/initramfs-asterion"
+        path = self.app / "Contents/Resources/initramfs-limen"
         path.write_bytes(b"x")
         with self.assertRaises(gate.GateError):
             gate.inspect_bundle(self.app)
@@ -496,7 +496,7 @@ class BundleTests(unittest.TestCase):
 
 class StorageTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="asterion-storage-gate-")
+        self.temp = tempfile.TemporaryDirectory(prefix="limen-storage-gate-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 

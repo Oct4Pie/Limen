@@ -1,35 +1,35 @@
 #!/bin/sh
-# Source this after setting ASTERION_GRAPHICS_PROFILE. It makes a graphics
+# Source this after setting LIMEN_GRAPHICS_PROFILE. It makes a graphics
 # choice explicit; it never substitutes another renderer when a requested
 # lane is unavailable.
 
-: "${ASTERION_GRAPHICS_PROFILE:=dxvk-moltenvk}"
-: "${ASTERION_VULKAN_LANE:=moltenvk}"
-: "${ASTERION_VULKAN_LANE_QUALIFIED:=0}"
+: "${LIMEN_GRAPHICS_PROFILE:=dxvk-moltenvk}"
+: "${LIMEN_VULKAN_LANE:=moltenvk}"
+: "${LIMEN_VULKAN_LANE_QUALIFIED:=0}"
 
 # A game inherits the desktop's process environment. Remove the previous
 # profile's renderer and translator choices before applying this one.
 unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_ALWAYS_SOFTWARE
 unset LIBGL_DRIVERS_PATH PROTON_USE_WINED3D WINEDLLOVERRIDES
 
-ASTERION_XORG_CONFIG=/etc/asterion/xorg/gpu.conf
+LIMEN_XORG_CONFIG=/etc/limen/xorg/gpu.conf
 
-asterion_install_dxmt_prefix() {
-    test "$ASTERION_GRAPHICS_PROFILE" = dxmt ||
-        test "${ASTERION_COMPOSED_D3D11:-}" = dxmt || return 0
+limen_install_dxmt_prefix() {
+    test "$LIMEN_GRAPHICS_PROFILE" = dxmt ||
+        test "${LIMEN_COMPOSED_D3D11:-}" = dxmt || return 0
     : "${STEAM_COMPAT_DATA_PATH:?DXMT prefix requires STEAM_COMPAT_DATA_PATH}"
-    if test "${ASTERION_COMPOSED_D3D11:-}" = dxmt; then
+    if test "${LIMEN_COMPOSED_D3D11:-}" = dxmt; then
         # A composed launch doesn't know the program's bitness: install the
         # ARM64EC and PE32 builds so 64- and 32-bit programs both get DXMT.
-        asterion_install_dxmt_abi x86_64 || return $?
-        asterion_install_dxmt_abi i386
+        limen_install_dxmt_abi x86_64 || return $?
+        limen_install_dxmt_abi i386
         return $?
     fi
-    asterion_install_dxmt_abi "${workload_abi:-x86_64}"
+    limen_install_dxmt_abi "${workload_abi:-x86_64}"
 }
 
-asterion_install_dxmt_abi() {
-    neptune_root=/opt/asterion/neptune
+limen_install_dxmt_abi() {
+    neptune_root=/opt/limen/neptune
     if test "$1" = i386; then
         neptune_windows=i386-windows
         prefix_windows="$STEAM_COMPAT_DATA_PATH/pfx/drive_c/windows/syswow64"
@@ -40,14 +40,14 @@ asterion_install_dxmt_abi() {
         prefix_marker=arm64ec-neptune
     fi
     test -d "$prefix_windows" || {
-        echo "ASTERION_DXMT_PREFIX_REJECTED:missing-$neptune_windows" >&2
+        echo "LIMEN_DXMT_PREFIX_REJECTED:missing-$neptune_windows" >&2
         return 1
     }
     (
         cd "$neptune_root"
         sha256sum -c artifacts.sha256
     ) || {
-        echo 'ASTERION_DXMT_PREFIX_REJECTED:artifact-hash' >&2
+        echo 'LIMEN_DXMT_PREFIX_REJECTED:artifact-hash' >&2
         return 1
     }
     python3 - "$neptune_root/$neptune_windows/nptunix.dll" <<'PY'
@@ -69,25 +69,25 @@ PY
     # `prepareprefix` deliberately used builtin overrides to prevent Proton
     # from installing DXVK. From this point the just-checked prefix copies
     # are the only requested D3D11/DXGI implementation.
-    export WINEDLLOVERRIDES="${ASTERION_COMPOSED_DXMT_OVERRIDES:-d3d11,dxgi=n;nptunix=b}"
-    echo "ASTERION_DXMT_PREFIX_READY:$prefix_marker"
+    export WINEDLLOVERRIDES="${LIMEN_COMPOSED_DXMT_OVERRIDES:-d3d11,dxgi=n;nptunix=b}"
+    echo "LIMEN_DXMT_PREFIX_READY:$prefix_marker"
 }
 
-asterion_select_zink() {
-    zink_root=/opt/asterion/zink
-    if test "${ASTERION_REQUIRE_ZINK_DESKTOP:-0}" = 1; then
+limen_select_zink() {
+    zink_root=/opt/limen/zink
+    if test "${LIMEN_REQUIRE_ZINK_DESKTOP:-0}" = 1; then
         if ! grep -qx 'desktop_shadow=1' "$zink_root/build.lock" ||
-           ! grep -qx 'desktop_wsi_experiment=1' /opt/asterion/venus-guest/build.lock ||
+           ! grep -qx 'desktop_wsi_experiment=1' /opt/limen/venus-guest/build.lock ||
            test ! -r "$zink_root/lib/aarch64-linux-gnu/libEGL.so.1" ||
            test ! -r "$zink_root/lib/aarch64-linux-gnu/libgbm.so.1" ||
            test ! -r "$zink_root/lib/aarch64-linux-gnu/libGLESv2.so.2"; then
-            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:desktop-zink-artifacts-required' >&2
+            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:desktop-zink-artifacts-required' >&2
             return 2
         fi
     fi
     test -r "$zink_root/artifacts.sha256" &&
         (cd / && sha256sum -c "$zink_root/artifacts.sha256") || {
-        echo "ASTERION_GRAPHICS_PROFILE_REJECTED:$ASTERION_GRAPHICS_PROFILE:zink-artifact-provenance" >&2
+        echo "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:zink-artifact-provenance" >&2
         return 2
     }
     export LD_LIBRARY_PATH="$zink_root/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -95,28 +95,28 @@ asterion_select_zink() {
     export MESA_LOADER_DRIVER_OVERRIDE=zink
     export GALLIUM_DRIVER=zink
     export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
-    echo "ASTERION_ZINK_COMPONENT:$zink_root"
+    echo "LIMEN_ZINK_COMPONENT:$zink_root"
 }
 
 # The Venus lane a profile needs, from its name; empty for non-Venus routes.
-asterion_profile_lane() {
+limen_profile_lane() {
     case "$1" in
         *-moltenvk) echo moltenvk ;;
         *-kosmickrisp) echo kosmickrisp ;;
     esac
 }
 
-asterion_require_lane() {
-    lane=$(asterion_profile_lane "$1")
+limen_require_lane() {
+    lane=$(limen_profile_lane "$1")
     test -n "$lane" || return 0
     case "$lane" in
         moltenvk|kosmickrisp) ;;
-        *) echo "ASTERION_GRAPHICS_PROFILE_REJECTED:composed:$1:unknown-vulkan-lane" >&2; return 2 ;;
+        *) echo "LIMEN_GRAPHICS_PROFILE_REJECTED:composed:$1:unknown-vulkan-lane" >&2; return 2 ;;
     esac
 }
 
 # Translator family for a D3D profile: dxvk, dxmt or wined3d.
-asterion_d3d_family() {
+limen_d3d_family() {
     case "$1" in
         dxvk-*) echo dxvk ;;
         dxmt) echo dxmt ;;
@@ -127,11 +127,11 @@ asterion_d3d_family() {
 # ADR 0006: a program's API isn't known before it starts, so a composed
 # launch installs every selected translator at once, as Proton does. Each DLL
 # follows its own API's selection; unset D3D8-10 selections follow D3D11.
-asterion_compose_profiles() {
-    lane_default="dxvk-$ASTERION_VULKAN_LANE"
-    d3d11=${ASTERION_API_D3D11_PROFILE:-$lane_default}
-    d3d12=${ASTERION_API_D3D12_PROFILE:-vkd3d-proton}
-    apis=" $(printf '%s' "${ASTERION_PROCESS_APIS:-}" | tr '\n' ' ') "
+limen_compose_profiles() {
+    lane_default="dxvk-$LIMEN_VULKAN_LANE"
+    d3d11=${LIMEN_API_D3D11_PROFILE:-$lane_default}
+    d3d12=${LIMEN_API_D3D12_PROFILE:-vkd3d-proton}
+    apis=" $(printf '%s' "${LIMEN_PROCESS_APIS:-}" | tr '\n' ' ') "
     # D3D12 can't use another translator's DXGI: VKD3D-Proton needs DXVK's,
     # and Wine's d3d12 needs Wine's own (it asks for IWineDXGIAdapter). DXMT
     # has no D3D12.
@@ -139,14 +139,14 @@ asterion_compose_profiles() {
         vkd3d-proton) d3d12_dxgi=dxvk ;;
         *) d3d12_dxgi=wined3d ;;
     esac
-    d3d11_family=$(asterion_d3d_family "$d3d11")
+    d3d11_family=$(limen_d3d_family "$d3d11")
     case "$apis" in
         *" d3d12 "*) if test "$d3d11_family" != "$d3d12_dxgi"; then
             case "$d3d12_dxgi" in
                 dxvk) adjusted=$lane_default ;;
                 *) adjusted=wined3d ;;
             esac
-            echo "ASTERION_GRAPHICS_ROUTE_ADJUSTED:d3d11=$d3d11->$adjusted:reason=d3d12-program-needs-$d3d12_dxgi-dxgi"
+            echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=$d3d11->$adjusted:reason=d3d12-program-needs-$d3d12_dxgi-dxgi"
             d3d11=$adjusted
             d3d11_family=$d3d12_dxgi
         fi ;;
@@ -158,40 +158,40 @@ asterion_compose_profiles() {
         *) follow9=wined3d; follow10=wined3d ;;
     esac
     d3d9_family=$follow9
-    test -z "${ASTERION_API_D3D9_PROFILE:-}" ||
-        d3d9_family=$(asterion_d3d_family "$ASTERION_API_D3D9_PROFILE")
+    test -z "${LIMEN_API_D3D9_PROFILE:-}" ||
+        d3d9_family=$(limen_d3d_family "$LIMEN_API_D3D9_PROFILE")
     d3d10_family=$follow10
-    test -z "${ASTERION_API_D3D10_PROFILE:-}" ||
-        d3d10_family=$(asterion_d3d_family "$ASTERION_API_D3D10_PROFILE")
-    opengl=${ASTERION_API_OPENGL_PROFILE:-}
-    vulkan=${ASTERION_API_VULKAN_PROFILE:-}
+    test -z "${LIMEN_API_D3D10_PROFILE:-}" ||
+        d3d10_family=$(limen_d3d_family "$LIMEN_API_D3D10_PROFILE")
+    opengl=${LIMEN_API_OPENGL_PROFILE:-}
+    vulkan=${LIMEN_API_VULKAN_PROFILE:-}
 
-    for selected in "$d3d11" "${ASTERION_API_D3D9_PROFILE:-}" \
-        "${ASTERION_API_D3D10_PROFILE:-}" "$d3d12" "$opengl" "$vulkan"; do
-        asterion_require_lane "$selected" || return $?
+    for selected in "$d3d11" "${LIMEN_API_D3D9_PROFILE:-}" \
+        "${LIMEN_API_D3D10_PROFILE:-}" "$d3d12" "$opengl" "$vulkan"; do
+        limen_require_lane "$selected" || return $?
     done
     # ADR 0006 phase 2: one host driver per process, chosen from the APIs
     # the program imports. VKD3D-Proton runs on DXVK's lane.
-    d3d_lane=$(asterion_profile_lane "$d3d11")
+    d3d_lane=$(limen_profile_lane "$d3d11")
     case "$d3d12" in
         vkd3d-proton) d3d12_lane=$d3d_lane ;;
-        *) d3d12_lane=$(asterion_profile_lane "$d3d12") ;;
+        *) d3d12_lane=$(limen_profile_lane "$d3d12") ;;
     esac
-    gl_lane=$(asterion_profile_lane "$opengl")
+    gl_lane=$(limen_profile_lane "$opengl")
     # A Vulkan program follows the Vulkan choice, else the desktop's driver;
     # it never borrows D3D11's. Its renderer argument outranks an incidental
     # opengl32 import.
-    vk_lane=$(asterion_profile_lane "$vulkan")
+    vk_lane=$(limen_profile_lane "$vulkan")
     case "$apis" in
         *" d3d"*" "*) case "$apis" in
             *" d3d12 "*) process_lane=${d3d12_lane:-$d3d_lane} ;;
             *) process_lane=${d3d_lane:-$gl_lane} ;;
         esac ;;
-        *" vulkan "*) process_lane=${vk_lane:-$ASTERION_VULKAN_LANE} ;;
+        *" vulkan "*) process_lane=${vk_lane:-$LIMEN_VULKAN_LANE} ;;
         *" opengl "*) process_lane=${gl_lane:-$d3d_lane} ;;
         *) process_lane=${d3d_lane:-$gl_lane} ;;
     esac
-    process_lane=${process_lane:-$ASTERION_VULKAN_LANE}
+    process_lane=${process_lane:-$LIMEN_VULKAN_LANE}
     export VN_LIMEN_HOST_LANE="$process_lane"
 
     native=
@@ -220,28 +220,28 @@ asterion_compose_profiles() {
     test "$d3d9_family$d3d10_family$d3d11_family" = wined3dwined3dwined3d &&
         overrides="$overrides;wined3d=b"
     if test "$d3d11_family" = dxmt; then
-        export WINEDLLPATH="/opt/asterion/neptune${WINEDLLPATH:+:$WINEDLLPATH}"
-        export ASTERION_COMPOSED_DXMT_OVERRIDES="$overrides;nptunix=b"
+        export WINEDLLPATH="/opt/limen/neptune${WINEDLLPATH:+:$WINEDLLPATH}"
+        export LIMEN_COMPOSED_DXMT_OVERRIDES="$overrides;nptunix=b"
         # Prepare the prefix with DXVK's DXGI so Proton copies VKD3D-Proton and
         # DXVK; the DXMT install then replaces d3d11 and dxgi.
     fi
-    export ASTERION_COMPOSED_D3D11="$d3d11_family"
+    export LIMEN_COMPOSED_D3D11="$d3d11_family"
     export WINEDLLOVERRIDES="$overrides"
     export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
     case "$opengl" in
-        *zink*) asterion_select_zink || return $? ;;
+        *zink*) limen_select_zink || return $? ;;
         wined3d-gl|opengl-virgl|virgl-cgl)
             export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
             export GALLIUM_DRIVER=virgl
             ;;
     esac
     export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
-    echo "ASTERION_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12_route:opengl=${opengl:-none}:vulkan=venus-$process_lane"
+    echo "LIMEN_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12_route:opengl=${opengl:-none}:vulkan=venus-$process_lane"
 }
 
-case "$ASTERION_GRAPHICS_PROFILE" in
+case "$LIMEN_GRAPHICS_PROFILE" in
     composed)
-        asterion_compose_profiles || return $?
+        limen_compose_profiles || return $?
         ;;
     dxmt)
         # Prepare the prefix without Proton copying DXVK. The caller then
@@ -252,31 +252,31 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         # Wine appends the requested PE architecture suffix (`aarch64-windows`
         # or `i386-windows`) and the native Unix suffix (`aarch64-unix`) below
         # each WINEDLLPATH root, so this must name their common parent.
-        export WINEDLLPATH="/opt/asterion/neptune${WINEDLLPATH:+:$WINEDLLPATH}"
+        export WINEDLLPATH="/opt/limen/neptune${WINEDLLPATH:+:$WINEDLLPATH}"
         export WINEDLLOVERRIDES='d3d11,dxgi=b;nptunix=b'
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
     dxvk-moltenvk)
-        if test "$ASTERION_VULKAN_LANE" != moltenvk; then
-            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:dxvk-moltenvk:vulkan-lane-mismatch' >&2
+        if test "$LIMEN_VULKAN_LANE" != moltenvk; then
+            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:dxvk-moltenvk:vulkan-lane-mismatch' >&2
             return 2
         fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
         export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
         ;;
     dxvk-kosmickrisp)
-        if test "$ASTERION_VULKAN_LANE" != kosmickrisp ||
-           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:dxvk-kosmickrisp:vulkan-lane-unqualified' >&2
+        if test "$LIMEN_VULKAN_LANE" != kosmickrisp ||
+           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:dxvk-kosmickrisp:vulkan-lane-unqualified' >&2
             return 2
         fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
         export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
         ;;
     wine-vkd3d-moltenvk)
-        if test "$ASTERION_VULKAN_LANE" != moltenvk ||
-           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-moltenvk:vulkan-lane-unqualified' >&2
+        if test "$LIMEN_VULKAN_LANE" != moltenvk ||
+           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-moltenvk:vulkan-lane-unqualified' >&2
             return 2
         fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
@@ -284,9 +284,9 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
     wine-vkd3d-kosmickrisp)
-        if test "$ASTERION_VULKAN_LANE" != kosmickrisp ||
-           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-kosmickrisp:vulkan-lane-unqualified' >&2
+        if test "$LIMEN_VULKAN_LANE" != kosmickrisp ||
+           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-kosmickrisp:vulkan-lane-unqualified' >&2
             return 2
         fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
@@ -298,11 +298,11 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         # separately pinned candidate DLLs after Proton prepares the prefix.
         # runinprefix does not add Proton's DXVK overrides, so explicitly keep
         # its native DXGI; Wine's builtin DXGI uses private Wine-vkd3d APIs.
-        candidate_lane=${ASTERION_GRAPHICS_PROFILE#vkd3d-}
+        candidate_lane=${LIMEN_GRAPHICS_PROFILE#vkd3d-}
         candidate_lane=${candidate_lane%-candidate}
-        if test "$ASTERION_VULKAN_LANE" != "$candidate_lane" ||
-           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
-            echo "ASTERION_GRAPHICS_PROFILE_REJECTED:$ASTERION_GRAPHICS_PROFILE:vulkan-lane-unqualified" >&2
+        if test "$LIMEN_VULKAN_LANE" != "$candidate_lane" ||
+           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
+            echo "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:vulkan-lane-unqualified" >&2
             return 2
         fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
@@ -326,13 +326,13 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         export LIBGL_ALWAYS_SOFTWARE=true
         export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
         export GALLIUM_DRIVER=llvmpipe
-        ASTERION_XORG_CONFIG=/etc/asterion/xorg/software.conf
+        LIMEN_XORG_CONFIG=/etc/limen/xorg/software.conf
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
     venus-moltenvk|venus-kosmickrisp)
         # A program that declared Vulkan: no translator, only its host driver.
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
-        export VN_LIMEN_HOST_LANE="${ASTERION_GRAPHICS_PROFILE#venus-}"
+        export VN_LIMEN_HOST_LANE="${LIMEN_GRAPHICS_PROFILE#venus-}"
         ;;
     opengl-virgl)
         export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
@@ -342,37 +342,37 @@ case "$ASTERION_GRAPHICS_PROFILE" in
         export LIBGL_ALWAYS_SOFTWARE=true
         export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
         export GALLIUM_DRIVER=llvmpipe
-        ASTERION_XORG_CONFIG=/etc/asterion/xorg/software.conf
+        LIMEN_XORG_CONFIG=/etc/limen/xorg/software.conf
         ;;
     vulkan-software)
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
         ;;
     opengl-zink-moltenvk)
-        if test "$ASTERION_VULKAN_LANE" != moltenvk ||
-           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
-            echo 'ASTERION_GRAPHICS_PROFILE_REJECTED:opengl-zink-moltenvk:vulkan-lane-unqualified' >&2
+        if test "$LIMEN_VULKAN_LANE" != moltenvk ||
+           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
+            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:opengl-zink-moltenvk:vulkan-lane-unqualified' >&2
             return 2
         fi
-        asterion_select_zink || return $?
+        limen_select_zink || return $?
         ;;
     opengl-zink-kosmickrisp|wined3d-zink-kosmickrisp)
-        if test "$ASTERION_VULKAN_LANE" != kosmickrisp ||
-           test "$ASTERION_VULKAN_LANE_QUALIFIED" != 1; then
-            echo "ASTERION_GRAPHICS_PROFILE_REJECTED:$ASTERION_GRAPHICS_PROFILE:vulkan-lane-unqualified" >&2
+        if test "$LIMEN_VULKAN_LANE" != kosmickrisp ||
+           test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
+            echo "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:vulkan-lane-unqualified" >&2
             return 2
         fi
-        asterion_select_zink || return $?
-        if test "$ASTERION_GRAPHICS_PROFILE" = wined3d-zink-kosmickrisp; then
+        limen_select_zink || return $?
+        if test "$LIMEN_GRAPHICS_PROFILE" = wined3d-zink-kosmickrisp; then
             export PROTON_USE_WINED3D=1
             export WINEDLLOVERRIDES='d3d8,d3d9,d3d10,d3d10_1,d3d10core,d3d11,dxgi,wined3d=b'
             export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         fi
         ;;
     *)
-        echo "ASTERION_GRAPHICS_PROFILE_REJECTED:$ASTERION_GRAPHICS_PROFILE:unknown-profile" >&2
+        echo "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:unknown-profile" >&2
         return 2
         ;;
 esac
-export ASTERION_XORG_CONFIG
-echo "ASTERION_GRAPHICS_PROFILE:$ASTERION_GRAPHICS_PROFILE"
-echo "ASTERION_GRAPHICS_XORG_CONFIG:$ASTERION_XORG_CONFIG"
+export LIMEN_XORG_CONFIG
+echo "LIMEN_GRAPHICS_PROFILE:$LIMEN_GRAPHICS_PROFILE"
+echo "LIMEN_GRAPHICS_XORG_CONFIG:$LIMEN_XORG_CONFIG"

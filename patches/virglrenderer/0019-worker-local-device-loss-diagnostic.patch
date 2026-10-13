@@ -11,7 +11,7 @@ well.
  #define VKR_DEVICE_H
  
  #include "vkr_common.h"
-+#include "asterion_device_loss.h"
++#include "limen_device_loss.h"
  
  #include "venus-protocol/vn_protocol_renderer_util.h"
  
@@ -19,7 +19,7 @@ well.
  
  struct vkr_device {
     struct vkr_object base;
-+   struct asterion_device_loss diagnostic_loss;
++   struct limen_device_loss diagnostic_loss;
  
     struct vkr_physical_device *physical_device;
  
@@ -47,7 +47,7 @@ well.
 +                           const char *point)
 +{
 +   return !ctx->on_worker_thread &&
-+          asterion_device_loss_check(&dev->diagnostic_loss, point);
++          limen_device_loss_check(&dev->diagnostic_loss, point);
 +}
 +
  static struct vkr_queue_sync *
@@ -71,7 +71,7 @@ well.
 -      while (list_is_empty(&queue->sync_thread.syncs) && !queue->sync_thread.join)
 -         cnd_wait(&queue->sync_thread.cond, &queue->sync_thread.mutex);
 +      while (list_is_empty(&queue->sync_thread.syncs) && !queue->sync_thread.join) {
-+         const char *diagnostic = getenv("ASTERION_RENDERER_DEVICE_LOSS_DIR");
++         const char *diagnostic = getenv("LIMEN_RENDERER_DEVICE_LOSS_DIR");
 +         if (diagnostic && diagnostic[0] && !ctx->on_worker_thread) {
 +            /* An asynchronous loss may happen while the queue is idle and
 +             * the presenter still reads its last source. Wake only diagnostic

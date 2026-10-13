@@ -12,19 +12,19 @@
     "on-click": "/usr/local/bin/limen-apps"
   },
   "image#network": {
-    "exec": "/usr/local/bin/asterion-status network | head -1",
+    "exec": "/usr/local/bin/limen-status network | head -1",
     "size": 18,
     "interval": 3,
     "on-click": "/usr/local/bin/limen-quick-settings",
     "tooltip": false
   },
   "image#volume": {
-    "exec": "/usr/local/bin/asterion-status volume | head -1",
+    "exec": "/usr/local/bin/limen-status volume | head -1",
     "size": 18,
     "interval": 2,
     "on-click": "/usr/local/bin/limen-quick-settings",
-    "on-scroll-up": "/usr/local/bin/asterion-status volume-up",
-    "on-scroll-down": "/usr/local/bin/asterion-status volume-down",
+    "on-scroll-up": "/usr/local/bin/limen-status volume-up",
+    "on-scroll-down": "/usr/local/bin/limen-status volume-down",
     "tooltip": false
   },
   "clock": { "format": "{:%a %d %b  ·  %H:%M}" },

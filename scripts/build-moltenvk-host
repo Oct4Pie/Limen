@@ -3,9 +3,9 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir=${ASTERION_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
-output_dir=${ASTERION_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
-wrapper_dir=${ASTERION_MOLTENVK_WRAPPER_DIR:-"$project_dir/build/tools/moltenvk-arm64"}
+source_dir=${LIMEN_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
+output_dir=${LIMEN_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
+wrapper_dir=${LIMEN_MOLTENVK_WRAPPER_DIR:-"$project_dir/build/tools/moltenvk-arm64"}
 revision=ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384
 depth_clip_patch="$project_dir/patches/moltenvk/0001-upstream-depth-clip-enable.patch"
 depth_clip_upstream_pr=a81425051d171ddd4fa683398b78e5c752738d59
@@ -16,13 +16,13 @@ geometry_xfb_patch="$project_dir/patches/moltenvk/0003-geometry-transform-feedba
 geometry_xfb_runtime_patch="$project_dir/patches/moltenvk/0004-transform-feedback-mesh-capture.patch"
 geometry_xfb_emit_patch="$project_dir/patches/moltenvk/0005-geometry-xfb-write-on-emit.patch"
 geometry_payload_layout_patch="$project_dir/patches/moltenvk/0006-geometry-payload-position-layout.patch"
-geometry_xfb_counter_patch=${ASTERION_MOLTENVK_GEOMETRY_XFB_COUNTER_PATCH:-"$project_dir/patches/moltenvk/0007-geometry-xfb-counter-buffers.patch"}
+geometry_xfb_counter_patch=${LIMEN_MOLTENVK_GEOMETRY_XFB_COUNTER_PATCH:-"$project_dir/patches/moltenvk/0007-geometry-xfb-counter-buffers.patch"}
 geometry_gl_in_payload_patch="$project_dir/patches/moltenvk/0008-geometry-gl-in-payload.patch"
 geometry_builtin_payload_layout_patch="$project_dir/patches/moltenvk/0009-geometry-builtin-payload-layout.patch"
 geometry_xfb_indirect_byte_count_patch="$project_dir/patches/moltenvk/0010-transform-feedback-indirect-byte-count.patch"
 geometry_xfb_capacity_patch="$project_dir/patches/moltenvk/0011-transform-feedback-capacity.patch"
 geometry_xfb_order_patch="$project_dir/patches/moltenvk/0012-transform-feedback-primitive-order.patch"
-semaphore_lifetime_patch=${ASTERION_MOLTENVK_SEMAPHORE_LIFETIME_PATCH:-"$project_dir/patches/moltenvk/0013-binary-semaphore-sync-fd-lifetime.patch"}
+semaphore_lifetime_patch=${LIMEN_MOLTENVK_SEMAPHORE_LIFETIME_PATCH:-"$project_dir/patches/moltenvk/0013-binary-semaphore-sync-fd-lifetime.patch"}
 residency_retirement_patch="$project_dir/patches/moltenvk/0016-residency-set-retirement.patch"
 host_pointer_patch="$project_dir/patches/moltenvk/0017-host-pointer-device-local.patch"
 mesh_no_fragment_patch="$project_dir/patches/moltenvk/0018-mesh-no-fragment.patch"
@@ -35,14 +35,14 @@ effective_topology_patch="$project_dir/patches/moltenvk/0031-upstream-effective-
 # Driftline lifetime candidates are deliberately opt-in until each has a
 # failing-before/passing-after regression. They are not part of the canonical
 # production baseline merely because they address a plausible upstream gap.
-argument_buffer_hazard_patch=${ASTERION_MOLTENVK_ARGUMENT_BUFFER_HAZARD_PATCH:-}
-texture_view_residency_patch=${ASTERION_MOLTENVK_TEXTURE_VIEW_RESIDENCY_PATCH:-}
-extra_patch=${ASTERION_MOLTENVK_EXTRA_PATCH:-}
+argument_buffer_hazard_patch=${LIMEN_MOLTENVK_ARGUMENT_BUFFER_HAZARD_PATCH:-}
+texture_view_residency_patch=${LIMEN_MOLTENVK_TEXTURE_VIEW_RESIDENCY_PATCH:-}
+extra_patch=${LIMEN_MOLTENVK_EXTRA_PATCH:-}
 # Optional, hashed diagnostic applied after the canonical patch sequence.
-post_patch=${ASTERION_MOLTENVK_POST_PATCH:-}
-jobs=${ASTERION_BUILD_JOBS:-2}
-case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
-export ASTERION_BUILD_JOBS="$jobs"
+post_patch=${LIMEN_MOLTENVK_POST_PATCH:-}
+jobs=${LIMEN_BUILD_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*|0) echo 'LIMEN_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
+export LIMEN_BUILD_JOBS="$jobs"
 
 checkout() {
     directory=$1
@@ -314,7 +314,7 @@ for argument do
         -create-xcframework|-version|-showsdks) exec /usr/bin/xcodebuild "$@" ;;
     esac
 done
-exec /usr/bin/xcodebuild -jobs "${ASTERION_BUILD_JOBS:-2}" "$@" \
+exec /usr/bin/xcodebuild -jobs "${LIMEN_BUILD_JOBS:-2}" "$@" \
     ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
     MACOSX_DEPLOYMENT_TARGET=26.0 COMPILER_INDEX_STORE_ENABLE=NO
 WRAPPER
@@ -399,7 +399,7 @@ rg -q 'spvXfbVertexOrdinal = spvPrimitiveIndex \*' "$source_dir/External/SPIRV-C
 rg -q 'xfb_counter_buffer_index' "$source_dir/External/SPIRV-Cross/spirv_msl.hpp"
 rg -q 'xfb_base_buffer_index' "$source_dir/External/SPIRV-Cross/spirv_msl.hpp"
 rg -q 'builtin_block_type_is_required = is_mesh_shader() || msl_options.for_mesh_pipeline' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
-rg -q '_asterion_per_vertex' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
+rg -q '_limen_per_vertex' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
 rg -q 'atomic_fetch_max_explicit' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
 rg -Fq 'MVKAddCmd(DrawIndirectByteCount' "$source_dir/MoltenVK/MoltenVK/Vulkan/vulkan.mm"
 "$project_dir/scripts/check-moltenvk-geometry-patch" "$source_dir"

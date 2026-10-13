@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Terminal
+Comment=Command line access to the Limen Linux runtime
+Exec=/usr/local/bin/limen-terminal
+Icon=utilities-terminal
+Terminal=false
+StartupWMClass=LimenTerminal
+Categories=System;TerminalEmulator;

@@ -19,7 +19,7 @@ class GameFailureNoticeTests(unittest.TestCase):
             proton.write_text(f'#!{sys.executable}\nimport os\nfrom pathlib import Path\n'
                 'Path(os.environ["PROTON_LOG_DIR"], "steam-480.log").write_text('
                 '"\\n".join("wine-debug-" + str(i) for i in range(140)))\n'
-                'print("ASTERION_GAME_RECOVERY:closed game loader-lock owner 015c")\n'
+                'print("LIMEN_GAME_RECOVERY:closed game loader-lock owner 015c")\n'
                 'raise SystemExit(124)\n')
             proton.chmod(0o755)
             terminal = helpers / 'xterm'
@@ -31,11 +31,11 @@ class GameFailureNoticeTests(unittest.TestCase):
             terminal.chmod(0o755)
             transcript = root / 'transcript'
             env = dict(os.environ, HOME=str(root), XDG_DATA_HOME=str(root / 'data'),
-                       XDG_CACHE_HOME=str(root / 'cache'), ASTERION_GAME_LOG_DIR=str(root / 'logs'),
+                       XDG_CACHE_HOME=str(root / 'cache'), LIMEN_GAME_LOG_DIR=str(root / 'logs'),
                        PROTON_LOG_DIR=str(root / 'proton-logs'), PROTON_LOG='1', SteamAppId='480',
                        DISPLAY=':99', PATH=str(helpers) + os.pathsep + os.environ['PATH'],
                        TEST_TRANSCRIPT=str(transcript))
-            source = Path(__file__).resolve().parents[2] / 'guest/runtime/asterion-open-exe'
+            source = Path(__file__).resolve().parents[2] / 'guest/runtime/limen-open-exe'
             result = subprocess.run(['sh', str(source), str(target)], env=env,
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 124)

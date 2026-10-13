@@ -1,7 +1,7 @@
-From: Asterion contributors
+From: Limen contributors
 Subject: [PATCH] venus: do not advertise unreliable X11 present wait on 26.2.3
 
-Asterion presents Venus images through a virtual Xorg scanout. Under an
+Limen presents Venus images through a virtual Xorg scanout. Under an
 uncapped FIFO stream, X Present COMPLETE_NOTIFY does not provide the
 finite-progress guarantee required by common WSI present wait. DXVK can then
 block its frame-latency thread indefinitely once the queue fills.
@@ -21,7 +21,7 @@ diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physi
     exts->KHR_present_id2 = true;
 -   exts->KHR_present_wait = true;
 -   exts->KHR_present_wait2 = true;
-+   /* Asterion's virtual X11 Present path cannot guarantee that every
++   /* Limen's virtual X11 Present path cannot guarantee that every
 +    * COMPLETE_NOTIFY needed by common WSI present-wait arrives under a
 +    * sustained FIFO stream. Advertising either wait extension can leave
 +    * DXVK's frame-latency thread blocked forever after the queue fills.

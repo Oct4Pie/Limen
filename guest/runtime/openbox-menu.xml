@@ -3,7 +3,7 @@
   <menu id="root-menu" label="Limen">
     <item label="Steam">
       <action name="Execute">
-        <execute>/usr/local/bin/asterion-steam</execute>
+        <execute>/usr/local/bin/limen-steam</execute>
       </action>
     </item>
     <item label="Browser">
@@ -24,7 +24,7 @@
     <separator />
     <item label="Terminal">
       <action name="Execute">
-        <execute>/usr/local/bin/asterion-terminal</execute>
+        <execute>/usr/local/bin/limen-terminal</execute>
       </action>
     </item>
     <separator />

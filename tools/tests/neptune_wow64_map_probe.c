@@ -238,6 +238,6 @@ int main(void)
 
     printf("WOW64_LIVE_LOWVA_SHARED_OK:addr=0x%08" PRIx64 "\n", LIVE_LOWVA_ADDR);
     VirtualFree(low_blocker, 0, MEM_RELEASE);
-    printf("ASTERION_WOW64_LOWVA_MAP_PROBE_OK\n");
+    printf("LIMEN_WOW64_LOWVA_MAP_PROBE_OK\n");
     return 0;
 }

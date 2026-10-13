@@ -26,9 +26,9 @@ def main():
         parser.error('use an isolated bundle and an owned results root')
     output.mkdir(parents=True, exist_ok=True)
     env = json.loads(args.environment.read_text())
-    env.update(ASTERION_BACKGROUND_WINDOW='1', ASTERION_INPUT_TRACE='1',
-               ASTERION_GFXSTREAM_SCANOUT='1', LIMEN_NATIVE_PROBE_DIRECTORY=str(output))
-    for key in ('LIMEN_GFXSTREAM_SCANOUT_CANCEL', 'ASTERION_PRESENTATION_DIAGNOSTIC_GPU_READ_DELAY_MS'):
+    env.update(LIMEN_BACKGROUND_WINDOW='1', LIMEN_INPUT_TRACE='1',
+               LIMEN_GFXSTREAM_SCANOUT='1', LIMEN_NATIVE_PROBE_DIRECTORY=str(output))
+    for key in ('LIMEN_GFXSTREAM_SCANOUT_CANCEL', 'LIMEN_PRESENTATION_DIAGNOSTIC_GPU_READ_DELAY_MS'):
         if key in os.environ:
             env[key] = os.environ[key]
     if ':' in env['VK_DRIVER_FILES']:

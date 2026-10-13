@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
 
     VkApplicationInfo application = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "asterion-moltenvk-timeline-resource-lifetime",
+        .pApplicationName = "limen-moltenvk-timeline-resource-lifetime",
         .apiVersion = VK_API_VERSION_1_3,
     };
     VkInstanceCreateInfo instance_info = {

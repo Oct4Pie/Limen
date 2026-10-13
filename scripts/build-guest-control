@@ -23,12 +23,12 @@ test -r "$public_key" || {
 # A release secret remains in the caller's environment. Development keys live
 # only under .cache and are exported for this one compilation/signing flow.
 if test "$signing_key" != environment; then
-    ASTERION_RUNTIME_MANIFEST_SIGNING_KEY=$(cat "$signing_key")
-    export ASTERION_RUNTIME_MANIFEST_SIGNING_KEY
+    LIMEN_RUNTIME_MANIFEST_SIGNING_KEY=$(cat "$signing_key")
+    export LIMEN_RUNTIME_MANIFEST_SIGNING_KEY
 fi
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$linker" \
-    ASTERION_RUNTIME_MANIFEST_PUBLIC_KEY_PATH="$public_key" \
-    ASTERION_RUNTIME_MANIFEST_KEY_ID="$key_id" \
+    LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY_PATH="$public_key" \
+    LIMEN_RUNTIME_MANIFEST_KEY_ID="$key_id" \
     cargo build --quiet --manifest-path "$project_dir/Cargo.toml" \
-    -p asterion-agent -p asterion-probe --release \
+    -p limen-agent -p limen-probe --release \
     --target aarch64-unknown-linux-musl

@@ -233,6 +233,6 @@ int main(void)
     if (test_overflow_guards()) return 1;
     if (test_fd_shared_roundtrip()) return 1;
 
-    printf("ASTERION_NEPTUNE_LOWVA_OK\n");
+    printf("LIMEN_NEPTUNE_LOWVA_OK\n");
     return 0;
 }

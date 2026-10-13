@@ -33,7 +33,7 @@ systray_icon_size = 18
 # One quiet status group on the right. The guest has virtual Ethernet, not a
 # Wi-Fi radio; the Mac retains its own battery and backlight controls.
 execp = new
-execp_command = /usr/local/bin/asterion-status network
+execp_command = /usr/local/bin/limen-status network
 execp_interval = 5
 execp_has_icon = 1
 execp_icon_w = 16
@@ -44,7 +44,7 @@ execp_padding = 8 0 4
 execp_lclick_command = /usr/local/bin/limen-quick-settings
 
 execp = new
-execp_command = /usr/local/bin/asterion-status volume
+execp_command = /usr/local/bin/limen-status volume
 execp_interval = 5
 execp_has_icon = 1
 execp_icon_w = 16
@@ -53,8 +53,8 @@ execp_font = DejaVu Sans 10
 execp_font_color = #d7dce5 100
 execp_padding = 8 0 4
 execp_lclick_command = /usr/local/bin/limen-quick-settings
-execp_uwheel_command = /usr/local/bin/asterion-status volume-up
-execp_dwheel_command = /usr/local/bin/asterion-status volume-down
+execp_uwheel_command = /usr/local/bin/limen-status volume-up
+execp_dwheel_command = /usr/local/bin/limen-status volume-down
 
 button = new
 button_icon = /usr/share/icons/Papirus/24x24/apps/preferences-system.svg

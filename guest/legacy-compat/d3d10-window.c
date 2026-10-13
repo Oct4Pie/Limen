@@ -60,7 +60,7 @@ static int check_hr(const char *name, HRESULT hr)
 {
     if (SUCCEEDED(hr))
         return 1;
-    fprintf(stderr, "ASTERION_LEGACY_FAILED:d3d10:%s:0x%08lx\n",
+    fprintf(stderr, "LIMEN_LEGACY_FAILED:d3d10:%s:0x%08lx\n",
             name, (unsigned long)hr);
     return 0;
 }
@@ -68,12 +68,12 @@ static int check_hr(const char *name, HRESULT hr)
 static int compile_shader(const char *source, const char *profile, ID3D10Blob **blob)
 {
     ID3D10Blob *errors = NULL;
-    HRESULT hr = D3D10CompileShader(source, strlen(source), "asterion-legacy",
+    HRESULT hr = D3D10CompileShader(source, strlen(source), "limen-legacy",
                                     NULL, NULL, "main", profile,
                                     D3D10_SHADER_ENABLE_STRICTNESS, blob, &errors);
     if (FAILED(hr)) {
         if (errors) {
-            fprintf(stderr, "ASTERION_LEGACY_FAILED:d3d10:shader:%s:%.*s\n",
+            fprintf(stderr, "LIMEN_LEGACY_FAILED:d3d10:shader:%s:%.*s\n",
                     profile, (int)ID3D10Blob_GetBufferSize(errors),
                     (const char *)ID3D10Blob_GetBufferPointer(errors));
             ID3D10Blob_Release(errors);
@@ -245,7 +245,7 @@ static int verify_stream_output(ID3D10Device *device, Pipeline *pipeline)
     if (memcmp(mapped, expected, sizeof(expected)) != 0) {
         const StreamOutputVertex *actual = mapped;
         fprintf(stderr,
-                "ASTERION_LEGACY_FAILED:d3d10:stream-output:"
+                "LIMEN_LEGACY_FAILED:d3d10:stream-output:"
                 "first=(%.3f,%.3f,%.3f,%.3f)\n",
                 actual[0].position[0], actual[0].position[1],
                 actual[0].position[2], actual[0].position[3]);
@@ -255,7 +255,7 @@ static int verify_stream_output(ID3D10Device *device, Pipeline *pipeline)
     }
     ID3D10Buffer_Unmap(staging);
     mapped = NULL;
-    puts("ASTERION_D3D10_STREAM_OUTPUT_OK:vertices=4 stride=16");
+    puts("LIMEN_D3D10_STREAM_OUTPUT_OK:vertices=4 stride=16");
     ok = 1;
 
 out:
@@ -332,11 +332,11 @@ static int verify_triangle_texture(ID3D10Device *device, Pipeline *pipeline)
     pixel = *(const uint32_t *)((const uint8_t *)mapped.pData + 32 * mapped.RowPitch + 32 * 4);
     ID3D10Texture2D_Unmap(staging, 0);
     if ((pixel & 0x00ffffffu) != 0x0000ff00u) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:d3d10:texture-readback:0x%08lx\n",
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:d3d10:texture-readback:0x%08lx\n",
                 (unsigned long)pixel);
         goto out;
     }
-    printf("ASTERION_D3D10_TEXTURE_READBACK_OK:pixel=0x%08lx\n",
+    printf("LIMEN_D3D10_TEXTURE_READBACK_OK:pixel=0x%08lx\n",
            (unsigned long)pixel);
     ok = 1;
 out:
@@ -394,12 +394,12 @@ int main(int argc, char **argv)
 
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc > 1 && !stream_output_only) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:d3d10:unsupported-arguments\n");
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:d3d10:unsupported-arguments\n");
         return 3;
     }
-    if (!asterion_probe_runtime("main", "d3d10.dll") ||
-        !asterion_probe_system_dll("d3d10core.dll") ||
-        !asterion_probe_system_dll("dxgi.dll"))
+    if (!limen_probe_runtime("main", "d3d10.dll") ||
+        !limen_probe_system_dll("d3d10core.dll") ||
+        !limen_probe_system_dll("dxgi.dll"))
         return 2;
 
     cls.lpfnWndProc = window_proc;
@@ -425,7 +425,7 @@ int main(int argc, char **argv)
     swap_desc.OutputWindow = window;
     swap_desc.Windowed = TRUE;
     swap_desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-    puts("ASTERION_D3D10_CREATE_DEVICE_BEGIN");
+    puts("LIMEN_D3D10_CREATE_DEVICE_BEGIN");
     if (!check_hr("D3D10CreateDeviceAndSwapChain", D3D10CreateDeviceAndSwapChain(
             NULL, D3D10_DRIVER_TYPE_HARDWARE, NULL, 0, D3D10_SDK_VERSION,
             &swap_desc, &swapchain, &device)))
@@ -434,7 +434,7 @@ int main(int argc, char **argv)
         !verify_stream_output(device, &pipeline))
         goto out;
     if (stream_output_only) {
-        puts("ASTERION_D3D10_STREAM_OUTPUT_ONLY_OK");
+        puts("LIMEN_D3D10_STREAM_OUTPUT_ONLY_OK");
         status = 0;
         goto out;
     }
@@ -496,12 +496,12 @@ int main(int argc, char **argv)
     }
 
     if (key_count <= start_keys || resize_count <= start_resizes) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:d3d10:events:keys=%u resizes=%u\n",
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:d3d10:events:keys=%u resizes=%u\n",
                 key_count, resize_count);
         goto out;
     }
-    printf("ASTERION_D3D10_WINDOW_OK:frames=%u keys=%u resizes=%u arch=%s texture=green\n",
-           frames, key_count, resize_count, asterion_process_arch());
+    printf("LIMEN_D3D10_WINDOW_OK:frames=%u keys=%u resizes=%u arch=%s texture=green\n",
+           frames, key_count, resize_count, limen_process_arch());
     status = 0;
 out:
     if (view)

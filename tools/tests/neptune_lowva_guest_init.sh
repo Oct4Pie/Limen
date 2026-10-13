@@ -11,9 +11,9 @@ status=0
 
 sync
 if test "$status" = 0; then
-    echo ASTERION_NEPTUNE_LOWVA_GUEST_COMPLETE
+    echo LIMEN_NEPTUNE_LOWVA_GUEST_COMPLETE
 else
-    echo "ASTERION_NEPTUNE_LOWVA_GUEST_FAILED:$status"
+    echo "LIMEN_NEPTUNE_LOWVA_GUEST_FAILED:$status"
 fi
 
 /bin/busybox poweroff -f

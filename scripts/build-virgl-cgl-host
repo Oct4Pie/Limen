@@ -3,9 +3,9 @@ set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 revision=a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
 epoxy_revision=5014658f79e4d6872a1ad6754da9098ccd9d4fc5
-source_dir=${ASTERION_CGL_RENDERER_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer-cgl"}
-build_dir=${ASTERION_CGL_RENDERER_BUILD_DIR:-"$project_dir/build/build/virgl-cgl"}
-output_dir=${ASTERION_CGL_RENDERER_OUTPUT_DIR:-"$project_dir/build/runtime/virgl-cgl"}
+source_dir=${LIMEN_CGL_RENDERER_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer-cgl"}
+build_dir=${LIMEN_CGL_RENDERER_BUILD_DIR:-"$project_dir/build/build/virgl-cgl"}
+output_dir=${LIMEN_CGL_RENDERER_OUTPUT_DIR:-"$project_dir/build/runtime/virgl-cgl"}
 epoxy_source="$project_dir/build/upstream/libepoxy-utm"
 epoxy_build="$project_dir/build/build/epoxy-cgl"
 epoxy_output="$project_dir/build/runtime/epoxy-cgl"
@@ -49,7 +49,7 @@ export PATH="$project_dir/build/tools/meson/bin:$PATH"
 if test -f "$epoxy_build/build.ninja"; then reconfigure=--reconfigure; else reconfigure=; fi
 "$meson" setup $reconfigure "$epoxy_build" "$epoxy_source" --buildtype=release \
     --prefix="$epoxy_output" -Degl=no -Dglx=no -Dx11=false -Dtests=false >"$output_dir/epoxy-configure.log" 2>&1
-"$meson" compile -C "$epoxy_build" -j "${ASTERION_BUILD_JOBS:-4}" >"$output_dir/epoxy-build.log" 2>&1
+"$meson" compile -C "$epoxy_build" -j "${LIMEN_BUILD_JOBS:-4}" >"$output_dir/epoxy-build.log" 2>&1
 "$meson" install -C "$epoxy_build" >"$output_dir/epoxy-install.log" 2>&1
 export PKG_CONFIG_PATH="$epoxy_output/lib/pkgconfig"
 if test ! -d "$source_dir/.git"; then
@@ -65,7 +65,7 @@ if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
         git -C "$source_dir" apply "$prerequisite"
     done
     # Patch 0019 includes this header; build-venus-host copies it the same way.
-    cp "$project_dir/tools/asterion_device_loss.h" "$source_dir/src/venus/asterion_device_loss.h"
+    cp "$project_dir/tools/limen_device_loss.h" "$source_dir/src/venus/limen_device_loss.h"
     git -C "$source_dir" apply "$patch"
 fi
 if ! git -C "$source_dir" apply --reverse --check "$clip_patch" 2>/dev/null; then
@@ -97,7 +97,7 @@ git -C "$source_dir" add -N src/vrend/vrend_cgl.h src/vrend/vrend_cgl.m
 inputs="$output_dir/inputs.next"
 {
     printf 'revision=%s\nepoxy_revision=%s\nsdk=27.0\nmeson=1.12.0\nplatforms=cgl\nbuildtype=release\n' "$revision" "$epoxy_revision"
-    shasum -a 256 "$0" "$patch" "$clip_patch" "$instance_patch" "$tess_patch" "$shm_import_patch" "$rgba_import_patch" "$project_dir"/patches/virglrenderer/*.patch "$project_dir/tools/asterion_device_loss.h"
+    shasum -a 256 "$0" "$patch" "$clip_patch" "$instance_patch" "$tess_patch" "$shm_import_patch" "$rgba_import_patch" "$project_dir"/patches/virglrenderer/*.patch "$project_dir/tools/limen_device_loss.h"
     git -C "$source_dir" diff HEAD | shasum -a 256
     xcrun clang --version
 } >"$inputs"
@@ -108,7 +108,7 @@ if test -f "$build_dir/build.ninja"; then reconfigure=--reconfigure; else reconf
 "$meson" setup $reconfigure "$build_dir" "$source_dir" --buildtype=release \
     -Dtests=false -Dvtest=false -Dcheck-gl-errors=false -Dvenus=true -Dneptune=true \
     -Dvulkan-dload=true -Drender-server-mode=process -Dplatforms=[] >"$output_dir/configure.log" 2>&1
-"$meson" compile -C "$build_dir" -j "${ASTERION_BUILD_JOBS:-4}" >"$output_dir/build.log" 2>&1
+"$meson" compile -C "$build_dir" -j "${LIMEN_BUILD_JOBS:-4}" >"$output_dir/build.log" 2>&1
 for artifact in "$build_dir/src/libvirglrenderer.1.dylib" "$build_dir/server/virgl_render_server" "$epoxy_output/lib/libepoxy.0.dylib"; do
     test "$(lipo -archs "$artifact")" = arm64 || exit 1
 done

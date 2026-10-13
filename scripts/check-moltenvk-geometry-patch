@@ -84,7 +84,7 @@ grep -Fq 'var->storage == StorageClassInput)' "$spirv_msl" || {
     echo 'geometry payload builtin members are still rewritten as stage aliases' >&2
     exit 1
 }
-grep -Fq '_asterion_per_vertex' "$spirv_msl" || {
+grep -Fq '_limen_per_vertex' "$spirv_msl" || {
     echo 'vertex payload does not carry the builtin per-vertex block' >&2
     exit 1
 }

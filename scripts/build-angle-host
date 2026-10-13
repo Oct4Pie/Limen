@@ -9,8 +9,8 @@ output_dir="$project_dir/build/runtime/angle"
 revision=ed78ab6e1a37f4f11583a0bd038f22ec91f3ff10
 stride_patch="$project_dir/patches/angle/0001-metal-vertex-layout-stride.patch"
 stride_upstream=59adc1910597788676022adb154728a01227dd8e
-jobs=${ASTERION_BUILD_JOBS:-2}
-case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
+jobs=${LIMEN_BUILD_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*|0) echo 'LIMEN_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
 
 for command in git xcodebuild xcrun lipo install_name_tool codesign shasum; do
     command -v "$command" >/dev/null 2>&1 || {

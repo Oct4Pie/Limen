@@ -8,7 +8,7 @@ uninitialized pointer. Firefox ESR 140 hit this on Zink over Venus
 tc_buffer_map+0x200 used the unset transfer from glBufferData's
 tc_buffer_subdata path. Only initialize the threaded metadata after a
 successful map; driver-thread cleanup still runs either way.
-ASTERION_TC_FAILED_MAP_LOG=1 adds a diagnostic only marker on the failed
+LIMEN_TC_FAILED_MAP_LOG=1 adds a diagnostic only marker on the failed
 map branch, so background Firefox acceptance can report whether it was hit.
 The diagnostic is disabled by default and does not change failure handling.
 
@@ -26,8 +26,8 @@ The diagnostic is disabled by default and does not change failure handling.
 +      threaded_transfer(*transfer)->valid_buffer_range = &tres->valid_buffer_range;
 +      threaded_transfer(*transfer)->cpu_storage_mapped = false;
 +   }
-+   else if (debug_get_bool_option("ASTERION_TC_FAILED_MAP_LOG", false))
-+      mesa_logw("ASTERION_TC_FAILED_BUFFER_MAP: transfer metadata skipped");
++   else if (debug_get_bool_option("LIMEN_TC_FAILED_MAP_LOG", false))
++      mesa_logw("LIMEN_TC_FAILED_BUFFER_MAP: transfer metadata skipped");
  
     if (!(usage & TC_TRANSFER_MAP_THREADED_UNSYNC))
        tc_clear_driver_thread(tc);

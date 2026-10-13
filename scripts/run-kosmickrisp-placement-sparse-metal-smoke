@@ -3,7 +3,7 @@ set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 source_file="$project_dir/tools/tests/kosmickrisp_placement_sparse_metal.m"
-result_dir=${ASTERION_KOSMICKRISP_SPARSE_METAL_RESULTS_DIR:-"$project_dir/build/results/kosmickrisp-sparse-metal4"}
+result_dir=${LIMEN_KOSMICKRISP_SPARSE_METAL_RESULTS_DIR:-"$project_dir/build/results/kosmickrisp-sparse-metal4"}
 binary="$result_dir/kosmickrisp-placement-sparse-metal"
 build_log="$result_dir/build.log"
 run_log="$result_dir/run.log"

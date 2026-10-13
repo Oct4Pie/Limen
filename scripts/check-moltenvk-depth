@@ -4,7 +4,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 out=${1:?supply a fresh result directory}
-runtime=${ASTERION_MOLTENVK_RUNTIME_DIR:?supply the candidate runtime directory}
+runtime=${LIMEN_MOLTENVK_RUNTIME_DIR:?supply the candidate runtime directory}
 mkdir -p "$out"
 test ! -e "$out/probe"
 xcrun clang -std=c11 -Wall -Wextra -Werror \

@@ -14,10 +14,10 @@ def run_profile(
 ) -> subprocess.CompletedProcess[str]:
     script = f"""
 set -eu
-ASTERION_GRAPHICS_PROFILE={profile}
-ASTERION_VULKAN_LANE={lane}
-ASTERION_VULKAN_LANE_QUALIFIED={qualified}
-export ASTERION_GRAPHICS_PROFILE ASTERION_VULKAN_LANE ASTERION_VULKAN_LANE_QUALIFIED
+LIMEN_GRAPHICS_PROFILE={profile}
+LIMEN_VULKAN_LANE={lane}
+LIMEN_VULKAN_LANE_QUALIFIED={qualified}
+export LIMEN_GRAPHICS_PROFILE LIMEN_VULKAN_LANE LIMEN_VULKAN_LANE_QUALIFIED
 . {PROFILE_ENV}
 printf 'VK_DRIVER_FILES=%s\n' "$VK_DRIVER_FILES"
 printf 'WINEDLLOVERRIDES=%s\n' "${{WINEDLLOVERRIDES-}}"
@@ -33,7 +33,7 @@ printf 'WINEDLLOVERRIDES=%s\n' "${{WINEDLLOVERRIDES-}}"
 
 class GraphicsProfileEnvironmentTests(unittest.TestCase):
     def test_native_opengl_proof_does_not_require_direct3d_libraries(self):
-        source = (ROOT / "guest/runtime/asterion-runtime-init").read_text()
+        source = (ROOT / "guest/runtime/limen-runtime-init").read_text()
         start = source.index('    if test "$status" = 0 && {')
         end = source.index('    if test "$status" = 0 && test "$d3d12_candidate" = 1;', start)
         script = 'status=0; graphics_profile=wined3d-zink-kosmickrisp; workload_api=$1; proton_log=$2\n'
@@ -57,7 +57,7 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
                         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_candidate_observation_accepts_wine_paths_and_requires_native_pairing(self):
-        source = (ROOT / "guest/runtime/asterion-runtime-init").read_text()
+        source = (ROOT / "guest/runtime/limen-runtime-init").read_text()
         start = source.index('    if test "$status" = 0 && test "$d3d12_candidate" = 1; then')
         end = source.index('    if test "$status" = 0 && test "$wine_vkd3d" = 1;', start)
         script = 'status=0; d3d12_candidate=1; proton_log=$1\n' + source[start:end]
@@ -85,8 +85,8 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
                         capture_output=True, text=True, check=False,
                     )
                     self.assertEqual(result.returncode, 0 if accepted else 125)
-                    self.assertIn("ASTERION_VKD3D_CANDIDATE_LOADED:1" if accepted
-                                  else "ASTERION_VKD3D_CANDIDATE_NOT_OBSERVED", result.stdout)
+                    self.assertIn("LIMEN_VKD3D_CANDIDATE_LOADED:1" if accepted
+                                  else "LIMEN_VKD3D_CANDIDATE_NOT_OBSERVED", result.stdout)
 
     def test_vkd3d_candidate_selects_native_dxgi_and_explicit_vulkan_route(self):
         result = run_profile("moltenvk", "1")
@@ -101,7 +101,7 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
         result = run_profile("moltenvk", "0")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
-            "ASTERION_GRAPHICS_PROFILE_REJECTED:"
+            "LIMEN_GRAPHICS_PROFILE_REJECTED:"
             "vkd3d-moltenvk-candidate:vulkan-lane-unqualified",
             result.stderr,
         )
@@ -130,7 +130,7 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
         result = run_profile("moltenvk", "1", "wine-vkd3d-kosmickrisp")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
-            "ASTERION_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-kosmickrisp:vulkan-lane-unqualified",
+            "LIMEN_GRAPHICS_PROFILE_REJECTED:wine-vkd3d-kosmickrisp:vulkan-lane-unqualified",
             result.stderr,
         )
 

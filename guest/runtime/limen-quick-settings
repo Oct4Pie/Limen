@@ -171,7 +171,7 @@ class QuickSettings(Gtk.Window):
         sound.pack_end(self.mute, False, False, 0)
         level = mixer_level()
         if level is None:
-            command("/usr/local/bin/asterion-status", "volume")
+            command("/usr/local/bin/limen-status", "volume")
             level = mixer_level()
         self.volume_scale.set_sensitive(level is not None)
         self.mute.set_sensitive(level is not None)

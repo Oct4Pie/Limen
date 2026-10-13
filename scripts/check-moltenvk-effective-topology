@@ -4,8 +4,8 @@ set -eu
 root=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 out=${1:?usage: check-moltenvk-effective-topology NEW_RESULT_DIRECTORY}
-runtime=${ASTERION_MOLTENVK_RUNTIME_DIR:-"$root/build/runtime/moltenvk"}
-source=${ASTERION_MOLTENVK_SOURCE_DIR:-"$root/build/upstream/moltenvk-utm"}
+runtime=${LIMEN_MOLTENVK_RUNTIME_DIR:-"$root/build/runtime/moltenvk"}
+source=${LIMEN_MOLTENVK_SOURCE_DIR:-"$root/build/upstream/moltenvk-utm"}
 mkdir -p "$out"
 test ! -e "$out/probe" || { echo 'use a fresh result directory' >&2; exit 2; }
 for topology in 3 4 5; do

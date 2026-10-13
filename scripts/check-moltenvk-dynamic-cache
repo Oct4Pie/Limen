@@ -2,8 +2,8 @@
 # GPU correctness for PR 2861: one shader/cache, static then dynamic layouts.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-runtime=${ASTERION_MOLTENVK_RUNTIME_DIR:-"$root/build/runtime/moltenvk"}
-source=${ASTERION_MOLTENVK_SOURCE_DIR:-"$root/build/upstream/moltenvk-utm"}
+runtime=${LIMEN_MOLTENVK_RUNTIME_DIR:-"$root/build/runtime/moltenvk"}
+source=${LIMEN_MOLTENVK_SOURCE_DIR:-"$root/build/upstream/moltenvk-utm"}
 out=${1:?usage: check-moltenvk-dynamic-cache NEW_RESULT_DIRECTORY}
 mkdir -p "$out"
 test ! -e "$out/probe" || { echo 'use a new result directory' >&2; exit 2; }

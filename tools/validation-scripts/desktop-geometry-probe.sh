@@ -29,7 +29,7 @@ with output.open("a", buffering=1) as log:
         windows = []
         for line in run("wmctrl", "-lpGx").splitlines():
             fields = line.split(None, 9)
-            if len(fields) < 9 or fields[7].lower() not in ("plank.plank", "tint2.tint2", "xterm.xterm", "asterion-terminal.limenterminal"):
+            if len(fields) < 9 or fields[7].lower() not in ("plank.plank", "tint2.tint2", "xterm.xterm", "limen-terminal.limenterminal"):
                 continue
             try:
                 item = {"id": fields[0], "pid": int(fields[2]), "rect": list(map(int, fields[3:7])), "class": fields[7]}

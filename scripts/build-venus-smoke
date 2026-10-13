@@ -2,7 +2,7 @@
 set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-builder=asterion-venus-smoke-builder:bookworm-arm64
+builder=limen-venus-smoke-builder:bookworm-arm64
 output_dir="$project_dir/build/guest/venus-smoke"
 
 docker build \
@@ -14,8 +14,8 @@ mkdir -p "$output_dir"
 docker run --rm \
     --platform linux/arm64 \
     --entrypoint /bin/sh \
-    --env "ASTERION_HOST_UID=$(id -u)" \
-    --env "ASTERION_HOST_GID=$(id -g)" \
+    --env "LIMEN_HOST_UID=$(id -u)" \
+    --env "LIMEN_HOST_GID=$(id -g)" \
     --volume "$project_dir:/workspace" \
     "$builder" -c '
         set -eu
@@ -32,7 +32,7 @@ docker run --rm \
             /workspace/guest/venus-shared-blob-smoke/venus-shared-blob-smoke.c \
             -o /workspace/build/guest/venus-smoke/venus-shared-blob-smoke \
             -ldl
-        chown "$ASTERION_HOST_UID:$ASTERION_HOST_GID" \
+        chown "$LIMEN_HOST_UID:$LIMEN_HOST_GID" \
             /workspace/build/guest/venus-smoke/venus-smoke \
             /workspace/build/guest/venus-smoke/venus-shared-blob-smoke \
             /workspace/build/guest/venus-smoke/venus-smoke.spv

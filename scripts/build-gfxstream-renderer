@@ -2,11 +2,11 @@
 set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 revision=a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
-source_dir=${ASTERION_GFXSTREAM_RENDERER_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer-gfxstream"}
-build_dir=${ASTERION_GFXSTREAM_RENDERER_BUILD_DIR:-"$project_dir/build/build/gfxstream-renderer"}
-output_dir=${ASTERION_GFXSTREAM_RENDERER_OUTPUT_DIR:-"$project_dir/build/runtime/gfxstream-renderer"}
+source_dir=${LIMEN_GFXSTREAM_RENDERER_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer-gfxstream"}
+build_dir=${LIMEN_GFXSTREAM_RENDERER_BUILD_DIR:-"$project_dir/build/build/gfxstream-renderer"}
+output_dir=${LIMEN_GFXSTREAM_RENDERER_OUTPUT_DIR:-"$project_dir/build/runtime/gfxstream-renderer"}
 patch="$project_dir/patches/gfxstream/0001-virgl-isolated-context.patch"
-patch_sha256=cf40af5beed451e2e6c0c579123f0d884ef6fd54306f674888452d27d17b8067
+patch_sha256=97e5adad099516e74c44816bb9b72d9771fabb9af80cb275b2358d155e3f981c
 receiver_patch="$project_dir/patches/gfxstream/0010-virgl-receiver-shm-blobs.patch"
 receiver_patch_sha256=052df548224cc9df8ef007f46ec71c69c9c0ce6fe9819e47693b8fe71846bbb8
 image_patch="$project_dir/patches/gfxstream/0012-virgl-image-layout-contract.patch"
@@ -15,10 +15,10 @@ cancellation_patch="$project_dir/patches/gfxstream/0014-virgl-fence-cancellation
 cancellation_patch_sha256=10f93f0e10ed35b05553765fb694fdaa759e6f924fa7f8cbfdc017c35e066d24
 generation_patch="$project_dir/patches/gfxstream/0015-resource-release-generations.patch"
 generation_patch_sha256=652c8b5cef50bea3665d2c64d267af92760c559ef9a07453cb1e5a73bb134926
-host_runtime=${ASTERION_GFXSTREAM_HOST_RUNTIME:-"$project_dir/build/runtime/gfxstream"}
+host_runtime=${LIMEN_GFXSTREAM_HOST_RUNTIME:-"$project_dir/build/runtime/gfxstream"}
 meson="$project_dir/build/tools/meson/bin/meson"
-jobs=${ASTERION_BUILD_JOBS:-4}
-case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be positive' >&2; exit 2;; esac
+jobs=${LIMEN_BUILD_JOBS:-4}
+case "$jobs" in ''|*[!0-9]*|0) echo 'LIMEN_BUILD_JOBS must be positive' >&2; exit 2;; esac
 test "$(shasum -a 256 "$patch" | awk '{print $1}')" = "$patch_sha256" || { echo 'gfxstream bridge patch checksum mismatch' >&2; exit 1; }
 test "$(shasum -a 256 "$receiver_patch" | awk '{print $1}')" = "$receiver_patch_sha256" || { echo 'gfxstream receiver bridge checksum mismatch' >&2; exit 1; }
 test "$(shasum -a 256 "$image_patch" | awk '{print $1}')" = "$image_patch_sha256" || { echo 'gfxstream image bridge checksum mismatch' >&2; exit 1; }
@@ -44,7 +44,7 @@ test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || { echo 'gfxstream
 inputs="$output_dir/inputs.next"
 {
     printf 'revision=%s\nbuildtype=release\n' "$revision"
-    shasum -a 256 "$0" "$patch" "$receiver_patch" "$image_patch" "$cancellation_patch" "$generation_patch" "$project_dir/tools/gfxstream_release.c" "$project_dir/tools/gfxstream_release.h" "$project_dir/tools/asterion_device_loss.h" "$project_dir"/patches/virglrenderer/*.patch
+    shasum -a 256 "$0" "$patch" "$receiver_patch" "$image_patch" "$cancellation_patch" "$generation_patch" "$project_dir/tools/gfxstream_release.c" "$project_dir/tools/gfxstream_release.h" "$project_dir/tools/limen_device_loss.h" "$project_dir"/patches/virglrenderer/*.patch
     cat "$host_runtime/build.lock" "$host_runtime/artifacts.sha256"
     cat "$project_dir/build/runtime/angle/artifacts.sha256" "$project_dir/build/runtime/epoxy-angle/artifacts.sha256"
     xcrun clang --version
@@ -66,8 +66,8 @@ else
     git -C "$source_dir" apply "$generation_patch"
     cp "$project_dir/tools/gfxstream_release.c" "$project_dir/tools/gfxstream_release.h" "$source_dir/src/"
     git -C "$source_dir" add -N src/gfxstream_release.c src/gfxstream_release.h
-    cp "$project_dir/tools/asterion_device_loss.h" "$source_dir/src/venus/asterion_device_loss.h"
-    git -C "$source_dir" add -N src/venus/asterion_device_loss.h
+    cp "$project_dir/tools/limen_device_loss.h" "$source_dir/src/venus/limen_device_loss.h"
+    git -C "$source_dir" add -N src/venus/limen_device_loss.h
     git -C "$source_dir" add -N src/gfxstream_bridge.c src/gfxstream_bridge.h
     git -C "$source_dir" diff HEAD | shasum -a 256 | awk '{print $1}' >"$output_dir/source.diff.sha256"
     cp "$inputs" "$output_dir/build.inputs"

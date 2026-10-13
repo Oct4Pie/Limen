@@ -13,11 +13,11 @@ from typing import Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 DEVELOPMENT_QUALIFICATION_ROOT = ROOT / "build/qualification-store"
-QUALIFICATION_TOOL = ROOT / "target/debug/asterion-qualification-tool"
-CAPABILITIES_PREFIX = "ASTERION_CAPABILITIES_REPORT:"
-INPUT_STAGE_PREFIX = "ASTERION_INPUT_STAGE:"
+QUALIFICATION_TOOL = ROOT / "target/debug/limen-qualification-tool"
+CAPABILITIES_PREFIX = "LIMEN_CAPABILITIES_REPORT:"
+INPUT_STAGE_PREFIX = "LIMEN_INPUT_STAGE:"
 HEX64_RE = re.compile(r"[0-9a-fA-F]{64}\Z")
-GAME_FAILURE_RE = re.compile(r"^ASTERION_PROTON_GAME_FAILED:([^\s]+)$", re.MULTILINE)
+GAME_FAILURE_RE = re.compile(r"^LIMEN_PROTON_GAME_FAILED:([^\s]+)$", re.MULTILINE)
 MIN_GAMEPLAY_SUSTAINED_MS = 10_000
 KSL_MONO_EXCEPTION_RE = re.compile(
     r"dispatch_exception code=c0000005\b.*\baddr=0000000009d7e50c\b",
@@ -236,7 +236,7 @@ def input_stage_evidence(host_text: str, interaction_trace: Path | None = None) 
         "appkit-accepted": "app-kit-accepted",
         # Native trace markers retain the historical executable name, while
         # the persisted enum follows the product name.
-        "asterion-translated": "limen-translated",
+        "limen-translated": "limen-translated",
         "limen-translated": "limen-translated",
         "virtio-input-queued": "virtio-input-queued",
         # `virtio-input-delivered` means the device placed the event on the
@@ -356,17 +356,17 @@ def runtime_execution_from_logs(
         for name, digest in (artifact_hashes or {}).items()
         if name and isinstance(digest, str) and HEX64_RE.fullmatch(digest)
     }
-    proton_fex = marker_value(guest_text, "ASTERION_PROTON_FEX_VERSION")
-    effective_tso = marker_value(guest_text, "ASTERION_PROTON_FEX_GPR_TSO")
-    if marker_value(guest_text, "ASTERION_PROTON_DXVK_SHA256"):
-        hashes.setdefault("translator:d3d11.dll", marker_value(guest_text, "ASTERION_PROTON_DXVK_SHA256"))
-    if marker_value(guest_text, "ASTERION_PROTON_DXMT_SHA256"):
-        hashes.setdefault("translator:neptune-d3d11.dll", marker_value(guest_text, "ASTERION_PROTON_DXMT_SHA256"))
-    if marker_value(guest_text, "ASTERION_PROTON_VKD3D_D3D12_SHA256"):
-        hashes.setdefault("translator:d3d12.dll", marker_value(guest_text, "ASTERION_PROTON_VKD3D_D3D12_SHA256"))
+    proton_fex = marker_value(guest_text, "LIMEN_PROTON_FEX_VERSION")
+    effective_tso = marker_value(guest_text, "LIMEN_PROTON_FEX_GPR_TSO")
+    if marker_value(guest_text, "LIMEN_PROTON_DXVK_SHA256"):
+        hashes.setdefault("translator:d3d11.dll", marker_value(guest_text, "LIMEN_PROTON_DXVK_SHA256"))
+    if marker_value(guest_text, "LIMEN_PROTON_DXMT_SHA256"):
+        hashes.setdefault("translator:neptune-d3d11.dll", marker_value(guest_text, "LIMEN_PROTON_DXMT_SHA256"))
+    if marker_value(guest_text, "LIMEN_PROTON_VKD3D_D3D12_SHA256"):
+        hashes.setdefault("translator:d3d12.dll", marker_value(guest_text, "LIMEN_PROTON_VKD3D_D3D12_SHA256"))
     return {
         "proton_identity": "proton-11.0-2c" if "Proton:" in guest_text else None,
-        "wine_identity": marker_value(guest_text, "ASTERION_PROTON_UNIX_WINE"),
+        "wine_identity": marker_value(guest_text, "LIMEN_PROTON_UNIX_WINE"),
         "fex_identity": proton_fex,
         "fex_effective_mode": effective_tso,
         "artifact_hashes": hashes,
@@ -384,9 +384,9 @@ def write_evidence(evidence: dict[str, object]) -> None:
             "build",
             "--quiet",
             "-p",
-            "asterion-core",
+            "limen-core",
             "--bin",
-            "asterion-qualification-tool",
+            "limen-qualification-tool",
         ],
         cwd=ROOT,
         check=True,
@@ -458,7 +458,7 @@ def build_validation_evidence(
 
     requested_stack = str(metadata["backend"])
     expected_profile = str(metadata.get("graphics_profile", ""))
-    observed_profile = marker_value(guest_text, "ASTERION_GRAPHICS_PROFILE")
+    observed_profile = marker_value(guest_text, "LIMEN_GRAPHICS_PROFILE")
     actual_stack = requested_stack if observed_profile == expected_profile else (
         observed_profile if observed_profile else "unknown"
     )
@@ -469,33 +469,33 @@ def build_validation_evidence(
     # reach guest SYSTEM_OFF cleanly; keep that fact without turning the
     # graphics outcome into a pass.
     shutdown_passed = (
-        "ASTERION_RUNTIME_ROOT_READONLY" in guest_text
+        "LIMEN_RUNTIME_ROOT_READONLY" in guest_text
         and "completion: workload completed and guest powered off" in guest_text
     )
 
     workload_api = str(metadata.get("workload_api", "d3d11"))
     main_bitness = "x86" if metadata.get("workload_abi") == "i386" else "x86-64"
     if metadata.get("legacy_fixture"):
-        correct_marker = "ASTERION_PROTON_LEGACY_OK"
+        correct_marker = "LIMEN_PROTON_LEGACY_OK"
     elif workload_api == "d3d12":
-        correct_marker = "ASTERION_PROTON_D3D12_OK"
+        correct_marker = "LIMEN_PROTON_D3D12_OK"
     elif workload_api == "d3d9":
-        correct_marker = "ASTERION_PROTON_D3D9_OK"
+        correct_marker = "LIMEN_PROTON_D3D9_OK"
     elif metadata.get("mode") == "ordering":
-        correct_marker = "ASTERION_PROTON_ORDERING_OK"
+        correct_marker = "LIMEN_PROTON_ORDERING_OK"
     elif metadata.get("mode") == "window":
-        correct_marker = "ASTERION_PROTON_WINDOW_OK"
+        correct_marker = "LIMEN_PROTON_WINDOW_OK"
     else:
-        correct_marker = "ASTERION_PROTON_D3D11_OK"
+        correct_marker = "LIMEN_PROTON_D3D11_OK"
     rendering_correct = status == 0 and correct_marker in guest_text
     launch_observed = any(
         marker in guest_text
         for marker in (
-            "ASTERION_PROTON_LAUNCH:",
-            "ASTERION_WINDOW_CREATE_DEVICE_BEGIN",
-            "ASTERION_D3D8_CREATE_DEVICE_BEGIN",
-            "ASTERION_D3D9_CREATE_DEVICE_BEGIN",
-            "ASTERION_D3D10_CREATE_DEVICE_BEGIN",
+            "LIMEN_PROTON_LAUNCH:",
+            "LIMEN_WINDOW_CREATE_DEVICE_BEGIN",
+            "LIMEN_D3D8_CREATE_DEVICE_BEGIN",
+            "LIMEN_D3D9_CREATE_DEVICE_BEGIN",
+            "LIMEN_D3D10_CREATE_DEVICE_BEGIN",
         )
     )
     if rendering_correct:
@@ -510,7 +510,7 @@ def build_validation_evidence(
 
     trace = interaction_trace_summary(interaction_trace)
     input_stages = input_stage_evidence(host_text, interaction_trace)
-    resize_match = re.search(r"ASTERION_(?:D3D(?:8|9|10)_)?WINDOW_OK:.*?resizes=(\d+)", guest_text)
+    resize_match = re.search(r"LIMEN_(?:D3D(?:8|9|10)_)?WINDOW_OK:.*?resizes=(\d+)", guest_text)
     resize_completed = int(resize_match.group(1)) if resize_match else 0
     compatibility: list[str] = []
     if rendering_correct:
@@ -522,8 +522,8 @@ def build_validation_evidence(
     if shutdown_passed and disk_health["result"] == "passed":
         compatibility.append("shutdown-restart")
     if (
-        "ASTERION_MIXED_BITNESS_OK:parent=x86-64 child=x86" in guest_text
-        and "ASTERION_INSTALLER_PATTERN_OK:bootstrap=x86-64 helper=x86 child_window=1" in guest_text
+        "LIMEN_MIXED_BITNESS_OK:parent=x86-64 child=x86" in guest_text
+        and "LIMEN_INSTALLER_PATTERN_OK:bootstrap=x86-64 helper=x86 child_window=1" in guest_text
     ):
         compatibility.append("installers-helpers")
 
@@ -624,14 +624,14 @@ def build_validation_evidence(
         "workarounds": [],
         "runtime_execution": runtime_execution,
         "lifecycle": {
-            "process_started": "ASTERION_PROTON_LAUNCH:" in guest_text,
+            "process_started": "LIMEN_PROTON_LAUNCH:" in guest_text,
             "window_mapped": any(
                 marker in guest_text
                 for marker in (
-                    "ASTERION_WINDOW_CREATE_DEVICE_BEGIN",
-                    "ASTERION_D3D8_CREATE_DEVICE_BEGIN",
-                    "ASTERION_D3D9_CREATE_DEVICE_BEGIN",
-                    "ASTERION_D3D10_CREATE_DEVICE_BEGIN",
+                    "LIMEN_WINDOW_CREATE_DEVICE_BEGIN",
+                    "LIMEN_D3D8_CREATE_DEVICE_BEGIN",
+                    "LIMEN_D3D9_CREATE_DEVICE_BEGIN",
+                    "LIMEN_D3D10_CREATE_DEVICE_BEGIN",
                 )
             ),
             "configuration_completed": False,
@@ -651,7 +651,7 @@ def build_validation_evidence(
         "shutdown": {
             "result": "passed" if shutdown_passed else "failed" if launch_observed else "not-observed",
             "guest_powered_off": "completion: workload completed and guest powered off" in guest_text,
-            "runtime_root_readonly": "ASTERION_RUNTIME_ROOT_READONLY" in guest_text,
+            "runtime_root_readonly": "LIMEN_RUNTIME_ROOT_READONLY" in guest_text,
         },
         "disk_health": disk_health,
         "metrics_comparability": None,
@@ -692,14 +692,14 @@ def _actual_game_stack(
     guest_text: str,
     host_text: str,
 ) -> str:
-    if marker_value(guest_text, "ASTERION_GRAPHICS_PROFILE") != expected_profile:
+    if marker_value(guest_text, "LIMEN_GRAPHICS_PROFILE") != expected_profile:
         return "unknown"
     if requested == "dxmt":
-        if marker_value(guest_text, "ASTERION_PROTON_DXMT_SHA256") and "libdxmt-native.dylib" in host_text:
+        if marker_value(guest_text, "LIMEN_PROTON_DXMT_SHA256") and "libdxmt-native.dylib" in host_text:
             return requested
         return "unknown"
     if requested.startswith("dxvk-"):
-        if not marker_value(guest_text, "ASTERION_PROTON_DXVK_SHA256"):
+        if not marker_value(guest_text, "LIMEN_PROTON_DXVK_SHA256"):
             return "unknown"
         if requested == "dxvk-moltenvk" and "using explicit Vulkan library:" in host_text:
             return requested if "libMoltenVK.dylib" in host_text else "unknown"
@@ -707,7 +707,7 @@ def _actual_game_stack(
             return requested if "kosmickrisp" in host_text.casefold() else "unknown"
         return requested
     if requested.startswith("wined3d-"):
-        return requested if "ASTERION_WINED3D_LOADED" in guest_text else "unknown"
+        return requested if "LIMEN_WINED3D_LOADED" in guest_text else "unknown"
     return "unknown"
 
 
@@ -733,7 +733,7 @@ def _source_game_bitness(state: dict[str, object]) -> str | None:
 
 
 def _guest_application_window_mapped(guest_text: str) -> bool:
-    if "ASTERION_PROTON_STALL_X11_TREE_BEGIN" not in guest_text:
+    if "LIMEN_PROTON_STALL_X11_TREE_BEGIN" not in guest_text:
         return False
     for line in guest_text.splitlines():
         if '"steam_app_' not in line:
@@ -813,7 +813,7 @@ def build_game_evidence(
             else bool(trace["application_state_changed"])
         )
     )
-    process_started = "ASTERION_PROTON_LAUNCH:" in guest_text
+    process_started = "LIMEN_PROTON_LAUNCH:" in guest_text
     captured_visible_state = bool(checkpoints)
     window_mapped = process_started and _guest_application_window_mapped(guest_text)
     # A checkpoint proves that pixels existed, not that those pixels were
@@ -829,11 +829,11 @@ def build_game_evidence(
         line.startswith("completion:") and "guest powered off" in line
         for line in guest_text.splitlines()
     )
-    root_readonly = "ASTERION_RUNTIME_ROOT_READONLY" in guest_text
+    root_readonly = "LIMEN_RUNTIME_ROOT_READONLY" in guest_text
     shutdown_result = "passed" if powered_off and root_readonly else "failed"
     controlled_validation_stop = (
         interaction_trace is not None
-        and "ASTERION_PROTON_GAME_CONTROLLED_SHUTDOWN" in guest_text
+        and "LIMEN_PROTON_GAME_CONTROLLED_SHUTDOWN" in guest_text
     )
     failure_codes = GAME_FAILURE_RE.findall(guest_text)
     controlled_stop_failure_only = (
@@ -903,7 +903,7 @@ def build_game_evidence(
     if powered_off and disk_health["result"] == "passed":
         compatibility.append("shutdown-restart")
     scale = 2000 if display.get("retina_scale") == "retina" else 1000
-    workload_abi = marker_value(guest_text, "ASTERION_PROTON_WORKLOAD_ABI")
+    workload_abi = marker_value(guest_text, "LIMEN_PROTON_WORKLOAD_ABI")
     if workload_abi in ("i386", "x86"):
         main_bitness = "x86"
     elif workload_abi in ("x86_64", "x86-64", "amd64"):

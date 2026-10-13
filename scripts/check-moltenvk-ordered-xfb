@@ -13,8 +13,8 @@ p.add_argument("--indirect-research", action="store_true",
 p.add_argument("--large-research", action="store_true", help="Large GPU-written ordered captures and mixed draws")
 a = p.parse_args()
 root = Path(__file__).resolve().parent.parent
-driver = Path(os.environ["ASTERION_MOLTENVK_RUNTIME_DIR"]).resolve()
-out = Path(os.environ["ASTERION_MOLTENVK_GEOMETRY_OUTPUT_DIR"]).resolve()
+driver = Path(os.environ["LIMEN_MOLTENVK_RUNTIME_DIR"]).resolve()
+out = Path(os.environ["LIMEN_MOLTENVK_GEOMETRY_OUTPUT_DIR"]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 source = root / "build/upstream/moltenvk-utm"
 fixture = out / "capture"
@@ -106,7 +106,7 @@ for argument_buffers in ("0", "1"):
             "library_path": str(driver / "libMoltenVK.dylib"), "api_version": "1.2.0"}}))
         env["VK_DRIVER_FILES"] = str(manifest)
         if a.indirect_research:
-            env["ASTERION_XFB_ARGUMENT_WRITER"] = str(out / "argument-writer.spv")
+            env["LIMEN_XFB_ARGUMENT_WRITER"] = str(out / "argument-writer.spv")
         argv = [str(fixture), str(out / (vertex + ".spv")),
             str(out / (geometry + ".spv")), str(out / "count.spv"), "--draw", "--geometry-only"]
         if "--variable-emission" not in flags and "--whole-primitive" not in flags:

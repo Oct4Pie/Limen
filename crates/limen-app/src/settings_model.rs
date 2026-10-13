@@ -1,0 +1,2186 @@
+//! Native Settings state backed solely by `limen-core` preferences.
+
+use crate::bundle_resources::BundleResources;
+use anyhow::{Context, Result, bail};
+use limen_core::{
+    AppPreferences, ClipboardSharing, FexCachePolicy, GraphicsCatalogue, GraphicsOption,
+    GraphicsOptionValue, PreferencesStore, ResizePolicy, RetinaScale, resolve_graphics_preferences,
+};
+use std::path::{Path, PathBuf};
+
+const DISPLAY_PRESETS: &[(u16, u16)] = &[(1280, 720), (1920, 1080), (2560, 1440)];
+const REFRESH_PRESETS: &[u16] = &[60, 120, 144];
+/// Linux disk sizes in GiB. The disk only grows; 32 is the size it's built at.
+const DISK_SIZE_PRESETS: [u32; 6] = [32, 64, 128, 256, 512, 1024];
+
+const VM_RESOURCE_PRESETS: &[(u8, u32)] = &[(2, 4096), (4, 8192), (8, 16_384)];
+
+/// A catalogue option in the form the native Settings view needs to render it.
+///
+/// The option remains typed all the way through `select_graphics_option`; the
+/// strings here are labels only, never raw environment-variable values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsOptionSetting {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub values: Vec<String>,
+    pub selected_index: usize,
+    pub supported: bool,
+    pub restart_required: bool,
+}
+
+/// Controller-facing Settings data. It has no `AppKit`, VMM, or disk ownership.
+/// The window merely edits this state and saves it through `PreferencesStore`.
+pub struct SettingsModel {
+    store: PreferencesStore,
+    catalogue: GraphicsCatalogue,
+    preferences: AppPreferences,
+    capabilities: Option<limen_core::RuntimeCapabilities>,
+    prerelease: Option<serde_json::Value>,
+}
+
+impl SettingsModel {
+    pub fn set_capabilities(&mut self, capabilities: Option<&limen_core::RuntimeCapabilities>) {
+        self.capabilities = capabilities.cloned();
+    }
+    /// Each picker names a complete implemented path. No API choice modifies
+    /// the separately selected desktop profile.
+    #[must_use]
+    pub fn api_stack_choices(
+        &self,
+        api: limen_core::GraphicsApiFamily,
+    ) -> Vec<&limen_core::GraphicsStack> {
+        if self.api_unavailable_reason(api).is_some() {
+            return Vec::new();
+        }
+        self.catalogue
+            .stacks
+            .iter()
+            .filter(|stack| {
+                stack.launchable
+                    && self.restricted_api_stacks().is_none_or(|stacks| {
+                        stacks[api_key(api)].as_str() == Some(stack.id.as_str())
+                    })
+                    && stack.requirements.api_families.contains(&api)
+                    && self.capabilities.as_ref().is_some_and(|capabilities| {
+                        self.catalogue
+                            .stack_capability_rejections(stack, capabilities)
+                            .is_empty()
+                    })
+                    && self.api_choice_is_session_compatible(api, stack)
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn api_unavailable_reason(
+        &self,
+        api: limen_core::GraphicsApiFamily,
+    ) -> Option<&'static str> {
+        if self
+            .restricted_api_stacks()
+            .is_some_and(|stacks| stacks[api_key(api)].is_null())
+        {
+            return Some("Unavailable in this release: this API has no qualified game path");
+        }
+        None
+    }
+
+    fn api_choice_is_session_compatible(
+        &self,
+        api: limen_core::GraphicsApiFamily,
+        stack: &limen_core::GraphicsStack,
+    ) -> bool {
+        use limen_core::DesktopProfile;
+        let desktop = self.preferences.graphics.desktop;
+        // A VirGL route needs its own desktop's host GL; Venus and Neptune
+        // routes run on every desktop (ADR 0006).
+        if stack.transport == "virgl"
+            && ((desktop == DesktopProfile::VirglCgl) != (stack.host_target == "cgl")
+                || desktop == DesktopProfile::ZinkVenusKosmickrisp)
+        {
+            return false;
+        }
+        let mut preferences = self.preferences.clone();
+        Self::assign_api_stack(&mut preferences, api, Some(stack.id.clone()));
+        limen_core::resolve_graphics_preferences(&self.catalogue, &preferences, None)
+            .ok()
+            .and_then(|selection| {
+                self.catalogue
+                    .stacks
+                    .iter()
+                    .find(|s| s.id == selection.stack)
+            })
+            .is_some_and(|launch| {
+                limen_core::resolve_session_host_vulkan_lane(&self.catalogue, &preferences, launch)
+                    .is_ok()
+            })
+    }
+
+    fn assign_api_stack(
+        preferences: &mut AppPreferences,
+        api: limen_core::GraphicsApiFamily,
+        id: Option<String>,
+    ) {
+        if api == limen_core::GraphicsApiFamily::D3d11 {
+            preferences.graphics.option_values.clear();
+            for legacy in [
+                limen_core::GraphicsApiFamily::D3d8,
+                limen_core::GraphicsApiFamily::D3d9,
+                limen_core::GraphicsApiFamily::D3d10,
+            ] {
+                preferences.graphics.api_stacks.remove(&legacy);
+            }
+        }
+        if let Some(id) = id {
+            preferences.graphics.api_stacks.insert(api, id);
+        } else {
+            preferences.graphics.api_stacks.remove(&api);
+        }
+    }
+
+    #[must_use]
+    pub fn selected_desktop_index(&self) -> usize {
+        match self.preferences.graphics.desktop {
+            limen_core::DesktopProfile::Unselected => 0,
+            limen_core::DesktopProfile::VirglAngle => 1,
+            limen_core::DesktopProfile::VirglCgl => 2,
+            limen_core::DesktopProfile::ZinkVenusKosmickrisp => 3,
+        }
+    }
+
+    #[must_use]
+    pub fn desktop_labels() -> [&'static str; 4] {
+        [
+            "Choose a desktop profile",
+            "VirGL / ANGLE — legacy GL 2.1 fallback",
+            "VirGL / Apple OpenGL — experimental CGL 4.1",
+            "Zink / Venus / KosmicKrisp — experimental labwc",
+        ]
+    }
+
+    /// Read-only inventory from the same model used to populate Settings.
+    /// Eligibility is not a qualification result: callers must record live
+    /// acceptance separately, using capabilities from the selected runtime.
+    ///
+    /// # Errors
+    /// Returns an error if the selected stack's options cannot be resolved.
+    pub fn acceptance_inventory(&self) -> Result<serde_json::Value> {
+        use limen_core::GraphicsApiFamily;
+        let api_rows: Vec<_> = [
+            GraphicsApiFamily::D3d11,
+            GraphicsApiFamily::Vulkan,
+            GraphicsApiFamily::OpenGl,
+            GraphicsApiFamily::D3d12,
+        ]
+        .into_iter()
+        .map(|api| {
+            let choices: Vec<_> = self
+                .api_stack_choices(api)
+                .into_iter()
+                .map(|stack| {
+                    serde_json::json!({"id": stack.id, "host_target": stack.host_target,
+                    "transport": stack.transport, "api_families": stack.requirements.api_families,
+                    "status": stack.status})
+                })
+                .collect();
+            serde_json::json!({"api": api, "labels": self.api_stack_labels(api),
+                "disabled_reason": self.api_unavailable_reason(api),
+                "enabled": !choices.is_empty(), "choices": choices})
+        })
+        .collect();
+        let options: Vec<_> = self
+            .graphics_option_settings()?
+            .into_iter()
+            .map(|option| {
+                let availability: Vec<_> = (0..option.values.len()).map(|index| {
+                    let reason = self.choice_unavailable_reason(&option.id, index);
+                    serde_json::json!({"index": index, "enabled": option.supported && reason.is_none(), "disabled_reason": reason})
+                }).collect();
+                serde_json::json!({"id": option.id, "values": option.values,
+                "enabled": option.supported, "value_availability": availability,
+                "restart_required": option.restart_required})
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "preferences": self.preferences,
+            "capabilities_supplied": self.capabilities.is_some(),
+            "desktop": Self::desktop_labels(), "api_rows": api_rows, "options": options,
+            "resolution": Self::resolution_labels(), "retina": Self::retina_scale_labels(),
+            "fullscreen": Self::fullscreen_labels(), "resize": Self::resize_policy_labels(),
+            "refresh_target": Self::refresh_target_labels(), "vm_resources": Self::vm_resource_labels(), "disk_size": Self::disk_size_labels(),
+            "network_audio_input": Self::enabled_labels(), "clipboard": Self::clipboard_labels(),
+            "fex_cache": Self::fex_cache_policy_labels(), "game_logs": Self::game_log_labels(),
+            "sharing": {"access": Self::shared_folder_access_labels(), "maximum_folders": 8},
+            "no_separate_ui_picker": ["host driver lane", "objective", "D3D9", "D3D10"],
+            "qualified": false
+            ,"prerelease_policy": self.prerelease
+        }))
+    }
+
+    /// # Errors
+    /// Rejects unknown desktop choices. Zink glamor is not qualified yet.
+    pub fn select_desktop_profile(&mut self, index: usize) -> Result<()> {
+        self.preferences.graphics.desktop = match index {
+            0 => limen_core::DesktopProfile::Unselected,
+            1 => limen_core::DesktopProfile::VirglAngle,
+            2 => limen_core::DesktopProfile::VirglCgl,
+            3 => limen_core::DesktopProfile::ZinkVenusKosmickrisp,
+            _ => anyhow::bail!("unknown desktop profile"),
+        };
+        Ok(())
+    }
+
+    /// Native desktop switch with the compatible defaults advertised by the
+    /// form. Compatible selections survive; a transport change resets the
+    /// explicit API policies together so the pickers cannot deadlock.
+    ///
+    /// # Errors
+    /// Rejects unknown indices or an invalid resulting graphics selection.
+    pub fn switch_desktop_profile(&mut self, index: usize) -> Result<()> {
+        use limen_core::{DesktopProfile, GraphicsApiFamily};
+        self.select_desktop_profile(index)?;
+        let desktop = self.preferences.graphics.desktop;
+        if desktop == DesktopProfile::Unselected {
+            return Ok(());
+        }
+        let compatible = self.selected_graphics_stack().is_ok_and(|stack| {
+            crate::vm_service::validate_desktop_stack(&self.preferences, stack, &self.catalogue)
+                .is_ok()
+                && limen_core::resolve_session_host_vulkan_lane(
+                    &self.catalogue,
+                    &self.preferences,
+                    stack,
+                )
+                .is_ok()
+        });
+        if compatible {
+            return Ok(());
+        }
+        self.preferences.graphics.api_stacks.clear();
+        self.preferences.graphics.option_values.clear();
+        let (d3d, gl) = match desktop {
+            DesktopProfile::VirglCgl => ("dxvk-kosmickrisp", "virgl-cgl"),
+            DesktopProfile::ZinkVenusKosmickrisp => {
+                ("dxvk-kosmickrisp", "wined3d-zink-kosmickrisp")
+            }
+            DesktopProfile::VirglAngle => ("dxvk-kosmickrisp", "wined3d-gl"),
+            DesktopProfile::Unselected => unreachable!(),
+        };
+        self.preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, d3d.to_owned());
+        self.preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::OpenGl, gl.to_owned());
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn api_stack_labels(&self, api: limen_core::GraphicsApiFamily) -> Vec<String> {
+        if let Some(reason) = self.api_unavailable_reason(api) {
+            return vec![reason.to_owned()];
+        }
+        let choices = self.api_stack_choices(api);
+        if choices.is_empty() {
+            return vec![self.preferences.graphics.stack_for_api(api).map_or_else(
+                || "No eligible launch path available".to_owned(),
+                |id| format!("Saved choice unavailable: {id} (retained)"),
+            )];
+        }
+        let first = self
+            .preferences
+            .graphics
+            .stack_for_api(api)
+            .filter(|id| !choices.iter().any(|stack| stack.id == *id))
+            .map_or_else(
+                || "No explicit policy (use API default when available)".to_owned(),
+                |id| format!("Saved choice unavailable: {id} (retained)"),
+            );
+        std::iter::once(first)
+            .chain(
+                choices
+                    .iter()
+                    .map(|stack| format!("{} ({:?})", stack.label, stack.status)),
+            )
+            .collect()
+    }
+
+    #[must_use]
+    pub fn selected_api_stack_index(&self, api: limen_core::GraphicsApiFamily) -> usize {
+        let id = self.preferences.graphics.stack_for_api(api);
+        self.api_stack_choices(api)
+            .iter()
+            .position(|stack| Some(stack.id.as_str()) == id)
+            .map_or(0, |index| index + 1)
+    }
+
+    /// # Errors
+    /// Rejects stale picker indices and incompatible session host drivers.
+    pub fn select_api_stack(
+        &mut self,
+        api: limen_core::GraphicsApiFamily,
+        index: usize,
+    ) -> Result<()> {
+        let id = if index == 0 {
+            None
+        } else {
+            Some(
+                self.api_stack_choices(api)
+                    .get(index - 1)
+                    .context("no implemented stack for this API")?
+                    .id
+                    .clone(),
+            )
+        };
+        let previous = self.preferences.clone();
+        Self::assign_api_stack(&mut self.preferences, api, id);
+        let result = self.selected_graphics_stack().and_then(|stack| {
+            limen_core::resolve_session_host_vulkan_lane(&self.catalogue, &self.preferences, stack)
+                .map_err(Into::into)
+        });
+        if let Err(error) = result {
+            self.preferences = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+    /// Open global preferences below an absolute Application Support directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unreadable/invalid catalogue or preferences data,
+    /// or for a relative application-support root.
+    pub fn open(application_support: PathBuf, catalogue_path: &Path) -> Result<Self> {
+        let store = PreferencesStore::new(application_support)?;
+        let catalogue_source = std::fs::read_to_string(catalogue_path).with_context(|| {
+            format!(
+                "could not read graphics catalogue {}",
+                catalogue_path.display()
+            )
+        })?;
+        let catalogue = GraphicsCatalogue::from_toml(&catalogue_source)?;
+        let policy_path = catalogue_path.with_file_name("prerelease-settings.json");
+        let prerelease = if policy_path.is_file() {
+            Some(serde_json::from_slice::<serde_json::Value>(
+                &std::fs::read(policy_path)?,
+            )?)
+        } else {
+            None
+        };
+        let mut preferences = store.load_app()?;
+        if !store.app_preferences_path().exists() && prerelease.is_some() {
+            preferences.graphics.desktop = limen_core::DesktopProfile::ZinkVenusKosmickrisp;
+            preferences.graphics.api_stacks.insert(
+                limen_core::GraphicsApiFamily::D3d11,
+                "dxvk-kosmickrisp".into(),
+            );
+            preferences.graphics.api_stacks.insert(
+                limen_core::GraphicsApiFamily::OpenGl,
+                "wined3d-zink-kosmickrisp".into(),
+            );
+            store.save_app(&preferences)?;
+        }
+        resolve_graphics_preferences(&catalogue, &preferences, None)?;
+        Ok(Self {
+            store,
+            catalogue,
+            preferences,
+            capabilities: None,
+            prerelease,
+        })
+    }
+
+    #[must_use]
+    pub fn display_summary(&self) -> String {
+        let display = &self.preferences.display;
+        let scale = match display.retina_scale {
+            RetinaScale::Standard => "Standard",
+            RetinaScale::Retina => "Retina",
+        };
+        let resize = match display.resize_policy {
+            ResizePolicy::Fixed => "Fixed size",
+            ResizePolicy::FollowWindow => "Follow window",
+        };
+        format!(
+            "{} × {} guest pixels · {scale} · {resize} · {} Hz target{}",
+            display.width,
+            display.height,
+            display.refresh_hz,
+            if display.fullscreen {
+                " · Full screen"
+            } else {
+                ""
+            },
+        )
+    }
+
+    #[must_use]
+    pub fn vm_summary(&self) -> String {
+        let vm = &self.preferences.vm;
+        format!(
+            "{} vCPU · {} MiB RAM · network {} · audio {} · input {} · clipboard {} · shared folders {} · FEX cache {}",
+            vm.cpus,
+            vm.memory_mib,
+            if vm.networking { "on" } else { "off" },
+            if vm.audio { "on" } else { "off" },
+            if vm.input { "on" } else { "off" },
+            Self::clipboard_labels()[self.selected_clipboard_index()],
+            vm.shared_folders.len(),
+            vm.fex_cache_policy.kernel_value(),
+        )
+    }
+
+    /// Describe the selected named stack without offering component versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if saved settings cannot resolve to the catalogue.
+    pub fn graphics_summary(&self) -> Result<String> {
+        let stack = self.selected_graphics_stack()?;
+        Ok(format!(
+            "{} · {:?} · {} / {} / {}",
+            stack.label,
+            stack.status,
+            stack.translator_label,
+            stack.transport_label,
+            stack.host_driver,
+        ))
+    }
+
+    /// Borrow the currently saved global preferences for a one-time VM start.
+    #[must_use]
+    pub fn preferences(&self) -> &AppPreferences {
+        &self.preferences
+    }
+
+    /// Resolve the complete named graphics stack selected for the next start.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the persisted choice does not resolve against the
+    /// shared catalogue. It never accepts an arbitrary component combination.
+    pub fn selected_graphics_stack(&self) -> Result<&limen_core::GraphicsStack> {
+        let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        self.catalogue
+            .stacks
+            .iter()
+            .find(|candidate| candidate.id == resolved.stack)
+            .context("resolved graphics stack disappeared from catalogue")
+    }
+
+    /// Labels for the native stack picker, in the catalogue's stable order.
+    /// These are complete paths, not separately selectable component versions.
+    #[must_use]
+    pub fn graphics_stack_labels(&self) -> Vec<String> {
+        self.catalogue
+            .stacks
+            .iter()
+            .map(|stack| {
+                if stack.launchable {
+                    format!("{} ({:?})", stack.label, stack.status)
+                } else {
+                    format!("{} (unavailable)", stack.label)
+                }
+            })
+            .collect()
+    }
+
+    /// Return every option declared by the shared catalogue, in stable
+    /// catalogue order. Options not supported by the selected stack remain in
+    /// the list but are marked unavailable so a stack change cannot make the
+    /// Settings layout jump or silently discard a control.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the saved graphics selection cannot be resolved
+    /// against the bundled catalogue.
+    pub fn graphics_option_settings(&self) -> Result<Vec<GraphicsOptionSetting>> {
+        let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        let stack = self
+            .catalogue
+            .stacks
+            .iter()
+            .find(|candidate| candidate.id == resolved.stack)
+            .context("resolved graphics stack disappeared from catalogue")?;
+
+        self.catalogue
+            .options
+            .iter()
+            .map(|(id, option)| {
+                let supported = stack.options.iter().any(|candidate| candidate == id);
+                let values = option_values(option);
+                let selected = resolved
+                    .option_values
+                    .get(id)
+                    .and_then(|value| option_value_index(option, value))
+                    .unwrap_or_else(|| default_option_index(option));
+                Ok(GraphicsOptionSetting {
+                    id: id.clone(),
+                    label: option_label(option).to_owned(),
+                    description: option_description(option).to_owned(),
+                    values,
+                    selected_index: selected,
+                    supported,
+                    restart_required: option_restart_required(option),
+                })
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn resolution_labels() -> Vec<String> {
+        DISPLAY_PRESETS
+            .iter()
+            .map(|(width, height)| format!("{width} × {height}"))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn retina_scale_labels() -> [&'static str; 2] {
+        ["Standard (1×)", "Retina (2×)"]
+    }
+
+    #[must_use]
+    pub fn fullscreen_labels() -> [&'static str; 2] {
+        ["Windowed", "Full Screen"]
+    }
+
+    #[must_use]
+    pub fn resize_policy_labels() -> [&'static str; 2] {
+        ["Follow window size", "Keep fixed guest resolution"]
+    }
+
+    #[must_use]
+    pub fn refresh_target_labels() -> Vec<String> {
+        REFRESH_PRESETS
+            .iter()
+            .map(|refresh| format!("{refresh} Hz target"))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn vm_resource_labels() -> Vec<String> {
+        VM_RESOURCE_PRESETS
+            .iter()
+            .map(|(cpus, memory_mib)| format!("{cpus} CPU cores · {} GB memory", memory_mib / 1024))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn disk_size_labels() -> Vec<String> {
+        DISK_SIZE_PRESETS
+            .iter()
+            .map(|gib| {
+                if *gib >= 1024 {
+                    format!("{} TB", gib / 1024)
+                } else {
+                    format!("{gib} GB")
+                }
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn enabled_labels() -> [&'static str; 2] {
+        ["Off", "On"]
+    }
+
+    #[must_use]
+    pub fn clipboard_labels() -> [&'static str; 4] {
+        ["Off", "Mac → Linux", "Linux → Mac", "Both directions"]
+    }
+
+    #[must_use]
+    pub fn fex_cache_policy_labels() -> [&'static str; 2] {
+        [
+            "Disabled (reproducible default)",
+            "256 MiB boot-local diagnostic cache",
+        ]
+    }
+
+    #[must_use]
+    pub fn selected_resolution_index(&self) -> usize {
+        DISPLAY_PRESETS
+            .iter()
+            .position(|candidate| {
+                *candidate
+                    == (
+                        self.preferences.display.width,
+                        self.preferences.display.height,
+                    )
+            })
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn selected_retina_scale_index(&self) -> usize {
+        usize::from(matches!(
+            self.preferences.display.retina_scale,
+            RetinaScale::Retina
+        ))
+    }
+
+    #[must_use]
+    pub fn selected_fullscreen_index(&self) -> usize {
+        usize::from(self.preferences.display.fullscreen)
+    }
+
+    #[must_use]
+    pub fn selected_resize_policy_index(&self) -> usize {
+        usize::from(matches!(
+            self.preferences.display.resize_policy,
+            ResizePolicy::Fixed
+        ))
+    }
+
+    #[must_use]
+    pub fn selected_refresh_target_index(&self) -> usize {
+        REFRESH_PRESETS
+            .iter()
+            .position(|candidate| *candidate == self.preferences.display.refresh_hz)
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn selected_vm_resource_index(&self) -> usize {
+        VM_RESOURCE_PRESETS
+            .iter()
+            .position(|candidate| {
+                *candidate == (self.preferences.vm.cpus, self.preferences.vm.memory_mib)
+            })
+            .unwrap_or(1)
+    }
+
+    #[must_use]
+    pub fn selected_disk_size_index(&self) -> usize {
+        // A size saved outside the presets shows the largest preset below it.
+        DISK_SIZE_PRESETS
+            .iter()
+            .rposition(|gib| *gib <= self.preferences.vm.disk_gib)
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn selected_networking_index(&self) -> usize {
+        usize::from(self.preferences.vm.networking)
+    }
+
+    #[must_use]
+    pub fn selected_audio_index(&self) -> usize {
+        usize::from(self.preferences.vm.audio)
+    }
+
+    #[must_use]
+    pub fn selected_input_index(&self) -> usize {
+        usize::from(self.preferences.vm.input)
+    }
+
+    #[must_use]
+    pub fn selected_clipboard_index(&self) -> usize {
+        match self.preferences.vm.clipboard {
+            ClipboardSharing::Off => 0,
+            ClipboardSharing::MacToLinux => 1,
+            ClipboardSharing::LinuxToMac => 2,
+            ClipboardSharing::Bidirectional => 3,
+        }
+    }
+
+    #[must_use]
+    pub fn selected_fex_cache_policy_index(&self) -> usize {
+        usize::from(matches!(
+            self.preferences.vm.fex_cache_policy,
+            FexCachePolicy::EphemeralBounded
+        ))
+    }
+
+    /// Current drawable-depth picker index, if the selected stack supports it.
+    /// The picker is intentionally absent for a stack without this typed option.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the stack has no drawable-depth option or its
+    /// persisted value cannot be resolved.
+    pub fn selected_drawable_depth_index(&self) -> Result<usize> {
+        let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        match resolved.option_values.get("drawable-count") {
+            Some(GraphicsOptionValue::Integer(2)) => Ok(0),
+            Some(GraphicsOptionValue::Integer(3)) => Ok(1),
+            Some(GraphicsOptionValue::Integer(value)) => {
+                bail!("unsupported selected drawable depth {value}")
+            }
+            _ => bail!("selected stack has no typed drawable-depth option"),
+        }
+    }
+
+    #[must_use]
+    pub fn drawable_depth_labels() -> [&'static str; 2] {
+        ["2 drawables", "3 drawables"]
+    }
+
+    #[must_use]
+    pub fn selected_graphics_diagnostics_index(&self) -> usize {
+        usize::from(matches!(
+            self.preferences
+                .graphics
+                .option_values
+                .get("graphics-debug"),
+            Some(GraphicsOptionValue::Boolean(true))
+        ))
+    }
+
+    /// Select an explicit display preset rather than cycling a hidden order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_resolution(&mut self, index: usize) -> Result<()> {
+        let (width, height) = *DISPLAY_PRESETS
+            .get(index)
+            .context("selected display resolution is no longer available")?;
+        (
+            self.preferences.display.width,
+            self.preferences.display.height,
+        ) = (width, height);
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_retina_scale(&mut self, index: usize) -> Result<()> {
+        self.preferences.display.retina_scale = match index {
+            0 => RetinaScale::Standard,
+            1 => RetinaScale::Retina,
+            _ => bail!("selected display scale is no longer available"),
+        };
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_fullscreen(&mut self, index: usize) -> Result<()> {
+        self.preferences.display.fullscreen = match index {
+            0 => false,
+            1 => true,
+            _ => bail!("selected window mode is no longer available"),
+        };
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_resize_policy(&mut self, index: usize) -> Result<()> {
+        self.preferences.display.resize_policy = match index {
+            0 => ResizePolicy::FollowWindow,
+            1 => ResizePolicy::Fixed,
+            _ => bail!("selected resize policy is no longer available"),
+        };
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_refresh_target(&mut self, index: usize) -> Result<()> {
+        self.preferences.display.refresh_hz = *REFRESH_PRESETS
+            .get(index)
+            .context("selected refresh target is no longer available")?;
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_vm_resources(&mut self, index: usize) -> Result<()> {
+        let (cpus, memory_mib) = *VM_RESOURCE_PRESETS
+            .get(index)
+            .context("selected VM resource preset is no longer available")?;
+        (self.preferences.vm.cpus, self.preferences.vm.memory_mib) = (cpus, memory_mib);
+        Ok(())
+    }
+
+    /// Choose the Linux disk size. It takes effect at the next VM start and
+    /// never shrinks an existing disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_disk_size(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.disk_gib = *DISK_SIZE_PRESETS
+            .get(index)
+            .context("selected disk size is no longer available")?;
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_networking(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.networking = enabled_from_index(index, "networking")?;
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_audio(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.audio = enabled_from_index(index, "audio")?;
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_input(&mut self, index: usize) -> Result<()> {
+        let enabled = enabled_from_index(index, "input")?;
+        anyhow::ensure!(
+            enabled,
+            "The desktop requires virtual input devices. Input Off is unavailable in this pre-release."
+        );
+        self.preferences.vm.input = enabled;
+        Ok(())
+    }
+
+    /// One line per shared folder for the Sharing picker.
+    #[must_use]
+    pub fn shared_folder_labels(&self) -> Vec<String> {
+        let folders = &self.preferences.vm.shared_folders;
+        if folders.is_empty() {
+            return vec!["No shared folders".to_owned()];
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        folders
+            .iter()
+            .map(|folder| {
+                let path = home
+                    .as_deref()
+                    .and_then(|home| folder.path.strip_prefix(home).ok())
+                    .map_or_else(
+                        || folder.path.display().to_string(),
+                        |relative| format!("~/{}", relative.display()),
+                    );
+                format!(
+                    "{} — {path}{}",
+                    folder.guest_path(),
+                    if folder.read_only { " (read only)" } else { "" }
+                )
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn shared_folder_access_labels() -> [&'static str; 2] {
+        ["Read and write", "Read only"]
+    }
+
+    #[must_use]
+    pub fn shared_folder_access_index(&self, folder: usize) -> usize {
+        self.preferences
+            .vm
+            .shared_folders
+            .get(folder)
+            .map_or(0, |folder| usize::from(folder.read_only))
+    }
+
+    /// Share another Mac folder, named after the folder itself.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a relative path, a folder that is already shared, or a list
+    /// that is already full.
+    pub fn add_shared_folder(&mut self, path: PathBuf) -> Result<usize> {
+        let folders = &self.preferences.vm.shared_folders;
+        if let Some(existing) = folders.iter().find(|folder| folder.path == path) {
+            bail!(
+                "{} is already shared as {}",
+                path.display(),
+                existing.guest_path()
+            );
+        }
+        if folders.len() >= limen_core::MAX_SHARED_FOLDERS {
+            bail!(
+                "Limen shares at most {} folders",
+                limen_core::MAX_SHARED_FOLDERS
+            );
+        }
+        let folder = limen_core::SharedFolder {
+            name: limen_core::SharedFolder::suggested_name(&path, folders),
+            path,
+            read_only: false,
+        };
+        let mut candidate = folders.clone();
+        candidate.push(folder);
+        limen_core::SharedFolder::validate_all(&candidate)?;
+        self.preferences.vm.shared_folders = candidate;
+        Ok(self.preferences.vm.shared_folders.len() - 1)
+    }
+
+    /// # Errors
+    /// Rejects a stale picker index.
+    pub fn remove_shared_folder(&mut self, index: usize) -> Result<()> {
+        if index >= self.preferences.vm.shared_folders.len() {
+            bail!("that shared folder is no longer in the list");
+        }
+        self.preferences.vm.shared_folders.remove(index);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Rejects a stale folder or access index.
+    pub fn select_shared_folder_access(&mut self, folder: usize, access: usize) -> Result<()> {
+        let folder = self
+            .preferences
+            .vm
+            .shared_folders
+            .get_mut(folder)
+            .context("that shared folder is no longer in the list")?;
+        folder.read_only = match access {
+            0 => false,
+            1 => true,
+            _ => bail!("selected access is no longer available"),
+        };
+        Ok(())
+    }
+
+    /// Select which way plain text may cross the host/guest clipboard.
+    ///
+    /// # Errors
+    /// Returns an error for an unavailable picker index.
+    pub fn select_clipboard(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.clipboard = match index {
+            0 => ClipboardSharing::Off,
+            1 => ClipboardSharing::MacToLinux,
+            2 => ClipboardSharing::LinuxToMac,
+            3 => ClipboardSharing::Bidirectional,
+            _ => bail!("selected clipboard direction is no longer available"),
+        };
+        Ok(())
+    }
+
+    /// Select the only two cache policies the guest implements. The bounded
+    /// mode is diagnostic and disappears at guest shutdown.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_game_logs(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.game_logs = match index {
+            0 => limen_core::GameLogs::Verbose,
+            1 => limen_core::GameLogs::Minimal,
+            _ => bail!("selected game-log level is no longer available"),
+        };
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn game_log_labels() -> [&'static str; 2] {
+        [
+            "Verbose (Proton, Wine, DXVK, VKD3D, FEX)",
+            "Minimal (Proton default)",
+        ]
+    }
+
+    #[must_use]
+    pub fn selected_game_logs_index(&self) -> usize {
+        usize::from(self.preferences.vm.game_logs == limen_core::GameLogs::Minimal)
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_fex_cache_policy(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.fex_cache_policy = match index {
+            0 => FexCachePolicy::Disabled,
+            1 => FexCachePolicy::EphemeralBounded,
+            _ => bail!("selected FEX cache policy is no longer available"),
+        };
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index or a stack without a
+    /// drawable-depth option.
+    pub fn select_drawable_depth(&mut self, index: usize) -> Result<()> {
+        let value = match index {
+            0 => 2,
+            1 => 3,
+            _ => bail!("selected drawable depth is no longer available"),
+        };
+        let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        if !resolved.option_values.contains_key("drawable-count") {
+            bail!("selected stack has no typed drawable-depth option");
+        }
+        self.preferences.graphics.option_values.insert(
+            "drawable-count".to_owned(),
+            GraphicsOptionValue::Integer(value),
+        );
+        Ok(())
+    }
+
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unavailable picker index.
+    pub fn select_graphics_diagnostics(&mut self, index: usize) -> Result<()> {
+        self.select_graphics_option("graphics-debug", index)
+    }
+
+    /// Apply one catalogue option selected by its stable ID.
+    ///
+    /// The selected stack must declare the option. Integer options use the
+    /// catalogue's exact value list and booleans use Off/On, so future options
+    /// can be added to the manifest-backed catalogue without another Settings
+    /// implementation branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the selected stack does not support the option,
+    /// the option is absent from the catalogue, or the picker index is invalid.
+    pub fn select_graphics_option(&mut self, option_id: &str, index: usize) -> Result<()> {
+        let resolved = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        let stack = self
+            .catalogue
+            .stacks
+            .iter()
+            .find(|candidate| candidate.id == resolved.stack)
+            .context("resolved graphics stack disappeared from catalogue")?;
+        if !stack.options.iter().any(|candidate| candidate == option_id) {
+            bail!("selected stack does not support graphics option {option_id:?}");
+        }
+        let option =
+            self.catalogue.options.get(option_id).with_context(|| {
+                format!("graphics option {option_id:?} is not in the catalogue")
+            })?;
+        let value = option_value_at(option, index).with_context(|| {
+            format!("selected value for graphics option {option_id:?} is unavailable")
+        })?;
+        self.preferences
+            .graphics
+            .option_values
+            .insert(option_id.to_owned(), value);
+        // Keep the model transactional: an invalid catalogue edit cannot be
+        // persisted just because it was selected through the UI.
+        resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        Ok(())
+    }
+
+    /// Index of the resolved stack in [`Self::graphics_stack_labels`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when persisted preferences no longer resolve against
+    /// the shared catalogue.
+    pub fn selected_graphics_stack_index(&self) -> Result<usize> {
+        let current = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?.stack;
+        self.catalogue
+            .stacks
+            .iter()
+            .position(|candidate| candidate.id == current)
+            .context("resolved graphics stack disappeared from catalogue")
+    }
+
+    /// Select one complete stack from the native picker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an out-of-range picker value rather than treating
+    /// it as a backend name or silently keeping the old stack.
+    pub fn select_graphics_stack(&mut self, index: usize) -> Result<()> {
+        let stack = self
+            .catalogue
+            .stacks
+            .get(index)
+            .context("selected graphics stack is no longer in the catalogue")?;
+        anyhow::ensure!(
+            !Self::vulkan_only(stack),
+            "{} routes Vulkan programs only; choose it under Vulkan",
+            stack.label
+        );
+        anyhow::ensure!(
+            stack.launchable,
+            "{}",
+            stack
+                .unavailable_reason
+                .as_deref()
+                .unwrap_or("graphics stack has no implemented launch path")
+        );
+        self.preferences
+            .graphics
+            .api_stacks
+            .insert(limen_core::GraphicsApiFamily::D3d11, stack.id.clone());
+        self.preferences.graphics.option_values.clear();
+        Ok(())
+    }
+
+    /// Move to the next supported initial guest resolution.
+    pub fn cycle_resolution(&mut self) {
+        let display = &mut self.preferences.display;
+        let current = (display.width, display.height);
+        let next = DISPLAY_PRESETS
+            .iter()
+            .position(|candidate| *candidate == current)
+            .map_or(0, |index| (index + 1) % DISPLAY_PRESETS.len());
+        (display.width, display.height) = DISPLAY_PRESETS[next];
+    }
+
+    pub fn toggle_retina_scale(&mut self) {
+        self.preferences.display.retina_scale = match self.preferences.display.retina_scale {
+            RetinaScale::Standard => RetinaScale::Retina,
+            RetinaScale::Retina => RetinaScale::Standard,
+        };
+    }
+
+    pub fn toggle_fullscreen(&mut self) {
+        self.preferences.display.fullscreen = !self.preferences.display.fullscreen;
+    }
+
+    pub fn toggle_resize_policy(&mut self) {
+        self.preferences.display.resize_policy = match self.preferences.display.resize_policy {
+            ResizePolicy::Fixed => ResizePolicy::FollowWindow,
+            ResizePolicy::FollowWindow => ResizePolicy::Fixed,
+        };
+    }
+
+    /// Move to the next requested presentation target. This records a launch
+    /// target; it does not claim to switch the physical macOS display mode.
+    pub fn cycle_refresh_target(&mut self) {
+        let display = &mut self.preferences.display;
+        let next = REFRESH_PRESETS
+            .iter()
+            .position(|candidate| *candidate == display.refresh_hz)
+            .map_or(0, |index| (index + 1) % REFRESH_PRESETS.len());
+        display.refresh_hz = REFRESH_PRESETS[next];
+    }
+
+    /// Move through complete manifest-backed stacks, never component versions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the current saved stack cannot resolve.
+    pub fn cycle_graphics_stack(&mut self) -> Result<()> {
+        let count = self.catalogue.stacks.len();
+        let current = self.selected_graphics_stack_index()?;
+        // Vulkan-only routes (Venus to a host driver) aren't game stacks.
+        let next = (1..=count)
+            .map(|step| (current + step) % count)
+            .find(|&index| !Self::vulkan_only(&self.catalogue.stacks[index]))
+            .unwrap_or(current);
+        self.select_graphics_stack(next)
+    }
+
+    fn vulkan_only(stack: &limen_core::GraphicsStack) -> bool {
+        stack.requirements.api_families == [limen_core::GraphicsApiFamily::Vulkan]
+    }
+
+    /// Toggle the selected stack's supported Metal drawable depth.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the stack does not expose a typed drawable-depth
+    /// option or its current resolved values are invalid.
+    pub fn cycle_drawable_depth(&mut self) -> Result<()> {
+        let current = resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        let current_depth = match current.option_values.get("drawable-count") {
+            Some(GraphicsOptionValue::Integer(value)) => *value,
+            _ => bail!("selected stack has no typed drawable-depth option"),
+        };
+        let next = if current_depth == 2 { 3 } else { 2 };
+        self.preferences.graphics.option_values.insert(
+            "drawable-count".to_owned(),
+            GraphicsOptionValue::Integer(next),
+        );
+        Ok(())
+    }
+
+    pub fn toggle_graphics_diagnostics(&mut self) {
+        let enabled = matches!(
+            self.preferences
+                .graphics
+                .option_values
+                .get("graphics-debug"),
+            Some(GraphicsOptionValue::Boolean(true))
+        );
+        self.preferences.graphics.option_values.insert(
+            "graphics-debug".to_owned(),
+            GraphicsOptionValue::Boolean(!enabled),
+        );
+    }
+
+    pub fn cycle_vm_resources(&mut self) {
+        let vm = &mut self.preferences.vm;
+        (vm.cpus, vm.memory_mib) = match (vm.cpus, vm.memory_mib) {
+            (2, 4096) => (4, 8192),
+            (4, 8192) => (8, 16_384),
+            _ => (2, 4096),
+        };
+    }
+
+    pub fn toggle_networking(&mut self) {
+        self.preferences.vm.networking = !self.preferences.vm.networking;
+    }
+
+    pub fn toggle_audio(&mut self) {
+        self.preferences.vm.audio = !self.preferences.vm.audio;
+    }
+
+    pub fn toggle_input(&mut self) {
+        self.preferences.vm.input = !self.preferences.vm.input;
+    }
+
+    /// Apply a Settings action and persist it as one transaction.
+    ///
+    /// # Errors
+    /// Returns the action or save error. A rejected choice must not remain in
+    /// the live model that Home will use for its next launch.
+    pub fn change_and_save(&mut self, change: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let previous = self.preferences.clone();
+        let result = change(self).and_then(|()| self.save());
+        if result.is_err() {
+            self.preferences = previous;
+        }
+        result
+    }
+
+    /// Save atomically after checking the same typed resolver a launch uses.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid settings, catalogue mismatch, or a failed
+    /// atomic preference write.
+    pub fn save(&self) -> Result<()> {
+        self.validate_prerelease_choices()?;
+        self.preferences.validate()?;
+        resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
+        if self.preferences.graphics.desktop != limen_core::DesktopProfile::Unselected {
+            crate::vm_service::validate_desktop_stack(
+                &self.preferences,
+                self.selected_graphics_stack()?,
+                &self.catalogue,
+            )?;
+        }
+        limen_core::resolve_session_host_vulkan_lane(
+            &self.catalogue,
+            &self.preferences,
+            self.selected_graphics_stack()?,
+        )?;
+        self.store.save_app(&self.preferences)?;
+        Ok(())
+    }
+
+    /// Bundled rc policy restricts choices before saving, without changing the
+    /// developer catalogue. The same reasons drive disabled native menu items.
+    #[must_use]
+    pub fn choice_unavailable_reason(&self, group: &str, index: usize) -> Option<&str> {
+        let policy = self.prerelease.as_ref()?;
+        let entry = &policy["pickers"][group];
+        if entry.is_null()
+            || entry["indices"]
+                .as_array()?
+                .iter()
+                .any(|value| value.as_u64() == u64::try_from(index).ok())
+        {
+            return None;
+        }
+        entry["reason"].as_str()
+    }
+
+    fn validate_prerelease_choices(&self) -> Result<()> {
+        if self.prerelease.is_none() {
+            return Ok(());
+        }
+        if let Some(reason) = self.sharing_unavailable_reason() {
+            anyhow::ensure!(self.preferences.vm.shared_folders.is_empty(), "{reason}");
+        }
+        for (group, index) in self.selected_picker_indices() {
+            if let Some(reason) = self.choice_unavailable_reason(group, index) {
+                bail!("{group}: {reason}");
+            }
+        }
+        if let Some(stacks) = self.restricted_api_stacks() {
+            for api in [
+                limen_core::GraphicsApiFamily::D3d11,
+                limen_core::GraphicsApiFamily::OpenGl,
+                limen_core::GraphicsApiFamily::Vulkan,
+                limen_core::GraphicsApiFamily::D3d12,
+            ] {
+                anyhow::ensure!(
+                    self.preferences.graphics.stack_for_api(api) == stacks[api_key(api)].as_str(),
+                    "{}: requires its qualified API selection",
+                    api_key(api)
+                );
+            }
+            anyhow::ensure!(
+                self.preferences
+                    .graphics
+                    .api_stacks
+                    .keys()
+                    .all(|api| stacks[api_key(*api)].is_string()),
+                "This API has no qualified path"
+            );
+        }
+        for option in self.graphics_option_settings()? {
+            if let Some(reason) = self.choice_unavailable_reason(&option.id, option.selected_index)
+            {
+                bail!("{}: {reason}", option.id);
+            }
+        }
+        Ok(())
+    }
+
+    /// A policy without `api_stacks` seeds fresh defaults but leaves every
+    /// launchable API stack selectable, for builds meant to test each option.
+    fn restricted_api_stacks(&self) -> Option<&serde_json::Value> {
+        self.prerelease
+            .as_ref()
+            .map(|policy| &policy["api_stacks"])
+            .filter(|stacks| !stacks.is_null())
+    }
+
+    #[must_use]
+    pub fn sharing_unavailable_reason(&self) -> Option<&str> {
+        self.prerelease.as_ref()?["sharing_disabled_reason"].as_str()
+    }
+
+    fn selected_picker_indices(&self) -> [(&str, usize); 14] {
+        [
+            ("desktop", self.selected_desktop_index()),
+            ("resolution", self.selected_resolution_index()),
+            ("retina", self.selected_retina_scale_index()),
+            ("fullscreen", self.selected_fullscreen_index()),
+            ("resize", self.selected_resize_policy_index()),
+            ("refresh", self.selected_refresh_target_index()),
+            ("resources", self.selected_vm_resource_index()),
+            ("disk", self.selected_disk_size_index()),
+            ("network", self.selected_networking_index()),
+            ("audio", self.selected_audio_index()),
+            ("input", self.selected_input_index()),
+            ("clipboard", self.selected_clipboard_index()),
+            ("fex", self.selected_fex_cache_policy_index()),
+            ("game_logs", self.selected_game_logs_index()),
+        ]
+    }
+}
+
+fn api_key(api: limen_core::GraphicsApiFamily) -> &'static str {
+    use limen_core::GraphicsApiFamily;
+    match api {
+        GraphicsApiFamily::D3d11 => "d3d11",
+        GraphicsApiFamily::OpenGl => "open-gl",
+        GraphicsApiFamily::Vulkan => "vulkan",
+        GraphicsApiFamily::D3d12 => "d3d12",
+        _ => "unsupported",
+    }
+}
+
+fn option_label(option: &GraphicsOption) -> &str {
+    match option {
+        GraphicsOption::Integer { label, .. } | GraphicsOption::Boolean { label, .. } => label,
+    }
+}
+
+fn option_description(option: &GraphicsOption) -> &str {
+    match option {
+        GraphicsOption::Integer { description, .. }
+        | GraphicsOption::Boolean { description, .. } => description,
+    }
+}
+
+fn option_restart_required(option: &GraphicsOption) -> bool {
+    match option {
+        GraphicsOption::Integer {
+            restart_required, ..
+        }
+        | GraphicsOption::Boolean {
+            restart_required, ..
+        } => *restart_required,
+    }
+}
+
+fn option_values(option: &GraphicsOption) -> Vec<String> {
+    match option {
+        GraphicsOption::Integer { values, .. } => values.iter().map(ToString::to_string).collect(),
+        GraphicsOption::Boolean { .. } => vec!["Off".to_owned(), "On".to_owned()],
+    }
+}
+
+fn default_option_index(option: &GraphicsOption) -> usize {
+    match option {
+        GraphicsOption::Integer {
+            values, default, ..
+        } => values
+            .iter()
+            .position(|value| value == default)
+            .unwrap_or(0),
+        GraphicsOption::Boolean { default, .. } => usize::from(*default),
+    }
+}
+
+fn option_value_index(option: &GraphicsOption, value: &GraphicsOptionValue) -> Option<usize> {
+    match (option, value) {
+        (GraphicsOption::Integer { values, .. }, GraphicsOptionValue::Integer(value)) => {
+            values.iter().position(|candidate| candidate == value)
+        }
+        (GraphicsOption::Boolean { .. }, GraphicsOptionValue::Boolean(value)) => {
+            Some(usize::from(*value))
+        }
+        _ => None,
+    }
+}
+
+fn option_value_at(option: &GraphicsOption, index: usize) -> Option<GraphicsOptionValue> {
+    match option {
+        GraphicsOption::Integer { values, .. } => {
+            values.get(index).copied().map(GraphicsOptionValue::Integer)
+        }
+        GraphicsOption::Boolean { .. } => match index {
+            0 => Some(GraphicsOptionValue::Boolean(false)),
+            1 => Some(GraphicsOptionValue::Boolean(true)),
+            _ => None,
+        },
+    }
+}
+
+fn enabled_from_index(index: usize, setting: &str) -> Result<bool> {
+    match index {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => bail!("selected {setting} value is no longer available"),
+    }
+}
+
+#[must_use]
+pub fn default_application_support(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/Limen")
+}
+
+/// Locate the bundle resource catalogue, falling back to the development tree.
+///
+/// # Errors
+///
+/// Returns an error if neither the executable's bundle resource nor the
+/// checked-out development catalogue exists.
+pub fn default_catalogue_path() -> Result<PathBuf> {
+    if let Ok(executable) = std::env::current_exe()
+        && let Ok(resources) = BundleResources::from_executable(&executable)
+    {
+        return Ok(resources.graphics_catalogue());
+    }
+    let development_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/graphics-catalogue.toml");
+    if development_path.is_file() {
+        return Ok(development_path);
+    }
+    bail!(
+        "graphics catalogue is missing from the app bundle and development tree: {}",
+        development_path.display()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn model() -> (SettingsModel, PathBuf) {
+        let directory = tempdir().unwrap();
+        let root = directory.keep();
+        let model = SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
+        (model, root)
+    }
+
+    #[test]
+    fn rc2_policy_rejects_unqualified_settings_without_saving_them() {
+        let root = tempdir().unwrap();
+        let catalogue = root.path().join("graphics-catalogue.toml");
+        std::fs::copy(default_catalogue_path().unwrap(), &catalogue).unwrap();
+        std::fs::write(
+            root.path().join("prerelease-settings.json"),
+            include_str!("../../../config/prerelease-settings-rc2.json"),
+        )
+        .unwrap();
+        let mut model = SettingsModel::open(root.path().join("data"), &catalogue).unwrap();
+        let capabilities: limen_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+        model.set_capabilities(Some(&capabilities));
+        model.save().unwrap();
+        let before = model.preferences.clone();
+        assert!(
+            model
+                .change_and_save(|model| model.switch_desktop_profile(2))
+                .unwrap_err()
+                .to_string()
+                .contains("Unavailable")
+        );
+        assert_eq!(model.preferences, before);
+        assert!(
+            model
+                .change_and_save(|model| model.select_retina_scale(0))
+                .is_err()
+        );
+        assert!(
+            model
+                .change_and_save(|model| model.select_graphics_option("drawable-count", 0))
+                .is_err()
+        );
+        assert!(
+            model
+                .change_and_save(|model| model.select_fex_cache_policy(1))
+                .is_err()
+        );
+        assert!(
+            model
+                .change_and_save(
+                    |model| model.select_api_stack(limen_core::GraphicsApiFamily::D3d11, 0)
+                )
+                .is_err()
+        );
+        assert_eq!(model.preferences, before);
+        assert!(
+            model
+                .api_stack_choices(limen_core::GraphicsApiFamily::Vulkan)
+                .is_empty()
+        );
+        assert_eq!(
+            model
+                .api_stack_choices(limen_core::GraphicsApiFamily::D3d11)
+                .len(),
+            1
+        );
+        for index in 0..4 {
+            model
+                .change_and_save(|model| model.select_clipboard(index))
+                .unwrap();
+        }
+        assert_eq!(model.store.load_app().unwrap(), model.preferences);
+        assert!(model.acceptance_inventory().unwrap()["prerelease_policy"].is_object());
+    }
+
+    #[test]
+    fn test_all_policy_seeds_zink_but_keeps_every_choice_selectable() {
+        let root = tempdir().unwrap();
+        let catalogue = root.path().join("graphics-catalogue.toml");
+        std::fs::copy(default_catalogue_path().unwrap(), &catalogue).unwrap();
+        std::fs::write(
+            root.path().join("prerelease-settings.json"),
+            include_str!("../../../config/prerelease-settings-test-all.json"),
+        )
+        .unwrap();
+        let mut model = SettingsModel::open(root.path().join("data"), &catalogue).unwrap();
+        assert_eq!(
+            model.preferences.graphics.desktop,
+            limen_core::DesktopProfile::ZinkVenusKosmickrisp
+        );
+        let capabilities: limen_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+        model.set_capabilities(Some(&capabilities));
+        model.save().unwrap();
+        assert!(
+            model
+                .api_stack_choices(limen_core::GraphicsApiFamily::D3d11)
+                .len()
+                > 1
+        );
+        assert!(model.choice_unavailable_reason("desktop", 2).is_none());
+        assert!(model.choice_unavailable_reason("input", 0).is_some());
+        assert!(model.choice_unavailable_reason("input", 1).is_none());
+        model
+            .change_and_save(|model| model.select_retina_scale(0))
+            .unwrap();
+        model
+            .change_and_save(|model| model.select_fex_cache_policy(1))
+            .unwrap();
+    }
+
+    #[test]
+    fn cgl_desktop_offers_dxvk_for_d3d11() {
+        use limen_core::GraphicsApiFamily;
+        let (mut model, _) = model();
+        model.select_desktop_profile(2).unwrap();
+        let capabilities: limen_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+        model.set_capabilities(Some(&capabilities));
+        // ADR 0006 phase 4: the CGL desktop imports Venus frames.
+        let choices = model.api_stack_choices(GraphicsApiFamily::D3d11);
+        assert!(choices.iter().any(|stack| stack.transport == "venus"));
+        assert!(
+            choices
+                .iter()
+                .all(|stack| stack.transport != "virgl" || stack.host_target == "cgl")
+        );
+        assert!(
+            model
+                .api_unavailable_reason(GraphicsApiFamily::D3d11)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rejected_settings_action_restores_live_and_saved_preferences() {
+        let (mut model, root) = model();
+        model.select_desktop_profile(1).unwrap();
+        model.save().unwrap();
+        let previous = model.preferences().clone();
+        // The desktop needs virtual input devices, so Input Off is rejected.
+        assert!(
+            model
+                .change_and_save(|model| model.select_input(0))
+                .is_err()
+        );
+        assert_eq!(model.preferences(), &previous);
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.preferences(), &previous);
+    }
+
+    #[test]
+    fn save_rejects_desktop_transport_conflicts_before_persistence() {
+        let (mut model, root) = model();
+        model.select_desktop_profile(2).unwrap();
+        model.preferences.graphics.api_stacks.insert(
+            limen_core::GraphicsApiFamily::D3d11,
+            "wined3d-gl".to_owned(),
+        );
+        assert!(
+            model.save().is_err(),
+            "CGL desktop saved with an ANGLE VirGL stack"
+        );
+        assert!(!root.join("preferences.toml").exists());
+        model.preferences.graphics.api_stacks.insert(
+            limen_core::GraphicsApiFamily::D3d11,
+            "wined3d-gl".to_owned(),
+        );
+        model.select_desktop_profile(3).unwrap();
+        assert!(
+            model.save().is_err(),
+            "Zink desktop saved with VirGL API stack"
+        );
+        assert!(!root.join("preferences.toml").exists());
+    }
+
+    #[test]
+    fn desktop_input_off_is_rejected_without_changing_saved_preferences() {
+        let (mut model, root) = model();
+        model.switch_desktop_profile(3).unwrap();
+        model.save().unwrap();
+        let before = model.preferences().clone();
+        let error = model
+            .change_and_save(|model| model.select_input(0))
+            .unwrap_err();
+        assert!(error.to_string().contains("virtual input"));
+        assert_eq!(model.preferences(), &before);
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.preferences(), &before);
+    }
+
+    #[test]
+    fn every_desktop_switch_saves_a_boot_compatible_selection() {
+        for first in 1..=3 {
+            for second in 1..=3 {
+                let (mut model, root) = model();
+                model
+                    .change_and_save(|model| model.switch_desktop_profile(first))
+                    .unwrap();
+                let before = model.preferences().clone();
+                model
+                    .change_and_save(|model| model.switch_desktop_profile(second))
+                    .unwrap();
+                assert_eq!(model.selected_desktop_index(), second);
+                crate::vm_service::validate_desktop_stack(
+                    model.preferences(),
+                    model.selected_graphics_stack().unwrap(),
+                    &model.catalogue,
+                )
+                .unwrap();
+                if first == second {
+                    assert_eq!(model.preferences(), &before);
+                }
+                let reopened =
+                    SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+                assert_eq!(model.preferences(), reopened.preferences());
+            }
+        }
+    }
+
+    #[test]
+    fn non_graphics_picker_product_round_trips_for_each_desktop() {
+        type Selector = fn(&mut SettingsModel, usize) -> Result<()>;
+        let fields: &[(usize, Selector)] = &[
+            (
+                SettingsModel::resolution_labels().len(),
+                SettingsModel::select_resolution,
+            ),
+            (
+                SettingsModel::retina_scale_labels().len(),
+                SettingsModel::select_retina_scale,
+            ),
+            (
+                SettingsModel::fullscreen_labels().len(),
+                SettingsModel::select_fullscreen,
+            ),
+            (
+                SettingsModel::resize_policy_labels().len(),
+                SettingsModel::select_resize_policy,
+            ),
+            (
+                SettingsModel::refresh_target_labels().len(),
+                SettingsModel::select_refresh_target,
+            ),
+            (
+                SettingsModel::vm_resource_labels().len(),
+                SettingsModel::select_vm_resources,
+            ),
+            (
+                SettingsModel::enabled_labels().len(),
+                SettingsModel::select_networking,
+            ),
+            (
+                SettingsModel::enabled_labels().len(),
+                SettingsModel::select_audio,
+            ),
+            (
+                SettingsModel::enabled_labels().len(),
+                SettingsModel::select_input,
+            ),
+            (
+                SettingsModel::clipboard_labels().len(),
+                SettingsModel::select_clipboard,
+            ),
+            (
+                SettingsModel::fex_cache_policy_labels().len(),
+                SettingsModel::select_fex_cache_policy,
+            ),
+            (
+                SettingsModel::disk_size_labels().len(),
+                SettingsModel::select_disk_size,
+            ),
+            (
+                SettingsModel::game_log_labels().len(),
+                SettingsModel::select_game_logs,
+            ),
+        ];
+        let count = fields.iter().map(|(count, _)| count).product::<usize>();
+        assert_eq!(count, 165_888);
+        for desktop in 1..=3 {
+            let (mut model, _) = model();
+            model.switch_desktop_profile(desktop).unwrap();
+            for combination in 0..count {
+                let mut remaining = combination;
+                for (field, (size, select)) in fields.iter().enumerate() {
+                    if field == 8 && remaining % size == 0 {
+                        // Rejected UI value still gets schema round-trip coverage.
+                        assert!(select(&mut model, 0).is_err());
+                        model.preferences.vm.input = false;
+                    } else {
+                        select(&mut model, remaining % size).unwrap();
+                    }
+                    remaining /= size;
+                }
+                model.preferences().validate().unwrap();
+                let validation = crate::vm_service::validate_desktop_stack(
+                    model.preferences(),
+                    model.selected_graphics_stack().unwrap(),
+                    &model.catalogue,
+                );
+                if model.preferences.vm.input {
+                    validation.unwrap();
+                } else {
+                    assert!(
+                        validation
+                            .unwrap_err()
+                            .to_string()
+                            .contains("virtual input")
+                    );
+                }
+                let source = toml::to_string(model.preferences()).unwrap();
+                assert_eq!(
+                    AppPreferences::from_toml(&source).unwrap(),
+                    *model.preferences()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shared_folders_add_name_toggle_remove_and_persist() {
+        let (mut model, root) = model();
+        assert_eq!(model.shared_folder_labels(), ["No shared folders"]);
+        let games = PathBuf::from("/Volumes/Games/LimenTestGames");
+        assert_eq!(model.add_shared_folder(games.clone()).unwrap(), 0);
+        assert!(
+            model.add_shared_folder(games.clone()).is_err(),
+            "duplicate path"
+        );
+        let other = PathBuf::from("/Volumes/Other/LimenTestGames");
+        assert_eq!(model.add_shared_folder(other).unwrap(), 1);
+        assert!(model.add_shared_folder(PathBuf::from("relative")).is_err());
+        model.select_shared_folder_access(1, 1).unwrap();
+        assert_eq!(model.shared_folder_access_index(1), 1);
+        assert_eq!(
+            model.shared_folder_labels(),
+            [
+                "/mnt/mac/Shared/LimenTestGames — /Volumes/Games/LimenTestGames",
+                "/mnt/mac/Shared/LimenTestGames-2 — /Volumes/Other/LimenTestGames (read only)",
+            ]
+        );
+        model.save().unwrap();
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(
+            reopened.preferences().vm.shared_folders,
+            model.preferences().vm.shared_folders
+        );
+        model.remove_shared_folder(0).unwrap();
+        assert_eq!(
+            model.preferences().vm.shared_folders[0].name,
+            "LimenTestGames-2"
+        );
+        assert!(model.remove_shared_folder(5).is_err());
+        assert!(model.select_shared_folder_access(0, 2).is_err());
+    }
+
+    #[test]
+    fn current_guest_report_reaches_the_zink_session_api_picker() {
+        use crate::vm_output::VmOutputIngress;
+        use limen_core::{DesktopProfile, GraphicsApiFamily, RuntimeCapabilities};
+        use std::io::Cursor;
+
+        let payload = include_str!("../tests/fixtures/runtime5-capabilities.json");
+        let source = format!("LIMEN_CAPABILITIES_REPORT:{}\n", payload.trim());
+        let mut ingress = VmOutputIngress::new(Cursor::new(source), Cursor::new(Vec::<u8>::new()));
+        let lines = ingress.drain_after_process_exit();
+        let report = lines
+            .iter()
+            .find_map(|line| line.line.strip_prefix("LIMEN_CAPABILITIES_REPORT:"))
+            .expect("the real guest report must reach the controller intact");
+        let capabilities: RuntimeCapabilities = serde_json::from_str(report).unwrap();
+        let (mut model, _root) = model();
+        model.preferences.graphics.desktop = DesktopProfile::ZinkVenusKosmickrisp;
+        model.set_capabilities(Some(&capabilities));
+        assert!(
+            model
+                .api_stack_choices(GraphicsApiFamily::D3d11)
+                .iter()
+                .any(|stack| stack.id == "dxvk-kosmickrisp")
+        );
+    }
+
+    #[test]
+    fn api_picker_requires_guest_capabilities_and_persists_without_a_global_stack() {
+        use limen_core::{GraphicsApiFamily, RuntimeCapabilities};
+        let (mut model, root) = model();
+        assert!(model.api_stack_choices(GraphicsApiFamily::D3d11).is_empty());
+        let mut capabilities =
+            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
+                .unwrap();
+        model.set_capabilities(Some(&capabilities));
+        assert!(
+            !model
+                .api_stack_choices(GraphicsApiFamily::D3d11)
+                .iter()
+                .any(|stack| stack.id == "dxmt")
+        );
+        capabilities
+            .backends
+            .get_mut(&limen_core::GraphicsBackend::NeptuneDxmt)
+            .unwrap()
+            .features
+            .push("arm64ec".to_owned());
+        model.set_capabilities(Some(&capabilities));
+        let index = model
+            .api_stack_choices(GraphicsApiFamily::D3d11)
+            .iter()
+            .position(|stack| stack.id == "dxmt")
+            .unwrap()
+            + 1;
+        model
+            .select_api_stack(GraphicsApiFamily::D3d11, index)
+            .unwrap();
+        model.save().unwrap();
+        assert_eq!(
+            model
+                .preferences()
+                .graphics
+                .stack_for_api(GraphicsApiFamily::D3d11),
+            Some("dxmt")
+        );
+        assert_eq!(
+            model.preferences().graphics.desktop,
+            limen_core::DesktopProfile::Unselected
+        );
+        let text = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
+        assert!(!text.contains("\nstack ="));
+        assert!(
+            model
+                .api_stack_choices(GraphicsApiFamily::OpenGl)
+                .is_empty()
+        );
+        let vulkan = capabilities.backends[&limen_core::GraphicsBackend::VenusMoltenVk]
+            .vulkan
+            .clone();
+        let zink = capabilities
+            .backends
+            .get_mut(&limen_core::GraphicsBackend::ZinkVenusKosmicKrisp)
+            .unwrap();
+        zink.available = true;
+        zink.features = vec![
+            "opengl".to_owned(),
+            "vulkan".to_owned(),
+            "virtio-gpu".to_owned(),
+        ];
+        zink.vulkan = vulkan;
+        zink.translators = vec![limen_core::ApiTranslator::WineD3d];
+        model.set_capabilities(Some(&capabilities));
+        assert!(
+            model
+                .api_stack_choices(GraphicsApiFamily::OpenGl)
+                .iter()
+                .any(|stack| stack.id == "wined3d-zink-kosmickrisp")
+        );
+    }
+
+    #[test]
+    fn api_choices_allow_another_host_driver_per_process() {
+        use limen_core::GraphicsApiFamily;
+        let (mut model, _) = model();
+        model
+            .preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxvk-moltenvk".to_owned());
+        let find = |id: &str| model.catalogue.stacks.iter().find(|s| s.id == id).unwrap();
+        assert!(model.api_choice_is_session_compatible(
+            GraphicsApiFamily::D3d12,
+            find("wine-vkd3d-moltenvk"),
+        ));
+        // ADR 0006 phase 2: each process names its own host Vulkan driver.
+        assert!(model.api_choice_is_session_compatible(
+            GraphicsApiFamily::D3d12,
+            find("wine-vkd3d-kosmickrisp"),
+        ));
+        assert!(model.api_choice_is_session_compatible(
+            GraphicsApiFamily::OpenGl,
+            find("wined3d-zink-kosmickrisp"),
+        ));
+    }
+
+    #[test]
+    fn zink_desktop_offers_moltenvk_but_filters_legacy_gl_choices() {
+        use limen_core::GraphicsApiFamily;
+        let (mut model, _) = model();
+        model.select_desktop_profile(3).unwrap();
+        let find = |id: &str| model.catalogue.stacks.iter().find(|s| s.id == id).unwrap();
+        assert!(
+            model.api_choice_is_session_compatible(
+                GraphicsApiFamily::D3d11,
+                find("dxvk-kosmickrisp"),
+            )
+        );
+        assert!(
+            model
+                .api_choice_is_session_compatible(GraphicsApiFamily::D3d11, find("dxvk-moltenvk"),)
+        );
+        assert!(
+            !model.api_choice_is_session_compatible(GraphicsApiFamily::OpenGl, find("wined3d-gl"),)
+        );
+    }
+
+    #[test]
+    fn unavailable_saved_api_choice_is_shown_and_preserved() {
+        use limen_core::GraphicsApiFamily;
+        let (mut model, _) = model();
+        model.preferences.graphics.api_stacks.insert(
+            GraphicsApiFamily::OpenGl,
+            "wined3d-zink-kosmickrisp".to_owned(),
+        );
+        assert_eq!(
+            model.api_stack_labels(GraphicsApiFamily::OpenGl),
+            ["Saved choice unavailable: wined3d-zink-kosmickrisp (retained)"]
+        );
+        assert_eq!(
+            model
+                .preferences
+                .graphics
+                .stack_for_api(GraphicsApiFamily::OpenGl),
+            Some("wined3d-zink-kosmickrisp")
+        );
+        assert!(
+            model
+                .select_api_stack(GraphicsApiFamily::OpenGl, 1)
+                .is_err()
+        );
+        assert_eq!(
+            model
+                .preferences
+                .graphics
+                .stack_for_api(GraphicsApiFamily::OpenGl),
+            Some("wined3d-zink-kosmickrisp")
+        );
+    }
+
+    #[test]
+    fn legacy_desktop_requires_an_explicit_saved_choice() {
+        let (mut model, root) = model();
+        assert_eq!(model.selected_desktop_index(), 0);
+        model.select_desktop_profile(1).unwrap();
+        model.save().unwrap();
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.selected_desktop_index(), 1);
+        model.select_desktop_profile(2).unwrap();
+        assert_eq!(model.selected_desktop_index(), 2);
+        assert!(model.select_desktop_profile(4).is_err());
+        assert_eq!(model.selected_desktop_index(), 2);
+    }
+
+    #[test]
+    fn experimental_zink_desktop_round_trips_without_changing_api_choices() {
+        let (mut model, root) = model();
+        model.preferences.graphics.api_stacks.insert(
+            limen_core::GraphicsApiFamily::D3d11,
+            "dxvk-kosmickrisp".to_owned(),
+        );
+        let api_choices = model.preferences.graphics.api_stacks.clone();
+        model.select_desktop_profile(3).unwrap();
+        model.save().unwrap();
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.selected_desktop_index(), 3);
+        assert_eq!(reopened.preferences.graphics.api_stacks, api_choices);
+    }
+
+    #[test]
+    fn zink_desktop_keeps_moltenvk_choices_without_rewriting_them() {
+        let (mut model, root) = model();
+        model.select_desktop_profile(3).unwrap();
+        model.save().unwrap();
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.selected_desktop_index(), 3);
+        assert_eq!(
+            reopened.preferences.graphics.api_stacks,
+            model.preferences.graphics.api_stacks
+        );
+    }
+
+    #[test]
+    fn changes_are_typed_and_saved_through_the_shared_store() {
+        let (mut model, root) = model();
+        let initial = model.display_summary();
+        model.cycle_resolution();
+        model.toggle_retina_scale();
+        model.toggle_fullscreen();
+        model.toggle_resize_policy();
+        model.cycle_refresh_target();
+        model.cycle_graphics_stack().unwrap();
+        model.cycle_drawable_depth().unwrap();
+        model.toggle_graphics_diagnostics();
+        model.cycle_vm_resources();
+        model.toggle_networking();
+        model.toggle_audio();
+        model.save().unwrap();
+        assert_ne!(model.display_summary(), initial);
+        assert!(model.graphics_summary().unwrap().contains('/'));
+        let saved = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
+        let restored = AppPreferences::from_toml(&saved).unwrap();
+        assert!(restored.display.fullscreen);
+        assert_eq!(restored.display.refresh_hz, 120);
+        assert_ne!(restored.vm.cpus, 4);
+        assert!(!restored.vm.audio);
+        assert!(restored.vm.input);
+    }
+
+    #[test]
+    fn picker_selects_only_catalogue_stacks() {
+        let (mut model, _root) = model();
+        assert_eq!(model.graphics_stack_labels().len(), 14);
+        model.select_graphics_stack(4).unwrap();
+        assert_eq!(model.selected_graphics_stack().unwrap().id, "dxmt");
+        model.select_graphics_stack(7).unwrap();
+        assert_eq!(
+            model.selected_graphics_stack().unwrap().id,
+            "wined3d-llvmpipe"
+        );
+        assert!(model.selected_drawable_depth_index().is_err());
+        assert!(model.select_graphics_stack(10).is_err());
+        assert!(model.select_graphics_stack(11).is_err());
+        assert_eq!(
+            model.selected_graphics_stack().unwrap().id,
+            "wined3d-llvmpipe"
+        );
+    }
+
+    #[test]
+    fn graphics_controls_follow_the_catalogue_and_apply_by_id() {
+        let (mut model, _root) = model();
+        let options = model.graphics_option_settings().unwrap();
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["drawable-count", "graphics-debug"]
+        );
+        assert!(options.iter().all(|option| option.supported));
+        assert_eq!(options[0].values, ["2", "3"]);
+        assert_eq!(options[0].selected_index, 1);
+        model.select_graphics_option("drawable-count", 0).unwrap();
+        model.select_graphics_option("graphics-debug", 1).unwrap();
+        let selected = model.graphics_option_settings().unwrap();
+        assert_eq!(selected[0].selected_index, 0);
+        assert_eq!(selected[1].selected_index, 1);
+        assert!(model.select_graphics_option("missing", 0).is_err());
+    }
+
+    #[test]
+    fn explicit_preference_pickers_save_exact_visible_values() {
+        let (mut model, root) = model();
+        model.select_vm_resources(2).unwrap();
+        model.select_networking(0).unwrap();
+        model.select_audio(0).unwrap();
+        model.select_input(1).unwrap();
+        model.select_clipboard(3).unwrap();
+        model.select_fex_cache_policy(1).unwrap();
+        model.select_resolution(2).unwrap();
+        model.select_retina_scale(0).unwrap();
+        model.select_fullscreen(1).unwrap();
+        model.select_resize_policy(1).unwrap();
+        model.select_refresh_target(2).unwrap();
+        model.select_graphics_stack(1).unwrap();
+        model.select_drawable_depth(0).unwrap();
+        model.select_graphics_diagnostics(1).unwrap();
+        model.save().unwrap();
+
+        assert_eq!(model.selected_vm_resource_index(), 2);
+        assert_eq!(model.selected_resolution_index(), 2);
+        assert_eq!(model.selected_retina_scale_index(), 0);
+        assert_eq!(model.selected_fullscreen_index(), 1);
+        assert_eq!(model.selected_resize_policy_index(), 1);
+        assert_eq!(model.selected_refresh_target_index(), 2);
+        assert_eq!(model.selected_drawable_depth_index().unwrap(), 0);
+        assert_eq!(model.selected_fex_cache_policy_index(), 1);
+        assert_eq!(model.selected_clipboard_index(), 3);
+        let saved = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
+        let restored = AppPreferences::from_toml(&saved).unwrap();
+        assert_eq!((restored.vm.cpus, restored.vm.memory_mib), (8, 16_384));
+        assert_eq!(
+            (restored.display.width, restored.display.height),
+            (2560, 1440)
+        );
+        assert!(restored.display.fullscreen);
+        assert_eq!(restored.display.refresh_hz, 144);
+        assert_eq!(
+            restored.vm.fex_cache_policy,
+            FexCachePolicy::EphemeralBounded
+        );
+        assert_eq!(restored.vm.clipboard, ClipboardSharing::Bidirectional);
+        assert!(model.select_clipboard(4).is_err());
+    }
+}

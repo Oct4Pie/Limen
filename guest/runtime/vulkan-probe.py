@@ -30,12 +30,12 @@ class InstanceCreateInfo(C.Structure):
 
 
 def invoke(lib, name, argtypes, *args, result=True):
-    print(f"ASTERION_VULKAN_CALL:{name}:begin", flush=True)
+    print(f"LIMEN_VULKAN_CALL:{name}:begin", flush=True)
     function = getattr(lib, name)
     function.argtypes = argtypes
     function.restype = C.c_int32 if result else None
     value = function(*args)
-    print(f"ASTERION_VULKAN_CALL:{name}:end:{value}", flush=True)
+    print(f"LIMEN_VULKAN_CALL:{name}:end:{value}", flush=True)
     if result and value != 0:
         raise RuntimeError(f"{name}: VkResult {value}")
 
@@ -53,7 +53,7 @@ def main():
     )
     app = ApplicationInfo(
         sType=0,
-        pApplicationName=b"asterion-native-probe",
+        pApplicationName=b"limen-native-probe",
         apiVersion=(1 << 22) | (3 << 12),
     )
     info = InstanceCreateInfo(sType=1, pApplicationInfo=C.pointer(app))
@@ -102,15 +102,15 @@ def main():
                 .split(b"\0", 1)[0]
                 .decode("utf-8", errors="replace")
             )
-            print(f"ASTERION_VULKAN_DEVICE:{name}", flush=True)
+            print(f"LIMEN_VULKAN_DEVICE:{name}", flush=True)
             words = (C.c_uint32 * 5).from_buffer_copy(properties)
             version = words[0]
             print(
-                f"ASTERION_VULKAN_API:{version >> 22}.{(version >> 12) & 1023}.{version & 4095}:raw={version:#x}",
+                f"LIMEN_VULKAN_API:{version >> 22}.{(version >> 12) & 1023}.{version & 4095}:raw={version:#x}",
                 flush=True,
             )
             print(
-                f"ASTERION_VULKAN_IDS:driver={words[1]:#x}:vendor={words[2]:#x}:device={words[3]:#x}",
+                f"LIMEN_VULKAN_IDS:driver={words[1]:#x}:vendor={words[2]:#x}:device={words[3]:#x}",
                 flush=True,
             )
             queue_count = C.c_uint32()
@@ -132,7 +132,7 @@ def main():
                 C.byref(count),
                 None,
             )
-        print("ASTERION_NATIVE_VULKAN_DISCOVERY_OK", flush=True)
+        print("LIMEN_NATIVE_VULKAN_DISCOVERY_OK", flush=True)
     finally:
         invoke(
             lib,

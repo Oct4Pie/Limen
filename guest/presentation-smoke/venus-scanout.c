@@ -82,7 +82,7 @@ static uint32_t choose_crtc(int fd, drmModeRes *resources,
 int main(void) {
     VkApplicationInfo application = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "asterion-venus-scanout",
+        .pApplicationName = "limen-venus-scanout",
         .apiVersion = VK_API_VERSION_1_1,
     };
     VkInstanceCreateInfo instance_info = {
@@ -362,7 +362,7 @@ int main(void) {
         die("drmModeSetCrtc");
 
     sleep(2);
-    printf("ASTERION_VENUS_SCANOUT_PIXELS_OK:fnv64=%016" PRIx64 "\n",
+    printf("LIMEN_VENUS_SCANOUT_PIXELS_OK:fnv64=%016" PRIx64 "\n",
            rendered_hash);
     fflush(stdout);
 
@@ -382,8 +382,8 @@ int main(void) {
     vkDestroyDevice(device, NULL);
     vkDestroyInstance(instance, NULL);
     sleep(1);
-    printf("ASTERION_VENUS_SCANOUT_TEARDOWN_OK\n");
-    printf("ASTERION_VENUS_SCANOUT_OK\n");
+    printf("LIMEN_VENUS_SCANOUT_TEARDOWN_OK\n");
+    printf("LIMEN_VENUS_SCANOUT_OK\n");
     fflush(stdout);
     return EXIT_SUCCESS;
 }

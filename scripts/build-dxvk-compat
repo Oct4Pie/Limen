@@ -11,8 +11,8 @@ sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac
 shared_clear_upstream=84383189679b3922ffd0d22da68d1be346ef31df
 shared_clear_patch="$project_dir/patches/proton/0002-upstream-8438318967-shared-image-clears.patch"
 cross_file="$project_dir/tools/dxvk-arm64ec.ini"
-jobs=${ASTERION_BUILD_JOBS:-2}
-case "$jobs" in ''|*[!0-9]*|0) echo 'invalid ASTERION_BUILD_JOBS' >&2; exit 2;; esac
+jobs=${LIMEN_BUILD_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*|0) echo 'invalid LIMEN_BUILD_JOBS' >&2; exit 2;; esac
 if test ! -d "$source_dir/.git"; then
     mkdir -p "$source_dir"
     git -C "$source_dir" init -q
@@ -41,7 +41,7 @@ build_inputs=$(
         git -C "$source_dir" submodule status --recursive
     } | shasum -a 256 | awk '{print $1}'
 )
-input_stamp="$build_dir/.asterion-inputs"
+input_stamp="$build_dir/.limen-inputs"
 if test ! -f "$input_stamp" || test "$(cat "$input_stamp")" != "$build_inputs"; then
     rm -rf "$build_dir"
 fi

@@ -3,10 +3,10 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir=${ASTERION_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
-runtime_dir=${ASTERION_MOLTENVK_RUNTIME_DIR:-"$project_dir/build/runtime/moltenvk"}
-output_dir=${ASTERION_MOLTENVK_PARTIAL_BOUND_OUTPUT:-"$project_dir/build/results/moltenvk-partially-bound-lifetime"}
-iterations=${ASTERION_MOLTENVK_PARTIAL_BOUND_ITERATIONS:-256}
+source_dir=${LIMEN_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
+runtime_dir=${LIMEN_MOLTENVK_RUNTIME_DIR:-"$project_dir/build/runtime/moltenvk"}
+output_dir=${LIMEN_MOLTENVK_PARTIAL_BOUND_OUTPUT:-"$project_dir/build/results/moltenvk-partially-bound-lifetime"}
+iterations=${LIMEN_MOLTENVK_PARTIAL_BOUND_ITERATIONS:-256}
 
 mkdir -p "$output_dir"
 glslangValidator -V --target-env vulkan1.3 \

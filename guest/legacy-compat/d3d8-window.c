@@ -50,7 +50,7 @@ static int check_hr(const char *name, HRESULT hr)
 {
     if (SUCCEEDED(hr))
         return 1;
-    fprintf(stderr, "ASTERION_LEGACY_FAILED:d3d8:%s:0x%08lx\n",
+    fprintf(stderr, "LIMEN_LEGACY_FAILED:d3d8:%s:0x%08lx\n",
             name, (unsigned long)hr);
     return 0;
 }
@@ -144,11 +144,11 @@ static int verify_triangle_texture(IDirect3DDevice8 *device,
     pixel = *(const uint32_t *)((const uint8_t *)locked.pBits + 32 * locked.Pitch + 32 * 4);
     IDirect3DSurface8_UnlockRect(readback);
     if ((pixel & 0x00ffffffu) != 0x0000ff00u) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:d3d8:texture-readback:0x%08lx\n",
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:d3d8:texture-readback:0x%08lx\n",
                 (unsigned long)pixel);
         goto out;
     }
-    printf("ASTERION_D3D8_TEXTURE_READBACK_OK:pixel=0x%08lx\n",
+    printf("LIMEN_D3D8_TEXTURE_READBACK_OK:pixel=0x%08lx\n",
            (unsigned long)pixel);
     ok = 1;
 out:
@@ -184,7 +184,7 @@ int main(void)
     int status = 1;
 
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (!asterion_probe_runtime("main", "d3d8.dll"))
+    if (!limen_probe_runtime("main", "d3d8.dll"))
         return 2;
 
     cls.lpfnWndProc = window_proc;
@@ -206,12 +206,12 @@ int main(void)
         ? (IDirect3D8 *(WINAPI *)(UINT))(void *)GetProcAddress(d3d8_module, "Direct3DCreate8")
         : NULL;
     if (!create_d3d8) {
-        fputs("ASTERION_LEGACY_FAILED:d3d8:Direct3DCreate8-export\n", stderr);
+        fputs("LIMEN_LEGACY_FAILED:d3d8:Direct3DCreate8-export\n", stderr);
         goto out;
     }
     d3d = create_d3d8(D3D_SDK_VERSION);
     if (!d3d) {
-        fputs("ASTERION_LEGACY_FAILED:d3d8:Direct3DCreate8\n", stderr);
+        fputs("LIMEN_LEGACY_FAILED:d3d8:Direct3DCreate8\n", stderr);
         goto out;
     }
     present.Windowed = TRUE;
@@ -219,7 +219,7 @@ int main(void)
     present.BackBufferFormat = D3DFMT_UNKNOWN;
     present.BackBufferWidth = width;
     present.BackBufferHeight = height;
-    puts("ASTERION_D3D8_CREATE_DEVICE_BEGIN");
+    puts("LIMEN_D3D8_CREATE_DEVICE_BEGIN");
     if (!check_hr("CreateDevice", IDirect3D8_CreateDevice(
             d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
             D3DCREATE_SOFTWARE_VERTEXPROCESSING, &present, &device)))
@@ -273,12 +273,12 @@ int main(void)
     }
 
     if (key_count <= start_keys || resize_count <= start_resizes) {
-        fprintf(stderr, "ASTERION_LEGACY_FAILED:d3d8:events:keys=%u resizes=%u\n",
+        fprintf(stderr, "LIMEN_LEGACY_FAILED:d3d8:events:keys=%u resizes=%u\n",
                 key_count, resize_count);
         goto out;
     }
-    printf("ASTERION_D3D8_WINDOW_OK:frames=%u keys=%u resizes=%u arch=%s texture=green\n",
-           frames, key_count, resize_count, asterion_process_arch());
+    printf("LIMEN_D3D8_WINDOW_OK:frames=%u keys=%u resizes=%u arch=%s texture=green\n",
+           frames, key_count, resize_count, limen_process_arch());
     status = 0;
 out:
     if (texture)

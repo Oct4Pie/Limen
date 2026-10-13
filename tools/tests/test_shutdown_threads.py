@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-INIT = Path(__file__).resolve().parents[2] / "guest/runtime/asterion-runtime-init"
+INIT = Path(__file__).resolve().parents[2] / "guest/runtime/limen-runtime-init"
 
 
 class DesktopThreadShutdownTests(unittest.TestCase):
@@ -25,7 +25,7 @@ test "$attempt" = 3
         result = subprocess.run(["sh", "-eu"], input=script, text=True,
                                 capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("ASTERION_RUNTIME_ROOT_WAITING", result.stdout)
+        self.assertIn("LIMEN_RUNTIME_ROOT_WAITING", result.stdout)
 
     def test_zombie_leader_does_not_hide_a_live_worker(self):
         source = INIT.read_text().split("stop_desktop_account() {", 1)[1].split(

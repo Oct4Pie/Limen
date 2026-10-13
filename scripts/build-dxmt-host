@@ -3,7 +3,7 @@ set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 source_dir="$project_dir/build/upstream/dxmt"
-build_dir="$source_dir/build-asterion"
+build_dir="$source_dir/build-limen"
 install_dir="$project_dir/build/runtime/dxmt"
 tool_dir="$project_dir/build/tools/meson"
 revision=bcdcf6da89af6c9fedeb2fc92b4367b23d5d6ed6

@@ -2,8 +2,8 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir=${ASTERION_KOSMICKRISP_SOURCE_DIR:-"$project_dir/build/upstream/mesa-kosmickrisp-main"}
-output_dir=${ASTERION_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickrisp"}
+source_dir=${LIMEN_KOSMICKRISP_SOURCE_DIR:-"$project_dir/build/upstream/mesa-kosmickrisp-main"}
+output_dir=${LIMEN_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickrisp"}
 loader_dir="$project_dir/build/runtime/kosmickrisp/loader"
 mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
@@ -75,8 +75,8 @@ patch35_sha256=bc72fae28308a7c267075019157371eba3af9c9061f23c6116a7fc6958456dd3
 patch36="$project_dir/patches/kosmickrisp/0036-skip-empty-submit-residency.patch"
 patch36_name=0036-skip-empty-submit-residency.patch
 patch36_sha256=a1dec3ec99bd9b31321b614cf97b645a1f9ec88befe0244b958a008729b36d83
-linear_attachments=${ASTERION_KOSMICKRISP_LINEAR_ATTACHMENTS:-0}
-case "$linear_attachments" in 0|1) ;; *) echo 'ASTERION_KOSMICKRISP_LINEAR_ATTACHMENTS must be 0 or 1' >&2; exit 2 ;; esac
+linear_attachments=${LIMEN_KOSMICKRISP_LINEAR_ATTACHMENTS:-0}
+case "$linear_attachments" in 0|1) ;; *) echo 'LIMEN_KOSMICKRISP_LINEAR_ATTACHMENTS must be 0 or 1' >&2; exit 2 ;; esac
 patch37="$project_dir/patches/kosmickrisp/0037-upstream-linear-attachments.patch"
 patch37_sha256=93a883aa8feb6848355609818fcf5e921680c9d24a8647757c00329f0ca7f99f
 patch38="$project_dir/patches/kosmickrisp/0038-linear-input-typed-read.patch"
@@ -145,14 +145,14 @@ src/poly/tessellator.h'
 toolchain_dir="$project_dir/build/toolchains/kosmickrisp-test"
 llvm_prefix=/opt/homebrew/opt/llvm
 spirv_tools_prefix=/opt/homebrew/opt/spirv-tools
-jobs=${ASTERION_BUILD_JOBS:-2}
-case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
+jobs=${LIMEN_BUILD_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*|0) echo 'LIMEN_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
 # NIR validation is compiled out of release builds. Keep an explicit diagnostic
 # build mode so real-game compiler failures can identify the first invalid pass.
-build_type=${ASTERION_KOSMICKRISP_BUILD_TYPE:-release}
+build_type=${LIMEN_KOSMICKRISP_BUILD_TYPE:-release}
 case "$build_type" in
     release|debugoptimized) ;;
-    *) echo 'ASTERION_KOSMICKRISP_BUILD_TYPE must be release or debugoptimized' >&2; exit 2 ;;
+    *) echo 'LIMEN_KOSMICKRISP_BUILD_TYPE must be release or debugoptimized' >&2; exit 2 ;;
 esac
 
 test "$(uname -m)" = arm64 || { printf '%s\n' 'KosmicKrisp requires an ARM64 macOS host' >&2; exit 1; }

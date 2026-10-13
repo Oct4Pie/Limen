@@ -77,7 +77,7 @@ int main(void) {
     @autoreleasepool {
         VkApplicationInfo app = {
             .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-            .pApplicationName = "asterion-moltenvk-residency-native",
+            .pApplicationName = "limen-moltenvk-residency-native",
             .apiVersion = VK_API_VERSION_1_3,
         };
         VkInstanceCreateInfo instance_info = {

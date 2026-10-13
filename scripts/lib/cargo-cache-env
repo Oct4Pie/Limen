@@ -6,15 +6,15 @@
 : "${project_dir:?source cargo-cache-env after defining project_dir}"
 
 if test -z "${CARGO_TARGET_DIR:-}"; then
-    CARGO_TARGET_DIR=${LIMEN_CARGO_TARGET_DIR:-${ASTERION_CARGO_TARGET_DIR:-"${HOME:?HOME is required}/Library/Caches/Limen/cargo-target"}}
+    CARGO_TARGET_DIR=${LIMEN_CARGO_TARGET_DIR:-${LIMEN_CARGO_TARGET_DIR:-"${HOME:?HOME is required}/Library/Caches/Limen/cargo-target"}}
 fi
 case "$CARGO_TARGET_DIR" in
     /*) ;;
     *) CARGO_TARGET_DIR="$project_dir/$CARGO_TARGET_DIR" ;;
 esac
 export CARGO_TARGET_DIR
-ASTERION_CARGO_TARGET_DIR=$CARGO_TARGET_DIR
-export ASTERION_CARGO_TARGET_DIR
-# ASTERION_CARGO_TARGET_DIR remains an accepted compatibility alias.
+LIMEN_CARGO_TARGET_DIR=$CARGO_TARGET_DIR
+export LIMEN_CARGO_TARGET_DIR
+# LIMEN_CARGO_TARGET_DIR remains an accepted compatibility alias.
 LIMEN_CARGO_TARGET_DIR=$CARGO_TARGET_DIR
 export LIMEN_CARGO_TARGET_DIR

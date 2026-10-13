@@ -3,9 +3,9 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir=${ASTERION_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
-runtime_dir=${ASTERION_MOLTENVK_RUNTIME_DIR:-"$project_dir/build/runtime/moltenvk"}
-output_dir=${ASTERION_MOLTENVK_SEMAPHORE_TEST_OUTPUT:-"$project_dir/build/results/moltenvk-external-semaphore-fd"}
+source_dir=${LIMEN_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
+runtime_dir=${LIMEN_MOLTENVK_RUNTIME_DIR:-"$project_dir/build/runtime/moltenvk"}
+output_dir=${LIMEN_MOLTENVK_SEMAPHORE_TEST_OUTPUT:-"$project_dir/build/results/moltenvk-external-semaphore-fd"}
 
 mkdir -p "$output_dir"
 xcrun clang -std=c11 -Wall -Wextra -Werror \

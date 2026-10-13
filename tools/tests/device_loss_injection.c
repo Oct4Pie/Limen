@@ -1,5 +1,5 @@
 /* Worker-local fault control regression; no GPU or window required. */
-#include "../asterion_device_loss.h"
+#include "../limen_device_loss.h"
 #include <assert.h>
 #include <sys/wait.h>
 
@@ -16,33 +16,33 @@ static void request(const char *directory, pid_t pid, const char *point)
 int main(int argc, char **argv)
 {
    assert(argc == 2);
-   struct asterion_device_loss state;
+   struct limen_device_loss state;
    atomic_init(&state.lost, false);
-   unsetenv("ASTERION_RENDERER_DEVICE_LOSS_DIR");
-   assert(!asterion_device_loss_check(&state, "submit"));
-   assert(!setenv("ASTERION_RENDERER_DEVICE_LOSS_DIR", argv[1], 1));
-   assert(!asterion_device_loss_check(&state, "submit"));
+   unsetenv("LIMEN_RENDERER_DEVICE_LOSS_DIR");
+   assert(!limen_device_loss_check(&state, "submit"));
+   assert(!setenv("LIMEN_RENDERER_DEVICE_LOSS_DIR", argv[1], 1));
+   assert(!limen_device_loss_check(&state, "submit"));
    request(argv[1], getpid(), "invalid");
-   assert(!asterion_device_loss_check(&state, "submit"));
+   assert(!limen_device_loss_check(&state, "submit"));
    request(argv[1], getpid(), "poll");
-   assert(!asterion_device_loss_check(&state, "submit"));
+   assert(!limen_device_loss_check(&state, "submit"));
 
    /* The sibling has the same environment, but a different PID and device. */
    pid_t child = fork();
    assert(child >= 0);
    if (!child) {
-      struct asterion_device_loss sibling;
+      struct limen_device_loss sibling;
       atomic_init(&sibling.lost, false);
-      assert(!asterion_device_loss_check(&sibling, "poll"));
+      assert(!limen_device_loss_check(&sibling, "poll"));
       _exit(0);
    }
    int status;
    assert(waitpid(child, &status, 0) == child);
    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-   assert(asterion_device_loss_check(&state, "poll"));
+   assert(limen_device_loss_check(&state, "poll"));
    request(argv[1], getpid(), "invalid");
-   assert(asterion_device_loss_check(&state, "submit"));
-   assert(asterion_device_loss_check(&state, "poll"));
+   assert(limen_device_loss_check(&state, "submit"));
+   assert(limen_device_loss_check(&state, "poll"));
    puts("worker-local, point-specific, sticky device-loss control passed");
    return 0;
 }

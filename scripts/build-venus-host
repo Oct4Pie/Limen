@@ -2,8 +2,8 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir=${ASTERION_VENUS_HOST_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer"}
-build_dir="$source_dir/build-asterion"
+source_dir=${LIMEN_VENUS_HOST_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer"}
+build_dir="$source_dir/build-limen"
 tool_dir="$project_dir/build/tools/meson"
 revision=a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
 scanout_patch="$project_dir/patches/virglrenderer/0001-native-metal-scanout-without-egl.patch"
@@ -21,7 +21,7 @@ shared_blob_map_patch_sha256=ebc45836d51ffe0306ba1757e704d444068e190d0a38999c3e7
 parked_fence_patch="$project_dir/patches/virglrenderer/0008-neptune-bound-parked-fences.patch"
 parked_fence_patch_sha256=991046c0324e1af8f844bb2bcb66dff9230fa46b57006e49a036491f1fa1592e
 pnext_patch="$project_dir/patches/virglrenderer/0009-venus-safe-pnext-injection.patch"
-pnext_patch_sha256=67277311218fd4b60ae3df714b4cf6aa964b6640bd1a6120b2bfcec4abd0ce5c
+pnext_patch_sha256=98139e2a8bbfe40d77241d667eec45ea356b287df32d815aa8056da01b10c498
 host_memory_patch="$project_dir/patches/virglrenderer/0010-host-memory-import.patch"
 host_memory_cleanup_patch="$project_dir/patches/virglrenderer/0011-remove-metal-memory-path.patch"
 host_memory_patch_sha256=95a8d2f79e509b44ed08ec8f2ea8987e76512a5fd3ae02f4704ea903b64dcb9a
@@ -41,7 +41,7 @@ object_trace_patch_sha256=eb34580eec5f17936ade94bb3c3ba0bf0aa932f5c24a6b5ca8e407
 nullable_rtv_patch="$project_dir/patches/virglrenderer/0018-neptune-null-render-target-outputs.patch"
 nullable_rtv_patch_sha256=a099f34022d2e8b8442aca1bf4213bdaddba080a2ada64a8c17796cb1c689308
 device_loss_patch="$project_dir/patches/virglrenderer/0019-worker-local-device-loss-diagnostic.patch"
-device_loss_patch_sha256=36fa6c0569343aa5f88440965f1f60c593cd9881eb7830f358a6dbd1f10e4dc1
+device_loss_patch_sha256=f528fd9f8154e5612462aec457e0ce8200bfbd786afc235f7de3e3fb3b694a0d
 context_health_patch="$project_dir/patches/virglrenderer/0020-context-worker-health.patch"
 context_health_patch_sha256=38eefcf12332420a322b076be784f81d4e3edb621ffad7193ffec813bb17a10d
 pipeline_patch="$project_dir/patches/virglrenderer/0021-pipeline-creation-errors.patch"
@@ -50,9 +50,9 @@ lane_patch="$project_dir/patches/virglrenderer/0022-per-context-vulkan-lane.patc
 lane_patch_sha256=7ac36b42d5b276f825cc1034082c7dda980039fb824e82a65343350f81dbac89
 bgra_patch="$project_dir/patches/virglrenderer/0023-neptune-bgra-present-exports.patch"
 bgra_patch_sha256=34d80e988c17890931103f0c99c9f047409ba7d23600811cb7198ce48f0a7e82
-device_loss_header="$project_dir/tools/asterion_device_loss.h"
+device_loss_header="$project_dir/tools/limen_device_loss.h"
 device_loss_header_sha256=261079b0ba2dcf1a5bfed29acc2c5132f4910cae993a58565baff9a18c25596e
-moltenvk_dir=${ASTERION_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
+moltenvk_dir=${LIMEN_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
 angle_dir="$project_dir/build/runtime/angle"
 epoxy_dir="$project_dir/build/runtime/epoxy-angle"
 moltenvk="$moltenvk_dir/libMoltenVK.dylib"
@@ -288,7 +288,7 @@ test "$(shasum -a 256 "$device_loss_patch" | awk '{print $1}')" = "$device_loss_
 test "$(shasum -a 256 "$device_loss_header" | awk '{print $1}')" = "$device_loss_header_sha256" || exit 1
 git -C "$source_dir" apply --check "$device_loss_patch"
 git -C "$source_dir" apply "$device_loss_patch"
-cp "$device_loss_header" "$source_dir/src/venus/asterion_device_loss.h"
+cp "$device_loss_header" "$source_dir/src/venus/limen_device_loss.h"
 git -C "$source_dir" apply --check "$context_health_patch"
 git -C "$source_dir" apply "$context_health_patch"
 git -C "$source_dir" apply --check "$pipeline_patch"
@@ -320,10 +320,10 @@ dependency_inputs=$(
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
     } | shasum -a 256 | awk '{print $1}'
 )
-if test -f "$build_dir/asterion-dependency.inputs" &&
-   test "$(cat "$build_dir/asterion-dependency.inputs")" != "$dependency_inputs"; then
+if test -f "$build_dir/limen-dependency.inputs" &&
+   test "$(cat "$build_dir/limen-dependency.inputs")" != "$dependency_inputs"; then
     rm -rf "$build_dir"
-elif test -d "$build_dir" && test ! -f "$build_dir/asterion-dependency.inputs"; then
+elif test -d "$build_dir" && test ! -f "$build_dir/limen-dependency.inputs"; then
     rm -rf "$build_dir"
 fi
 
@@ -338,9 +338,9 @@ else
         -Dvenus=true -Dneptune=true -Dvulkan-dload=true \
         -Drender-server-mode=process -Dplatforms=egl
 fi
-meson compile -C "$build_dir" -j "${ASTERION_BUILD_JOBS:-2}"
+meson compile -C "$build_dir" -j "${LIMEN_BUILD_JOBS:-2}"
 python3 "$project_dir/scripts/check-virgl-proxy-liveness"
-printf '%s\n' "$dependency_inputs" > "$build_dir/asterion-dependency.inputs"
+printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
 {
     printf 'virglrenderer_revision=%s\nmoltenvk_sha256=%s\n' "$revision" "$moltenvk_sha256"
     printf 'epoxy_sha256=%s\nangle_artifacts:\n%s\n' "$epoxy_sha256" "$angle_hashes"
@@ -360,7 +360,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/asterion-dependency.inputs"
     shasum -a 256 "$exact_pitch_patch"
     shasum -a 256 "$scanout_patch" "$library_patch" "$worker_death_patch" "$fatal_ring_patch" "$stream_proxy_eof_patch" "$proxy_readability_patch" "$shared_blob_map_patch" "$parked_fence_patch" "$pnext_patch"
     shasum -a 256 "$build_dir/src/libvirglrenderer.1.dylib" "$build_dir/server/virgl_render_server"
-} > "$build_dir/asterion-artifacts.lock"
+} > "$build_dir/limen-artifacts.lock"
 
 file "$build_dir/src/libvirglrenderer.1.dylib"
 file "$build_dir/server/virgl_render_server"

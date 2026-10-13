@@ -75,7 +75,7 @@ int main(void) {
         return 1;
     }
 
-    puts("ASTERION_INPUT_READY");
+    puts("LIMEN_INPUT_READY");
     fflush(stdout);
 
     struct pollfd pollfds[count];
@@ -110,7 +110,7 @@ int main(void) {
             }
         }
         if (states[0].expected && states[1].expected && states[2].expected) {
-            puts("ASTERION_INPUT_OK");
+            puts("LIMEN_INPUT_OK");
             return 0;
         }
     }

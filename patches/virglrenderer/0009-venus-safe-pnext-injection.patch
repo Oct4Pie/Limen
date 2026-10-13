@@ -1,14 +1,14 @@
 Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/b1fd28f2b68f894dd08fcfd372fb7b973dec321d
 Tracks-upstream: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/8ea55ed204d378b2cdbf7c6a05da8d69dd84db8b
 
-From: Asterion backport
+From: Limen backport
 Subject: [PATCH] vkr: safely walk and rewrite pNext chains
 
 Backport the substance of upstream virglrenderer commits
 b1fd28f2b68f894dd08fcfd372fb7b973dec321d and
 8ea55ed204d378b2cdbf7c6a05da8d69dd84db8b onto the pinned UTM renderer.
 
-The pinned branch also has Asterion/UTM's Metal dma-buf emulation path, so the
+The pinned branch also has Limen/UTM's Metal dma-buf emulation path, so the
 same safe setter is used when that path removes VkExportMemoryAllocateInfo.
 
 diff --git a/src/venus/vkr_common.h b/src/venus/vkr_common.h

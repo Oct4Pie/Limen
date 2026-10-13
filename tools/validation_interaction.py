@@ -35,11 +35,11 @@ MAX_CHECKPOINT_CHARS = 64
 CHECKPOINT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 DHASH_RE = re.compile(r"[0-9a-f]{16}\Z")
 SAFE_TEXT_RE = re.compile(r"[A-Za-z0-9 .,_+\-=/:'()]*\Z")
-INPUT_WINDOW_RE = re.compile(r"^ASTERION_INPUT_WINDOW:number=(\d+)$", re.MULTILINE)
+INPUT_WINDOW_RE = re.compile(r"^LIMEN_INPUT_WINDOW:number=(\d+)$", re.MULTILINE)
 INPUT_TARGET_WINDOW_RE = re.compile(r"target_window=(\d+)")
 INPUT_KEY_TARGET_WINDOW_RE = re.compile(r"target_window=(\d+):target_key=true")
 INPUT_CURSOR_RE = re.compile(
-    r"^ASTERION_INPUT_CURSOR:x=(\d+):y=(\d+):hot_x=(\d+):hot_y=(\d+)$",
+    r"^LIMEN_INPUT_CURSOR:x=(\d+):y=(\d+):hot_x=(\d+):hot_y=(\d+)$",
     re.MULTILINE,
 )
 GUEST_GEOMETRY_RE = re.compile(r"Metal presentation: guest=(\d+)x(\d+)")

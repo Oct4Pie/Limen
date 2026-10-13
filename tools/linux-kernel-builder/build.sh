@@ -23,7 +23,7 @@ output_dir="/workspace/build/boot/linux-$version-$page_size"
 virtgpu_patch="/workspace/tools/linux-kernel-builder/virtio-gpu-host-visible-16k.patch"
 tso_patch="/workspace/tools/linux-kernel-builder/limen-fixed-tso-prctl.patch"
 scanout_patch="/workspace/tools/linux-kernel-builder/limen-scanout-release.patch"
-source_patch_stamp="$source_dir/.asterion-virtgpu-patch.sha256"
+source_patch_stamp="$source_dir/.limen-virtgpu-patch.sha256"
 
 test -f "$archive"
 patch_hash=$(sha256sum "$virtgpu_patch" "$tso_patch" "$scanout_patch" | sha256sum | awk '{print $1}')
@@ -36,12 +36,12 @@ if test ! -f "$source_dir/Makefile"; then
     tar -xJf "$archive" -C /build
 fi
 virtgpu_source="$source_dir/drivers/gpu/drm/virtio/virtgpu_vram.c"
-if ! grep -q ASTERION_HOST_VISIBLE_ALIGNMENT "$virtgpu_source"; then
+if ! grep -q LIMEN_HOST_VISIBLE_ALIGNMENT "$virtgpu_source"; then
     patch --directory "$source_dir" --strip 1 \
         < "$virtgpu_patch"
 fi
 printf '%s\n' "$patch_hash" > "$source_patch_stamp"
-if ! grep -q 'asterion,always-on-tso-v1' "$source_dir/kernel/sys.c"; then
+if ! grep -q 'limen,always-on-tso-v1' "$source_dir/kernel/sys.c"; then
     patch --directory "$source_dir" --strip 1 < "$tso_patch"
 fi
 if ! grep -q limen_scanout_release "$source_dir/drivers/gpu/drm/virtio/virtgpu_plane.c"; then
@@ -50,7 +50,7 @@ fi
 mkdir -p "$build_dir"
 
 export ARCH=arm64
-export KBUILD_BUILD_USER=asterion
+export KBUILD_BUILD_USER=limen
 export KBUILD_BUILD_HOST=linux-arm64-builder
 export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970'
 export KCONFIG_NOTIMESTAMP=1
@@ -106,5 +106,5 @@ make -C "$source_dir" O="$build_dir" -j"$(nproc)" Image
 mkdir -p "$output_dir"
 cp "$build_dir/arch/arm64/boot/Image" "$output_dir/Image"
 cp "$build_dir/.config" "$output_dir/config"
-chown "${ASTERION_HOST_UID:?}:${ASTERION_HOST_GID:?}" \
+chown "${LIMEN_HOST_UID:?}:${LIMEN_HOST_GID:?}" \
     "$output_dir/Image" "$output_dir/config"

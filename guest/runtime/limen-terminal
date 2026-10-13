@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+export PATH=/usr/local/bin:/usr/bin:/bin
+export TERM=${TERM:-xterm-256color}
+# Font sizes are points and Xft already applies the session DPI. Only the
+# terminal's internal border is in physical pixels; do not scale the font twice.
+scale=${LIMEN_DESKTOP_SCALE:-1}
+case "$scale" in 1|2) ;; *) scale=1 ;; esac
+
+# Limen's clipboard bridge fills the X CLIPBOARD selection, but xterm pastes
+# PRIMARY by default and has no Ctrl-V. The Mac's Command key arrives as
+# Ctrl, so Cmd-V/Ctrl-V and Ctrl-Shift-V paste the clipboard, Ctrl-Shift-C
+# copies (Ctrl-C stays the interrupt), and a mouse selection is copied to
+# CLIPBOARD so it reaches the Mac.
+exec /usr/bin/xterm \
+    -class LimenTerminal \
+    -name limen-terminal \
+    -geometry 88x24 \
+    -title "Limen Terminal" \
+    -fa "DejaVu Sans Mono" \
+    -fs 10 \
+    -b "$((8 * scale))" \
+    -bg "#11151c" \
+    -fg "#e5e9f0" \
+    -cr "#7dd3fc" \
+    -bd "#2a3340" \
+    -bw 0 \
+    +sb \
+    -xrm 'XTerm*selectToClipboard: true' \
+    -xrm "XTerm*VT100.translations: #override \
+Ctrl Shift <Key>V: insert-selection(CLIPBOARD)\\n\
+Ctrl Shift <Key>C: copy-selection(CLIPBOARD)\\n\
+Ctrl <Key>V: insert-selection(CLIPBOARD)\\n\
+Shift <Key>Insert: insert-selection(CLIPBOARD, PRIMARY)" \
+    -e /bin/bash

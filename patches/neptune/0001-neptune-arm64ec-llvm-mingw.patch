@@ -1,4 +1,4 @@
-From: Asterion build integration <asterion@example.invalid>
+From: Limen build integration <limen@example.invalid>
 Subject: [PATCH] neptune: make LLVM-mingw ARM64EC builds target-aware
 
 LLVM-mingw's ARM64EC target deliberately retains the x86-64 compatibility
@@ -13,7 +13,7 @@ of `NULL` where its inline helper uses it. The ring head stays const during
 normal use but receives its required one-time initialization through an
 explicit mutable view of the newly allocated shared mapping.
 
-The Asterion DXMT lane is D3D10/11-only. Make the unused Neptune D3D12
+The Limen DXMT lane is D3D10/11-only. Make the unused Neptune D3D12
 module optional so this build does not pull unrelated D3D12 code into the
 artifact set.
 

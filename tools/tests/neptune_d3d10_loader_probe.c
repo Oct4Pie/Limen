@@ -57,6 +57,6 @@ int main(void)
         printf("D3D10_PROBE_API_LOAD_FAIL:error=%lu\n", (unsigned long)GetLastError());
     }
 
-    printf("ASTERION_D3D10_LOADER_PROBE_DONE\n");
+    printf("LIMEN_D3D10_LOADER_PROBE_DONE\n");
     return private_create ? 0 : 3;
 }

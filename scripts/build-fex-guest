@@ -5,9 +5,9 @@ project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 source_dir="$project_dir/build/upstream/fex"
 build_dir="$project_dir/build/build/fex"
 output_dir="$project_dir/build/runtime/fex"
-image=asterion-fex-builder:debian-trixie-arm64
+image=limen-fex-builder:debian-trixie-arm64
 revision=395b132f346b1a45def246d10c52245edba1ef02
-profile=${ASTERION_FEX_PROFILE:-stable}
+profile=${LIMEN_FEX_PROFILE:-stable}
 case "$profile" in
     stable) ;;
     fex-2610-candidate)

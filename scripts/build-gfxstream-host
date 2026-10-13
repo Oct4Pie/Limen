@@ -11,12 +11,12 @@ image_patch="$project_dir/patches/gfxstream/0011-macos-receiver-image-layout.pat
 image_patch_sha256=9c1370eae24546148facf89265f78d819ff16d15c5c1104eb43383dcd1060f13
 completion_patch="$project_dir/patches/gfxstream/0013-strict-gpu-release.patch"
 completion_patch_sha256=df0401abe225a46688766d174af3d9e31d4d95af41788de90dcca733681b2510
-source_dir=${ASTERION_GFXSTREAM_SOURCE_DIR:-"$project_dir/build/upstream/gfxstream-host"}
-build_dir=${ASTERION_GFXSTREAM_BUILD_DIR:-"$project_dir/build/build/gfxstream-host"}
-output_dir=${ASTERION_GFXSTREAM_OUTPUT_DIR:-"$project_dir/build/runtime/gfxstream"}
+source_dir=${LIMEN_GFXSTREAM_SOURCE_DIR:-"$project_dir/build/upstream/gfxstream-host"}
+build_dir=${LIMEN_GFXSTREAM_BUILD_DIR:-"$project_dir/build/build/gfxstream-host"}
+output_dir=${LIMEN_GFXSTREAM_OUTPUT_DIR:-"$project_dir/build/runtime/gfxstream"}
 meson="$project_dir/build/tools/meson/bin/meson"
-jobs=${ASTERION_BUILD_JOBS:-4}
-case "$jobs" in ''|*[!0-9]*|0) echo 'ASTERION_BUILD_JOBS must be positive' >&2; exit 2;; esac
+jobs=${LIMEN_BUILD_JOBS:-4}
+case "$jobs" in ''|*[!0-9]*|0) echo 'LIMEN_BUILD_JOBS must be positive' >&2; exit 2;; esac
 test "$(uname -m)" = arm64 || { echo 'gfxstream requires a native ARM64 host' >&2; exit 1; }
 test "$(xcrun --show-sdk-version)" = 27.0 || { echo 'gfxstream host requires the pinned macOS 27.0 SDK' >&2; exit 1; }
 test "$("$meson" --version)" = 1.12.0 || { echo 'gfxstream requires Meson 1.12.0' >&2; exit 1; }

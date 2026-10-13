@@ -1,5 +1,5 @@
-#ifndef ASTERION_NEPTUNE_LOWVA_H
-#define ASTERION_NEPTUNE_LOWVA_H
+#ifndef LIMEN_NEPTUNE_LOWVA_H
+#define LIMEN_NEPTUNE_LOWVA_H
 
 #include <stddef.h>
 #include <stdint.h>

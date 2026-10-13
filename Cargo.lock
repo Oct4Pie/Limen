@@ -65,184 +65,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
-name = "asterion-agent"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "asterion-core",
- "asterion-protocol",
- "clap",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "asterion-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "asterion-core",
- "asterion-disk-lease",
- "asterion-xpc",
- "block2",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation",
- "objc2-io-surface",
- "objc2-metal",
- "objc2-quartz-core",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "toml",
-]
-
-[[package]]
-name = "asterion-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "asterion-core",
- "clap",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "asterion-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "clap",
- "ed25519-dalek",
- "rand_core",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "toml",
-]
-
-[[package]]
-name = "asterion-disk-lease"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "rustix",
- "sha2",
- "tempfile",
-]
-
-[[package]]
-name = "asterion-ipc-framing"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "asterion-presentation-protocol"
-version = "0.1.0"
-dependencies = [
- "asterion-ipc-framing",
- "serde",
- "thiserror",
-]
-
-[[package]]
-name = "asterion-probe"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "asterion-core",
- "clap",
- "ed25519-dalek",
- "serde_json",
- "sha2",
- "tempfile",
- "toml",
-]
-
-[[package]]
-name = "asterion-protocol"
-version = "0.1.0"
-dependencies = [
- "asterion-core",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "asterion-renderer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "asterion-renderer-protocol",
- "clap",
-]
-
-[[package]]
-name = "asterion-renderer-protocol"
-version = "0.1.0"
-dependencies = [
- "asterion-ipc-framing",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "asterion-vmm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "asterion-core",
- "asterion-disk-lease",
- "asterion-protocol",
- "asterion-renderer-protocol",
- "asterion-xpc",
- "block2",
- "cc",
- "clap",
- "flate2",
- "libc",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation",
- "objc2-io-surface",
- "objc2-metal",
- "objc2-quartz-core",
- "objc2-virtualization",
- "pkg-config",
- "serde_json",
- "sha2",
- "tempfile",
- "vm-fdt",
-]
-
-[[package]]
-name = "asterion-xpc"
-version = "0.1.0"
-dependencies = [
- "asterion-presentation-protocol",
- "cc",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -572,6 +394,184 @@ name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+
+[[package]]
+name = "limen-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "limen-core",
+ "limen-protocol",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "limen-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "block2",
+ "limen-core",
+ "limen-disk-lease",
+ "limen-xpc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-io-surface",
+ "objc2-metal",
+ "objc2-quartz-core",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "limen-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "limen-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "limen-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "ed25519-dalek",
+ "rand_core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
+name = "limen-disk-lease"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "limen-ipc-framing"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "limen-presentation-protocol"
+version = "0.1.0"
+dependencies = [
+ "limen-ipc-framing",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "limen-probe"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ed25519-dalek",
+ "limen-core",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "limen-protocol"
+version = "0.1.0"
+dependencies = [
+ "limen-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "limen-renderer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "limen-renderer-protocol",
+]
+
+[[package]]
+name = "limen-renderer-protocol"
+version = "0.1.0"
+dependencies = [
+ "limen-ipc-framing",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "limen-vmm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "block2",
+ "cc",
+ "clap",
+ "flate2",
+ "libc",
+ "limen-core",
+ "limen-disk-lease",
+ "limen-protocol",
+ "limen-renderer-protocol",
+ "limen-xpc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-io-surface",
+ "objc2-metal",
+ "objc2-quartz-core",
+ "objc2-virtualization",
+ "pkg-config",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "vm-fdt",
+]
+
+[[package]]
+name = "limen-xpc"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "limen-presentation-protocol",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "linux-raw-sys"

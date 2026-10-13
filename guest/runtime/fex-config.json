@@ -1,6 +1,6 @@
 {
   "Config": {
-    "RootFS": "/opt/asterion/x86-rootfs",
+    "RootFS": "/opt/limen/x86-rootfs",
     "TSOEnabled": "1",
     "VectorTSOEnabled": "1",
     "MemcpySetTSOEnabled": "1",

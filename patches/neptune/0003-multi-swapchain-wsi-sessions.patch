@@ -1,4 +1,4 @@
-From: Asterion contributors
+From: Limen contributors
 Subject: [PATCH] neptune: isolate X11 WSI state per DXGI swapchain
 
 Unity and other engines may create a replacement swapchain before releasing

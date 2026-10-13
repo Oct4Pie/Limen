@@ -28,27 +28,27 @@ from disk_lease import (  # noqa: E402
 class RustPythonDiskLeaseCompatibilityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory(prefix="asterion-disk-lease-compat-")
+        cls.temp = tempfile.TemporaryDirectory(prefix="limen-disk-lease-compat-")
         project = Path(cls.temp.name)
-        crate = ROOT / "crates/asterion-disk-lease"
+        crate = ROOT / "crates/limen-disk-lease"
         (project / "src").mkdir()
         (project / "Cargo.toml").write_text(
             textwrap.dedent(
                 f"""\
                 [package]
-                name = "asterion-disk-lease-compat-probe"
+                name = "limen-disk-lease-compat-probe"
                 version = "0.0.0"
                 edition = "2024"
 
                 [dependencies]
-                asterion-disk-lease = {{ path = {str(crate)!r} }}
+                limen-disk-lease = {{ path = {str(crate)!r} }}
                 """
             )
         )
         (project / "src/main.rs").write_text(
             textwrap.dedent(
                 """\
-                use asterion_disk_lease::{
+                use limen_disk_lease::{
                     DiskAccess, DiskLeaseOwnership, DiskSession, LEASE_FD_ENV, dirty_marker_path,
                 };
                 use std::{env, io::{self, Write}, path::PathBuf};
@@ -103,7 +103,7 @@ class RustPythonDiskLeaseCompatibilityTests(unittest.TestCase):
         )
         if build.returncode != 0:
             raise RuntimeError(f"could not build disk lease compatibility probe:\n{build.stderr}")
-        cls.probe = cls.target / "debug/asterion-disk-lease-compat-probe"
+        cls.probe = cls.target / "debug/limen-disk-lease-compat-probe"
 
     @classmethod
     def tearDownClass(cls):

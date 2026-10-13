@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-LOADER = SourceFileLoader("limen_display_follow", str(ROOT / "guest/runtime/asterion-display-follow"))
+LOADER = SourceFileLoader("limen_display_follow", str(ROOT / "guest/runtime/limen-display-follow"))
 FOLLOW = module_from_spec(spec_from_loader(LOADER.name, LOADER))
 LOADER.exec_module(FOLLOW)
 
@@ -21,7 +21,7 @@ class DisplayFollowTests(unittest.TestCase):
 
     def test_manual_dock_size_is_not_replaced(self):
         with tempfile.TemporaryDirectory() as directory:
-            config = Path(directory) / "asterion"
+            config = Path(directory) / "limen"
             config.mkdir()
             (config / "dock-defaults-v1").write_text("1\n")
             with patch.dict(FOLLOW.os.environ, {"XDG_CONFIG_HOME": directory}), patch.object(

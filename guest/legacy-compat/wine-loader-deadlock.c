@@ -56,12 +56,12 @@ int main(int argc, char **argv)
         return 2;
     if (suspend_owner) {
         if (SuspendThread(thread) == (DWORD)-1) return 2;
-        puts("ASTERION_LOADER_DEADLOCK_FIXTURE:owner suspended while holding loader lock");
+        puts("LIMEN_LOADER_DEADLOCK_FIXTURE:owner suspended while holding loader lock");
     } else {
         if (!TerminateThread(thread, 0)) return 2;
-        puts("ASTERION_LOADER_DEADLOCK_FIXTURE:owner terminated while holding loader lock");
+        puts("LIMEN_LOADER_DEADLOCK_FIXTURE:owner terminated while holding loader lock");
     }
     GetModuleHandleW(L"version.dll");
-    puts("ASTERION_LOADER_DEADLOCK_FIXTURE:unexpectedly escaped deadlock");
+    puts("LIMEN_LOADER_DEADLOCK_FIXTURE:unexpectedly escaped deadlock");
     return 3;
 }

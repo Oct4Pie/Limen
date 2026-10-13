@@ -38,9 +38,9 @@ STATE_DIR = CACHE / "linux-shell"
 DEFAULT_DISK = STATE_DIR / "runtime.ext4"
 DISK_METADATA = STATE_DIR / "state.json"
 KERNEL = CACHE / "boot/linux-6.18.52-4k/Image"
-INITRD = CACHE / "boot/alpine-3.24.2/initramfs-asterion"
-VMM = ROOT / "target/release/asterion-vmm"
-RENDERER = CACHE / "upstream/virglrenderer/build-asterion"
+INITRD = CACHE / "boot/alpine-3.24.2/initramfs-limen"
+VMM = ROOT / "target/release/limen-vmm"
+RENDERER = CACHE / "upstream/virglrenderer/build-limen"
 RENDER_SERVER = RENDERER / "server/virgl_render_server"
 VIRGL_LIB = RENDERER / "src"
 MOLTENVK = CACHE / "runtime/moltenvk/libMoltenVK.dylib"
@@ -121,12 +121,12 @@ def ensure_artifacts() -> None:
             )
 
     init = subprocess.run(
-        [str(DEBUGFS), "-R", "cat /sbin/asterion-runtime-init", str(SOURCE_DISK)],
+        [str(DEBUGFS), "-R", "cat /sbin/limen-runtime-init", str(SOURCE_DISK)],
         capture_output=True,
         text=True,
         check=False,
     )
-    if init.returncode != 0 or "asterion.linux_shell=1" not in init.stdout:
+    if init.returncode != 0 or "limen.linux_shell=1" not in init.stdout:
         fail(
             "The base runtime predates interactive Linux mode. Rebuild it with:\n"
             "  scripts/prepare-proton-validation --build-runtime"
@@ -197,7 +197,7 @@ def copy_files(path: Path, files: list[Path], disk_lease: DiskLease) -> None:
     if not files:
         return
     disk_lease.assert_owns(path)
-    with tempfile.NamedTemporaryFile("w", delete=False, prefix="asterion-linux-", suffix=".cmd") as out:
+    with tempfile.NamedTemporaryFile("w", delete=False, prefix="limen-linux-", suffix=".cmd") as out:
         command_file = Path(out.name)
         out.write("mkdir /home/limen/Shared\n")
         for source_arg in files:
@@ -230,7 +230,7 @@ def copy_files(path: Path, files: list[Path], disk_lease: DiskLease) -> None:
 
 
 def boot(path: Path, args: argparse.Namespace, disk_lease: DiskLease) -> int:
-    ensure_adhoc_signed(VMM, ROOT / "config/asterion-vmm.entitlements")
+    ensure_adhoc_signed(VMM, ROOT / "config/limen-vmm.entitlements")
     env = dict(os.environ)
     env["VIRGL_VULKAN_LIBRARY"] = str(MOLTENVK)
     env["RENDER_SERVER_EXEC_PATH"] = str(RENDER_SERVER)
@@ -246,16 +246,16 @@ def boot(path: Path, args: argparse.Namespace, disk_lease: DiskLease) -> int:
             "/opt/homebrew/opt/pcre2/lib",
         ]
     )
-    env["ASTERION_MAX_DRAWABLES"] = str(args.drawable_count)
+    env["LIMEN_MAX_DRAWABLES"] = str(args.drawable_count)
     configure_host_vulkan_environment(env, ROOT, "moltenvk")
     command_line = (
         "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw "
-        "init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme "
-        "asterion.linux_shell=1 asterion.internet=1 "
-        "asterion.control=1 asterion.runtime_control=1"
+        "init=/sbin/limen-runtime-init arm64.nosve arm64.nosme "
+        "limen.linux_shell=1 limen.internet=1 "
+        "limen.control=1 limen.runtime_control=1"
     )
     if not args.no_browser:
-        command_line += " asterion.linux_browser=1"
+        command_line += " limen.linux_browser=1"
 
     command = [
         str(VMM),
@@ -280,7 +280,7 @@ def boot(path: Path, args: argparse.Namespace, disk_lease: DiskLease) -> int:
         "--command-line",
         command_line,
         "--success-marker",
-        "ASTERION_RUNTIME_COMPLETE",
+        "LIMEN_RUNTIME_COMPLETE",
         "--wait-for-poweroff",
     ]
 

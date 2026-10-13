@@ -11,17 +11,17 @@ ENV_SCRIPT = ROOT / "guest/runtime/graphics-profile-env"
 
 def compose(apis="", **selected):
     env = {
-        "ASTERION_PROCESS_APIS": apis,
+        "LIMEN_PROCESS_APIS": apis,
         "PATH": os.environ["PATH"],
-        "ASTERION_GRAPHICS_PROFILE": "composed",
-        "ASTERION_VULKAN_LANE": "kosmickrisp",
-        "ASTERION_VULKAN_LANE_QUALIFIED": "1",
+        "LIMEN_GRAPHICS_PROFILE": "composed",
+        "LIMEN_VULKAN_LANE": "kosmickrisp",
+        "LIMEN_VULKAN_LANE_QUALIFIED": "1",
     }
-    env.update({f"ASTERION_API_{key.upper()}_PROFILE": value for key, value in selected.items()})
+    env.update({f"LIMEN_API_{key.upper()}_PROFILE": value for key, value in selected.items()})
     # Host test machines lack the guest Zink tree; its provenance check is
     # covered by test_desktop_game_profiles.
     source = ENV_SCRIPT.read_text().replace(
-        "asterion_select_zink() {", "asterion_select_zink() {\n    return 0")
+        "limen_select_zink() {", "limen_select_zink() {\n    return 0")
     with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as handle:
         handle.write(source)
     script = (f'. "{handle.name}" || exit $?; '
@@ -44,7 +44,7 @@ class ComposedRouteTests(unittest.TestCase):
     def test_dxvk_session_routes_every_d3d_version_and_d3d12(self):
         status, out, err = compose(d3d11="dxvk-kosmickrisp")
         self.assertEqual(status, 0, err)
-        self.assertIn("ASTERION_GRAPHICS_ROUTES:d3d9=dxvk:d3d10=dxvk:d3d11=dxvk-kosmickrisp"
+        self.assertIn("LIMEN_GRAPHICS_ROUTES:d3d9=dxvk:d3d10=dxvk:d3d11=dxvk-kosmickrisp"
                       ":d3d12=vkd3d-proton:opengl=none:vulkan=venus-kosmickrisp", out)
         modes = dll_modes(out[-1])
         for dll in ("d3d9", "d3d10core", "d3d11", "dxgi", "d3d12", "d3d12core"):
@@ -70,7 +70,7 @@ class ComposedRouteTests(unittest.TestCase):
     def test_d3d12_program_keeps_dxvk_dxgi_when_d3d11_is_dxmt(self):
         status, out, err = compose(apis="d3d12", d3d11="dxmt")
         self.assertEqual(status, 0, err)
-        self.assertIn("ASTERION_GRAPHICS_ROUTE_ADJUSTED:d3d11=dxmt->dxvk-kosmickrisp"
+        self.assertIn("LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=dxmt->dxvk-kosmickrisp"
                       ":reason=d3d12-program-needs-dxvk-dxgi", out)
         self.assertTrue(any(":d3d11=dxvk-kosmickrisp:d3d12=vkd3d-proton:" in line
                             for line in out), out)
@@ -86,7 +86,7 @@ class ComposedRouteTests(unittest.TestCase):
                 status, out, err = compose(apis="d3d12", d3d11=d3d11,
                                            d3d12="wine-vkd3d-kosmickrisp")
                 self.assertEqual(status, 0, err)
-                self.assertIn(f"ASTERION_GRAPHICS_ROUTE_ADJUSTED:d3d11={d3d11}->wined3d"
+                self.assertIn(f"LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11={d3d11}->wined3d"
                               ":reason=d3d12-program-needs-wined3d-dxgi", out)
                 modes = dll_modes(out[-1])
                 for dll in ("d3d11", "dxgi", "d3d12", "d3d12core"):
@@ -129,7 +129,7 @@ class ComposedRouteTests(unittest.TestCase):
 
     def test_declared_vulkan_launch_names_its_host_driver(self):
         source = ENV_SCRIPT.read_text()
-        env = {"PATH": os.environ["PATH"], "ASTERION_GRAPHICS_PROFILE": "venus-moltenvk"}
+        env = {"PATH": os.environ["PATH"], "LIMEN_GRAPHICS_PROFILE": "venus-moltenvk"}
         with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as handle:
             handle.write(source)
         result = subprocess.run(

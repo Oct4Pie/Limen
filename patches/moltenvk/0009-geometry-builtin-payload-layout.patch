@@ -31,7 +31,7 @@ diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl
  			member_index++;
  		}
 +		if (per_vertex_type_id && outputs_by_builtin.count(BuiltInPosition))
-+			statement(type_to_glsl(get<SPIRType>(per_vertex_type_id)), " _asterion_per_vertex;");
++			statement(type_to_glsl(get<SPIRType>(per_vertex_type_id)), " _limen_per_vertex;");
  		end_scope_decl("in");
 @@ -2232,1 +2243,3 @@ void CompilerMSL::emit_mesh_wrapper()
 -			if (!has_member_decoration(out_var_type.self, member_index, DecorationBuiltIn))
@@ -44,7 +44,7 @@ diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl
 +		if (per_vertex_type_id && outputs_by_builtin.count(BuiltInPosition))
 +		{
 +			auto &per_vertex_type = get<SPIRType>(per_vertex_type_id);
-+			statement("payload.vertices[i].in._asterion_per_vertex = {};");
++			statement("payload.vertices[i].in._limen_per_vertex = {};");
 +			for (uint32_t per_vertex_member = 0; per_vertex_member < per_vertex_type.member_types.size(); per_vertex_member++)
 +			{
 +				BuiltIn builtin = BuiltInMax;
@@ -55,7 +55,7 @@ diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl
 +					BuiltIn out_builtin = BuiltInMax;
 +					if (is_member_builtin(out_var_type, out_member, &out_builtin) && out_builtin == builtin)
 +					{
-+						statement("payload.vertices[i].in._asterion_per_vertex.", to_member_name(per_vertex_type, per_vertex_member),
++						statement("payload.vertices[i].in._limen_per_vertex.", to_member_name(per_vertex_type, per_vertex_member),
 +						          " = out.", to_member_name(out_var_type, out_member), ";");
 +						break;
 +					}

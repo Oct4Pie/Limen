@@ -4,10 +4,10 @@ set -eu
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_dir"
 
-cargo build -p asterion-renderer -p asterion-vmm -p asterion-cli
-target/debug/asterion-vmm renderer-smoke \
-  --renderer target/debug/asterion-renderer \
+cargo build -p limen-renderer -p limen-vmm -p limen-cli
+target/debug/limen-vmm renderer-smoke \
+  --renderer target/debug/limen-renderer \
   --verify-crash-isolation
-target/debug/asterion host audit \
-  target/debug/asterion-vmm \
-  target/debug/asterion-renderer
+target/debug/limen host audit \
+  target/debug/limen-vmm \
+  target/debug/limen-renderer

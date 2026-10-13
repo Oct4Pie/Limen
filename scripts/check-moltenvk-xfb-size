@@ -10,7 +10,7 @@ import sys
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=False)
-driver = Path(os.environ['ASTERION_MOLTENVK_RUNTIME_DIR']).resolve()
+driver = Path(os.environ['LIMEN_MOLTENVK_RUNTIME_DIR']).resolve()
 source = root / 'tools/tests/xfb_buffer_size.c'
 subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
                 '-I' + str(root / 'build/upstream/moltenvk-utm/External/Vulkan-Headers/include'),

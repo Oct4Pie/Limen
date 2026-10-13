@@ -12,7 +12,7 @@ loader="$frameworks/libvulkan.1.dylib"
 driver="$frameworks/libvulkan_kosmickrisp.dylib"
 spirv_tools="$frameworks/libSPIRV-Tools.dylib"
 manifest="$bundle/Contents/Resources/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json"
-vmm="$bundle/Contents/MacOS/asterion-vmm"
+vmm="$bundle/Contents/MacOS/limen-vmm"
 server="$bundle/Contents/MacOS/virgl_render_server"
 headers="$project_dir/build/runtime/kosmickrisp/loader"
 

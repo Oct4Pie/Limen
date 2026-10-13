@@ -67,8 +67,8 @@ VALIDATION_BACKENDS = {
         host_vulkan_lane="moltenvk",
         measurement_backend="venus-molten-vk",
         translator="dxvk",
-        abi_marker="ASTERION_PROTON_DXVK_ABI:arm64ec-chpe",
-        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk",
+        abi_marker="LIMEN_PROTON_DXVK_ABI:arm64ec-chpe",
+        execution_path="LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk",
     ),
     "dxvk-kosmickrisp": ValidationBackend(
         name="dxvk-kosmickrisp",
@@ -76,8 +76,8 @@ VALIDATION_BACKENDS = {
         host_vulkan_lane="kosmickrisp",
         measurement_backend="venus-kosmickrisp",
         translator="dxvk",
-        abi_marker="ASTERION_PROTON_DXVK_ABI:arm64ec-chpe",
-        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk",
+        abi_marker="LIMEN_PROTON_DXVK_ABI:arm64ec-chpe",
+        execution_path="LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk",
     ),
     "dxvk-lavapipe": ValidationBackend(
         name="dxvk-lavapipe",
@@ -85,13 +85,13 @@ VALIDATION_BACKENDS = {
         host_vulkan_lane="moltenvk",
         measurement_backend="lavapipe",
         translator="dxvk",
-        abi_marker="ASTERION_PROTON_DXVK_ABI:arm64ec-chpe",
-        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk-lavapipe",
+        abi_marker="LIMEN_PROTON_DXVK_ABI:arm64ec-chpe",
+        execution_path="LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-dxvk-lavapipe",
         # This establishes a CPU diagnostic control. It deliberately cannot
         # emit benchmark/window data that a result reader could mistake for a
         # hardware comparison.
         supported_modes=("smoke",),
-        extra_markers=("ASTERION_VULKAN_SOFTWARE_DEVICE:",),
+        extra_markers=("LIMEN_VULKAN_SOFTWARE_DEVICE:",),
     ),
     "dxmt": ValidationBackend(
         name="dxmt",
@@ -99,9 +99,9 @@ VALIDATION_BACKENDS = {
         host_vulkan_lane="moltenvk",
         measurement_backend="neptune-dxmt",
         translator="dxmt",
-        abi_marker="ASTERION_PROTON_DXMT_ABI:arm64ec-chpe",
-        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-neptune-dxmt",
-        extra_markers=("ASTERION_DXMT_PREFIX_READY:arm64ec-neptune",),
+        abi_marker="LIMEN_PROTON_DXMT_ABI:arm64ec-chpe",
+        execution_path="LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-neptune-dxmt",
+        extra_markers=("LIMEN_DXMT_PREFIX_READY:arm64ec-neptune",),
         dxmt=True,
     ),
     "wined3d-gl": ValidationBackend(
@@ -110,10 +110,10 @@ VALIDATION_BACKENDS = {
         host_vulkan_lane="moltenvk",
         measurement_backend="virgl-angle",
         translator="wined3d",
-        abi_marker="ASTERION_PROTON_WINED3D_ABI:aarch64-wine-builtin",
-        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-virgl-angle",
+        abi_marker="LIMEN_PROTON_WINED3D_ABI:aarch64-wine-builtin",
+        execution_path="LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-virgl-angle",
         supported_modes=("window",),
-        extra_markers=("ASTERION_WINED3D_LOADED",),
+        extra_markers=("LIMEN_WINED3D_LOADED",),
         wined3d=True,
     ),
     "wined3d-llvmpipe": ValidationBackend(
@@ -122,12 +122,12 @@ VALIDATION_BACKENDS = {
         host_vulkan_lane="moltenvk",
         measurement_backend="llvmpipe",
         translator="wined3d",
-        abi_marker="ASTERION_PROTON_WINED3D_ABI:aarch64-wine-builtin",
-        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-llvmpipe",
+        abi_marker="LIMEN_PROTON_WINED3D_ABI:aarch64-wine-builtin",
+        execution_path="LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-llvmpipe",
         # LLVMpipe is a CPU diagnostic control. It can establish that the
         # selected WineD3D path loads and draws, but never a hardware result.
         supported_modes=("smoke",),
-        extra_markers=("ASTERION_WINED3D_LOADED",),
+        extra_markers=("LIMEN_WINED3D_LOADED",),
         wined3d=True,
     ),
     "wined3d-zink-kosmickrisp": ValidationBackend(
@@ -136,10 +136,10 @@ VALIDATION_BACKENDS = {
         host_vulkan_lane="kosmickrisp",
         measurement_backend="zink-venus-kosmickrisp",
         translator="wined3d",
-        abi_marker="ASTERION_PROTON_WINED3D_ABI:aarch64-wine-builtin",
-        execution_path="ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-zink-venus-kosmickrisp",
+        abi_marker="LIMEN_PROTON_WINED3D_ABI:aarch64-wine-builtin",
+        execution_path="LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-wined3d-zink-venus-kosmickrisp",
         supported_modes=("window",),
-        extra_markers=("ASTERION_WINED3D_LOADED",),
+        extra_markers=("LIMEN_WINED3D_LOADED",),
         wined3d=True,
     ),
 }
@@ -150,8 +150,8 @@ D3D12_CANDIDATE_PROFILES = {
     "kosmickrisp": "vkd3d-kosmickrisp-candidate",
 }
 D3D12_CANDIDATE_EXECUTION_PATHS = {
-    "moltenvk": "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk",
-    "kosmickrisp": "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-kosmickrisp",
+    "moltenvk": "LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-moltenvk",
+    "kosmickrisp": "LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-arm64ec-vkd3d-proton-3.0.1-venus-kosmickrisp",
 }
 
 
@@ -159,17 +159,17 @@ def validation_vm_success_marker(legacy_api: str | None) -> str:
     """Return the VM lifecycle goal independently of workload correctness."""
 
     return (
-        "ASTERION_RUNTIME_ROOT_READONLY"
+        "LIMEN_RUNTIME_ROOT_READONLY"
         if legacy_api
-        else "ASTERION_RUNTIME_COMPLETE"
+        else "LIMEN_RUNTIME_COMPLETE"
     )
 
 
 def pe32_mouse_consumed(text: str) -> bool:
     """Require Win32 receipt, beyond host posting or virtio delivery."""
     return all(marker in text for marker in (
-        "ASTERION_WINDOW_MOUSE:move", "ASTERION_WINDOW_MOUSE:button=down",
-        "ASTERION_WINDOW_MOUSE:button=up",
+        "LIMEN_WINDOW_MOUSE:move", "LIMEN_WINDOW_MOUSE:button=down",
+        "LIMEN_WINDOW_MOUSE:button=up",
     ))
 
 
@@ -242,10 +242,10 @@ def development_host_artifacts(runtime_variant: str = "baseline") -> HostLaunchA
 
     return HostLaunchArtifacts(
         label=f"development-tree:{runtime_variant}",
-        vmm=ROOT / "target/release/asterion-vmm",
-        renderer=ROOT / "build/upstream/virglrenderer/build-asterion/server/virgl_render_server",
+        vmm=ROOT / "target/release/limen-vmm",
+        renderer=ROOT / "build/upstream/virglrenderer/build-limen/server/virgl_render_server",
         kernel=ROOT / "build/boot/linux-6.18.52-4k/Image",
-        initrd=ROOT / "build/boot/alpine-3.24.2/initramfs-asterion",
+        initrd=ROOT / "build/boot/alpine-3.24.2/initramfs-limen",
         seed_disk=seed_disk,
         frameworks=ROOT / "build/runtime",
     )
@@ -258,10 +258,10 @@ def bundled_host_artifacts(bundle: Path) -> HostLaunchArtifacts:
     contents = bundle / "Contents"
     artifacts = HostLaunchArtifacts(
         label="application-bundle",
-        vmm=contents / "MacOS/asterion-vmm",
+        vmm=contents / "MacOS/limen-vmm",
         renderer=contents / "MacOS/virgl_render_server",
         kernel=contents / "Resources/runtime/kernel/Image",
-        initrd=contents / "Resources/runtime/initrd/initramfs-asterion",
+        initrd=contents / "Resources/runtime/initrd/initramfs-limen",
         seed_disk=contents / "Resources/runtime/guest-seed/runtime-root.ext4",
         frameworks=contents / "Frameworks",
         bundle=bundle,
@@ -312,7 +312,7 @@ def host_failure_markers(text: str) -> list[str]:
 
 
 def dxmt_wsi_pixmap_count(text: str) -> int | None:
-    matches = re.findall(r"ASTERION_DXMT_WSI_READY:pixmaps=(\d+)", text)
+    matches = re.findall(r"LIMEN_DXMT_WSI_READY:pixmaps=(\d+)", text)
     return int(matches[-1]) if matches else None
 
 
@@ -425,7 +425,7 @@ def run_one(
     process_path = result_dir / f"{cache}-processes.tsv"
     vmm = host.vmm
     if host.bundle is None:
-        ensure_adhoc_signed(vmm, ROOT / "config/asterion-vmm.entitlements")
+        ensure_adhoc_signed(vmm, ROOT / "config/limen-vmm.entitlements")
     mode = arguments.mode
     boot_mode = (
         "d3d12smoke"
@@ -450,46 +450,46 @@ def run_one(
     )
     command_line = (
         "console=ttyAMA0 loglevel=3 root=/dev/vda rootfstype=ext4 rw "
-        "init=/sbin/asterion-runtime-init arm64.nosve arm64.nosme "
-        "asterion.control=1 asterion.runtime_control=1"
+        "init=/sbin/limen-runtime-init arm64.nosve arm64.nosme "
+        "limen.control=1 limen.runtime_control=1"
     )
     # The immutable user seed deliberately excludes developer workloads. A
     # bundle launch audit therefore proves the bundled host process tree with
     # the guest desktop, rather than knowingly failing on a missing test EXE.
     command_line += (
-        " asterion.linux_shell=1 asterion.linux_shell_test=1"
+        " limen.linux_shell=1 limen.linux_shell_test=1"
         if arguments.host_launch_audit
-        else f" asterion.proton_{boot_mode}=1"
+        else f" limen.proton_{boot_mode}=1"
     )
     command_line += (
-        f" asterion.graphics_profile={graphics_profile}"
-        f" asterion.vulkan_lane={backend.host_vulkan_lane}"
-        " asterion.vulkan_lane_qualified=1"
-        " asterion.require_ntsync=1"
-        f" asterion.fex_cache={arguments.fex_cache_mode}"
-        f" asterion.cache_key={configuration_id.removeprefix('sha256-')}"
+        f" limen.graphics_profile={graphics_profile}"
+        f" limen.vulkan_lane={backend.host_vulkan_lane}"
+        " limen.vulkan_lane_qualified=1"
+        " limen.require_ntsync=1"
+        f" limen.fex_cache={arguments.fex_cache_mode}"
+        f" limen.cache_key={configuration_id.removeprefix('sha256-')}"
     )
     if mode == "ordering":
-        command_line += f" asterion.ordering_abi={arguments.workload_abi}"
+        command_line += f" limen.ordering_abi={arguments.workload_abi}"
     if arguments.legacy_api:
         command_line += (
-            f" asterion.legacy_api={arguments.legacy_api}"
-            f" asterion.legacy_abi={arguments.workload_abi}"
+            f" limen.legacy_api={arguments.legacy_api}"
+            f" limen.legacy_abi={arguments.workload_abi}"
         )
         if arguments.legacy_stream_output_only:
-            command_line += " asterion.legacy_stream_output_only=1"
+            command_line += " limen.legacy_stream_output_only=1"
     if arguments.dxvk_compat:
-        command_line += " asterion.dxvk_compat=1"
+        command_line += " limen.dxvk_compat=1"
     if arguments.graphics_debug:
-        command_line += " asterion.graphics_debug=1"
+        command_line += " limen.graphics_debug=1"
     if arguments.window_benchmark:
-        command_line += " asterion.window_benchmark=1"
+        command_line += " limen.window_benchmark=1"
     if backend.dxmt and arguments.workload_abi == "i386" and mode == "smoke":
         # Qualification-only syscall evidence for the real PE32 virtgpu map.
         # Keep this on the deterministic offscreen smoke: tracing the sustained
         # window path delays swapchain readiness enough to race host input, while
         # the smoke already proves the unchanged 0001-0005 Unixlib mapping path.
-        command_line += " asterion.neptune_pe32_map_trace=1"
+        command_line += " limen.neptune_pe32_map_trace=1"
     # A legacy graphics failure can still be a clean VM lifecycle result. Let the
     # VMM observe the read-only root boundary and wait for SYSTEM_OFF; the
     # validator below independently decides whether the graphics workload passed.
@@ -523,7 +523,7 @@ def run_one(
     env["DYLD_PRINT_LIBRARIES"] = "1"
     env["RENDER_SERVER_EXEC_PATH"] = str(host.renderer)
     if host.bundle is None:
-        renderer = ROOT / "build/upstream/virglrenderer/build-asterion"
+        renderer = ROOT / "build/upstream/virglrenderer/build-limen"
         env["DYLD_FRAMEWORK_PATH"] = str(ROOT / "build/runtime/angle/lib")
         env["DYLD_LIBRARY_PATH"] = ":".join(
             [
@@ -557,24 +557,24 @@ def run_one(
             [str(dxmt_library.parent), env["DYLD_LIBRARY_PATH"]]
         )
     if arguments.graphics_debug:
-        env["ASTERION_GRAPHICS_TRACE"] = "1"
+        env["LIMEN_GRAPHICS_TRACE"] = "1"
     else:
-        env.pop("ASTERION_GRAPHICS_TRACE", None)
+        env.pop("LIMEN_GRAPHICS_TRACE", None)
     if arguments.window_benchmark:
-        env["ASTERION_PRESENTATION_TRACE"] = "1"
+        env["LIMEN_PRESENTATION_TRACE"] = "1"
     else:
-        env.pop("ASTERION_PRESENTATION_TRACE", None)
+        env.pop("LIMEN_PRESENTATION_TRACE", None)
     # The guest selects --host-test for every non-legacy PE32 window, not
     # just Neptune. Without host input DXVK keeps presenting until timeout.
     pe32_host_window = uses_host_window_fixture(arguments)
     if pe32_host_window:
-        env["ASTERION_INPUT_TRACE"] = "1"
+        env["LIMEN_INPUT_TRACE"] = "1"
     else:
-        env.pop("ASTERION_INPUT_TRACE", None)
+        env.pop("LIMEN_INPUT_TRACE", None)
     if arguments.drawable_count is not None:
-        env["ASTERION_MAX_DRAWABLES"] = str(arguments.drawable_count)
+        env["LIMEN_MAX_DRAWABLES"] = str(arguments.drawable_count)
     else:
-        env.pop("ASTERION_MAX_DRAWABLES", None)
+        env.pop("LIMEN_MAX_DRAWABLES", None)
     disk_lease.begin_session(f"validation {cache} VMM session active")
     started = time.monotonic()
     with sample_path.open("w") as samples, process_path.open("w") as processes:
@@ -640,7 +640,7 @@ def run_one(
                 deadline = time.monotonic() + 30.0
                 try:
                     while time.monotonic() < deadline:
-                        if pidfile.is_file() and log.is_file() and "ASTERION_PROTON_LAUNCH:" in log.read_text(errors="replace"):
+                        if pidfile.is_file() and log.is_file() and "LIMEN_PROTON_LAUNCH:" in log.read_text(errors="replace"):
                             break
                         time.sleep(0.05)
                     else:
@@ -700,10 +700,10 @@ def run_one(
         missing = [
             marker
             for marker in (
-                "ASTERION_RUNTIME_ARCH:aarch64",
-                "ASTERION_LINUX_SHELL_READY",
-                "ASTERION_LINUX_XTERM_OK",
-                "ASTERION_RUNTIME_COMPLETE",
+                "LIMEN_RUNTIME_ARCH:aarch64",
+                "LIMEN_LINUX_SHELL_READY",
+                "LIMEN_LINUX_XTERM_OK",
+                "LIMEN_RUNTIME_COMPLETE",
             )
             if marker not in text
         ]
@@ -724,25 +724,25 @@ def run_one(
         )
         return status
     required = [
-        "ASTERION_RUNTIME_ARCH:aarch64",
-        "ASTERION_NTSYNC_OK",
-        "ASTERION_WINE_SYNC_MODE:ntsync",
-        "ASTERION_X11_READY:1",
-        "ASTERION_RUNTIME_ROOT_READONLY",
+        "LIMEN_RUNTIME_ARCH:aarch64",
+        "LIMEN_NTSYNC_OK",
+        "LIMEN_WINE_SYNC_MODE:ntsync",
+        "LIMEN_X11_READY:1",
+        "LIMEN_RUNTIME_ROOT_READONLY",
         "completion: workload completed and guest powered off",
-        f"ASTERION_GRAPHICS_PROFILE:{graphics_profile}",
+        f"LIMEN_GRAPHICS_PROFILE:{graphics_profile}",
         (
-            "ASTERION_PROTON_VKD3D_ABI:arm64ec-chpe"
+            "LIMEN_PROTON_VKD3D_ABI:arm64ec-chpe"
             if arguments.d3d12_candidate
-            else "ASTERION_PROTON_WINED3D_ABI:i386-wine-builtin-wow64"
+            else "LIMEN_PROTON_WINED3D_ABI:i386-wine-builtin-wow64"
             if arguments.legacy_api and arguments.workload_abi == "i386"
             else backend.abi_marker
             if arguments.legacy_api
-            else "ASTERION_PROTON_DXVK_D3D9_I386_ABI:i386-pe"
+            else "LIMEN_PROTON_DXVK_D3D9_I386_ABI:i386-pe"
             if arguments.legacy_d3d9
-            else "ASTERION_PROTON_DXMT_ABI:i386-pe32-wow64"
+            else "LIMEN_PROTON_DXMT_ABI:i386-pe32-wow64"
             if backend.dxmt and arguments.workload_abi == "i386"
-            else "ASTERION_PROTON_DXVK_I386_ABI:i386-pe"
+            else "LIMEN_PROTON_DXVK_I386_ABI:i386-pe"
             if arguments.workload_abi == "i386"
             else backend.abi_marker
         ),
@@ -750,21 +750,21 @@ def run_one(
             D3D12_CANDIDATE_EXECUTION_PATHS[backend.host_vulkan_lane]
             if arguments.d3d12_candidate
             else (
-                "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-zink-venus-kosmickrisp"
+                "LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-zink-venus-kosmickrisp"
                 if arguments.backend == "wined3d-zink-kosmickrisp"
-                else "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-virgl-angle"
+                else "LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-wined3d-virgl-angle"
             )
             if arguments.legacy_api and arguments.workload_abi == "i386"
             else backend.execution_path
             if arguments.legacy_api
-            else "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-neptune-dxmt"
+            else "LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-neptune-dxmt"
             if backend.dxmt and arguments.workload_abi == "i386"
-            else "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-dxvk"
+            else "LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-wow64-fex-i386-dxvk"
             if arguments.workload_abi == "i386"
             else backend.execution_path
         ),
         *(
-            ("ASTERION_DXMT_PREFIX_READY:pe32-wow64-neptune",)
+            ("LIMEN_DXMT_PREFIX_READY:pe32-wow64-neptune",)
             if backend.dxmt and arguments.workload_abi == "i386"
             else backend.extra_markers
         ),
@@ -772,51 +772,51 @@ def run_one(
     if arguments.d3d12_candidate:
         required.extend(
             [
-                "ASTERION_VKD3D_VARIANT:3.0.1-experimental-candidate",
-                "ASTERION_VKD3D_CAPABILITY_GATE_OK:vkd3d-proton-3.0.1-3b10bd7a",
-                "ASTERION_VKD3D_PREFIX_READY:3.0.1-arm64ec",
-                "ASTERION_VKD3D_CANDIDATE_LOADED:1",
-                "ASTERION_PROTON_VKD3D_D3D12_SHA256:",
-                "ASTERION_PROTON_VKD3D_D3D12CORE_SHA256:",
+                "LIMEN_VKD3D_VARIANT:3.0.1-experimental-candidate",
+                "LIMEN_VKD3D_CAPABILITY_GATE_OK:vkd3d-proton-3.0.1-3b10bd7a",
+                "LIMEN_VKD3D_PREFIX_READY:3.0.1-arm64ec",
+                "LIMEN_VKD3D_CANDIDATE_LOADED:1",
+                "LIMEN_PROTON_VKD3D_D3D12_SHA256:",
+                "LIMEN_PROTON_VKD3D_D3D12CORE_SHA256:",
             ]
         )
     if arguments.dxvk_compat:
         required.append(
-            "ASTERION_DXVK_CAPABILITY_GATE_OK:dxvk-3.1.1-b1a1c99a"
+            "LIMEN_DXVK_CAPABILITY_GATE_OK:dxvk-3.1.1-b1a1c99a"
         )
     # Standalone Linux FEX is useful environment telemetry, but it does not
     # establish the mode used by Proton's integrated ARM64EC/WoW64 bridge.
     # Keep the expectation separate and never rank graphics backends by it.
     required.append(
-        f"ASTERION_STANDALONE_FEX_GPR_TSO:{arguments.expect_standalone_fex_gpr_tso}"
+        f"LIMEN_STANDALONE_FEX_GPR_TSO:{arguments.expect_standalone_fex_gpr_tso}"
         if arguments.expect_standalone_fex_gpr_tso
-        else "ASTERION_STANDALONE_FEX_GPR_TSO:"
+        else "LIMEN_STANDALONE_FEX_GPR_TSO:"
     )
     required.extend(
         [
             # The signed runtime manifest/build.lock is the SSOT for the exact
             # embedded FEX revision. Require the runtime to report its version
             # rather than duplicating a release string in this validator.
-            "ASTERION_PROTON_FEX_VERSION:",
+            "LIMEN_PROTON_FEX_VERSION:",
             (
-                "ASTERION_PROTON_FEX_ABI:wow64"
+                "LIMEN_PROTON_FEX_ABI:wow64"
                 if arguments.workload_abi == "i386"
-                else "ASTERION_PROTON_FEX_ABI:arm64ec"
+                else "LIMEN_PROTON_FEX_ABI:arm64ec"
             ),
-            "ASTERION_PROTON_FEX_UNIX_SHA256:",
-            "ASTERION_PROTON_FEX_WINDOWS_SHA256:",
-            "ASTERION_PROTON_FEX_TSO_REQUEST:enabled",
-            "ASTERION_PROTON_FEX_LOADED:1",
-            "ASTERION_PROTON_FEX_GPR_TSO:",
+            "LIMEN_PROTON_FEX_UNIX_SHA256:",
+            "LIMEN_PROTON_FEX_WINDOWS_SHA256:",
+            "LIMEN_PROTON_FEX_TSO_REQUEST:enabled",
+            "LIMEN_PROTON_FEX_LOADED:1",
+            "LIMEN_PROTON_FEX_GPR_TSO:",
         ]
     )
     required.append(
-        "ASTERION_FEX_CACHE:disabled"
+        "LIMEN_FEX_CACHE:disabled"
         if arguments.fex_cache_mode == "disabled"
-        else "ASTERION_FEX_CACHE:ephemeral-bounded:size_mib=256:"
+        else "LIMEN_FEX_CACHE:ephemeral-bounded:size_mib=256:"
     )
     if backend.dxmt and arguments.mode == "window":
-        required.append("ASTERION_DXMT_WSI_PRESENTED:1")
+        required.append("LIMEN_DXMT_WSI_PRESENTED:1")
     if arguments.mode == "smoke":
         if arguments.d3d12_candidate:
             required.extend(
@@ -824,7 +824,7 @@ def run_one(
                     "d3d12-smoke feature-level=0x",
                     "shader-model=0x",
                     "bytes=4096 hash=406208e429e24325",
-                    "ASTERION_PROTON_D3D12_OK",
+                    "LIMEN_PROTON_D3D12_OK",
                 ]
             )
         else:
@@ -832,94 +832,94 @@ def run_one(
         if arguments.workload_abi == "i386" and not arguments.d3d12_candidate:
             required.extend(
                 [
-                    "ASTERION_PROTON_WORKLOAD_ABI:i386",
+                    "LIMEN_PROTON_WORKLOAD_ABI:i386",
                     (
-                        "ASTERION_PROTON_D3D9_I386_OK"
+                        "LIMEN_PROTON_D3D9_I386_OK"
                         if arguments.legacy_d3d9
-                        else "ASTERION_PROTON_D3D11_I386_OK"
+                        else "LIMEN_PROTON_D3D11_I386_OK"
                     ),
                 ]
             )
         if not arguments.graphics_debug and not arguments.d3d12_candidate:
             if arguments.workload_abi != "i386":
-                required.append("ASTERION_PROTON_D3D11_OK")
+                required.append("LIMEN_PROTON_D3D11_OK")
     if arguments.mode == "ordering":
         required.extend(
             [
-                "ASTERION_FEX_ORDERING_OK:iterations=",
+                "LIMEN_FEX_ORDERING_OK:iterations=",
                 "mp_forbidden=0",
                 "fenced_sb_forbidden=0",
-                "ASTERION_PROTON_FEX_TSO_SEMANTICS:validated",
+                "LIMEN_PROTON_FEX_TSO_SEMANTICS:validated",
             ]
         )
     if arguments.mode == "window":
         if arguments.legacy_api:
             required.extend(
                 [
-                    "ASTERION_PROTON_LEGACY_OK",
-                    f"ASTERION_PROTON_WINED3D_API:{arguments.legacy_api}",
-                    "ASTERION_PROTON_WINED3D_API_DLL:",
-                    "ASTERION_PROTON_WINED3D_API_SHA256:",
-                    "ASTERION_PROTON_WINED3D_CORE:",
-                    "ASTERION_PROTON_WINED3D_CORE_SHA256:",
-                    f"ASTERION_WINED3D_LOADED:{arguments.legacy_api}",
-                    "ASTERION_WINED3D_COMPONENTS:",
-                    f"ASTERION_PROTON_WORKLOAD_ABI:{arguments.workload_abi}",
+                    "LIMEN_PROTON_LEGACY_OK",
+                    f"LIMEN_PROTON_WINED3D_API:{arguments.legacy_api}",
+                    "LIMEN_PROTON_WINED3D_API_DLL:",
+                    "LIMEN_PROTON_WINED3D_API_SHA256:",
+                    "LIMEN_PROTON_WINED3D_CORE:",
+                    "LIMEN_PROTON_WINED3D_CORE_SHA256:",
+                    f"LIMEN_WINED3D_LOADED:{arguments.legacy_api}",
+                    "LIMEN_WINED3D_COMPONENTS:",
+                    f"LIMEN_PROTON_WORKLOAD_ABI:{arguments.workload_abi}",
                 ]
             )
             if not arguments.legacy_stream_output_only:
                 required.append(
-                    "ASTERION_WINDOW_OK:frames=180"
+                    "LIMEN_WINDOW_OK:frames=180"
                     if arguments.legacy_api == "d3d11"
-                    else f"ASTERION_{arguments.legacy_api.upper()}_WINDOW_OK:frames=180"
+                    else f"LIMEN_{arguments.legacy_api.upper()}_WINDOW_OK:frames=180"
                 )
             if arguments.legacy_api in {"d3d8", "d3d9", "d3d10"}:
                 required.extend(
                     [
-                        "ASTERION_RUNTIME_DLLS_OK:role=main",
-                        "ASTERION_SYSTEM_DLL:name=ntdll.dll path=",
-                        "ASTERION_SYSTEM_DLL:name=kernel32.dll path=",
+                        "LIMEN_RUNTIME_DLLS_OK:role=main",
+                        "LIMEN_SYSTEM_DLL:name=ntdll.dll path=",
+                        "LIMEN_SYSTEM_DLL:name=kernel32.dll path=",
                         (
-                            "ASTERION_PROCESS_ARCH:role=main pointer_bits=32 process=x86"
+                            "LIMEN_PROCESS_ARCH:role=main pointer_bits=32 process=x86"
                             if arguments.workload_abi == "i386"
-                            else "ASTERION_PROCESS_ARCH:role=main pointer_bits=64 process=x86-64"
+                            else "LIMEN_PROCESS_ARCH:role=main pointer_bits=64 process=x86-64"
                         ),
                     ]
                 )
                 if not arguments.legacy_stream_output_only:
                     required.append(
-                        f"ASTERION_{arguments.legacy_api.upper()}_TEXTURE_READBACK_OK:"
+                        f"LIMEN_{arguments.legacy_api.upper()}_TEXTURE_READBACK_OK:"
                     )
             if arguments.legacy_api == "d3d10":
-                required.append("ASTERION_D3D10_STREAM_OUTPUT_OK:vertices=4 stride=16")
+                required.append("LIMEN_D3D10_STREAM_OUTPUT_OK:vertices=4 stride=16")
                 if arguments.legacy_stream_output_only:
-                    required.append("ASTERION_D3D10_STREAM_OUTPUT_ONLY_OK")
+                    required.append("LIMEN_D3D10_STREAM_OUTPUT_ONLY_OK")
             if arguments.legacy_api == "d3d9" and arguments.workload_abi == "x86_64":
                 required.extend(
                     [
-                        "ASTERION_PROCESS_ARCH:role=helper pointer_bits=32 process=x86",
-                        "ASTERION_HELPER_WINDOW_OK:arch=x86",
-                        "ASTERION_LEGACY_HELPER_OK:arch=x86",
-                        "ASTERION_MIXED_BITNESS_OK:parent=x86-64 child=x86",
-                        "ASTERION_INSTALLER_PATTERN_OK:bootstrap=x86-64 helper=x86 child_window=1",
+                        "LIMEN_PROCESS_ARCH:role=helper pointer_bits=32 process=x86",
+                        "LIMEN_HELPER_WINDOW_OK:arch=x86",
+                        "LIMEN_LEGACY_HELPER_OK:arch=x86",
+                        "LIMEN_MIXED_BITNESS_OK:parent=x86-64 child=x86",
+                        "LIMEN_INSTALLER_PATTERN_OK:bootstrap=x86-64 helper=x86 child_window=1",
                     ]
                 )
         else:
             required.append(
-                "ASTERION_WINDOW_BENCHMARK_OK:frames=600"
+                "LIMEN_WINDOW_BENCHMARK_OK:frames=600"
                 if arguments.window_benchmark
-                else "ASTERION_WINDOW_OK:frames="
+                else "LIMEN_WINDOW_OK:frames="
                 if pe32_host_window
-                else "ASTERION_WINDOW_OK:frames=180"
+                else "LIMEN_WINDOW_OK:frames=180"
             )
             if not arguments.graphics_debug:
-                required.append("ASTERION_PROTON_WINDOW_OK")
+                required.append("LIMEN_PROTON_WINDOW_OK")
             if pe32_host_window:
-                required.append("ASTERION_WINDOW_HOST_INPUT_OK:frames=")
+                required.append("LIMEN_WINDOW_HOST_INPUT_OK:frames=")
     pe32_window_failure = None
     if pe32_host_window:
         match = re.search(
-            r"ASTERION_WINDOW_HOST_INPUT_OK:frames=(\d+) keys=(\d+) host_resizes=(\d+) "
+            r"LIMEN_WINDOW_HOST_INPUT_OK:frames=(\d+) keys=(\d+) host_resizes=(\d+) "
             r"size1=(\d+)x(\d+) size2=(\d+)x(\d+)",
             text,
         )
@@ -941,7 +941,7 @@ def run_one(
     if backend.dxmt:
         if "loaded D3D11 library:" not in host_text or "libdxmt-native.dylib" not in host_text:
             missing.append("host:loaded D3D11 library: libdxmt-native.dylib")
-        if "ASTERION_DXMT_WSI_FAILED:" in text:
+        if "LIMEN_DXMT_WSI_FAILED:" in text:
             missing.append("guest:DXMT WSI reported failure")
         if arguments.mode == "window":
             pixmaps = dxmt_wsi_pixmap_count(text)
@@ -954,17 +954,17 @@ def run_one(
         print(f"{cache}: validation missing: {missing}; see {log}", file=sys.stderr)
     if arguments.mode == "benchmark" or arguments.window_benchmark:
         if arguments.window_benchmark:
-            profile = "asterion-d3d11-window-benchmark"
-            workload_marker = "ASTERION_WINDOW_BENCHMARK_OK:frames=600"
-            proton_marker = "ASTERION_PROTON_WINDOW_OK"
+            profile = "limen-d3d11-window-benchmark"
+            workload_marker = "LIMEN_WINDOW_BENCHMARK_OK:frames=600"
+            proton_marker = "LIMEN_PROTON_WINDOW_OK"
         else:
             profile = (
-                "asterion-d3d11-loop-compat"
+                "limen-d3d11-loop-compat"
                 if arguments.dxvk_compat
-                else "asterion-d3d11-loop"
+                else "limen-d3d11-loop"
             )
-            workload_marker = "ASTERION_D3D11_LOOP_OK"
-            proton_marker = "ASTERION_PROTON_BENCHMARK_OK"
+            workload_marker = "LIMEN_D3D11_LOOP_OK"
+            proton_marker = "LIMEN_PROTON_BENCHMARK_OK"
         output = result_dir / f"{cache}.json"
         parsed = subprocess.run(
             [
@@ -1008,7 +1008,7 @@ def run_one(
         status = status or parsed.returncode
         summary = subprocess.run(
             [
-                str(ROOT / "target/release/asterion"),
+                str(ROOT / "target/release/limen"),
                 "metrics",
                 "summarize",
                 str(output),
@@ -1028,19 +1028,19 @@ def run_one(
                 (
                     "d3d11-smoke",
                     "d3d12-smoke",
-                    "ASTERION_WINDOW_",
-                    "ASTERION_PROTON_D3D11",
-                    "ASTERION_PROTON_D3D12",
-                    "ASTERION_PROTON_VKD3D",
-                    "ASTERION_VKD3D_",
-                    "ASTERION_PROTON_WINDOW",
-                    "ASTERION_PROTON_LEGACY",
-                    "ASTERION_D3D8_",
-                    "ASTERION_D3D9_",
-                    "ASTERION_D3D10_",
-                    "ASTERION_PROCESS_ARCH:",
-                    "ASTERION_MIXED_BITNESS_",
-                    "ASTERION_INSTALLER_PATTERN_",
+                    "LIMEN_WINDOW_",
+                    "LIMEN_PROTON_D3D11",
+                    "LIMEN_PROTON_D3D12",
+                    "LIMEN_PROTON_VKD3D",
+                    "LIMEN_VKD3D_",
+                    "LIMEN_PROTON_WINDOW",
+                    "LIMEN_PROTON_LEGACY",
+                    "LIMEN_D3D8_",
+                    "LIMEN_D3D9_",
+                    "LIMEN_D3D10_",
+                    "LIMEN_PROCESS_ARCH:",
+                    "LIMEN_MIXED_BITNESS_",
+                    "LIMEN_INSTALLER_PATTERN_",
                     "completion:",
                 )
             ):
@@ -1149,7 +1149,7 @@ def main() -> int:
     parser.add_argument(
         "--host-bundle",
         type=Path,
-        metavar="ASTERION.APP",
+        metavar="LIMEN.APP",
         help=(
             "launch only the signed VMM, renderer, drivers, kernel, initrd, "
             "and immutable seed inside this Limen.app bundle"
@@ -1282,7 +1282,7 @@ def main() -> int:
             ROOT / "build/runtime/angle/lib/EGL.framework/Versions/A/EGL",
             ROOT / "build/runtime/angle/lib/GLESv2.framework/Versions/A/GLESv2",
             ROOT / "build/runtime/epoxy-angle/lib/libepoxy.0.dylib",
-            ROOT / "build/upstream/virglrenderer/build-asterion/src/libvirglrenderer.1.dylib",
+            ROOT / "build/upstream/virglrenderer/build-limen/src/libvirglrenderer.1.dylib",
             ROOT / "build/runtime/proton-arm64/build.lock",
             ROOT / "build/runtime/proton-arm64/artifacts.lock",
             venus_runtime / "lib/libvulkan_virtio.so",

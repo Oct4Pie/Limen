@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parent.parent
-build = root / "build/upstream/virglrenderer/build-asterion"
+build = root / "build/upstream/virglrenderer/build-limen"
 entries = json.loads((build / "compile_commands.json").read_text())
 entry = next(e for e in entries if e["file"].endswith("/proxy_socket.c"))
 args = shlex.split(entry["command"])
@@ -21,7 +21,7 @@ while i < len(args):
     if arg not in ("-MD", "-DNDEBUG"):
         flags.append(arg)
     i += 1
-with tempfile.TemporaryDirectory(prefix="asterion-proxy-test-") as tmp:
+with tempfile.TemporaryDirectory(prefix="limen-proxy-test-") as tmp:
     binary = str(Path(tmp) / "proxy-liveness")
     subprocess.run([args[0], *flags, entry["file"],
                     str(root / "tools/tests/proxy_socket_liveness.c"),

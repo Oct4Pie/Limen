@@ -75,7 +75,7 @@ typedef struct {
 static ArgumentWriter write_arguments(VkDevice device, VkCommandBuffer cmd,
                                      VkBuffer arguments, const uint32_t configuration[3]) {
     ArgumentWriter writer = {0};
-    VkShaderModuleCreateInfo shader = load_shader(getenv("ASTERION_XFB_ARGUMENT_WRITER"));
+    VkShaderModuleCreateInfo shader = load_shader(getenv("LIMEN_XFB_ARGUMENT_WRITER"));
     CHECK(vkCreateShaderModule(device, &shader, NULL, &writer.shader));
     free((void *)shader.pCode);
     VkDescriptorSetLayoutBinding binding = { .binding = 0,
@@ -233,7 +233,7 @@ int main(int argc, char **argv) {
         geometry_only = 1;
     }
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "asterion-geometry-xfb-regression", .apiVersion = VK_API_VERSION_1_2 };
+        .pApplicationName = "limen-geometry-xfb-regression", .apiVersion = VK_API_VERSION_1_2 };
     VkInstanceCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app };
     VkInstance instance;
@@ -613,13 +613,13 @@ int main(int argc, char **argv) {
                 arguments[18] = 5; arguments[19] = 3;
             }
             if (geometry_indirect_count) memcpy(arguments + 16, arguments + 8, 8 * sizeof(uint32_t));
-            if (geometry_indirect_count && !getenv("ASTERION_XFB_ARGUMENT_WRITER")) {
+            if (geometry_indirect_count && !getenv("LIMEN_XFB_ARGUMENT_WRITER")) {
                 /* The third padded record is excluded by the GPU-written count.
                  * A driver that ignores the count would append extra output. */
                 const uint32_t count_value = count_max_limited ? UINT32_MAX : 2;
                 vkCmdUpdateBuffer(cmd, argument_buffer, 128, sizeof(count_value), &count_value);
             }
-            int compute_written = getenv("ASTERION_XFB_ARGUMENT_WRITER") != NULL;
+            int compute_written = getenv("LIMEN_XFB_ARGUMENT_WRITER") != NULL;
             if (compute_written) {
                 const uint32_t configuration[] = {
                     (uint32_t)geometry_indexed_indirect, count_max_limited ? 2u : (uint32_t)geometry_indirect_count, (uint32_t)indirect_large };

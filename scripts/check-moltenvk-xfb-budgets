@@ -13,7 +13,7 @@ a = p.parse_args()
 fixtures = a.fixtures.resolve()
 out = a.output.resolve()
 out.mkdir(parents=True, exist_ok=False)
-driver = Path(os.environ["ASTERION_MOLTENVK_RUNTIME_DIR"]).resolve()
+driver = Path(os.environ["LIMEN_MOLTENVK_RUNTIME_DIR"]).resolve()
 manifest = out / "icd.json"
 manifest.write_text(json.dumps({"file_format_version": "1.0.0", "ICD": {
     "library_path": str(driver / "libMoltenVK.dylib"), "api_version": "1.2.0"}}))
@@ -25,10 +25,10 @@ for ab in (0, 1):
     ):
         env = dict(os.environ, DYLD_PRINT_LIBRARIES="1", DYLD_LIBRARY_PATH=str(driver),
                    VK_DRIVER_FILES=str(manifest), MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=str(ab),
-                   ASTERION_XFB_ARGUMENT_WRITER=str(fixtures / "argument-writer.spv"))
-        env.pop("ASTERION_MOLTENVK_XFB_SCRATCH_BYTES", None)
+                   LIMEN_XFB_ARGUMENT_WRITER=str(fixtures / "argument-writer.spv"))
+        env.pop("LIMEN_MOLTENVK_XFB_SCRATCH_BYTES", None)
         if budget:
-            env["ASTERION_MOLTENVK_XFB_SCRATCH_BYTES"] = budget
+            env["LIMEN_MOLTENVK_XFB_SCRATCH_BYTES"] = budget
         command = [str(fixtures / "capture"), str(fixtures / "vertex.spv"),
                    str(fixtures / "point.spv"), str(fixtures / "count.spv"),
                    "--draw", "--geometry-only", "--four-buffers", *flags]

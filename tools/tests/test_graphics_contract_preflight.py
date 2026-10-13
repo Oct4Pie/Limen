@@ -59,7 +59,7 @@ class GraphicsContractPreflightTests(unittest.TestCase):
                 contextlib.redirect_stdout(output):
             status = MODULE.main()
         probe.assert_called_once_with(
-            ("/usr/local/bin/asterion-probe", "--format", "json"),
+            ("/usr/local/bin/limen-probe", "--format", "json"),
             check=True, text=True, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, timeout=30,
         )
@@ -70,7 +70,7 @@ class GraphicsContractPreflightTests(unittest.TestCase):
             with self.subTest(lane=lane):
                 status, output = self.run_live_gate(lane, self.complete_candidate_backend())
                 self.assertEqual(status, 0)
-                self.assertIn(f"ASTERION_GRAPHICS_CONTRACT_OK:{VKD3D_CONTRACT}:{lane}", output)
+                self.assertIn(f"LIMEN_GRAPHICS_CONTRACT_OK:{VKD3D_CONTRACT}:{lane}", output)
 
     def test_host_version_string_cannot_replace_required_feature_bits(self):
         backend = self.complete_candidate_backend()
@@ -81,7 +81,7 @@ class GraphicsContractPreflightTests(unittest.TestCase):
                 status, output = self.run_live_gate(lane, backend)
                 self.assertEqual(status, 1)
                 self.assertIn("missing-feature:nullDescriptor", output)
-                self.assertNotIn("ASTERION_GRAPHICS_CONTRACT_OK:", output)
+                self.assertNotIn("LIMEN_GRAPHICS_CONTRACT_OK:", output)
 
     def test_each_candidate_lane_rejects_insufficient_guest_descriptor_limits(self):
         backend = self.complete_candidate_backend()

@@ -2,8 +2,8 @@
 # Offscreen correctness regression. GPU-produced counts, no pre-draw readback.
 set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-runtime_dir=${ASTERION_MOLTENVK_RUNTIME_DIR:-"$project_dir/build/runtime/moltenvk"}
-output_dir=${ASTERION_MOLTENVK_ADJACENCY_OUTPUT_DIR:-"$project_dir/build/results/moltenvk-nonindexed-adjacency"}
+runtime_dir=${LIMEN_MOLTENVK_RUNTIME_DIR:-"$project_dir/build/runtime/moltenvk"}
+output_dir=${LIMEN_MOLTENVK_ADJACENCY_OUTPUT_DIR:-"$project_dir/build/results/moltenvk-nonindexed-adjacency"}
 mkdir -p "$output_dir"
 runtime_dir=$(CDPATH= cd -- "$runtime_dir" && pwd)
 output_dir=$(CDPATH= cd -- "$output_dir" && pwd)

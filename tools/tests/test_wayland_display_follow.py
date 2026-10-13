@@ -10,7 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 LOADER = SourceFileLoader(
     "limen_wayland_display_follow",
-    str(ROOT / "guest/runtime/asterion-wayland-display-follow"),
+    str(ROOT / "guest/runtime/limen-wayland-display-follow"),
 )
 FOLLOW = module_from_spec(spec_from_loader(LOADER.name, LOADER))
 LOADER.exec_module(FOLLOW)

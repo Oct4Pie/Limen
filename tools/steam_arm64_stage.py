@@ -341,14 +341,14 @@ def verify_stage(
         raise RuntimeError("Steam staged updater manifest differs from the locked snapshot")
     if (output / INSTALLED_MANIFEST).read_text() != expected_installed:
         raise RuntimeError("Steam staged installed manifest differs from the locked package set")
-    metadata = output / "asterion-steam-stage.lock"
+    metadata = output / "limen-steam-stage.lock"
     expected = stage_metadata(snapshot)
     if not metadata.is_file() or metadata.read_text() != expected:
         raise RuntimeError(f"Steam stage metadata does not match the committed snapshot: {metadata}")
 
 
 def write_stage_metadata(snapshot: SteamSnapshot, output: Path) -> None:
-    (output / "asterion-steam-stage.lock").write_text(stage_metadata(snapshot))
+    (output / "limen-steam-stage.lock").write_text(stage_metadata(snapshot))
 
 
 def stage_metadata(snapshot: SteamSnapshot) -> str:
@@ -392,4 +392,4 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, RuntimeError, tomllib.TOMLDecodeError, zipfile.BadZipFile) as error:
-        raise SystemExit(f"ASTERION_STEAM_STAGE_FAILED:{error}")
+        raise SystemExit(f"LIMEN_STEAM_STAGE_FAILED:{error}")

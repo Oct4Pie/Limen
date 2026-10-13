@@ -1,5 +1,5 @@
 Opt-in direct ordered XFB capture, following 0036, built only with
-ASTERION_MOLTENVK_XFB4=1. Counted scratch records, instance-major prefix/scatter,
+LIMEN_MOLTENVK_XFB4=1. Counted scratch records, instance-major prefix/scatter,
 strip expansion, block-member offsets and whole-primitive capacity. Resource-free
 passthrough GS for vertex-only capture. Four buffers in this opt-in build only.
 GPU indirect draws retain the preceding fixed-output research path; tessellation

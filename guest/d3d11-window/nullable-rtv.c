@@ -41,22 +41,22 @@ int main(void)
     for (unsigned i = 0; i < 8; i++) {
         const int expected = i == 0;
         const int actual = outputs[i] != NULL;
-        printf("ASTERION_NULLABLE_RTV:bound slot=%u expected=%d actual=%d\n", i, expected, actual);
+        printf("LIMEN_NULLABLE_RTV:bound slot=%u expected=%d actual=%d\n", i, expected, actual);
         failures += expected != actual;
         if (outputs[i]) ID3D11RenderTargetView_Release(outputs[i]);
     }
-    printf("ASTERION_NULLABLE_RTV:depth expected=0 actual=%d\n", depth != NULL);
+    printf("LIMEN_NULLABLE_RTV:depth expected=0 actual=%d\n", depth != NULL);
     failures += depth != NULL;
     if (depth) ID3D11DepthStencilView_Release(depth);
     ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL);
     ID3D11DeviceContext_OMGetRenderTargets(context, 8, outputs, NULL);
     for (unsigned i = 0; i < 8; i++) {
-        printf("ASTERION_NULLABLE_RTV:empty slot=%u expected=0 actual=%d\n", i, outputs[i] != NULL);
+        printf("LIMEN_NULLABLE_RTV:empty slot=%u expected=0 actual=%d\n", i, outputs[i] != NULL);
         failures += outputs[i] != NULL;
         if (outputs[i]) ID3D11RenderTargetView_Release(outputs[i]);
     }
     ID3D11DeviceContext_OMGetRenderTargets(context, 0, NULL, NULL);
-    printf("ASTERION_NULLABLE_RTV:failures=%u\n", failures);
+    printf("LIMEN_NULLABLE_RTV:failures=%u\n", failures);
     fflush(stdout);
     const FLOAT color[4] = {0.1f, 0.3f, 0.8f, 1.0f};
     for (unsigned frame = 0; frame < 300; frame++) {

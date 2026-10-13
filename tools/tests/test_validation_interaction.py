@@ -142,7 +142,7 @@ class ValidationInteractionTests(unittest.TestCase):
     def test_key_target_feedback_binds_to_exact_native_window(self):
         self.assertEqual(
             INPUT_KEY_TARGET_WINDOW_RE.findall(
-                "ASTERION_INPUT_STAGE:appkit-received:event=NSEventType(2):"
+                "LIMEN_INPUT_STAGE:appkit-received:event=NSEventType(2):"
                 "event_window=23900:target_window=23900:target_key=true"
             ),
             ["23900"],
@@ -245,8 +245,8 @@ class ValidationInteractionTests(unittest.TestCase):
     def test_native_window_trace_prefers_explicit_window_marker(self):
         text = "\n".join(
             [
-                "ASTERION_INPUT_STAGE:appkit-received:event=x:target_window=41:target_key=true",
-                "ASTERION_INPUT_WINDOW:number=73",
+                "LIMEN_INPUT_STAGE:appkit-received:event=x:target_window=41:target_key=true",
+                "LIMEN_INPUT_WINDOW:number=73",
             ]
         )
         self.assertEqual(INPUT_WINDOW_RE.findall(text), ["73"])

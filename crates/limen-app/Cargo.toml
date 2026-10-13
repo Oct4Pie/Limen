@@ -1,0 +1,82 @@
+[package]
+name = "limen-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "Limen"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+rustix = { workspace = true, features = ["process"] }
+limen-core = { path = "../limen-core" }
+limen-disk-lease = { path = "../limen-disk-lease" }
+limen-xpc = { path = "../limen-xpc" }
+tempfile.workspace = true
+sha2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+  "NSApplication",
+  "NSAlert",
+  "NSButton",
+  "NSBox",
+  "NSScrollView",
+  "NSClipView",
+  "NSColor",
+  "NSControl",
+  "NSCursor",
+  "NSEvent",
+  "NSFont",
+  "NSImage",
+  "NSMenu",
+  "NSMenuItem",
+  "NSOpenPanel",
+  "NSPanel",
+  "NSPopUpButton",
+  "NSProgressIndicator",
+  "NSResponder",
+  "NSSavePanel",
+  "NSTextField",
+  "NSToolbar",
+  "NSToolbarItem",
+  "NSView",
+  "NSWindow",
+  "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSBundle",
+    "NSDate",
+    "NSNotification",
+    "NSObject",
+    "NSRunLoop",
+    "NSString",
+    "NSTimer",
+    "NSURL",
+    "std",
+] }
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-io-surface = "0.3"
+objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
+objc2-quartz-core = "0.3"
+block2 = "0.6"
+
+# Objective-C message declarations are isolated in macos_settings.rs.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

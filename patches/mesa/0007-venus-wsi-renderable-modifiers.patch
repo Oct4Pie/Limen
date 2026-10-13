@@ -3,7 +3,7 @@ Subject: [LOCAL EXPERIMENT] Query renderability before choosing native WSI image
 
 Pin: Mesa 26.2.3 31e9a6b2e95e30d84bf3177d1f497d063e59b6b2.
 
-Opt-in ASTERION_VENUS_WSI_RENDERABLE_MODIFIERS=1. Query each compositor
+Opt-in LIMEN_VENUS_WSI_RENDERABLE_MODIFIERS=1. Query each compositor
 modifier with the actual swapchain usage, mutable formats and compression
 parameters. Select existing prime buffer blit only if every offered modifier
 returns VK_ERROR_FORMAT_NOT_SUPPORTED and LINEAR is offered for the export.
@@ -70,7 +70,7 @@ index dbf65b2..04919a7 100644
     if (!params->same_gpu)
        return true;
  
-+   if (debug_get_bool_option("ASTERION_VENUS_WSI_RENDERABLE_MODIFIERS", false) &&
++   if (debug_get_bool_option("LIMEN_VENUS_WSI_RENDERABLE_MODIFIERS", false) &&
 +       params->num_modifier_lists > 0) {
 +      struct wsi_image_info info;
 +      if (wsi_configure_image(chain, pCreateInfo,

@@ -96,27 +96,27 @@ foundations separately.
 ```sh
 scripts/setup-host
 
-cargo run -p asterion-cli -- doctor
+cargo run -p limen-cli -- doctor
 
-cargo run -p asterion-cli -- profile validate \
+cargo run -p limen-cli -- profile validate \
   profiles/example-d3d11.toml
 
-cargo run -p asterion-cli -- profile select \
+cargo run -p limen-cli -- profile select \
   profiles/example-d3d11.toml \
   --capabilities examples/capabilities.toml
 
-cargo run -p asterion-cli -- metrics summarize \
+cargo run -p limen-cli -- metrics summarize \
   examples/frame-run.json
 
-cargo run -p asterion-cli -- host audit \
-  target/debug/asterion
+cargo run -p limen-cli -- host audit \
+  target/debug/limen
 
 scripts/run-vmm hvf-probe --memory-mib 16
 
 scripts/build-bootstrap-guest
 scripts/run-vmm hvf-boot \
   --kernel build/boot/alpine-3.24.2/Image-virt \
-  --initrd build/boot/alpine-3.24.2/initramfs-asterion
+  --initrd build/boot/alpine-3.24.2/initramfs-limen
 scripts/run-direct-block-smoke
 scripts/run-direct-control-smoke
 scripts/run-renderer-smoke
@@ -134,7 +134,7 @@ scripts/run-bootstrap-guest --shutdown-after-probe
 Inside an ARM64 Linux guest, install the runtime manifest and run:
 
 ```sh
-asterion-probe --format toml
+limen-probe --format toml
 ```
 
 The probe only reports a runtime-bundle identity after the installed core

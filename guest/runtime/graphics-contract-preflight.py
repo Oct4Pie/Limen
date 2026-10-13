@@ -92,7 +92,7 @@ def main() -> int:
     parser.add_argument("--catalogue", type=Path, required=True)
     parser.add_argument("--contract", required=True)
     parser.add_argument("--backend", required=True)
-    parser.add_argument("--probe", type=Path, default=Path("/usr/local/bin/asterion-probe"))
+    parser.add_argument("--probe", type=Path, default=Path("/usr/local/bin/limen-probe"))
     parser.add_argument("--capabilities-json", type=Path)
     args = parser.parse_args()
 
@@ -101,24 +101,24 @@ def main() -> int:
     contracts = catalogue.get("qualification_contracts", {})
     contract = contracts.get(args.contract) if isinstance(contracts, dict) else None
     if not isinstance(contract, dict):
-        print(f"ASTERION_GRAPHICS_CONTRACT_FAILED:{args.contract}:unknown-contract")
+        print(f"LIMEN_GRAPHICS_CONTRACT_FAILED:{args.contract}:unknown-contract")
         return 1
 
     try:
         capabilities = load_capabilities(args.capabilities_json, args.probe)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
-        print(f"ASTERION_GRAPHICS_CONTRACT_FAILED:{args.contract}:probe:{error}")
+        print(f"LIMEN_GRAPHICS_CONTRACT_FAILED:{args.contract}:probe:{error}")
         return 1
     backends = capabilities.get("backends", {})
     backend = backends.get(args.backend) if isinstance(backends, dict) else None
     reasons = rejection_reasons(contract, backend if isinstance(backend, dict) else None)
     if reasons:
         print(
-            f"ASTERION_GRAPHICS_CONTRACT_FAILED:{args.contract}:"
+            f"LIMEN_GRAPHICS_CONTRACT_FAILED:{args.contract}:"
             + ",".join(reasons)
         )
         return 1
-    print(f"ASTERION_GRAPHICS_CONTRACT_OK:{args.contract}:{args.backend}")
+    print(f"LIMEN_GRAPHICS_CONTRACT_OK:{args.contract}:{args.backend}")
     return 0
 
 

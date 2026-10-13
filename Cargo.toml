@@ -1,18 +1,18 @@
 [workspace]
 members = [
-  "crates/asterion-agent",
-  "crates/asterion-app",
-  "crates/asterion-cli",
-  "crates/asterion-core",
-  "crates/asterion-disk-lease",
-  "crates/asterion-ipc-framing",
-  "crates/asterion-presentation-protocol",
-  "crates/asterion-probe",
-  "crates/asterion-protocol",
-  "crates/asterion-renderer",
-  "crates/asterion-renderer-protocol",
-  "crates/asterion-vmm",
-  "crates/asterion-xpc",
+  "crates/limen-agent",
+  "crates/limen-app",
+  "crates/limen-cli",
+  "crates/limen-core",
+  "crates/limen-disk-lease",
+  "crates/limen-ipc-framing",
+  "crates/limen-presentation-protocol",
+  "crates/limen-probe",
+  "crates/limen-protocol",
+  "crates/limen-renderer",
+  "crates/limen-renderer-protocol",
+  "crates/limen-vmm",
+  "crates/limen-xpc",
 ]
 resolver = "3"
 

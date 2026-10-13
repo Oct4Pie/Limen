@@ -4,9 +4,9 @@
 # recompilation cannot silently turn an incomplete archive into a pass.
 set -eu
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-source_dir=${ASTERION_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
-runtime_dir=${ASTERION_MOLTENVK_RUNTIME_DIR:-"$project_dir/build/runtime/moltenvk"}
-output_dir=${ASTERION_MOLTENVK_GEOMETRY_OUTPUT_DIR:-"$project_dir/build/results/moltenvk-pipeline-cache"}
+source_dir=${LIMEN_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
+runtime_dir=${LIMEN_MOLTENVK_RUNTIME_DIR:-"$project_dir/build/runtime/moltenvk"}
+output_dir=${LIMEN_MOLTENVK_GEOMETRY_OUTPUT_DIR:-"$project_dir/build/results/moltenvk-pipeline-cache"}
 mkdir -p "$output_dir"
 python3 -c 'import json,sys; print(json.dumps({"file_format_version":"1.0.0","ICD":{"library_path":sys.argv[1],"api_version":"1.4.0","is_portability_driver":True}}))' \
     "$runtime_dir/libMoltenVK.dylib" > "$output_dir/icd.json"
@@ -43,8 +43,8 @@ for mode in point triangle builtin; do
     done
 done
 python3 - "$output_dir/point.cache" "$output_dir/old-schema.cache" \
-    "${ASTERION_MOLTENVK_CACHE_SCHEMA_TAG:-4c4d0001}" \
-    "${ASTERION_MOLTENVK_PREVIOUS_CACHE_SCHEMA_TAG:-00000000}" <<'PY'
+    "${LIMEN_MOLTENVK_CACHE_SCHEMA_TAG:-4c4d0001}" \
+    "${LIMEN_MOLTENVK_PREVIOUS_CACHE_SCHEMA_TAG:-00000000}" <<'PY'
 import pathlib
 import sys
 

@@ -165,11 +165,11 @@ int main(void) {
     for (intptr_t side = 0; side < WORKER_COUNT; ++side) {
         workers[side] = CreateThread(NULL, 0, worker, (void *)side, 0, NULL);
         if (workers[side] == NULL) {
-            fputs("ASTERION_FEX_ORDERING_FAILED:create-thread\n", stderr);
+            fputs("LIMEN_FEX_ORDERING_FAILED:create-thread\n", stderr);
             return 2;
         }
     }
-    printf("ASTERION_FEX_ORDERING_ABI:%s\n", sizeof(void *) == 4 ? "i386" : "x86_64");
+    printf("LIMEN_FEX_ORDERING_ABI:%s\n", sizeof(void *) == 4 ? "i386" : "x86_64");
 
     LONG trial = 0;
     LONG sb_allowed_both_zero = 0;
@@ -226,13 +226,13 @@ int main(void) {
     }
 
     if (wait_status != WAIT_OBJECT_0) {
-        printf("ASTERION_FEX_ORDERING_FAILED:worker-wait=%lu\n",
+        printf("LIMEN_FEX_ORDERING_FAILED:worker-wait=%lu\n",
                (unsigned long)wait_status);
         return 2;
     }
     if (mp_forbidden != 0 || fenced_sb_forbidden != 0 || iriw_forbidden != 0) {
         printf(
-            "ASTERION_FEX_ORDERING_FAILED:iterations=%d "
+            "LIMEN_FEX_ORDERING_FAILED:iterations=%d "
             "mp_forbidden=%ld fenced_sb_forbidden=%ld "
             "sb_allowed_both_zero=%ld iriw_forbidden=%ld\n",
             ITERATIONS,
@@ -243,7 +243,7 @@ int main(void) {
     }
 
     printf(
-        "ASTERION_FEX_ORDERING_OK:iterations=%d "
+        "LIMEN_FEX_ORDERING_OK:iterations=%d "
         "mp_forbidden=0 fenced_sb_forbidden=0 "
         "sb_allowed_both_zero=%ld iriw_forbidden=0\n",
         ITERATIONS,

@@ -9,12 +9,12 @@ output_dir="$project_dir/build/runtime/proton-arm64"
 revision=5b89db940e0ebe3a137a6009a3589232fe084c09
 source_date_epoch=1788504814
 sdk_image=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
-build_name=asterion-proton-11.0-2c
-jobs=${ASTERION_BUILD_JOBS:-2}
-fex_only=${ASTERION_PROTON_FEX_ONLY:-0}
+build_name=limen-proton-11.0-2c
+jobs=${LIMEN_BUILD_JOBS:-2}
+fex_only=${LIMEN_PROTON_FEX_ONLY:-0}
 llvm_readobj=/opt/homebrew/opt/llvm@15/bin/llvm-readobj
 fex_expected_description=FEX-2607
-profile=${ASTERION_PROTON_PROFILE:-stable}
+profile=${LIMEN_PROTON_PROFILE:-stable}
 case "$profile" in
     stable) ;;
     fex-2610-candidate)
@@ -23,7 +23,7 @@ case "$profile" in
         revision=8a94cf75a8b8f7131882711f89caf62bcd4b44e7
         source_date_epoch=1791499050
         fex_expected_description=FEX-2610
-        build_name=asterion-proton-fex-2610-candidate
+        build_name=limen-proton-fex-2610-candidate
         sdk_image=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:fca4b74c8fbe1d25ac4a431e3f0d41fbae3d4db3cdb8ed69c924ecf9fb0ad73e
         source_dir="$project_dir/build/upstream/proton-fex-2610-candidate"
         build_dir="$project_dir/build/build/proton-fex-2610-candidate"
@@ -86,14 +86,14 @@ test "$bash_major" -ge 4 || {
 }
 case "$jobs" in
     ''|*[!0-9]*|0)
-        printf '%s\n' 'ASTERION_BUILD_JOBS must be a positive integer' >&2
+        printf '%s\n' 'LIMEN_BUILD_JOBS must be a positive integer' >&2
         exit 1
         ;;
 esac
 case "$fex_only" in
     0|1) ;;
     *)
-        printf '%s\n' 'ASTERION_PROTON_FEX_ONLY must be 0 or 1' >&2
+        printf '%s\n' 'LIMEN_PROTON_FEX_ONLY must be 0 or 1' >&2
         exit 1
         ;;
 esac
@@ -208,7 +208,7 @@ fi
 
 ensure_pinned_container_image "$sdk_image"
 
-expected_inputs=$(mktemp /tmp/asterion-proton-inputs.XXXXXX)
+expected_inputs=$(mktemp /tmp/limen-proton-inputs.XXXXXX)
 fex_tso_patch_applied=0
 fex_cache_patch_applied=0
 fex_recovery_patch_applied=0
@@ -259,14 +259,14 @@ fi
 } >"$expected_inputs"
 
 if test -d "$build_dir"; then
-    if test ! -f "$build_dir/.asterion-inputs" || \
-       ! cmp -s "$expected_inputs" "$build_dir/.asterion-inputs"; then
+    if test ! -f "$build_dir/.limen-inputs" || \
+       ! cmp -s "$expected_inputs" "$build_dir/.limen-inputs"; then
         # This path is a generated, project-local cache with an exact target.
         rm -rf "$build_dir"
     fi
 fi
 mkdir -p "$build_dir" "$output_dir"
-cp "$expected_inputs" "$build_dir/.asterion-inputs"
+cp "$expected_inputs" "$build_dir/.limen-inputs"
 
 (
     cd "$build_dir"

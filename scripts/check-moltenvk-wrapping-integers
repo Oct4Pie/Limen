@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 root = Path(__file__).resolve().parent.parent
-component = Path(os.environ.get('ASTERION_MOLTENVK_OUTPUT_DIR', root / 'build/runtime/moltenvk')).resolve()
+component = Path(os.environ.get('LIMEN_MOLTENVK_OUTPUT_DIR', root / 'build/runtime/moltenvk')).resolve()
 if len(sys.argv) != 2:
     raise SystemExit('usage: check-moltenvk-wrapping-integers NEW_RESULT_DIRECTORY')
 out = Path(sys.argv[1]).resolve()

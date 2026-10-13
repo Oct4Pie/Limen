@@ -12,10 +12,10 @@ import subprocess
 
 
 ASSETS = {
-    "asterion-runtime-init": "/sbin/asterion-runtime-init",
-    "asterion-desktop-session": "/usr/local/bin/asterion-desktop-session",
-    "asterion-desktop-setup": "/usr/local/bin/asterion-desktop-setup",
-    "asterion-status": "/usr/local/bin/asterion-status",
+    "limen-runtime-init": "/sbin/limen-runtime-init",
+    "limen-desktop-session": "/usr/local/bin/limen-desktop-session",
+    "limen-desktop-setup": "/usr/local/bin/limen-desktop-setup",
+    "limen-status": "/usr/local/bin/limen-status",
     "limen-quick-settings": "/usr/local/bin/limen-quick-settings",
     "limen-apps": "/usr/local/bin/limen-apps",
     "limen-settings.desktop": "/usr/share/applications/limen-settings.desktop",
@@ -27,19 +27,19 @@ ASSETS = {
     "labwc-waybar-dock.json": "/etc/xdg/waybar/limen-dock.json",
     "labwc-waybar.css": "/etc/xdg/waybar/limen.css",
     "pcmanfm-qt-settings.conf": "/etc/xdg/pcmanfm-qt/limen/settings.conf",
-    "asterion-display-follow": "/usr/local/bin/asterion-display-follow",
-    "asterion-wayland-display-follow": "/usr/local/bin/asterion-wayland-display-follow",
-    "asterion-terminal": "/usr/local/bin/asterion-terminal",
-    "asterion-wallpaper.png": "/usr/share/backgrounds/asterion/asterion-wallpaper.png",
-    "asterion-steam": "/usr/local/bin/asterion-steam",
-    "asterion-open-exe": "/usr/local/bin/asterion-open-exe",
-    "tint2rc": "/etc/xdg/tint2/asterion.tint2rc",
+    "limen-display-follow": "/usr/local/bin/limen-display-follow",
+    "limen-wayland-display-follow": "/usr/local/bin/limen-wayland-display-follow",
+    "limen-terminal": "/usr/local/bin/limen-terminal",
+    "limen-wallpaper.png": "/usr/share/backgrounds/limen/limen-wallpaper.png",
+    "limen-steam": "/usr/local/bin/limen-steam",
+    "limen-open-exe": "/usr/local/bin/limen-open-exe",
+    "tint2rc": "/etc/xdg/tint2/limen.tint2rc",
     "asound.conf": "/etc/asound.conf",
-    "openbox-menu.xml": "/etc/xdg/openbox/asterion-menu.xml",
+    "openbox-menu.xml": "/etc/xdg/openbox/limen-menu.xml",
     "openbox-themerc": "/usr/share/themes/Limen/openbox-3/themerc",
     "picom.conf": "/etc/skel/.config/picom/picom.conf",
-    "pcmanfm-desktop.conf": "/etc/skel/.config/pcmanfm/asterion/desktop-items-0.conf",
-    **{f"asterion-{app}.desktop": f"/usr/share/applications/asterion-{app}.desktop"
+    "pcmanfm-desktop.conf": "/etc/skel/.config/pcmanfm/limen/desktop-items-0.conf",
+    **{f"limen-{app}.desktop": f"/usr/share/applications/limen-{app}.desktop"
        for app in ("steam", "browser", "files", "downloads", "terminal", "exe")},
 }
 

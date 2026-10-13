@@ -205,7 +205,7 @@ int main(void) {
         self.assertNotIn("0002-mtlbuffer-device-local-residency.patch", text)
         self.assertIn("kosmickrisp_mtlbuffer_patch_sha256", text)
         self.assertNotIn("kosmickrisp_device_local_patch_sha256", text)
-        self.assertIn("ASTERION_KOSMICKRISP_OUTPUT_DIR", text)
+        self.assertIn("LIMEN_KOSMICKRISP_OUTPUT_DIR", text)
 
     def test_shared_blob_smoke_targets_non_mappable_exportable_device_memory(self) -> None:
         text = SHARED_BLOB_SMOKE.read_text(encoding="utf-8")
@@ -225,10 +225,10 @@ int main(void) {
     def test_runner_rejects_fallback_and_requires_clean_disk_on_success(self) -> None:
         text = SHARED_BLOB_RUNNER.read_text(encoding="utf-8")
         self.assertIn("KosmicKrisp manifest names MoltenVK; refusing fallback", text)
-        self.assertIn("ASTERION_VENUS_SHARED_BLOB_ROOT_READONLY", text)
-        self.assertIn("runtime.ext4.asterion-unclean", text.replace("$disk", "runtime.ext4"))
+        self.assertIn("LIMEN_VENUS_SHARED_BLOB_ROOT_READONLY", text)
+        self.assertIn("runtime.ext4.limen-unclean", text.replace("$disk", "runtime.ext4"))
         self.assertIn('python3 "$project_dir/tools/ext4_image.py" "$disk" --e2fsck "$e2fsck" --log "$fsck_log"', text)
-        self.assertNotIn("grep -Fq '^ASTERION_VENUS_SHARED_BLOB_", text)
+        self.assertNotIn("grep -Fq '^LIMEN_VENUS_SHARED_BLOB_", text)
 
 
 if __name__ == "__main__":

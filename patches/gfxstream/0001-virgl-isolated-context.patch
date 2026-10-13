@@ -256,7 +256,7 @@ index 00000000..15d28dca
 +   /* Produced by a separate host probe using this exact ICD and gfxstream pin.
 +    * Do not initialize a Vulkan driver in the VMM to query its capset.
 +    */
-+   const char *path = getenv("ASTERION_GFXSTREAM_CAPSET_FILE");
++   const char *path = getenv("LIMEN_GFXSTREAM_CAPSET_FILE");
 +   if (!path) return 0;
 +   FILE *file = fopen(path, "rb");
 +   if (!file) return 0;
@@ -287,7 +287,7 @@ index 00000000..15d28dca
 +void gfxstream_bridge_destroy_context(uint32_t id) { stream_renderer_context_destroy(id); }
 +bool gfxstream_bridge_submit(uint32_t id, void *cmd, uint32_t size)
 +{
-+   if (getenv("ASTERION_GFXSTREAM_TRACE")) {
++   if (getenv("LIMEN_GFXSTREAM_TRACE")) {
 +      uint32_t *words = cmd;
 +      fprintf(stderr, "gfxstream submit ctx=%u bytes=%u words=%08x,%08x\n",
 +              id, size, size >= 4 ? words[0] : 0, size >= 8 ? words[1] : 0);

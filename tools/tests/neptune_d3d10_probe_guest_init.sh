@@ -11,7 +11,7 @@ export USER=root
 export STEAM_COMPAT_DATA_PATH=/tmp/agent5-d3d10-prefix
 export STEAM_COMPAT_CLIENT_INSTALL_PATH=/tmp/agent5-d3d10-steam
 export XDG_CACHE_HOME=/tmp/agent5-d3d10-cache
-export ASTERION_GRAPHICS_PROFILE=dxmt
+export LIMEN_GRAPHICS_PROFILE=dxmt
 export FEX_TSOENABLED=1
 export FEX_DISKCACHE=0
 export WINEDEBUG=-all,+loaddll
@@ -23,13 +23,13 @@ status=0
 /usr/local/bin/proton-run /root/neptune-d3d10-loader-probe.exe || status=$?
 
 if test "$status" = 3; then
-    echo ASTERION_D3D10_GUEST_BRIDGE_ABSENT_OK
+    echo LIMEN_D3D10_GUEST_BRIDGE_ABSENT_OK
     status=0
 elif test "$status" = 0; then
-    echo ASTERION_D3D10_GUEST_BRIDGE_UNEXPECTEDLY_PRESENT
+    echo LIMEN_D3D10_GUEST_BRIDGE_UNEXPECTEDLY_PRESENT
     status=9
 else
-    echo "ASTERION_D3D10_PROBE_FAILED:$status"
+    echo "LIMEN_D3D10_PROBE_FAILED:$status"
 fi
 
 sync

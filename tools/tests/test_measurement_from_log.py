@@ -15,14 +15,14 @@ SPEC.loader.exec_module(MODULE)
 
 class MeasurementTests(unittest.TestCase):
     def test_sequential_frames(self):
-        samples, errors = MODULE.parse_frames("ASTERION_FRAME index=0 frame_ns=16000000 render_ns=1000000\nASTERION_FRAME index=1 frame_ns=17000000 render_ns=2000000 present_ns=15000000\n")
+        samples, errors = MODULE.parse_frames("LIMEN_FRAME index=0 frame_ns=16000000 render_ns=1000000\nLIMEN_FRAME index=1 frame_ns=17000000 render_ns=2000000 present_ns=15000000\n")
         self.assertEqual(errors, [])
         self.assertEqual(samples[1]["render_ms"], 2.0)
         self.assertEqual(samples[1]["present_call_ms"], 15.0)
 
     def test_zero_present_call_is_measured(self):
         samples, errors = MODULE.parse_frames(
-            "ASTERION_FRAME index=0 frame_ns=16000000 render_ns=1000000 present_ns=0\n"
+            "LIMEN_FRAME index=0 frame_ns=16000000 render_ns=1000000 present_ns=0\n"
         )
         self.assertEqual(errors, [])
         self.assertEqual(samples[0]["present_call_ms"], 0.0)
@@ -30,7 +30,7 @@ class MeasurementTests(unittest.TestCase):
     def test_duplicate_or_missing_index_is_failure(self):
         for second in (0, 2):
             with self.subTest(second=second):
-                _, errors = MODULE.parse_frames(f"ASTERION_FRAME index=0 frame_ns=1 render_ns=1\nASTERION_FRAME index={second} frame_ns=1 render_ns=1\n")
+                _, errors = MODULE.parse_frames(f"LIMEN_FRAME index=0 frame_ns=1 render_ns=1\nLIMEN_FRAME index={second} frame_ns=1 render_ns=1\n")
                 self.assertTrue(errors)
 
     def test_invalid_resource_values_are_rejected(self):
@@ -58,9 +58,9 @@ class MeasurementTests(unittest.TestCase):
             host_log.write_text(
                 "presentation completed: flush_to_present_callback_us=1234\n"
             )
-            lines = ["ASTERION_DXVK_VARIANT:3.1.1-experimental-shared-clear-fix", "ASTERION_D3D11_LOOP_BEGIN frames=600 width=640 height=360 target_fps=60 feature_level=0xb000"]
-            lines += [f"ASTERION_FRAME index={i} frame_ns=16666667 render_ns=1000000" for i in range(600)]
-            lines += ["ASTERION_D3D11_LOOP_END hash=1", "ASTERION_PROTON_BENCHMARK_OK", "ASTERION_RUNTIME_COMPLETE"]
+            lines = ["LIMEN_DXVK_VARIANT:3.1.1-experimental-shared-clear-fix", "LIMEN_D3D11_LOOP_BEGIN frames=600 width=640 height=360 target_fps=60 feature_level=0xb000"]
+            lines += [f"LIMEN_FRAME index={i} frame_ns=16666667 render_ns=1000000" for i in range(600)]
+            lines += ["LIMEN_D3D11_LOOP_END hash=1", "LIMEN_PROTON_BENCHMARK_OK", "LIMEN_RUNTIME_COMPLETE"]
             log.write_bytes(("\r\n".join(lines) + "\r\n").encode())
             command = [sys.executable, str(MODULE_PATH), "--log", str(log), "--host-log", str(host_log), "--output", str(output), "--run-id", "test", "--configuration-id", "sha256-config", "--runtime-bundle", "test-bundle", "--profile-id", "compat-test", "--cache-state", "cold", "--exit-status"]
             result = subprocess.run([*command, "0"], capture_output=True, text=True, check=False)
@@ -83,20 +83,20 @@ class MeasurementTests(unittest.TestCase):
             log = directory / "run.log"
             output = directory / "run.json"
             lines = [
-                "ASTERION_PROTON_WINED3D_ABI:aarch64-wine-builtin",
-                "ASTERION_PROTON_WINED3D_D3D11_SHA256:d3d11-hash",
-                "ASTERION_PROTON_WINED3D_CORE_SHA256:wined3d-hash",
-                "ASTERION_EXECUTION_PATH:proton-native-aarch64-wine-wined3d-virgl-angle",
-                "ASTERION_D3D11_LOOP_BEGIN frames=600 width=640 height=360 target_fps=60 feature_level=0xb000",
+                "LIMEN_PROTON_WINED3D_ABI:aarch64-wine-builtin",
+                "LIMEN_PROTON_WINED3D_D3D11_SHA256:d3d11-hash",
+                "LIMEN_PROTON_WINED3D_CORE_SHA256:wined3d-hash",
+                "LIMEN_EXECUTION_PATH:proton-native-aarch64-wine-wined3d-virgl-angle",
+                "LIMEN_D3D11_LOOP_BEGIN frames=600 width=640 height=360 target_fps=60 feature_level=0xb000",
             ]
             lines += [
-                f"ASTERION_FRAME index={index} frame_ns=16666667 render_ns=1000000"
+                f"LIMEN_FRAME index={index} frame_ns=16666667 render_ns=1000000"
                 for index in range(600)
             ]
             lines += [
-                "ASTERION_D3D11_LOOP_END hash=1",
-                "ASTERION_PROTON_BENCHMARK_OK",
-                "ASTERION_RUNTIME_COMPLETE",
+                "LIMEN_D3D11_LOOP_END hash=1",
+                "LIMEN_PROTON_BENCHMARK_OK",
+                "LIMEN_RUNTIME_COMPLETE",
             ]
             log.write_text("\n".join(lines) + "\n")
             result = subprocess.run(

@@ -7,10 +7,10 @@
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-runtime_version=${LIMEN_RUNTIME_VERSION:-${ASTERION_RUNTIME_VERSION:-$(tr -d '[:space:]' < "$project_dir/config/runtime-version")}}
-seed=${LIMEN_GUEST_SEED:-${ASTERION_GUEST_SEED:-"$project_dir/build/guest/runtime-root.ext4"}}
-kernel=${LIMEN_KERNEL:-${ASTERION_KERNEL:-"$project_dir/build/boot/linux-6.18.52-4k/Image"}}
-initrd=${LIMEN_INITRD:-${ASTERION_INITRD:-"$project_dir/build/boot/alpine-3.24.2/initramfs-asterion"}}
+runtime_version=${LIMEN_RUNTIME_VERSION:-$(tr -d '[:space:]' < "$project_dir/config/runtime-version")}
+seed=${LIMEN_GUEST_SEED:-"$project_dir/build/guest/runtime-root.ext4"}
+kernel=${LIMEN_KERNEL:-"$project_dir/build/boot/linux-6.18.52-4k/Image"}
+initrd=${LIMEN_INITRD:-"$project_dir/build/boot/alpine-3.24.2/initramfs-limen"}
 output=${1:-"$project_dir/build/runtime-package/LimenRuntime-$runtime_version.tar.zst"}
 
 case "$seed" in /*) ;; *) printf '%s\n' 'LIMEN_GUEST_SEED must be absolute' >&2; exit 2 ;; esac
@@ -42,14 +42,14 @@ test ! -e "$output" || {
 python3 "$project_dir/tools/verify_desktop_seed.py" "$seed"
 
 mkdir -p "$(dirname -- "$output")"
-temporary=$(mktemp -d "$(dirname -- "$output")/.asterion-runtime.XXXXXX")
+temporary=$(mktemp -d "$(dirname -- "$output")/.limen-runtime.XXXXXX")
 cleanup() { rm -rf "$temporary"; }
 trap cleanup EXIT HUP INT TERM
 
 stage="$temporary/stage"
 mkdir -p "$stage/kernel" "$stage/initrd" "$stage/guest-seed"
 cp "$kernel" "$stage/kernel/Image"
-cp "$initrd" "$stage/initrd/initramfs-asterion"
+cp "$initrd" "$stage/initrd/initramfs-limen"
 
 seed_archive="$seed.tar.zst"
 if test "$(basename -- "$seed")" != runtime-root.ext4; then
@@ -78,7 +78,7 @@ version = sys.argv[2]
 records = {}
 for key, relative in (
     ("kernel", "kernel/Image"),
-    ("initrd", "initrd/initramfs-asterion"),
+    ("initrd", "initrd/initramfs-limen"),
     ("guest_seed", "guest-seed/runtime-root.ext4.tar.zst"),
 ):
     path = root / relative

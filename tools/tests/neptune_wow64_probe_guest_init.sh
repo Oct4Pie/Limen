@@ -15,7 +15,7 @@ export FEX_TSOENABLED=1
 export FEX_DISKCACHE=0
 export WINEDEBUG=-all,+loaddll
 export PROTON_LOG=0
-export ASTERION_LOWVA_PRELOAD_TARGET=neptune-wow64-map-probe.exe
+export LIMEN_LOWVA_PRELOAD_TARGET=neptune-wow64-map-probe.exe
 export LD_PRELOAD=/root/neptune-lowva-preload.so
 mkdir -p "$HOME" "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CACHE_HOME"
 
@@ -76,9 +76,9 @@ test -n "$found" || {
 
 sync
 if test "$status" = 0; then
-    echo ASTERION_WOW64_LOWVA_GUEST_COMPLETE
+    echo LIMEN_WOW64_LOWVA_GUEST_COMPLETE
 else
-    echo "ASTERION_WOW64_LOWVA_GUEST_FAILED:$status"
+    echo "LIMEN_WOW64_LOWVA_GUEST_FAILED:$status"
 fi
 
 /bin/busybox poweroff -f

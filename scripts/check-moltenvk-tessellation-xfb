@@ -14,8 +14,8 @@ p.add_argument('--expect-rejection',action='store_true',help='Check the explicit
 p.add_argument('--expect-tess-gs-rejection',action='store_true',help='Require non-XFB TES+GS to fail visibly instead of silently skipping GS')
 a=p.parse_args();out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
 root=Path(__file__).resolve().parent.parent
-driver=Path(os.environ['ASTERION_MOLTENVK_RUNTIME_DIR']).resolve()
-source=Path(os.environ.get('ASTERION_MOLTENVK_SOURCE_DIR',root/'build/upstream/moltenvk-utm'))
+driver=Path(os.environ['LIMEN_MOLTENVK_RUNTIME_DIR']).resolve()
+source=Path(os.environ.get('LIMEN_MOLTENVK_SOURCE_DIR',root/'build/upstream/moltenvk-utm'))
 subprocess.run(['xcrun','clang','-std=c11','-Wall','-Wextra','-Werror','-I'+str(source/'External/Vulkan-Headers/include'),str(root/'tools/tests/geometry_xfb.c'),'-L'+str(driver),'-lMoltenVK','-Wl,-rpath,'+str(driver),'-o',str(out/'probe')],check=True)
 def compile_shader(file,name,defines=()):
  target=out/(name+'.spv')
@@ -39,7 +39,7 @@ for domain,spacing,winding,point,gs,indirect,culled in itertools.product(['trian
  tes=compile_shader('xfb_tessellation.tese',name+'-tes',[f'-DDOMAIN={domain}',f'-DSPACING={spacing}',f'-DWINDING={winding}',*(['-DPOINT_MODE=1'] if point else []),*(['-DTES_GS=1'] if gs else [])])
  inp,output,num=('points','points',1) if point else ('lines','line_strip',2) if domain=='isolines' else ('triangles','triangle_strip',3)
  geometry=compile_shader('xfb_tessellation.geom',name+'-gs',[f'-DINPUT={inp}',f'-DOUTPUT={output}',f'-DVERTICES={num}'])
- env=dict(os.environ,DYLD_PRINT_LIBRARIES='1',DYLD_LIBRARY_PATH=str(driver),VK_DRIVER_FILES=str(manifest),ASTERION_XFB_ARGUMENT_WRITER=str(writer))
+ env=dict(os.environ,DYLD_PRINT_LIBRARIES='1',DYLD_LIBRARY_PATH=str(driver),VK_DRIVER_FILES=str(manifest),LIMEN_XFB_ARGUMENT_WRITER=str(writer))
  flags=[f'--tess-control={tcs}',f'--tess-records={records}',f'--tess-domain={1 if domain=="triangles" else 2 if domain=="quads" else 3}',*(['--tess-gs'] if gs else []),*(['--geometry-indirect'] if indirect else [])]
  with (out/(name+'.log')).open('w') as log:
   run=subprocess.run([str(out/'probe'),str(vertex),str(tes),str(geometry),*flags],env=env,stdout=log,stderr=subprocess.STDOUT,timeout=120)

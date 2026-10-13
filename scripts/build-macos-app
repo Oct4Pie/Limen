@@ -6,25 +6,25 @@ set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 destination=${1:-"$project_dir/build/bundles/Limen.app"}
-identity=${LIMEN_CODESIGN_IDENTITY:-${ASTERION_CODESIGN_IDENTITY:--}}
-test_application_support_root=${LIMEN_TEST_APPLICATION_SUPPORT_ROOT:-${ASTERION_TEST_APPLICATION_SUPPORT_ROOT:-}}
-test_cache_root=${LIMEN_TEST_CACHE_ROOT:-${ASTERION_TEST_CACHE_ROOT:-}}
+identity=${LIMEN_CODESIGN_IDENTITY:--}
+test_application_support_root=${LIMEN_TEST_APPLICATION_SUPPORT_ROOT:-}
+test_cache_root=${LIMEN_TEST_CACHE_ROOT:-}
 test_desktop_backend=${LIMEN_TEST_DESKTOP_BACKEND:-}
 . "$project_dir/scripts/lib/cargo-cache-env"
 cargo_target_dir=$CARGO_TARGET_DIR
-virgl_dir="$project_dir/build/upstream/virglrenderer/build-asterion"
+virgl_dir="$project_dir/build/upstream/virglrenderer/build-limen"
 bundle_cgl=${LIMEN_BUNDLE_CGL:-0}
 case "$bundle_cgl" in 0|1) ;; *) echo 'LIMEN_BUNDLE_CGL must be 0 or 1' >&2; exit 2 ;; esac
 cgl_dir="$project_dir/build/build/virgl-cgl"
 cgl_runtime="$project_dir/build/runtime/virgl-cgl"
-cgl_bundle_vmm="$project_dir/build/build/cgl-bundle/asterion-vmm"
-runtime_version=${LIMEN_RUNTIME_VERSION:-${ASTERION_RUNTIME_VERSION:-$(tr -d '[:space:]' < "$project_dir/config/runtime-version")}}
-runtime_package=${LIMEN_RUNTIME_PACKAGE:-${ASTERION_RUNTIME_PACKAGE:-"$project_dir/build/runtime-package/LimenRuntime-$runtime_version.tar.zst"}}
-runtime_package_url=${LIMEN_RUNTIME_PACKAGE_URL:-${ASTERION_RUNTIME_PACKAGE_URL:-}}
+cgl_bundle_vmm="$project_dir/build/build/cgl-bundle/limen-vmm"
+runtime_version=${LIMEN_RUNTIME_VERSION:-$(tr -d '[:space:]' < "$project_dir/config/runtime-version")}
+runtime_package=${LIMEN_RUNTIME_PACKAGE:-"$project_dir/build/runtime-package/LimenRuntime-$runtime_version.tar.zst"}
+runtime_package_url=${LIMEN_RUNTIME_PACKAGE_URL:-}
 embed_runtime=${LIMEN_EMBED_RUNTIME_PACKAGE:-0}
 case "$embed_runtime" in 0|1) ;; *) echo 'LIMEN_EMBED_RUNTIME_PACKAGE must be 0 or 1' >&2; exit 2 ;; esac
-runtime_requirement=${LIMEN_RUNTIME_REQUIREMENT:-${ASTERION_RUNTIME_REQUIREMENT:-}}
-if test -z "$runtime_requirement" && test -z "${LIMEN_RUNTIME_PACKAGE:-${ASTERION_RUNTIME_PACKAGE:-}}" && \
+runtime_requirement=${LIMEN_RUNTIME_REQUIREMENT:-}
+if test -z "$runtime_requirement" && test -z "${LIMEN_RUNTIME_PACKAGE:-}" && \
     test -z "$runtime_package_url" && test -f "$project_dir/config/runtime-requirement-$runtime_version.json"; then
     runtime_requirement="$project_dir/config/runtime-requirement-$runtime_version.json"
 fi
@@ -72,7 +72,7 @@ fi
 # require a Linux build tree or even the runtime package on this machine.
 set -- --version "$runtime_version"
 if test -n "$runtime_requirement"; then
-    if test -n "${LIMEN_RUNTIME_PACKAGE:-${ASTERION_RUNTIME_PACKAGE:-}}" || test -n "$runtime_package_url"; then
+    if test -n "${LIMEN_RUNTIME_PACKAGE:-}" || test -n "$runtime_package_url"; then
         printf '%s\n' 'choose LIMEN_RUNTIME_REQUIREMENT or PACKAGE/URL, not both' >&2
         exit 2
     fi
@@ -81,7 +81,7 @@ else
     set -- "$@" --package "$runtime_package"
     if test -n "$runtime_package_url"; then set -- "$@" --url "$runtime_package_url"; fi
 fi
-release_build=${LIMEN_RELEASE_BUILD:-${ASTERION_RELEASE_BUILD:-0}}
+release_build=${LIMEN_RELEASE_BUILD:-0}
 if test "$release_build" = 1; then set -- "$@" --release; fi
 runtime_requirement_json=$(python3 "$project_dir/tools/runtime_requirement.py" "$@")
 if test "$embed_runtime" = 1 && test -n "$runtime_requirement"; then
@@ -99,10 +99,10 @@ fi
 
 for artifact in \
     "$project_dir/config/macos/Limen-Info.plist" \
-    "$project_dir/config/macos/Asterion.icns" \
+    "$project_dir/config/macos/Limen.icns" \
     "$project_dir/config/macos/LimenVMMService-Info.plist" \
     "$project_dir/config/graphics-catalogue.toml" \
-    "$project_dir/config/asterion-vmm.entitlements" \
+    "$project_dir/config/limen-vmm.entitlements" \
     "$virgl_dir/server/virgl_render_server" \
     "$virgl_dir/src/libvirglrenderer.1.dylib" \
     "$project_dir/build/runtime/epoxy-angle/lib/libepoxy.0.dylib" \
@@ -135,24 +135,24 @@ if test "$bundle_cgl" = 1; then
         echo 'Build the pinned CGL host component before requesting LIMEN_BUNDLE_CGL=1' >&2; exit 1;
     }
     (cd "$project_dir" && shasum -a 256 -c "$cgl_runtime/artifacts.sha256")
-    ASTERION_VIRGL_LIB_DIR="$cgl_dir/src" cargo build --locked --release \
-        -p asterion-vmm --features virgl-cgl
+    LIMEN_VIRGL_LIB_DIR="$cgl_dir/src" cargo build --locked --release \
+        -p limen-vmm --features virgl-cgl
     mkdir -p "$(dirname -- "$cgl_bundle_vmm")"
-    cp "$cargo_target_dir/release/asterion-vmm" "$cgl_bundle_vmm"
+    cp "$cargo_target_dir/release/limen-vmm" "$cgl_bundle_vmm"
 fi
-ASTERION_VIRGL_LIB_DIR="$virgl_dir/src" \
-    cargo build --locked --release -p asterion-app -p asterion-vmm -p asterion-xpc --features asterion-vmm/venus
+LIMEN_VIRGL_LIB_DIR="$virgl_dir/src" \
+    cargo build --locked --release -p limen-app -p limen-vmm -p limen-xpc --features limen-vmm/venus
 
 app_binary="$cargo_target_dir/release/Limen"
-vmm_binary="$cargo_target_dir/release/asterion-vmm"
-vmm_service_binary="$cargo_target_dir/release/asterion-vmm-service"
+vmm_binary="$cargo_target_dir/release/limen-vmm"
+vmm_service_binary="$cargo_target_dir/release/limen-vmm-service"
 test -x "$app_binary" && test -x "$vmm_binary" && test -x "$vmm_service_binary" || {
-    printf '%s\n' 'release build did not produce Limen, asterion-vmm, and the VMM XPC service' >&2
+    printf '%s\n' 'release build did not produce Limen, limen-vmm, and the VMM XPC service' >&2
     exit 1
 }
 
 mkdir -p "$(dirname -- "$destination")"
-temporary=$(mktemp -d "$(dirname -- "$destination")/.asterion-app.XXXXXX")
+temporary=$(mktemp -d "$(dirname -- "$destination")/.limen-app.XXXXXX")
 cleanup() { rm -rf "$temporary"; }
 trap cleanup EXIT HUP INT TERM
 bundle="$temporary/Limen.app"
@@ -169,7 +169,7 @@ mkdir -p "$macos" "$frameworks" "$resources/config" \
     "$vmm_service_bundle/Contents/MacOS"
 
 cp "$project_dir/config/macos/Limen-Info.plist" "$contents/Info.plist"
-cp "$project_dir/config/macos/Asterion.icns" "$resources/Limen.icns"
+cp "$project_dir/config/macos/Limen.icns" "$resources/Limen.icns"
 if test -n "$test_application_support_root"; then
     /usr/libexec/PlistBuddy -c "Add :LimenTestApplicationSupportRoot string $test_application_support_root" "$contents/Info.plist"
     if test -z "$test_cache_root"; then
@@ -183,24 +183,24 @@ if test -n "$test_desktop_backend"; then
     /usr/libexec/PlistBuddy -c "Add :LimenTestDesktopBackend string $test_desktop_backend" "$contents/Info.plist"
 fi
 cp "$app_binary" "$macos/Limen"
-cp "$vmm_binary" "$macos/asterion-vmm"
+cp "$vmm_binary" "$macos/limen-vmm"
 cp "$zstd_host_binary" "$macos/zstd"
 cp "$virgl_dir/server/virgl_render_server" "$macos/virgl_render_server"
 if test "$bundle_cgl" = 1; then
     mkdir -p "$frameworks/virgl-cgl"
-    cp "$cgl_bundle_vmm" "$macos/asterion-vmm-cgl"
+    cp "$cgl_bundle_vmm" "$macos/limen-vmm-cgl"
     cp "$cgl_dir/server/virgl_render_server" "$macos/virgl_render_server-cgl"
     cp -L "$cgl_dir/src/libvirglrenderer.1.dylib" "$frameworks/virgl-cgl/"
     cp -L "$project_dir/build/runtime/epoxy-cgl/lib/libepoxy.0.dylib" "$frameworks/virgl-cgl/"
     install_name_tool -id '@rpath/virgl-cgl/libvirglrenderer.1.dylib' "$frameworks/virgl-cgl/libvirglrenderer.1.dylib"
     install_name_tool -id '@rpath/virgl-cgl/libepoxy.0.dylib' "$frameworks/virgl-cgl/libepoxy.0.dylib"
-    for artifact in "$macos/asterion-vmm-cgl" "$macos/virgl_render_server-cgl" "$frameworks/virgl-cgl"/*.dylib; do
+    for artifact in "$macos/limen-vmm-cgl" "$macos/virgl_render_server-cgl" "$frameworks/virgl-cgl"/*.dylib; do
         install_name_tool -change '@rpath/libvirglrenderer.1.dylib' '@rpath/virgl-cgl/libvirglrenderer.1.dylib' "$artifact"
         install_name_tool -change "$project_dir/build/runtime/epoxy-cgl/lib/libepoxy.0.dylib" '@rpath/virgl-cgl/libepoxy.0.dylib' "$artifact"
     done
 fi
 cp "$project_dir/config/macos/LimenVMMService-Info.plist" "$vmm_service_bundle/Contents/Info.plist"
-cp "$vmm_service_binary" "$vmm_service_bundle/Contents/MacOS/asterion-vmm-service"
+cp "$vmm_service_binary" "$vmm_service_bundle/Contents/MacOS/limen-vmm-service"
 ditto "$project_dir/build/runtime/angle/lib/EGL.framework" "$frameworks/EGL.framework"
 ditto "$project_dir/build/runtime/angle/lib/GLESv2.framework" "$frameworks/GLESv2.framework"
 ln -s 'EGL.framework/Versions/Current/EGL' "$frameworks/libEGL.dylib"
@@ -228,8 +228,8 @@ names = [
     'build/runtime/kosmickrisp/loader/build.lock',
     'build/runtime/angle/build.lock',
     'build/runtime/epoxy-angle/build.lock',
-    'build/upstream/virglrenderer/build-asterion/asterion-artifacts.lock',
-    'build/upstream/virglrenderer/build-asterion/asterion-dependency.inputs',
+    'build/upstream/virglrenderer/build-limen/limen-artifacts.lock',
+    'build/upstream/virglrenderer/build-limen/limen-dependency.inputs',
 ]
 if sys.argv[3] == '1':
     names += ['build/runtime/virgl-cgl/build.lock']
@@ -302,8 +302,8 @@ done
 changed=1
 while test "$changed" = 1; do
     changed=0
-    for inspected in "$macos/Limen" "$macos/asterion-vmm" "$macos/virgl_render_server" "$macos/zstd" \
-        "$macos/asterion-vmm-cgl" "$macos/virgl_render_server-cgl" \
+    for inspected in "$macos/Limen" "$macos/limen-vmm" "$macos/virgl_render_server" "$macos/zstd" \
+        "$macos/limen-vmm-cgl" "$macos/virgl_render_server-cgl" \
         "$resources/ext4-tools/bin/e2fsck" "$resources/ext4-tools/bin/debugfs" "$frameworks"/*.dylib "$frameworks/virgl-cgl"/*.dylib; do
         test -f "$inspected" || continue
         dependencies=$(/usr/bin/otool -L "$inspected" | /usr/bin/sed '1d' | /usr/bin/awk '{print $1}')
@@ -346,7 +346,7 @@ add_rpath() {
         install_name_tool -add_rpath "$rpath" "$artifact"
     fi
 }
-for artifact in "$macos/Limen" "$macos/asterion-vmm" "$macos/virgl_render_server" "$macos/zstd" "$macos/asterion-vmm-cgl" "$macos/virgl_render_server-cgl"; do
+for artifact in "$macos/Limen" "$macos/limen-vmm" "$macos/virgl_render_server" "$macos/zstd" "$macos/limen-vmm-cgl" "$macos/virgl_render_server-cgl"; do
     test -f "$artifact" || continue
     add_rpath "$artifact" '@executable_path/../Frameworks'
 done
@@ -395,7 +395,7 @@ find -L "$contents" -type f -print | while IFS= read -r artifact; do
     done
 done
 
-cargo run --locked --release -p asterion-cli -- host audit "$contents"
+cargo run --locked --release -p limen-cli -- host audit "$contents"
 sign_artifact() {
     artifact=$1
     shift
@@ -409,8 +409,8 @@ sign_artifact() {
 }
 find -L "$contents" -type f -print | while IFS= read -r artifact; do
     /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
-    if test "$artifact" = "$macos/asterion-vmm" || test "$artifact" = "$macos/asterion-vmm-cgl"; then
-        sign_artifact "$artifact" --entitlements "$project_dir/config/asterion-vmm.entitlements"
+    if test "$artifact" = "$macos/limen-vmm" || test "$artifact" = "$macos/limen-vmm-cgl"; then
+        sign_artifact "$artifact" --entitlements "$project_dir/config/limen-vmm.entitlements"
     else
         sign_artifact "$artifact"
     fi

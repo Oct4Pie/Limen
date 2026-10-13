@@ -8,7 +8,7 @@ p.add_argument('output',type=Path)
 a=p.parse_args()
 out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
 root=Path(__file__).resolve().parents[1]
-driver=Path(os.environ['ASTERION_MOLTENVK_RUNTIME_DIR']).resolve()
+driver=Path(os.environ['LIMEN_MOLTENVK_RUNTIME_DIR']).resolve()
 source=root/'build/upstream/moltenvk-utm'
 subprocess.run(['xcrun','clang','-std=c11','-Wall','-Wextra','-Werror',
     '-I'+str(source/'External/Vulkan-Headers/include'),str(root/'tools/tests/tess_patch_count.c'),

@@ -25,7 +25,7 @@ diff --git a/src/vulkan/wsi/wsi_common_drm.c b/src/vulkan/wsi/wsi_common_drm.c
     info->prime_use_linear_modifier = use_modifier;
 +
 +   if (use_modifier &&
-+       debug_get_bool_option("ASTERION_VENUS_WSI_RENDERABLE_MODIFIERS", false)) {
++       debug_get_bool_option("LIMEN_VENUS_WSI_RENDERABLE_MODIFIERS", false)) {
 +      /* The receiving emulated LINEAR image has the native Vulkan layout.
 +       * optimalBufferCopyRowPitchAlignment is a performance hint, not a
 +       * license to change the external image's row interpretation. */
