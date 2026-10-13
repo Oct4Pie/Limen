@@ -75,6 +75,8 @@ def resolve_session_host_vulkan_lane(
             raise ValueError(f"no implemented graphics stack: {name}")
         if api not in stack.requirements.api_families:
             raise ValueError(f"graphics stack {name} does not support API {api}")
+        if api in dict(stack.api_blockers):
+            raise ValueError(dict(stack.api_blockers)[api])
         chosen.append(stack)
     launch = catalogue.backends.get(launch_stack)
     if launch is None or not launch.launchable:

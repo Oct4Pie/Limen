@@ -343,6 +343,7 @@ fn is_control_log_line(line: &str) -> bool {
         || line.starts_with("LIMEN_LINUX_SHELL_FAILED:")
         || line.starts_with("LIMEN_STEAM_LIBRARY_REPORT:")
         || line.starts_with("LIMEN_CAPABILITIES_REPORT:")
+        || line.starts_with("direct guest backend unavailable:")
         || line.starts_with(limen_core::GRAPHICS_FAILURE_PREFIX)
 }
 

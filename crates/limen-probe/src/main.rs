@@ -107,9 +107,6 @@ fn verify_runtime_manifest_signature_with_trust(
 
 fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
     let standalone_fex = probe_standalone_fex();
-    let active_vulkan_lane = fs::read_to_string("/proc/cmdline")
-        .ok()
-        .and_then(|cmdline| kernel_parameter(&cmdline, "limen.vulkan_lane").map(str::to_owned));
     let mut diagnostics = manifest
         .components
         .iter()
@@ -151,11 +148,12 @@ fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
     // CPU diagnostic device and must be probed with its own ICD; treating a
     // healthy Venus result as evidence for Lavapipe would make the diagnostic
     // selection lie about what will actually load.
-    let vulkan = probe_vulkan(Path::new(VENUS_ICD));
+    let moltenvk = probe_vulkan(Path::new(VENUS_ICD), Some("moltenvk"));
+    let kosmickrisp = probe_vulkan(Path::new(VENUS_ICD), Some("kosmickrisp"));
     let lavapipe_vulkan = manifest
         .backends
         .contains_key(&GraphicsBackend::Lavapipe)
-        .then(|| probe_vulkan(Path::new(LAVAPIPE_ICD)));
+        .then(|| probe_vulkan(Path::new(LAVAPIPE_ICD), None));
     let backends = manifest
         .backends
         .iter()
@@ -165,8 +163,10 @@ fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
                     lavapipe_vulkan
                         .as_ref()
                         .expect("Lavapipe probe exists when its backend is declared")
+                } else if backend_host_vulkan_lane(*backend) == Some("moltenvk") {
+                    &moltenvk
                 } else {
-                    &vulkan
+                    &kosmickrisp
                 };
                 let hardware_device = selected_vulkan.as_ref().is_ok_and(|capabilities| {
                     capabilities.device_type.as_deref() != Some("VK_PHYSICAL_DEVICE_TYPE_CPU")
@@ -194,7 +194,6 @@ fn probe(manifest: &RuntimeManifest) -> RuntimeCapabilities {
                     probed.available = false;
                     probed.diagnostics.push(diagnostic.clone());
                 }
-                enforce_host_vulkan_lane(*backend, active_vulkan_lane.as_deref(), &mut probed);
                 probed
             } else {
                 probe_installed_backend(install, None)
@@ -226,24 +225,6 @@ fn probe_installed_backend(
     }
 }
 
-fn enforce_host_vulkan_lane(
-    backend: GraphicsBackend,
-    active_vulkan_lane: Option<&str>,
-    probed: &mut BackendCapabilities,
-) {
-    let Some(required_lane) = backend_host_vulkan_lane(backend) else {
-        return;
-    };
-    if active_vulkan_lane == Some(required_lane) {
-        return;
-    }
-    probed.available = false;
-    probed.diagnostics.push(format!(
-        "backend requires host Vulkan lane {required_lane}, boot selected {}",
-        active_vulkan_lane.unwrap_or("unreported")
-    ));
-}
-
 /// These lanes need a guest-visible Vulkan feature/extension probe. The probe
 /// still does not infer that a host ICD was selected: that comes from the
 /// launch record and the backend's verified artifacts.
@@ -270,13 +251,6 @@ fn backend_host_vulkan_lane(backend: GraphicsBackend) -> Option<&'static str> {
         | GraphicsBackend::LlvmPipe
         | GraphicsBackend::Lavapipe => None,
     }
-}
-
-fn kernel_parameter<'a>(cmdline: &'a str, name: &str) -> Option<&'a str> {
-    cmdline.split_ascii_whitespace().find_map(|parameter| {
-        let (key, value) = parameter.split_once('=')?;
-        (key == name).then_some(value)
-    })
 }
 
 fn is_cpu_vulkan_device(capabilities: &VulkanCapabilities) -> bool {
@@ -330,7 +304,7 @@ fn probe_standalone_fex() -> Option<FexCapabilities> {
     })
 }
 
-fn probe_vulkan(driver_files: &Path) -> Result<VulkanCapabilities, String> {
+fn probe_vulkan(driver_files: &Path, lane: Option<&str>) -> Result<VulkanCapabilities, String> {
     let directory =
         tempfile::tempdir().map_err(|error| format!("cannot create probe directory: {error}"))?;
     let output_path = directory.path().join("vulkan-profile.json");
@@ -341,6 +315,11 @@ fn probe_vulkan(driver_files: &Path) -> Result<VulkanCapabilities, String> {
     // on that path even though the Venus device itself initialized correctly.
     command.arg("--json").arg("--output").arg(&output_path);
     command.env("VK_DRIVER_FILES", driver_files);
+    if let Some(lane) = lane {
+        command.env("VN_LIMEN_HOST_LANE", lane);
+    } else {
+        command.env_remove("VN_LIMEN_HOST_LANE");
+    }
     let output = command
         .output()
         .map_err(|error| format!("cannot execute vulkaninfo: {error}"))?;
@@ -768,13 +747,13 @@ mod tests {
     }
 
     #[test]
-    fn extracts_exact_kernel_parameter_without_prefix_matches() {
-        let cmdline = "root=/dev/vda limen.vulkan_lane=kosmickrisp limen.vulkan_lane_old=moltenvk";
-        assert_eq!(
-            kernel_parameter(cmdline, "limen.vulkan_lane"),
-            Some("kosmickrisp")
-        );
-        assert_eq!(kernel_parameter(cmdline, "limen.missing"), None);
+    fn each_venus_backend_names_its_own_probe_lane() {
+        for (backend, lane) in [
+            (GraphicsBackend::VenusMoltenVk, "moltenvk"),
+            (GraphicsBackend::VenusKosmicKrisp, "kosmickrisp"),
+        ] {
+            assert_eq!(backend_host_vulkan_lane(backend), Some(lane));
+        }
     }
 
     #[test]

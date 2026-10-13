@@ -46,6 +46,7 @@ class GameBackend:
     option_names: tuple[str, ...]
     launchable: bool = True
     unavailable_reason: str | None = None
+    api_blockers: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -287,6 +288,12 @@ def load_graphics_catalogue(path: Path) -> GraphicsCatalogue:
             backend_features=_string_list(raw_requirements, "backend_features"),
         )
         unavailable_reason = raw.get("unavailable_reason")
+        api_blockers = raw.get("api_blockers", {})
+        if not isinstance(api_blockers, dict) or any(
+            api not in requirements.api_families or not isinstance(reason, str) or not reason.strip()
+            for api, reason in api_blockers.items()
+        ):
+            raise _fail(f"stack {name} has invalid api_blockers")
         if unavailable_reason is not None and (
             not isinstance(unavailable_reason, str) or not unavailable_reason
         ):
@@ -310,6 +317,7 @@ def load_graphics_catalogue(path: Path) -> GraphicsCatalogue:
             option_names=tuple(option_names),
             launchable=raw.get("launchable", True),
             unavailable_reason=unavailable_reason,
+            api_blockers=tuple(sorted(api_blockers.items())),
         )
 
     default_backend = _require_string(data, "default_stack")

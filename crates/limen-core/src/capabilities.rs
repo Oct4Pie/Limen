@@ -32,8 +32,8 @@ impl RuntimeCapabilities {
     /// Catalogue eligibility depends on the guest-visible Vulkan API version,
     /// feature bits, extensions, limits, and backend feature tags. Those fields
     /// are therefore control data, not optional diagnostics. Human-readable
-    /// diagnostics are omitted from this projection so the app does not retain
-    /// an unbounded diagnostic transcript in its structured selection state.
+    /// Backend rejection diagnostics are capped, so the picker can explain a
+    /// failed probe without retaining an unbounded transcript.
     #[must_use]
     pub fn selection_projection(&self) -> Self {
         Self {
@@ -62,7 +62,12 @@ impl RuntimeCapabilities {
                             translators: capabilities.translators.clone(),
                             vulkan: capabilities.vulkan.clone(),
                             features: capabilities.features.clone(),
-                            diagnostics: Vec::new(),
+                            diagnostics: capabilities
+                                .diagnostics
+                                .iter()
+                                .take(8)
+                                .map(|line| line.chars().take(512).collect())
+                                .collect(),
                         },
                     )
                 })
@@ -263,7 +268,7 @@ mod tests {
             assert_eq!(selected.translators, original.translators);
             assert_eq!(selected.vulkan, original.vulkan);
             assert_eq!(selected.features, original.features);
-            assert!(selected.diagnostics.is_empty());
+            assert!(selected.diagnostics.len() <= 8);
         }
     }
 }

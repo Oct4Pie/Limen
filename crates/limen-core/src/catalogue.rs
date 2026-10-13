@@ -95,6 +95,11 @@ impl GraphicsCatalogue {
             if stack.requirements.api_families.is_empty() {
                 return Err(CatalogueError::MissingApiFamily(stack.id.clone()));
             }
+            if stack.api_blockers.iter().any(|(api, reason)| {
+                !stack.requirements.api_families.contains(api) || reason.trim().is_empty()
+            }) {
+                return Err(CatalogueError::InvalidStack(stack.id.clone()));
+            }
             if stack.requirements.main_bitness.is_empty() {
                 return Err(CatalogueError::MissingMainBitness(stack.id.clone()));
             }
@@ -289,6 +294,9 @@ pub struct GraphicsStack {
     pub launchable: bool,
     #[serde(default)]
     pub unavailable_reason: Option<String>,
+    /// Visible API options whose translator integration is not yet shipped.
+    #[serde(default)]
+    pub api_blockers: BTreeMap<GraphicsApiFamily, String>,
     pub requirements: GraphicsStackRequirements,
     #[serde(default)]
     pub options: Vec<String>,

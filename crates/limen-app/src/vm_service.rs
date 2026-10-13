@@ -729,7 +729,9 @@ fn api_profiles<'a>(
                 .as_deref()
                 .filter(|id| {
                     catalogue.stacks.iter().any(|choice| {
-                        choice.id == *id && choice.requirements.api_families.contains(&api)
+                        choice.id == *id
+                            && choice.requirements.api_families.contains(&api)
+                            && !choice.api_blockers.contains_key(&api)
                     })
                 })
                 .or_else(|| preferences.graphics.stack_for_api(api))
@@ -749,7 +751,9 @@ fn api_profiles<'a>(
                 });
             let stack = id.and_then(|id| {
                 catalogue.stacks.iter().find(|choice| {
-                    choice.id == id && choice.requirements.api_families.contains(&api)
+                    choice.id == id
+                        && choice.requirements.api_families.contains(&api)
+                        && !choice.api_blockers.contains_key(&api)
                 })
             });
             (name, stack)

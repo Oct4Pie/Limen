@@ -787,6 +787,7 @@ mod tests {
 
     fn stack() -> GraphicsStack {
         GraphicsStack {
+            api_blockers: BTreeMap::new(),
             id: "dxvk-moltenvk".to_owned(),
             label: "DXVK / MoltenVK".to_owned(),
             description: "test".to_owned(),

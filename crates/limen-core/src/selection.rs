@@ -366,6 +366,9 @@ fn hard_requirement_rejections(
             request.api
         ));
     }
+    if let Some(reason) = stack.api_blockers.get(&request.api) {
+        reasons.push(reason.clone());
+    }
     if !stack
         .requirements
         .main_bitness

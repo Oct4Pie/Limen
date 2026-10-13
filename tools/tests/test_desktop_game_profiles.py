@@ -154,7 +154,7 @@ class DesktopGameProfileTests(unittest.TestCase):
                     . "$1" >/dev/null
                     test "${GALLIUM_DRIVER-unset}" = unset
                     test "${MESA_LOADER_DRIVER_OVERRIDE-unset}" = unset
-                    test "$WINEDLLOVERRIDES" = 'd3d11=n;dxgi=n'
+                    test "$WINEDLLOVERRIDES" = 'd3d9,d3d10core,d3d11,dxgi=n'
                 ) || exit 1
                 test "$GALLIUM_DRIVER" = virgl
                 test "${WINEDLLOVERRIDES-unset}" = unset

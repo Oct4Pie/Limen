@@ -91,6 +91,14 @@ impl SessionLog {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
+    pub(crate) fn capabilities(
+        &self,
+        capabilities: &limen_core::RuntimeCapabilities,
+    ) -> Result<()> {
+        let mut file = private_file(&self.path.join("capabilities.json"))?;
+        serde_json::to_writer_pretty(&mut file, capabilities)?;
+        Ok(())
+    }
     pub(crate) fn line(&self, stream: &str, line: &str) -> Result<()> {
         let mut w = self
             .writer

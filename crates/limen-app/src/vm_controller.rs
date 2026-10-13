@@ -52,6 +52,7 @@ pub struct VmController {
     session_logs_root: Option<PathBuf>,
     session_log: Option<crate::session_log::SessionLog>,
     session_selection: String,
+    session_catalogue: Option<limen_core::GraphicsCatalogue>,
 }
 
 impl VmController {
@@ -389,6 +390,9 @@ impl VmController {
         self.set_session_logs_root(disks.session_logs_root())?;
         self.session_log = Some(crate::session_log::SessionLog::create(
             &disks.session_logs_root(),
+        )?);
+        self.session_catalogue = Some(limen_core::GraphicsCatalogue::from_toml(
+            &std::fs::read_to_string(resources.graphics_catalogue())?,
         )?);
         self.session_selection = format!(
             "Desktop: {:?}\nSelected stack: {}",
@@ -973,6 +977,29 @@ impl VmController {
                 .and_then(|source| serde_json::from_str::<RuntimeCapabilities>(source).ok())
             {
                 self.capabilities = Some(capabilities);
+                if let Some(log) = &self.session_log {
+                    let capabilities = self
+                        .capabilities
+                        .as_ref()
+                        .expect("just stored capabilities");
+                    log.capabilities(capabilities)?;
+                    if let Some(catalogue) = &self.session_catalogue {
+                        for stack in &catalogue.stacks {
+                            let reasons =
+                                catalogue.stack_capability_rejections(stack, capabilities);
+                            if !reasons.is_empty() {
+                                log.line(
+                                    "graphics",
+                                    &format!(
+                                        "LIMEN_GRAPHICS_ROUTE_REJECTED:{}:{}",
+                                        stack.id,
+                                        reasons.join("; ")
+                                    ),
+                                )?;
+                            }
+                        }
+                    }
+                }
                 visible_change = true;
             }
             if visible_change {

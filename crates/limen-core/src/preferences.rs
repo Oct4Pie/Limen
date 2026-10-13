@@ -755,7 +755,8 @@ pub fn resolve_graphics_preferences_for_api(
         .find(|candidate| candidate.id == stack)
         .ok_or_else(|| PreferencesError::UnknownStack(stack.to_owned()))?;
     if let Some(api) = api
-        && !stack_definition.requirements.api_families.contains(&api)
+        && (!stack_definition.requirements.api_families.contains(&api)
+            || stack_definition.api_blockers.contains_key(&api))
     {
         return Err(PreferencesError::UnsupportedApi {
             stack: stack.to_owned(),
@@ -1055,7 +1056,7 @@ pub fn resolve_session_host_vulkan_lane(
         if !stack.launchable {
             return Err(PreferencesError::UnimplementedStack(id.clone()));
         }
-        if !stack.requirements.api_families.contains(api) {
+        if !stack.requirements.api_families.contains(api) || stack.api_blockers.contains_key(api) {
             return Err(PreferencesError::UnsupportedApi {
                 stack: id.clone(),
                 api: *api,

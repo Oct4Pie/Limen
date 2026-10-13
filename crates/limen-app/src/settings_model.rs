@@ -54,23 +54,61 @@ impl SettingsModel {
         if self.api_unavailable_reason(api).is_some() {
             return Vec::new();
         }
+        self.api_stack_entries(api)
+            .into_iter()
+            .filter(|stack| self.api_stack_rejection(api, stack).is_none())
+            .collect()
+    }
+
+    /// All catalogue routes, including rejected routes, in stable picker order.
+    #[must_use]
+    pub fn api_stack_entries(
+        &self,
+        api: limen_core::GraphicsApiFamily,
+    ) -> Vec<&limen_core::GraphicsStack> {
         self.catalogue
             .stacks
             .iter()
-            .filter(|stack| {
-                stack.launchable
-                    && self.restricted_api_stacks().is_none_or(|stacks| {
-                        stacks[api_key(api)].as_str() == Some(stack.id.as_str())
-                    })
-                    && stack.requirements.api_families.contains(&api)
-                    && self.capabilities.as_ref().is_some_and(|capabilities| {
-                        self.catalogue
-                            .stack_capability_rejections(stack, capabilities)
-                            .is_empty()
-                    })
-                    && self.api_choice_is_session_compatible(api, stack)
-            })
+            .filter(|stack| stack.requirements.api_families.contains(&api))
             .collect()
+    }
+
+    #[must_use]
+    pub fn api_stack_rejection(
+        &self,
+        api: limen_core::GraphicsApiFamily,
+        stack: &limen_core::GraphicsStack,
+    ) -> Option<String> {
+        if let Some(reason) = self.api_unavailable_reason(api) {
+            return Some(reason.to_owned());
+        }
+        if !stack.launchable {
+            return Some(
+                stack
+                    .unavailable_reason
+                    .clone()
+                    .unwrap_or_else(|| "Route is not implemented".to_owned()),
+            );
+        }
+        if let Some(reason) = stack.api_blockers.get(&api) {
+            return Some(reason.clone());
+        }
+        if self
+            .restricted_api_stacks()
+            .is_some_and(|stacks| stacks[api_key(api)].as_str() != Some(stack.id.as_str()))
+        {
+            return Some("Excluded by this bundle's qualification policy".to_owned());
+        }
+        if !self.api_choice_is_session_compatible(api, stack) {
+            return Some("VirGL host GL is selected for the session; this route needs a matching ANGLE/CGL desktop".to_owned());
+        }
+        let Some(capabilities) = &self.capabilities else {
+            return Some("Start the desktop to query this runtime's capabilities".to_owned());
+        };
+        let reasons = self
+            .catalogue
+            .stack_capability_rejections(stack, capabilities);
+        (!reasons.is_empty()).then(|| reasons.join("; "))
     }
 
     #[must_use]
@@ -125,13 +163,6 @@ impl SettingsModel {
     ) {
         if api == limen_core::GraphicsApiFamily::D3d11 {
             preferences.graphics.option_values.clear();
-            for legacy in [
-                limen_core::GraphicsApiFamily::D3d8,
-                limen_core::GraphicsApiFamily::D3d9,
-                limen_core::GraphicsApiFamily::D3d10,
-            ] {
-                preferences.graphics.api_stacks.remove(&legacy);
-            }
         }
         if let Some(id) = id {
             preferences.graphics.api_stacks.insert(api, id);
@@ -169,6 +200,9 @@ impl SettingsModel {
     pub fn acceptance_inventory(&self) -> Result<serde_json::Value> {
         use limen_core::GraphicsApiFamily;
         let api_rows: Vec<_> = [
+            GraphicsApiFamily::D3d8,
+            GraphicsApiFamily::D3d9,
+            GraphicsApiFamily::D3d10,
             GraphicsApiFamily::D3d11,
             GraphicsApiFamily::Vulkan,
             GraphicsApiFamily::OpenGl,
@@ -177,12 +211,13 @@ impl SettingsModel {
         .into_iter()
         .map(|api| {
             let choices: Vec<_> = self
-                .api_stack_choices(api)
+                .api_stack_entries(api)
                 .into_iter()
                 .map(|stack| {
                     serde_json::json!({"id": stack.id, "host_target": stack.host_target,
                     "transport": stack.transport, "api_families": stack.requirements.api_families,
-                    "status": stack.status})
+                    "status": stack.status, "selectable": self.api_stack_rejection(api, stack).is_none(),
+                    "disabled_reason": self.api_stack_rejection(api, stack)})
                 })
                 .collect();
             serde_json::json!({"api": api, "labels": self.api_stack_labels(api),
@@ -213,7 +248,7 @@ impl SettingsModel {
             "network_audio_input": Self::enabled_labels(), "clipboard": Self::clipboard_labels(),
             "fex_cache": Self::fex_cache_policy_labels(), "game_logs": Self::game_log_labels(),
             "sharing": {"access": Self::shared_folder_access_labels(), "maximum_folders": 8},
-            "no_separate_ui_picker": ["host driver lane", "objective", "D3D9", "D3D10"],
+            "no_separate_ui_picker": ["host driver lane", "objective"],
             "qualified": false
             ,"prerelease_policy": self.prerelease
         }))
@@ -284,7 +319,7 @@ impl SettingsModel {
         if let Some(reason) = self.api_unavailable_reason(api) {
             return vec![reason.to_owned()];
         }
-        let choices = self.api_stack_choices(api);
+        let choices = self.api_stack_entries(api);
         if choices.is_empty() {
             return vec![self.preferences.graphics.stack_for_api(api).map_or_else(
                 || "No eligible launch path available".to_owned(),
@@ -301,18 +336,19 @@ impl SettingsModel {
                 |id| format!("Saved choice unavailable: {id} (retained)"),
             );
         std::iter::once(first)
-            .chain(
-                choices
-                    .iter()
-                    .map(|stack| format!("{} ({:?})", stack.label, stack.status)),
-            )
+            .chain(choices.iter().map(|stack| {
+                self.api_stack_rejection(api, stack).map_or_else(
+                    || format!("{} ({:?})", stack.label, stack.status),
+                    |reason| format!("{} [Unavailable: {reason}]", stack.label),
+                )
+            }))
             .collect()
     }
 
     #[must_use]
     pub fn selected_api_stack_index(&self, api: limen_core::GraphicsApiFamily) -> usize {
         let id = self.preferences.graphics.stack_for_api(api);
-        self.api_stack_choices(api)
+        self.api_stack_entries(api)
             .iter()
             .position(|stack| Some(stack.id.as_str()) == id)
             .map_or(0, |index| index + 1)
@@ -329,13 +365,24 @@ impl SettingsModel {
             None
         } else {
             Some(
-                self.api_stack_choices(api)
+                self.api_stack_entries(api)
                     .get(index - 1)
                     .context("no implemented stack for this API")?
                     .id
                     .clone(),
             )
         };
+        if let Some(id) = &id {
+            let stack = self
+                .catalogue
+                .stacks
+                .iter()
+                .find(|s| &s.id == id)
+                .context("unknown route")?;
+            if let Some(reason) = self.api_stack_rejection(api, stack) {
+                bail!("{reason}");
+            }
+        }
         let previous = self.preferences.clone();
         Self::assign_api_stack(&mut self.preferences, api, id);
         let result = self.selected_graphics_stack().and_then(|stack| {
@@ -1901,7 +1948,7 @@ mod tests {
             .push("arm64ec".to_owned());
         model.set_capabilities(Some(&capabilities));
         let index = model
-            .api_stack_choices(GraphicsApiFamily::D3d11)
+            .api_stack_entries(GraphicsApiFamily::D3d11)
             .iter()
             .position(|stack| stack.id == "dxmt")
             .unwrap()
@@ -2006,9 +2053,11 @@ mod tests {
             GraphicsApiFamily::OpenGl,
             "wined3d-zink-kosmickrisp".to_owned(),
         );
-        assert_eq!(
-            model.api_stack_labels(GraphicsApiFamily::OpenGl),
-            ["Saved choice unavailable: wined3d-zink-kosmickrisp (retained)"]
+        assert!(
+            model
+                .api_stack_labels(GraphicsApiFamily::OpenGl)
+                .iter()
+                .any(|label| label.contains("Zink") && label.contains("Unavailable:"))
         );
         assert_eq!(
             model

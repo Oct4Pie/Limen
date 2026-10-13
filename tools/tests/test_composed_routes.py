@@ -41,11 +41,27 @@ def dll_modes(overrides: str) -> dict:
 
 
 class ComposedRouteTests(unittest.TestCase):
+    def test_legacy_apis_follow_their_own_lane(self):
+        for api, dll in (("d3d8", "d3d8"), ("d3d9", "d3d9"), ("d3d10", "d3d10core")):
+            with self.subTest(api=api):
+                status, out, err = compose(apis=api, d3d11="dxmt", **{api: "dxvk-moltenvk"})
+                self.assertEqual(status, 0, err)
+                self.assertIn("lane=moltenvk", out)
+                self.assertEqual(dll_modes(out[-1])[dll], "n")
+                if api == "d3d10":
+                    self.assertTrue(any("d3d10-program-needs-matching-d3d11-dxgi" in line for line in out))
+
+    def test_conflicting_imported_lanes_are_reported(self):
+        status, out, err = compose(apis="d3d9\nd3d11", d3d9="dxvk-moltenvk", d3d11="dxvk-kosmickrisp")
+        self.assertEqual(status, 0, err)
+        self.assertIn("lane=kosmickrisp", out)
+        self.assertTrue(any("LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d9:host-lane=moltenvk->kosmickrisp" in line for line in out))
+
     def test_dxvk_session_routes_every_d3d_version_and_d3d12(self):
         status, out, err = compose(d3d11="dxvk-kosmickrisp")
         self.assertEqual(status, 0, err)
         self.assertIn("LIMEN_GRAPHICS_ROUTES:d3d9=dxvk:d3d10=dxvk:d3d11=dxvk-kosmickrisp"
-                      ":d3d12=vkd3d-proton:opengl=none:vulkan=venus-kosmickrisp", out)
+                      ":d3d12=vkd3d-proton:opengl=none:vulkan=venus-kosmickrisp:d3d8=wined3d", out)
         modes = dll_modes(out[-1])
         for dll in ("d3d9", "d3d10core", "d3d11", "dxgi", "d3d12", "d3d12core"):
             self.assertEqual(modes[dll], "n", dll)

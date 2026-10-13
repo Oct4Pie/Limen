@@ -31,7 +31,7 @@ class GraphicsCatalogueTests(unittest.TestCase):
         self.assertEqual(set(catalogue.host_vulkan_lanes), {"moltenvk", "kosmickrisp"})
         stack = catalogue.backends["dxvk-moltenvk"]
         self.assertEqual(stack.launcher_contract, "proton-graphics-v1")
-        self.assertEqual(stack.requirements.api_families, ("d3d11",))
+        self.assertEqual(stack.requirements.api_families, ("d3d8", "d3d9", "d3d10", "d3d11"))
         self.assertEqual(stack.requirements.minimum_vulkan_api, "1.3")
         self.assertIn("VK_EXT_depth_clip_enable", stack.requirements.vulkan_extensions)
         self.assertEqual(stack.requirements.helper_bitness, ("x86", "x86-64"))

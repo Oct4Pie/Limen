@@ -2284,7 +2284,7 @@ impl AppDelegate {
                 .api_stack_choices(limen_core::GraphicsApiFamily::D3d11)
                 .is_empty(),
         );
-        let group = graphics_form.group(4);
+        let group = graphics_form.group(7);
         let mut api_stacks = Vec::new();
         for (index, api, label, detail) in [
             (
@@ -2305,6 +2305,24 @@ impl AppDelegate {
                 "Direct3D 12",
                 "Used by programs you open next",
             ),
+            (
+                3,
+                limen_core::GraphicsApiFamily::D3d8,
+                "Direct3D 8",
+                "Used by programs you open next",
+            ),
+            (
+                4,
+                limen_core::GraphicsApiFamily::D3d9,
+                "Direct3D 9",
+                "Used by programs you open next",
+            ),
+            (
+                5,
+                limen_core::GraphicsApiFamily::D3d10,
+                "Direct3D 10",
+                "Used by programs you open next",
+            ),
         ] {
             let model = self.ivars().model.borrow();
             let model = model.as_ref().expect("settings model is open");
@@ -2318,7 +2336,7 @@ impl AppDelegate {
         let desktop = self.bind_settings_choice(
             &graphics_form.choice(
                 &group,
-                3,
+                6,
                 "Guest desktop",
                 "Switching desktop resets incompatible API choices to its defaults",
                 &SettingsModel::desktop_labels(),
@@ -2680,6 +2698,24 @@ impl AppDelegate {
         for (api, picker) in &views.api_stacks {
             if *api == limen_core::GraphicsApiFamily::OpenGl {
                 Self::disable_unqualified_items(model, "open-gl", picker);
+            }
+        }
+        for (api, picker) in std::iter::once(&(
+            limen_core::GraphicsApiFamily::D3d11,
+            views.graphics_stack.clone(),
+        ))
+        .chain(views.api_stacks.iter())
+        {
+            picker.setAutoenablesItems(false);
+            picker.setEnabled(true);
+            for (index, stack) in model.api_stack_entries(*api).iter().enumerate() {
+                if let Some(item) =
+                    picker.itemAtIndex(isize::try_from(index + 1).expect("picker index fits"))
+                {
+                    let reason = model.api_stack_rejection(*api, stack);
+                    item.setEnabled(reason.is_none());
+                    item.setToolTip(reason.as_deref().map(NSString::from_str).as_deref());
+                }
             }
         }
     }
