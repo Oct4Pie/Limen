@@ -41,6 +41,20 @@ def dll_modes(overrides: str) -> dict:
 
 
 class ComposedRouteTests(unittest.TestCase):
+    def test_both_software_d3d12_translators_own_their_dxgi(self):
+        for profile, mode in (("wine-vkd3d-lavapipe", "b"), ("vkd3d-proton-lavapipe", "n")):
+            status, out, err = compose(apis="d3d12", d3d11="dxmt", d3d12=profile)
+            self.assertEqual(status, 0, err)
+            self.assertTrue(any(":vulkan=lavapipe:" in line for line in out))
+            modes = dll_modes(out[-1])
+            self.assertEqual((modes["dxgi"], modes["d3d12"]), (mode, mode))
+
+    def test_unshipped_gfxstream_never_runs_as_venus(self):
+        for translator in ("wine-vkd3d", "vkd3d-proton"):
+            status, _, err = compose(apis="d3d12", d3d12=translator+"-gfxstream-kosmickrisp")
+            self.assertEqual(status, 2)
+            self.assertIn("no-Venus-fallback", err)
+
     def test_pinned_vkd3d_route_owns_dxgi_and_host_lane(self):
         status, out, err = compose(apis="d3d12", d3d11="dxmt", d3d12="vkd3d-proton-moltenvk")
         self.assertEqual(status, 0, err)

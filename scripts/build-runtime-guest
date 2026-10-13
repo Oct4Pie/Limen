@@ -703,7 +703,7 @@ write_runtime_manifest() {
         '["wined3d", "native-opengl"]' '["opengl", "software", "diagnostic"]' \
         /usr/lib/aarch64-linux-gnu/dri/swrast_dri.so
     write_backend lavapipe 26.1.2-1~bpo13+1 \
-        '["dxvk", "native-vulkan"]' '["vulkan", "software", "diagnostic"]' \
+        '["dxvk", "wine-vkd3d", "vkd3d-proton", "native-vulkan"]' '["vulkan", "software", "diagnostic"]' \
         /usr/share/vulkan/icd.d/lvp_icd.json \
         /usr/lib/aarch64-linux-gnu/libvulkan_lvp.so
 } >"$manifest_path"

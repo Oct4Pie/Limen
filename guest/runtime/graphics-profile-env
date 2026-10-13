@@ -145,7 +145,7 @@ limen_api_profile() {
 
 limen_profile_device() {
     case "$1" in
-        vulkan-software) echo lavapipe ;;
+        vulkan-software|*-lavapipe) echo lavapipe ;;
         vkd3d-proton) echo "${d3d_lane:-$LIMEN_VULKAN_LANE}" ;;
         *) limen_profile_lane "$1" ;;
     esac
@@ -155,6 +155,11 @@ limen_profile_device() {
 # launch installs every selected translator at once, as Proton does. Each DLL
 # follows its own API's selection; unset D3D8-10 selections follow D3D11.
 limen_compose_profiles() {
+    case "${LIMEN_API_D3D8_PROFILE:-} ${LIMEN_API_D3D9_PROFILE:-} ${LIMEN_API_D3D10_PROFILE:-} ${LIMEN_API_D3D11_PROFILE:-} ${LIMEN_API_D3D12_PROFILE:-} ${LIMEN_API_VULKAN_PROFILE:-} ${LIMEN_API_OPENGL_PROFILE:-}" in
+        *gfxstream*)
+            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:composed:gfxstream-guest-ICD-and-presentation-unavailable:no-Venus-fallback' >&2
+            return 2 ;;
+    esac
     lane_default="dxvk-$LIMEN_VULKAN_LANE"
     d3d11=${LIMEN_API_D3D11_PROFILE:-$lane_default}
     d3d12=${LIMEN_API_D3D12_PROFILE:-vkd3d-proton}
@@ -178,7 +183,13 @@ limen_compose_profiles() {
     case "$apis" in
         *" d3d12 "*) if test "$d3d11_family" != "$d3d12_dxgi"; then
             case "$d3d12_dxgi" in
-                dxvk) adjusted="dxvk-$(limen_profile_lane "$d3d12")"; test "$adjusted" != dxvk- || adjusted=$lane_default ;;
+                dxvk)
+                    if test "$d3d12" = vkd3d-proton-lavapipe; then
+                        adjusted=vulkan-software
+                    else
+                        adjusted="dxvk-$(limen_profile_lane "$d3d12")"
+                        test "$adjusted" != dxvk- || adjusted=$lane_default
+                    fi ;;
                 *) adjusted=wined3d ;;
             esac
             echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=$d3d11->$adjusted:reason=d3d12-program-needs-$d3d12_dxgi-dxgi"
@@ -421,6 +432,15 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
         export VN_LIMEN_HOST_LANE="${LIMEN_GRAPHICS_PROFILE#vkd3d-proton-}"
         export WINEDLLOVERRIDES='d3d11,dxgi,d3d12,d3d12core=n'
+        export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
+        ;;
+    wine-vkd3d-lavapipe|vkd3d-proton-lavapipe)
+        export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+        if test "$LIMEN_GRAPHICS_PROFILE" = vkd3d-proton-lavapipe; then
+            export WINEDLLOVERRIDES='d3d11,dxgi,d3d12,d3d12core=n'
+        else
+            export WINEDLLOVERRIDES='d3d12,d3d12core,dxgi=b'
+        fi
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
     opengl-virgl)

@@ -2154,7 +2154,7 @@ mod tests {
     #[test]
     fn picker_selects_only_catalogue_stacks() {
         let (mut model, _root) = model();
-        assert_eq!(model.graphics_stack_labels().len(), 23);
+        assert_eq!(model.graphics_stack_labels().len(), 29);
         let index = model
             .catalogue
             .stacks

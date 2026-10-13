@@ -448,7 +448,7 @@ mod tests {
     fn parses_the_shared_user_facing_catalogue() {
         let catalogue = GraphicsCatalogue::from_toml(CATALOGUE).unwrap();
         assert_eq!(catalogue.default_stack, "dxvk-moltenvk");
-        assert_eq!(catalogue.stacks.len(), 23);
+        assert_eq!(catalogue.stacks.len(), 29);
         for id in ["dxvk-gfxstream-moltenvk", "dxvk-gfxstream-kosmickrisp"] {
             let stack = catalogue
                 .stacks
