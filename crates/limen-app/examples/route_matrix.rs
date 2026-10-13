@@ -11,7 +11,7 @@ fn main() -> Result<()> {
         "usage: route_matrix CATALOGUE GUEST_CAPABILITIES NEW_RESULTS_ROOT"
     );
     let catalogue = PathBuf::from(&args[0]);
-    let capabilities: RuntimeCapabilities = serde_json::from_slice(&fs::read(&args[1])?)?;
+    let capability_path = PathBuf::from(&args[1]);
     let root = PathBuf::from(&args[2]);
     ensure!(!root.exists(), "inventory root must be new");
     fs::create_dir_all(&root)?;
@@ -21,6 +21,12 @@ fn main() -> Result<()> {
         ("angle", DesktopProfile::VirglAngle),
         ("cgl", DesktopProfile::VirglCgl),
     ] {
+        let report = if capability_path.is_dir() {
+            capability_path.join(format!("{name}.json"))
+        } else {
+            capability_path.clone()
+        };
+        let capabilities: RuntimeCapabilities = serde_json::from_slice(&fs::read(report)?)?;
         let support = root.join(name);
         let mut preferences = AppPreferences::default();
         preferences.graphics.desktop = desktop;
