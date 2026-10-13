@@ -13,6 +13,8 @@ case "$scale" in 1|2) ;; *) scale=1 ;; esac
 # Ctrl, so Cmd-V/Ctrl-V and Ctrl-Shift-V paste the clipboard, Ctrl-Shift-C
 # copies (Ctrl-C stays the interrupt), and a mouse selection is copied to
 # CLIPBOARD so it reaches the Mac.
+# Resources match the application class, which -class sets to
+# LimenTerminal; XTerm* lines would never apply and Ctrl-V typed ^V.
 exec /usr/bin/xterm \
     -class LimenTerminal \
     -name limen-terminal \
@@ -27,8 +29,8 @@ exec /usr/bin/xterm \
     -bd "#2a3340" \
     -bw 0 \
     +sb \
-    -xrm 'XTerm*selectToClipboard: true' \
-    -xrm "XTerm*VT100.translations: #override \
+    -xrm 'LimenTerminal*selectToClipboard: true' \
+    -xrm "LimenTerminal*VT100.translations: #override \
 Ctrl Shift <Key>V: insert-selection(CLIPBOARD)\\n\
 Ctrl Shift <Key>C: copy-selection(CLIPBOARD)\\n\
 Ctrl <Key>V: insert-selection(CLIPBOARD)\\n\
