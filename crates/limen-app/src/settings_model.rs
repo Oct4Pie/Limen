@@ -1517,6 +1517,9 @@ mod tests {
         let mut model = SettingsModel::open(root.path().join("data"), &catalogue).unwrap();
         let capabilities: limen_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
         model.set_capabilities(Some(&capabilities));
+        model.preferences.display.width = 2560;
+        model.preferences.display.height = 1440;
+        model.preferences.display.retina_scale = limen_core::RetinaScale::Retina;
         model.save().unwrap();
         let before = model.preferences.clone();
         assert!(

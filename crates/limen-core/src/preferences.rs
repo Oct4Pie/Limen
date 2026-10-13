@@ -428,13 +428,12 @@ impl Default for DisplayPreferences {
     fn default() -> Self {
         Self {
             fullscreen: false,
-            // The guest desktop now applies one coordinated 2x toolkit/window
-            // scale. Render a real 2560x1440 desktop and present it as a
-            // 1280x720-point Mac window instead of enlarging a 1280x720
-            // framebuffer on a Retina display.
-            width: 2560,
-            height: 1440,
-            retina_scale: RetinaScale::Retina,
+            // A 2560x1440 Retina desktop renders four times the pixels for
+            // the same 1280x720-point window and gives games no advantage.
+            // Retina stays a Settings choice.
+            width: 1280,
+            height: 720,
+            retina_scale: RetinaScale::Standard,
             refresh_hz: 60,
             resize_policy: ResizePolicy::FollowWindow,
             display_id: None,
