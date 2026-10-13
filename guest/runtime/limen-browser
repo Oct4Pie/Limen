@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+# Chromium's unattended flag disables crash uploads without removing local
+# Crashpad dumps. Managed policy separately locks metrics/reporting off.
+export CHROME_HEADLESS=1
+export BREAKPAD_DUMP_LOCATION="${XDG_CACHE_HOME:-$HOME/.cache}/limen/browser-crashes"
+mkdir -p "$BREAKPAD_DUMP_LOCATION"
+case "${XDG_SESSION_TYPE:-x11}" in
+    wayland) ozone=wayland ;;
+    *) ozone=x11 ;;
+esac
+exec /usr/bin/chromium --ozone-platform="$ozone" --disable-background-networking --no-first-run --no-default-browser-check "$@"

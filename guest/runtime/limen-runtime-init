@@ -802,8 +802,8 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
                 export DISPLAY=:99
                 export HOME=/home/limen
                 export USER=limen
-                exec dbus-launch --exit-with-session firefox-esr --no-remote https://example.com
-            ' </dev/null > "$desktop_home/build/limen/firefox.log" 2>&1 &
+                exec dbus-launch --exit-with-session limen-browser https://example.com
+            ' </dev/null > "$desktop_home/build/limen/browser.log" 2>&1 &
             browser_pid=$!
         fi
         # The session lives as long as the unprivileged desktop. An explicit

@@ -1,4 +1,7 @@
 [Default Applications]
+text/html=limen-browser.desktop
+x-scheme-handler/http=limen-browser.desktop
+x-scheme-handler/https=limen-browser.desktop
 application/x-msdownload=limen-exe.desktop
 application/vnd.microsoft.portable-executable=limen-exe.desktop
 application/x-dosexec=limen-exe.desktop
@@ -8,6 +11,9 @@ application/x-msi=limen-exe.desktop
 application/x-ms-installer=limen-exe.desktop
 
 [Added Associations]
+text/html=limen-browser.desktop;
+x-scheme-handler/http=limen-browser.desktop;
+x-scheme-handler/https=limen-browser.desktop;
 application/x-msdownload=limen-exe.desktop;
 application/vnd.microsoft.portable-executable=limen-exe.desktop;
 application/x-dosexec=limen-exe.desktop;

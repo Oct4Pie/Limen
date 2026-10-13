@@ -650,6 +650,9 @@ write_runtime_manifest() {
         /etc/skel/.config/picom/picom.conf \
         /etc/skel/.config/pcmanfm/limen/desktop-items-0.conf \
         /usr/local/bin/limen-steam \
+        /usr/local/bin/limen-browser \
+        /usr/share/applications/limen-browser.desktop \
+        /etc/chromium/policies/managed/limen.json \
         /usr/local/bin/limen-steam-autostart \
         /usr/local/lib/limen/graphics-profile-env \
         /etc/limen/xorg/gpu.conf \
@@ -821,6 +824,9 @@ install -m 0644 "$project_dir/guest/runtime/limen-files.desktop" \
     "$stage/usr/share/applications/limen-files.desktop"
 install -m 0644 "$project_dir/guest/runtime/limen-browser.desktop" \
     "$stage/usr/share/applications/limen-browser.desktop"
+install -m 0755 "$project_dir/guest/runtime/limen-browser" "$stage/usr/local/bin/limen-browser"
+install -d "$stage/etc/chromium/policies/managed"
+install -m 0644 "$project_dir/guest/runtime/chromium-policy.json" "$stage/etc/chromium/policies/managed/limen.json"
 install -m 0644 "$project_dir/guest/runtime/limen-downloads.desktop" \
     "$stage/usr/share/applications/limen-downloads.desktop"
 install -m 0644 "$project_dir/guest/runtime/limen-steam.desktop" \
@@ -1066,6 +1072,9 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/tools/plank-window-position-refresh.patch" \
         "$project_dir/tools/plank-gio-theme-attributes.patch" \
         "$project_dir/guest/runtime/limen-steam" \
+        "$project_dir/guest/runtime/limen-browser" \
+        "$project_dir/guest/runtime/limen-browser.desktop" \
+        "$project_dir/guest/runtime/chromium-policy.json" \
         "$project_dir/guest/runtime/limen-steam-autostart" \
         "$project_dir/guest/runtime/limen-terminal" \
         "$project_dir/guest/runtime/pcmanfm-desktop.conf" \

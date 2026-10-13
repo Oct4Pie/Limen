@@ -80,5 +80,5 @@ if grep -qw limen.launch_steam=1 /proc/cmdline; then
     /usr/local/bin/limen-steam-autostart > "$log_dir/steam-autostart.log" 2>&1 &
 fi
 if grep -qw limen.linux_browser=1 /proc/cmdline; then
-    firefox-esr --no-remote https://example.com > "$log_dir/firefox-autostart.log" 2>&1 &
+    limen-browser https://example.com > "$log_dir/browser-autostart.log" 2>&1 &
 fi

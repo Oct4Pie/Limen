@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     dbus=1.16.2-2 \
     dbus-x11=1.16.2-2 \
     file=1:5.46-5 \
-    firefox-esr=140.16.0esr-1~deb13u1 \
+    chromium=153.0.8010.47-2~deb13u1 \
     gvfs=1.57.2-2+deb13u1 \
     iproute2=6.15.0-1 \
     iputils-ping=3:20240905-3 \
@@ -208,6 +208,7 @@ COPY --from=labwc-build /out/usr/share/doc/labwc/limen-build /usr/share/doc/labw
 FROM user AS dev
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    firefox-esr=140.16.0esr-1~deb13u1 \
     strace=6.13+ds-1 \
     xvfb=2:21.1.16-1.3+deb13u4 \
     && apt-get clean \

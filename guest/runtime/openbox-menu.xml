@@ -8,7 +8,7 @@
     </item>
     <item label="Browser">
       <action name="Execute">
-        <execute>/usr/bin/firefox-esr</execute>
+        <execute>/usr/local/bin/limen-browser</execute>
       </action>
     </item>
     <item label="Files">
