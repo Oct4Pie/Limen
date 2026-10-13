@@ -1,0 +1,81 @@
+from importlib.machinery import SourceFileLoader
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+loader = SourceFileLoader('steam_policy', str(Path(__file__).resolve().parents[2] / 'guest/runtime/limen-steam-policy'))
+policy = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(policy)
+
+
+class SteamPolicyTests(unittest.TestCase):
+    def test_mapping_preserves_unrelated_bytes_and_other_app_metadata(self):
+        text = '// untouched comment\n"InstallConfigStore" { "Software" { "Valve" { "Steam" {\n' \
+            '"AccountSecret" "never logged"\n"CompatToolMapping" { "0" { "name" "other" } ' \
+            '"2938050" { "name" "old" "config" "wined3d" "priority" "1" "extra" "kept" } ' \
+            '"999" { "name" "uninstalled" } }\n"tail" "stay"\n} } } }\n'
+        updated = policy.enforce_text(text, {'2938050', '2249600'})
+        self.assertEqual(updated.split('"CompatToolMapping"')[0], text.split('"CompatToolMapping"')[0])
+        self.assertEqual(updated.split('"tail"')[1], text.split('"tail"')[1])
+        self.assertIn('"extra"\t"kept"', updated)
+        self.assertIn('"name"\t"uninstalled"', updated)
+        self.assertEqual(updated.count(policy.TOOL), 3)
+        self.assertEqual(policy.enforce_text(updated, {'2938050', '2249600'}), updated)
+        policy.parse(updated)
+
+    def test_missing_nested_objects_and_invalid_config(self):
+        for text in ('', '"InstallConfigStore" { "Other" "kept" }'):
+            updated = policy.enforce_text(text, {'123'})
+            policy.parse(updated)
+            self.assertEqual(updated.count(policy.TOOL), 2)
+        for text in ('"a" {', '"a" "x" "A" "y"', '"InstallConfigStore" "scalar"'):
+            with self.assertRaises(ValueError):
+                policy.enforce_text(text, {'123'})
+
+    def test_installed_external_library_and_atomic_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'Steam'
+            external = Path(directory) / 'Library'
+            (root / 'steamapps').mkdir(parents=True)
+            (external / 'steamapps').mkdir(parents=True)
+            (root / 'steamapps/appmanifest_2938050.acf').touch()
+            (external / 'steamapps/appmanifest_2249600.acf').touch()
+            (root / 'steamapps/libraryfolders.vdf').write_text('"libraryfolders" { "1" { "path" "' + str(external) + '" } }')
+            self.assertEqual(policy.installed_ids(root), {'2938050', '2249600'})
+            config = root / 'config/config.vdf'
+            config.parent.mkdir()
+            config.write_text('// retained\n')
+            config.chmod(0o600)
+            with patch.object(policy.subprocess, 'run') as run:
+                run.return_value.returncode = 1
+                policy.enforce(root)
+                updated = config.read_bytes()
+                policy.enforce(root)
+                self.assertEqual(config.read_bytes(), updated)
+                backup, = config.parent.glob('*.bak')
+                self.assertEqual(backup.read_text(), '// retained\n')
+                self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+                run.return_value.returncode = 0
+                policy.enforce(root)
+                self.assertEqual(config.read_bytes(), updated)
+                config.unlink()
+                config.symlink_to(backup)
+                run.return_value.returncode = 1
+                with self.assertRaises(ValueError):
+                    policy.enforce(root)
+
+    def test_environment_wrappers_cannot_select_a_translator(self):
+        environment = dict(PROTON_USE_WINED3D='1', PROTON_DXVK_D3D8='0', WINEDLLOVERRIDES='d3d11=b',
+                           LIMEN_API_D3D11_PROFILE='dxmt', VN_LIMEN_HOST_LANE='moltenvk',
+                           LD_PRELOAD='bad.so', DXVK_CONFIG_FILE='/bad.conf',
+                           PROTON_LOG='1', DXVK_HUD='fps', PROTON_NO_FSYNC='1',
+                           STEAM_COMPAT_CONFIG='wined3d,nod3d11,nofsync')
+        result = policy.sanitize(environment)
+        self.assertEqual(result, dict(PROTON_LOG='1', DXVK_HUD='fps', PROTON_NO_FSYNC='1', STEAM_COMPAT_CONFIG='nofsync'))
+
+
+if __name__ == '__main__':
+    unittest.main()

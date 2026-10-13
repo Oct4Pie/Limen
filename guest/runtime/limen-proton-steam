@@ -24,6 +24,13 @@ proton.g_proton.cleanup_legacy_dist()
 proton.g_proton.do_steampipe_fixups()
 proton.g_compatdata = proton.CompatData(os.environ["STEAM_COMPAT_DATA_PATH"])
 proton.g_session = proton.Session()
+# Valve's hardcoded per-title compatibility flags must not silently select a
+# different translator. init_session reads the route's explicit env next.
+for option in ("wined3d", "wined3d11", "dxvkd3d8", "nod3d10", "nod3d11"):
+    config = getattr(proton.g_session, "compat_config", set())
+    if option in config:
+        print(f"LIMEN_GRAPHICS_ROUTE_OVERRIDDEN:variable=SteamCompatConfig.{option}:action=stripped", flush=True)
+        config.discard(option)
 proton.g_session.init_wine()
 if proton.g_proton.missing_default_prefix():
     proton.g_proton.make_default_prefix()

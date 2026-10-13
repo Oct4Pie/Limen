@@ -85,7 +85,9 @@ if test -r "$live_routes"; then
         done
         test "$api" != d3d11 || boot=${boot:-${LIMEN_GAME_GRAPHICS_PROFILE:-}}
         eval "current=\${$key:-}"
-        test "$current" = "$boot" || continue
+        if test -z "$steam_verb"; then
+            test "$current" = "$boot" || continue
+        fi
         if test -n "$value"; then
             export "$key=$value"
         else

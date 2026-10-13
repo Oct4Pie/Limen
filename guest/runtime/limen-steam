@@ -159,6 +159,7 @@ if test -e "$sdk_link" || test -L "$sdk_link"; then
 else
     ln -s "$steam_root/linuxarm64" "$sdk_link"
 fi
+python3 -I /usr/local/bin/limen-steam-policy configure "$steam_root"
 flock -u 9
 exec 9>&-
 export STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam_root"

@@ -32,6 +32,7 @@ ASSETS = {
     "limen-terminal": "/usr/local/bin/limen-terminal",
     "limen-wallpaper.png": "/usr/share/backgrounds/limen/limen-wallpaper.png",
     "limen-steam": "/usr/local/bin/limen-steam",
+    "limen-steam-policy": "/usr/local/bin/limen-steam-policy",
     "limen-open-exe": "/usr/local/bin/limen-open-exe",
     "tint2rc": "/etc/xdg/tint2/limen.tint2rc",
     "asound.conf": "/etc/asound.conf",

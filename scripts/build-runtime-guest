@@ -627,6 +627,7 @@ write_runtime_manifest() {
         'https://github.com/example/limen' "$project_revision" \
         /usr/local/bin/proton-run \
         /usr/local/bin/limen-proton-steam \
+        /usr/local/bin/limen-steam-policy \
         /usr/local/bin/limen-steam-prefix \
         /opt/limen/steam-compat/proton \
         /opt/limen/steam-compat/toolmanifest.vdf \
@@ -754,6 +755,7 @@ install -m 0644 "$project_dir/guest/runtime/picom.conf" \
 install -m 0755 "$project_dir/guest/runtime/proton-run" \
     "$stage/usr/local/bin/proton-run"
 install -m 0755 "$project_dir/guest/runtime/limen-proton-steam" "$stage/usr/local/bin/limen-proton-steam"
+install -m 0755 "$project_dir/guest/runtime/limen-steam-policy" "$stage/usr/local/bin/limen-steam-policy"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-prefix" "$stage/usr/local/bin/limen-steam-prefix"
 install -d "$stage/opt/limen/steam-compat"
 install -m 0755 "$project_dir/guest/runtime/steam-compat/proton" "$stage/opt/limen/steam-compat/proton"
@@ -1022,6 +1024,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/graphics-profile-env" \
         "$project_dir/guest/runtime/proton-run" \
         "$project_dir/guest/runtime/limen-proton-steam" \
+        "$project_dir/guest/runtime/limen-steam-policy" \
         "$project_dir/guest/runtime/limen-steam-prefix" \
         "$project_dir/guest/runtime/steam-compat/proton" \
         "$project_dir/guest/runtime/steam-compat/toolmanifest.vdf" \

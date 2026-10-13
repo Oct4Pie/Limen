@@ -1,0 +1,232 @@
+#!/usr/bin/python3
+"""Limen-owned Steam mapping and launch policy; never read or log credentials.
+
+Config changes preserve all bytes outside CompatToolMapping. Malformed VDF,
+symlinked configuration, or a running client prevents an offline edit.
+"""
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+TOOL = "limen-proton-11.0-2c"
+PATH = ("InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping")
+TOKEN = re.compile(r'\s+|//[^\n]*|"(?:\\.|[^"\\])*"|[{}]|[^\s{}"]+')
+
+
+def parse(text):
+    """Return VDF pairs with source spans, rejecting ambiguous duplicate keys."""
+    tokens = []
+    pos = 0
+    while pos < len(text):
+        match = TOKEN.match(text, pos)
+        if not match:
+            raise ValueError("malformed VDF token")
+        raw = match[0]
+        if not raw.isspace() and not raw.startswith('//'):
+            value = re.sub(r'\\(["\\])', r'\1', raw[1:-1]) if raw.startswith('"') else raw
+            tokens.append((value, pos, match.end()))
+        pos = match.end()
+    index = 0
+
+    def pairs(nested=False):
+        nonlocal index
+        result = []
+        seen = set()
+        while index < len(tokens) and tokens[index][0] != '}':
+            key, start, _ = tokens[index]
+            index += 1
+            if key in ('{', '}') or key.lower() in seen or index == len(tokens):
+                raise ValueError("ambiguous VDF keys")
+            seen.add(key.lower())
+            value, _, end = tokens[index]
+            index += 1
+            if value == '{':
+                value = pairs(True)
+                end = tokens[index - 1][2]
+            elif value == '}':
+                raise ValueError("missing VDF value")
+            result.append((key, value, start, end))
+        if nested:
+            if index == len(tokens):
+                raise ValueError("unclosed VDF object")
+            index += 1
+        return result
+
+    result = pairs()
+    if index != len(tokens):
+        raise ValueError("unmatched VDF object")
+    return result
+
+
+def find(pairs, key):
+    return next((pair for pair in pairs if pair[0].lower() == key.lower()), None)
+
+
+def quoted(value):
+    return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def render(pairs):
+    return '\n'.join(quoted(k) + ('\n{\n' + render(v) + '\n}' if isinstance(v, list)
+                                  else '\t' + quoted(v)) for k, v, *_ in pairs)
+
+
+def enforce_text(text, appids):
+    tree = parse(text)
+    current = tree
+    for depth, key in enumerate(PATH):
+        pair = find(current, key)
+        if pair is None:
+            mapping = [(appid, [("name", TOOL), ("config", ""), ("priority", "250")])
+                       for appid in sorted(set(appids) | {'0'}, key=int)]
+            addition = mapping
+            for ancestor in reversed(PATH[depth:]):
+                addition = [(ancestor, addition)]
+            # Insert before the enclosing object's closing brace, or at EOF.
+            insertion = len(text) if depth == 0 else parent[3] - 1
+            return text[:insertion] + '\n' + render(addition) + '\n' + text[insertion:]
+        if not isinstance(pair[1], list):
+            raise ValueError("Steam mapping ancestor is not an object")
+        parent = pair
+        current = pair[1]
+    desired = set(appids) | {'0'}
+    mapping = []
+    for key, value, *_ in current:
+        if key in desired:
+            desired.remove(key)
+            # Preserve unknown per-tool metadata, replacing policy fields only.
+            if not isinstance(value, list):
+                raise ValueError("Steam app mapping is not an object")
+            value = [(k, v) for k, v, *_ in value if k.lower() not in ('name', 'config', 'priority')]
+            value += [("name", TOOL), ("config", ""), ("priority", "250")]
+        mapping.append((key, value))
+    mapping += [(key, [("name", TOOL), ("config", ""), ("priority", "250")])
+                for key in sorted(desired, key=int)]
+    replacement = render([(PATH[-1], mapping)])
+    return text[:parent[2]] + replacement + text[parent[3]:]
+
+
+def installed_ids(root):
+    libraries = {root / 'steamapps'}
+    folders = root / 'steamapps/libraryfolders.vdf'
+    if folders.is_file():
+        data = parse(folders.read_text())
+        entry = find(data, 'libraryfolders')
+        if entry and isinstance(entry[1], list):
+            for _, library, *_ in entry[1]:
+                path = find(library, 'path') if isinstance(library, list) else None
+                if path and isinstance(path[1], str):
+                    libraries.add(Path(path[1]) / 'steamapps')
+    ids = set()
+    for library in libraries:
+        for manifest in library.glob('appmanifest_*.acf'):
+            match = re.fullmatch(r'appmanifest_([1-9][0-9]*)\.acf', manifest.name)
+            if match:
+                ids.add(match[1])
+    return ids
+
+
+def enforce(root):
+    if subprocess.run(['pidof', 'steam'], stdout=subprocess.DEVNULL).returncode == 0:
+        print('LIMEN_STEAM_POLICY:running-client-config-unchanged', flush=True)
+        return
+    config = root / 'config/config.vdf'
+    config.parent.mkdir(parents=True, exist_ok=True)
+    before = config.lstat() if config.exists() or config.is_symlink() else None
+    if before and not stat.S_ISREG(before.st_mode):
+        raise ValueError("Steam config is not a regular file")
+    original = config.read_bytes() if before else b''
+    updated = enforce_text(original.decode('utf-8'), installed_ids(root)).encode('utf-8')
+    if updated != original:
+        if before:
+            backup = config.with_name('config.vdf.limen-' + hashlib.sha256(original).hexdigest() + '.bak')
+            try:
+                with backup.open('xb') as file:
+                    file.write(original)
+                    file.flush()
+                    os.fsync(file.fileno())
+                backup.chmod(stat.S_IMODE(before.st_mode))
+            except FileExistsError:
+                if backup.is_symlink() or backup.read_bytes() != original:
+                    raise ValueError("Steam policy backup mismatch")
+        fd, temporary = tempfile.mkstemp(prefix='.limen-config-', dir=config.parent)
+        try:
+            with os.fdopen(fd, 'wb') as file:
+                file.write(updated)
+                file.flush()
+                os.fsync(file.fileno())
+            os.chmod(temporary, stat.S_IMODE(before.st_mode) if before else 0o600)
+            now = config.lstat() if config.exists() or config.is_symlink() else None
+            if before != now or subprocess.run(['pidof', 'steam'], stdout=subprocess.DEVNULL).returncode == 0:
+                raise ValueError("Steam started or changed config during policy update")
+            os.replace(temporary, config)
+            directory = os.open(config.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    print(f'LIMEN_STEAM_POLICY:tool={TOOL}:installed={len(installed_ids(root))}', flush=True)
+
+
+def sanitize(environment):
+    """Remove translator/loader switches; report names, never arbitrary values."""
+    exact = {'WINEDLLOVERRIDES', 'WINEDLLPATH', 'WINE', 'WINESERVER', 'WINELOADER',
+             'PROTON_USE_WINED3D', 'PROTON_USE_WINED3D11', 'PROTON_NO_D3D10',
+             'PROTON_NO_D3D11', 'PROTON_USE_ARM64', 'PROTON_USE_WOW64',
+             'VK_DRIVER_FILES', 'VK_ICD_FILENAMES', 'VK_LAYER_PATH', 'VK_INSTANCE_LAYERS',
+             'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LIBGL_DRIVERS_PATH', 'GALLIUM_DRIVER',
+             'MESA_LOADER_DRIVER_OVERRIDE', 'LIBGL_ALWAYS_SOFTWARE',
+             'LIMEN_GAME_API', 'LIMEN_PROCESS_APIS', 'LIMEN_GRAPHICS_PROFILE',
+             'LIMEN_DESKTOP_PROFILE', 'LIMEN_GAME_GRAPHICS_PROFILE'}
+    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_')
+    harmless = {'DXVK_HUD', 'DXVK_LOG_LEVEL', 'DXVK_LOG_PATH', 'VKD3D_DEBUG', 'VKD3D_SHADER_DEBUG'}
+    removed = []
+    for key in list(environment):
+        if key not in harmless and (key in exact or key.startswith(prefixes)):
+            del environment[key]
+            removed.append(key)
+    for key in sorted(removed):
+        print(f'LIMEN_GRAPHICS_ROUTE_OVERRIDDEN:variable={key}:action=stripped', file=sys.stderr, flush=True)
+    # Steam's own title defaults can also request WineD3D. Limen routes win.
+    config = environment.get('STEAM_COMPAT_CONFIG', '').split(',')
+    environment['STEAM_COMPAT_CONFIG'] = ','.join(value for value in config
+        if value not in ('wined3d', 'wined3d11', 'dxvkd3d8', 'nod3d10', 'nod3d11'))
+    return environment
+
+
+def main():
+    if sys.argv[1] == 'configure':
+        enforce(Path(sys.argv[2]))
+    elif sys.argv[1] == 'run':
+        environment = sanitize(dict(os.environ))
+        environment['PATH'] = '/usr/local/bin:/usr/bin:/bin'
+        # Recover boot policy from a trusted source, then proton-run applies
+        # live host Settings unconditionally for Steam launches.
+        cmdline = Path('/proc/cmdline').read_text().split()
+        for word in cmdline:
+            if word.startswith('limen.api_profile_'):
+                key, _, value = word.partition('=')
+                environment['LIMEN_API_' + key.removeprefix('limen.api_profile_').upper() + '_PROFILE'] = value
+            elif word.startswith('limen.desktop_profile='):
+                environment['LIMEN_DESKTOP_PROFILE'] = word.partition('=')[2]
+            elif word.startswith('limen.graphics_profile='):
+                environment['LIMEN_GAME_GRAPHICS_PROFILE'] = word.partition('=')[2]
+        os.execve('/usr/local/bin/proton-run', ['proton-run', '--steam', *sys.argv[2:]], environment)
+    else:
+        raise ValueError('unknown Steam policy operation')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError) as error:
+        print(f'LIMEN_STEAM_POLICY_REJECTED:{error}', file=sys.stderr)
+        raise SystemExit(1)
