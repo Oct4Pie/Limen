@@ -82,7 +82,7 @@ impl HomeState {
             notice,
             check_disk: quarantined,
             recover: quarantined && !recovery_active,
-            open_settings: settings_failed,
+            open_settings: settings_failed && !quarantined,
             force_stop: owns_process && force_stop,
             can_start: stopped
                 && !recovery_active
@@ -125,6 +125,19 @@ mod tests {
         }
         home.user_acted();
         assert!(status(&home, &disk).check_disk);
+        let failed = home.status(
+            &disk,
+            &VmLifecycleState::Failed {
+                stage: FailureStage::Settings,
+                message: "settings rejected".into(),
+            },
+            false,
+            false,
+            false,
+            false,
+            "settings rejected",
+        );
+        assert!(failed.check_disk && failed.recover && !failed.open_settings);
     }
 
     #[test]
