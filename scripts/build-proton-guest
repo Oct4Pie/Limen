@@ -62,6 +62,8 @@ dxvk_query_patch="$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipel
 dxvk_query_patch_sha256=$(shasum -a 256 "$dxvk_query_patch" | awk '{print $1}')
 wine_msi_patch="$project_dir/patches/proton/0006-wine-msi-amd64-custom-action-host.patch"
 wine_msi_patch_sha256=$(shasum -a 256 "$wine_msi_patch" | awk '{print $1}')
+wine_system_info_patch="$project_dir/patches/proton/0007-upstream-wine-arm64-native-system-info.patch"
+wine_system_info_patch_sha256=$(shasum -a 256 "$wine_system_info_patch" | awk '{print $1}')
 
 for command in curl docker git gmake patch rsync file shasum tar; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -133,6 +135,9 @@ fi
 if git -C "$source_dir/wine" apply --reverse --check "$wine_msi_patch" 2>/dev/null; then
     git -C "$source_dir/wine" apply --reverse "$wine_msi_patch"
 fi
+if git -C "$source_dir/wine" apply --reverse --check "$wine_system_info_patch" 2>/dev/null; then
+    git -C "$source_dir/wine" apply --reverse "$wine_system_info_patch"
+fi
 # Proton's ARM64 makefile embeds FEX's `git describe` output. A shallow FEX
 # checkout has the right source commit but not the tag objects required to
 # produce that version string. Fetch only FEX's history/tags and explicitly
@@ -196,6 +201,7 @@ runtime_lock_matches() {
         grep -Fqx "dxvk_shared_clear_upstream=$dxvk_clear_upstream" "$lock" &&
         grep -Fqx "wine_core_gamma_vao_patch_sha256=$wine_vao_patch_sha256" "$lock" &&
         grep -Fqx "wine_msi_amd64_host_patch_sha256=$wine_msi_patch_sha256" "$lock" &&
+        grep -Fqx "wine_arm64_system_info_patch_sha256=$wine_system_info_patch_sha256" "$lock" &&
         grep -Fqx "dxvk_query_feature_patch_sha256=$dxvk_query_patch_sha256" "$lock" &&
         grep -Fqx 'dxvk_shared_clear_abis=arm64ec,i386' "$lock"
 }
@@ -220,7 +226,11 @@ fex_cache_patch_applied=0
 fex_recovery_patch_applied=0
 wine_vao_patch_applied=0
 wine_msi_patch_applied=0
+wine_system_info_patch_applied=0
 cleanup() {
+    if test "$wine_system_info_patch_applied" = 1; then
+        git -C "$source_dir/wine" apply --reverse "$wine_system_info_patch" || true
+    fi
     if test "$wine_msi_patch_applied" = 1; then
         git -C "$source_dir/wine" apply --reverse "$wine_msi_patch" || true
     fi
@@ -258,6 +268,9 @@ if test "$fex_only" = 0; then
     git -C "$source_dir/wine" apply --check "$wine_msi_patch"
     git -C "$source_dir/wine" apply "$wine_msi_patch"
     wine_msi_patch_applied=1
+    git -C "$source_dir/wine" apply --check "$wine_system_info_patch"
+    git -C "$source_dir/wine" apply "$wine_system_info_patch"
+    wine_system_info_patch_applied=1
 fi
 {
     printf 'project_dir=%s\n' "$project_dir"
@@ -365,6 +378,10 @@ if test "$fex_only" = 1; then
     }
     grep -Fqx "wine_msi_amd64_host_patch_sha256=$wine_msi_patch_sha256" "$output_dir/build.lock" || {
         printf '%s\n' 'FEX-only refresh requires Wine MSI patch from a full Proton build first' >&2
+        exit 1
+    }
+    grep -Fqx "wine_arm64_system_info_patch_sha256=$wine_system_info_patch_sha256" "$output_dir/build.lock" || {
+        printf '%s\n' 'FEX-only refresh requires the upstream system-info fix from a full Proton build first' >&2
         exit 1
     }
     grep -Fqx "proton_revision=$revision" "$output_dir/build.lock" || {
@@ -586,6 +603,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'dxvk_shared_clear_upstream=%s\n' "$dxvk_clear_upstream"
     printf 'wine_core_gamma_vao_patch_sha256=%s\n' "$wine_vao_patch_sha256"
     printf 'wine_msi_amd64_host_patch_sha256=%s\n' "$wine_msi_patch_sha256"
+    printf 'wine_arm64_system_info_patch_sha256=%s\n' "$wine_system_info_patch_sha256"
     printf 'dxvk_query_feature_patch_sha256=%s\n' "$dxvk_query_patch_sha256"
     printf 'dxvk_shared_clear_abis=arm64ec,i386\n'
     printf 'wine=%s\n' "$wine_description"
