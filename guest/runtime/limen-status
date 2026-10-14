@@ -41,7 +41,9 @@ def volume() -> None:
     if state.returncode != 0 and Path("/dev/snd/pcmC0D0p").exists():
         # ALSA creates a softvol control when its PCM opens for the first time.
         # A short silent period makes the control available before any game runs.
-        marker = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "limen/audio-control-init"
+        # The control belongs to this kernel/card lifetime, not the saved
+        # machine. A persistent success marker skips initialization on reboot.
+        marker = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "limen/audio-control-init"
         if not marker.exists():
             marker.parent.mkdir(parents=True, exist_ok=True)
             attempt = run("/usr/bin/aplay", "-q", "-D", "default", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2", "-d", "1", "/dev/zero")
