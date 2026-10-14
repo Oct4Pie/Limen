@@ -363,6 +363,10 @@ if test "$fex_only" = 1; then
         printf '%s\n' 'FEX-only refresh requires an existing pinned Proton runtime' >&2
         exit 1
     }
+    grep -Fqx "wine_msi_amd64_host_patch_sha256=$wine_msi_patch_sha256" "$output_dir/build.lock" || {
+        printf '%s\n' 'FEX-only refresh requires Wine MSI patch from a full Proton build first' >&2
+        exit 1
+    }
     grep -Fqx "proton_revision=$revision" "$output_dir/build.lock" || {
         printf '%s\n' 'existing Proton runtime revision does not match the FEX build' >&2
         exit 1
