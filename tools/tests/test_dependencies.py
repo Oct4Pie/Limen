@@ -39,6 +39,16 @@ def pe(dlls, machine=0x8664, delay=False):
 
 
 class DependenciesTests(unittest.TestCase):
+    def test_known_native_failures_are_explained_but_never_offered_as_installable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'dependency-table.json').write_text(json.dumps({'steam': {}, 'direct': {}, 'prerequisites': {}}))
+            globals_ = deps['selection'].__globals__
+            with patch.dict(globals_, PAYLOAD=root, scan=lambda *args: ({'dotnet48': 'CLR failure', 'physx': 'missing DLL', 'vcrun2022': 'missing CRT'}, [], []), installed=lambda *args: set()):
+                plan = deps['selection'](root / 'prefix', root / 'game.exe')
+            self.assertEqual(set(plan['proposals']), {'vcrun2022'})
+            self.assertIn('1603', plan['unavailable']['dotnet48'])
+            self.assertIn('exits 4', plan['unavailable']['physx'])
     def test_mac_reset_is_bound_to_observed_prefix_and_keeps_saves(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

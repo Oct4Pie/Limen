@@ -2911,8 +2911,16 @@ impl AppDelegate {
             Self::add_label(&content, mtm, "Windows components for the selected Library title", 400.0);
             let summary = Self::add_multiline_label(&content, mtm, "", 256.0, 128.0);
             let picker = self.add_empty_picker(&content, mtm, "Add component", 218.0, sel!(selectDependency:));
-            for component in limen_app::dependency_model::COMPONENTS {
+            picker.setAutoenablesItems(false);
+            for (index, component) in limen_app::dependency_model::COMPONENTS.iter().enumerate() {
                 picker.addItemWithTitle(&NSString::from_str(component));
+                if let Some(reason) = limen_app::dependency_model::component_blocker(component) {
+                    let item = picker.itemAtIndex(isize::try_from(index).expect("component index fits"))
+                        .expect("component item was just added");
+                    item.setTitle(&NSString::from_str(&format!("{component} — unavailable")));
+                    item.setEnabled(false);
+                    item.setToolTip(Some(&NSString::from_str(reason)));
+                }
             }
             picker.setEnabled(true);
             Self::add_button(self, &content, mtm, "Install at Next Game Launch", 176.0, sel!(installComponent:));

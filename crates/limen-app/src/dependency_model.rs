@@ -9,6 +9,23 @@ use std::path::{Path, PathBuf};
 
 pub const COMPONENTS: &[&str] = &["vcrun2022", "d3dx9", "dotnet48", "xna40", "physx"];
 
+/// Confirmed installer blockers in the pinned native ARM64 Runtime 5.
+#[must_use]
+pub fn component_blocker(verb: &str) -> Option<&'static str> {
+    match verb {
+        "dotnet48" => Some(
+            "Unavailable: native .NET prerequisite MSI loads an AMD64 custom action in the ARM64 host (193, then 1603)",
+        ),
+        "xna40" => Some(
+            "Unavailable: XNA requires Microsoft's .NET 4, whose native ARM64 prerequisite installation fails (1603)",
+        ),
+        "physx" => Some(
+            "Unavailable: the pinned PhysX bootstrap exits 4 and Winetricks exits 1 on this native runtime",
+        ),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DependencyReport {
@@ -97,6 +114,9 @@ impl DependencyModel {
         );
         if let Some(verb) = verb {
             ensure!(COMPONENTS.contains(&verb), "unsupported component");
+            if let Some(reason) = component_blocker(verb) {
+                anyhow::bail!("{reason}");
+            }
         }
         let directory = self.root.join("requests");
         std::fs::create_dir_all(&directory)?;
@@ -192,8 +212,15 @@ mod tests {
                 .is_err()
         );
         model.cancel("steam-123").unwrap();
+        for verb in ["dotnet48", "xna40", "physx"] {
+            let error = model
+                .queue("steam-123", Some(verb), &"a".repeat(64))
+                .unwrap_err();
+            assert!(error.to_string().contains("Unavailable:"));
+            assert!(!model.root.join("requests/123.json").exists());
+        }
         model
-            .queue("steam-123", Some("physx"), &"a".repeat(64))
+            .queue("steam-123", Some("vcrun2022"), &"a".repeat(64))
             .unwrap();
         assert!(model.report("steam-../123").is_err());
     }

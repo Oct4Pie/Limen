@@ -19,6 +19,11 @@ import sys
 import time
 
 HELPERS = Path(__file__).resolve().parent
+NATIVE_BLOCKERS = {
+    'dotnet48': 'Native .NET prerequisite MSI loads an AMD64 custom action in the ARM64 host (193, then 1603).',
+    'xna40': 'XNA requires Microsoft .NET 4, whose native ARM64 prerequisite installation fails (1603).',
+    'physx': 'The pinned PhysX bootstrap exits 4 and Winetricks exits 1 on this native runtime.',
+}
 PAYLOAD = Path('/opt/limen/dependencies')
 PROTON = Path('/opt/limen/proton')
 CACHE = Path('/mnt/mac/Shared/LimenDependencies')
@@ -191,6 +196,10 @@ def request_action(prefix, appid):
     record(prefix, 'mac-request', action=data['action'], verbs=data['verbs'])
     try:
         if data['action'] == 'install':
+            blocked = [verb for verb in data['verbs'] if verb in NATIVE_BLOCKERS]
+            if blocked:
+                raise ValueError('Unavailable on this native runtime: ' +
+                                 '; '.join(verb + ': ' + NATIVE_BLOCKERS[verb] for verb in blocked))
             # The Mac queued a request; this offer still shows the complete
             # pinned prerequisite plan before any installation happens.
             accepted = install(prefix, data['verbs'])
@@ -256,7 +265,8 @@ def selection(prefix, program, log=None, appid=None):
     proposals = combine(proposals)
     done = installed(prefix)
     return {'prefix': str(prefix), 'program': str(program), 'appid': appid,
-            'proposals': {verb: reason for verb, reason in sorted(proposals.items()) if verb not in done},
+            'proposals': {verb: reason for verb, reason in sorted(proposals.items()) if verb not in done and verb not in NATIVE_BLOCKERS},
+            'unavailable': {verb: NATIVE_BLOCKERS[verb] for verb in sorted(proposals) if verb not in done and verb in NATIVE_BLOCKERS},
             'installed': sorted(done), 'missing': missing, 'scan_errors': errors,
             'unmapped': unknown, 'recipe_skipped': entry.get('skipped', []),
             'may_also_run': details(proposals, table)}
@@ -272,7 +282,7 @@ def record(prefix, event, **fields):
         output.write(line + '\n')
 
 
-def confirm(message):
+def confirm(message, notice_only=False):
     # GTK is already shipped. Headless launches never consent on behalf of a
     # user. The CLI has explicit --yes for unattended disposable-prefix checks.
     if os.environ.get('LIMEN_DEPS_INTERACTIVE', '1') == '0' or (not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY')):
@@ -284,9 +294,10 @@ def confirm(message):
         if not Gtk.init_check()[0]:
             return False
         dialog = Gtk.MessageDialog(text='Limen — Windows dependencies',
-                                   secondary_text=message, message_type=Gtk.MessageType.QUESTION)
+                                   secondary_text=message, message_type=Gtk.MessageType.INFO if notice_only else Gtk.MessageType.QUESTION)
         dialog.add_button('Continue without installing', Gtk.ResponseType.CANCEL)
-        dialog.add_button('Install', Gtk.ResponseType.OK)
+        if not notice_only:
+            dialog.add_button('Install', Gtk.ResponseType.OK)
         answer = dialog.run() == Gtk.ResponseType.OK
         dialog.destroy()
         return answer
@@ -370,11 +381,16 @@ def offer(prefix, program, log=None, appid=None):
     plan = selection(prefix, program, log, appid)
     record(prefix, 'selection', **{key: value for key, value in plan.items() if key != 'prefix'})
     if not plan['proposals']:
+        if plan['unavailable']:
+            confirm('Unavailable on this runtime; no installer will run:\n' +
+                    '\n'.join(verb + ': ' + reason for verb, reason in plan['unavailable'].items()), notice_only=True)
         return False
     message = '\n'.join(verb + ': ' + reason for verb, reason in plan['proposals'].items())
     message += '\n\nPrefix: ' + str(prefix) + '\nInstall and ' + ('relaunch once?' if log else 'continue launch?')
     message += '\nInstallers change this prefix; .NET can replace Wine-Mono. Keep a backup. No individual uninstall.'
     message += '\nMay also run prerequisites/settings: ' + json.dumps(plan['may_also_run'])
+    if plan['unavailable']:
+        message += '\nUnavailable; not installed: ' + json.dumps(plan['unavailable'])
     if not confirm(message):
         record(prefix, 'declined', proposals=plan['proposals'])
         return False
