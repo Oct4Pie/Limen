@@ -60,6 +60,8 @@ wine_vao_patch="$project_dir/patches/proton/0004-wine-core-gamma-blit-vao.patch"
 wine_vao_patch_sha256=$(shasum -a 256 "$wine_vao_patch" | awk '{print $1}')
 dxvk_query_patch="$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch"
 dxvk_query_patch_sha256=$(shasum -a 256 "$dxvk_query_patch" | awk '{print $1}')
+wine_msi_patch="$project_dir/patches/proton/0006-wine-msi-amd64-custom-action-host.patch"
+wine_msi_patch_sha256=$(shasum -a 256 "$wine_msi_patch" | awk '{print $1}')
 
 for command in curl docker git gmake patch rsync file shasum tar; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -128,6 +130,9 @@ fi
 if git -C "$source_dir/wine" apply --reverse --check "$wine_vao_patch" 2>/dev/null; then
     git -C "$source_dir/wine" apply --reverse "$wine_vao_patch"
 fi
+if git -C "$source_dir/wine" apply --reverse --check "$wine_msi_patch" 2>/dev/null; then
+    git -C "$source_dir/wine" apply --reverse "$wine_msi_patch"
+fi
 # Proton's ARM64 makefile embeds FEX's `git describe` output. A shallow FEX
 # checkout has the right source commit but not the tag objects required to
 # produce that version string. Fetch only FEX's history/tags and explicitly
@@ -190,6 +195,7 @@ runtime_lock_matches() {
         grep -Fqx "dxvk_shared_clear_patch_sha256=$dxvk_clear_patch_sha256" "$lock" &&
         grep -Fqx "dxvk_shared_clear_upstream=$dxvk_clear_upstream" "$lock" &&
         grep -Fqx "wine_core_gamma_vao_patch_sha256=$wine_vao_patch_sha256" "$lock" &&
+        grep -Fqx "wine_msi_amd64_host_patch_sha256=$wine_msi_patch_sha256" "$lock" &&
         grep -Fqx "dxvk_query_feature_patch_sha256=$dxvk_query_patch_sha256" "$lock" &&
         grep -Fqx 'dxvk_shared_clear_abis=arm64ec,i386' "$lock"
 }
@@ -213,7 +219,11 @@ fex_tso_patch_applied=0
 fex_cache_patch_applied=0
 fex_recovery_patch_applied=0
 wine_vao_patch_applied=0
+wine_msi_patch_applied=0
 cleanup() {
+    if test "$wine_msi_patch_applied" = 1; then
+        git -C "$source_dir/wine" apply --reverse "$wine_msi_patch" || true
+    fi
     if test "$fex_recovery_patch_applied" = 1; then
         git -C "$source_dir/FEX" apply --reverse "$fex_recovery_patch" || true
     fi
@@ -245,6 +255,9 @@ if test "$fex_only" = 0; then
     git -C "$source_dir/wine" apply --check "$wine_vao_patch"
     git -C "$source_dir/wine" apply "$wine_vao_patch"
     wine_vao_patch_applied=1
+    git -C "$source_dir/wine" apply --check "$wine_msi_patch"
+    git -C "$source_dir/wine" apply "$wine_msi_patch"
+    wine_msi_patch_applied=1
 fi
 {
     printf 'project_dir=%s\n' "$project_dir"
@@ -568,6 +581,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'dxvk_shared_clear_patch_sha256=%s\n' "$dxvk_clear_patch_sha256"
     printf 'dxvk_shared_clear_upstream=%s\n' "$dxvk_clear_upstream"
     printf 'wine_core_gamma_vao_patch_sha256=%s\n' "$wine_vao_patch_sha256"
+    printf 'wine_msi_amd64_host_patch_sha256=%s\n' "$wine_msi_patch_sha256"
     printf 'dxvk_query_feature_patch_sha256=%s\n' "$dxvk_query_patch_sha256"
     printf 'dxvk_shared_clear_abis=arm64ec,i386\n'
     printf 'wine=%s\n' "$wine_description"
