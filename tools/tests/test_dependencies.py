@@ -39,6 +39,50 @@ def pe(dlls, machine=0x8664, delay=False):
 
 
 class DependenciesTests(unittest.TestCase):
+    def test_native_dotnet_unlinks_only_framework_links_to_shared_proton(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            prefix, proton = root / 'prefix', root / 'proton'
+            mono = proton / 'files/share/wine/mono'
+            mono.mkdir(parents=True)
+            target = mono / 'diasymreader.dll'
+            target.write_bytes(b'read-only shared Mono')
+            target.chmod(0o444)
+            framework = prefix / 'pfx/drive_c/windows/Microsoft.NET/Framework64/v4.0.30319'
+            framework.mkdir(parents=True)
+            link = framework / 'diasymreader.dll'
+            link.symlink_to(target)
+            native = framework / 'clr.dll'
+            native.write_bytes(b'native Microsoft CLR')
+            other = root / 'other.dll'
+            other.write_bytes(b'other state')
+            (framework / 'other.dll').symlink_to(other)
+            (framework / 'mono-directory').symlink_to(mono, target_is_directory=True)
+            builtin = proton / 'files/lib/wine/aarch64-windows/diasymreader.dll'
+            builtin.parent.mkdir(parents=True)
+            builtin.write_bytes(b'shared Wine builtin')
+            (framework / 'builtin.dll').symlink_to(builtin)
+            removed = deps['detach_shared_dotnet'](prefix, proton)
+            self.assertEqual(len(removed), 3)
+            self.assertFalse(link.is_symlink())
+            self.assertEqual(target.read_bytes(), b'read-only shared Mono')
+            self.assertEqual(native.read_bytes(), b'native Microsoft CLR')
+            self.assertTrue((framework / 'other.dll').is_symlink())
+            link.write_bytes(b'Microsoft replacement')
+            self.assertEqual(builtin.read_bytes(), b'shared Wine builtin')
+            self.assertEqual(deps['detach_shared_dotnet'](prefix, proton), [])
+
+    def test_native_dotnet_refuses_an_external_framework_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            windows = root / 'prefix/pfx/drive_c/windows'
+            windows.mkdir(parents=True)
+            external = root / 'external'
+            external.mkdir()
+            (windows / 'Microsoft.NET').symlink_to(external, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                deps['detach_shared_dotnet'](root / 'prefix', root / 'proton')
+
     def test_known_native_failures_are_explained_but_never_offered_as_installable(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

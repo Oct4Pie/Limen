@@ -322,6 +322,35 @@ def prefix_busy(prefix):
     return False
 
 
+def detach_shared_dotnet(prefix, proton=PROTON):
+    """Remove shared framework links before an explicit native .NET install.
+
+    Proton's template supplies links to Wine builtins and Wine-Mono in its
+    root-owned, read-only payload.
+    MSI's CREATE_ALWAYS follows those links instead of replacing them, so
+    installing Microsoft diasymreader.dll otherwise fails with access denied.
+    Only links into that payload are unlinked; regular/native files and the
+    shared payload stay intact. The caller holds the prefix installation lock.
+    """
+    pfx = (prefix / 'pfx').resolve()
+    framework = pfx / 'drive_c/windows/Microsoft.NET'
+    payload = (proton / 'files').resolve()
+    if not framework.exists():
+        return []
+    if not framework.resolve().is_relative_to(pfx) or framework.is_symlink():
+        raise ValueError('Microsoft.NET directory points outside this prefix')
+    removed = []
+    for directory, directories, files in os.walk(framework, followlinks=False):
+        for name in directories + files:
+            path = Path(directory) / name
+            if path.is_symlink() and path.resolve().is_relative_to(payload):
+                path.unlink()
+                removed.append(str(path.relative_to(pfx)))
+                if name in directories:
+                    directories.remove(name)
+    return sorted(removed)
+
+
 def install(prefix, verbs, yes=False):
     table = json.loads((PAYLOAD / 'dependency-table.json').read_text())
     if not verbs or any(verb not in table['supported'] for verb in verbs):
@@ -349,6 +378,10 @@ def install(prefix, verbs, yes=False):
                    PROTON_USE_ARM64='1', FEX_DISKCACHE='0', PROTON_LOG='0', WINEDEBUG='-all',
                    STEAM_COMPAT_CLIENT_INSTALL_PATH=env.get('STEAM_COMPAT_CLIENT_INSTALL_PATH', '/opt/limen/steam-stub'))
         subprocess.run(['python3', str(PROTON / 'proton'), 'prepareprefix'], env=env, check=True)
+        if any(verb.startswith('dotnet') or verb.startswith('xna') for verb in verbs):
+            links = detach_shared_dotnet(prefix)
+            record(prefix, 'shared-framework-links-removed', count=len(links), links=links,
+                   reason='Explicit Microsoft .NET replacement; shared Proton payload unchanged')
         wrapper = str(HELPERS / 'limen-deps-wine')
         env.update(WINE=wrapper, WINE64=wrapper, WINESERVER=str(HELPERS / 'limen-deps-wineserver'),
                    WINE_BIN=str(PROTON / 'files/bin-arm64/wine'),
