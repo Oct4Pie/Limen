@@ -76,7 +76,7 @@ PY
     # `prepareprefix` deliberately used builtin overrides to prevent Proton
     # from installing DXVK. From this point the just-checked prefix copies
     # are the only requested D3D11/DXGI implementation.
-    export WINEDLLOVERRIDES="${LIMEN_COMPOSED_DXMT_OVERRIDES:-d3d11,dxgi=n;nptunix=b}"
+    export WINEDLLOVERRIDES="${LIMEN_COMPOSED_DXMT_OVERRIDES:-d3d11,dxgi=n;nptunix=b;d3d10,d3d10_1,d3d10core=}"
     echo "LIMEN_DXMT_PREFIX_READY:$prefix_marker"
 }
 
@@ -164,6 +164,22 @@ limen_compose_profiles() {
     d3d11=${LIMEN_API_D3D11_PROFILE:-$lane_default}
     d3d12=${LIMEN_API_D3D12_PROFILE:-vkd3d-proton}
     apis=" $(printf '%s' "${LIMEN_PROCESS_APIS:-}" | tr '\n' ' ') "
+    # CreateProcess children inherit this environment and aren't scanned by
+    # the host launcher. Neptune has no D3D10 device transport, even though
+    # native host DXMT does. Choose one compatible stack for the whole tree;
+    # inspecting only the parent's imports misses Rockstar's D2D/CEF child.
+    tree_dxmt=$d3d11
+    case "$apis" in *" d3d12 "*) tree_dxmt= ;;
+    esac
+    if test "$tree_dxmt" = dxmt && test "${LIMEN_DXMT_DIAGNOSTIC:-0}" != 1; then
+        tree_profile=${LIMEN_API_D3D10_PROFILE:-$lane_default}
+        if test "$tree_profile" = dxmt; then
+            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:dxmt:d3d10-neptune-transport-unavailable' >&2
+            return 2
+        fi
+        echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=dxmt->$tree_profile:reason=child-processes-need-matching-d3d10-d3d11-dxgi"
+        d3d11=$tree_profile
+    fi
     case "$apis" in
         *" d3d12 "*) ;;
         *" d3d10 "*)
@@ -209,6 +225,13 @@ limen_compose_profiles() {
     d3d10_family=$follow10
     test -z "${LIMEN_API_D3D10_PROFILE:-}" ||
         d3d10_family=$(limen_d3d_family "$LIMEN_API_D3D10_PROFILE")
+    if test "$d3d11_family" = dxmt; then
+        d3d10_family=disabled
+        echo 'LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:reason=dxmt-diagnostic-neptune-has-no-d3d10-transport'
+    elif test "$d3d10_family" != "$d3d11_family"; then
+        echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d10=$d3d10_family->$d3d11_family:reason=all-children-need-matching-d3d11-dxgi"
+        d3d10_family=$d3d11_family
+    fi
     d3d9_default=$d3d11
     d3d10_default=$d3d11
     if test "$d3d11_family" = dxmt; then
@@ -217,6 +240,7 @@ limen_compose_profiles() {
     fi
     d3d9_profile=${LIMEN_API_D3D9_PROFILE:-$d3d9_default}
     d3d10_profile=${LIMEN_API_D3D10_PROFILE:-$d3d10_default}
+    test "$d3d10_family" != "$d3d11_family" || d3d10_profile=$d3d11
     d3d8_default=$d3d11
     test "$d3d11_family" != dxmt || d3d8_default=$lane_default
     d3d8_profile=${LIMEN_API_D3D8_PROFILE:-$d3d8_default}
@@ -272,6 +296,7 @@ limen_compose_profiles() {
     case "$d3d9_family" in dxvk) add_dll d3d9 native ;; *) add_dll d3d9 builtin ;; esac
     case "$d3d10_family" in
         dxvk) add_dll d3d10core native ;;
+        disabled) ;;
         *) add_dll d3d10core builtin; builtin="$builtin,d3d10,d3d10_1" ;;
     esac
     case "$d3d11_family" in
@@ -287,6 +312,7 @@ limen_compose_profiles() {
         *) add_dll d3d12 builtin; add_dll d3d12core builtin ;;
     esac
     overrides="${native:+$native=n;}$builtin=b"
+    test "$d3d10_family" != disabled || overrides="$overrides;d3d10,d3d10_1,d3d10core="
     test "$d3d9_family$d3d10_family$d3d11_family" = wined3dwined3dwined3d &&
         overrides="$overrides;wined3d=b"
     if test "$d3d11_family" = dxmt; then
@@ -352,6 +378,10 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         limen_compose_profiles || return $?
         ;;
     dxmt)
+        # Explicit single-stack diagnostics remain DXMT, but must never load
+        # Wine's d3d10core against Neptune DXGI. Composed launcher trees above
+        # use their compatible D3D10 route instead.
+        echo 'LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:reason=dxmt-diagnostic-neptune-has-no-d3d10-transport'
         # Prepare the prefix without Proton copying DXVK. The caller then
         # installs the separately staged ARM64EC Neptune PE DLLs into this
         # backend's own prefix and switches to native overrides before the
@@ -361,7 +391,7 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         # or `i386-windows`) and the native Unix suffix (`aarch64-unix`) below
         # each WINEDLLPATH root, so this must name their common parent.
         export WINEDLLPATH="/opt/limen/neptune${WINEDLLPATH:+:$WINEDLLPATH}"
-        export WINEDLLOVERRIDES='d3d11,dxgi=b;nptunix=b'
+        export WINEDLLOVERRIDES='d3d11,dxgi=b;nptunix=b;d3d10,d3d10_1,d3d10core='
         export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
         ;;
     dxvk-moltenvk)

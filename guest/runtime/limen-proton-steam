@@ -59,6 +59,10 @@ for name, mode in selected.items():
         family = "wine"
     elif mode == "n":
         family = "wine/vkd3d-proton" if name in ("d3d12", "d3d12core") else "wine/dxvk"
+    elif mode == "":
+        # Explicitly disabled APIs must remain disabled after Proton appends
+        # its default overrides; no physical module can make the pair valid.
+        continue
     else:
         raise SystemExit("LIMEN_GRAPHICS_ROUTE_REJECTED:unsupported-module-mode:" + name)
     for wow64, namespace in ((False, "system32"), (True, "syswow64")):
@@ -85,7 +89,7 @@ if os.environ.get("LIMEN_COMPOSED_D3D11") == "dxmt" or os.environ.get("LIMEN_GRA
     subprocess.run(["/bin/sh", "-ec",
                     '. "$1"; limen_install_dxmt_prefix', 'limen-dxmt-install', profile], check=True)
     dxmt_overrides = os.environ.get(
-        "LIMEN_COMPOSED_DXMT_OVERRIDES", "d3d11,dxgi=n;nptunix=b") + ";winedbg.exe=d"
+        "LIMEN_COMPOSED_DXMT_OVERRIDES", "d3d11,dxgi=n;nptunix=b;d3d10,d3d10_1,d3d10core=") + ";winedbg.exe=d"
     proton.g_session.env["WINEDLLOVERRIDES"] = ";".join(preserved + [dxmt_overrides])
 if verb == "waitforexitandrun":
     proton.g_session.run_proc([proton.g_proton.wineserver_bin, "-w"])

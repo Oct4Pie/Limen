@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ENV_SCRIPT = ROOT / "guest/runtime/graphics-profile-env"
 
 
-def compose(apis="", **selected):
+def compose(apis="", diagnostic=False, descendant=False, **selected):
     env = {
         "LIMEN_PROCESS_APIS": apis,
         "PATH": os.environ["PATH"],
@@ -18,6 +18,8 @@ def compose(apis="", **selected):
         "LIMEN_VULKAN_LANE_QUALIFIED": "1",
     }
     env.update({f"LIMEN_API_{key.upper()}_PROFILE": value for key, value in selected.items()})
+    if diagnostic:
+        env['LIMEN_DXMT_DIAGNOSTIC'] = '1'
     # Host test machines lack the guest Zink tree; its provenance check is
     # covered by test_desktop_game_profiles.
     source = ENV_SCRIPT.read_text().replace(
@@ -26,6 +28,8 @@ def compose(apis="", **selected):
         handle.write(source)
     script = (f'. "{handle.name}" || exit $?; '
               'printf "lane=%s\\n%s\\n" "$VN_LIMEN_HOST_LANE" "$WINEDLLOVERRIDES"')
+    if descendant:
+        script = f'. "{handle.name}" || exit $?; /bin/sh -c \'/bin/sh -c "/usr/bin/env"\''
     result = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
     os.unlink(handle.name)
     return result.returncode, result.stdout.strip().splitlines(), result.stderr
@@ -66,7 +70,7 @@ class ComposedRouteTests(unittest.TestCase):
         self.assertTrue(any("d3d11=dxmt->dxvk-moltenvk" in line for line in out))
 
     def test_neptune_does_not_replace_an_imported_d3d9_lane(self):
-        status, out, err = compose(apis="d3d9\nd3d11", d3d9="dxvk-moltenvk", d3d11="dxmt")
+        status, out, err = compose(apis="d3d9\nd3d11", diagnostic=True, d3d9="dxvk-moltenvk", d3d11="dxmt")
         self.assertEqual(status, 0, err)
         self.assertIn("lane=moltenvk", out)
         self.assertFalse(any("d3d9:host-lane=moltenvk->" in line for line in out))
@@ -79,7 +83,7 @@ class ComposedRouteTests(unittest.TestCase):
 
     def test_hardware_software_conflicts_are_explicit_and_neptune_is_neutral(self):
         for d3d11, expected in [('dxvk-kosmickrisp', 'venus-kosmickrisp'), ('dxmt', 'lavapipe')]:
-            status, out, err = compose(apis='d3d9\nd3d11', d3d9='vulkan-software', d3d11=d3d11)
+            status, out, err = compose(apis='d3d9\nd3d11', diagnostic=True, d3d9='vulkan-software', d3d11=d3d11)
             self.assertEqual(status, 0, err)
             self.assertTrue(any(f':vulkan={expected}:' in line for line in out))
             if d3d11 != 'dxmt':
@@ -93,7 +97,7 @@ class ComposedRouteTests(unittest.TestCase):
                 self.assertIn("lane=moltenvk", out)
                 self.assertEqual(dll_modes(out[-1])[dll], "n")
                 if api == "d3d10":
-                    self.assertTrue(any("d3d10-program-needs-matching-d3d11-dxgi" in line for line in out))
+                    self.assertTrue(any("child-processes-need-matching-d3d10-d3d11-dxgi" in line for line in out))
 
     def test_conflicting_imported_lanes_are_reported(self):
         status, out, err = compose(apis="d3d9\nd3d11", d3d9="dxvk-moltenvk", d3d11="dxvk-kosmickrisp")
@@ -118,14 +122,44 @@ class ComposedRouteTests(unittest.TestCase):
         self.assertEqual(modes["d3d9"], "b")
         self.assertEqual(modes["d3d11"], "n")
 
-    def test_dxmt_owns_dxgi_for_a_program_without_d3d12(self):
-        status, out, err = compose(d3d11="dxmt")
+    def test_explicit_dxmt_diagnostic_disables_d3d10_instead_of_loading_a_mismatched_pair(self):
+        status, out, err = compose(diagnostic=True, d3d11="dxmt")
         self.assertEqual(status, 0, err)
         modes = dll_modes(out[-1])
         self.assertEqual((modes["d3d11"], modes["dxgi"], modes["d3d9"]), ("n", "n", "n"))
-        self.assertEqual((modes["d3d10core"], modes["d3d12"]), ("b", "b"))
+        self.assertEqual((modes["d3d10core"], modes["d3d10"], modes["d3d10_1"]), ("", "", ""))
+        self.assertEqual(modes["d3d12"], "b")
+        self.assertTrue(any('LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:' in line for line in out))
         # Wine's d3d12 can't use DXMT's DXGI; the route line says so.
         self.assertTrue(any(":d3d12=none-dxmt-dxgi:" in line for line in out), out)
+
+    def test_dxmt_launcher_tree_without_d3d10_imports_gets_a_compatible_stack(self):
+        for apis in ('', 'd3d9', 'd3d11'):
+            for route, mode in [('dxvk-moltenvk', 'n'), ('wined3d-gl', 'b')]:
+                with self.subTest(apis=apis, route=route):
+                    status, out, err = compose(apis=apis, d3d11='dxmt', d3d10=route)
+                    self.assertEqual(status, 0, err)
+                    self.assertTrue(any(f'd3d11=dxmt->{route}:reason=child-processes-' in line for line in out))
+                    modes = dll_modes(out[-1])
+                    self.assertEqual((modes['d3d10core'], modes['d3d11'], modes['dxgi']), (mode, mode, mode))
+                    self.assertNotIn('nptunix', modes)
+
+    def test_unscanned_grandchild_inherits_the_matched_pair(self):
+        for route, mode in [('dxvk-moltenvk', 'n'), ('wined3d-gl', 'b')]:
+            status, out, err = compose(apis='d3d9', descendant=True, d3d11='dxmt', d3d10=route)
+            self.assertEqual(status, 0, err)
+            overrides = next(line.split('=', 1)[1] for line in out if line.startswith('WINEDLLOVERRIDES='))
+            modes = dll_modes(overrides)
+            self.assertEqual((modes['d3d10core'], modes['d3d11'], modes['dxgi']), (mode, mode, mode))
+
+    def test_d3d10_never_inherits_a_different_d3d11_family(self):
+        for d3d11, d3d10, mode in [('dxvk-kosmickrisp', 'wined3d-gl', 'n'),
+                                  ('wined3d-gl', 'dxvk-moltenvk', 'b')]:
+            status, out, err = compose(d3d11=d3d11, d3d10=d3d10)
+            self.assertEqual(status, 0, err)
+            modes = dll_modes(out[-1])
+            self.assertEqual((modes['d3d10core'], modes['d3d11'], modes['dxgi']), (mode, mode, mode))
+            self.assertTrue(any('all-children-need-matching-d3d11-dxgi' in line for line in out))
 
     def test_d3d12_program_keeps_dxvk_dxgi_when_d3d11_is_dxmt(self):
         status, out, err = compose(apis="d3d12", d3d11="dxmt")

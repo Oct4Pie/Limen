@@ -587,7 +587,7 @@ backend_features = ["vulkan", "virtio-gpu"]
 [[stacks]]
 id = "dxmt"
 label = "Neptune / DXMT"
-description = "Proton ARM64 + ARM64EC Neptune/DXMT -> Metal"
+description = "Proton ARM64 + ARM64EC Neptune/DXMT -> Metal. Composed launcher trees use the D3D10-compatible stack and log the adjustment until Neptune supports D3D10; explicit DXMT diagnostics disable D3D10."
 status = "experimental"
 backend = "neptune-dxmt"
 translator = "dxmt"

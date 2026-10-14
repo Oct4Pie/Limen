@@ -35,7 +35,7 @@ class Session:
    directory.mkdir(parents=True,exist_ok=True)
    if not (directory/'d3d9.dll').exists():(directory/'d3d9.dll').write_bytes(b'cached DXVK')
    (directory/'d3d11.dll').write_bytes(b'cached DXVK')
-  self.env['WINEDLLOVERRIDES']+=';d3d9=n;d3d11=n;xaudio2_7=n,b'
+  self.env['WINEDLLOVERRIDES']+=';d3d9=n;d3d11=n;d3d10core=n;xaudio2_7=n,b'
  def run(self):
   (root/'effective').write_text(self.env['WINEDLLOVERRIDES'])
   return 0
@@ -54,7 +54,7 @@ def setup_steam_dir_drive():pass
             for mode in ('b', 'n', 'b'):
                 result = subprocess.run(['python3', str(adapter), 'run', '/game.exe'],
                     env=dict(os.environ, FIXTURE_ROOT=str(root), STEAM_COMPAT_DATA_PATH=str(root/'prefix'),
-                             WINEDLLOVERRIDES=f'd3d9={mode};d3d11=n'), capture_output=True, text=True)
+                             WINEDLLOVERRIDES=f'd3d9={mode};d3d11=n;d3d10core='), capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 for namespace, arch in (('system32', 'aarch64'), ('syswow64', 'i386')):
                     directory = root / 'prefix/pfx/drive_c/windows' / namespace
@@ -64,6 +64,8 @@ def setup_steam_dir_drive():pass
                 effective = (root/'effective').read_text()
                 self.assertIn('xaudio2_7=n,b', effective)
                 self.assertIn(f'd3d9={mode}', effective)
+                self.assertIn('d3d10core=', effective)
+                self.assertNotIn('d3d10core=n', effective)
                 if mode == 'b':
                     self.assertNotIn('d3d9=n', effective)
 
