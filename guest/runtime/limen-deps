@@ -22,7 +22,7 @@ HELPERS = Path(__file__).resolve().parent
 NATIVE_BLOCKERS = {
     'dotnet48': 'Microsoft .NET setup still needs a successful install and program check (previous MSI 1603).',
     'xna40': 'XNA requires Microsoft .NET 4, whose install and program checks have not passed yet.',
-    'physx': 'The pinned PhysX bootstrap exits 4 and Winetricks exits 1 on this native runtime.',
+    'physx': 'NVIDIA rejects ARM64 (platform Architecture 12); its pinned PhysX bootstrap exits 4 before installation.',
 }
 PAYLOAD = Path('/opt/limen/dependencies')
 PROTON = Path('/opt/limen/proton')
@@ -351,6 +351,19 @@ def detach_shared_dotnet(prefix, proton=PROTON):
     return sorted(removed)
 
 
+def framework_registration_views(prefix):
+    """Select v4 registry views without an actual CLR, preserving native installs.
+
+    Proton's Mono template advertises .NET 4.7 in the 32-bit view. Winetricks
+    remove_mono only clears the native view, so Microsoft setup can return
+    zero for 'already installed' without installing a single Microsoft file.
+    See Winetricks #2367. Only v4 registration is repaired for these v4 verbs.
+    """
+    framework = prefix / 'pfx/drive_c/windows/Microsoft.NET'
+    return [view for name, view in [('Framework', '32'), ('Framework64', '64')]
+            if not (framework / name / 'v4.0.30319/clr.dll').is_file()]
+
+
 def install(prefix, verbs, yes=False):
     table = json.loads((PAYLOAD / 'dependency-table.json').read_text())
     if not verbs or any(verb not in table['supported'] for verb in verbs):
@@ -395,6 +408,18 @@ def install(prefix, verbs, yes=False):
         # Do not inherit a force switch or user hook that bypasses the pin.
         for key in ('WINETRICKS_FORCE', 'WINETRICKS_DIR', 'WINEARCH'):
             env.pop(key, None)
+        if any(verb in ('dotnet40', 'dotnet48', 'xna40') for verb in verbs):
+            key = r'HKLM\Software\Microsoft\NET Framework Setup\NDP\v4'
+            repaired = []
+            for view in framework_registration_views(prefix):
+                query = subprocess.run([wrapper, 'reg', 'query', key, '/reg:' + view],
+                                       env=env, capture_output=True, text=True)
+                if query.returncode:
+                    continue
+                subprocess.run([wrapper, 'reg', 'delete', key, '/f', '/reg:' + view], env=env, check=True)
+                repaired.append(view)
+            record(prefix, 'framework-registration-repaired', views=repaired,
+                   reason='No Microsoft CLR in these views; remove misleading v4 registration before setup')
         log = prefix / ('limen-deps-' + str(time.time_ns()) + '.log')
         with log.open('w') as output:
             status = subprocess.call([str(PAYLOAD / 'winetricks'), '--unattended', *verbs], env=env,

@@ -39,6 +39,19 @@ def pe(dlls, machine=0x8664, delay=False):
 
 
 class DependenciesTests(unittest.TestCase):
+    def test_framework_registry_repair_preserves_each_installed_native_clr_view(self):
+        with tempfile.TemporaryDirectory() as temp:
+            prefix = Path(temp)
+            self.assertEqual(deps['framework_registration_views'](prefix), ['32', '64'])
+            native = prefix / 'pfx/drive_c/windows/Microsoft.NET/Framework/v4.0.30319/clr.dll'
+            native.parent.mkdir(parents=True)
+            native.write_bytes(b'native x86 CLR')
+            self.assertEqual(deps['framework_registration_views'](prefix), ['64'])
+            native = prefix / 'pfx/drive_c/windows/Microsoft.NET/Framework64/v4.0.30319/clr.dll'
+            native.parent.mkdir(parents=True)
+            native.write_bytes(b'native x64 CLR')
+            self.assertEqual(deps['framework_registration_views'](prefix), [])
+
     def test_native_dotnet_unlinks_only_framework_links_to_shared_proton(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
