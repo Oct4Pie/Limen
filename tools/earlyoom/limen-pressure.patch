@@ -14,33 +14,37 @@ MIT (same as earlyoom).
 
  /* Don't fail compilation if the user has an old glibc that
   * does not define MCL_ONFAULT. The kernel may still be recent
-@@ -497,6 +498,23 @@
+@@ -497,6 +498,9 @@
   */
  static int lowmem_sig(const poll_loop_args_t* args, const meminfo_t* m)
  {
-+    if (getenv("LIMEN_EARLYOOM_PSI") && strcmp(getenv("LIMEN_EARLYOOM_PSI"), "1") == 0) {
-+        FILE* psi = fopen("/proc/pressure/memory", "re");
-+        if (psi) {
-+            char line[256];
-+            double full = 0;
-+            while (fgets(line, sizeof(line), psi)) {
-+                if (sscanf(line, "full avg10=%lf", &full) == 1)
-+                    break;
-+            }
-+            fclose(psi);
-+            int sig = limen_pressure_signal(m->MemAvailablePercent, full);
-+            if (sig) {
-+                warn("LIMEN_MEMORY_PRESSURE:full_avg10=%.2f:available_percent=%.2f\n", full, m->MemAvailablePercent);
-+                return sig;
-+            }
-+        }
-+    }
++    int pressure_sig = limen_pressure_read_signal(m->MemAvailablePercent);
++    if (pressure_sig)
++        return pressure_sig;
      if (m->MemAvailablePercent <= args->mem_kill_percent && m->SwapFreePercent <= args->swap_kill_percent)
          return SIGKILL;
      else if (m->MemAvailablePercent <= args->mem_term_percent && m->SwapFreePercent <= args->swap_term_percent)
 --- a/kill.c
 +++ b/kill.c
-@@ -489,7 +489,8 @@
+@@ -20,6 +20,7 @@
+ #include "kill.h"
+ #include "meminfo.h"
+ #include "msg.h"
++#include "limen-pressure.h"
+
+ // Processes matching "--prefer REGEX" get OOM_SCORE_PREFER added to their oom_score
+ #define OOM_SCORE_PREFER 300
+@@ -314,7 +315,8 @@
+             meminfo_t m = parse_meminfo();
+             print_mem_stats(debug, m);
+-            if (m.MemAvailablePercent <= args->mem_kill_percent && m.SwapFreePercent <= args->swap_kill_percent) {
++            if (limen_pressure_read_signal(m.MemAvailablePercent) == SIGKILL ||
++                (m.MemAvailablePercent <= args->mem_kill_percent && m.SwapFreePercent <= args->swap_kill_percent)) {
+                 sig = SIGKILL;
+                 warn("escalating to SIGKILL after %.3f seconds\n", secs);
+                 res = kill_release(pid, pidfd, sig);
+                 if (res != 0) {
+@@ -489,7 +491,8 @@
              debug("%s: pid %d: error reading process name: %s\n", __func__, cur->pid, strerror(-res));
          }
      }
