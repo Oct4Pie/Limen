@@ -330,7 +330,7 @@ impl SoundDevice {
         Ok(())
     }
 
-    /// Complete elapsed periods from the AudioQueue callback, not enqueue.
+    /// Complete elapsed periods from the `AudioQueue` callback, not enqueue.
     /// Publishing an entire prebuffer at once can wrap Linux's hardware
     /// pointer before its elapsed-period work runs, leaving playback stalled.
     pub(crate) fn service_pending_work(
