@@ -14,10 +14,10 @@ pub const COMPONENTS: &[&str] = &["vcrun2022", "d3dx9", "dotnet48", "xna40", "ph
 pub fn component_blocker(verb: &str) -> Option<&'static str> {
     match verb {
         "dotnet48" => Some(
-            "Unavailable: native .NET prerequisite MSI loads an AMD64 custom action in the ARM64 host (193, then 1603)",
+            "Unavailable: Microsoft .NET setup still needs a successful install and program check (previous MSI 1603)",
         ),
         "xna40" => Some(
-            "Unavailable: XNA requires Microsoft's .NET 4, whose native ARM64 prerequisite installation fails (1603)",
+            "Unavailable: XNA requires Microsoft .NET 4, whose install and program checks have not passed yet",
         ),
         "physx" => Some(
             "Unavailable: the pinned PhysX bootstrap exits 4 and Winetricks exits 1 on this native runtime",

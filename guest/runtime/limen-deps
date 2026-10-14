@@ -20,8 +20,8 @@ import time
 
 HELPERS = Path(__file__).resolve().parent
 NATIVE_BLOCKERS = {
-    'dotnet48': 'Native .NET prerequisite MSI loads an AMD64 custom action in the ARM64 host (193, then 1603).',
-    'xna40': 'XNA requires Microsoft .NET 4, whose native ARM64 prerequisite installation fails (1603).',
+    'dotnet48': 'Microsoft .NET setup still needs a successful install and program check (previous MSI 1603).',
+    'xna40': 'XNA requires Microsoft .NET 4, whose install and program checks have not passed yet.',
     'physx': 'The pinned PhysX bootstrap exits 4 and Winetricks exits 1 on this native runtime.',
 }
 PAYLOAD = Path('/opt/limen/dependencies')
