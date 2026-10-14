@@ -2055,7 +2055,7 @@ impl AppDelegate {
             .expect("Limen Home needs a Metal presentation host");
         content.addSubview(presentation.view());
         let (stopped_notice, recovery_button) = self.make_stopped_home_controls(mtm, &content);
-        let recover_button = self.make_home_action(mtm, &content, "Recover", sel!(recoverDisk:));
+        let repair_action = self.make_home_action(mtm, &content, "Recover", sel!(recoverDisk:));
         let force_stop_button =
             self.make_home_action(mtm, &content, "Force Stop", sel!(forceStopVm:));
         let setup = SetupView::new(mtm);
@@ -2074,7 +2074,7 @@ impl AppDelegate {
             toolbar,
             stopped_notice,
             recovery_button,
-            recover_button,
+            recover_button: repair_action,
             force_stop_button,
             display_failed: Cell::new(false),
             setup,
