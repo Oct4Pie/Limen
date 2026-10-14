@@ -374,6 +374,7 @@ transport_label = "Venus"
 host_target = "moltenvk"
 host_driver = "patched MoltenVK"
 graphics_profile = "dxvk-moltenvk"
+api_blockers = { d3d8 = "Pinned MoltenVK fails the D3D8 shader gate: undeclared clip-distance BufferSize in generated MSL", d3d9 = "Pinned MoltenVK fails the D3D9 shader gate: invalid D3D9Light struct construction in generated MSL", d3d10 = "Pinned MoltenVK returns zero geometry stream-output data in the corrected D3D10 gate" }
 host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
 options = ["drawable-count", "graphics-debug"]

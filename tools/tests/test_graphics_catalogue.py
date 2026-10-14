@@ -16,6 +16,14 @@ CATALOGUE = Path(__file__).resolve().parents[2] / "config/graphics-catalogue.tom
 
 
 class GraphicsCatalogueTests(unittest.TestCase):
+    def test_confirmed_moltenvk_legacy_failures_stay_visible_but_blocked(self):
+        catalogue = MODULE.load_graphics_catalogue(CATALOGUE)
+        stack = catalogue.backends['dxvk-moltenvk']
+        self.assertEqual(set(dict(stack.api_blockers)), {'d3d8', 'd3d9', 'd3d10'})
+        self.assertTrue(stack.launchable)  # D3D11 retains its separate evidence.
+        for name in ['dxvk-lavapipe', 'wined3d-llvmpipe']:
+            self.assertFalse(dict(catalogue.backends[name].api_blockers))
+
     def test_gfxstream_candidates_cannot_be_selected_as_defaults(self):
         catalogue = MODULE.load_graphics_catalogue(CATALOGUE)
         self.assertEqual(catalogue.default_backend, "dxvk-moltenvk")
