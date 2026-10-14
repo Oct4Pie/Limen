@@ -17,6 +17,7 @@ typedef struct {
     pthread_cond_t available;
     int started;
     int stopping;
+    uint64_t completed_bytes;
 } LimenAudioOutput;
 
 static void output_callback(void *opaque, AudioQueueRef queue, AudioQueueBufferRef buffer) {
@@ -28,12 +29,24 @@ static void output_callback(void *opaque, AudioQueueRef queue, AudioQueueBufferR
     pthread_mutex_lock(&output->lock);
     for (size_t index = 0; index < LIMEN_AUDIO_BUFFER_COUNT; ++index) {
         if (output->buffers[index] == buffer) {
+            output->completed_bytes += buffer->mAudioDataByteSize;
             output->in_use[index] = 0;
             break;
         }
     }
     pthread_cond_signal(&output->available);
     pthread_mutex_unlock(&output->lock);
+}
+
+uint64_t limen_audio_output_completed_bytes(void *opaque) {
+    LimenAudioOutput *output = (LimenAudioOutput *)opaque;
+    if (output == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&output->lock);
+    uint64_t bytes = output->completed_bytes;
+    pthread_mutex_unlock(&output->lock);
+    return bytes;
 }
 
 void *limen_audio_output_new(uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample) {

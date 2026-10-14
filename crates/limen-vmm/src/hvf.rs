@@ -1792,7 +1792,8 @@ fn run_vcpus(
                 if let Some(network) = network.as_ref() {
                     set_net_irq(network.interrupt_asserted())?;
                 }
-                if let Some(sound) = sound.as_ref() {
+                if let Some(sound) = sound.as_mut() {
+                    sound.service_pending_work(memory)?;
                     set_sound_irq(sound.interrupt_asserted())?;
                 }
             }

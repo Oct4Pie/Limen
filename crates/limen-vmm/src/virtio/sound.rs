@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use std::collections::VecDeque;
 
 #[cfg(target_os = "macos")]
 use super::audio_queue::CoreAudioSink;
@@ -42,6 +43,7 @@ pub(crate) struct AudioReceipt {
 }
 
 pub(crate) trait AudioSink {
+    fn completed_bytes(&self) -> u64;
     fn write(&mut self, format: AudioFormat, pcm: &[u8]) -> Result<()>;
     fn flush(&mut self) -> Result<AudioReceipt>;
 }
@@ -64,6 +66,10 @@ impl Default for DeterministicAudioSink {
 
 #[cfg(test)]
 impl AudioSink for DeterministicAudioSink {
+    fn completed_bytes(&self) -> u64 {
+        self.bytes
+    }
+
     fn write(&mut self, _format: AudioFormat, pcm: &[u8]) -> Result<()> {
         self.bytes = self
             .bytes
@@ -98,6 +104,8 @@ pub(crate) struct SoundDevice {
     state: StreamState,
     format: Option<AudioFormat>,
     reported_bytes: u64,
+    queued_bytes: u64,
+    pending_pcm: VecDeque<(u16, u64)>,
 }
 
 impl SoundDevice {
@@ -117,6 +125,8 @@ impl SoundDevice {
             state: StreamState::Released,
             format: None,
             reported_bytes: 0,
+            queued_bytes: 0,
+            pending_pcm: VecDeque::new(),
         }
     }
 
@@ -148,14 +158,19 @@ impl SoundDevice {
             MmioAction::Reset => {
                 self.state = StreamState::Released;
                 self.format = None;
+                self.pending_pcm.clear();
             }
             MmioAction::Notify(CONTROL_QUEUE) => {
                 self.process_control(memory)?;
                 // START makes prebuffered TX periods playable; RELEASE must
                 // complete pending periods even without another TX kick.
                 self.process_tx(memory)?;
+                self.service_pending_work(memory)?;
             }
-            MmioAction::Notify(TX_QUEUE) => self.process_tx(memory)?,
+            MmioAction::Notify(TX_QUEUE) => {
+                self.process_tx(memory)?;
+                self.service_pending_work(memory)?;
+            }
             MmioAction::Notify(queue) => bail!("unknown virtio-snd queue {queue}"),
         }
         Ok(())
@@ -279,13 +294,20 @@ impl SoundDevice {
                 && self.format.is_some()
                 && request.len() >= 4
                 && le_u32(&request, 0)? == 0;
-            let response = if accepted {
+            if accepted {
                 self.sink.write(
                     self.format.expect("accepted audio has a format"),
                     &request[4..],
                 )?;
-                pcm_status(S_OK, 0)
-            } else if self.state == StreamState::Released
+                write_writable(memory, &chain, &pcm_status(S_OK, 0))?;
+                self.queued_bytes = self
+                    .queued_bytes
+                    .checked_add(u64::try_from(request.len() - 4)?)
+                    .context("audio completion byte count overflow")?;
+                self.pending_pcm.push_back((chain.head, self.queued_bytes));
+                continue;
+            }
+            let response = if self.state == StreamState::Released
                 && self.format.is_some()
                 && request.len() >= 4
                 && le_u32(&request, 0)? == 0
@@ -302,6 +324,31 @@ impl SoundDevice {
                 u32::try_from(response.len()).expect("PCM status length fits u32"),
             )?;
             if notify {
+                self.transport.raise_used_interrupt();
+            }
+        }
+        Ok(())
+    }
+
+    /// Complete elapsed periods from the AudioQueue callback, not enqueue.
+    /// Publishing an entire prebuffer at once can wrap Linux's hardware
+    /// pointer before its elapsed-period work runs, leaving playback stalled.
+    pub(crate) fn service_pending_work(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        let completed = self.sink.completed_bytes();
+        while self
+            .pending_pcm
+            .front()
+            .is_some_and(|(_, end)| self.state == StreamState::Released || *end <= completed)
+        {
+            let (head, _) = self.pending_pcm.pop_front().expect("checked pending PCM");
+            if self
+                .transport
+                .queue_mut(TX_QUEUE)?
+                .add_used(memory, head, 8)?
+            {
                 self.transport.raise_used_interrupt();
             }
         }
@@ -440,6 +487,27 @@ mod tests {
 
     struct PcmMemory(Vec<u8>);
 
+    struct DelayedSink {
+        completed: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        bytes: u64,
+    }
+
+    impl AudioSink for DelayedSink {
+        fn completed_bytes(&self) -> u64 {
+            self.completed.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn write(&mut self, _format: AudioFormat, pcm: &[u8]) -> Result<()> {
+            self.bytes += u64::try_from(pcm.len())?;
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<AudioReceipt> {
+            Ok(AudioReceipt {
+                bytes: self.bytes,
+                fnv1a64: 0,
+            })
+        }
+    }
+
     impl GuestAddressSpace for PcmMemory {
         fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()> {
             let start = usize::try_from(address).unwrap();
@@ -492,6 +560,7 @@ mod tests {
         assert_eq!(device.sink.flush().unwrap().bytes, 0);
         device.state = StreamState::Started;
         device.process_tx(&mut memory).unwrap();
+        device.service_pending_work(&mut memory).unwrap();
         assert_eq!(&memory.0[0x302..0x304], &[1, 0]);
         assert_eq!(&memory.0[0x600..0x608], pcm_status(S_OK, 0));
         assert_eq!(device.sink.flush().unwrap().bytes, 4);
@@ -505,6 +574,31 @@ mod tests {
         assert_eq!(&memory.0[0x302..0x304], &[1, 0]);
         assert_eq!(&memory.0[0x600..0x608], pcm_status(S_OK, 0));
         assert_eq!(device.sink.flush().unwrap().bytes, 0);
+    }
+
+    #[test]
+    fn enqueued_pcm_waits_for_host_completion_and_release_drains_it() {
+        for release in [false, true] {
+            let (mut device, mut memory) = pending_pcm();
+            let completed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            device.sink = Box::new(DelayedSink {
+                completed: completed.clone(),
+                bytes: 0,
+            });
+            device.state = StreamState::Started;
+            device.process_tx(&mut memory).unwrap();
+            device.service_pending_work(&mut memory).unwrap();
+            assert_eq!(&memory.0[0x302..0x304], &[0, 0]);
+            assert_eq!(device.sink.flush().unwrap().bytes, 4);
+            if release {
+                device.state = StreamState::Released;
+            } else {
+                completed.store(4, std::sync::atomic::Ordering::SeqCst);
+            }
+            device.service_pending_work(&mut memory).unwrap();
+            assert_eq!(&memory.0[0x302..0x304], &[1, 0]);
+            assert!(device.pending_pcm.is_empty());
+        }
     }
 
     #[test]

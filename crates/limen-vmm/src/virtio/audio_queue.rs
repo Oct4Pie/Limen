@@ -11,6 +11,7 @@ unsafe extern "C" {
     -> *mut c_void;
     fn limen_audio_output_write(output: *mut c_void, bytes: *const u8, length: usize) -> i32;
     fn limen_audio_output_free(output: *mut c_void);
+    fn limen_audio_output_completed_bytes(output: *mut c_void) -> u64;
 }
 
 /// Safe Rust owner for the tiny `AudioToolbox` C bridge. The bridge owns the
@@ -35,6 +36,13 @@ impl Default for CoreAudioSink {
 }
 
 impl AudioSink for CoreAudioSink {
+    fn completed_bytes(&self) -> u64 {
+        self.output.map_or(0, |output| {
+            // The bridge reads the callback counter under its own mutex.
+            unsafe { limen_audio_output_completed_bytes(output.as_ptr()) }
+        })
+    }
+
     fn write(&mut self, format: AudioFormat, pcm: &[u8]) -> Result<()> {
         if pcm.is_empty() {
             return Ok(());
