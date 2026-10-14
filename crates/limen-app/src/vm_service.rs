@@ -1104,7 +1104,9 @@ mod tests {
         let mut command_line = String::new();
         append_api_profiles(&mut command_line, &catalogue, &preferences, "moltenvk").unwrap();
         assert!(command_line.contains("limen.api_profile_d3d11=dxmt"));
-        assert!(command_line.contains("limen.api_profile_d3d10=dxvk-moltenvk"));
+        // Confirmed legacy failures cannot reenter through inherited D3D11
+        // defaults or this unrelated DXMT title override.
+        assert!(!command_line.contains("limen.api_profile_d3d10="));
         assert_eq!(
             preferences
                 .graphics
