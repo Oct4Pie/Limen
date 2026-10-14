@@ -557,7 +557,7 @@ fn write_writable(
 mod tests {
     use super::*;
 
-    struct PcmMemory(Vec<u8>);
+    struct PcmMemory(Vec<u8>, Vec<u64>);
 
     struct DelayedSink {
         completed: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -588,6 +588,7 @@ mod tests {
         }
 
         fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+            self.1.push(address);
             let start = usize::try_from(address).unwrap();
             self.0[start..start + bytes.len()].copy_from_slice(bytes);
             Ok(())
@@ -608,7 +609,7 @@ mod tests {
         queue.set_driver_low(0x200).unwrap();
         queue.set_device_low(0x300).unwrap();
         queue.set_ready(1).unwrap();
-        let mut memory = PcmMemory(vec![0; 0x1000]);
+        let mut memory = PcmMemory(vec![0; 0x1000], Vec::new());
         for (index, address, flags, next) in [(0_u64, 0x500_u64, 1_u16, 1_u16), (1, 0x600, 2, 0)] {
             let descriptor = [
                 address.to_le_bytes().as_slice(),
@@ -660,6 +661,7 @@ mod tests {
         memory.write(0x802, &2_u16.to_le_bytes()).unwrap();
         memory.write(0x804, &0_u16.to_le_bytes()).unwrap();
         memory.write(0x806, &2_u16.to_le_bytes()).unwrap();
+        memory.1.clear();
         device.process_control(&mut memory).unwrap();
         assert_eq!(device.state, StreamState::Prepared);
         assert!(
@@ -668,6 +670,20 @@ mod tests {
         );
         assert_eq!(memory.0[0x302..0x304], 1_u16.to_le_bytes());
         assert_eq!(memory.0[0x902..0x904], 2_u16.to_le_bytes());
+        let tx_reply = memory
+            .1
+            .iter()
+            .position(|address| *address == 0x302)
+            .unwrap();
+        let release_reply = memory
+            .1
+            .iter()
+            .position(|address| *address == 0x902)
+            .unwrap();
+        assert!(
+            tx_reply < release_reply,
+            "RELEASE was acknowledged before returning TX"
+        );
     }
 
     #[test]
