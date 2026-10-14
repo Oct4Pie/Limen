@@ -6,11 +6,14 @@ MIT (same as earlyoom).
 
 --- a/main.c
 +++ b/main.c
-@@ -20,3 +20,4 @@
+@@ -20,6 +20,7 @@
  #include "kill.h"
  #include "meminfo.h"
  #include "msg.h"
 +#include "limen-pressure.h"
+
+ /* Don't fail compilation if the user has an old glibc that
+  * does not define MCL_ONFAULT. The kernel may still be recent
 @@ -497,6 +498,23 @@
   */
  static int lowmem_sig(const poll_loop_args_t* args, const meminfo_t* m)
