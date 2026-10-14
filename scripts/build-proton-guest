@@ -209,6 +209,7 @@ runtime_lock_matches() {
 if test "$fex_only" = 0 &&
    runtime_lock_matches "$output_dir/build.lock" &&
    test -f "$output_dir/artifacts.lock" &&
+   grep -Fq "$output_dir/files/lib/wine/aarch64-windows/msi.dll" "$output_dir/artifacts.lock" &&
    (cd "$output_dir" && shasum -a 256 -c artifacts.lock >/dev/null 2>&1) &&
    cmp -s "$output_dir/files/lib/wine/aarch64-windows/libarm64ecfex.dll" \
        "$output_dir/files/share/default_pfx_arm64/drive_c/windows/system32/libarm64ecfex.dll" &&
@@ -629,6 +630,15 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
         "$output_dir/files/lib/wine/aarch64-unix/ntdll.so" \
         "$output_dir/files/lib/wine/aarch64-unix/win32u.so" \
         "$output_dir/files/lib/wine/aarch64-windows/ntdll.dll" \
+        "$output_dir/files/lib/wine/aarch64-windows/kernelbase.dll" \
+        "$output_dir/files/lib/wine/i386-windows/kernelbase.dll" \
+        "$output_dir/files/lib/wine/x86_64-windows/kernelbase.dll" \
+        "$output_dir/files/lib/wine/aarch64-windows/msi.dll" \
+        "$output_dir/files/lib/wine/i386-windows/msi.dll" \
+        "$output_dir/files/lib/wine/x86_64-windows/msi.dll" \
+        "$output_dir/files/lib/wine/aarch64-windows/msiexec.exe" \
+        "$output_dir/files/lib/wine/i386-windows/msiexec.exe" \
+        "$output_dir/files/lib/wine/x86_64-windows/msiexec.exe" \
         "$output_dir/files/lib/wine/aarch64-unix/libarm64ecfex.so" \
         "$output_dir/files/lib/wine/aarch64-unix/libwow64fex.so" \
         "$output_dir/files/lib/wine/aarch64-windows/libarm64ecfex.dll" \
