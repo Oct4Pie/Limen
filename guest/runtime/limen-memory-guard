@@ -111,7 +111,7 @@ def serve():
     os.lseek(kernel_log, 0, os.SEEK_END)
     env = dict(os.environ, LIMEN_EARLYOOM_PSI='1', LIMEN_EARLYOOM_NO_CMDLINE='1',
                LIMEN_EARLYOOM_SAFE_DESKTOP='1')
-    child = subprocess.Popen(['/usr/local/bin/earlyoom', '-m', '12,8', '-s', '100',
+    child = subprocess.Popen(['/usr/local/bin/earlyoom', '-m', '3,1', '-s', '100,100',
                               '-r', '30', '--sort-by-rss', '--ignore-root-user',
                               '--ignore', PROTECTED.pattern, '--prefer', PREFERRED.pattern,
                               '-N', '/usr/local/sbin/limen-memory-notify'], env=env)
@@ -119,7 +119,7 @@ def serve():
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    print('LIMEN_MEMORY_GUARD_READY:earlyoom=1.9.0:mem_term=12:mem_kill=8:psi_full_term=10:psi_full_kill=25:psi_headroom=20', flush=True)
+    print('LIMEN_MEMORY_GUARD_READY:earlyoom=1.9.0:mem_term=3:mem_kill=1:psi_full_term=10:psi_full_kill=25:psi_headroom=20', flush=True)
     try:
         while child.poll() is None:
             protect_processes()
