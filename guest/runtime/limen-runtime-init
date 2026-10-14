@@ -46,6 +46,16 @@ runtime_init_exit() {
 }
 trap 'runtime_init_exit $?' EXIT
 
+# Every session inherits PID 1's file-descriptor limits, and the kernel's
+# default hard limit is 4096. Wine's ntsync uses one descriptor per sync
+# object, so Chromium-based launchers (Rockstar's Social Club) exhaust it:
+# "NtCreateFile Too many open files". Raise the hard limit to the kernel's
+# per-process ceiling (fs.nr_open, 1048576 by default). The soft limit stays
+# 1024, as on systemd desktops, so select() users stay safe; Proton, Steam
+# and Chromium raise their own soft limit to the hard one.
+ulimit -Hn 1048576 2>/dev/null || echo 'LIMEN_RUNTIME_WARNING:nofile-hard-limit-unchanged'
+ulimit -Sn 1024 2>/dev/null || true
+
 # The bootstrap initramfs mounts the ext4 root read-only before switch_root.
 # Persistent runtime state, including the Wine prefix and graphics caches,
 # belongs on that root. FEX's cache is instead disabled by default or mounted
