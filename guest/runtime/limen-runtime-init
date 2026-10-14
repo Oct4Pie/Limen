@@ -6,6 +6,11 @@ set -eu
 runtime_poweroff() {
     trap - EXIT
     set +eu
+    if test -n "${memory_guard_pid:-}"; then
+        kill "$memory_guard_pid" 2>/dev/null || true
+        wait "$memory_guard_pid" 2>/dev/null || true
+        memory_guard_pid=
+    fi
     if test -n "${desktop_user:-}" && command -v stop_desktop_account >/dev/null 2>&1; then
         stop_desktop_account
     fi
@@ -121,6 +126,11 @@ mountpoint -q /run || mount -t tmpfs tmpfs /run
 mountpoint -q /tmp || mount -t tmpfs -o mode=1777,size=64m tmpfs /tmp
 mkdir -p /dev/shm
 mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777,size=512m tmpfs /dev/shm
+# Configure memory before starting Steam, FEX or the graphical session.
+# A mismatched kernel/runtime is a failed boot, not a silent swapless fallback.
+/usr/local/sbin/limen-memory-setup
+/usr/local/bin/limen-memory-guard &
+memory_guard_pid=$!
 # Local desktop IPC must work even when external networking is disabled.
 # This minimal PID 1 has no network service to bring loopback up for Steam's
 # UI/backend transport and other desktop applications.
@@ -142,6 +152,9 @@ fi
 
 # All exit paths share the same bounded, ordinary read-only transition.
 remount_runtime_readonly() {
+    test -z "${memory_guard_pid:-}" || kill "$memory_guard_pid" 2>/dev/null || true
+    test -z "${memory_guard_pid:-}" || wait "$memory_guard_pid" 2>/dev/null || true
+    memory_guard_pid=
     # An unfinished boot trim only delays reclaiming space; stop it first.
     test -z "${root_trim_pid:-}" || kill "$root_trim_pid" 2>/dev/null || true
     # A killed thread or final inode eviction can still hold a mount writer

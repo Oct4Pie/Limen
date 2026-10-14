@@ -1,0 +1,49 @@
+Subject: [LOCAL] earlyoom 1.9.0: PSI relief and comm-only diagnostics
+
+Enable only via LIMEN_EARLYOOM_PSI=1 / LIMEN_EARLYOOM_NO_CMDLINE=1.
+Limen policy lives in the separately hashed limen-pressure.h. License:
+MIT (same as earlyoom).
+
+--- a/main.c
++++ b/main.c
+@@ -20,3 +20,4 @@
+ #include "kill.h"
+ #include "meminfo.h"
+ #include "msg.h"
++#include "limen-pressure.h"
+@@ -497,6 +498,23 @@
+  */
+ static int lowmem_sig(const poll_loop_args_t* args, const meminfo_t* m)
+ {
++    if (getenv("LIMEN_EARLYOOM_PSI") && strcmp(getenv("LIMEN_EARLYOOM_PSI"), "1") == 0) {
++        FILE* psi = fopen("/proc/pressure/memory", "re");
++        if (psi) {
++            char line[256];
++            double full = 0;
++            while (fgets(line, sizeof(line), psi)) {
++                if (sscanf(line, "full avg10=%lf", &full) == 1)
++                    break;
++            }
++            fclose(psi);
++            int sig = limen_pressure_signal(m->MemAvailablePercent, full);
++            if (sig) {
++                warn("LIMEN_MEMORY_PRESSURE:full_avg10=%.2f:available_percent=%.2f\n", full, m->MemAvailablePercent);
++                return sig;
++            }
++        }
++    }
+     if (m->MemAvailablePercent <= args->mem_kill_percent && m->SwapFreePercent <= args->swap_kill_percent)
+         return SIGKILL;
+     else if (m->MemAvailablePercent <= args->mem_term_percent && m->SwapFreePercent <= args->swap_term_percent)
+--- a/kill.c
++++ b/kill.c
+@@ -489,7 +489,8 @@
+             debug("%s: pid %d: error reading process name: %s\n", __func__, cur->pid, strerror(-res));
+         }
+     }
+-    if (strlen(cur->cmdline) == 0) {
++    if (strlen(cur->cmdline) == 0 &&
++        !(getenv("LIMEN_EARLYOOM_NO_CMDLINE") && strcmp(getenv("LIMEN_EARLYOOM_NO_CMDLINE"), "1") == 0)) {
+         int res = get_cmdline(cur->pid, cur->cmdline, sizeof(cur->cmdline));
+         if (res < 0) {
+             debug("%s: pid %d: error reading process cmdline: %s\n", __func__, cur->pid, strerror(-res));

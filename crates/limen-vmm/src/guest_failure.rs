@@ -29,6 +29,8 @@ impl GuestFailureMonitor {
                 "LIMEN_GRAPHICS_CACHE_FAILED",
                 "LIMEN_FEX_CACHE_FAILED",
                 "LIMEN_FEX_ORDERING_FAILED",
+                "LIMEN_MEMORY_FAILED",
+                "LIMEN_MEMORY_GUARD_FAILED",
                 "LIMEN_PROTON_GAME_FAILED",
                 "LIMEN_PROTON_LEGACY_FAILED",
                 "LIMEN_PROTON_FAILED",
@@ -96,5 +98,21 @@ mod tests {
             monitor.push(*byte);
         }
         assert!(monitor.failure.is_none());
+    }
+
+    #[test]
+    fn memory_setup_failure_is_terminal_but_recovery_notice_is_not() {
+        let mut monitor = GuestFailureMonitor::default();
+        for byte in b"LIMEN_MEMORY_NOTICE:{\"program\":\"game.exe\"}\n" {
+            monitor.push(*byte);
+        }
+        assert!(monitor.failure.is_none());
+        for byte in b"LIMEN_MEMORY_FAILED:psi-unavailable\n" {
+            monitor.push(*byte);
+        }
+        assert_eq!(
+            monitor.failure.as_deref(),
+            Some("LIMEN_MEMORY_FAILED:psi-unavailable")
+        );
     }
 }

@@ -134,16 +134,18 @@ if test "${LIMEN_GRAPHICS_PROFILE:-opengl-virgl}" != opengl-software &&
 fi
 plank > "$log_dir/plank.log" 2>&1 &
 plank_pid=$!
+/usr/local/bin/limen-memory-notices > "$log_dir/memory-notices.log" 2>&1 &
+memory_notices_pid=$!
 
 cleanup() {
     trap - EXIT HUP INT TERM
     # Terminate every owned component before waiting for any one of them.
     # The WM must not outlive the session that owns its panels and D-Bus.
-    for process_id in "$desktop_pid" "$tint2_pid" "$dimmer_pid" "$picom_pid" "$plank_pid" "$display_follow_pid" "$openbox_pid"; do
+    for process_id in "$desktop_pid" "$tint2_pid" "$dimmer_pid" "$picom_pid" "$plank_pid" "$display_follow_pid" "$openbox_pid" "$memory_notices_pid"; do
         test -n "$process_id" || continue
         kill "$process_id" 2>/dev/null || true
     done
-    for process_id in "$desktop_pid" "$tint2_pid" "$dimmer_pid" "$picom_pid" "$plank_pid" "$display_follow_pid" "$openbox_pid"; do
+    for process_id in "$desktop_pid" "$tint2_pid" "$dimmer_pid" "$picom_pid" "$plank_pid" "$display_follow_pid" "$openbox_pid" "$memory_notices_pid"; do
         test -n "$process_id" || continue
         wait "$process_id" 2>/dev/null || true
     done

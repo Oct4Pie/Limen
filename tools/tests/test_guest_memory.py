@@ -1,0 +1,109 @@
+"""Memory controls: reject a swapless kernel and preserve the desktop under OOM."""
+import os
+import contextlib
+import io
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+GUARD = runpy.run_path(str(ROOT / 'guest/runtime/limen-memory-guard'))
+
+
+class MemoryTests(unittest.TestCase):
+    def test_notice_names_program_and_preserves_separate_kills(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            notices = root / 'notices'
+            log = root / 'memory.log'
+            env = dict(EARLYOOM_PID='12345', EARLYOOM_NAME='Launcher.exe')
+            with patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()):
+                for _ in range(2):
+                    GUARD['notify'](notices=notices, log_path=log, proc=root / 'proc')
+            events = [json.loads(path.read_text()) for path in notices.glob('*.json')]
+            self.assertEqual(len(events), 2)
+            self.assertEqual(events[0]['program'], 'Launcher.exe')
+            self.assertEqual(events[0]['action'], 'stopped')
+            self.assertIn('memory', events[0]['reason'])
+            self.assertEqual(log.read_text().count('LIMEN_MEMORY_NOTICE:'), 2)
+
+    def test_psi_requires_both_pressure_and_low_headroom(self):
+        with tempfile.TemporaryDirectory() as directory:
+            src = Path(directory) / 'test.c'
+            src.write_text('''#include <assert.h>
+#include "limen-pressure.h"
+int main(void) {
+    assert(limen_pressure_signal(80, 99) == 0);
+    assert(limen_pressure_signal(20.01, 25) == 0);
+    assert(limen_pressure_signal(10, 9.99) == 0);
+    assert(limen_pressure_signal(20, 10) == SIGTERM);
+    assert(limen_pressure_signal(10, 24.99) == SIGTERM);
+    assert(limen_pressure_signal(20, 25) == SIGKILL);
+    return 0;
+}
+''')
+            binary = Path(directory) / 'test'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools/earlyoom'),
+                            str(src), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_desktop_is_protected_and_games_dont_inherit_immunity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            cases = [('labwc', 0, -900), ('Xwayland', 0, -900), ('steam', 0, -900),
+                     ('steamwebhelper', 0, -900), ('limen-display-f', 0, -900),
+                     ('limen-agent', 0, -900), ('Launcher.exe', -900, 300),
+                     ('CrRendererMain', -900, 300), ('game.exe', -1000, -1000),
+                     ('firefox', 0, 0)]
+            for pid, (name, before, _) in enumerate(cases, 10):
+                entry = proc / str(pid)
+                entry.mkdir()
+                (entry / 'comm').write_text(name + '\n')
+                (entry / 'oom_score_adj').write_text(str(before))
+            GUARD['protect_processes'](proc)
+            for pid, (name, _, expected) in enumerate(cases, 10):
+                with self.subTest(name=name):
+                    self.assertEqual(int((proc / str(pid) / 'oom_score_adj').read_text()), expected)
+                    self.assertEqual(bool(GUARD['PROTECTED'].fullmatch(name)), expected == -900)
+
+    def test_zram_setup_and_failure_when_psi_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {'proc/meminfo': 'MemTotal: 8192000 kB\n', 'proc/pressure/memory': '',
+                     'sys/block/zram0/disksize': '0', 'sys/block/zram0/comp_algorithm': 'lz4 zstd',
+                     'sys/kernel/mm/lru_gen/enabled': '0', 'sys/kernel/mm/lru_gen/min_ttl_ms': '0',
+                     'proc/sys/vm/swappiness': '60', 'proc/sys/vm/page-cluster': '3'}
+            for name, value in files.items():
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(value)
+            bindir = root / 'bin'
+            bindir.mkdir()
+            for command in ['mkswap', 'swapon']:
+                script = bindir / command
+                script.write_text('#!/bin/sh\necho "$0 $*"\n')
+                script.chmod(0o755)
+            env = dict(os.environ, LIMEN_MEMORY_TEST_ROOT=directory,
+                       PATH=str(bindir) + os.pathsep + os.environ['PATH'])
+            setup = ROOT / 'guest/runtime/limen-memory-setup'
+            result = subprocess.run(['sh', str(setup)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('zram_bytes=8388608000:algorithm=zstd', result.stdout)
+            self.assertIn('--priority 100', result.stdout)
+            self.assertEqual((root / 'proc/sys/vm/swappiness').read_text().strip(), '180')
+            self.assertEqual((root / 'sys/kernel/mm/lru_gen/min_ttl_ms').read_text().strip(), '1000')
+            again = subprocess.run(['sh', str(setup)], env=env, capture_output=True, text=True)
+            self.assertNotEqual(again.returncode, 0)
+            self.assertIn('zram-already-initialized', again.stdout)
+            (root / 'proc/pressure/memory').unlink()
+            missing = subprocess.run(['sh', str(setup)], env=env, capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn('psi-unavailable', missing.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

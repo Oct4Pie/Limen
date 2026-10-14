@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -I
+"""Supervise pinned earlyoom and protect desktop processes without cmdline reads.
+
+The native, mlocked earlyoom owns selection, signals and PSI/low-memory policy.
+This small supervisor only sets kernel OOM priorities and records its notice.
+Never protect a desktop ancestor with -1000: games inherit that immunity.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+
+PROTECTED = re.compile(r'^(init|labwc|Xwayland|Xorg|openbox|picom|seatd|'
+                       r'limen-agent|limen-display.*|limen-wayland.*|'
+                       r'steam|steamwebhelper|steam-runtime.*|'
+                       r'dbus-daemon|waybar|tint2|plank|pcmanfm.*|earlyoom|limen-memory.*)$')
+PREFERRED = re.compile(r'(\.exe$|^Cr.*Main$|^RockstarService$|^FEX.*|^wine.*|^limen-mem-load$)')
+NOTICES = Path('/run/limen/memory-notices')
+
+
+def protect_processes(proc=Path('/proc')):
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            name = (entry / 'comm').read_text().strip()
+            score = entry / 'oom_score_adj'
+            current = int(score.read_text())
+            if current == -1000:
+                continue  # Preserve deliberate immunity; PID 1 is also kernel-exempt.
+            target = -900 if PROTECTED.fullmatch(name) else 300 if PREFERRED.search(name) else None
+            if target is not None and current != target:
+                score.write_text(str(target))
+        except (OSError, ValueError):
+            continue  # Process exited, or the kernel forbids changing its score.
+
+
+def notify(notices=NOTICES, log_path=Path('/var/log/limen/memory.log'), proc=Path('/proc')):
+    pid = int(os.environ['EARLYOOM_PID'])
+    # comm is untrusted text. JSON encodes it; never interpret it as shell/markup.
+    name = os.environ.get('EARLYOOM_NAME', 'program')[:64]
+    reason = 'Guest memory ran low or sustained memory stalls threatened the desktop.'
+    action = 'asked to stop' if (proc / str(pid)).exists() else 'stopped'
+    event = dict(id=time.time_ns(), pid=pid, program=name, action=action, reason=reason)
+    message = f'Limen {action} {name} (PID {pid}). {reason}'
+    marker = 'LIMEN_MEMORY_NOTICE:' + json.dumps(event, ensure_ascii=True)
+    print(marker, flush=True)
+    with log_path.open('a') as log:
+        log.write(marker + '\n')
+    notices.mkdir(parents=True, exist_ok=True)
+    notice = notices / f"{event['id']}-{pid}.json"
+    temporary = notice.with_suffix('.tmp')
+    temporary.write_text(json.dumps(event))
+    temporary.chmod(0o644)
+    temporary.replace(notice)
+    # Keep a small boot-local queue, rather than overwriting concurrent kills.
+    for old in sorted(notices.glob('*.json'))[:-64]:
+        old.unlink(missing_ok=True)
+    print(message, flush=True)
+
+
+def serve():
+    Path('/proc/self/oom_score_adj').write_text('-1000')
+    NOTICES.mkdir(parents=True, exist_ok=True)
+    Path('/var/log/limen').mkdir(parents=True, exist_ok=True)
+    protect_processes()
+    env = dict(os.environ, LIMEN_EARLYOOM_PSI='1', LIMEN_EARLYOOM_NO_CMDLINE='1')
+    child = subprocess.Popen(['/usr/local/bin/earlyoom', '-m', '12,8', '-s', '100',
+                              '-r', '30', '--sort-by-rss', '--ignore-root-user',
+                              '--ignore', PROTECTED.pattern, '--prefer', PREFERRED.pattern,
+                              '-N', '/usr/local/sbin/limen-memory-notify'], env=env)
+    def stop(_sig, _frame):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    print('LIMEN_MEMORY_GUARD_READY:earlyoom=1.9.0:mem_term=12:mem_kill=8:psi_full_term=10:psi_full_kill=25:psi_headroom=20', flush=True)
+    try:
+        while child.poll() is None:
+            protect_processes()
+            time.sleep(0.25)
+        raise RuntimeError(f'earlyoom exited with status {child.returncode}')
+    finally:
+        child.terminate()
+        try:
+            child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+if __name__ == '__main__':
+    try:
+        if '--notify' in sys.argv:
+            notify()
+        else:
+            serve()
+    except Exception as error:
+        print(f'LIMEN_MEMORY_GUARD_FAILED:{error}', flush=True)
+        raise

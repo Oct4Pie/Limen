@@ -198,6 +198,7 @@ if test "$reuse_mesa" = 0; then
 fi
 "$project_dir/scripts/stage-steam-arm64"
 "$project_dir/scripts/build-guest-control"
+"$project_dir/scripts/build-earlyoom"
 if test "$runtime_variant" = vkd3d-3.0.1; then
     "$project_dir/scripts/build-vkd3d-proton-candidate"
 fi
@@ -436,6 +437,23 @@ install -m 0755 "$project_dir/guest/runtime/limen-agent-service" \
 # Native guest crash collector; the host share, not the guest disk, owns cores.
 install -m 0755 "$project_dir/guest/runtime/limen-core-dump" \
     "$stage/usr/local/bin/limen-core-dump"
+for helper in limen-memory-guard limen-memory-notices; do
+    install -m 0755 "$project_dir/guest/runtime/$helper" "$stage/usr/local/bin/$helper"
+done
+for helper in limen-memory-setup limen-memory-notify; do
+    install -m 0755 "$project_dir/guest/runtime/$helper" "$stage/usr/local/sbin/$helper"
+done
+(cd "$project_dir/build/runtime/earlyoom" && shasum -a 256 -c artifacts.sha256 >/dev/null)
+cp -a "$project_dir/build/runtime/earlyoom/usr/." "$stage/usr/"
+# Minimal init does not install modules or assume utilities from a full init.
+# Verify the zram tools in the staged user root, not merely on the builder.
+for tool in mkswap swapon; do
+    found=0
+    for prefix in usr/sbin usr/bin sbin bin; do
+        test ! -x "$stage/$prefix/$tool" || found=1
+    done
+    test "$found" = 1 || { echo "missing guest memory utility: $tool" >&2; exit 1; }
+done
 # Guest-control crates inherit the workspace package version, so take it from
 # the workspace manifest rather than treating an inherited package field as a
 # concrete version.
@@ -548,6 +566,17 @@ write_runtime_manifest() {
         /usr/local/sbin/limen-agent-service \
         /usr/local/bin/limen-core-dump \
         /sbin/limen-runtime-init
+    write_component memory-guard 1.9.0-limen \
+        'https://github.com/rfjakob/earlyoom' v1.9.0 \
+        /usr/local/bin/earlyoom \
+        /usr/local/bin/limen-memory-guard \
+        /usr/local/bin/limen-memory-notices \
+        /usr/local/sbin/limen-memory-setup \
+        /usr/local/sbin/limen-memory-notify \
+        /usr/share/doc/earlyoom/limen/source.sha256 \
+        /usr/share/doc/earlyoom/limen/limen-pressure.h \
+        /usr/share/doc/earlyoom/limen/limen-pressure.patch
+    write_component_patches memory-guard "$project_dir/tools/earlyoom/limen-pressure.patch"
     fex_linux_revision=$(sed -n 's/^revision=//p' "$fex_runtime/build.lock")
     fex_linux_version=2609
     test "$runtime_variant" != fex-2610-candidate || fex_linux_version=2610
@@ -1130,6 +1159,14 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     fi
     printf 'desktop_runtime:\n'
     shasum -a 256 \
+        "$project_dir/tools/earlyoom/Dockerfile" \
+        "$project_dir/tools/earlyoom/limen-pressure.h" \
+        "$project_dir/tools/earlyoom/limen-pressure.patch" \
+        "$project_dir/scripts/build-earlyoom" \
+        "$project_dir/guest/runtime/limen-memory-setup" \
+        "$project_dir/guest/runtime/limen-memory-guard" \
+        "$project_dir/guest/runtime/limen-memory-notify" \
+        "$project_dir/guest/runtime/limen-memory-notices" \
         "$project_dir/guest/runtime/limen-runtime-init" \
         "$project_dir/guest/runtime/limen-agent-service" \
         "$project_dir/guest/runtime/limen-desktop-session" \
