@@ -20,7 +20,7 @@ pub fn component_blocker(verb: &str) -> Option<&'static str> {
             "Unavailable: XNA requires Microsoft .NET 4, whose install and program checks have not passed yet",
         ),
         "physx" => Some(
-            "Unavailable: the pinned PhysX bootstrap exits 4 and Winetricks exits 1 on this native runtime",
+            "Unavailable: NVIDIA rejects ARM64 (platform Architecture 12); its pinned PhysX bootstrap exits 4 before installation",
         ),
         _ => None,
     }
