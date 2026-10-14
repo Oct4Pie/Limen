@@ -31,7 +31,10 @@ use std::{
     fmt::Write as _,
     path::PathBuf,
     process::{ExitStatus, Stdio},
+    time::{Duration, Instant},
 };
+
+const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A process observation that a Home or Diagnostics view can render.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +56,8 @@ pub struct VmController {
     session_log: Option<crate::session_log::SessionLog>,
     session_selection: String,
     session_catalogue: Option<limen_core::GraphicsCatalogue>,
+    stop_requested_at: Option<Instant>,
+    force_stop_offered: bool,
 }
 
 impl VmController {
@@ -169,6 +174,26 @@ impl VmController {
     #[must_use]
     pub fn owns_process(&self) -> bool {
         self.process.is_some()
+    }
+
+    /// A timeout offers an action; it never terminates the guest by itself.
+    #[must_use]
+    pub fn force_stop_available(&self) -> bool {
+        self.owns_process()
+            && (self.force_stop_offered
+                || matches!(self.lifecycle(), VmLifecycleState::Failed { .. }))
+    }
+
+    fn update_stop_timeout_at(&mut self, now: Instant) {
+        if self.owns_process()
+            && !self.force_stop_offered
+            && self
+                .stop_requested_at
+                .is_some_and(|start| now.saturating_duration_since(start) >= GRACEFUL_STOP_TIMEOUT)
+        {
+            self.force_stop_offered = true;
+            self.bump_revision();
+        }
     }
 
     /// Inspect the app-owned default VM disk without starting or mutating it.
@@ -686,6 +711,7 @@ impl VmController {
     /// Returns an error if process observation itself fails.
     pub fn poll(&mut self) -> Result<VmProcessObservation> {
         self.drain_logs()?;
+        self.update_stop_timeout_at(Instant::now());
         let Some(process) = self.process.as_mut() else {
             bail!("Limen has no VMM child to observe");
         };
@@ -783,11 +809,14 @@ impl VmController {
             );
         }
         self.lifecycle.apply(VmLifecycleEvent::StopRequested)?;
+        self.stop_requested_at = Some(Instant::now());
+        self.force_stop_offered = false;
         let process_id = match process.request_graceful_stop() {
             Ok(process_id) => process_id,
             Err(error) => return Err(self.fail(FailureStage::Vm, &error)),
         };
         eprintln!("Limen requested graceful guest shutdown for VMM process {process_id}");
+        self.bump_revision();
         Ok(())
     }
 
@@ -887,6 +916,8 @@ impl VmController {
     }
 
     fn transition_to_stopped(&mut self) -> Result<()> {
+        self.stop_requested_at = None;
+        self.force_stop_offered = false;
         let before = self.lifecycle.state().clone();
         match self.lifecycle.state() {
             VmLifecycleState::Stopping => {
@@ -1384,6 +1415,36 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+        assert!(!controller.force_stop_available());
+    }
+
+    #[test]
+    fn shutdown_timeout_offers_force_stop_without_killing_or_resetting_deadline() {
+        let mut controller = booting_controller();
+        controller
+            .start_plan(&shell_plan("trap '' TERM; while :; do sleep 1; done"))
+            .unwrap();
+        thread::sleep(Duration::from_millis(20));
+        controller.request_graceful_stop().unwrap();
+        let requested = controller.stop_requested_at.unwrap();
+        controller.request_graceful_stop().unwrap();
+        assert_eq!(controller.stop_requested_at, Some(requested));
+        controller.update_stop_timeout_at(
+            requested + GRACEFUL_STOP_TIMEOUT.saturating_sub(Duration::from_millis(1)),
+        );
+        assert!(!controller.force_stop_available());
+        let revision = controller.revision();
+        controller.update_stop_timeout_at(requested + GRACEFUL_STOP_TIMEOUT);
+        assert!(controller.force_stop_available());
+        assert!(controller.revision() > revision);
+        assert!(matches!(
+            controller.poll().unwrap(),
+            VmProcessObservation::Running
+        ));
+        assert!(controller.owns_process());
+        controller.force_stop().unwrap();
+        assert!(!controller.force_stop_available());
+        assert!(!controller.owns_process());
     }
 
     #[test]

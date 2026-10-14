@@ -7,6 +7,7 @@ pub mod desktop_geometry;
 pub mod disk_recovery;
 pub mod disk_recovery_service;
 pub mod disk_store;
+pub mod home_state;
 pub mod library_model;
 pub mod library_presentation;
 pub mod qualification_persistence;

@@ -18,6 +18,7 @@ use limen_app::{
         RecoveryDestinationPolicy,
     },
     disk_store::{DiskStore, PreparedDisk},
+    home_state::HomeState,
     library_model::{LibraryModel, LibrarySnapshot},
     library_presentation::LibraryPresentation,
     runtime_store::{RuntimeRequirement, RuntimeStore},
@@ -102,6 +103,8 @@ struct HomeViews {
     toolbar: Retained<NSToolbar>,
     stopped_notice: Retained<NSTextField>,
     recovery_button: Retained<NSButton>,
+    recover_button: Retained<NSButton>,
+    force_stop_button: Retained<NSButton>,
     display_failed: Cell<bool>,
     setup: SetupView,
 }
@@ -183,6 +186,7 @@ struct AppDelegateIvars {
     disks: DiskStore,
     application_support: PathBuf,
     controller: RefCell<VmController>,
+    home_state: RefCell<HomeState>,
     recovery: RefCell<AsyncDiskRecovery>,
     recovery_service: Arc<DiskRecoveryService>,
     boot_preparation: RefCell<Option<BootPreparation>>,
@@ -308,7 +312,7 @@ define_class!(
             }
             match self.request_default_vm_start() {
                 Ok(message) => self.refresh(&message),
-                Err(error) => self.refresh(&Self::vm_start_error_message(&error)),
+                Err(error) => self.refresh(&self.vm_start_error_message(&error)),
             }
         }
 
@@ -896,7 +900,7 @@ define_class!(
         fn start_vm(&self, _sender: &AnyObject) {
             match self.request_default_vm_start() {
                 Ok(message) => self.refresh(&message),
-                Err(error) => self.refresh(&Self::vm_start_error_message(&error)),
+                Err(error) => self.refresh(&self.vm_start_error_message(&error)),
             }
         }
 
@@ -939,7 +943,11 @@ define_class!(
             })();
             match result {
                 Ok(message) => self.refresh(&message),
-                Err(error) => self.set_library_message(&Self::vm_start_error_message(&error)),
+                Err(error) => {
+                    let message = self.vm_start_error_message(&error);
+                    self.set_library_message(&message);
+                    self.refresh(&message);
+                },
             }
         }
 
@@ -959,6 +967,22 @@ define_class!(
                 Err(error) => self.refresh(&format!(
                     "Could not request guest shutdown: {error:#}. Use recovery only if it remains stuck."
                 )),
+            }
+        }
+
+        #[unsafe(method(forceStopVm:))]
+        fn force_stop_vm(&self, _sender: &AnyObject) {
+            if !self.ivars().controller.borrow().force_stop_available() {
+                self.refresh("Force Stop is available only after shutdown times out or the session fails.");
+                return;
+            }
+            let result = self.ivars().controller.borrow_mut().force_stop();
+            match result {
+                Ok(()) => {
+                    self.end_home_presentation();
+                    self.refresh("Force-stopped. Choose Check Disk or Recover before Play.");
+                }
+                Err(error) => self.refresh(&format!("Could not force-stop Limen: {error:#}")),
             }
         }
 
@@ -1031,6 +1055,16 @@ define_class!(
                 self.end_home_presentation();
                 NSApplication::sharedApplication(self.mtm())
                     .replyToApplicationShouldTerminate(true);
+            } else if self.ivars().termination_pending.get()
+                && self.ivars().controller.borrow().force_stop_available()
+            {
+                // A stuck guest must not leave Quit pending forever. Keep Home
+                // open so the player can choose Force Stop or continue
+                // waiting.
+                self.ivars().termination_pending.set(false);
+                NSApplication::sharedApplication(self.mtm())
+                    .replyToApplicationShouldTerminate(false);
+                self.refresh_runtime("Shutdown timed out. Choose Force Stop or keep waiting.");
             }
         }
 
@@ -1041,7 +1075,7 @@ define_class!(
             if self.should_auto_boot() {
                 match self.request_default_vm_start() {
                     Ok(message) => self.refresh(&message),
-                    Err(error) => self.refresh(&Self::vm_start_error_message(&error)),
+                    Err(error) => self.refresh(&self.vm_start_error_message(&error)),
                 }
             }
         }
@@ -1247,6 +1281,7 @@ impl AppDelegate {
             disks,
             application_support,
             controller: RefCell::new(VmController::new()),
+            home_state: RefCell::new(HomeState::default()),
             recovery: RefCell::new(AsyncDiskRecovery::default()),
             recovery_service,
             boot_preparation: RefCell::new(None),
@@ -1339,6 +1374,7 @@ impl AppDelegate {
     }
 
     fn request_default_vm_start(&self) -> Result<String> {
+        self.ivars().home_state.borrow_mut().user_acted();
         self.ensure_recovery_inactive()?;
         if self.ivars().boot_preparation.borrow().is_some() {
             return Ok("Preparing your Limen environment…".to_owned());
@@ -1455,7 +1491,7 @@ impl AppDelegate {
                 }
                 match self.start_default_vm_session() {
                     Ok(message) => self.refresh(&message),
-                    Err(error) => self.refresh(&Self::vm_start_error_message(&error)),
+                    Err(error) => self.refresh(&self.vm_start_error_message(&error)),
                 }
             }
             Ok(_) => {
@@ -1521,6 +1557,7 @@ impl AppDelegate {
         stack: &limen_core::GraphicsStack,
         title_id: Option<&str>,
     ) -> Result<limen_app::vm_service::PreparedDirectBoot> {
+        self.ivars().home_state.borrow_mut().user_acted();
         // Refuse duplicate starts before begin_session can replace the live
         // presentation relay. The controller's later disk/process guard alone
         // cannot protect a relay already reset by a stale UI action.
@@ -1650,17 +1687,24 @@ impl AppDelegate {
         }
     }
 
-    fn vm_start_error_message(error: &anyhow::Error) -> String {
-        if let Some(required) = error.downcast_ref::<DiskRecoveryRequired>() {
-            return format!(
+    fn vm_start_error_message(&self, error: &anyhow::Error) -> String {
+        let message = if let Some(required) = error.downcast_ref::<DiskRecoveryRequired>() {
+            format!(
                 "The VM disk is quarantined and cannot start. Open Disk Recovery… to inspect, preserve, or explicitly recover {}.",
                 required.path().display()
-            );
-        }
-        format!("Could not start Limen: {error:#}")
+            )
+        } else {
+            format!("Could not start Limen: {error:#}")
+        };
+        self.ivars()
+            .home_state
+            .borrow_mut()
+            .refuse_start(message.clone());
+        message
     }
 
     fn start_disk_recovery(&self, operation: DiskRecoveryOperation) {
+        self.ivars().home_state.borrow_mut().user_acted();
         let result = (|| -> Result<()> {
             self.ivars().recovery.borrow_mut().poll();
             if self.ivars().recovery.borrow().is_active() {
@@ -2011,6 +2055,9 @@ impl AppDelegate {
             .expect("Limen Home needs a Metal presentation host");
         content.addSubview(presentation.view());
         let (stopped_notice, recovery_button) = self.make_stopped_home_controls(mtm, &content);
+        let recover_button = self.make_home_action(mtm, &content, "Recover", sel!(recoverDisk:));
+        let force_stop_button =
+            self.make_home_action(mtm, &content, "Force Stop", sel!(forceStopVm:));
         let setup = SetupView::new(mtm);
         // SAFETY: setupAction: is implemented by this retained main-thread delegate.
         unsafe {
@@ -2027,6 +2074,8 @@ impl AppDelegate {
             toolbar,
             stopped_notice,
             recovery_button,
+            recover_button,
+            force_stop_button,
             display_failed: Cell::new(false),
             setup,
         });
@@ -2071,6 +2120,28 @@ impl AppDelegate {
         }
     }
 
+    fn make_home_action(
+        &self,
+        mtm: MainThreadMarker,
+        content: &NSView,
+        title: &str,
+        action: objc2::runtime::Sel,
+    ) -> Retained<NSButton> {
+        let button = NSButton::initWithFrame(
+            NSButton::alloc(mtm),
+            NSRect::new(NSPoint::ZERO, NSSize::new(140.0, 32.0)),
+        );
+        button.setTitle(&NSString::from_str(title));
+        button.setHidden(true);
+        // SAFETY: this retained main-thread delegate implements the action.
+        unsafe {
+            button.setTarget(Some(self));
+            button.setAction(Some(action));
+        }
+        content.addSubview(&button);
+        button
+    }
+
     fn layout_home(&self) {
         let Some(views) = self.ivars().home_views.get() else {
             return;
@@ -2090,6 +2161,14 @@ impl AppDelegate {
             NSSize::new(notice_width, notice_height),
         ));
         views.recovery_button.setFrameOrigin(NSPoint::new(
+            bounds.size.width / 2.0 - 148.0,
+            (bounds.size.height - notice_height) / 2.0 - 20.0,
+        ));
+        views.recover_button.setFrameOrigin(NSPoint::new(
+            bounds.size.width / 2.0 + 8.0,
+            (bounds.size.height - notice_height) / 2.0 - 20.0,
+        ));
+        views.force_stop_button.setFrameOrigin(NSPoint::new(
             (bounds.size.width - 140.0) / 2.0,
             (bounds.size.height - notice_height) / 2.0 - 20.0,
         ));
@@ -3449,34 +3528,49 @@ impl AppDelegate {
                 } else {
                     String::new()
                 };
-                let stopped_text = if owns_process && views.display_failed.get() {
+                let status = {
+                    let controller = self.ivars().controller.borrow();
+                    self.ivars().home_state.borrow().status(
+                        &controller.default_disk_state(&self.ivars().disks),
+                        controller.lifecycle(),
+                        owns_process,
+                        preparing,
+                        self.ivars().recovery.borrow().is_active(),
+                        controller.force_stop_available(),
+                        &failure_notice,
+                    )
+                };
+                let stopped_text = if status.force_stop {
+                    status.notice.as_deref()
+                } else if owns_process && views.display_failed.get() {
                     Some("The guest display stopped.\nLimen is closing the session safely.")
-                } else if owns_process || preparing {
-                    None
-                } else if failed {
-                    Some(failure_notice.as_str())
                 } else {
-                    Some("Limen is off.\nPress Play to start.")
+                    status.notice.as_deref()
                 };
                 if let Some(text) = stopped_text {
-                    views
-                        .stopped_notice
-                        .setFont(Some(&NSFont::systemFontOfSize(if failed {
+                    views.stopped_notice.setFont(Some(&NSFont::systemFontOfSize(
+                        if failed || status.check_disk || status.force_stop {
                             13.0
                         } else {
                             20.0
-                        })));
+                        },
+                    )));
                     views
                         .stopped_notice
                         .setStringValue(&NSString::from_str(text));
                 }
                 views.stopped_notice.setHidden(stopped_text.is_none());
-                views.recovery_button.setHidden(!failed);
+                views
+                    .recovery_button
+                    .setHidden(!status.check_disk && !status.open_settings);
+                views.recover_button.setHidden(!status.check_disk);
+                views.recover_button.setEnabled(status.recover);
+                views.force_stop_button.setHidden(!status.force_stop);
                 self.point_recovery_at_failure(&views.recovery_button);
                 Self::set_home_toolbar_item_enabled(
                     &views.toolbar,
                     HOME_TOOLBAR_START,
-                    !owns_process && !preparing,
+                    status.can_start,
                 );
                 Self::set_home_toolbar_item_enabled(
                     &views.toolbar,
