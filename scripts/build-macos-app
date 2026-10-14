@@ -12,7 +12,11 @@ test_cache_root=${LIMEN_TEST_CACHE_ROOT:-}
 test_desktop_backend=${LIMEN_TEST_DESKTOP_BACKEND:-}
 . "$project_dir/scripts/lib/cargo-cache-env"
 cargo_target_dir=$CARGO_TARGET_DIR
-virgl_dir="$project_dir/build/upstream/virglrenderer/build-limen"
+virgl_dir=${LIMEN_HOST_VIRGL_BUILD_ROOT:-"$project_dir/build/upstream/virglrenderer/build-limen"}
+case "$virgl_dir" in
+    /*) ;;
+    *) echo 'LIMEN_HOST_VIRGL_BUILD_ROOT must be an absolute build root (src/ and server/)' >&2; exit 2 ;;
+esac
 bundle_cgl=${LIMEN_BUNDLE_CGL:-0}
 case "$bundle_cgl" in 0|1) ;; *) echo 'LIMEN_BUNDLE_CGL must be 0 or 1' >&2; exit 2 ;; esac
 cgl_dir="$project_dir/build/build/virgl-cgl"
@@ -214,7 +218,7 @@ printf '%s\n' "$runtime_requirement_json" > "$resources/config/runtime-requireme
 if test "$embed_runtime" = 1; then
     cp "$runtime_package" "$resources/runtime-package.tar.zst"
 fi
-python3 - "$project_dir" "$resources/config/host-build-provenance.json" "$bundle_cgl" <<'PY'
+python3 - "$project_dir" "$resources/config/host-build-provenance.json" "$bundle_cgl" "$virgl_dir" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -235,8 +239,11 @@ if sys.argv[3] == '1':
     names += ['build/runtime/virgl-cgl/build.lock']
 records = {}
 for name in names:
-    data = (root / name).read_bytes()
-    records[name] = {'sha256': hashlib.sha256(data).hexdigest(),
+    path = (Path(sys.argv[4]) / Path(name).name if name.startswith('build/upstream/virglrenderer/build-limen/')
+            else root / name)
+    data = path.read_bytes()
+    selected_name = str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+    records[selected_name] = {'sha256': hashlib.sha256(data).hexdigest(),
                      'ordered_text': data.decode('utf-8')}
 Path(sys.argv[2]).write_text(json.dumps({'schema_version': 1, 'build_metadata': records},
                                     indent=2, sort_keys=True) + '\n')
