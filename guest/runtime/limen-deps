@@ -409,14 +409,17 @@ def install(prefix, verbs, yes=False):
         for key in ('WINETRICKS_FORCE', 'WINETRICKS_DIR', 'WINEARCH'):
             env.pop(key, None)
         if any(verb in ('dotnet40', 'dotnet48', 'xna40') for verb in verbs):
-            key = r'HKLM\Software\Microsoft\NET Framework Setup\NDP\v4'
             repaired = []
             for view in framework_registration_views(prefix):
-                query = subprocess.run([wrapper, 'reg', 'query', key, '/reg:' + view],
+                # Native ARM64 Wine ignores KEY_WOW64_32KEY (server/registry.c).
+                # Address the x86 node explicitly from the native reg process.
+                software = 'Software\\Wow6432Node' if view == '32' else 'Software'
+                key = 'HKLM\\' + software + r'\Microsoft\NET Framework Setup\NDP\v4'
+                query = subprocess.run([wrapper, 'reg', 'query', key, '/reg:64'],
                                        env=env, capture_output=True, text=True)
                 if query.returncode:
                     continue
-                subprocess.run([wrapper, 'reg', 'delete', key, '/f', '/reg:' + view], env=env, check=True)
+                subprocess.run([wrapper, 'reg', 'delete', key, '/f', '/reg:64'], env=env, check=True)
                 repaired.append(view)
             record(prefix, 'framework-registration-repaired', views=repaired,
                    reason='No Microsoft CLR in these views; remove misleading v4 registration before setup')
