@@ -13,12 +13,6 @@ pub const COMPONENTS: &[&str] = &["vcrun2022", "d3dx9", "dotnet48", "xna40", "ph
 #[must_use]
 pub fn component_blocker(verb: &str) -> Option<&'static str> {
     match verb {
-        "dotnet48" => Some(
-            "Unavailable: Microsoft .NET setup still needs a successful install and program check (previous MSI 1603)",
-        ),
-        "xna40" => Some(
-            "Unavailable: XNA requires Microsoft .NET 4, whose install and program checks have not passed yet",
-        ),
         "physx" => Some(
             "Unavailable: NVIDIA rejects ARM64 (platform Architecture 12); its pinned PhysX bootstrap exits 4 before installation",
         ),
@@ -212,13 +206,17 @@ mod tests {
                 .is_err()
         );
         model.cancel("steam-123").unwrap();
-        for verb in ["dotnet48", "xna40", "physx"] {
-            let error = model
+        for verb in ["dotnet48", "xna40"] {
+            model
                 .queue("steam-123", Some(verb), &"a".repeat(64))
-                .unwrap_err();
-            assert!(error.to_string().contains("Unavailable:"));
-            assert!(!model.root.join("requests/123.json").exists());
+                .unwrap();
+            model.cancel("steam-123").unwrap();
         }
+        let error = model
+            .queue("steam-123", Some("physx"), &"a".repeat(64))
+            .unwrap_err();
+        assert!(error.to_string().contains("Unavailable:"));
+        assert!(!model.root.join("requests/123.json").exists());
         model
             .queue("steam-123", Some("vcrun2022"), &"a".repeat(64))
             .unwrap();

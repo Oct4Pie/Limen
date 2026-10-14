@@ -175,8 +175,8 @@ class DependenciesTests(unittest.TestCase):
             globals_ = deps['selection'].__globals__
             with patch.dict(globals_, PAYLOAD=root, scan=lambda *args: ({'dotnet48': 'CLR failure', 'physx': 'missing DLL', 'vcrun2022': 'missing CRT'}, [], []), installed=lambda *args: set()):
                 plan = deps['selection'](root / 'prefix', root / 'game.exe')
-            self.assertEqual(set(plan['proposals']), {'vcrun2022'})
-            self.assertIn('1603', plan['unavailable']['dotnet48'])
+            self.assertEqual(set(plan['proposals']), {'vcrun2022', 'dotnet48'})
+            self.assertNotIn('dotnet48', plan['unavailable'])
             self.assertIn('exits 4', plan['unavailable']['physx'])
     def test_mac_reset_is_bound_to_observed_prefix_and_keeps_saves(self):
         with tempfile.TemporaryDirectory() as temp:

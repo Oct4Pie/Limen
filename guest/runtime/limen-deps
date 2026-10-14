@@ -20,8 +20,6 @@ import time
 
 HELPERS = Path(__file__).resolve().parent
 NATIVE_BLOCKERS = {
-    'dotnet48': 'Microsoft .NET setup still needs a successful install and program check (previous MSI 1603).',
-    'xna40': 'XNA requires Microsoft .NET 4, whose install and program checks have not passed yet.',
     'physx': 'NVIDIA rejects ARM64 (platform Architecture 12); its pinned PhysX bootstrap exits 4 before installation.',
 }
 PAYLOAD = Path('/opt/limen/dependencies')
