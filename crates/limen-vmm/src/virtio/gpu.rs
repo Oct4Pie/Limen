@@ -34,6 +34,8 @@ const CONTROL_QUEUE_SIZE: u16 = 256;
 const CURSOR_QUEUE_SIZE: u16 = 16;
 const MAX_QUEUE_CHAINS_PER_SERVICE: usize = 64;
 const QUEUE_SERVICE_BUDGET: Duration = Duration::from_millis(2);
+#[cfg(all(target_os = "macos", feature = "venus"))]
+const RENDERER_PROBE_INTERVAL: Duration = Duration::from_millis(100);
 const HEADER_BYTES: usize = 24;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 256 * 1024 * 1024;
@@ -505,6 +507,9 @@ pub(crate) struct GpuDevice {
     /// Last successful delivery to the host presentation sink. This is host
     /// observation, not a guest fence or an assumption that a flush was seen.
     last_presentation_at: Option<Instant>,
+    /// When the renderer's worker and context sockets were last probed.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    last_renderer_probe: Option<Instant>,
     /// Initial mode advertised to Linux by `GET_DISPLAY_INFO`. This is a guest
     /// display contract, distinct from the `AppKit` point scale in the frame sink.
     display_width: u32,
@@ -779,6 +784,8 @@ impl GpuDevice {
             flush_count: 0,
             last_frame_checksum: None,
             last_presentation_at: None,
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            last_renderer_probe: None,
             display_width: DISPLAY_WIDTH,
             display_height: DISPLAY_HEIGHT,
             frame_sink,
@@ -939,6 +946,22 @@ impl GpuDevice {
                     read.generation
                 );
             }
+        }
+        // The coordinator calls this after every vCPU event. Probing costs one
+        // poll(2) per live context, so with a Chromium launcher's dozens of
+        // contexts it saturated the coordinator and stalled every vCPU. A
+        // worker loss only has to be noticed before its context's fences time
+        // out, so probe at most every RENDERER_PROBE_INTERVAL.
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self.graphics.is_some() {
+            let now = Instant::now();
+            if self
+                .last_renderer_probe
+                .is_some_and(|last| now.saturating_duration_since(last) < RENDERER_PROBE_INTERVAL)
+            {
+                return Ok(());
+            }
+            self.last_renderer_probe = Some(now);
         }
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if let Some(graphics) = self.graphics.as_ref() {
