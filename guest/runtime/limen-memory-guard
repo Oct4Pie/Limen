@@ -40,14 +40,13 @@ def protect_processes(proc=Path('/proc')):
             continue  # Process exited, or the kernel forbids changing its score.
 
 
-def notify(notices=NOTICES, log_path=Path('/var/log/limen/memory.log'), proc=Path('/proc')):
-    pid = int(os.environ['EARLYOOM_PID'])
+def record_notice(pid, name, action, actor='Limen', notices=NOTICES,
+                  log_path=Path('/var/log/limen/memory.log')):
     # comm is untrusted text. JSON encodes it; never interpret it as shell/markup.
-    name = os.environ.get('EARLYOOM_NAME', 'program')[:64]
+    name = ''.join(char if char.isprintable() else '?' for char in name[:64])
     reason = 'Guest memory ran low or sustained memory stalls threatened the desktop.'
-    action = 'asked to stop' if (proc / str(pid)).exists() else 'stopped'
-    event = dict(id=time.time_ns(), pid=pid, program=name, action=action, reason=reason)
-    message = f'Limen {action} {name} (PID {pid}). {reason}'
+    event = dict(id=time.time_ns(), pid=pid, program=name, action=action, actor=actor, reason=reason)
+    message = f'{actor} {action} {name} (PID {pid}). {reason}'
     marker = 'LIMEN_MEMORY_NOTICE:' + json.dumps(event, ensure_ascii=True)
     print(marker, flush=True)
     with log_path.open('a') as log:
@@ -64,11 +63,46 @@ def notify(notices=NOTICES, log_path=Path('/var/log/limen/memory.log'), proc=Pat
     print(message, flush=True)
 
 
+def notify(notices=NOTICES, log_path=Path('/var/log/limen/memory.log'), proc=Path('/proc')):
+    pid = int(os.environ['EARLYOOM_PID'])
+    action = 'asked to stop' if (proc / str(pid)).exists() else 'stopped'
+    record_notice(pid, os.environ.get('EARLYOOM_NAME', 'program'), action,
+                  notices=notices, log_path=log_path)
+
+
+def kernel_notice(record, notices=NOTICES, log_path=Path('/var/log/limen/memory.log')):
+    # MGLRU's kernel OOM relief valve can race earlyoom. Those kills must have
+    # the same visible explanation, labelled with their actual actor.
+    match = re.search(r'Killed process (\d+) \((.*)\) total-vm:', record)
+    if not match:
+        return False
+    record_notice(int(match[1]), match[2], 'stopped', actor='Linux',
+                  notices=notices, log_path=log_path)
+    return True
+
+
+def read_kernel_notices(fd):
+    for _ in range(64):
+        try:
+            record = os.read(fd, 8192)
+        except BlockingIOError:
+            break
+        except OSError as error:
+            if error.errno == 32:  # EPIPE: reader fell behind the printk ring.
+                continue
+            raise
+        if not record:
+            break
+        kernel_notice(record.decode('utf-8', errors='replace'))
+
+
 def serve():
     Path('/proc/self/oom_score_adj').write_text('-1000')
     NOTICES.mkdir(parents=True, exist_ok=True)
     Path('/var/log/limen').mkdir(parents=True, exist_ok=True)
     protect_processes()
+    kernel_log = os.open('/dev/kmsg', os.O_RDONLY | os.O_NONBLOCK)
+    os.lseek(kernel_log, 0, os.SEEK_END)
     env = dict(os.environ, LIMEN_EARLYOOM_PSI='1', LIMEN_EARLYOOM_NO_CMDLINE='1')
     child = subprocess.Popen(['/usr/local/bin/earlyoom', '-m', '12,8', '-s', '100',
                               '-r', '30', '--sort-by-rss', '--ignore-root-user',
@@ -82,9 +116,11 @@ def serve():
     try:
         while child.poll() is None:
             protect_processes()
+            read_kernel_notices(kernel_log)
             time.sleep(0.25)
         raise RuntimeError(f'earlyoom exited with status {child.returncode}')
     finally:
+        os.close(kernel_log)
         child.terminate()
         try:
             child.wait(timeout=2)

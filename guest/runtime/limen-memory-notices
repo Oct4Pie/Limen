@@ -37,7 +37,7 @@ def poll():
         if not events:
             return True
         for event in events:
-            messages.append(f"Limen {event['action']} {event['program']} (PID {event['pid']}).")
+            messages.append(f"{event.get('actor', 'Limen')} {event['action']} {event['program']} (PID {event['pid']}).")
         del messages[:-8]
         # The persistent log contains every event, including older notices.
         message = ('\n'.join(messages) + '\n\n' + events[-1]['reason'] + '\n\n'

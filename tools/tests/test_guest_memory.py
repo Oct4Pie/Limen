@@ -15,6 +15,21 @@ GUARD = runpy.run_path(str(ROOT / 'guest/runtime/limen-memory-guard'))
 
 
 class MemoryTests(unittest.TestCase):
+    def test_kernel_oom_uses_the_same_notice_without_claiming_an_earlyoom_kill(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            notices, log = root / 'notices', root / 'memory.log'
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(GUARD['kernel_notice']('ordinary printk output', notices, log))
+                self.assertTrue(GUARD['kernel_notice'](
+                    '6,123,42,-;Out of memory: Killed process 8029 (Launcher.exe) total-vm:500kB',
+                    notices, log))
+            event = json.loads(next(notices.glob('*.json')).read_text())
+            self.assertEqual(event['actor'], 'Linux')
+            self.assertEqual(event['program'], 'Launcher.exe')
+            self.assertEqual(event['pid'], 8029)
+            self.assertEqual(event['action'], 'stopped')
+
     def test_notice_names_program_and_preserves_separate_kills(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

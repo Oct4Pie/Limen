@@ -15,5 +15,5 @@ RUN cd /build && tar -xzf source.tar.gz && cd earlyoom-1.9.0 \
     && cp LICENSE README.md MANPAGE.md ../source.tar.gz ../limen-pressure.h ../limen-pressure.patch \
         /out/usr/share/doc/earlyoom/limen/ \
     && dpkg-query -W > /out/usr/share/doc/earlyoom/limen/builder-packages.lock \
-    && sha256sum ../source.tar.gz ../limen-pressure.h ../limen-pressure.patch \
-        > /out/usr/share/doc/earlyoom/limen/source.sha256
+    && cd /out/usr/share/doc/earlyoom/limen \
+    && sha256sum source.tar.gz limen-pressure.h limen-pressure.patch > source.sha256
