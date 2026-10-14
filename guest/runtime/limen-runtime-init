@@ -1119,7 +1119,7 @@ if grep -Eqw 'limen\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|window
     # explicitly for the translated Windows process instead of borrowing the
     # standalone Linux FEXGetConfig result above.
     export FEX_TSOENABLED=1
-    export PROTON_LOG=1
+    export PROTON_LOG="${PROTON_LOG:--fex}"
     export PROTON_LOG_DIR=/var/log/limen
     export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
     if test "$workload_api" = d3d9; then

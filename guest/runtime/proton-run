@@ -189,7 +189,11 @@ case "$program" in
     *.[Ee][Xx][Ee])
         # Keep loader-lock diagnostics for closed-game recovery even when
         # optional verbose game logging is off. Window ownership gates it.
-        export PROTON_LOG=1
+        # An explicit PROTON_LOG=+fex enables per-fault diagnostics. Ordinary
+        # recovery logging must not turn those on or overwrite that choice.
+        case "${PROTON_LOG:-0}" in
+            0|'') export PROTON_LOG=-fex ;;
+        esac
         export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$XDG_CACHE_HOME/limen/game-recovery-$$}"
         mkdir -p "$PROTON_LOG_DIR"
         exec python3 /usr/local/bin/proton-loader-watch \

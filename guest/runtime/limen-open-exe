@@ -51,7 +51,7 @@ log_dir="${LIMEN_GAME_LOG_DIR:-$user_cache_root/games}"
 mkdir -p "$log_dir" "$prefix"
 log="$log_dir/$slug.log"
 
-# Limen.app turns on Proton's log (PROTON_LOG=1) unless Settings > Advanced >
+# Limen.app turns on Proton's log (PROTON_LOG=-fex) unless Settings > Advanced >
 # Game logs is Minimal. Proton names its file after the Steam app id, which
 # is the same for every program here and is deleted at each launch, so give
 # every run its own directory and keep the newest 20 per program.

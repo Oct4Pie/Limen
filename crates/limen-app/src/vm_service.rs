@@ -581,11 +581,10 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
     // limen-desktop-session, so the host supplies it; 96 is right at 1x too.
     command_line.push_str(" QT_FONT_DPI=96");
     if preferences.vm.game_logs == limen_core::GameLogs::Verbose {
-        // Proton otherwise sets WINEDEBUG=-all and silences DXVK, VKD3D and
-        // FEX, so a failed launch leaves no trace. PROTON_LOG=1 restores
-        // Proton's standard log; the guest launcher may give each run its
-        // own directory, and this is the fallback for Runtime 4 disks.
-        command_line.push_str(" PROTON_LOG=1 PROTON_LOG_DIR=");
+        // Keep Proton's normal Wine/translator log without FEX's expensive
+        // per-fault debug output. Both pinned launchers recognize -fex and
+        // append it to WINEDEBUG without removing the normal Wine channels.
+        command_line.push_str(" PROTON_LOG=-fex PROTON_LOG_DIR=");
         command_line.push_str(GAME_LOG_DIR);
         command_line.push_str(" LIMEN_GAME_LOG_DIR=");
         command_line.push_str(LAUNCHER_LOG_DIR);
@@ -1449,7 +1448,7 @@ mod tests {
         assert!(
             request
                 .command_line
-                .contains(" PROTON_LOG=1 PROTON_LOG_DIR=")
+                .contains(" PROTON_LOG=-fex PROTON_LOG_DIR=")
         );
         let mut quiet = preferences_with_legacy_desktop();
         quiet.vm.game_logs = limen_core::GameLogs::Minimal;

@@ -9,6 +9,38 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DesktopGameProfileTests(unittest.TestCase):
+    def test_recovery_logging_silences_fex_and_preserves_explicit_diagnostics(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            proton = root / 'proton'
+            proton.mkdir()
+            (proton / 'proton').write_text(
+                'import os,sys\n'
+                'if sys.argv[1] == "runinprefix": print(os.environ["PROTON_LOG"])\n')
+            profile = root / 'profile'
+            profile.write_text('limen_install_dxmt_prefix() { :; }\n')
+            watch = root / 'watch'
+            watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
+            helper = root / 'proton-run'
+            helper.write_text((ROOT / 'guest/runtime/proton-run').read_text()
+                .replace('/opt/limen/proton', str(proton))
+                .replace('/usr/local/bin/proton-loader-watch', str(watch))
+                .replace('/usr/local/lib/limen/graphics-profile-env', str(profile)))
+            program = root / 'game.exe'
+            program.touch()
+            for value, expected in [(None, '-fex'), ('0', '-fex'),
+                                    ('-fex', '-fex'), ('+fex,+seh', '+fex,+seh')]:
+                with self.subTest(value=value):
+                    env = {'PATH': self.fixture_path(root), 'HOME': temporary,
+                           'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
+                           'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam')}
+                    if value is not None:
+                        env['PROTON_LOG'] = value
+                    result = subprocess.run(['sh', str(helper), str(program)],
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), expected)
+
     def fixture_path(self, root):
         # macOS has no flock CLI. Keep this launcher fixture's inherited FD
         # locking real, without depending on a guest /usr/bin executable.
