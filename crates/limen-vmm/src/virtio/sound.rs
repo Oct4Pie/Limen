@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 use super::audio_queue::CoreAudioSink;
@@ -105,7 +106,8 @@ pub(crate) struct SoundDevice {
     format: Option<AudioFormat>,
     reported_bytes: u64,
     queued_bytes: u64,
-    pending_pcm: VecDeque<(u16, u64)>,
+    pending_pcm: VecDeque<(u16, u64, u64)>,
+    next_pcm_completion: Option<Instant>,
 }
 
 impl SoundDevice {
@@ -127,6 +129,7 @@ impl SoundDevice {
             reported_bytes: 0,
             queued_bytes: 0,
             pending_pcm: VecDeque::new(),
+            next_pcm_completion: None,
         }
     }
 
@@ -159,6 +162,7 @@ impl SoundDevice {
                 self.state = StreamState::Released;
                 self.format = None;
                 self.pending_pcm.clear();
+                self.next_pcm_completion = None;
             }
             MmioAction::Notify(CONTROL_QUEUE) => {
                 self.process_control(memory)?;
@@ -194,7 +198,14 @@ impl SoundDevice {
                 break;
             };
             let request = read_readable(memory, &chain)?;
+            let before = self.state;
             let response = self.control_response(&request)?;
+            if std::env::var_os("LIMEN_AUDIO_TRACE").is_some() {
+                eprintln!(
+                    "LIMEN_AUDIO_CONTROL request={request:02x?} before={before:?} after={:?} response={response:02x?}",
+                    self.state
+                );
+            }
             write_writable(memory, &chain, &response)?;
             let written = u32::try_from(response.len()).context("sound response is too large")?;
             let notify = self
@@ -226,6 +237,7 @@ impl SoundDevice {
             }
             R_PCM_RELEASE => {
                 let response = self.change_state(request, StreamState::Released)?;
+                self.next_pcm_completion = None;
                 self.report_sink()?;
                 Ok(response)
             }
@@ -304,7 +316,20 @@ impl SoundDevice {
                     .queued_bytes
                     .checked_add(u64::try_from(request.len() - 4)?)
                     .context("audio completion byte count overflow")?;
-                self.pending_pcm.push_back((chain.head, self.queued_bytes));
+                self.pending_pcm.push_back((
+                    chain.head,
+                    self.queued_bytes,
+                    u64::try_from(request.len() - 4)?,
+                ));
+                if std::env::var_os("LIMEN_AUDIO_TRACE").is_some() {
+                    eprintln!(
+                        "LIMEN_AUDIO_ENQUEUE head={} bytes={} target={} consumed={}",
+                        chain.head,
+                        request.len() - 4,
+                        self.queued_bytes,
+                        self.sink.completed_bytes()
+                    );
+                }
                 continue;
             }
             let response = if self.state == StreamState::Released
@@ -337,19 +362,55 @@ impl SoundDevice {
         &mut self,
         memory: &mut impl GuestAddressSpace,
     ) -> Result<()> {
+        self.service_pending_work_at(memory, Instant::now())
+    }
+
+    fn service_pending_work_at(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+        now: Instant,
+    ) -> Result<()> {
         let completed = self.sink.completed_bytes();
+        let released = self.state == StreamState::Released;
+        if !released && self.next_pcm_completion.is_some_and(|next| now < next) {
+            return Ok(());
+        }
         while self
             .pending_pcm
             .front()
-            .is_some_and(|(_, end)| self.state == StreamState::Released || *end <= completed)
+            .is_some_and(|(_, end, _)| released || *end <= completed)
         {
-            let (head, _) = self.pending_pcm.pop_front().expect("checked pending PCM");
-            if self
+            let (head, end, bytes) = self.pending_pcm.pop_front().expect("checked pending PCM");
+            let notify = self
                 .transport
                 .queue_mut(TX_QUEUE)?
-                .add_used(memory, head, 8)?
-            {
+                .add_used(memory, head, 8)?;
+            if std::env::var_os("LIMEN_AUDIO_TRACE").is_some() {
+                eprintln!(
+                    "LIMEN_AUDIO_COMPLETE head={head} target={end} consumed={completed} notify={notify} pending={}",
+                    self.pending_pcm.len()
+                );
+            }
+            if notify {
                 self.transport.raise_used_interrupt();
+            }
+            if !released {
+                // A delayed host poll can collect a full ALSA ring at once.
+                // Linux's deferred period work sees only the modulo pointer;
+                // a whole-ring batch loses all progress. Let it observe each
+                // period even when control/IRQ MMIO polls us again immediately.
+                // Faster periods aren't spaced beyond their own duration.
+                let format = self
+                    .format
+                    .context("pending PCM has no negotiated format")?;
+                let bytes_per_second = u64::from(format.sample_rate)
+                    * u64::from(format.channels)
+                    * u64::from(format.bits_per_sample)
+                    / 8;
+                let period =
+                    Duration::from_nanos(bytes.saturating_mul(1_000_000_000) / bytes_per_second);
+                self.next_pcm_completion = Some(now + period.min(Duration::from_millis(8)));
+                break;
             }
         }
         Ok(())
@@ -574,6 +635,40 @@ mod tests {
         assert_eq!(&memory.0[0x302..0x304], &[1, 0]);
         assert_eq!(&memory.0[0x600..0x608], pcm_status(S_OK, 0));
         assert_eq!(device.sink.flush().unwrap().bytes, 0);
+    }
+
+    #[test]
+    fn a_host_completion_batch_cannot_publish_a_whole_ring_in_one_wakeup() {
+        let (mut device, mut memory) = pending_pcm();
+        let queue = device.transport.queue_mut(TX_QUEUE).unwrap();
+        queue.set_ready(0).unwrap();
+        queue.set_size(4).unwrap();
+        queue.set_ready(1).unwrap();
+        for (index, address, flags, next) in [(2_u64, 0x700_u64, 1_u16, 3_u16), (3, 0x800, 2, 0)] {
+            let descriptor = [
+                address.to_le_bytes().as_slice(),
+                8_u32.to_le_bytes().as_slice(),
+                flags.to_le_bytes().as_slice(),
+                next.to_le_bytes().as_slice(),
+            ]
+            .concat();
+            memory.write(0x100 + index * 16, &descriptor).unwrap();
+        }
+        memory.write(0x202, &2_u16.to_le_bytes()).unwrap();
+        memory.write(0x206, &2_u16.to_le_bytes()).unwrap();
+        device.state = StreamState::Started;
+        device.process_tx(&mut memory).unwrap();
+        let now = Instant::now();
+        device.service_pending_work_at(&mut memory, now).unwrap();
+        assert_eq!(&memory.0[0x302..0x304], &[1, 0]);
+        // An IRQ acknowledgement can poll again immediately. It must not
+        // publish the rest before Linux's deferred period work observes it.
+        device.service_pending_work_at(&mut memory, now).unwrap();
+        assert_eq!(&memory.0[0x302..0x304], &[1, 0]);
+        device
+            .service_pending_work_at(&mut memory, now + Duration::from_millis(8))
+            .unwrap();
+        assert_eq!(&memory.0[0x302..0x304], &[2, 0]);
     }
 
     #[test]

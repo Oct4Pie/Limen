@@ -96,3 +96,31 @@ impl Drop for CoreAudioSink {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a macOS output device; writes silence only"]
+    fn native_queue_completes_repeated_silent_buffers_after_idle() {
+        let mut sink = CoreAudioSink::default();
+        let format = AudioFormat {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+        };
+        for cycle in 1..=3_u64 {
+            sink.write(format, &[0; 16 * 1024]).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while sink.completed_bytes() < cycle * 16 * 1024 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "native callback stopped on cycle {cycle}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+}
