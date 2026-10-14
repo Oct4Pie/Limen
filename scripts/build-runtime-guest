@@ -174,7 +174,12 @@ case "$reuse_mesa" in
         for patch in $venus_reuse_patches; do
             patch_path="$project_dir/patches/mesa/$patch"
             patch_hash=$(shasum -a 256 "$patch_path" | awk '{print $1}')
-            grep -Fqx "$patch_hash  $patch_path" "$venus_runtime/build.lock"
+            # A committed source snapshot may live at a different absolute
+            # path while using the same verified cached Mesa artifacts.
+            awk -v hash="$patch_hash" -v suffix="/patches/mesa/$patch" '
+                $1 == hash && substr($2, length($2) - length(suffix) + 1) == suffix { found = 1 }
+                END { exit !found }
+            ' "$venus_runtime/build.lock"
         done
         sed -n '/^[0-9a-f]\{64\}  /p' "$venus_runtime/build.lock" | shasum -a 256 -c - >/dev/null
         (cd "$venus_runtime" && shasum -a 256 -c artifacts.sha256 >/dev/null)
