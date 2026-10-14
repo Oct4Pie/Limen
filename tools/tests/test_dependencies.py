@@ -72,6 +72,9 @@ class DependenciesTests(unittest.TestCase):
             (prefix / 'pfx').mkdir()
             (prefix / 'pfx/system.reg').write_text('[Software\\\\Valve\\\\Steam\\\\Apps\\\\CommonRedist\\\\vcredist\\\\2012]\n"x86 Update 4"=dword:00000001\n\n[Account]\n"private"="secret"\n')
             self.assertEqual(deps['reported_components'](prefix), ['steam:vcredist/2012'])
+            with (prefix / 'pfx/system.reg').open('a') as output:
+                output.write('\n[Software\\\\Wow6432Node\\\\Valve\\\\Steam\\\\Apps\\\\CommonRedist\\\\.NET\\\\4.8]\n"4.8"=dword:00000001\n\n[Software\\\\Wow6432Node\\\\Valve\\\\Steam\\\\Apps\\\\CommonRedist\\\\XNA\\\\4.0]\n"4.0"=dword:00000001\n')
+            self.assertEqual(deps['reported_components'](prefix), ['steam:vcredist/2012'])
 
     def test_selection_merges_conflicting_shared_crt_and_directx_verbs(self):
         result = deps['combine']({'vcrun2019': 'title recipe', 'vcrun2022': 'missing vcruntime140',

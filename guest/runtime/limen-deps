@@ -135,6 +135,10 @@ def reported_components(prefix):
             header, _, body = section.partition('\n')
             if 'CommonRedist' in header and re.search(r'=dword:00000001\b', body):
                 name = header.split('CommonRedist', 1)[1].split(']', 1)[0].strip('\\').replace('\\\\', '/')
+                # Proton's wine.inf premarks .NET/XNA to use Wine-Mono.
+                # Those values are not Microsoft runtime installation receipts.
+                if name.lower().startswith(('.net/', 'xna/')):
+                    continue
                 if name and len(name) <= 100:
                     components.add('steam:' + name)
     return sorted(components)
