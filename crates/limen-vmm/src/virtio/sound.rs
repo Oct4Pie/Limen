@@ -200,6 +200,17 @@ impl SoundDevice {
             let request = read_readable(memory, &chain)?;
             let before = self.state;
             let response = self.control_response(&request)?;
+            if request.len() >= 4
+                && le_u32(&request, 0)? == R_PCM_RELEASE
+                && response == status(S_OK)
+            {
+                // RELEASE must return every old I/O message before its control
+                // acknowledgement becomes visible. Otherwise a coalesced
+                // PREPARE can change state before the outer TX drain, leaving
+                // Linux's msg_count nonzero and causing -EBADFD on restart.
+                self.process_tx(memory)?;
+                self.service_pending_work(memory)?;
+            }
             if std::env::var_os("LIMEN_AUDIO_TRACE").is_some() {
                 eprintln!(
                     "LIMEN_AUDIO_CONTROL request={request:02x?} before={before:?} after={:?} response={response:02x?}",
@@ -611,6 +622,52 @@ mod tests {
         memory.write(0x202, &1_u16.to_le_bytes()).unwrap();
         memory.write(0x504, &[1, 2, 3, 4]).unwrap();
         (device, memory)
+    }
+
+    #[test]
+    fn release_returns_pending_periods_before_a_following_prepare() {
+        let (mut device, mut memory) = pending_pcm();
+        device.sink = Box::new(DelayedSink {
+            completed: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            bytes: 0,
+        });
+        device.state = StreamState::Started;
+        device.process_tx(&mut memory).unwrap();
+        assert_eq!(device.pending_pcm.len(), 1);
+        let queue = device.transport.queue_mut(CONTROL_QUEUE).unwrap();
+        queue.set_size(4).unwrap();
+        queue.set_descriptor_low(0x700).unwrap();
+        queue.set_driver_low(0x800).unwrap();
+        queue.set_device_low(0x900).unwrap();
+        queue.set_ready(1).unwrap();
+        for (index, address, length, flags, next) in [
+            (0_u64, 0xa00_u64, 8_u32, 1_u16, 1_u16),
+            (1, 0xa10, 4, 2, 0),
+            (2, 0xa20, 8, 1, 3),
+            (3, 0xa30, 4, 2, 0),
+        ] {
+            let descriptor = [
+                address.to_le_bytes().as_slice(),
+                length.to_le_bytes().as_slice(),
+                flags.to_le_bytes().as_slice(),
+                next.to_le_bytes().as_slice(),
+            ]
+            .concat();
+            memory.write(0x700 + index * 16, &descriptor).unwrap();
+        }
+        memory.write(0xa00, &R_PCM_RELEASE.to_le_bytes()).unwrap();
+        memory.write(0xa20, &R_PCM_PREPARE.to_le_bytes()).unwrap();
+        memory.write(0x802, &2_u16.to_le_bytes()).unwrap();
+        memory.write(0x804, &0_u16.to_le_bytes()).unwrap();
+        memory.write(0x806, &2_u16.to_le_bytes()).unwrap();
+        device.process_control(&mut memory).unwrap();
+        assert_eq!(device.state, StreamState::Prepared);
+        assert!(
+            device.pending_pcm.is_empty(),
+            "RELEASE left old periods for the next prepare"
+        );
+        assert_eq!(memory.0[0x302..0x304], 1_u16.to_le_bytes());
+        assert_eq!(memory.0[0x902..0x904], 2_u16.to_le_bytes());
     }
 
     #[test]
