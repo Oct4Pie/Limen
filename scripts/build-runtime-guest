@@ -19,6 +19,24 @@ case "$cursor_disable_fix" in
     *) echo 'LIMEN_RUNTIME_LABWC_CURSOR_DISABLE_FIX must be 0 or 1' >&2; exit 2 ;;
 esac
 proton_runtime="$project_dir/build/runtime/proton-arm64"
+neptune_arm64ec="$project_dir/build/runtime/neptune-arm64ec"
+neptune_pe32="$project_dir/build/runtime/neptune-pe32"
+neptune_frozen=${LIMEN_RUNTIME_NEPTUNE_ROOT:-}
+if test -n "$neptune_frozen"; then
+    case "$neptune_frozen" in /*) ;; *) echo 'LIMEN_RUNTIME_NEPTUNE_ROOT must be absolute' >&2; exit 2 ;; esac
+    test -n "${LIMEN_RUNTIME_OUTPUT_ROOT:-}" || { echo 'Frozen Neptune requires an isolated output root' >&2; exit 2; }
+    neptune_arm64ec="$neptune_frozen/arm64ec"
+    neptune_pe32="$neptune_frozen/pe32"
+    (cd "$neptune_frozen" && shasum -a 256 -c artifacts.sha256 >/dev/null)
+    for directory in "$neptune_arm64ec" "$neptune_pe32"; do
+        grep -Fqx 'virtio_win_mesa_revision=9af316b3d8690c6f8a3026e4e88bd8035362d0b1' "$directory/build.lock"
+        for number in 0005 0006 0007; do
+            patch_path=$(find "$project_dir/patches/neptune" -name "$number-*.patch")
+            patch_hash=$(shasum -a 256 "$patch_path" | awk '{print $1}')
+            grep -Fqx "patch_${number}_sha256=$patch_hash" "$directory/build.lock"
+        done
+    done
+fi
 fex_runtime="$project_dir/build/runtime/fex"
 export LIMEN_PROTON_PROFILE=stable LIMEN_FEX_PROFILE=stable
 case "$desktop_zink" in
@@ -124,7 +142,7 @@ if test "$runtime_variant" = fex-2610-candidate; then
     "$project_dir/scripts/build-proton-guest"
 fi
 "$project_dir/scripts/build-fex-guest"
-"$project_dir/scripts/build-neptune-guest"
+if test -z "$neptune_frozen"; then "$project_dir/scripts/build-neptune-guest"; fi
 reuse_mesa=${LIMEN_RUNTIME_REUSE_MESA:-0}
 case "$reuse_mesa" in
     0) LIMEN_VENUS_DESKTOP_WSI="$desktop_zink" LIMEN_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest" ;;
@@ -549,7 +567,11 @@ write_runtime_manifest() {
         /opt/limen/proton/files/lib/wine/aarch64-windows/libwow64fex.dll
     write_component_patches proton \
         "$project_dir/patches/proton/0001-add-offline-prefix-verb.patch" \
-        "$project_dir/patches/proton/0002-upstream-8438318967-shared-image-clears.patch"
+        "$project_dir/patches/proton/0002-upstream-8438318967-shared-image-clears.patch" \
+        "$project_dir/patches/proton/0004-wine-core-gamma-blit-vao.patch" \
+        "$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch" \
+        "$project_dir/patches/proton/0006-wine-msi-amd64-custom-action-host.patch" \
+        "$project_dir/patches/proton/0007-upstream-wine-arm64-native-system-info.patch"
     write_component_patches proton-fex \
         "$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
     write_component vkd3d-proton "$vkd3d_revision" \
@@ -884,16 +906,16 @@ install -m 0644 "$project_dir/guest/runtime/mimeapps.list" \
     "$stage/etc/skel/.config/mimeapps.list"
 
 for dll in d3d11.dll dxgi.dll nptunix.dll; do
-    install -m 0644 "$project_dir/build/runtime/neptune-arm64ec/$dll" \
+    install -m 0644 "$neptune_arm64ec/$dll" \
         "$stage/opt/limen/neptune/aarch64-windows/$dll"
-    install -m 0644 "$project_dir/build/runtime/neptune-pe32/$dll" \
+    install -m 0644 "$neptune_pe32/$dll" \
         "$stage/opt/limen/neptune/i386-windows/$dll"
 done
-install -m 0755 "$project_dir/build/runtime/neptune-arm64ec/nptunix.so" \
+install -m 0755 "$neptune_arm64ec/nptunix.so" \
     "$stage/opt/limen/neptune/aarch64-unix/nptunix.so"
-install -m 0644 "$project_dir/build/runtime/neptune-arm64ec/build.lock" \
+install -m 0644 "$neptune_arm64ec/build.lock" \
     "$stage/opt/limen/neptune/build.lock"
-install -m 0644 "$project_dir/build/runtime/neptune-pe32/build.lock" \
+install -m 0644 "$neptune_pe32/build.lock" \
     "$stage/opt/limen/neptune/pe32.build.lock"
 # The builder's manifest records host absolute paths. Recreate it inside the
 # guest with relative names so the runtime can check the exact four staged
@@ -1035,14 +1057,14 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$fex_runtime/root/usr/bin/FEX" \
         "$fex_runtime/root/FEXCompatTool" \
         "$fex_runtime/root/usr/bin/FEXServerManager" \
-        "$project_dir/build/runtime/neptune-arm64ec/d3d11.dll" \
-        "$project_dir/build/runtime/neptune-arm64ec/dxgi.dll" \
-        "$project_dir/build/runtime/neptune-arm64ec/nptunix.dll" \
-        "$project_dir/build/runtime/neptune-arm64ec/nptunix.so" \
-        "$project_dir/build/runtime/neptune-pe32/d3d11.dll" \
-        "$project_dir/build/runtime/neptune-pe32/dxgi.dll" \
-        "$project_dir/build/runtime/neptune-pe32/nptunix.dll" \
-        "$project_dir/build/runtime/neptune-pe32/build.lock" \
+        "$neptune_arm64ec/d3d11.dll" \
+        "$neptune_arm64ec/dxgi.dll" \
+        "$neptune_arm64ec/nptunix.dll" \
+        "$neptune_arm64ec/nptunix.so" \
+        "$neptune_pe32/d3d11.dll" \
+        "$neptune_pe32/dxgi.dll" \
+        "$neptune_pe32/nptunix.dll" \
+        "$neptune_pe32/build.lock" \
         "$venus_runtime/lib/libvulkan_virtio.so" \
         "$venus_runtime/icd.d/virtio_icd.json" \
         "$project_dir/build/runtime/d3d11-smoke/d3d11-smoke.exe" \
