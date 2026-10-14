@@ -3469,7 +3469,7 @@ impl AppDelegate {
     }
 
     /// Disk quarantine takes priority over a coincident Settings failure.
-    fn point_recovery_at_failure(&self, button: &NSButton, settings_failure: bool) {
+    fn point_recovery_at_failure(button: &NSButton, settings_failure: bool) {
         button.setTitle(&NSString::from_str(if settings_failure {
             "Open Settings"
         } else {
@@ -3560,7 +3560,7 @@ impl AppDelegate {
                 views.recover_button.setHidden(!status.check_disk);
                 views.recover_button.setEnabled(status.recover);
                 views.force_stop_button.setHidden(!status.force_stop);
-                self.point_recovery_at_failure(&views.recovery_button, status.open_settings);
+                Self::point_recovery_at_failure(&views.recovery_button, status.open_settings);
                 Self::set_home_toolbar_item_enabled(
                     &views.toolbar,
                     HOME_TOOLBAR_START,
