@@ -34,4 +34,9 @@ if (os.environ.get('LIMEN_DEPS_NATIVE_FRAMEWORK_SETUP') == '1' and len(sys.argv)
     deps.record(prefix, 'shared-framework-links-removed', links=links, count=len(links),
                 stage='before-vendor-setup', reason='Explicit Microsoft .NET replacement')
     deps.repair_framework_registration(prefix, proton.g_session.env, binary, 'before-vendor-setup')
-raise SystemExit(proton.g_session.run_proc([binary, *sys.argv[1:]]))
+sys.path.insert(0, '/usr/local/bin')
+from limen_deps_host import installer_arguments
+arguments = installer_arguments(sys.argv[1:]) if not Path(sys.argv[0]).name.endswith('wineserver') else sys.argv[1:]
+if arguments != sys.argv[1:]:
+    print('LIMEN_DEPS:installer-host=x86:package=xnafx40_redist.msi:bridge=integrated-FEX', flush=True)
+raise SystemExit(proton.g_session.run_proc([binary, *arguments]))

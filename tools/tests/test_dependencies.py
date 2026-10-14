@@ -39,6 +39,14 @@ def pe(dlls, machine=0x8664, delay=False):
 
 
 class DependenciesTests(unittest.TestCase):
+    def test_xna_installer_uses_pe32_host_without_rerouting_other_packages(self):
+        host = runpy.run_path(str(ROOT / 'guest/runtime/limen_deps_host.py'))['installer_arguments']
+        command = ['msiexec', '/quiet', '/i', '/downloads/xnafx40_redist.msi']
+        self.assertEqual(host(command), [r'C:\windows\syswow64\msiexec.exe', *command[1:]])
+        self.assertEqual(command[0], 'msiexec')
+        for other in (['msiexec', '/i', 'core.msi'], ['msiexec', '/x', 'xnafx40_redist.msi'], ['reg', '/i', 'xnafx40_redist.msi']):
+            self.assertEqual(host(other), other)
+
     def test_native_dotnet_removes_exact_mono_core_templates_including_gac_copies(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
