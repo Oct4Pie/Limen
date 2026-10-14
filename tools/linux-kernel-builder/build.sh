@@ -76,6 +76,15 @@ $config --enable DEVTMPFS_MOUNT
 $config --enable VIRTIO
 $config --enable VIRTIO_MMIO
 $config --enable VIRTIO_BLK
+# All memory-pressure features must be built in: runtime init never loads
+# modules. Names verified against the pinned Linux 6.18.52 Kconfig.
+memory_features='SWAP ZRAM ZRAM_BACKEND_LZ4 ZRAM_BACKEND_ZSTD ZRAM_DEF_COMP_ZSTD ZRAM_MULTI_COMP ZRAM_WRITEBACK PSI LRU_GEN LRU_GEN_ENABLED'
+for feature in $memory_features; do
+    $config --enable "$feature"
+done
+$config --disable PSI_DEFAULT_DISABLED
+# Zram is already compressed; zswap would add another compression layer.
+$config --disable ZSWAP
 $config --enable NTSYNC
 $config --enable NET
 $config --enable INET
@@ -102,6 +111,18 @@ $config --enable SERIAL_AMBA_PL011_CONSOLE
 $config --disable DEBUG_INFO_BTF
 
 make -C "$source_dir" O="$build_dir" olddefconfig
+for feature in $memory_features; do
+    grep -qx "CONFIG_${feature}=y" "$build_dir/.config" || {
+        printf '%s\n' "required built-in memory feature missing: CONFIG_$feature=y" >&2
+        exit 1
+    }
+done
+for feature in ZSWAP PSI_DEFAULT_DISABLED; do
+    grep -qx "# CONFIG_${feature} is not set" "$build_dir/.config" || {
+        printf '%s\n' "memory feature must be disabled: CONFIG_$feature" >&2
+        exit 1
+    }
+done
 make -C "$source_dir" O="$build_dir" -j"${LIMEN_BUILD_JOBS:-8}" Image
 
 mkdir -p "$output_dir"
