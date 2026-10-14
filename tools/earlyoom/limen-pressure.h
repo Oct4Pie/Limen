@@ -6,9 +6,39 @@
 #define LIMEN_PRESSURE_H
 #include <signal.h>
 #include <stdbool.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+/* Native Steam helpers can have the same comm as a Wine Chromium launcher.
+ * The exe symlink identifies them without reading their address space.
+ */
+static inline bool limen_desktop_exe_exempt(const char *procdir, int pid)
+{
+    const char *enabled = getenv("LIMEN_EARLYOOM_SAFE_DESKTOP");
+    if (!enabled || strcmp(enabled, "1") != 0)
+        return false;
+    char path[PATH_MAX], exe[PATH_MAX];
+    int written = snprintf(path, sizeof(path), "%s/%d/exe", procdir, pid);
+    if (written < 0 || (size_t)written >= sizeof(path))
+        return false;
+    ssize_t length = readlink(path, exe, sizeof(exe) - 1);
+    if (length < 0)
+        return false;
+    exe[length] = 0;
+    char *deleted = strstr(exe, " (deleted)");
+    if (deleted)
+        *deleted = 0;
+    const char *name = strrchr(exe, '/');
+    if (!name)
+        return false;
+    ++name;
+    return strcmp(name, "steam") == 0 || strcmp(name, "steamwebhelper") == 0 ||
+           strcmp(name, "labwc") == 0 || strcmp(name, "Xwayland") == 0 ||
+           strcmp(name, "limen-agent") == 0;
+}
 static inline int limen_pressure_signal(double available_percent, double full_avg10, bool fresh_stalls)
 {
     if (!fresh_stalls || available_percent > 20.0 || full_avg10 < 10.0)

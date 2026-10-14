@@ -1,9 +1,10 @@
 Subject: [LOCAL] earlyoom 1.9.0: PSI relief and comm-only diagnostics
-
+ 
 Enable only via LIMEN_EARLYOOM_PSI=1 / LIMEN_EARLYOOM_NO_CMDLINE=1.
-Limen policy lives in the separately hashed limen-pressure.h. License:
-MIT (same as earlyoom).
-
+LIMEN_EARLYOOM_SAFE_DESKTOP=1 also exempts native desktop/Steam executables.
+Limen policy lives in the separately hashed limen-pressure.h. License: MIT
+(same as earlyoom).
+ 
 --- a/main.c
 +++ b/main.c
 @@ -20,6 +20,7 @@
@@ -11,7 +12,7 @@ MIT (same as earlyoom).
  #include "meminfo.h"
  #include "msg.h"
 +#include "limen-pressure.h"
-
+ 
  /* Don't fail compilation if the user has an old glibc that
   * does not define MCL_ONFAULT. The kernel may still be recent
 @@ -497,6 +498,9 @@
@@ -51,7 +52,7 @@ MIT (same as earlyoom).
  #include "meminfo.h"
  #include "msg.h"
 +#include "limen-pressure.h"
-
+ 
  // Processes matching "--prefer REGEX" get OOM_SCORE_PREFER added to their oom_score
  #define OOM_SCORE_PREFER 300
 @@ -314,7 +315,8 @@
@@ -64,7 +65,16 @@ MIT (same as earlyoom).
                  warn("escalating to SIGKILL after %.3f seconds\n", secs);
                  res = kill_release(pid, pidfd, sig);
                  if (res != 0) {
-@@ -489,7 +491,8 @@
+@@ -358,6 +360,8 @@
+         // Let's not kill init or kthreadd.
+         return false;
+     }
++    if (limen_desktop_exe_exempt(procdir_path, cur->pid))
++        return false;
+ 
+     // Ignore processes owned by root user?
+     if (args->ignore_root_user) {
+@@ -489,7 +493,8 @@
              debug("%s: pid %d: error reading process name: %s\n", __func__, cur->pid, strerror(-res));
          }
      }
@@ -74,11 +84,11 @@ MIT (same as earlyoom).
          int res = get_cmdline(cur->pid, cur->cmdline, sizeof(cur->cmdline));
          if (res < 0) {
              debug("%s: pid %d: error reading process cmdline: %s\n", __func__, cur->pid, strerror(-res));
-@@ -638,6 +641,7 @@
+@@ -638,6 +643,7 @@
      }
-
+ 
 +    limen_pressure_reset();
      int res = kill_wait(args, victim->pid, sig);
      int saved_errno = errno;
-
+ 
      // Send the GUI notification AFTER killing a process. This makes it more likely

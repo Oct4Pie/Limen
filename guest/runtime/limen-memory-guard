@@ -20,6 +20,7 @@ PROTECTED = re.compile(r'^(init|labwc|Xwayland|Xorg|openbox|picom|seatd|'
                        r'steam|steamwebhelper|steam-runtime.*|'
                        r'dbus-daemon|waybar|tint2|plank|pcmanfm.*|earlyoom|limen-memory.*)$')
 PREFERRED = re.compile(r'(\.exe$|^Cr.*Main$|^RockstarService$|^FEX.*|^wine.*|^limen-mem-load$)')
+PROTECTED_EXES = {'steam', 'steamwebhelper', 'labwc', 'Xwayland', 'limen-agent'}
 NOTICES = Path('/run/limen/memory-notices')
 
 
@@ -29,11 +30,16 @@ def protect_processes(proc=Path('/proc')):
             continue
         try:
             name = (entry / 'comm').read_text().strip()
+            try:
+                executable = (entry / 'exe').readlink().name.removesuffix(' (deleted)')
+            except OSError:
+                executable = ''
             score = entry / 'oom_score_adj'
             current = int(score.read_text())
             if current == -1000:
                 continue  # Preserve deliberate immunity; PID 1 is also kernel-exempt.
-            target = -900 if PROTECTED.fullmatch(name) else 300 if PREFERRED.search(name) else None
+            protected = PROTECTED.fullmatch(name) or executable in PROTECTED_EXES
+            target = -900 if protected else 300 if PREFERRED.search(name) else None
             if target is not None and current != target:
                 score.write_text(str(target))
         except (OSError, ValueError):
@@ -103,7 +109,8 @@ def serve():
     protect_processes()
     kernel_log = os.open('/dev/kmsg', os.O_RDONLY | os.O_NONBLOCK)
     os.lseek(kernel_log, 0, os.SEEK_END)
-    env = dict(os.environ, LIMEN_EARLYOOM_PSI='1', LIMEN_EARLYOOM_NO_CMDLINE='1')
+    env = dict(os.environ, LIMEN_EARLYOOM_PSI='1', LIMEN_EARLYOOM_NO_CMDLINE='1',
+               LIMEN_EARLYOOM_SAFE_DESKTOP='1')
     child = subprocess.Popen(['/usr/local/bin/earlyoom', '-m', '12,8', '-s', '100',
                               '-r', '30', '--sort-by-rss', '--ignore-root-user',
                               '--ignore', PROTECTED.pattern, '--prefer', PREFERRED.pattern,

@@ -22,6 +22,7 @@ int main(int argc, char** argv)
         .prefer_regex = &prefer,
     };
     assert(setenv("LIMEN_EARLYOOM_NO_CMDLINE", "1", 1) == 0);
+    assert(setenv("LIMEN_EARLYOOM_SAFE_DESKTOP", "1", 1) == 0);
     procinfo_t victim = find_largest_process(&args);
     assert(victim.pid == 10);
     assert(strcmp(victim.name, "CrRendererMain") == 0);

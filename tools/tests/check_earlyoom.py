@@ -34,7 +34,7 @@ def main():
         shutil.copy(ROOT / 'tools/tests/earlyoom_selection.c', temporary)
         proc = temporary / 'proc'
         cases = [(1, 'init', 20000000, 0), (10, 'CrRendererMain', 280000, 300),
-                 (11, 'Launcher.exe', 100000, 300), (12, 'steam', 10000000, -900),
+                 (11, 'Launcher.exe', 100000, 300), (12, 'CrRendererMain', 10000000, -900),
                  (13, 'Xwayland', 5000000, -900), (14, 'limen-agent', 5000000, 0),
                  (15, 'game.exe', 15000000, -1000), (16, 'root-worker', 25000000, 0)]
         for pid, name, rss, score in cases:
@@ -45,6 +45,9 @@ def main():
             (entry / 'comm').write_text(name + '\n')
             (entry / 'oom_score').write_text('900\n')
             (entry / 'oom_score_adj').write_text(str(score) + '\n')
+        # A native Steam CEF worker and a Wine CEF worker share the same comm.
+        (proc / '12/exe').symlink_to('/home/limen/.local/share/Steam/steamwebhelper')
+        (proc / '10/exe').symlink_to('/opt/limen/proton/files/bin-arm64/wine')
         command = ['docker', 'run', '--rm', '--network', 'none',
                    '--volume', f'{temporary}:/test:ro', '--entrypoint', '/bin/sh',
                    'limen-linux-kernel-builder:bookworm-arm64', '-ec', '''

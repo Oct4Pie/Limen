@@ -15,6 +15,20 @@ GUARD = runpy.run_path(str(ROOT / 'guest/runtime/limen-memory-guard'))
 
 
 class MemoryTests(unittest.TestCase):
+    def test_native_steam_helper_keeps_priority_after_comm_rename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for pid, exe in [(10, '/home/limen/Steam/steamwebhelper'),
+                             (20, '/opt/limen/proton/files/bin-arm64/wine')]:
+                entry = root / str(pid)
+                entry.mkdir()
+                (entry / 'comm').write_text('CrRendererMain\n')
+                (entry / 'oom_score_adj').write_text('-900')
+                (entry / 'exe').symlink_to(exe)
+            GUARD['protect_processes'](root)
+            self.assertEqual((root / '10/oom_score_adj').read_text(), '-900')
+            self.assertEqual((root / '20/oom_score_adj').read_text(), '300')
+
     def test_kernel_oom_uses_the_same_notice_without_claiming_an_earlyoom_kill(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
