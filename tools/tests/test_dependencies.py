@@ -39,6 +39,26 @@ def pe(dlls, machine=0x8664, delay=False):
 
 
 class DependenciesTests(unittest.TestCase):
+    def test_native_dotnet_removes_exact_mono_core_templates_including_gac_copies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            prefix, proton = root / 'prefix', root / 'proton'
+            template = proton / 'files/share/default_pfx_arm64/drive_c/windows/Microsoft.NET/Framework/v4.0.30319/mscorlib.dll'
+            template.parent.mkdir(parents=True)
+            template.write_bytes(b'pinned Mono core facade')
+            framework = prefix / 'pfx/drive_c/windows/Microsoft.NET'
+            for name in ('Framework/v4.0.30319/mscorlib.dll', 'assembly/GAC_MSIL/mscorlib/version/mscorlib.dll'):
+                path = framework / name
+                path.parent.mkdir(parents=True)
+                path.write_bytes(template.read_bytes())
+            native = framework / 'Framework64/v4.0.30319/mscorlib.dll'
+            native.parent.mkdir(parents=True)
+            native.write_bytes(b'genuine native core library with the same version')
+            removed = deps['detach_shared_dotnet'](prefix, proton)
+            self.assertEqual(len(removed), 2)
+            self.assertEqual(native.read_bytes(), b'genuine native core library with the same version')
+            self.assertEqual(template.read_bytes(), b'pinned Mono core facade')
+
     def test_pre_vendor_registry_repair_addresses_x86_and_preserves_native_clr(self):
         with tempfile.TemporaryDirectory() as temp:
             prefix = Path(temp)

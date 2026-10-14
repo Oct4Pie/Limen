@@ -338,6 +338,17 @@ def detach_shared_dotnet(prefix, proton=PROTON):
     if framework.exists() and (not framework.resolve().is_relative_to(pfx) or framework.is_symlink()):
         raise ValueError('Microsoft.NET directory points outside this prefix')
     removed = []
+    # Mono's regular mscorlib facade advertises Microsoft's exact file version
+    # (4.0.30319.1), so MSI keeps it instead of installing the real core library.
+    # Identify it by bytes from the pinned Proton template, never by version or
+    # a broad "Mono" string search. Include GAC copies left by earlier attempts.
+    template = proton / 'files/share/default_pfx_arm64/drive_c/windows/Microsoft.NET'
+    mono_core_hashes = {
+        hashlib.sha256(path.read_bytes()).digest()
+        for arch in ('Framework', 'Framework64')
+        for path in [template / arch / 'v4.0.30319/mscorlib.dll']
+        if path.is_file()
+    }
     for directory, directories, files in os.walk(framework, followlinks=False):
         for name in directories + files:
             path = Path(directory) / name
@@ -346,6 +357,10 @@ def detach_shared_dotnet(prefix, proton=PROTON):
                 removed.append(str(path.relative_to(pfx)))
                 if name in directories:
                     directories.remove(name)
+            elif (name.lower() == 'mscorlib.dll' and path.is_file() and not path.is_symlink() and
+                  hashlib.sha256(path.read_bytes()).digest() in mono_core_hashes):
+                path.unlink()
+                removed.append(str(path.relative_to(pfx)))
     # netfx_Core's file table also replaces these WPF system components. Don't
     # detach unrelated graphics/system libraries.
     replacements = {'dxva2.dll', 'evr.dll', 'uiautomationcore.dll'}
