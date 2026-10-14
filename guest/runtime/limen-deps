@@ -335,9 +335,7 @@ def detach_shared_dotnet(prefix, proton=PROTON):
     pfx = (prefix / 'pfx').resolve()
     framework = pfx / 'drive_c/windows/Microsoft.NET'
     payload = (proton / 'files').resolve()
-    if not framework.exists():
-        return []
-    if not framework.resolve().is_relative_to(pfx) or framework.is_symlink():
+    if framework.exists() and (not framework.resolve().is_relative_to(pfx) or framework.is_symlink()):
         raise ValueError('Microsoft.NET directory points outside this prefix')
     removed = []
     for directory, directories, files in os.walk(framework, followlinks=False):
@@ -348,6 +346,20 @@ def detach_shared_dotnet(prefix, proton=PROTON):
                 removed.append(str(path.relative_to(pfx)))
                 if name in directories:
                     directories.remove(name)
+    # netfx_Core's file table also replaces these WPF system components. Don't
+    # detach unrelated graphics/system libraries.
+    replacements = {'dxva2.dll', 'evr.dll', 'uiautomationcore.dll'}
+    for name in ('system32', 'syswow64'):
+        directory = pfx / 'drive_c/windows' / name
+        if not directory.exists():
+            continue
+        if not directory.resolve().is_relative_to(pfx) or directory.is_symlink():
+            raise ValueError(name + ' directory points outside this prefix')
+        for path in directory.iterdir():
+            if (path.name.lower() in replacements and path.is_symlink() and
+                    path.resolve().is_relative_to(payload)):
+                path.unlink()
+                removed.append(str(path.relative_to(pfx)))
     return sorted(removed)
 
 

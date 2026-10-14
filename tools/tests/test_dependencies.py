@@ -106,6 +106,29 @@ class DependenciesTests(unittest.TestCase):
             self.assertEqual(builtin.read_bytes(), b'shared Wine builtin')
             self.assertEqual(deps['detach_shared_dotnet'](prefix, proton), [])
 
+    def test_native_dotnet_detaches_only_its_linked_wpf_system_components(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            prefix, proton = root / 'prefix', root / 'proton'
+            payload = proton / 'files/lib/wine'
+            payload.mkdir(parents=True)
+            target = payload / 'builtin.dll'
+            target.write_bytes(b'read-only shared Wine builtin')
+            target.chmod(0o444)
+            for arch in ('system32', 'syswow64'):
+                directory = prefix / 'pfx/drive_c/windows' / arch
+                directory.mkdir(parents=True)
+                for name in ('dxva2.dll', 'evr.dll', 'UIAutomationCore.dll', 'd3d11.dll'):
+                    (directory / name).symlink_to(target)
+            removed = deps['detach_shared_dotnet'](prefix, proton)
+            self.assertEqual(len(removed), 6)
+            self.assertTrue((prefix / 'pfx/drive_c/windows/system32/d3d11.dll').is_symlink())
+            native = prefix / 'pfx/drive_c/windows/system32/dxva2.dll'
+            native.write_bytes(b'native vendor DLL')
+            self.assertEqual(deps['detach_shared_dotnet'](prefix, proton), [])
+            self.assertEqual(native.read_bytes(), b'native vendor DLL')
+            self.assertEqual(target.read_bytes(), b'read-only shared Wine builtin')
+
     def test_native_dotnet_refuses_an_external_framework_directory(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
