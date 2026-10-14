@@ -56,8 +56,17 @@ fex_recovery_patch_sha256=none
 # Empires IV FEX work (see each file's header). They apply in this order after
 # 0002/0003 and are recorded as one combined hash.
 fex_smc_patches=
+fex_smc_known_patches=
 fex_smc_patches_sha256=none
+fex_code_buffer_mib=128
 if test "$profile" = fex-2610-candidate; then
+    # A memory-only A/B control. This selects the existing imported patch;
+    # it does not author new FEX code or change the stable runtime.
+    fex_code_buffer_mib=${LIMEN_PROTON_FEX_CODE_BUFFER_MIB:-512}
+    case "$fex_code_buffer_mib" in
+        128|512) ;;
+        *) echo 'LIMEN_PROTON_FEX_CODE_BUFFER_MIB must be 128 or 512' >&2; exit 2 ;;
+    esac
     fex_cache_patch_sha256=$(shasum -a 256 "$fex_cache_patch" | awk '{print $1}')
     fex_recovery_patch_sha256=$(shasum -a 256 "$fex_recovery_patch" | awk '{print $1}')
     for number in 0004 0005 0006 0007 0008 0009 0010 0011; do
@@ -66,14 +75,17 @@ if test "$profile" = fex-2610-candidate; then
                 printf '%s\n' "missing FEX candidate patch $number" >&2
                 exit 1
             }
-            fex_smc_patches="$fex_smc_patches $file"
+            fex_smc_known_patches="$fex_smc_known_patches $file"
+            if test "$number" != 0008 || test "$fex_code_buffer_mib" = 512; then
+                fex_smc_patches="$fex_smc_patches $file"
+            fi
         done
     done
     # shellcheck disable=SC2086
     fex_smc_patches_sha256=$(shasum -a 256 $fex_smc_patches | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
 fi
 fex_smc_patches_reversed=
-for file in $fex_smc_patches; do
+for file in $fex_smc_known_patches; do
     fex_smc_patches_reversed="$file $fex_smc_patches_reversed"
 done
 wine_vao_patch="$project_dir/patches/proton/0004-wine-core-gamma-blit-vao.patch"
@@ -212,6 +224,7 @@ runtime_lock_matches() {
         grep -Fqx "fex_cache_fix_patch_sha256=$fex_cache_patch_sha256" "$lock" || return 1
         grep -Fqx "fex_cache_recovery_patch_sha256=$fex_recovery_patch_sha256" "$lock" || return 1
         grep -Fqx "fex_smc_patches_sha256=$fex_smc_patches_sha256" "$lock" || return 1
+        grep -Fqx "fex_code_buffer_mib=$fex_code_buffer_mib" "$lock" || return 1
     fi
     grep -Fqx "proton_revision=$revision" "$lock" &&
         grep -Fqx "source_date_epoch=$source_date_epoch" "$lock" &&
@@ -484,6 +497,8 @@ if test "$fex_only" = 1; then
         printf 'fex_cache_recovery_patch_sha256=%s\n' "$fex_recovery_patch_sha256" >> "$build_lock_tmp"
         sed -i '' '/^fex_smc_patches_sha256=/d' "$build_lock_tmp"
         printf 'fex_smc_patches_sha256=%s\n' "$fex_smc_patches_sha256" >> "$build_lock_tmp"
+        sed -i '' '/^fex_code_buffer_mib=/d' "$build_lock_tmp"
+        printf 'fex_code_buffer_mib=%s\n' "$fex_code_buffer_mib" >> "$build_lock_tmp"
     fi
     mv "$build_lock_tmp" "$output_dir/build.lock"
 
@@ -636,6 +651,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'fex_cache_fix_patch_sha256=%s\n' "$fex_cache_patch_sha256"
     printf 'fex_cache_recovery_patch_sha256=%s\n' "$fex_recovery_patch_sha256"
     printf 'fex_smc_patches_sha256=%s\n' "$fex_smc_patches_sha256"
+    printf 'fex_code_buffer_mib=%s\n' "$fex_code_buffer_mib"
     printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
     printf 'offline_patch_sha256=%s\n' "$offline_patch_sha256"
     printf 'dxvk_shared_clear_patch_sha256=%s\n' "$dxvk_clear_patch_sha256"
