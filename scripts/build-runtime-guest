@@ -433,6 +433,9 @@ install -m 0755 \
     "$stage/usr/local/bin/limen-probe"
 install -m 0755 "$project_dir/guest/runtime/limen-agent-service" \
     "$stage/usr/local/sbin/limen-agent-service"
+# Native guest crash collector; the host share, not the guest disk, owns cores.
+install -m 0755 "$project_dir/guest/runtime/limen-core-dump" \
+    "$stage/usr/local/bin/limen-core-dump"
 # Guest-control crates inherit the workspace package version, so take it from
 # the workspace manifest rather than treating an inherited package field as a
 # concrete version.
@@ -543,6 +546,7 @@ write_runtime_manifest() {
         /usr/local/bin/limen-agent \
         /usr/local/bin/limen-probe \
         /usr/local/sbin/limen-agent-service \
+        /usr/local/bin/limen-core-dump \
         /sbin/limen-runtime-init
     fex_linux_revision=$(sed -n 's/^revision=//p' "$fex_runtime/build.lock")
     fex_linux_version=2609
@@ -1106,6 +1110,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/steam-compat/toolmanifest.vdf" \
         "$project_dir/guest/runtime/steam-compat/compatibilitytool.vdf" \
         "$project_dir/guest/runtime/limen-open-exe" \
+        "$project_dir/guest/runtime/limen-core-dump" \
         "$project_dir/guest/runtime/limen-pe-apis" \
         "$project_dir/guest/runtime/limen-grow-root" \
         "$project_dir/guest/runtime/graphics-preflight.py" \

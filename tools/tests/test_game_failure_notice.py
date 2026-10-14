@@ -32,7 +32,7 @@ class GameFailureNoticeTests(unittest.TestCase):
             transcript = root / 'transcript'
             env = dict(os.environ, HOME=str(root), XDG_DATA_HOME=str(root / 'data'),
                        XDG_CACHE_HOME=str(root / 'cache'), LIMEN_GAME_LOG_DIR=str(root / 'logs'),
-                       PROTON_LOG_DIR=str(root / 'proton-logs'), PROTON_LOG='1', SteamAppId='480',
+                       PROTON_LOG_DIR=str(root / 'proton-logs'), PROTON_LOG='-fex', SteamAppId='480',
                        DISPLAY=':99', PATH=str(helpers) + os.pathsep + os.environ['PATH'],
                        TEST_TRANSCRIPT=str(transcript))
             source = Path(__file__).resolve().parents[2] / 'guest/runtime/limen-open-exe'

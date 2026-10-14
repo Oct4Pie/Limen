@@ -196,6 +196,18 @@ if test -d /mnt/mac && test -d /home/limen && ! test -e /home/limen/Mac; then
     chown -h 1000:1000 /home/limen/Mac
 fi
 
+# Native crash collection is separate from memory-pressure handling. Piped
+# collectors ignore RLIMIT_CORE, so limen-core-dump enforces byte/count/time
+# limits itself. Keep /proc available until the single collector finishes.
+if mountpoint -q /mnt/mac/Shared && test -d /mnt/mac/Shared/LimenLogs; then
+    printf '%s\n' '|/usr/local/bin/limen-core-dump %P %u %g %s %t' > /proc/sys/kernel/core_pattern
+    printf '%s\n' 1 > /proc/sys/kernel/core_pipe_limit
+    ulimit -c unlimited
+    echo LIMEN_NATIVE_CORE_READY:64MiB:4-records:15s-pipe-timeout
+else
+    echo LIMEN_NATIVE_CORE_UNAVAILABLE:game-log-share-not-mounted
+fi
+
 # The ext4 image is assembled from Docker exports on macOS, where extracted
 # files inherit the invoking host UID. Linux desktop applications such as
 # Firefox require root's home to actually belong to uid/gid 0.

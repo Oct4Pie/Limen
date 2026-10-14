@@ -932,8 +932,8 @@ pub fn game_logs_dir(disk: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// The share list a VM serves: the player's folders, Limen's read-only
-/// settings share, and its log share when verbose game logs are on (their
-/// folders are created here).
+/// settings share, and a log share for bounded native crash records. Minimal
+/// logging disables verbose Wine logs, while crash records remain available.
 ///
 /// # Errors
 ///
@@ -967,16 +967,14 @@ pub fn served_shared_folders(
         path: dependencies,
         read_only: false,
     });
-    if preferences.vm.game_logs == limen_core::GameLogs::Verbose {
-        let logs = game_logs_dir(disk);
-        std::fs::create_dir_all(&logs)
-            .with_context(|| format!("could not create game log folder {}", logs.display()))?;
-        folders.push(limen_core::SharedFolder {
-            name: limen_core::GAME_LOGS_SHARE.to_owned(),
-            path: logs,
-            read_only: false,
-        });
-    }
+    let logs = game_logs_dir(disk);
+    std::fs::create_dir_all(&logs)
+        .with_context(|| format!("could not create game log folder {}", logs.display()))?;
+    folders.push(limen_core::SharedFolder {
+        name: limen_core::GAME_LOGS_SHARE.to_owned(),
+        path: logs,
+        read_only: false,
+    });
     Ok(folders)
 }
 
@@ -1454,6 +1452,12 @@ mod tests {
         quiet.vm.game_logs = limen_core::GameLogs::Minimal;
         let quiet_request = build_direct_boot_request(&quiet, stack, artifacts_for_quiet).unwrap();
         assert!(!quiet_request.command_line.contains("PROTON_LOG"));
+        let crash_logs = quiet_request
+            .shared_folders
+            .iter()
+            .find(|folder| folder.name == limen_core::GAME_LOGS_SHARE)
+            .unwrap();
+        assert!(crash_logs.path.is_dir() && !crash_logs.read_only);
         assert_eq!(request.control, ControlMode::Enabled);
         let arguments = direct_vmm_arguments(&request);
         assert!(arguments.contains(&OsString::from("--control")));

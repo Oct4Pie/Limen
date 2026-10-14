@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+"""Collect bounded native Linux cores in the Mac game-log share.
+
+The kernel ignores RLIMIT_CORE for pipe collectors. Enforce limits here:
+64 MiB/core, four records, one writer, 15 seconds reading the pipe. A capped
+ELF may be incomplete; metadata says why. Never claim it is a full minidump.
+No command lines or environments are collected.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import stat
+import sys
+import tempfile
+import time
+
+MAX_CORE_BYTES = 64 * 1024 * 1024
+MAX_RECORDS = 4
+PIPE_TIMEOUT = 15.0
+CORE_ROOT = Path('/mnt/mac/Shared/LimenLogs/cores')
+
+
+def capture_pipe(fd, output, limit=MAX_CORE_BYTES, timeout=PIPE_TIMEOUT):
+    deadline = time.monotonic() + timeout
+    written = 0
+    while written < limit:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            return written, 'pipe-timeout'
+        block = os.read(fd, min(64 * 1024, limit - written))
+        if not block:
+            return written, 'complete'
+        output.write(block)
+        written += len(block)
+    # Don't read a potentially blocked pipe just to distinguish exact-limit
+    # EOF. Conservatively label an exact-limit dump as capped too.
+    return written, 'size-limit'
+
+
+def owned_records(root):
+    return sorted((entry for entry in root.iterdir()
+                   if entry.name.startswith('core-') and entry.is_dir()
+                   and not entry.is_symlink()), key=lambda entry: entry.name)
+
+
+def collect(root, fd, fields, proc_root=Path('/proc'), limit=MAX_CORE_BYTES, timeout=PIPE_TIMEOUT):
+    if len(fields) != 5 or any(not field.isdecimal() for field in fields):
+        raise ValueError('expected kernel pid, uid, gid, signal and epoch')
+    root.mkdir(mode=0o700, exist_ok=True)
+    if root.is_symlink() or not stat.S_ISDIR(root.lstat().st_mode):
+        raise ValueError('core destination must be a directory, not a symlink')
+    lock_fd = os.open(root / '.collector.lock', os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, 'w') as lock:
+        # One crash writer; never hold a crashing process waiting for another
+        # core collector. core_pipe_limit=1 also makes /proc metadata stable.
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        records = owned_records(root)
+        for record in records[:max(0, len(records) - MAX_RECORDS + 1)]:
+            shutil.rmtree(record)
+        pid, uid, gid, signal, epoch = fields
+        record = Path(tempfile.mkdtemp(prefix=f'core-{int(epoch):020d}-{pid}-', dir=root))
+        metadata = dict(pid=int(pid), uid=int(uid), gid=int(gid), signal=int(signal),
+                        epoch=int(epoch), max_core_bytes=limit, status='collecting')
+        try:
+            process = proc_root / pid
+            for name in ('comm', 'status', 'maps', 'limits'):
+                try:
+                    with (process / name).open('rb') as source:
+                        payload = source.read(128 * 1024)
+                    (record / (name + '.txt')).write_bytes(payload)
+                except OSError as error:
+                    metadata[name + '_error'] = str(error)
+            try:
+                metadata['executable'] = os.readlink(process / 'exe')
+            except OSError:
+                metadata['executable'] = 'unavailable'
+            with (record / 'native.core').open('xb') as output:
+                metadata['bytes'], metadata['status'] = capture_pipe(fd, output, limit, timeout)
+        except OSError as error:
+            metadata.update(status='write-error', error=str(error))
+        finally:
+            (record / 'metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
+        return record, metadata
+
+
+def main():
+    try:
+        # No guest-disk fallback: a missing Mac share must be visible at boot.
+        if not CORE_ROOT.parent.is_dir():
+            raise ValueError('game-log share unavailable')
+        record, metadata = collect(CORE_ROOT, sys.stdin.fileno(), sys.argv[1:])
+        message = f'LIMEN_NATIVE_CORE:{record.name}:status={metadata["status"]}:bytes={metadata.get("bytes", 0)}'
+    except (OSError, ValueError) as error:
+        message = f'LIMEN_NATIVE_CORE_FAILED:{error}'
+    try:
+        with open('/dev/kmsg', 'w') as kernel_log:
+            kernel_log.write(message + '\n')
+    except OSError:
+        print(message, file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()
