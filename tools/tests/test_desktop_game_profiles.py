@@ -9,9 +9,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DesktopGameProfileTests(unittest.TestCase):
+    def fixture_path(self, root):
+        # macOS has no flock CLI. Keep this launcher fixture's inherited FD
+        # locking real, without depending on a guest /usr/bin executable.
+        flock = root / 'flock'
+        flock.write_text('#!/usr/bin/env python3\nimport fcntl,sys\n'
+                         'fcntl.flock(int(sys.argv[-1]), fcntl.LOCK_SH | fcntl.LOCK_NB)\n')
+        flock.chmod(0o755)
+        return str(root) + os.pathsep + os.environ['PATH']
+
     def test_heaven_uses_upstream_driconf_profile_on_mesa_gl_routes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            fixture_path = self.fixture_path(root)
             proton = root / 'proton'
             proton.mkdir()
             (proton / 'proton').write_text(
@@ -44,7 +54,7 @@ class DesktopGameProfileTests(unittest.TestCase):
                 with self.subTest(name=name, stack=stack, override=override):
                     program = root / name
                     program.touch()
-                    env = {'PATH': os.environ['PATH'], 'HOME': temporary,
+                    env = {'PATH': fixture_path, 'HOME': temporary,
                            'LIMEN_API_OPENGL_PROFILE': stack,
                            'LIMEN_DESKTOP_PROFILE': 'opengl-zink-kosmickrisp',
                            'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
@@ -61,6 +71,7 @@ class DesktopGameProfileTests(unittest.TestCase):
     def test_routes_saved_while_running_reach_the_next_launch(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            fixture_path = self.fixture_path(root)
             proton = root / 'proton'
             proton.mkdir()
             (proton / 'proton').write_text(
@@ -99,7 +110,7 @@ class DesktopGameProfileTests(unittest.TestCase):
                         routes.unlink(missing_ok=True)
                     else:
                         routes.write_text(contents)
-                    env = {'PATH': os.environ['PATH'], 'HOME': temporary,
+                    env = {'PATH': fixture_path, 'HOME': temporary,
                            'LIMEN_GAME_API': 'd3d11',
                            'LIMEN_API_D3D11_PROFILE': launch,
                            'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
@@ -113,7 +124,7 @@ class DesktopGameProfileTests(unittest.TestCase):
             routes.write_text('LIMEN_API_D3D12_PROFILE=\n')
             result = subprocess.run(
                 ['sh', str(helper), str(program)],
-                env={'PATH': os.environ['PATH'], 'HOME': temporary,
+                env={'PATH': fixture_path, 'HOME': temporary,
                      'LIMEN_GAME_API': 'd3d12', 'LIMEN_API_D3D12_PROFILE': 'vkd3d-proton',
                      'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
                      'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam')},
