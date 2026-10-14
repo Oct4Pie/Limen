@@ -37,12 +37,21 @@ class MemoryTests(unittest.TestCase):
             src.write_text('''#include <assert.h>
 #include "limen-pressure.h"
 int main(void) {
-    assert(limen_pressure_signal(80, 99) == 0);
-    assert(limen_pressure_signal(20.01, 25) == 0);
-    assert(limen_pressure_signal(10, 9.99) == 0);
-    assert(limen_pressure_signal(20, 10) == SIGTERM);
-    assert(limen_pressure_signal(10, 24.99) == SIGTERM);
-    assert(limen_pressure_signal(20, 25) == SIGKILL);
+    assert(limen_pressure_signal(80, 99, true) == 0);
+    assert(limen_pressure_signal(20.01, 25, true) == 0);
+    assert(limen_pressure_signal(10, 9.99, true) == 0);
+    assert(limen_pressure_signal(20, 10, true) == SIGTERM);
+    assert(limen_pressure_signal(10, 24.99, true) == SIGTERM);
+    assert(limen_pressure_signal(20, 25, true) == SIGKILL);
+    assert(limen_pressure_signal(15, 50, false) == 0);
+    assert(!limen_pressure_observe(100, true));
+    assert(limen_pressure_observe(110, true));
+    assert(limen_pressure_observe(110, false)); /* victim recheck shares sample */
+    assert(!limen_pressure_observe(110, true)); /* next poll: no new stalls */
+    assert(limen_pressure_observe(120, true));
+    limen_pressure_reset(); /* after a kill, require a new interval */
+    assert(!limen_pressure_observe(130, true));
+    assert(!limen_pressure_observe(130, true));
     return 0;
 }
 ''')

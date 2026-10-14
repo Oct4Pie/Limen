@@ -16,14 +16,34 @@ MIT (same as earlyoom).
   * does not define MCL_ONFAULT. The kernel may still be recent
 @@ -497,6 +498,9 @@
   */
- static int lowmem_sig(const poll_loop_args_t* args, const meminfo_t* m)
+-static int lowmem_sig(const poll_loop_args_t* args, const meminfo_t* m)
++static int lowmem_sig(const poll_loop_args_t* args, const meminfo_t* m, bool consume)
  {
-+    int pressure_sig = limen_pressure_read_signal(m->MemAvailablePercent);
++    int pressure_sig = limen_pressure_read_signal(m->MemAvailablePercent, consume);
 +    if (pressure_sig)
 +        return pressure_sig;
      if (m->MemAvailablePercent <= args->mem_kill_percent && m->SwapFreePercent <= args->swap_kill_percent)
          return SIGKILL;
      else if (m->MemAvailablePercent <= args->mem_term_percent && m->SwapFreePercent <= args->swap_term_percent)
+@@ -514,7 +518,7 @@
+     while (1) {
+         meminfo_t m = parse_meminfo();
+-        int sig = lowmem_sig(args, &m);
++        int sig = lowmem_sig(args, &m, true);
+         if (sig == SIGKILL) {
+             print_mem_stats(warn, m);
+             warn("low memory! at or below SIGKILL limits: mem " PRIPCT ", swap " PRIPCT "\n",
+                 args->mem_kill_percent, args->swap_kill_percent);
+@@ -535,7 +539,8 @@
+             m = parse_meminfo();
+-            if (lowmem_sig(args, &m) == 0) {
++            if (lowmem_sig(args, &m, false) == 0) {
+                 warn("memory situation has recovered while selecting victim\n");
+             } else {
+                 kill_process(args, sig, &victim);
++                limen_pressure_reset();
+             }
+         } else if (args->report_interval_ms && report_countdown_ms <= 0) {
 --- a/kill.c
 +++ b/kill.c
 @@ -20,6 +20,7 @@
@@ -38,7 +58,7 @@ MIT (same as earlyoom).
              meminfo_t m = parse_meminfo();
              print_mem_stats(debug, m);
 -            if (m.MemAvailablePercent <= args->mem_kill_percent && m.SwapFreePercent <= args->swap_kill_percent) {
-+            if (limen_pressure_read_signal(m.MemAvailablePercent) == SIGKILL ||
++            if (limen_pressure_read_signal(m.MemAvailablePercent, true) == SIGKILL ||
 +                (m.MemAvailablePercent <= args->mem_kill_percent && m.SwapFreePercent <= args->swap_kill_percent)) {
                  sig = SIGKILL;
                  warn("escalating to SIGKILL after %.3f seconds\n", secs);
@@ -54,3 +74,11 @@ MIT (same as earlyoom).
          int res = get_cmdline(cur->pid, cur->cmdline, sizeof(cur->cmdline));
          if (res < 0) {
              debug("%s: pid %d: error reading process cmdline: %s\n", __func__, cur->pid, strerror(-res));
+@@ -638,6 +641,7 @@
+     }
+
++    limen_pressure_reset();
+     int res = kill_wait(args, victim->pid, sig);
+     int saved_errno = errno;
+
+     // Send the GUI notification AFTER killing a process. This makes it more likely

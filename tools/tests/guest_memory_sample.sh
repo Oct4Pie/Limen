@@ -3,7 +3,7 @@
 set -eu
 while :; do
     date -u +%FT%TZ
-    ps -eo pid,comm,rss,stat --sort=-rss | head -n 35
+    ps -eo pid,ppid,comm,rss,stat --sort=-rss
     cat /proc/meminfo /proc/swaps /proc/pressure/memory
     printf 'ZRAM_MM_STAT '
     cat /sys/block/zram0/mm_stat
