@@ -149,7 +149,12 @@ impl SoundDevice {
                 self.state = StreamState::Released;
                 self.format = None;
             }
-            MmioAction::Notify(CONTROL_QUEUE) => self.process_control(memory)?,
+            MmioAction::Notify(CONTROL_QUEUE) => {
+                self.process_control(memory)?;
+                // START makes prebuffered TX periods playable; RELEASE must
+                // complete pending periods even without another TX kick.
+                self.process_tx(memory)?;
+            }
             MmioAction::Notify(TX_QUEUE) => self.process_tx(memory)?,
             MmioAction::Notify(queue) => bail!("unknown virtio-snd queue {queue}"),
         }
@@ -258,16 +263,19 @@ impl SoundDevice {
     }
 
     fn process_tx(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        if self.state == StreamState::Prepared {
+            // A used entry means the period elapsed. Linux hasn't enabled
+            // elapsed-period wakeups until START, so completing prebuffered
+            // data now can consume its whole ring without waking the player.
+            return Ok(());
+        }
         loop {
             let chain = self.transport.queue_mut(TX_QUEUE)?.pop_available(memory)?;
             let Some(chain) = chain else {
                 break;
             };
             let request = read_readable(memory, &chain)?;
-            // ALSA queues playback periods after PREPARE and before START.
-            // A host sink may buffer them immediately; START controls when a
-            // real-time sink begins consuming that buffer.
-            let accepted = matches!(self.state, StreamState::Prepared | StreamState::Started)
+            let accepted = self.state == StreamState::Started
                 && self.format.is_some()
                 && request.len() >= 4
                 && le_u32(&request, 0)? == 0;
@@ -276,6 +284,13 @@ impl SoundDevice {
                     self.format.expect("accepted audio has a format"),
                     &request[4..],
                 )?;
+                pcm_status(S_OK, 0)
+            } else if self.state == StreamState::Released
+                && self.format.is_some()
+                && request.len() >= 4
+                && le_u32(&request, 0)? == 0
+            {
+                // RELEASE completes pending messages, but discards their PCM.
                 pcm_status(S_OK, 0)
             } else {
                 pcm_status(S_BAD_MSG, 0)
@@ -422,6 +437,75 @@ fn write_writable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct PcmMemory(Vec<u8>);
+
+    impl GuestAddressSpace for PcmMemory {
+        fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()> {
+            let start = usize::try_from(address).unwrap();
+            bytes.copy_from_slice(&self.0[start..start + bytes.len()]);
+            Ok(())
+        }
+
+        fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+            let start = usize::try_from(address).unwrap();
+            self.0[start..start + bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        }
+    }
+
+    fn pending_pcm() -> (SoundDevice, PcmMemory) {
+        let mut device = SoundDevice::new(Box::<DeterministicAudioSink>::default());
+        device.format = Some(AudioFormat {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+        });
+        device.state = StreamState::Prepared;
+        let queue = device.transport.queue_mut(TX_QUEUE).unwrap();
+        queue.set_size(2).unwrap();
+        queue.set_descriptor_low(0x100).unwrap();
+        queue.set_driver_low(0x200).unwrap();
+        queue.set_device_low(0x300).unwrap();
+        queue.set_ready(1).unwrap();
+        let mut memory = PcmMemory(vec![0; 0x1000]);
+        for (index, address, flags, next) in [(0_u64, 0x500_u64, 1_u16, 1_u16), (1, 0x600, 2, 0)] {
+            let descriptor = [
+                address.to_le_bytes().as_slice(),
+                8_u32.to_le_bytes().as_slice(),
+                flags.to_le_bytes().as_slice(),
+                next.to_le_bytes().as_slice(),
+            ]
+            .concat();
+            memory.write(0x100 + index * 16, &descriptor).unwrap();
+        }
+        memory.write(0x202, &1_u16.to_le_bytes()).unwrap();
+        memory.write(0x504, &[1, 2, 3, 4]).unwrap();
+        (device, memory)
+    }
+
+    #[test]
+    fn prebuffered_pcm_waits_for_start_before_completing_a_period() {
+        let (mut device, mut memory) = pending_pcm();
+        device.process_tx(&mut memory).unwrap();
+        assert_eq!(&memory.0[0x302..0x304], &[0, 0]);
+        assert_eq!(device.sink.flush().unwrap().bytes, 0);
+        device.state = StreamState::Started;
+        device.process_tx(&mut memory).unwrap();
+        assert_eq!(&memory.0[0x302..0x304], &[1, 0]);
+        assert_eq!(&memory.0[0x600..0x608], pcm_status(S_OK, 0));
+        assert_eq!(device.sink.flush().unwrap().bytes, 4);
+    }
+
+    #[test]
+    fn release_completes_pending_pcm_without_playing_it() {
+        let (mut device, mut memory) = pending_pcm();
+        device.state = StreamState::Released;
+        device.process_tx(&mut memory).unwrap();
+        assert_eq!(&memory.0[0x302..0x304], &[1, 0]);
+        assert_eq!(&memory.0[0x600..0x608], pcm_status(S_OK, 0));
+        assert_eq!(device.sink.flush().unwrap().bytes, 0);
+    }
 
     #[test]
     fn released_stream_can_prepare_again_with_negotiated_parameters() {
