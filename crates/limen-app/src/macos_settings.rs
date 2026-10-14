@@ -1357,7 +1357,8 @@ impl AppDelegate {
     }
 
     fn should_auto_boot(&self) -> bool {
-        if self.ivars().recovery.borrow().is_active()
+        if self.ivars().home_state.borrow().has_refused_start()
+            || self.ivars().recovery.borrow().is_active()
             || self.ivars().controller.borrow().owns_process()
             || self.ivars().boot_preparation.borrow().is_some()
             || self.ivars().termination_pending.get()

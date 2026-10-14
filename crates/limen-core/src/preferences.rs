@@ -134,11 +134,11 @@ const fn default_disk_gib() -> u32 {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GameLogs {
-    /// `PROTON_LOG=1`: Wine exceptions, DLL loads and debug strings, plus
-    /// DXVK, VKD3D and FEX logs.
+    /// `PROTON_LOG=-fex`: Wine exceptions, DLL loads and debug strings, plus
+    /// DXVK and VKD3D logs; FEX's expensive per-fault debug output stays off.
     #[default]
     Verbose,
-    /// Proton's own default, which silences Wine and the translators.
+    /// Skip verbose Wine/translator logs; bounded native crash records remain.
     Minimal,
 }
 

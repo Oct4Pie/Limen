@@ -1038,7 +1038,7 @@ impl SettingsModel {
     #[must_use]
     pub fn game_log_labels() -> [&'static str; 2] {
         [
-            "Verbose (Proton, Wine, DXVK, VKD3D, FEX)",
+            "Verbose (Proton, Wine, DXVK, VKD3D; FEX debug off)",
             "Minimal (Proton default)",
         ]
     }

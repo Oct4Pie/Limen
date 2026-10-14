@@ -20,6 +20,11 @@ pub struct HomeStatus {
 }
 
 impl HomeState {
+    #[must_use]
+    pub fn has_refused_start(&self) -> bool {
+        self.refused_start.is_some()
+    }
+
     pub fn refuse_start(&mut self, reason: String) {
         self.refused_start = Some(reason);
     }
@@ -129,11 +134,13 @@ mod tests {
         };
         let mut home = HomeState::default();
         home.refuse_start("Runtime is missing its VMM.".into());
+        assert!(home.has_refused_start());
         assert_eq!(
             status(&home, &disk).notice.as_deref(),
             Some("Runtime is missing its VMM.")
         );
         home.user_acted();
+        assert!(!home.has_refused_start());
         assert!(
             status(&home, &disk)
                 .notice
