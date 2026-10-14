@@ -238,10 +238,14 @@ impl SoundDevice {
             return Ok(status(S_BAD_MSG));
         }
         let valid = match target {
-            StreamState::Prepared => matches!(
-                self.state,
-                StreamState::ParametersSet | StreamState::Prepared | StreamState::Started
-            ),
+            // Virtio's RELEASE retains negotiated parameters and permits
+            // PREPARE next. Linux uses this to recover an ALSA underrun.
+            StreamState::Prepared => {
+                matches!(
+                    self.state,
+                    StreamState::ParametersSet | StreamState::Prepared | StreamState::Started
+                ) || (self.state == StreamState::Released && self.format.is_some())
+            }
             StreamState::Started => self.state == StreamState::Prepared,
             StreamState::Released => true,
             StreamState::ParametersSet => false,
@@ -418,6 +422,33 @@ fn write_writable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn released_stream_can_prepare_again_with_negotiated_parameters() {
+        let mut device = SoundDevice::new(Box::<DeterministicAudioSink>::default());
+        let control = |code: u32| [code.to_le_bytes(), 0_u32.to_le_bytes()].concat();
+        assert_eq!(
+            device.control_response(&control(R_PCM_PREPARE)).unwrap(),
+            status(S_BAD_MSG)
+        );
+        let mut params = vec![0_u8; 24];
+        params[..4].copy_from_slice(&R_PCM_SET_PARAMS.to_le_bytes());
+        params[20..23].copy_from_slice(&[2, PCM_FORMAT_S16, PCM_RATE_48000]);
+        assert_eq!(device.control_response(&params).unwrap(), status(S_OK));
+        for code in [
+            R_PCM_PREPARE,
+            R_PCM_START,
+            R_PCM_STOP,
+            R_PCM_RELEASE,
+            R_PCM_PREPARE,
+            R_PCM_START,
+        ] {
+            assert_eq!(
+                device.control_response(&control(code)).unwrap(),
+                status(S_OK)
+            );
+        }
+    }
 
     #[test]
     fn advertises_stereo_s16_at_48khz() {
