@@ -34,6 +34,12 @@ for artifact in "$seed" "$kernel" "$initrd"; do
         exit 1
     }
 done
+# The current guest init requires built-in memory controls before starting the
+# desktop. A signed seed with an older cached kernel otherwise powers off at
+# LIMEN_MEMORY_FAILED:zram-unavailable. Keep the kernel's adjacent build config
+# in the recipe and reject missing/module-only features before packaging.
+kernel_config=${LIMEN_KERNEL_CONFIG:-"$(dirname -- "$kernel")/config"}
+python3 "$project_dir/tools/verify_runtime_kernel.py" "$kernel_config"
 test ! -e "$output" || {
     printf '%s\n' "refusing to overwrite runtime package: $output" >&2
     exit 1
