@@ -55,6 +55,16 @@ typedef struct {
     uint8_t payload[];
 } SurfaceMessage;
 
+// Per-thread scratch preserves concurrent coordinator/Metal callback calls.
+// Receive overwrites the message bytes; only outgoing metadata needs clearing.
+// No 256 KiB calloc/free per RPC; TLS is released with its thread.
+typedef union {
+    mach_msg_header_t alignment;
+    uint8_t bytes[sizeof(SurfaceMessage) + RELAY_MAX_PAYLOAD + 512];
+} RelayBuffer;
+static _Thread_local RelayBuffer relay_incoming;
+static _Thread_local RelayBuffer relay_outgoing;
+
 static int valid_payload(const uint8_t *payload, size_t length) {
     return length <= RELAY_MAX_PAYLOAD && (length == 0 || payload != NULL);
 }
@@ -198,6 +208,21 @@ void limen_mach_relay_client_disconnect(void *opaque) {
     free(client);
 }
 
+// Native unit-test connection: no registered-port or process environment edits.
+void *limen_mach_relay_test_connect(void *opaque) {
+    RelayServer *server = (RelayServer *)opaque;
+    if (server == NULL) return NULL;
+    RelayClient *client = calloc(1, sizeof(*client));
+    if (client == NULL) return NULL;
+    if (mach_port_mod_refs(mach_task_self(), server->receive_port,
+                          MACH_PORT_RIGHT_SEND, 1) != KERN_SUCCESS) {
+        free(client);
+        return NULL;
+    }
+    client->server_port = server->receive_port;
+    return client;
+}
+
 int limen_mach_relay_server_wake(void *opaque) {
     RelayServer *server = (RelayServer *)opaque;
     if (server == NULL) return LIMEN_RELAY_INVALID_ARGUMENT;
@@ -220,36 +245,30 @@ int limen_mach_relay_receive(
         reply_port_out == NULL || capacity == 0) {
         return LIMEN_RELAY_INVALID_ARGUMENT;
     }
-    size_t allocation = sizeof(PlainMessage) + RELAY_MAX_PAYLOAD + 512;
-    PlainMessage *message = calloc(1, allocation);
-    if (message == NULL) return LIMEN_RELAY_MACH_FAILURE;
+    size_t allocation = sizeof(relay_incoming);
+    PlainMessage *message = (PlainMessage *)relay_incoming.bytes;
     mach_msg_return_t mr = mach_msg(
         &message->header, MACH_RCV_MSG, 0, (mach_msg_size_t)allocation,
         server->receive_port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
     if (mr != MACH_MSG_SUCCESS) {
-        free(message);
         return LIMEN_RELAY_MACH_FAILURE;
     }
     if (message->header.msgh_id == RELAY_STOP_ID) {
-        free(message);
         return LIMEN_RELAY_STOPPED;
     }
     if (message->header.msgh_id != RELAY_MESSAGE_ID ||
         (message->header.msgh_bits & MACH_MSGH_BITS_COMPLEX) != 0 ||
         message->header.msgh_size < sizeof(PlainMessage)) {
-        free(message);
         return LIMEN_RELAY_INVALID_ARGUMENT;
     }
     size_t length = message->length;
     size_t available = message->header.msgh_size - sizeof(PlainMessage);
     if (length > available || length > capacity || length > RELAY_MAX_PAYLOAD) {
-        free(message);
         return LIMEN_RELAY_TOO_LARGE;
     }
     memcpy(payload, message->payload, length);
     *length_out = length;
     *reply_port_out = message->header.msgh_remote_port;
-    free(message);
     return LIMEN_RELAY_OK;
 }
 
@@ -260,14 +279,15 @@ int limen_mach_relay_reply(
     }
     if (surface == NULL) {
         size_t size = aligned_message_size(sizeof(PlainMessage), length);
-        PlainMessage *message = calloc(1, size);
-        if (message == NULL) return LIMEN_RELAY_MACH_FAILURE;
+        PlainMessage *message = (PlainMessage *)relay_outgoing.bytes;
+        memset(message, 0, sizeof(PlainMessage));
         message->header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
         message->header.msgh_size = (mach_msg_size_t)size;
         message->header.msgh_remote_port = (mach_port_t)reply_port;
         message->header.msgh_id = RELAY_MESSAGE_ID;
         message->length = (uint32_t)length;
         memcpy(message->payload, payload, length);
+        memset(message->payload + length, 0, size - sizeof(PlainMessage) - length);
         mach_msg_return_t mr = mach_msg(
             &message->header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
             message->header.msgh_size, 0, MACH_PORT_NULL, RELAY_TIMEOUT_MS,
@@ -277,18 +297,14 @@ int limen_mach_relay_reply(
                     "Limen relay plain reply failed: mach=%d port=%u size=%u\\n",
                     mr, (unsigned)reply_port, message->header.msgh_size);
         }
-        free(message);
         return mr == MACH_MSG_SUCCESS ? LIMEN_RELAY_OK : LIMEN_RELAY_MACH_FAILURE;
     }
 
     mach_port_t surface_port = IOSurfaceCreateMachPort((IOSurfaceRef)surface);
     if (surface_port == MACH_PORT_NULL) return LIMEN_RELAY_MACH_FAILURE;
     size_t size = aligned_message_size(sizeof(SurfaceMessage), length);
-    SurfaceMessage *message = calloc(1, size);
-    if (message == NULL) {
-        (void)mach_port_deallocate(mach_task_self(), surface_port);
-        return LIMEN_RELAY_MACH_FAILURE;
-    }
+    SurfaceMessage *message = (SurfaceMessage *)relay_outgoing.bytes;
+    memset(message, 0, sizeof(SurfaceMessage));
     message->header.msgh_bits = MACH_MSGH_BITS_COMPLEX |
         MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
     message->header.msgh_size = (mach_msg_size_t)size;
@@ -300,6 +316,7 @@ int limen_mach_relay_reply(
     message->surface.type = MACH_MSG_PORT_DESCRIPTOR;
     message->length = (uint32_t)length;
     memcpy(message->payload, payload, length);
+    memset(message->payload + length, 0, size - sizeof(SurfaceMessage) - length);
     mach_msg_return_t mr = mach_msg(
         &message->header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
         message->header.msgh_size, 0, MACH_PORT_NULL, RELAY_TIMEOUT_MS,
@@ -311,7 +328,6 @@ int limen_mach_relay_reply(
                 message->header.msgh_size);
         (void)mach_port_deallocate(mach_task_self(), surface_port);
     }
-    free(message);
     return mr == MACH_MSG_SUCCESS ? LIMEN_RELAY_OK : LIMEN_RELAY_MACH_FAILURE;
 }
 
@@ -332,11 +348,8 @@ int limen_mach_relay_call(
     if (kr != KERN_SUCCESS) return LIMEN_RELAY_MACH_FAILURE;
 
     size_t request_size = aligned_message_size(sizeof(PlainMessage), request_length);
-    PlainMessage *outgoing = calloc(1, request_size);
-    if (outgoing == NULL) {
-        (void)mach_port_destruct(mach_task_self(), reply, 0, 0);
-        return LIMEN_RELAY_MACH_FAILURE;
-    }
+    PlainMessage *outgoing = (PlainMessage *)relay_outgoing.bytes;
+    memset(outgoing, 0, sizeof(PlainMessage));
     outgoing->header.msgh_bits = MACH_MSGH_BITS(
         MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE);
     outgoing->header.msgh_size = (mach_msg_size_t)request_size;
@@ -345,11 +358,12 @@ int limen_mach_relay_call(
     outgoing->header.msgh_id = RELAY_MESSAGE_ID;
     outgoing->length = (uint32_t)request_length;
     memcpy(outgoing->payload, request, request_length);
+    memset(outgoing->payload + request_length, 0,
+           request_size - sizeof(PlainMessage) - request_length);
     mach_msg_return_t mr = mach_msg(
         &outgoing->header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
         outgoing->header.msgh_size, 0, MACH_PORT_NULL, RELAY_TIMEOUT_MS,
         MACH_PORT_NULL);
-    free(outgoing);
     if (mr != MACH_MSG_SUCCESS) {
         fprintf(stderr,
                 "Limen relay request send failed: mach=%d server_port=%u reply_port=%u size=%u\\n",
@@ -359,12 +373,8 @@ int limen_mach_relay_call(
         return LIMEN_RELAY_MACH_FAILURE;
     }
 
-    size_t allocation = sizeof(SurfaceMessage) + RELAY_MAX_PAYLOAD + 512;
-    SurfaceMessage *incoming = calloc(1, allocation);
-    if (incoming == NULL) {
-        (void)mach_port_destruct(mach_task_self(), reply, 0, 0);
-        return LIMEN_RELAY_MACH_FAILURE;
-    }
+    size_t allocation = sizeof(relay_incoming);
+    SurfaceMessage *incoming = (SurfaceMessage *)relay_incoming.bytes;
     mr = mach_msg(
         &incoming->header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
         (mach_msg_size_t)allocation, reply, RELAY_TIMEOUT_MS, MACH_PORT_NULL);
@@ -373,11 +383,9 @@ int limen_mach_relay_call(
         fprintf(stderr,
                 "Limen relay response receive failed: mach=%d reply_port=%u\\n",
                 mr, (unsigned)reply);
-        free(incoming);
         return LIMEN_RELAY_MACH_FAILURE;
     }
     if (incoming->header.msgh_id != RELAY_MESSAGE_ID) {
-        free(incoming);
         return LIMEN_RELAY_INVALID_ARGUMENT;
     }
 
@@ -388,7 +396,6 @@ int limen_mach_relay_call(
             incoming->surface.type != MACH_MSG_PORT_DESCRIPTOR ||
             incoming->surface.name == MACH_PORT_NULL ||
             incoming->header.msgh_size < sizeof(SurfaceMessage)) {
-            free(incoming);
             return LIMEN_RELAY_INVALID_ARGUMENT;
         }
         length = incoming->length;
@@ -396,26 +403,22 @@ int limen_mach_relay_call(
         IOSurfaceRef imported = IOSurfaceLookupFromMachPort(incoming->surface.name);
         (void)mach_port_deallocate(mach_task_self(), incoming->surface.name);
         if (imported == NULL) {
-            free(incoming);
             return LIMEN_RELAY_MACH_FAILURE;
         }
         *surface_out = imported;
         if (length > incoming->header.msgh_size - sizeof(SurfaceMessage)) {
             CFRelease(imported);
             *surface_out = NULL;
-            free(incoming);
             return LIMEN_RELAY_INVALID_ARGUMENT;
         }
     } else {
         PlainMessage *plain = (PlainMessage *)incoming;
         if (incoming->header.msgh_size < sizeof(PlainMessage)) {
-            free(incoming);
             return LIMEN_RELAY_INVALID_ARGUMENT;
         }
         length = plain->length;
         payload = plain->payload;
         if (length > incoming->header.msgh_size - sizeof(PlainMessage)) {
-            free(incoming);
             return LIMEN_RELAY_INVALID_ARGUMENT;
         }
     }
@@ -424,11 +427,9 @@ int limen_mach_relay_call(
             CFRelease((IOSurfaceRef)*surface_out);
             *surface_out = NULL;
         }
-        free(incoming);
         return LIMEN_RELAY_TOO_LARGE;
     }
     memcpy(response, payload, length);
     *response_length = length;
-    free(incoming);
     return LIMEN_RELAY_OK;
 }

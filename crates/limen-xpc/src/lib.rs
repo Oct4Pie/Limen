@@ -5,6 +5,90 @@
 //! neither the app nor VMM pass process-local surface IDs or raw Metal objects.
 
 pub use limen_presentation_protocol::{FrameDescription, InputEvent, PixelFormat};
+mod event_pump;
+pub use event_pump::VmmEventPump;
+
+#[cfg(all(test, target_os = "macos"))]
+mod mach_relay_tests {
+    use super::*;
+
+    unsafe extern "C" {
+        fn limen_mach_relay_test_connect(server: *mut c_void) -> *mut c_void;
+    }
+
+    #[test]
+    fn native_relay_reuses_buffers_for_plain_and_surface_replies() {
+        // SAFETY: this test owns both ends; no broker, VM or AppKit window.
+        let server = unsafe { limen_mach_relay_server_create() };
+        assert!(!server.is_null());
+        let client = unsafe { limen_mach_relay_test_connect(server) };
+        assert!(!client.is_null());
+        let server_address = server as usize;
+        let worker = thread::spawn(move || {
+            let mut bytes = vec![0; RELAY_MAX_PAYLOAD_BYTES];
+            let surface = PresentationSurface::new_bgra(16, 16).unwrap();
+            for index in 0..4 {
+                let mut length = 0;
+                let mut reply = 0;
+                assert_eq!(
+                    unsafe {
+                        limen_mach_relay_receive(
+                            server_address as *mut c_void,
+                            bytes.as_mut_ptr(),
+                            bytes.len(),
+                            &raw mut length,
+                            &raw mut reply,
+                        )
+                    },
+                    0
+                );
+                let raw_surface = if index == 1 {
+                    surface.as_ptr()
+                } else {
+                    std::ptr::null_mut()
+                };
+                assert_eq!(
+                    unsafe { limen_mach_relay_reply(reply, bytes.as_ptr(), length, raw_surface) },
+                    0
+                );
+            }
+        });
+        let mut response = vec![0; RELAY_MAX_PAYLOAD_BYTES];
+        for (index, length) in [1, 8191, RELAY_MAX_PAYLOAD_BYTES - 1, 17]
+            .into_iter()
+            .enumerate()
+        {
+            let request = vec![u8::try_from(index + 1).unwrap(); length];
+            let mut received = 0;
+            let mut surface = std::ptr::null_mut();
+            assert_eq!(
+                unsafe {
+                    limen_mach_relay_call(
+                        client,
+                        request.as_ptr(),
+                        request.len(),
+                        response.as_mut_ptr(),
+                        response.len(),
+                        &raw mut received,
+                        &raw mut surface,
+                    )
+                },
+                0
+            );
+            assert_eq!(received, length);
+            assert_eq!(&response[..received], request);
+            assert_eq!(surface.is_null(), index != 1);
+            if !surface.is_null() {
+                unsafe { limen_xpc_release_surface(surface) };
+            }
+        }
+        worker.join().unwrap();
+        unsafe {
+            limen_mach_relay_client_disconnect(client);
+            limen_mach_relay_server_destroy(server);
+        }
+    }
+}
 use limen_presentation_protocol::{Message, MessageBody, validate_message};
 use serde::{Deserialize, Serialize};
 use std::{

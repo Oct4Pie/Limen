@@ -17,6 +17,7 @@ use block2::RcBlock;
 use limen_core::DisplayPreferences;
 use limen_xpc::{
     FrameDescription, InputEvent, PixelFormat, PresentationClient, PresentationSurface, VmmEvent,
+    VmmEventPump,
 };
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_io_surface::IOSurfaceRef;
@@ -71,6 +72,7 @@ struct SharedSlot {
 /// frame/input state through the app-private XPC service.
 pub(crate) struct EmbeddedPresentationSink {
     client: PresentationClient,
+    events: VmmEventPump,
     session_id: String,
     configuration_id: String,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
@@ -152,8 +154,11 @@ impl EmbeddedPresentationSink {
             configuration.height
         );
         let slot_count = slots.len();
+        let events =
+            VmmEventPump::start(client.clone(), session_id.clone()).map_err(anyhow::Error::msg)?;
         Ok(Box::new(Self {
             client,
+            events,
             session_id,
             configuration_id,
             device,
@@ -200,11 +205,7 @@ impl EmbeddedPresentationSink {
 
     fn drain_events_for_slot_reuse(&mut self) -> Result<()> {
         for _ in 0..64 {
-            let Some(event) = self
-                .client
-                .poll_vmm_event(&self.session_id)
-                .map_err(anyhow::Error::msg)?
-            else {
+            let Some(event) = self.events.try_next().map_err(anyhow::Error::msg)? else {
                 break;
             };
             match event {
@@ -666,9 +667,7 @@ impl FrameSink for EmbeddedPresentationSink {
             let event = if let Some(event) = self.deferred_events.pop_front() {
                 Some(event)
             } else {
-                self.client
-                    .poll_vmm_event(&self.session_id)
-                    .map_err(anyhow::Error::msg)?
+                self.events.try_next().map_err(anyhow::Error::msg)?
             };
             let Some(event) = event else {
                 break;
