@@ -364,6 +364,22 @@ def framework_registration_views(prefix):
             if not (framework / name / 'v4.0.30319/clr.dll').is_file()]
 
 
+def repair_framework_registration(prefix, env, wine, stage, run=subprocess.run):
+    """Repair misleading Mono v4 keys after preparation, preserving actual CLRs."""
+    repaired = []
+    for view in framework_registration_views(prefix):
+        software = 'Software\\Wow6432Node' if view == '32' else 'Software'
+        key = 'HKLM\\' + software + r'\Microsoft\NET Framework Setup\NDP\v4'
+        query = run([wine, 'reg', 'query', key, '/reg:64'],
+                    env=env, capture_output=True, text=True)
+        if query.returncode:
+            continue
+        run([wine, 'reg', 'delete', key, '/f', '/reg:64'], env=env, check=True)
+        repaired.append(view)
+    record(prefix, 'framework-registration-repaired', views=repaired, stage=stage,
+           reason='No Microsoft CLR in these views; remove misleading v4 registration before setup')
+
+
 def install(prefix, verbs, yes=False):
     table = json.loads((PAYLOAD / 'dependency-table.json').read_text())
     if not verbs or any(verb not in table['supported'] for verb in verbs):
@@ -409,20 +425,10 @@ def install(prefix, verbs, yes=False):
         for key in ('WINETRICKS_FORCE', 'WINETRICKS_DIR', 'WINEARCH'):
             env.pop(key, None)
         if any(verb in ('dotnet40', 'dotnet48', 'xna40') for verb in verbs):
-            repaired = []
-            for view in framework_registration_views(prefix):
-                # Native ARM64 Wine ignores KEY_WOW64_32KEY (server/registry.c).
-                # Address the x86 node explicitly from the native reg process.
-                software = 'Software\\Wow6432Node' if view == '32' else 'Software'
-                key = 'HKLM\\' + software + r'\Microsoft\NET Framework Setup\NDP\v4'
-                query = subprocess.run([wrapper, 'reg', 'query', key, '/reg:64'],
-                                       env=env, capture_output=True, text=True)
-                if query.returncode:
-                    continue
-                subprocess.run([wrapper, 'reg', 'delete', key, '/f', '/reg:64'], env=env, check=True)
-                repaired.append(view)
-            record(prefix, 'framework-registration-repaired', views=repaired,
-                   reason='No Microsoft CLR in these views; remove misleading v4 registration before setup')
+            repair_framework_registration(prefix, env, wrapper, 'before-winetricks')
+            # remove_mono/winecfg can recreate registration after this pass.
+            # The Wine adapter repairs again immediately before vendor setup.
+            env['LIMEN_DEPS_NATIVE_FRAMEWORK_SETUP'] = '1'
         log = prefix / ('limen-deps-' + str(time.time_ns()) + '.log')
         with log.open('w') as output:
             status = subprocess.call([str(PAYLOAD / 'winetricks'), '--unattended', *verbs], env=env,

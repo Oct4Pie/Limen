@@ -39,6 +39,27 @@ def pe(dlls, machine=0x8664, delay=False):
 
 
 class DependenciesTests(unittest.TestCase):
+    def test_pre_vendor_registry_repair_addresses_x86_and_preserves_native_clr(self):
+        with tempfile.TemporaryDirectory() as temp:
+            prefix = Path(temp)
+            native = prefix / 'pfx/drive_c/windows/Microsoft.NET/Framework64/v4.0.30319/clr.dll'
+            native.parent.mkdir(parents=True)
+            native.write_bytes(b'native x64 CLR')
+            calls = []
+            def run(command, **kwargs):
+                calls.append(command)
+                return subprocess.CompletedProcess(command, 0)
+            deps['repair_framework_registration'](prefix, {}, '/wine', 'before-vendor-setup', run)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][1:3], ['reg', 'query'])
+            self.assertEqual(calls[1][1:3], ['reg', 'delete'])
+            self.assertIn('Wow6432Node', calls[0][3])
+            self.assertEqual(calls[0][3], calls[1][3])
+            self.assertEqual(calls[0][-1], '/reg:64')
+            events = [json.loads(line) for line in (prefix / 'limen-dependencies.jsonl').read_text().splitlines()]
+            self.assertEqual(events[-1]['views'], ['32'])
+            self.assertEqual(events[-1]['stage'], 'before-vendor-setup')
+
     def test_framework_registry_repair_preserves_each_installed_native_clr_view(self):
         with tempfile.TemporaryDirectory() as temp:
             prefix = Path(temp)
