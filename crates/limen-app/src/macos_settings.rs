@@ -3800,12 +3800,16 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     let home = delegate.create_home_window(mtm);
     let settings = delegate.create_settings_window(mtm);
     let library = delegate.create_library_window(mtm);
+    let components = delegate.create_dependency_window(mtm);
     anyhow::ensure!(
         std::ptr::eq(home, delegate.create_home_window(mtm)),
         "Home factory created a second window"
     );
     anyhow::ensure!(
-        !home.window.isVisible() && !settings.window.isVisible() && !library.window.isVisible(),
+        !home.window.isVisible()
+            && !settings.window.isVisible()
+            && !library.window.isVisible()
+            && !components.window.isVisible(),
         "offscreen views became visible"
     );
     anyhow::ensure!(
@@ -3842,6 +3846,21 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         !delegate.ivars().controller.borrow().owns_process(),
         "offscreen check started a child"
     );
+    for (index, verb) in limen_app::dependency_model::COMPONENTS.iter().enumerate() {
+        let item = components
+            .picker
+            .itemAtIndex(isize::try_from(index)?)
+            .context("component picker item absent")?;
+        let reason = limen_app::dependency_model::component_blocker(verb);
+        anyhow::ensure!(
+            item.isEnabled() == reason.is_none(),
+            "incorrect component availability: {verb}"
+        );
+        anyhow::ensure!(
+            reason.is_none_or(|value| item.toolTip().is_some_and(|tip| tip.to_string() == value)),
+            "component blocker tooltip absent: {verb}"
+        );
+    }
     anyhow::ensure!(
         !delegate.ivars().disks.default_disk_path().exists(),
         "offscreen check created a guest disk"
