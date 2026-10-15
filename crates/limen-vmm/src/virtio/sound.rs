@@ -108,6 +108,9 @@ pub(crate) struct SoundDevice {
     queued_bytes: u64,
     pending_pcm: VecDeque<(u16, u64, u64)>,
     next_pcm_completion: Option<Instant>,
+    // Largest 16-bit sample magnitude since the last sink report, so the log
+    // shows whether the guest sent audible PCM or silence.
+    peak_since_report: u16,
 }
 
 impl SoundDevice {
@@ -130,6 +133,7 @@ impl SoundDevice {
             queued_bytes: 0,
             pending_pcm: VecDeque::new(),
             next_pcm_completion: None,
+            peak_since_report: 0,
         }
     }
 
@@ -318,6 +322,7 @@ impl SoundDevice {
                 && request.len() >= 4
                 && le_u32(&request, 0)? == 0;
             if accepted {
+                self.peak_since_report = self.peak_since_report.max(pcm_peak(&request[4..]));
                 self.sink.write(
                     self.format.expect("accepted audio has a format"),
                     &request[4..],
@@ -431,9 +436,10 @@ impl SoundDevice {
         let receipt = self.sink.flush()?;
         if receipt.bytes > self.reported_bytes {
             eprintln!(
-                "LIMEN_AUDIO_SINK_OK bytes={} fnv1a64={:016x}",
-                receipt.bytes, receipt.fnv1a64
+                "LIMEN_AUDIO_SINK_OK bytes={} fnv1a64={:016x} peak={}",
+                receipt.bytes, receipt.fnv1a64, self.peak_since_report
             );
+            self.peak_since_report = 0;
             self.reported_bytes = receipt.bytes;
         }
         Ok(())
@@ -503,6 +509,16 @@ fn read_config(config: &[u8], offset: u64, size: usize) -> Result<u64> {
     let mut value = [0_u8; 8];
     value[..size].copy_from_slice(bytes);
     Ok(u64::from_le_bytes(value))
+}
+
+/// Largest magnitude among interleaved signed 16-bit little-endian samples.
+fn pcm_peak(pcm: &[u8]) -> u16 {
+    pcm.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|sample| i16::from_le_bytes(*sample).unsigned_abs())
+        .max()
+        .unwrap_or(0)
 }
 
 fn read_readable(memory: &impl GuestAddressSpace, chain: &DescriptorChain) -> Result<Vec<u8>> {
@@ -802,6 +818,18 @@ mod tests {
         assert_eq!(u64::from_le_bytes(info[8..16].try_into().unwrap()), 1 << 5);
         assert_eq!(u64::from_le_bytes(info[16..24].try_into().unwrap()), 1 << 7);
         assert_eq!(&info[24..27], &[0, 2, 2]);
+    }
+
+    #[test]
+    fn pcm_peak_reports_largest_signed_sample_magnitude() {
+        assert_eq!(pcm_peak(&[]), 0);
+        assert_eq!(pcm_peak(&[0, 0, 0, 0]), 0);
+        let pcm = [100_i16, -2000, 1500, i16::MIN]
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect::<Vec<_>>();
+        assert_eq!(pcm_peak(&pcm[..6]), 2000);
+        assert_eq!(pcm_peak(&pcm), 32768);
     }
 
     #[test]
