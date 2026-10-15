@@ -4,7 +4,7 @@
 //! stdio, and the VM implementation will attach the same stream to
 //! virtio-console.
 
-use limen_core::{RuntimeCapabilities, SteamLibraryReport};
+use limen_core::{GuestDisplayReport, RuntimeCapabilities, SteamLibraryReport};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use thiserror::Error;
@@ -41,6 +41,7 @@ pub enum RequestCommand {
     GetCapabilities,
     GetSteamLibrary,
     GetClipboardText,
+    GetDisplayReport,
     SetClipboardText {
         text: String,
     },
@@ -59,6 +60,7 @@ pub enum RequestCommand {
 pub enum AgentFeature {
     SteamLibrary,
     ClipboardText,
+    DisplayReport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +96,9 @@ pub enum ResponsePayload {
         text: String,
     },
     ClipboardTextSet,
+    DisplayReport {
+        report: Option<Box<GuestDisplayReport>>,
+    },
     ShutdownAccepted,
     Pong {
         nonce: u64,

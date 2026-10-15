@@ -16,6 +16,21 @@ use std::{
 
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024;
 
+fn read_display_report(path: &Path, pacing: &Path) -> Option<Box<limen_core::GuestDisplayReport>> {
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.modified().ok()?.elapsed().ok()? > std::time::Duration::from_secs(2) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(4097).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let mut report: limen_core::GuestDisplayReport = serde_json::from_slice(&bytes).ok()?;
+    report.flip_pacing = std::fs::read_to_string(pacing).is_ok_and(|value| value.trim() == "Y");
+    report.is_valid().then(|| Box::new(report))
+}
+
 fn clipboard_command(output: bool) -> Command {
     let mut command = Command::new("timeout");
     command.args(["-k", "1", "2", "su", "-s", "/bin/sh", "limen", "-c"]);
@@ -338,6 +353,7 @@ struct AgentSession {
 }
 
 impl AgentSession {
+    #[allow(clippy::too_many_lines)] // One dispatcher keeps negotiated commands and handshake guards together.
     fn handle(
         &mut self,
         request: &Request,
@@ -366,7 +382,11 @@ impl AgentSession {
                     success(ResponsePayload::Hello {
                         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
                         protocol_version: PROTOCOL_VERSION,
-                        features: vec![AgentFeature::SteamLibrary, AgentFeature::ClipboardText],
+                        features: vec![
+                            AgentFeature::SteamLibrary,
+                            AgentFeature::ClipboardText,
+                            AgentFeature::DisplayReport,
+                        ],
                     })
                 }
             }
@@ -409,6 +429,17 @@ impl AgentSession {
                 Ok(text) => success(ResponsePayload::ClipboardText { text }),
                 Err(message) => error("clipboard-read-failed", message, true),
             },
+            RequestCommand::GetDisplayReport if !self.handshake_complete => error(
+                "handshake-required",
+                "send hello before requesting display telemetry".into(),
+                false,
+            ),
+            RequestCommand::GetDisplayReport => success(ResponsePayload::DisplayReport {
+                report: read_display_report(
+                    Path::new("/run/user/1000/limen-app-frames.json"),
+                    Path::new("/sys/module/virtio_gpu/parameters/limen_refresh"),
+                ),
+            }),
             RequestCommand::SetClipboardText { .. } if !self.handshake_complete => error(
                 "handshake-required",
                 "send hello before setting guest clipboard".to_owned(),
@@ -882,5 +913,31 @@ mod tests {
         }
         assert!(read_message(&mut responses).unwrap().is_none());
         assert_eq!(source.calls, 1);
+    }
+    #[test]
+    fn display_samples_require_fresh_bounded_data_and_actual_kernel_pacing() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("display.json");
+        let pacing = temporary.path().join("pacing");
+        let sample = r#"{"compositor_pid":40,"sample_ms":500,"width":1280,"height":720,"refresh_millihz":120000,"focus_generation":1,"app_name":"GTA IV","buffer_commits":7}"#;
+        std::fs::write(&path, sample).unwrap();
+        assert!(
+            !super::read_display_report(&path, &pacing)
+                .unwrap()
+                .flip_pacing
+        );
+        std::fs::write(&pacing, "Y\n").unwrap();
+        assert!(
+            super::read_display_report(&path, &pacing)
+                .unwrap()
+                .flip_pacing
+        );
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3))
+            .unwrap();
+        assert!(super::read_display_report(&path, &pacing).is_none());
+        std::fs::write(&path, "x".repeat(4097)).unwrap();
+        assert!(super::read_display_report(&path, &pacing).is_none());
     }
 }

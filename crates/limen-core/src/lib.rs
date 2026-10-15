@@ -6,6 +6,7 @@
 mod app_state;
 mod capabilities;
 mod catalogue;
+mod display_telemetry;
 mod launch;
 mod manifest;
 mod manifest_signature;
@@ -30,6 +31,7 @@ pub use catalogue::{
     GraphicsOption, GraphicsStack, GraphicsStackAvailability, GraphicsStackRequirements,
     GraphicsStackStatus, HostVulkanLaneDefinition,
 };
+pub use display_telemetry::{DisplayTelemetry, GuestDisplayReport};
 pub use launch::{ControlMode, DirectBootRequest};
 pub use manifest::{
     BackendInstall, ManifestError, RuntimeArtifact, RuntimeComponent, RuntimeManifest, RuntimePatch,
