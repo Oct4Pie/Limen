@@ -6,7 +6,7 @@
 
 use crate::{
     archive_tool::tar_command,
-    setup_control::{SetupControl, SetupProgress},
+    setup_control::SetupControl,
     storage_capacity::{MACHINE_MARGIN_BYTES, require_available_bytes},
 };
 use anyhow::{Context, Result, bail};
@@ -278,16 +278,18 @@ impl DiskStore {
                 parent.display()
             )
         })?;
-        control.set_progress(SetupProgress::CreatingMachine);
+        control.phase("Extract runtime seed", machine_size, true);
+        let extracted = temporary.path().join("runtime-root.ext4");
         let output = control
-            .run(
+            .run_tracking_file(
                 tar_command()?
                     .arg("-xf")
                     .arg(archive)
                     .arg("-C")
                     .arg(temporary.path())
                     .arg("runtime-root.ext4"),
-                None,
+                &extracted,
+                machine_size,
             )
             .context("could not run the macOS guest-seed extractor")?;
         if !output.status.success() {

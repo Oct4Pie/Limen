@@ -287,7 +287,15 @@ define_class!(
             if let Some(home) = self.ivars().home_views.get() {
                 let alert = objc2_app_kit::NSAlert::new(self.mtm());
                 alert.setMessageText(&NSString::from_str("Runtime setup details"));
-                alert.setInformativeText(&NSString::from_str(&home.setup.report()));
+                let report = home.setup.report();
+                let field = NSTextField::wrappingLabelWithString(&NSString::from_str(&report), self.mtm());
+                field.setSelectable(true);
+                field.setPreferredMaxLayoutWidth(480.0);
+                field.sizeToFit();
+                let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(self.mtm()), NSRect::new(NSPoint::ZERO, NSSize::new(480.0, 200.0)));
+                scroll.setHasVerticalScroller(true);
+                scroll.setDocumentView(Some(&field));
+                alert.setAccessoryView(Some(&scroll));
                 alert.addButtonWithTitle(&NSString::from_str("OK"));
                 alert.beginSheetModalForWindow_completionHandler(&home.window, None);
             }
@@ -1411,7 +1419,7 @@ impl AppDelegate {
                 e2fsck: self.ivars().resources.e2fsck(),
             };
             let (sender, receiver) = sync_channel(1);
-            let control = SetupControl::default();
+            let control = SetupControl::with_log(&disks.session_logs_root())?;
             let worker_control = control.clone();
             thread::spawn(move || {
                 let result = (|| {
@@ -1434,7 +1442,14 @@ impl AppDelegate {
                     runtime_store.prune_unreferenced_versions(machine_runtime.as_deref())?;
                     Ok(prepared)
                 })()
-                .map_err(|error: anyhow::Error| format!("{error:#}"));
+                .map_err(|error: anyhow::Error| {
+                    let message = format!("{}\n{error:#}", worker_control.progress().message());
+                    worker_control.log(&format!("Preparation failed: {message}"));
+                    worker_control.log_path().map_or_else(
+                        || message.clone(),
+                        |path| format!("{message}\nSetup log: {}", path.display()),
+                    )
+                });
                 let _ = sender.send(result);
             });
             *self.ivars().boot_preparation.borrow_mut() = Some(BootPreparation {
@@ -1455,6 +1470,11 @@ impl AppDelegate {
     }
 
     fn poll_boot_preparation(&self) {
+        if self.ivars().boot_preparation.borrow().is_some()
+            && let Some(home) = self.ivars().home_views.get()
+        {
+            home.setup.tick();
+        }
         let (completed, progress, cancelled) = {
             let mut worker = self.ivars().boot_preparation.borrow_mut();
             let Some(preparation) = worker.as_mut() else {

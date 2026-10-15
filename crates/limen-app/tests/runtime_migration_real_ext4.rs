@@ -38,7 +38,30 @@ fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start(
         .is_err()
     );
     assert_eq!(disks.default_disk_path(), original);
-    refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
+    let control = SetupControl::with_log(&work.path().join("setup-logs")).unwrap();
+    refresh_5(&disks, &archive, &hash, &tools, &control).unwrap();
+    let log = fs::read_to_string(control.log_path().unwrap().join("output.log")).unwrap();
+    let mut previous = 0;
+    for phase in [
+        "Verify update archive",
+        "Check original filesystem (fsck)",
+        "Verify original disk",
+        "Extract runtime seed",
+        "Clone game disk",
+        "Inspect new runtime files",
+        "Apply runtime files",
+        "Check updated filesystem (fsck)",
+        "Verify installed runtime files",
+        "Verify updated disk",
+        "Switch to checked disk",
+    ] {
+        let at = log
+            .find(&format!("Phase: {phase}"))
+            .unwrap_or_else(|| panic!("missing phase {phase}: {log}"));
+        assert!(at >= previous, "out-of-order phase {phase}");
+        previous = at;
+    }
+    assert!(log.contains("Runtime update completed"));
     let refreshed = disks.default_disk_path();
     assert_ne!(refreshed, original);
     assert_eq!(fs::read(&original).unwrap(), before);

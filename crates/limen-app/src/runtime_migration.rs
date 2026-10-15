@@ -6,7 +6,7 @@
 //! after verification; the old disk remains available for rollback.
 
 use crate::{
-    disk_store::{DiskStore, PreparedDisk, clone_or_copy},
+    disk_store::{DiskStore, PreparedDisk},
     setup_control::{SetupControl, SetupProgress},
 };
 use anyhow::{Context, Result, bail};
@@ -173,9 +173,14 @@ fn quote(path: &Path) -> Result<String> {
 }
 
 pub(crate) fn digest(path: &Path, control: &SetupControl) -> Result<String> {
+    hash_file(path, control, false)
+}
+
+fn hash_file(path: &Path, control: &SetupControl, progress: bool) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
     let mut bytes = vec![0; 1024 * 1024];
+    let mut completed = 0;
     loop {
         control.check_cancelled()?;
         let size = file.read(&mut bytes)?;
@@ -183,8 +188,17 @@ pub(crate) fn digest(path: &Path, control: &SetupControl) -> Result<String> {
             break;
         }
         hash.update(&bytes[..size]);
+        completed += size as u64;
+        if progress {
+            control.advance(completed);
+        }
     }
     Ok(format!("{:x}", hash.finalize()))
+}
+
+fn hash_phase(path: &Path, control: &SetupControl, phase: &'static str) -> Result<String> {
+    control.phase(phase, fs::metadata(path)?.len(), true);
+    hash_file(path, control, true)
 }
 
 fn check(tools: &MigrationTools, disk: &Path, control: &SetupControl) -> Result<()> {
@@ -328,6 +342,7 @@ fn inspect(
     let mut output = inspect_ancestors(tools, disk, tree, control)?;
     let mut pending: Vec<String> = ROOTS.iter().map(|s| (*s).into()).collect();
     while !pending.is_empty() {
+        control.advance(output.len() as u64);
         let requests = pending
             .iter()
             .map(|p| Ok(format!("stat {}", quote(Path::new(p))?)))
@@ -534,20 +549,41 @@ fn apply(
             Entry::Directory => unreachable!(),
         }
     }
+    apply_commands(tools, disk, source, &commands, control)?;
+    // debugfs can report individual failures with exit zero. In-image
+    // comparison below checks every file, link and deletion, not exit alone.
+    Ok(changed)
+}
+
+fn apply_commands(
+    tools: &MigrationTools,
+    disk: &Path,
+    source: &Path,
+    commands: &str,
+    control: &SetupControl,
+) -> Result<()> {
+    control.phase(
+        "Apply runtime files",
+        commands.lines().count() as u64,
+        false,
+    );
+    let mut completed = 0;
     let mut pending = String::new();
     for command in commands.split_inclusive('\n') {
         if pending.len() + command.len() > 16 * 1024 {
             write_batch(tools, disk, source, &pending, control)?;
+            completed += pending.lines().count() as u64;
+            control.advance(completed);
             pending.clear();
         }
         pending.push_str(command);
     }
     if !pending.is_empty() {
         write_batch(tools, disk, source, &pending, control)?;
+        completed += pending.lines().count() as u64;
+        control.advance(completed);
     }
-    // debugfs can report individual failures with exit zero. In-image
-    // comparison below checks every file, link and deletion, not exit alone.
-    Ok(changed)
+    Ok(())
 }
 
 fn write_batch(
@@ -615,7 +651,7 @@ pub fn refresh_5(
     if disks.recorded_seed_sha256()?.as_deref() == Some(expected_seed_sha256) {
         return Ok(PreparedDisk::Existing(disks.default_disk_path()));
     }
-    if digest(archive, control)? != expected_seed_sha256 {
+    if hash_phase(archive, control, "Verify update archive")? != expected_seed_sha256 {
         bail!("runtime refresh seed doesn't match the verified package");
     }
     update_runtime5(disks, archive, tools, control, Some(expected_seed_sha256))
@@ -649,10 +685,11 @@ fn update_runtime5(
         target: 5,
     };
     control.set_progress(progress.clone());
+    control.phase("Check original filesystem (fsck)", 0, false);
     check(tools, &original, control)?;
     let parent = original.parent().context("machine has no directory")?;
-    let source_sha256 = digest(&original, control)?;
-    let seed_archive_sha256 = digest(archive, control)?;
+    let source_sha256 = hash_phase(&original, control, "Verify original disk")?;
+    let seed_archive_sha256 = hash_phase(archive, control, "Verify seed archive")?;
     if refresh_seed.is_some_and(|hash| hash != seed_archive_sha256) {
         bail!("refresh seed changed during preparation");
     }
@@ -682,12 +719,13 @@ fn update_runtime5(
             || receipt.target_runtime_version != "5"
             || receipt.source_sha256 != source_sha256
             || receipt.seed_archive_sha256 != seed_archive_sha256
-            || receipt.migrated_sha256 != digest(&destination, control)?
+            || receipt.migrated_sha256 != hash_phase(&destination, control, "Verify prepared disk")?
         {
             bail!(
                 "prepared migration doesn't match this source and seed; original remains selected"
             );
         }
+        control.phase("Check prepared filesystem (fsck)", 0, false);
         check(tools, &destination, control)?;
     } else {
         let work = tempdir_in(parent)?;
@@ -696,21 +734,27 @@ fn update_runtime5(
         let seed = match seed {
             PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path,
         };
-        control.set_progress(progress);
+        control.phase("Check seed filesystem (fsck)", 0, false);
         check(tools, &seed, control)?;
         let candidate = work.path().join("candidate.ext4");
-        clone_or_copy(&original, &candidate)?;
+        control.phase("Clone game disk", 1, false);
+        clone_or_copy_controlled(&original, &candidate, control)?;
+        control.advance(1);
         let new_tree = work.path().join("new");
         let old_tree = work.path().join("old");
+        control.phase("Inspect new runtime files", 0, false);
         let new = inspect(tools, &seed, &new_tree, control)?;
+        control.phase("Inspect existing runtime files", 0, false);
         let old = inspect(tools, &candidate, &old_tree, control)?;
         if !new.contains_key("/usr/sbin/limen-runtime-init") || !new.contains_key("/opt/limen/zink")
         {
             bail!("Runtime-5 seed lacks required runtime update content");
         }
         let changed_files = apply(tools, &candidate, &new_tree, &old, &new, control)?;
+        control.phase("Check updated filesystem (fsck)", 0, false);
         check(tools, &candidate, control)?;
         let verified_tree = work.path().join("verified");
+        control.phase("Verify installed runtime files", 0, false);
         let verified = inspect(tools, &candidate, &verified_tree, control)?;
         for name in old
             .keys()
@@ -731,7 +775,7 @@ fn update_runtime5(
             target_runtime_version: "5".into(),
             source_sha256,
             seed_archive_sha256: seed_archive_sha256.clone(),
-            migrated_sha256: digest(&candidate, control)?,
+            migrated_sha256: hash_phase(&candidate, control, "Verify updated disk")?,
             changed_files,
         };
         fs::File::open(&candidate)?.sync_all()?;
@@ -744,13 +788,48 @@ fn update_runtime5(
     }
     control.check_cancelled()?;
     lease.validate_identity()?;
+    control.phase("Switch to checked disk", 1, false);
     if refresh_seed.is_some() {
         disks.select_refreshed_runtime5(&original, &filename, &seed_archive_sha256)?;
     } else {
         disks.select_migrated_runtime5(&seed_archive_sha256)?;
     }
     lease.finish_clean()?;
+    control.advance(1);
+    control.log("Runtime update completed; previous disk retained for rollback");
     Ok(PreparedDisk::Existing(destination))
+}
+
+fn clone_or_copy_controlled(
+    source: &Path,
+    destination: &Path,
+    control: &SetupControl,
+) -> Result<()> {
+    let output = control.run(
+        Command::new("/bin/cp")
+            .arg("-c")
+            .arg(source)
+            .arg(destination),
+        None,
+    )?;
+    if output.status.success() {
+        return Ok(());
+    }
+    control.log("APFS clone unavailable; copying the disk");
+    let total = fs::metadata(source)?.len();
+    control.phase("Copy game disk", total, true);
+    let output = control.run_tracking_file(
+        Command::new("/bin/cp").arg(source).arg(destination),
+        destination,
+        total,
+    )?;
+    if !output.status.success() {
+        bail!(
+            "game disk copy failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {

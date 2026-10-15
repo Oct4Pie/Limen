@@ -6,7 +6,10 @@ use objc2_app_kit::{
     NSTextField, NSTitlePosition, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    time::Instant,
+};
 
 const WIDTH: f64 = 520.0;
 const HEIGHT: f64 = 280.0;
@@ -20,6 +23,8 @@ pub(super) struct SetupView {
     detail: Retained<NSTextField>,
     status: Retained<NSTextField>,
     progress: Retained<NSProgressIndicator>,
+    started: Cell<Option<Instant>>,
+    current_status: RefCell<String>,
 }
 
 impl SetupView {
@@ -48,7 +53,8 @@ impl SetupView {
             13.0,
             true,
         );
-        let status = label(&content, mtm, "", 115.0, 25.0, 12.0, true);
+        let status = label(&content, mtm, "", 106.0, 42.0, 12.0, true);
+        status.setSelectable(true);
         let progress = NSProgressIndicator::initWithFrame(
             NSProgressIndicator::alloc(mtm),
             NSRect::new(NSPoint::new(28.0, 88.0), NSSize::new(WIDTH - 56.0, 16.0)),
@@ -80,6 +86,8 @@ impl SetupView {
             detail,
             status,
             progress,
+            started: Cell::new(None),
+            current_status: RefCell::new(String::new()),
         }
     }
 
@@ -92,13 +100,24 @@ impl SetupView {
 
     #[allow(clippy::cast_precision_loss)] // UI ratios, not stored byte counts.
     pub fn show_progress(&self, value: &SetupProgress) {
+        self.started
+            .set(Some(self.started.get().unwrap_or_else(Instant::now)));
         self.view.setHidden(false);
         self.details.setHidden(true);
-        self.title
-            .setStringValue(&NSString::from_str("Welcome to Limen"));
-        self.detail.setStringValue(&NSString::from_str("A one-time setup creates your Linux environment. Your games and files stay separate from the Mac app."));
-        self.status
-            .setStringValue(&NSString::from_str(&value.message()));
+        let updating = matches!(
+            value,
+            SetupProgress::MigratingMachine { .. } | SetupProgress::UpdatingMachine { .. }
+        );
+        self.title.setStringValue(&NSString::from_str(if updating {
+            "Updating your environment"
+        } else {
+            "Preparing Limen"
+        }));
+        self.detail.setStringValue(&NSString::from_str(if updating {
+            "This can take several minutes on a large game disk. Your previous environment stays available for rollback."
+        } else { "Preparing your Linux environment. Your games and files stay separate from the Mac app." }));
+        *self.current_status.borrow_mut() = value.message();
+        self.tick();
         self.progress.setHidden(false);
         self.action.setTitle(&NSString::from_str("Cancel"));
         self.action
@@ -106,7 +125,12 @@ impl SetupView {
         // SAFETY: animation is driven on AppKit's main thread, without a sender.
         unsafe {
             match value {
-                SetupProgress::Downloading { received, total } if *total > 0 => {
+                SetupProgress::Downloading { received, total }
+                | SetupProgress::UpdatingMachine {
+                    completed: received,
+                    total,
+                    ..
+                } if *total > 0 => {
                     self.progress.stopAnimation(None);
                     self.progress.setIndeterminate(false);
                     self.progress
@@ -120,7 +144,18 @@ impl SetupView {
         }
     }
 
+    pub fn tick(&self) {
+        if let Some(started) = self.started.get() {
+            self.status.setStringValue(&NSString::from_str(&format!(
+                "{}\nElapsed: {} s",
+                self.current_status.borrow(),
+                started.elapsed().as_secs()
+            )));
+        }
+    }
+
     pub fn show_problem(&self, message: &str, cancelled: bool) {
+        self.started.set(None);
         self.view.setHidden(false);
         self.title.setStringValue(&NSString::from_str(if cancelled {
             "Setup paused"
@@ -138,7 +173,7 @@ impl SetupView {
             .setStringValue(&NSString::from_str(if cancelled {
                 message
             } else {
-                "Choose Details for the technical report."
+                "The update failed. Choose Details to read and copy the error."
             }));
         // SAFETY: main-thread animation stop with no sender.
         unsafe {
@@ -154,6 +189,7 @@ impl SetupView {
     }
 
     pub fn hide(&self) {
+        self.started.set(None);
         // SAFETY: main-thread animation stop with no sender.
         unsafe {
             self.progress.stopAnimation(None);

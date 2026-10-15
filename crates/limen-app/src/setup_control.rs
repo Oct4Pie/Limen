@@ -64,6 +64,13 @@ pub enum SetupProgress {
         source: u8,
         target: u8,
     },
+    /// Counts describe this phase only; zero total means work is still being discovered.
+    UpdatingMachine {
+        phase: &'static str,
+        completed: u64,
+        total: u64,
+        bytes: bool,
+    },
     Cancelling,
 }
 
@@ -83,6 +90,29 @@ impl SetupProgress {
             Self::MigratingMachine { source, target } => format!(
                 "Updating Runtime {source} → {target} on a copy; keeping your previous Runtime {source} environment for rollback..."
             ),
+            Self::UpdatingMachine {
+                phase,
+                completed,
+                total,
+                bytes,
+            } => {
+                let count = if *bytes {
+                    format!(
+                        "{} / {} MiB",
+                        completed / (1024 * 1024),
+                        total.div_ceil(1024 * 1024)
+                    )
+                } else {
+                    format!("{completed} / {total}")
+                };
+                if *total == 0 && *completed == 0 {
+                    format!("{phase}…")
+                } else if *total == 0 {
+                    format!("{phase}… ({completed} checked)")
+                } else {
+                    format!("{phase}… {count}")
+                }
+            }
             Self::Cancelling => "Cancelling setup...".to_owned(),
         }
     }
@@ -92,6 +122,7 @@ impl SetupProgress {
 struct SetupState {
     cancelled: AtomicBool,
     progress: Mutex<SetupProgress>,
+    log: Mutex<Option<crate::session_log::SessionLog>>,
 }
 
 /// Cloneable control shared by exactly one preparation worker and its UI owner.
@@ -99,6 +130,66 @@ struct SetupState {
 pub struct SetupControl(Arc<SetupState>);
 
 impl SetupControl {
+    /// Persist preparation diagnostics even when no VMM is started.
+    ///
+    /// # Errors
+    /// Returns an error if the private rotating log cannot be created.
+    pub fn with_log(root: &Path) -> Result<Self> {
+        Ok(Self(Arc::new(SetupState {
+            log: Mutex::new(Some(crate::session_log::SessionLog::create(root)?)),
+            ..SetupState::default()
+        })))
+    }
+
+    pub fn log(&self, message: &str) {
+        if let Some(log) = self
+            .0
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            && let Err(error) = log.line("setup", message)
+        {
+            eprintln!("could not write setup log: {error:#}");
+        }
+    }
+
+    #[must_use]
+    pub fn log_path(&self) -> Option<std::path::PathBuf> {
+        self.0
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|log| log.path().to_owned())
+    }
+
+    pub(crate) fn phase(&self, phase: &'static str, total: u64, bytes: bool) {
+        self.set_progress(SetupProgress::UpdatingMachine {
+            phase,
+            completed: 0,
+            total,
+            bytes,
+        });
+    }
+
+    pub(crate) fn advance(&self, completed: u64) {
+        if let SetupProgress::UpdatingMachine {
+            phase,
+            total,
+            bytes,
+            ..
+        } = self.progress()
+        {
+            self.set_progress(SetupProgress::UpdatingMachine {
+                phase,
+                completed,
+                total,
+                bytes,
+            });
+        }
+    }
+
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::Release);
         self.set_progress(SetupProgress::Cancelling);
@@ -125,11 +216,22 @@ impl SetupControl {
             .progress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *status = if self.is_cancelled() {
+        let next = if self.is_cancelled() {
             SetupProgress::Cancelling
         } else {
             progress
         };
+        let same_phase = match (&*status, &next) {
+            (
+                SetupProgress::UpdatingMachine { phase: old, .. },
+                SetupProgress::UpdatingMachine { phase: new, .. },
+            ) => old == new,
+            (old, new) => old == new,
+        };
+        if !same_phase {
+            self.log(&format!("Phase: {}", next.message()));
+        }
+        *status = next;
     }
 
     pub fn check_cancelled(&self) -> Result<()> {
@@ -159,6 +261,25 @@ impl SetupControl {
         download: Option<(&Path, u64)>,
         ignore_stderr: fn(&str) -> bool,
     ) -> Result<Output> {
+        self.run_monitored(command, download, ignore_stderr, None)
+    }
+
+    pub(crate) fn run_tracking_file(
+        &self,
+        command: &mut Command,
+        path: &Path,
+        total: u64,
+    ) -> Result<Output> {
+        self.run_monitored(command, None, |_| false, Some((path, total)))
+    }
+
+    fn run_monitored(
+        &self,
+        command: &mut Command,
+        download: Option<(&Path, u64)>,
+        ignore_stderr: fn(&str) -> bool,
+        file_progress: Option<(&Path, u64)>,
+    ) -> Result<Output> {
         self.check_cancelled()?;
         let mut stdout = tempfile::tempfile().context("could not allocate setup stdout")?;
         let mut stderr = tempfile::tempfile().context("could not allocate setup stderr")?;
@@ -171,6 +292,13 @@ impl SetupControl {
         let mut owned = SetupChild(Some(child));
         let status = loop {
             self.check_cancelled()?;
+            if let Some((path, total)) = file_progress {
+                self.advance(
+                    fs::metadata(path)
+                        .map_or(0, |metadata| metadata.len())
+                        .min(total),
+                );
+            }
             if let Some((path, total)) = download {
                 let received = fs::metadata(path).map_or(0, |metadata| metadata.len());
                 self.set_progress(SetupProgress::Downloading {
@@ -245,6 +373,61 @@ impl Drop for SetupChild {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn phase_changes_are_logged_once_and_counts_and_cancellation_stay_visible() {
+        let root = tempfile::tempdir().unwrap();
+        let control = SetupControl::with_log(root.path()).unwrap();
+        control.phase("Clone game disk", 1, false);
+        control.advance(1);
+        control.phase("Verify updated disk", 4 * 1024 * 1024, true);
+        control.advance(2 * 1024 * 1024);
+        assert_eq!(
+            control.progress().message(),
+            "Verify updated disk… 2 / 4 MiB"
+        );
+        let log = fs::read_to_string(control.log_path().unwrap().join("output.log")).unwrap();
+        assert_eq!(log.matches("Phase: Clone game disk").count(), 1);
+        assert!(log.contains("Phase: Verify updated disk"));
+        control.cancel();
+        control.phase("Switch to checked disk", 1, false);
+        assert_eq!(control.progress(), SetupProgress::Cancelling);
+    }
+
+    #[test]
+    fn extractor_progress_tracks_the_output_file_while_the_child_runs() {
+        let work = tempfile::tempdir().unwrap();
+        let path = work.path().join("extracted");
+        let control = SetupControl::default();
+        control.phase("Extract runtime seed", 512, true);
+        let worker = control.clone();
+        let handle = thread::spawn(move || {
+            worker.run_tracking_file(
+                Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        "dd if=/dev/zero of=\"$1\" bs=512 count=1 2>/dev/null; sleep 1",
+                        "extract-test",
+                    ])
+                    .arg(&path),
+                &path,
+                512,
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if matches!(
+                control.progress(),
+                SetupProgress::UpdatingMachine { completed: 512, .. }
+            ) {
+                assert!(!handle.is_finished());
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(handle.join().unwrap().unwrap().status.success());
+    }
 
     #[test]
     fn filtered_capture_keeps_errors_and_bounds_unfiltered_and_single_line_output() {
