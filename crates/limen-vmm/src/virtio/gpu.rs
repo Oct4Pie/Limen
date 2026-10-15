@@ -21,6 +21,9 @@ use super::{
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use super::gpu_sync::{FenceRetirement, FenceRetirementPolicy, FenceRetirementStatus};
 #[cfg(all(target_os = "macos", feature = "venus"))]
+#[path = "gpu_context_policy.rs"]
+mod context_policy;
+#[cfg(all(target_os = "macos", feature = "venus"))]
 use super::mmio::SharedMemoryRegion;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 use crate::virgl::{
@@ -572,6 +575,8 @@ struct GraphicsState {
     contexts: BTreeSet<u32>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     classic_contexts: BTreeSet<u32>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    context_policy: context_policy::ContextPolicy,
     /// Contexts whose renderer worker exited. The guest still owns their IDs
     /// until it destroys them; commands for them fail instead of the session.
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -882,6 +887,9 @@ impl GpuDevice {
             renderer,
             contexts: BTreeSet::new(),
             classic_contexts: BTreeSet::new(),
+            context_policy: context_policy::ContextPolicy::new(
+                &std::env::var("LIMEN_DESKTOP_CONTEXT_NAMES").unwrap_or_default(),
+            ),
             lost_contexts: BTreeSet::new(),
             resources: BTreeMap::new(),
             classic_resources: BTreeMap::new(),
@@ -982,21 +990,24 @@ impl GpuDevice {
     }
 
     /// A worker exit loses one guest context, not the session, unless that
-    /// context produces what the desktop is showing. The guest sees the ring's
+    /// context belongs to the compositor named by the launcher. The guest sees the ring's
     /// fatal bit as device loss; its pending fences fail at their deadline.
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn contain_lost_context(&mut self, context_id: u32) -> Result<()> {
         let graphics = self.graphics.as_mut().context("graphics state")?;
-        let scanout_producer = self
-            .blob_scanout
-            .as_ref()
-            .and_then(|scanout| graphics.resources.get(&scanout.resource_id))
-            .map(|resource| resource.producer);
-        if scanout_producer == Some(context_id) || graphics.classic_contexts.contains(&context_id) {
+        if graphics.context_policy.lost_desktop(context_id) {
             bail!("renderer worker disconnected for context {context_id}");
         }
         graphics.lost_contexts.insert(context_id);
-        eprintln!("LIMEN_GRAPHICS_CONTEXT_LOST:{{\"context\":{context_id}}}");
+        let failure = limen_core::GraphicsContextFailure {
+            context: context_id,
+            message: format!("renderer worker disconnected for context {context_id}"),
+        };
+        eprintln!(
+            "{}{}",
+            limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX,
+            serde_json::to_string(&failure)?
+        );
         eprintln!(
             "virtio-gpu renderer worker for context {context_id} exited; failing only that context"
         );
@@ -1873,6 +1884,16 @@ impl GpuDevice {
             return RESP_ERR_UNSPEC;
         }
         graphics.contexts.insert(context_id);
+        graphics.context_policy.created(context_id, name);
+        if name.starts_with(b"limen-lane=") && !name.contains(&b':') {
+            eprintln!(
+                "LIMEN_GRAPHICS_CONTEXT_ROLE_UNKNOWN:context={context_id}:guest-lane-tag-has-no-process-name"
+            );
+        }
+        eprintln!(
+            "virtio-gpu context role: context={context_id}, desktop={}",
+            graphics.context_policy.lost_desktop(context_id)
+        );
         if requested_capset == 3 {
             graphics.gfxstream_contexts.insert(context_id);
         }
@@ -1895,6 +1916,7 @@ impl GpuDevice {
         }
         graphics.lost_contexts.remove(&context_id);
         graphics.classic_contexts.remove(&context_id);
+        graphics.context_policy.destroyed(context_id);
         graphics.gfxstream_contexts.remove(&context_id);
         graphics.renderer.destroy_context(context_id);
         #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -2921,7 +2943,11 @@ impl GpuDevice {
         if pending.retirement.policy() != expected_policy {
             bail!("renderer completion carries a mismatched fence retirement policy");
         }
-        let mut response_failed = if self.graphics_failed {
+        let context_lost = self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.lost_contexts.contains(&pending.header.context_id));
+        let mut response_failed = if self.graphics_failed || context_lost {
             true
         } else if pending.fence_ready {
             false
@@ -3108,6 +3134,9 @@ impl GpuDevice {
         graphics.classic_resources.clear();
         graphics.contexts.clear();
         graphics.classic_contexts.clear();
+        graphics.context_policy = context_policy::ContextPolicy::new(
+            &std::env::var("LIMEN_DESKTOP_CONTEXT_NAMES").unwrap_or_default(),
+        );
         graphics.lost_contexts.clear();
         graphics.gfxstream_contexts.clear();
         Ok(())

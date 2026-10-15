@@ -232,6 +232,7 @@ def copy_files(path: Path, files: list[Path], disk_lease: DiskLease) -> None:
 def boot(path: Path, args: argparse.Namespace, disk_lease: DiskLease) -> int:
     ensure_adhoc_signed(VMM, ROOT / "config/limen-vmm.entitlements")
     env = dict(os.environ)
+    env['LIMEN_DESKTOP_CONTEXT_NAMES'] = 'Xorg'
     env["VIRGL_VULKAN_LIBRARY"] = str(MOLTENVK)
     env["RENDER_SERVER_EXEC_PATH"] = str(RENDER_SERVER)
     env["DYLD_LIBRARY_PATH"] = ":".join(

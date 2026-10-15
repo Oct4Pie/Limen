@@ -17,9 +17,9 @@ mod selection;
 mod steam_library;
 
 pub use app_state::{
-    CLEAN_GUEST_POWEROFF_MARKER, FailureStage, GRAPHICS_FAILURE_PREFIX, GUEST_FAILURE_PREFIX,
-    GraphicsSessionFailure, GuestSessionFailure, LifecycleError, VmLifecycle, VmLifecycleEvent,
-    VmLifecycleState,
+    CLEAN_GUEST_POWEROFF_MARKER, FailureStage, GRAPHICS_CONTEXT_FAILURE_PREFIX,
+    GRAPHICS_FAILURE_PREFIX, GUEST_FAILURE_PREFIX, GraphicsContextFailure, GraphicsSessionFailure,
+    GuestSessionFailure, LifecycleError, VmLifecycle, VmLifecycleEvent, VmLifecycleState,
 };
 pub use capabilities::{
     BackendCapabilities, FexCapabilities, GuestCapabilities, RuntimeCapabilities,

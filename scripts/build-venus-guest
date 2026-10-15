@@ -65,6 +65,12 @@ test "$(shasum -a 256 "$lane_patch" | awk '{print $1}')" = \
     echo 'Venus context-lane patch hash mismatch' >&2; exit 1
 }
 patches="$patches $lane_patch"
+process_name_patch="$project_dir/patches/mesa/0016-venus-context-process-name.patch"
+test "$(shasum -a 256 "$process_name_patch" | awk '{print $1}')" = \
+    b1ef238360c70311be1470253d7cf29762253b3af9972b6d42778a6ae6698f02 || {
+    echo 'Venus context process-name patch hash mismatch' >&2; exit 1
+}
+patches="$patches $process_name_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_renderer_virtgpu.c | LC_ALL=C sort -u)
 pipeline_patch="$project_dir/patches/mesa/0013-venus-pipeline-creation-errors.patch"
 case "${LIMEN_VENUS_SYNC_PIPELINES:-0}" in
@@ -228,9 +234,21 @@ test "$(git -C "$patched_source_dir" diff --name-only)" = "$expected_changed_fil
     git -C "$patched_source_dir" status --short >&2
     exit 1
 }
-for patch in $patches; do
-    git -C "$patched_source_dir" apply --reverse --check "$patch"
+# Later patches can refine earlier ones (context lane -> process suffix).
+# Unapply the complete stack in reverse order in a temporary index; checking
+# every reverse patch against the final tree incorrectly rejects that case.
+patch_index=$(mktemp /tmp/limen-venus-index.XXXXXX)
+rm -f "$patch_index"
+GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" read-tree HEAD
+GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" add -u
+reverse_patches=
+for patch in $patches; do reverse_patches="$patch $reverse_patches"; done
+for patch in $reverse_patches; do
+    GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" apply --cached --reverse "$patch"
 done
+GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" diff --cached --quiet HEAD
+rm -f "$patch_index"
+patch_index=
 
 mkdir -p "$output_dir/lib" "$output_dir/icd.d"
 docker run --rm --platform linux/arm64 \

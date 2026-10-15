@@ -346,6 +346,7 @@ fn is_control_log_line(line: &str) -> bool {
         || line.starts_with("LIMEN_CAPABILITIES_REPORT:")
         || line.starts_with("direct guest backend unavailable:")
         || line.starts_with(limen_core::GRAPHICS_FAILURE_PREFIX)
+        || line.starts_with(limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX)
 }
 
 #[cfg(test)]
@@ -376,6 +377,9 @@ mod tests {
     fn graphics_failure_is_never_classified_as_discardable_noise() {
         assert!(is_control_log_line("LIMEN_GRAPHICS_SESSION_FAILED:{}"));
         assert!(is_control_log_line(limen_core::CLEAN_GUEST_POWEROFF_MARKER));
+        assert!(is_control_log_line(
+            limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX
+        ));
     }
     use std::{
         fmt::Write as _,

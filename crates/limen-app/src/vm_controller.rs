@@ -59,6 +59,7 @@ pub struct VmController {
     stop_requested_at: Option<Instant>,
     force_stop_offered: bool,
     clean_guest_poweroff: bool,
+    program_renderer_failure: Option<limen_core::GraphicsContextFailure>,
 }
 
 impl VmController {
@@ -123,6 +124,17 @@ impl VmController {
             format!("{reason}\nSession log: {}", path.display())
         })
     }
+    /// A contained program failure must not replace the desktop lifecycle.
+    #[must_use]
+    pub fn program_renderer_failure_notice(&self) -> Option<String> {
+        self.program_renderer_failure.as_ref().map(|failure| {
+            format!(
+                "Program graphics failed (context {}). Your desktop is still running.",
+                failure.context
+            )
+        })
+    }
+
     /// Create a controller with no guest process or mutable-disk operation.
     #[must_use]
     pub fn new() -> Self {
@@ -692,6 +704,7 @@ impl VmController {
         };
         let mut process = VmmProcess::new(child, disk_session);
         self.clean_guest_poweroff = false;
+        self.program_renderer_failure = None;
         let output_error = process.start_output_capture(self.session_log.clone()).err();
         self.process = Some(process);
         self.capabilities = None;
@@ -953,14 +966,23 @@ impl VmController {
         self.apply_log_lines(lines)
     }
 
+    fn observe_host_context_event(&mut self, line: &VmLogLine) -> bool {
+        if line.stream != VmLogStream::StandardError {
+            return false;
+        }
+        if line.line == limen_core::CLEAN_GUEST_POWEROFF_MARKER {
+            self.clean_guest_poweroff = true;
+        }
+        if let Some(failure) = limen_core::GraphicsContextFailure::from_log_line(&line.line) {
+            self.program_renderer_failure = Some(failure);
+            return true;
+        }
+        false
+    }
+
     fn apply_log_lines(&mut self, lines: Vec<VmLogLine>) -> Result<()> {
         for line in lines {
-            let mut visible_change = false;
-            if line.stream == VmLogStream::StandardError
-                && line.line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
-            {
-                self.clean_guest_poweroff = true;
-            }
+            let mut visible_change = self.observe_host_context_event(&line);
             if let Some(failure) = limen_core::GuestSessionFailure::from_log_line(&line.line)
                 && line.stream == VmLogStream::StandardError
                 && !matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. })
@@ -1296,6 +1318,31 @@ mod tests {
         )).unwrap();
         poll_until_exit(&mut controller);
         assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+    }
+
+    #[test]
+    fn contained_context_failure_is_visible_without_failing_or_stopping_the_desktop() {
+        let mut controller = booting_controller();
+        controller.start_plan(&shell_plan("echo LIMEN_LINUX_SHELL_READY; echo 'LIMEN_GRAPHICS_CONTEXT_LOST:{\"context\":24,\"message\":\"worker exited\"}' >&2; exec sleep 60")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert_eq!(controller.poll().unwrap(), VmProcessObservation::Running);
+            if matches!(controller.lifecycle(), VmLifecycleState::DesktopReady)
+                && controller.program_renderer_failure_notice().is_some()
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            controller
+                .program_renderer_failure_notice()
+                .unwrap()
+                .contains("context 24")
+        );
+        assert!(!controller.force_stop_available());
+        controller.force_stop().unwrap();
     }
 
     #[test]

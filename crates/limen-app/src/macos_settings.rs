@@ -1763,7 +1763,16 @@ impl AppDelegate {
         let observation = self.ivars().controller.borrow_mut().poll()?;
         match observation {
             VmProcessObservation::Running => {
-                Ok(match self.ivars().controller.borrow().lifecycle() {
+                let controller = self.ivars().controller.borrow();
+                if matches!(
+                    controller.lifecycle(),
+                    limen_core::VmLifecycleState::DesktopReady
+                        | limen_core::VmLifecycleState::GameRunning { .. }
+                ) && let Some(notice) = controller.program_renderer_failure_notice()
+                {
+                    return Ok(notice);
+                }
+                Ok(match controller.lifecycle() {
                     limen_core::VmLifecycleState::DesktopReady => "Desktop ready.",
                     limen_core::VmLifecycleState::Booting => "Starting your desktop…",
                     limen_core::VmLifecycleState::Stopping => "Shutting Down…",

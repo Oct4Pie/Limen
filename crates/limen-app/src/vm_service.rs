@@ -261,6 +261,12 @@ pub fn build_bundle_launch_plan(
         artifacts.virgl_render_server.clone_from(server);
     }
     let mut environment = graphics_environment(&resolved.option_values, &artifacts);
+    // A fullscreen game may own the current scanout buffer. Display policy
+    // belongs here; the VMM must not guess compositor ownership from that buffer.
+    environment.insert(
+        "LIMEN_DESKTOP_CONTEXT_NAMES".into(),
+        desktop_context_names(request).into(),
+    );
     environment.insert(
         OsString::from("RENDER_SERVER_EXEC_PATH"),
         artifacts.virgl_render_server.into_os_string(),
@@ -359,6 +365,18 @@ fn configure_test_icd(
     );
     environment.insert("VK_DRIVER_FILES".into(), manifest.into_os_string());
     Ok(())
+}
+
+fn desktop_context_names(request: &DirectBootRequest) -> &'static str {
+    if request
+        .command_line
+        .split_whitespace()
+        .any(|arg| arg == "limen.desktop=labwc")
+    {
+        "labwc"
+    } else {
+        "Xorg"
+    }
 }
 
 fn graphics_environment(
@@ -1154,6 +1172,10 @@ mod tests {
             .unwrap();
         let mut preferences = AppPreferences::default();
         preferences.graphics.desktop = limen_core::DesktopProfile::ZinkVenusKosmickrisp;
+        preferences
+            .graphics
+            .api_stacks
+            .insert(limen_core::GraphicsApiFamily::D3d11, stack.id.clone());
         let request =
             build_direct_boot_request_with_steam(&preferences, stack, artifacts, true).unwrap();
         let arguments: Vec<_> = request.command_line.split_whitespace().collect();
@@ -1170,6 +1192,14 @@ mod tests {
             assert!(arguments.contains(&expected), "missing {expected}");
         }
         assert!(!arguments.contains(&"limen.desktop_profile=opengl-virgl"));
+        let resources =
+            complete_bundle_resources(&directory.path().join("Limen.app/Contents/MacOS/Limen"));
+        let plan = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
+        assert_eq!(
+            plan.environment
+                .get(std::ffi::OsStr::new("LIMEN_DESKTOP_CONTEXT_NAMES")),
+            Some(&OsString::from("labwc"))
+        );
     }
 
     #[test]

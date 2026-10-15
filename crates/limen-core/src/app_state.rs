@@ -13,6 +13,25 @@ pub const GRAPHICS_FAILURE_PREFIX: &str = "LIMEN_GRAPHICS_SESSION_FAILED:";
 /// Host stderr only, after confirmed guest poweroff and disk-lease cleanup.
 pub const CLEAN_GUEST_POWEROFF_MARKER: &str = "LIMEN_GUEST_CLEAN_POWEROFF";
 
+pub const GRAPHICS_CONTEXT_FAILURE_PREFIX: &str = "LIMEN_GRAPHICS_CONTEXT_LOST:";
+
+/// One program's renderer failed while the VM and desktop remain alive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphicsContextFailure {
+    pub context: u32,
+    #[serde(default)]
+    pub message: String,
+}
+
+impl GraphicsContextFailure {
+    #[must_use]
+    pub fn from_log_line(line: &str) -> Option<Self> {
+        let failure: Self =
+            serde_json::from_str(line.strip_prefix(GRAPHICS_CONTEXT_FAILURE_PREFIX)?).ok()?;
+        (failure.context != 0).then_some(failure)
+    }
+}
+
 /// VMM-observed terminal guest failure, separate from renderer/game failures.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuestSessionFailure {
@@ -192,6 +211,33 @@ pub enum LifecycleError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_failure_records_reject_invalid_ids_and_accept_old_context_only_records() {
+        assert!(
+            GraphicsContextFailure::from_log_line(
+                "LIMEN_GRAPHICS_CONTEXT_LOST:{\"context\":24,\"message\":\"worker exited\"}"
+            )
+            .is_some()
+        );
+        assert!(
+            GraphicsContextFailure::from_log_line("LIMEN_GRAPHICS_CONTEXT_LOST:{\"context\":25}")
+                .is_some()
+        );
+        for text in [
+            "{}",
+            "{\"context\":0}",
+            "{\"context\":-1}",
+            "{\"context\":4294967296}",
+        ] {
+            assert!(
+                GraphicsContextFailure::from_log_line(&format!(
+                    "{GRAPHICS_CONTEXT_FAILURE_PREFIX}{text}"
+                ))
+                .is_none()
+            );
+        }
+    }
 
     #[test]
     fn graphics_failure_round_trip_preserves_multiline_diagnostics() {
