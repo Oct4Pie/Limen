@@ -23,11 +23,12 @@ output_dir="/workspace/build/boot/linux-$version-$page_size"
 virtgpu_patch="/workspace/tools/linux-kernel-builder/virtio-gpu-host-visible-16k.patch"
 tso_patch="/workspace/tools/linux-kernel-builder/limen-fixed-tso-prctl.patch"
 scanout_patch="/workspace/tools/linux-kernel-builder/limen-scanout-release.patch"
-refresh_patch="/workspace/tools/linux-kernel-builder/limen-refresh.patch"
+refresh_patch="/workspace/tools/linux-kernel-builder/virtio-gpu-vblank-timer.patch"
+refresh_status_patch="/workspace/tools/linux-kernel-builder/virtio-gpu-vblank-status.patch"
 source_patch_stamp="$source_dir/.limen-virtgpu-patch.sha256"
 
 test -f "$archive"
-patch_hash=$(sha256sum "$virtgpu_patch" "$tso_patch" "$scanout_patch" "$refresh_patch" | sha256sum | awk '{print $1}')
+patch_hash=$(sha256sum "$virtgpu_patch" "$tso_patch" "$scanout_patch" "$refresh_patch" "$refresh_status_patch" | sha256sum | awk '{print $1}')
 if test -f "$source_dir/Makefile" \
     && { test ! -f "$source_patch_stamp" \
         || test "$(cat "$source_patch_stamp")" != "$patch_hash"; }; then
@@ -48,8 +49,11 @@ fi
 if ! grep -q limen_scanout_release "$source_dir/drivers/gpu/drm/virtio/virtgpu_plane.c"; then
     patch --directory "$source_dir" --strip 1 < "$scanout_patch"
 fi
-if ! grep -q virtio_gpu_limen_commit_tail "$source_dir/drivers/gpu/drm/virtio/virtgpu_display.c"; then
+if ! grep -q DRM_CRTC_VBLANK_TIMER_FUNCS "$source_dir/drivers/gpu/drm/virtio/virtgpu_display.c"; then
     patch --directory "$source_dir" --strip 1 --fuzz 0 < "$refresh_patch"
+fi
+if ! grep -q limen_refresh_status_ops "$source_dir/drivers/gpu/drm/virtio/virtgpu_display.c"; then
+    patch --directory "$source_dir" --strip 1 --fuzz 0 < "$refresh_status_patch"
 fi
 mkdir -p "$build_dir"
 

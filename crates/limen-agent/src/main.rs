@@ -27,7 +27,11 @@ fn read_display_report(path: &Path, pacing: &Path) -> Option<Box<limen_core::Gue
         return None;
     }
     let mut report: limen_core::GuestDisplayReport = serde_json::from_slice(&bytes).ok()?;
-    report.flip_pacing = std::fs::read_to_string(pacing).is_ok_and(|value| value.trim() == "Y");
+    report.flip_pacing = std::fs::read_to_string(pacing).is_ok_and(|value| value.trim() == "Y")
+        && !pacing.parent().is_some_and(|parent| {
+            std::fs::read_to_string(parent.join("limen_scanout_release"))
+                .is_ok_and(|value| value.trim() == "Y")
+        });
     report.is_valid().then(|| Box::new(report))
 }
 
@@ -932,6 +936,13 @@ mod tests {
                 .unwrap()
                 .flip_pacing
         );
+        std::fs::write(temporary.path().join("limen_scanout_release"), "Y\n").unwrap();
+        assert!(
+            !super::read_display_report(&path, &pacing)
+                .unwrap()
+                .flip_pacing
+        );
+        std::fs::remove_file(temporary.path().join("limen_scanout_release")).unwrap();
         std::fs::File::open(&path)
             .unwrap()
             .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3))
