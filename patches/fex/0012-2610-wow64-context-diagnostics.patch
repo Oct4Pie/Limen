@@ -8,10 +8,10 @@ PR 6039 concerns exception overhead, not debug-register execution.
 
 
 diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
-index 8c6b7f7..f71623f 100644
+index 8c6b7f7..403bd28 100644
 --- a/Source/Windows/WOW64/Module.cpp
 +++ b/Source/Windows/WOW64/Module.cpp
-@@ -114,6 +114,25 @@ WOW64_CONTEXT* GetWow64Context() {
+@@ -114,6 +114,28 @@ WOW64_CONTEXT* GetWow64Context() {
    return WowContext;
  }
  
@@ -19,6 +19,9 @@ index 8c6b7f7..f71623f 100644
 +static void TraceWowContext(const char* Event, const WOW64_CONTEXT* Context, uint32_t Status = 0) {
 +  static const bool Enabled = getenv("LIMEN_FEX_CONTEXT_TRACE") != nullptr;
 +  if (!Enabled) {
++    return;
++  }
++  if (strcmp(Event, "exception") && strcmp(Event, "debug-active") && !(Context->ContextFlags & 0x10)) {
 +    return;
 +  }
 +  static const auto Output = reinterpret_cast<void (*)(const char*)>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "__wine_dbg_output"));
@@ -37,7 +40,17 @@ index 8c6b7f7..f71623f 100644
  struct FrontendThreadData {
    bool InLockedRWXRead {};
    CHPE_V2_CPU_AREA_INFO CpuArea {};
-@@ -683,10 +702,13 @@ void* __wine_get_unix_opcode() {
+@@ -199,6 +221,9 @@ namespace Context {
+ void LoadStateFromWowContext(FEXCore::Core::InternalThreadState* Thread) {
+   auto& State = Thread->CurrentFrame->State;
+   WOW64_CONTEXT* Context = GetWow64Context();
++  if (Context->Dr7 & 0xff) {
++    TraceWowContext("debug-active", Context);
++  }
+ 
+   // General register state
+ 
+@@ -683,10 +708,13 @@ void* __wine_get_unix_opcode() {
  }
  
  NTSTATUS BTCpuGetContext(HANDLE Thread, HANDLE Process, void* Unknown, WOW64_CONTEXT* Context) {
@@ -52,7 +65,7 @@ index 8c6b7f7..f71623f 100644
    return RtlWow64SetThreadContext(Thread, Context);
  }
  
-@@ -793,6 +815,7 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+@@ -793,6 +821,7 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
    BOOL FirstChance = TRUE;
    EXCEPTION_RECORD GuestException =
      FEX::Windows::HandleGuestException(Fault, *Exception, WowContext->Eip, WowContext->Eax, WowContext->Ecx, FirstChance);
