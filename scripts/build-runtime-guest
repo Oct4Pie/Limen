@@ -728,6 +728,7 @@ write_runtime_manifest() {
         /etc/asound.conf \
         /etc/pipewire/pipewire.conf.d/90-limen.conf \
         /etc/wireplumber/wireplumber.conf.d/90-limen.conf \
+        /etc/security/limits.d/90-limen-audio.conf \
         /usr/local/lib/limen/audio-session \
         /usr/local/bin/limen-audio-session \
         /usr/local/bin/limen-volume \
@@ -829,6 +830,9 @@ install -m 0644 "$project_dir/guest/runtime/pipewire-limen.conf" \
     "$stage/etc/pipewire/pipewire.conf.d/90-limen.conf"
 install -m 0644 "$project_dir/guest/runtime/wireplumber-limen.conf" \
     "$stage/etc/wireplumber/wireplumber.conf.d/90-limen.conf"
+install -d "$stage/etc/security/limits.d"
+install -m 0644 "$project_dir/guest/runtime/limits-limen-audio.conf" \
+    "$stage/etc/security/limits.d/90-limen-audio.conf"
 install -m 0644 "$project_dir/guest/runtime/audio-session" \
     "$stage/usr/local/lib/limen/audio-session"
 install -m 0755 "$project_dir/guest/runtime/limen-audio-session" \
@@ -1212,6 +1216,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/asound.conf" \
         "$project_dir/guest/runtime/pipewire-limen.conf" \
         "$project_dir/guest/runtime/wireplumber-limen.conf" \
+        "$project_dir/guest/runtime/limits-limen-audio.conf" \
         "$project_dir/guest/runtime/audio-session" \
         "$project_dir/guest/runtime/limen-audio-session" \
         "$project_dir/guest/runtime/limen-volume" \

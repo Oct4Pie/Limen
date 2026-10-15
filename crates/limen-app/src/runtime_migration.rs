@@ -56,6 +56,7 @@ const ROOTS: &[&str] = &[
     // payload, never all of /usr or the host's package-management state.
     "/etc/pipewire",
     "/etc/wireplumber",
+    "/etc/security/limits.d/90-limen-audio.conf",
     "/etc/alsa/conf.d/50-pipewire.conf",
     "/etc/alsa/conf.d/99-pipewire-default.conf",
     "/usr/share/alsa/alsa.conf.d/50-pipewire.conf",

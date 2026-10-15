@@ -43,6 +43,7 @@ ASSETS = {
     "asound.conf": "/etc/asound.conf",
     "pipewire-limen.conf": "/etc/pipewire/pipewire.conf.d/90-limen.conf",
     "wireplumber-limen.conf": "/etc/wireplumber/wireplumber.conf.d/90-limen.conf",
+    "limits-limen-audio.conf": "/etc/security/limits.d/90-limen-audio.conf",
     "audio-session": "/usr/local/lib/limen/audio-session",
     "limen-audio-session": "/usr/local/bin/limen-audio-session",
     "limen-volume": "/usr/local/bin/limen-volume",
