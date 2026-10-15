@@ -442,9 +442,12 @@ fn apply(
 ) -> Result<Vec<String>> {
     let mut commands = String::new();
     let mut changed = Vec::new();
+    // A runtime file can become a symlink or the reverse between releases;
+    // the write below removes the old inode first. Directory changes would
+    // need a recursive removal, so they still stop for inspection.
     for (name, entry) in new {
         if old.get(name).is_some_and(|previous| {
-            std::mem::discriminant(previous) != std::mem::discriminant(entry)
+            matches!(previous, Entry::Directory) != matches!(entry, Entry::Directory)
         }) {
             bail!("runtime inode type changed at {name}; migration requires inspection");
         }
@@ -791,7 +794,7 @@ mod tests {
         let content = work.path().join("content");
         fs::write(&content, b"payload").unwrap();
         let commands = work.path().join("commands");
-        fs::write(&commands, format!("mkdir /opt\nmkdir /opt/limen\nmkdir /opt/limen/DriverStore\nmkdir /opt/limen/driverstore\nwrite {} /opt/limen/DriverStore/old\nwrite {} /opt/limen/driverstore/current\nsymlink /opt/limen/dropped-link /home/limen/user\nmkdir /home\nwrite {} /home/limen/keep\n", content.display(), content.display(), content.display())).unwrap();
+        fs::write(&commands, format!("mkdir /opt\nmkdir /opt/limen\nmkdir /opt/limen/DriverStore\nmkdir /opt/limen/driverstore\nwrite {} /opt/limen/DriverStore/old\nwrite {} /opt/limen/driverstore/current\nsymlink /opt/limen/dropped-link /home/limen/user\nmkdir /home\nwrite {} /home/limen/keep\nwrite {} /opt/limen/to-link\nsymlink /opt/limen/to-file /opt/limen/driverstore/current\n", content.display(), content.display(), content.display(), content.display())).unwrap();
         assert!(
             Command::new(&tools.debugfs)
                 .args(["-w", "-f"])
@@ -840,6 +843,16 @@ mod tests {
         )
         .unwrap();
         new.insert(target.into(), renamed_entry);
+        // Releases swap runtime files and symlinks in both directions.
+        new.insert(
+            "/opt/limen/to-link".into(),
+            Entry::Symlink("/opt/limen/driverstore/current".into()),
+        );
+        new.insert(
+            "/opt/limen/to-file".into(),
+            old["/opt/limen/driverstore/current"].clone(),
+        );
+        fs::write(payload(&old_tree, "/opt/limen/to-file"), b"payload").unwrap();
         let changed = apply(&tools, &disk, &old_tree, &old, &new, &control).unwrap();
         assert!(changed.contains(&"/opt/limen/DriverStore".to_owned()));
         let verified = inspect(&tools, &disk, &work.path().join("verified"), &control).unwrap();
