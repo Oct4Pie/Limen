@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import struct
 
 ROOT = Path(__file__).resolve().parents[2]
 loader = importlib.machinery.SourceFileLoader('core_dump', str(ROOT / 'guest/runtime/limen-core-dump'))
@@ -15,6 +16,50 @@ loader.exec_module(core_dump)
 
 
 class CoreDumpTests(unittest.TestCase):
+    def elf_fixture(self):
+        status = bytearray(392)
+        struct.pack_into('<h', status, 12, 5)
+        struct.pack_into('<i', status, 32, 12)
+        registers = [0] * 34
+        registers[29:33] = [0x1080, 0x2000, 0x1010, 0x2000]
+        struct.pack_into('<34Q', status, 112, *registers)
+        notes = struct.pack('<III', 5, len(status), 1) + b'CORE\0\0\0\0' + status
+        ident = b'\x7fELF\x02\x01\x01' + b'\0' * 9
+        header = struct.pack('<16sHHIQQQIHHHHHH', ident, 4, 183, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+        return header + struct.pack('<IIQQQQQQ', 4, 0, 120, 0, 0, len(notes), 0, 4) + notes
+
+    def test_notes_and_stacks_form_a_compact_readable_core(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'native.core').write_bytes(self.elf_fixture())
+            (root / 'maps.txt').write_text('1000-3000 rw-p 0000 00:00 0\n')
+            process = root / 'proc'
+            process.mkdir()
+            (process / 'mem').write_bytes(b'\0' * 4096 + b'stack' + b'\0' * 8187)
+            notes, threads = core_dump.core_notes(root / 'native.core')
+            self.assertEqual(threads[0]['tid'], 12)
+            self.assertEqual(threads[0]['pc'], 0x2000)
+            self.assertEqual(threads[0]['sp'], 0x1010)
+            result = core_dump.diagnostic_core(root, process)
+            self.assertGreater(result['segments'], 0)
+            self.assertLessEqual((root / 'diagnostic.core').stat().st_size, core_dump.MAX_DIAGNOSTIC_BYTES)
+            saved_notes, saved_threads = core_dump.core_notes(root / 'diagnostic.core')
+            self.assertEqual(notes, saved_notes)
+            self.assertEqual(threads, saved_threads)
+            self.assertIn(b'stack', (root / 'diagnostic.core').read_bytes())
+
+    def test_malformed_notes_fail_and_thread_registers_survive_missing_memory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / 'native.core'
+            path.write_bytes(self.elf_fixture()[:-1])
+            with self.assertRaisesRegex(ValueError, 'truncated ELF notes'):
+                core_dump.core_notes(path)
+            path.write_bytes(self.elf_fixture())
+            (root / 'maps.txt').write_text('1000-3000 rw-p 0000 00:00 0\n')
+            with self.assertRaises(OSError):
+                core_dump.diagnostic_core(root, root / 'missing-process')
+            self.assertEqual(json.loads((root / 'threads.json').read_text())[0]['signal'], 5)
     def capture(self, root, data=b'ELF core fixture', epoch=1, limit=32):
         read_fd, write_fd = os.pipe()
         os.write(write_fd, data)
