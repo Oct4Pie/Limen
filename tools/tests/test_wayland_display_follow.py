@@ -17,6 +17,20 @@ LOADER.exec_module(FOLLOW)
 
 
 class WaylandDisplayFollowTests(unittest.TestCase):
+    def test_matching_size_at_wrong_or_missing_rate_does_not_pass(self):
+        self.assertFalse(FOLLOW.same_mode('1280x720@60', '1280x720@120'))
+        self.assertFalse(FOLLOW.same_mode('1280x720', '1280x720@30'))
+        self.assertTrue(FOLLOW.same_mode('1280x720@119.998', '1280x720@120'))
+
+    def test_rate_selection_requires_observed_adoption(self):
+        with patch.object(FOLLOW, 'requested_modes', return_value={'Virtual-1': '1280x720@30.000'}), \
+             patch.object(FOLLOW, 'query_current_timings', return_value={'Virtual-1': '1280x720@60.000'}), \
+             patch.object(FOLLOW.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run, \
+             patch.object(FOLLOW.time, 'sleep'), patch('builtins.print'):
+            self.assertFalse(FOLLOW.reconcile())
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(run.call_args.args[0], ['wlr-randr', '--output', 'Virtual-1', '--custom-mode', '1280x720@30.000'])
+
     def test_kernel_preferred_mode_wins_over_stale_compositor_list(self):
         with tempfile.TemporaryDirectory() as directory:
             connector = Path(directory) / "card0-Virtual-1"

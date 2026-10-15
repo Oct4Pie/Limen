@@ -68,6 +68,8 @@ echo "LIMEN_DESKTOP_DIRECT_SCANOUT:$direct_scanout:WLR_SCENE_DISABLE_DIRECT_SCAN
 printf 'LIMEN_DESKTOP_DIRECT_SCANOUT:%s:WLR_SCENE_DISABLE_DIRECT_SCANOUT=%s\n' \
     "$direct_scanout" "$WLR_SCENE_DISABLE_DIRECT_SCANOUT" >> "$log"
 export LIMEN_DESKTOP_SCALE
+export LIMEN_DISPLAY_TELEMETRY="$XDG_RUNTIME_DIR/limen-app-frames.json"
+rm -f "$LIMEN_DISPLAY_TELEMETRY"
 if grep -qw limen.desktop_probe=1 /proc/cmdline; then
     python3 /opt/limen/desktop-probe/cpu.py > "$log.cpu-sampler" 2>&1 &
     sampler_pid=$!

@@ -119,7 +119,31 @@ def current_state() -> tuple[str, str, str] | None:
     # --current consumes Xorg's already updated event state without that loop.
     result = subprocess.run(["xrandr", "--current"], text=True, capture_output=True,
                             timeout=3, check=True)
-    return selected_output(result.stdout)
+    return selected_timings(result.stdout)
+
+
+def selected_timings(query: str) -> tuple[str, str, str] | None:
+    selected = selected_output(query)
+    if selected is None:
+        return None
+    output, current, preferred = selected
+    active = False
+    for line in query.splitlines():
+        if line and not line[0].isspace():
+            active = line.split()[0] == output
+        elif active:
+            fields = line.split()
+            if not fields or not MODE.fullmatch(fields[0]):
+                continue
+            for token in fields[1:]:
+                rate = token.rstrip('*+')
+                if not re.fullmatch(r'\d+(?:\.\d+)?', rate):
+                    continue
+                if '*' in token and fields[0] == current.split('@')[0]:
+                    current = f'{fields[0]}@{float(rate):.3f}'
+                if '+' in token and fields[0] == preferred.split('@')[0]:
+                    preferred = f'{fields[0]}@{float(rate):.3f}'
+    return output, current, preferred
 
 
 def reconcile() -> bool:
@@ -130,13 +154,17 @@ def reconcile() -> bool:
                 return True
             output, previous, preferred = before
             if previous == preferred:
-                update_desktop_appearance(preferred)
+                update_desktop_appearance(preferred.split('@')[0])
                 return True
-            result = subprocess.run(["xrandr", "--output", output, "--mode", preferred],
+            size, _, rate = preferred.partition('@')
+            command = ["xrandr", "--output", output, "--mode", size]
+            if rate:
+                command += ['--rate', rate]
+            result = subprocess.run(command,
                                     capture_output=True, text=True, timeout=3, check=False)
             after = current_state()
             if result.returncode == 0 and after == (output, preferred, preferred):
-                update_desktop_appearance(preferred)
+                update_desktop_appearance(preferred.split('@')[0])
                 print(f"LIMEN_DISPLAY_MODE_CONFIRMED:{output}:{previous or 'unset'}->{preferred}",
                       flush=True)
                 return True

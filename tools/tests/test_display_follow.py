@@ -14,6 +14,16 @@ LOADER.exec_module(FOLLOW)
 
 
 class DisplayFollowTests(unittest.TestCase):
+    def test_same_size_different_refresh_is_not_already_adopted(self):
+        query = 'Virtual-1 connected primary 1280x720+0+0\n   1280x720 30.00+ 60.00 120.00*\n'
+        self.assertEqual(FOLLOW.selected_timings(query), ('Virtual-1', '1280x720@120.000', '1280x720@30.000'))
+        with patch.object(FOLLOW, 'current_state', side_effect=[
+            ('Virtual-1', '1280x720@120.000', '1280x720@30.000'),
+            ('Virtual-1', '1280x720@30.000', '1280x720@30.000'),
+        ]), patch.object(FOLLOW.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run, patch.object(FOLLOW, 'update_desktop_appearance'):
+            self.assertTrue(FOLLOW.reconcile())
+        self.assertEqual(run.call_args.args[0], ['xrandr', '--output', 'Virtual-1', '--mode', '1280x720', '--rate', '30.000'])
+
     def test_default_dock_shrinks_with_visible_desktop_at_both_scales(self):
         self.assertEqual(FOLLOW.dock_icon_size("640x360", 1), 28)
         self.assertEqual(FOLLOW.dock_icon_size("1280x720", 2), 28)
