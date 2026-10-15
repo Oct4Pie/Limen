@@ -1322,6 +1322,10 @@ impl HomePresentationHost {
                     "LIMEN_DISPLAY_RATE_CONFIRMED:{} Hz guest and presenter target",
                     self.requested_refresh_hz.get()
                 );
+                *self.mode_warning.borrow_mut() = Some(format!(
+                    "Guest refresh confirmed at {} Hz; the Mac presenter uses the same target.",
+                    self.requested_refresh_hz.get()
+                ));
             }
             *self.rate_warning.borrow_mut() = warning;
         }
