@@ -17,8 +17,8 @@ use std::{
     time::Duration,
 };
 
-const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const MAX_CAPTURE_BYTES: u64 = 64 * 1024;
+const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const MAX_CAPTURE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Resolve a setup click against the current main-thread state, not the state
 /// from an earlier drawing/accessibility snapshot. In particular, a late Cancel
@@ -60,7 +60,10 @@ pub enum SetupProgress {
     Verifying,
     Installing,
     CreatingMachine,
-    MigratingMachine,
+    MigratingMachine {
+        source: u8,
+        target: u8,
+    },
     Cancelling,
 }
 
@@ -77,9 +80,9 @@ impl SetupProgress {
             Self::Verifying => "Verifying Limen Runtime...".to_owned(),
             Self::Installing => "Installing Limen Runtime...".to_owned(),
             Self::CreatingMachine => "Creating your private environment...".to_owned(),
-            Self::MigratingMachine => {
-                "Upgrading a copy of your environment; keeping Runtime 4 for rollback...".to_owned()
-            }
+            Self::MigratingMachine { source, target } => format!(
+                "Updating Runtime {source} → {target} on a copy; keeping your previous Runtime {source} environment for rollback..."
+            ),
             Self::Cancelling => "Cancelling setup...".to_owned(),
         }
     }
@@ -245,13 +248,19 @@ mod tests {
 
     #[test]
     fn filtered_capture_keeps_errors_and_bounds_unfiltered_and_single_line_output() {
-        let warnings = "expected warning\n".repeat(10000) + "real error\n";
+        let warnings = "expected warning\n".repeat(MAX_CAPTURE_BYTES as usize) + "real error\n";
         assert_eq!(
             filtered_capture(warnings.as_bytes(), |s| s == "expected warning\n").unwrap(),
             b"real error\n"
         );
         assert!(filtered_capture(warnings.as_bytes(), |_| false).is_err());
-        assert!(filtered_capture(vec![b'x'; 65537].as_slice(), |_| true).is_err());
+        assert!(
+            filtered_capture(
+                vec![b'x'; MAX_CAPTURE_BYTES as usize + 1].as_slice(),
+                |_| true
+            )
+            .is_err()
+        );
     }
 
     #[test]

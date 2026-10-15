@@ -18,7 +18,6 @@ use std::{
     fmt::Write as _,
     fs,
     io::{Read, Write},
-    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -94,7 +93,7 @@ pub struct MigrationTools {
     pub e2fsck: PathBuf,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Entry {
     Directory,
     File { sha256: String, mode: u32 },
@@ -139,47 +138,6 @@ pub(crate) fn digest(path: &Path, control: &SetupControl) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-fn debug(
-    tools: &MigrationTools,
-    disk: &Path,
-    request: &str,
-    control: &SetupControl,
-) -> Result<String> {
-    let output = control.run_filtered(
-        Command::new(&tools.debugfs)
-            .arg("-R")
-            .arg(request)
-            .arg(disk)
-            .env("LC_ALL", "C"),
-        None,
-        expected_host_ownership_warning,
-    )?;
-    if !output.status.success() {
-        bail!("migration image inspection failed");
-    }
-    if (request.starts_with("rdump ") || request.starts_with("dump "))
-        && String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .any(|line| !line.starts_with("debugfs ") && !line.trim().is_empty())
-    {
-        bail!(
-            "runtime extraction reported an error: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    String::from_utf8(output.stdout).context("invalid debugfs inspection output")
-}
-
-fn expected_host_ownership_warning(line: &str) -> bool {
-    // Extracted host files stay owned by the app user. Guest payload ownership
-    // is set explicitly when writing; there is no reason to chown host dumps.
-    ["rdump", "dump_file"].iter().any(|command| {
-        line.starts_with(&format!(
-            "{command}: Operation not permitted while changing ownership of "
-        ))
-    })
-}
-
 fn check(tools: &MigrationTools, disk: &Path, control: &SetupControl) -> Result<()> {
     let output = control.run(
         // Full consistency checking, without proposing optional rewrites
@@ -220,93 +178,190 @@ fn check(tools: &MigrationTools, disk: &Path, control: &SetupControl) -> Result<
     Ok(())
 }
 
-fn extract(tools: &MigrationTools, disk: &Path, tree: &Path, control: &SetupControl) -> Result<()> {
-    fs::create_dir_all(tree)?;
-    for root in ROOTS {
-        control.check_cancelled()?;
-        let guest = Path::new(root);
-        let stat = debug(tools, disk, &format!("stat {}", quote(guest)?), control)?;
-        if !stat.contains("Inode:") {
-            continue;
-        }
-        let destination = tree.join(root.trim_start_matches('/'));
-        fs::create_dir_all(
-            destination
-                .parent()
-                .context("migration root has no parent")?,
-        )?;
-        if stat.contains("Type: directory") {
-            debug(
-                tools,
-                disk,
-                &format!(
-                    "rdump {} {}",
-                    quote(guest)?,
-                    quote(destination.parent().unwrap())?
-                ),
-                control,
-            )?;
-        } else if stat.contains("Type: symlink") || stat.contains("Type: symbolic link") {
-            let target = stat
-                .lines()
-                .find_map(|line| line.trim().strip_prefix("Fast link dest: "))
-                .context("unsupported long symbolic link at migration root")?;
-            symlink(target.trim_matches('"'), &destination)?;
-        } else {
-            debug(
-                tools,
-                disk,
-                &format!("dump -p {} {}", quote(guest)?, quote(&destination)?),
-                control,
-            )?;
-        }
-        if destination.symlink_metadata().is_err() {
-            bail!("could not extract runtime path {root}");
-        }
-    }
-    Ok(())
+// Guest names never become host names. APFS can conflate DriverStore and
+// driverstore; flat digest names also let us inspect an already broken disk.
+fn payload(tree: &Path, name: &str) -> PathBuf {
+    tree.join(format!("{:x}", Sha256::digest(name.as_bytes())))
 }
 
-fn entries(tree: &Path, control: &SetupControl) -> Result<BTreeMap<String, Entry>> {
-    fn walk(
-        base: &Path,
-        path: &Path,
-        output: &mut BTreeMap<String, Entry>,
-        control: &SetupControl,
-    ) -> Result<()> {
-        for child in fs::read_dir(path)? {
-            control.check_cancelled()?;
-            let child = child?;
-            let path = child.path();
-            let metadata = fs::symlink_metadata(&path)?;
-            let name = format!(
-                "/{}",
-                path.strip_prefix(base)?
-                    .to_str()
-                    .context("invalid runtime filename")?
-            );
-            quote(Path::new(&name))?;
-            let entry = if metadata.is_dir() {
-                Entry::Directory
-            } else if metadata.file_type().is_symlink() {
-                Entry::Symlink(fs::read_link(&path)?)
-            } else if metadata.is_file() {
-                Entry::File {
-                    sha256: digest(&path, control)?,
-                    mode: metadata.permissions().mode() & 0o7777,
+fn inspect_batch(
+    tools: &MigrationTools,
+    disk: &Path,
+    requests: &[String],
+    work: &Path,
+    control: &SetupControl,
+) -> Result<Vec<String>> {
+    let mut results = Vec::new();
+    for chunk in requests.chunks(32) {
+        let mut batch = NamedTempFile::new_in(work)?;
+        for request in chunk {
+            writeln!(batch, "{request}")?;
+        }
+        batch.flush()?;
+        let output = control.run(
+            Command::new(&tools.debugfs)
+                .arg("-f")
+                .arg(batch.path())
+                .arg(disk)
+                .env("LC_ALL", "C"),
+            None,
+        )?;
+        if !output.status.success() {
+            bail!("runtime image inspection failed");
+        }
+        let text = String::from_utf8(output.stdout)?;
+        let sections: Vec<_> = text.split("debugfs: ").skip(1).collect();
+        if sections.len() != chunk.len() {
+            bail!("incomplete debugfs inspection");
+        }
+        for (section, request) in sections.iter().zip(chunk) {
+            let (echo, body) = section
+                .split_once('\n')
+                .context("missing debugfs response")?;
+            if echo != request {
+                bail!("unexpected debugfs response");
+            }
+            results.push(body.to_owned());
+        }
+        // Missing paths are expected for optional roots/ancestors, all other
+        // failures are real (debugfs often exits zero on command errors).
+        for line in String::from_utf8_lossy(&output.stderr).lines() {
+            if !line.starts_with("debugfs ")
+                && !line.contains("File not found by ext2_lookup")
+                && !line.trim().is_empty()
+            {
+                bail!("runtime inspection: {line}");
+            }
+        }
+    }
+    Ok(results)
+}
+
+fn inspect(
+    tools: &MigrationTools,
+    disk: &Path,
+    tree: &Path,
+    control: &SetupControl,
+) -> Result<BTreeMap<String, Entry>> {
+    fs::create_dir_all(tree)?;
+    let mut output = BTreeMap::new();
+    let mut pending: Vec<String> = ROOTS.iter().map(|s| (*s).into()).collect();
+    // Inspect all scaffolding ancestors before resolving owned roots. Never
+    // traverse an image symlink, including one outside the ownership policy.
+    let ancestors: std::collections::BTreeSet<_> = ROOTS
+        .iter()
+        .flat_map(|root| Path::new(root).ancestors().skip(1))
+        .filter(|path| *path != Path::new("/"))
+        .collect();
+    let requests = ancestors
+        .iter()
+        .map(|p| Ok(format!("stat {}", quote(p)?)))
+        .collect::<Result<Vec<_>>>()?;
+    for (path, stat) in ancestors
+        .iter()
+        .zip(inspect_batch(tools, disk, &requests, tree, control)?)
+    {
+        if stat.contains("Inode:") {
+            if !stat.contains("Type: directory") {
+                bail!("migration ancestor isn't a directory: {}", path.display());
+            }
+            output.insert(path.to_string_lossy().into_owned(), Entry::Directory);
+        }
+    }
+    while !pending.is_empty() {
+        let requests = pending
+            .iter()
+            .map(|p| Ok(format!("stat {}", quote(Path::new(p))?)))
+            .collect::<Result<Vec<_>>>()?;
+        let stats = inspect_batch(tools, disk, &requests, tree, control)?;
+        let mut directories = Vec::new();
+        let mut files = Vec::new();
+        for (name, stat) in pending.iter().zip(stats) {
+            if !stat.contains("Inode:") {
+                if ROOTS.contains(&name.as_str()) {
+                    continue;
                 }
+                bail!("missing runtime inode {name}");
+            }
+            let entry = if stat.contains("Type: directory") {
+                directories.push(name.clone());
+                Entry::Directory
+            } else if stat.contains("Type: symlink") || stat.contains("Type: symbolic link") {
+                let target = if let Some(target) = stat
+                    .lines()
+                    .find_map(|s| s.trim().strip_prefix("Fast link dest: "))
+                {
+                    PathBuf::from(target.trim_matches('"'))
+                } else {
+                    let request = format!(
+                        "dump {} {}",
+                        quote(Path::new(name))?,
+                        quote(&payload(tree, name))?
+                    );
+                    inspect_batch(tools, disk, &[request], tree, control)?;
+                    PathBuf::from(fs::read_to_string(payload(tree, name))?)
+                };
+                Entry::Symlink(target)
+            } else if stat.contains("Type: regular") {
+                let mode = stat
+                    .split("Mode:")
+                    .nth(1)
+                    .and_then(|s| s.split_whitespace().next())
+                    .context("missing runtime mode")?;
+                files.push((name.clone(), u32::from_str_radix(mode, 8)?));
+                continue;
             } else {
                 bail!("unsupported runtime inode {name}");
             };
-            output.insert(name, entry);
-            if metadata.is_dir() {
-                walk(base, &path, output, control)?;
+            output.insert(name.clone(), entry);
+        }
+        let requests = files
+            .iter()
+            .map(|(name, _)| {
+                Ok(format!(
+                    "dump {} {}",
+                    quote(Path::new(name))?,
+                    quote(&payload(tree, name))?
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        inspect_batch(tools, disk, &requests, tree, control)?;
+        for (name, mode) in files {
+            output.insert(
+                name.clone(),
+                Entry::File {
+                    sha256: digest(&payload(tree, &name), control)?,
+                    mode,
+                },
+            );
+        }
+        let requests = directories
+            .iter()
+            .map(|name| Ok(format!("ls -p {}", quote(Path::new(name))?)))
+            .collect::<Result<Vec<_>>>()?;
+        pending.clear();
+        for (directory, listing) in directories
+            .iter()
+            .zip(inspect_batch(tools, disk, &requests, tree, control)?)
+        {
+            for line in listing.lines().filter(|s| !s.is_empty()) {
+                let fields: Vec<_> = line.split('/').collect();
+                if fields.len() != 8 {
+                    bail!("unsupported runtime directory entry: {line}");
+                }
+                let name = fields[5];
+                if name == "." || name == ".." || fields[1] == "0" {
+                    continue;
+                }
+                if name.is_empty() {
+                    bail!("empty runtime filename");
+                }
+                let path = format!("{directory}/{name}");
+                quote(Path::new(&path))?;
+                pending.push(path);
             }
         }
-        Ok(())
     }
-    let mut output = BTreeMap::new();
-    walk(tree, tree, &mut output, control)?;
     Ok(output)
 }
 
@@ -330,6 +385,44 @@ fn apply(
     let mut commands = String::new();
     let mut changed = Vec::new();
     for (name, entry) in new {
+        if old.get(name).is_some_and(|previous| {
+            std::mem::discriminant(previous) != std::mem::discriminant(entry)
+        }) {
+            bail!("runtime inode type changed at {name}; migration requires inspection");
+        }
+    }
+    let mut removed: Vec<_> = old
+        .iter()
+        .filter(|(name, _)| owned(name) && !new.contains_key(*name))
+        .collect();
+    removed.sort_by_key(|(name, _)| std::cmp::Reverse(name.matches('/').count()));
+    for (name, entry) in removed {
+        writeln!(
+            commands,
+            "{} {}",
+            if *entry == Entry::Directory {
+                "rmdir"
+            } else {
+                "rm"
+            },
+            quote(Path::new(name))?
+        )?;
+        changed.push(name.clone());
+    }
+    let directories: Vec<_> = new
+        .iter()
+        .filter(|(name, entry)| {
+            **entry == Entry::Directory && (!owned(name) || old.get(*name) != Some(*entry))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    let requests = directories
+        .iter()
+        .map(|name| Ok(format!("stat {}", quote(Path::new(name))?)))
+        .collect::<Result<Vec<_>>>()?;
+    let stats = inspect_batch(tools, disk, &requests, source, control)?;
+    let directory_stats: BTreeMap<_, _> = directories.into_iter().zip(stats).collect();
+    for (name, entry) in new {
         // Extraction creates scaffolding parents; only directory creation is
         // allowed there. It must never replace a pre-existing symlink/file.
         if !owned(name) && *entry != Entry::Directory {
@@ -342,7 +435,7 @@ fn apply(
             }
             // Verify every scaffolding ancestor inside the image, rather than
             // trusting host directories produced by rdump.
-            let stat = debug(tools, disk, &format!("stat {guest}"), control)?;
+            let stat = &directory_stats[name];
             if stat.contains("Inode:") && !stat.contains("Type: directory") {
                 bail!("migration ancestor isn't a directory: {name}");
             }
@@ -369,7 +462,7 @@ fn apply(
                 writeln!(
                     commands,
                     "write {} {guest}\nset_inode_field {guest} mode 0{:o}\nset_inode_field {guest} uid 0\nset_inode_field {guest} gid 0",
-                    quote(&source.join(name.trim_start_matches('/')))?,
+                    quote(&payload(source, name))?,
                     0o100_000 | mode
                 )?;
             }
@@ -483,7 +576,11 @@ fn update_runtime5(
     if lease.reuse_state()? != DiskReuseState::Reusable {
         bail!("recover the quarantined disk before migrating");
     }
-    control.set_progress(SetupProgress::MigratingMachine);
+    let progress = SetupProgress::MigratingMachine {
+        source: if refresh_seed.is_some() { 5 } else { 4 },
+        target: 5,
+    };
+    control.set_progress(progress.clone());
     check(tools, &original, control)?;
     let parent = original.parent().context("machine has no directory")?;
     let source_sha256 = digest(&original, control)?;
@@ -531,16 +628,14 @@ fn update_runtime5(
         let seed = match seed {
             PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path,
         };
-        control.set_progress(SetupProgress::MigratingMachine);
+        control.set_progress(progress);
         check(tools, &seed, control)?;
         let candidate = work.path().join("candidate.ext4");
         clone_or_copy(&original, &candidate)?;
         let new_tree = work.path().join("new");
         let old_tree = work.path().join("old");
-        extract(tools, &seed, &new_tree, control)?;
-        extract(tools, &candidate, &old_tree, control)?;
-        let new = entries(&new_tree, control)?;
-        let old = entries(&old_tree, control)?;
+        let new = inspect(tools, &seed, &new_tree, control)?;
+        let old = inspect(tools, &candidate, &old_tree, control)?;
         if !new.contains_key("/usr/sbin/limen-runtime-init") || !new.contains_key("/opt/limen/zink")
         {
             bail!("Runtime-5 seed lacks required runtime update content");
@@ -548,8 +643,15 @@ fn update_runtime5(
         let changed_files = apply(tools, &candidate, &new_tree, &old, &new, control)?;
         check(tools, &candidate, control)?;
         let verified_tree = work.path().join("verified");
-        extract(tools, &candidate, &verified_tree, control)?;
-        let verified = entries(&verified_tree, control)?;
+        let verified = inspect(tools, &candidate, &verified_tree, control)?;
+        for name in old
+            .keys()
+            .filter(|name| owned(name) && !new.contains_key(*name))
+        {
+            if verified.contains_key(name) {
+                bail!("runtime update left removed path {name}");
+            }
+        }
         for (name, entry) in &new {
             if verified.get(name) != Some(entry) {
                 bail!("runtime update verification failed at {name}");
@@ -598,6 +700,63 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn refresh_removes_dropped_inodes_and_case_rename_without_host_collisions() {
+        let bin = Path::new("/opt/homebrew/opt/e2fsprogs/sbin");
+        if !bin.join("mke2fs").exists() {
+            return;
+        }
+        let work = tempfile::tempdir().unwrap();
+        let disk = work.path().join("fixture.ext4");
+        fs::File::create(&disk)
+            .unwrap()
+            .set_len(16 * 1024 * 1024)
+            .unwrap();
+        assert!(
+            Command::new(bin.join("mke2fs"))
+                .args(["-q", "-t", "ext4", "-F"])
+                .arg(&disk)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let tools = MigrationTools {
+            debugfs: bin.join("debugfs"),
+            e2fsck: bin.join("e2fsck"),
+        };
+        let control = SetupControl::default();
+        let content = work.path().join("content");
+        fs::write(&content, b"payload").unwrap();
+        let commands = work.path().join("commands");
+        fs::write(&commands, format!("mkdir /opt\nmkdir /opt/limen\nmkdir /opt/limen/DriverStore\nmkdir /opt/limen/driverstore\nwrite {} /opt/limen/DriverStore/old\nwrite {} /opt/limen/driverstore/current\nsymlink /opt/limen/dropped-link /home/limen/user\nmkdir /home\nwrite {} /home/limen/keep\n", content.display(), content.display(), content.display())).unwrap();
+        assert!(
+            Command::new(&tools.debugfs)
+                .args(["-w", "-f"])
+                .arg(&commands)
+                .arg(&disk)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let old_tree = work.path().join("old");
+        let old = inspect(&tools, &disk, &old_tree, &control).unwrap();
+        assert!(old.contains_key("/opt/limen/DriverStore/old"));
+        assert!(old.contains_key("/opt/limen/driverstore/current"));
+        let mut new = old.clone();
+        new.retain(|name, _| !name.contains("DriverStore") && !name.ends_with("dropped-link"));
+        let changed = apply(&tools, &disk, &old_tree, &old, &new, &control).unwrap();
+        assert!(changed.contains(&"/opt/limen/DriverStore".to_owned()));
+        let verified = inspect(&tools, &disk, &work.path().join("verified"), &control).unwrap();
+        assert_eq!(new, verified);
+        let output = Command::new(&tools.debugfs)
+            .args(["-R", "stat /home/limen/keep"])
+            .arg(&disk)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Inode:"));
+        check(&tools, &disk, &control).unwrap();
+    }
+    #[test]
     fn ownership_policy_excludes_persistent_state() {
         for name in [
             "/home/limen",
@@ -617,5 +776,15 @@ mod tests {
             assert!(quote(Path::new(text)).is_err());
         }
         assert_eq!(quote(Path::new("/with space")).unwrap(), "\"/with space\"");
+    }
+    #[test]
+    fn refresh_progress_names_the_actual_versions() {
+        let text = SetupProgress::MigratingMachine {
+            source: 5,
+            target: 5,
+        }
+        .message();
+        assert!(text.contains("5 → 5"));
+        assert!(!text.contains("Runtime 4"));
     }
 }
