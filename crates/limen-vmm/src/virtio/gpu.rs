@@ -503,6 +503,7 @@ pub(crate) struct GpuDevice {
     cursor: CursorState,
     events_read: u32,
     flush_count: u64,
+    last_traced_flush: Option<Instant>,
     last_frame_checksum: Option<u64>,
     /// Last successful delivery to the host presentation sink. This is host
     /// observation, not a guest fence or an assumption that a flush was seen.
@@ -782,6 +783,7 @@ impl GpuDevice {
             cursor: CursorState::default(),
             events_read: 0,
             flush_count: 0,
+            last_traced_flush: None,
             last_frame_checksum: None,
             last_presentation_at: None,
             #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -1152,6 +1154,7 @@ impl GpuDevice {
         self.events_read = 0;
         self.last_frame_checksum = None;
         self.last_presentation_at = None;
+        self.last_traced_flush = None;
         self.queue_service_pending = [false; 2];
         self.profile_queue_notified = [None; 2];
         #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -3682,6 +3685,36 @@ impl GpuDevice {
             .is_some_and(|graphics| graphics.classic_resources.contains_key(&resource_id))
     }
 
+    /// Arrival gaps at the device, before renderer/presenter work. This is an
+    /// opt-in correctness diagnostic; host displayed FPS is a different clock.
+    fn trace_flush_gap(&mut self, resource_id: u32) {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ENABLED.get_or_init(|| std::env::var_os("LIMEN_GPU_FLUSH_GAPS").is_some()) {
+            return;
+        }
+        let active = self
+            .scanout
+            .is_some_and(|scanout| scanout.resource_id == resource_id);
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        let active = active
+            || self
+                .blob_scanout
+                .as_ref()
+                .is_some_and(|scanout| scanout.resource_id == resource_id);
+        if active {
+            let now = Instant::now();
+            if let Some(previous) = self.last_traced_flush.replace(now) {
+                let gap = now.saturating_duration_since(previous);
+                if gap > Duration::from_millis(100) {
+                    eprintln!(
+                        "LIMEN_GPU_FLUSH_GAP:resource={resource_id},gap_us={}",
+                        gap.as_micros()
+                    );
+                }
+            }
+        }
+    }
+
     #[allow(unused_variables)]
     fn flush_resource(
         &mut self,
@@ -3694,6 +3727,7 @@ impl GpuDevice {
         else {
             return RESP_ERR_INVALID_PARAMETER;
         };
+        self.trace_flush_gap(resource_id);
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if graphics_trace_enabled() {
             let active = self

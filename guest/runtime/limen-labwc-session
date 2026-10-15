@@ -37,8 +37,13 @@ shutdown_request="$XDG_RUNTIME_DIR/limen-desktop.shutdown"
 rm -f "$shutdown_request" "$XDG_RUNTIME_DIR/limen-desktop.ready"
 
 LIMEN_DESKTOP_SCALE=1
+# Keep fullscreen buffers on the compositor path while the X11 flip stall is
+# unresolved. The opt-in arm remains available for correctness A/B checks.
+direct_scanout=0
 for argument in $(cat /proc/cmdline); do
     case "$argument" in
+        limen.labwc_direct_scanout=0) direct_scanout=0 ;;
+        limen.labwc_direct_scanout=1) direct_scanout=1 ;;
         limen.desktop_scale=2) LIMEN_DESKTOP_SCALE=2 ;;
         limen.labwc_renderer=gles2|limen.labwc_renderer=virgl)
             export WLR_RENDERER=gles2 ;;
@@ -54,6 +59,14 @@ for argument in $(cat /proc/cmdline); do
             ;;
     esac
 done
+if test "$direct_scanout" = 1; then
+    export WLR_SCENE_DISABLE_DIRECT_SCANOUT=0
+else
+    export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
+fi
+echo "LIMEN_DESKTOP_DIRECT_SCANOUT:$direct_scanout:WLR_SCENE_DISABLE_DIRECT_SCANOUT=$WLR_SCENE_DISABLE_DIRECT_SCANOUT"
+printf 'LIMEN_DESKTOP_DIRECT_SCANOUT:%s:WLR_SCENE_DISABLE_DIRECT_SCANOUT=%s\n' \
+    "$direct_scanout" "$WLR_SCENE_DISABLE_DIRECT_SCANOUT" >> "$log"
 export LIMEN_DESKTOP_SCALE
 if grep -qw limen.desktop_probe=1 /proc/cmdline; then
     python3 /opt/limen/desktop-probe/cpu.py > "$log.cpu-sampler" 2>&1 &
