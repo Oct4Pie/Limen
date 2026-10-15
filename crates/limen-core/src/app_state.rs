@@ -10,6 +10,9 @@ pub struct GraphicsSessionFailure {
 
 pub const GRAPHICS_FAILURE_PREFIX: &str = "LIMEN_GRAPHICS_SESSION_FAILED:";
 
+/// Host stderr only, after confirmed guest poweroff and disk-lease cleanup.
+pub const CLEAN_GUEST_POWEROFF_MARKER: &str = "LIMEN_GUEST_CLEAN_POWEROFF";
+
 /// VMM-observed terminal guest failure, separate from renderer/game failures.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuestSessionFailure {

@@ -122,6 +122,10 @@ impl ShutdownCoordinator {
         self.phase = ShutdownPhase::GuestPoweredOff;
     }
 
+    pub(crate) fn has_powered_off(&self) -> bool {
+        matches!(self.phase, ShutdownPhase::GuestPoweredOff)
+    }
+
     pub(crate) fn escalation_error(&self, now: Instant) -> Option<String> {
         let (trigger, deadline) = match self.phase {
             ShutdownPhase::GuestRequestPending { trigger, deadline }
@@ -232,10 +236,13 @@ mod tests {
         let mut shutdown = ShutdownCoordinator::new(TIMEOUT, HostShutdownPolicy::Escalate);
 
         assert!(shutdown.request_graphics_failure("renderer disconnected".into(), started));
+        assert!(!shutdown.has_powered_off());
         shutdown.guest_shutdown_accepted();
+        assert!(!shutdown.has_powered_off());
         shutdown.guest_powered_off();
 
         assert_eq!(shutdown.terminal_failure(), Some("renderer disconnected"));
+        assert!(shutdown.has_powered_off());
     }
 
     #[test]

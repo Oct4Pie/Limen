@@ -58,6 +58,7 @@ pub struct VmController {
     session_catalogue: Option<limen_core::GraphicsCatalogue>,
     stop_requested_at: Option<Instant>,
     force_stop_offered: bool,
+    clean_guest_poweroff: bool,
 }
 
 impl VmController {
@@ -690,6 +691,7 @@ impl VmController {
             }
         };
         let mut process = VmmProcess::new(child, disk_session);
+        self.clean_guest_poweroff = false;
         let output_error = process.start_output_capture(self.session_log.clone()).err();
         self.process = Some(process);
         self.capabilities = None;
@@ -733,24 +735,25 @@ impl VmController {
             .process
             .take()
             .context("observed VMM process ownership disappeared before cleanup")?;
-        if status.success() && !had_recorded_failure {
+        if self.clean_guest_poweroff || (status.success() && !had_recorded_failure) {
             if let Err(error) = process.finish_clean() {
                 return Err(self.fail(FailureStage::Disk, &error));
             }
-            self.transition_to_stopped()?;
         } else {
             process.finish_uncertain();
-            if !status.success() && !had_recorded_failure {
-                let diagnostic = self.failure_diagnostic_tail();
-                let message = diagnostic.map_or_else(
-                    || format!("VMM exited unsuccessfully: {status}"),
-                    |diagnostic| format!("VMM exited unsuccessfully: {status}; {diagnostic}"),
-                );
-                self.lifecycle.apply(VmLifecycleEvent::Failed {
-                    stage: FailureStage::Vm,
-                    message,
-                })?;
-            }
+        }
+        if status.success() && !had_recorded_failure {
+            self.transition_to_stopped()?;
+        } else if !status.success() && !had_recorded_failure {
+            let diagnostic = self.failure_diagnostic_tail();
+            let message = diagnostic.map_or_else(
+                || format!("VMM exited unsuccessfully: {status}"),
+                |diagnostic| format!("VMM exited unsuccessfully: {status}; {diagnostic}"),
+            );
+            self.lifecycle.apply(VmLifecycleEvent::Failed {
+                stage: FailureStage::Vm,
+                message,
+            })?;
         }
         // Process ownership changed even when no final guest line arrived.
         if let Some(log) = &self.session_log {
@@ -953,6 +956,11 @@ impl VmController {
     fn apply_log_lines(&mut self, lines: Vec<VmLogLine>) -> Result<()> {
         for line in lines {
             let mut visible_change = false;
+            if line.stream == VmLogStream::StandardError
+                && line.line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
+            {
+                self.clean_guest_poweroff = true;
+            }
             if let Some(failure) = limen_core::GuestSessionFailure::from_log_line(&line.line)
                 && line.stream == VmLogStream::StandardError
                 && !matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. })
@@ -1590,6 +1598,47 @@ mod tests {
             controller.lifecycle(),
             VmLifecycleState::Failed { .. }
         ));
+    }
+
+    #[test]
+    fn renderer_failure_with_confirmed_poweroff_clears_disk_but_keeps_failure() {
+        for status in [0, 1] {
+            let directory = tempdir().unwrap();
+            let disk = directory.path().join("runtime.ext4");
+            let mut controller = booting_controller();
+            controller.start_plan_with_disk_session(&shell_plan(&format!(
+                "echo 'LIMEN_GRAPHICS_SESSION_FAILED:{{\"stage\":\"renderer\",\"message\":\"game worker died\"}}' >&2; echo '{}' >&2; exit {status}",
+                limen_core::CLEAN_GUEST_POWEROFF_MARKER,
+            )), writable_session(&disk), None).unwrap();
+            poll_until_exit(&mut controller);
+            assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
+            assert!(
+                matches!(controller.lifecycle(), VmLifecycleState::Failed { stage: FailureStage::Renderer, message } if message == "game worker died")
+            );
+        }
+    }
+
+    #[test]
+    fn guest_cannot_spoof_clean_poweroff_or_clear_a_new_session() {
+        let directory = tempdir().unwrap();
+        let disk = directory.path().join("runtime.ext4");
+        let mut controller = booting_controller();
+        controller.clean_guest_poweroff = true; // Previous session's observation.
+        controller
+            .start_plan_with_disk_session(
+                &shell_plan(&format!(
+                    "echo '{}'; exit 1",
+                    limen_core::CLEAN_GUEST_POWEROFF_MARKER
+                )),
+                writable_session(&disk),
+                None,
+            )
+            .unwrap();
+        poll_until_exit(&mut controller);
+        assert_eq!(
+            disk_reuse_state(&disk).unwrap(),
+            DiskReuseState::Quarantined
+        );
     }
 
     #[test]

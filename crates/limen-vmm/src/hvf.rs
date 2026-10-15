@@ -201,6 +201,15 @@ pub(crate) struct BootReport {
     pub(crate) vcpu_id: u64,
     pub(crate) completion: &'static str,
     pub(crate) serial_bytes: usize,
+    pub(crate) guest_powered_off: bool,
+    pub(crate) failure: Option<String>,
+}
+
+struct CpuRunReport {
+    vcpu_id: u64,
+    completion: &'static str,
+    guest_powered_off: bool,
+    failure: Option<String>,
 }
 
 pub(crate) fn probe(memory_bytes: usize) -> Result<ProbeReport> {
@@ -506,12 +515,22 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     {
         cleanup_result = Err(error);
     }
-    let (boot_vcpu_id, completion) = run_result?;
-    cleanup_result?;
+    let mut run = run_result?;
+    if let Err(error) = cleanup_result {
+        if !run.guest_powered_off {
+            return Err(error);
+        }
+        // Renderer teardown can fail after the guest made its disk read-only
+        // and powered off. Keep that failure without turning it into disk loss.
+        let previous = run.failure.take().unwrap_or_default();
+        run.failure = Some(format!("{previous}; host teardown failed: {error:#}"));
+    }
     let report = BootReport {
-        vcpu_id: boot_vcpu_id,
-        completion,
+        vcpu_id: run.vcpu_id,
+        completion: run.completion,
         serial_bytes: serial.bytes.len(),
+        guest_powered_off: run.guest_powered_off,
+        failure: run.failure,
     };
     Ok(report)
 }
@@ -1352,7 +1371,7 @@ fn run_vcpus(
     inject_scripted_input: bool,
     presentation_stall_timeout: Option<Duration>,
     hardware_tso: GuestMemoryModel,
-) -> Result<(u64, &'static str)> {
+) -> Result<CpuRunReport> {
     let stopping = Arc::new(AtomicBool::new(false));
     let live_ids = Arc::new(Mutex::new(Vec::with_capacity(cpu_count)));
     let (event_sender, event_receiver) = mpsc::channel();
@@ -1370,7 +1389,7 @@ fn run_vcpus(
         })));
     }
 
-    thread::scope(|scope| -> Result<(u64, &'static str)> {
+    thread::scope(|scope| -> Result<CpuRunReport> {
         let mut command_senders = Vec::with_capacity(cpu_count);
         let mut workers = Vec::with_capacity(cpu_count);
         for index in 0..cpu_count {
@@ -1399,7 +1418,7 @@ fn run_vcpus(
         }
         drop(event_sender);
 
-        let coordinator_result = (|| -> Result<(Vec<u64>, &'static str)> {
+        let coordinator_result = (|| -> Result<CpuRunReport> {
             let mut vcpu_ids = vec![None; cpu_count];
             let mut redistributors = vec![None; cpu_count];
             while vcpu_ids.iter().any(Option::is_none) {
@@ -1809,13 +1828,12 @@ fn run_vcpus(
                 .into_iter()
                 .map(|id| id.expect("all vCPU IDs were collected"))
                 .collect::<Vec<_>>();
-            if let Some(error) = shutdown.terminal_failure() {
-                bail!("session failed after controlled guest shutdown: {error}");
-            }
-            Ok((
-                ids,
-                completion.expect("loop exits only with a completion reason"),
-            ))
+            Ok(CpuRunReport {
+                vcpu_id: ids[0],
+                completion: completion.expect("loop exits only with a completion reason"),
+                guest_powered_off: shutdown.has_powered_off(),
+                failure: shutdown.terminal_failure().map(str::to_owned),
+            })
         })();
 
         #[cfg(feature = "venus")]
@@ -1842,10 +1860,10 @@ fn run_vcpus(
             }
         }
 
-        let (ids, completion) = coordinator_result?;
+        let report = coordinator_result?;
         cleanup_result?;
         join_result?;
-        Ok((ids[0], completion))
+        Ok(report)
     })
 }
 
@@ -2132,6 +2150,10 @@ fn accepts_workload_poweroff(function: u64, wait_for_poweroff: bool, goal_reache
     function == PSCI_SYSTEM_OFF && wait_for_poweroff && goal_reached
 }
 
+fn accepts_control_poweroff(function: u64, shutdown_accepted: bool) -> bool {
+    function == 0x8400_0008 && shutdown_accepted
+}
+
 fn graphics_failure_can_drain_guest(control_available: bool, wait_for_poweroff: bool) -> bool {
     // An autonomous workload owns its shutdown too. A renderer error must not
     // destroy the VM while PID 1 is stopping clients and remounting the root.
@@ -2165,7 +2187,10 @@ fn handle_psci(
     const PSCI_AFFINITY_OFF: u64 = 1;
 
     if matches!(function, PSCI_SYSTEM_OFF | PSCI_SYSTEM_RESET) {
-        if control.is_some_and(DirectControl::shutdown_accepted) {
+        if accepts_control_poweroff(
+            function,
+            control.is_some_and(DirectControl::shutdown_accepted),
+        ) {
             return Ok(Some("control protocol completed and guest powered off"));
         }
         bail!("guest requested system shutdown before completing the boot goal");
@@ -3405,6 +3430,9 @@ mod tests {
         assert!(!accepts_workload_poweroff(0x8400_0008, true, false));
         assert!(!accepts_workload_poweroff(0x8400_0008, false, true));
         assert!(!accepts_workload_poweroff(0x8400_0009, true, true));
+        assert!(accepts_control_poweroff(0x8400_0008, true));
+        assert!(!accepts_control_poweroff(0x8400_0008, false));
+        assert!(!accepts_control_poweroff(0x8400_0009, true));
     }
 
     #[test]

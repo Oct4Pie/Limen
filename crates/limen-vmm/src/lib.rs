@@ -90,10 +90,14 @@ pub fn boot_direct(request: &DirectBootRequest) -> Result<BootReport> {
         let outcome = hvf::boot(request);
         profiling::flush();
         let report = outcome?;
-        if request.wait_for_poweroff
+        if report.guest_powered_off
             && let Some(session) = disk_session.take()
         {
             session.finish_clean()?;
+            eprintln!("{}", limen_core::CLEAN_GUEST_POWEROFF_MARKER);
+        }
+        if let Some(error) = report.failure {
+            anyhow::bail!("session failed after controlled guest shutdown: {error}");
         }
         Ok(BootReport {
             vcpu_id: report.vcpu_id,

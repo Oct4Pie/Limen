@@ -340,6 +340,7 @@ fn send_log_line(
 
 fn is_control_log_line(line: &str) -> bool {
     line == "LIMEN_LINUX_SHELL_READY"
+        || line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
         || line.starts_with("LIMEN_LINUX_SHELL_FAILED:")
         || line.starts_with("LIMEN_STEAM_LIBRARY_REPORT:")
         || line.starts_with("LIMEN_CAPABILITIES_REPORT:")
@@ -374,6 +375,7 @@ mod tests {
     #[test]
     fn graphics_failure_is_never_classified_as_discardable_noise() {
         assert!(is_control_log_line("LIMEN_GRAPHICS_SESSION_FAILED:{}"));
+        assert!(is_control_log_line(limen_core::CLEAN_GUEST_POWEROFF_MARKER));
     }
     use std::{
         fmt::Write as _,
