@@ -678,6 +678,35 @@ pub enum DiskGrowth {
     Grown { from: u64, to: u64 },
 }
 
+fn growth_capacity(current: u64, allocated: u64, available: u64, gib: u32) -> Result<()> {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let required = (u64::from(gib) * GIB).saturating_sub(allocated) + MACHINE_MARGIN_BYTES;
+    if available >= required {
+        return Ok(());
+    }
+    let fits = available
+        .saturating_sub(MACHINE_MARGIN_BYTES)
+        .saturating_add(allocated)
+        / GIB;
+    let smaller = [32, 64, 128, 256, 512, 1024]
+        .into_iter()
+        .filter(|size| *size < u64::from(gib) && *size >= current.div_ceil(GIB) && *size <= fits)
+        .next_back();
+    let alternative = smaller.map_or_else(
+        || {
+            format!(
+                "choose {} GB to keep its current size",
+                current.div_ceil(GIB)
+            )
+        },
+        |size| format!("choose {size} GB"),
+    );
+    bail!(
+        "To grow the Linux disk to {gib} GB, free at least {} GiB on your Mac, or open Settings > Linux disk size and {alternative}. Your existing disk hasn't changed.",
+        (required - available).div_ceil(GIB),
+    )
+}
+
 /// Grow the Linux disk file to `gib` GiB, never shrinking it. The guest
 /// grows its filesystem to match at boot (`limen-grow-root`).
 ///
@@ -703,10 +732,11 @@ pub fn grow_disk(path: &Path, gib: u32) -> Result<DiskGrowth> {
         return Ok(DiskGrowth::Unchanged { bytes: current });
     }
     let allocated = metadata.blocks().saturating_mul(512);
-    require_available_bytes(
-        path,
-        target.saturating_sub(allocated) + MACHINE_MARGIN_BYTES,
-        &format!("grow the Linux disk to {gib} GB"),
+    growth_capacity(
+        current,
+        allocated,
+        crate::storage_capacity::available_bytes(path)?,
+        gib,
     )?;
     file.set_len(target)
         .with_context(|| format!("could not grow the Linux disk to {gib} GB"))?;
@@ -719,6 +749,23 @@ pub fn grow_disk(path: &Path, gib: u32) -> Result<DiskGrowth> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn growth_refusal_offers_an_action_and_keeps_the_full_capacity_rule() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let message = growth_capacity(32 * GIB, 8 * GIB, 80 * GIB, 128)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("free at least 41 GiB"));
+        assert!(message.contains("choose 64 GB"));
+        let message = growth_capacity(64 * GIB, 8 * GIB, GIB, 128)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("choose 64 GB to keep its current size"));
+        assert!(growth_capacity(32 * GIB, 8 * GIB, 120 * GIB + MACHINE_MARGIN_BYTES, 128).is_ok());
+        assert!(
+            growth_capacity(32 * GIB, 8 * GIB, 120 * GIB + MACHINE_MARGIN_BYTES - 1, 128).is_err()
+        );
+    }
     #[test]
     fn disk_grows_sparsely_and_never_shrinks() {
         use std::os::unix::fs::MetadataExt;

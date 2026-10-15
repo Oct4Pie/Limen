@@ -12,6 +12,7 @@ use std::{
 const PART_BYTES: u64 = 2 * 1024 * 1024;
 const PARTS: usize = 4;
 const SESSIONS: usize = 10;
+const MARKER_BYTES: u64 = 512 * 1024;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SessionLog {
@@ -24,6 +25,8 @@ struct Writer {
     bytes: u64,
     limit: u64,
     private_block: bool,
+    markers: File,
+    marker_bytes: u64,
 }
 
 /// Omit whole lines containing credential fields. Arbitrary user text isn't
@@ -66,6 +69,7 @@ impl SessionLog {
         let path = root.join(format!("session-{stamp:020}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         let file = private_file(&path.join("output.log"))?;
+        let markers = private_file(&path.join("markers.log"))?;
         let mut sessions: Vec<_> = fs::read_dir(root)?
             .filter_map(Result::ok)
             .filter(|e| {
@@ -85,6 +89,8 @@ impl SessionLog {
                 bytes: 0,
                 limit: PART_BYTES,
                 private_block: false,
+                markers,
+                marker_bytes: 0,
             })),
         })
     }
@@ -121,6 +127,10 @@ impl SessionLog {
             w.private_block = false;
         }
         let text = format!("[{stream}] {safe}\n");
+        if is_marker(line) && w.marker_bytes + text.len() as u64 <= MARKER_BYTES {
+            w.markers.write_all(text.as_bytes())?;
+            w.marker_bytes += text.len() as u64;
+        }
         if w.bytes + text.len() as u64 > w.limit {
             w.file.flush()?;
             let last = self.path.join(format!("output.{}.log", PARTS - 1));
@@ -174,6 +184,11 @@ impl SessionLog {
         Ok(())
     }
 }
+
+fn is_marker(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("LIMEN_") || limen_core::GuestSessionFailure::from_log_line(line).is_some()
+}
 fn private_file(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .write(true)
@@ -186,6 +201,27 @@ fn private_file(path: &Path) -> std::io::Result<File> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn markers_survive_frame_rotation_and_have_a_separate_size_cap() {
+        let root = tempfile::tempdir().unwrap();
+        let log = SessionLog::create(root.path()).unwrap();
+        log.writer.lock().unwrap().limit = 80;
+        log.line("stdout", "LIMEN_MEMORY_READY:zram=1").unwrap();
+        log.line("stdout", "LIMEN_WARNING:password=hidden").unwrap();
+        for _ in 0..40 {
+            log.line("stdout", "frame presented").unwrap();
+        }
+        let text = fs::read_to_string(log.path.join("markers.log")).unwrap();
+        assert!(text.contains("LIMEN_MEMORY_READY"));
+        assert!(text.contains("omitted"));
+        assert!(!text.contains("hidden"));
+        assert!(!text.contains("frame presented"));
+        for _ in 0..200 {
+            log.line("stdout", &format!("LIMEN_TEST:{}", "x".repeat(4096)))
+                .unwrap();
+        }
+        assert!(fs::metadata(log.path.join("markers.log")).unwrap().len() <= MARKER_BYTES);
+    }
     #[test]
     fn capability_refresh_replaces_the_previous_json_report() {
         let root = tempfile::tempdir().unwrap();
