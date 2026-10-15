@@ -8,10 +8,10 @@ PR 6039 concerns exception overhead, not debug-register execution.
 
 
 diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
-index 8c6b7f7..e44ce3e 100644
+index 8c6b7f7..f71623f 100644
 --- a/Source/Windows/WOW64/Module.cpp
 +++ b/Source/Windows/WOW64/Module.cpp
-@@ -114,6 +114,21 @@ WOW64_CONTEXT* GetWow64Context() {
+@@ -114,6 +114,25 @@ WOW64_CONTEXT* GetWow64Context() {
    return WowContext;
  }
  
@@ -21,19 +21,23 @@ index 8c6b7f7..e44ce3e 100644
 +  if (!Enabled) {
 +    return;
 +  }
-+  fprintf(stderr,
-+          "LIMEN_FEX_CONTEXT event=%s tid=%lx status=%08x flags=%08lx eip=%08lx esp=%08lx eflags=%08lx "
-+          "eax=%08lx ebx=%08lx ecx=%08lx edx=%08lx ebp=%08lx dr0=%08lx dr1=%08lx dr2=%08lx dr3=%08lx dr6=%08lx dr7=%08lx\n",
-+          Event, GetCurrentThreadId(), Status, Context->ContextFlags, Context->Eip, Context->Esp, Context->EFlags,
-+          Context->Eax, Context->Ebx, Context->Ecx, Context->Edx, Context->Ebp, Context->Dr0, Context->Dr1, Context->Dr2,
-+          Context->Dr3, Context->Dr6, Context->Dr7);
-+  fflush(stderr);
++  static const auto Output = reinterpret_cast<void (*)(const char*)>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "__wine_dbg_output"));
++  if (!Output) {
++    return;
++  }
++  const auto Message = fextl::fmt::format(
++    "LIMEN_FEX_CONTEXT event={} tid={:x} status={:08x} flags={:08x} eip={:08x} esp={:08x} eflags={:08x} "
++    "eax={:08x} ebx={:08x} ecx={:08x} edx={:08x} ebp={:08x} dr0={:08x} dr1={:08x} dr2={:08x} dr3={:08x} dr6={:08x} dr7={:08x}\n",
++    Event, GetCurrentThreadId(), Status, Context->ContextFlags, Context->Eip, Context->Esp, Context->EFlags,
++    Context->Eax, Context->Ebx, Context->Ecx, Context->Edx, Context->Ebp, Context->Dr0, Context->Dr1, Context->Dr2,
++    Context->Dr3, Context->Dr6, Context->Dr7);
++  Output(Message.c_str());
 +}
 +
  struct FrontendThreadData {
    bool InLockedRWXRead {};
    CHPE_V2_CPU_AREA_INFO CpuArea {};
-@@ -683,10 +698,13 @@ void* __wine_get_unix_opcode() {
+@@ -683,10 +702,13 @@ void* __wine_get_unix_opcode() {
  }
  
  NTSTATUS BTCpuGetContext(HANDLE Thread, HANDLE Process, void* Unknown, WOW64_CONTEXT* Context) {
@@ -48,7 +52,7 @@ index 8c6b7f7..e44ce3e 100644
    return RtlWow64SetThreadContext(Thread, Context);
  }
  
-@@ -793,6 +811,7 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+@@ -793,6 +815,7 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
    BOOL FirstChance = TRUE;
    EXCEPTION_RECORD GuestException =
      FEX::Windows::HandleGuestException(Fault, *Exception, WowContext->Eip, WowContext->Eax, WowContext->Ecx, FirstChance);

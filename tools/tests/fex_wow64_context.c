@@ -44,10 +44,12 @@ __attribute__((noinline)) static void target(void)
     __asm__ volatile("nop" ::: "memory");
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     CONTEXT ctx = {0};
     BOOL set_ok, get_ok;
+    if (argc > 1 && !freopen(argv[1], "w", stdout))
+        return 2;
     setvbuf(stdout, NULL, _IONBF, 0);
     AddVectoredExceptionHandler(1, handle_exception);
     phase = 1;
