@@ -21,8 +21,15 @@ class SteamObserverTests(unittest.TestCase):
             self.assertFalse(observer.needs_rootfs('/opt/limen/steam-compat/proton', rootfs))
             self.assertFalse(observer.needs_rootfs('Proton 11 (ARM64)', rootfs))
             self.assertTrue(observer.needs_rootfs("AppID 123 adding PID 12 '/Steam/FEX-Emu'/fex-compat-tool", rootfs))
-            self.assertFalse(observer.needs_rootfs('STEAM_COMPAT_GRAPHICS_PROVIDER=' + str(Path(directory) / 'graphics_provider.json') + ' /FEX-Emu/fex-compat-tool', rootfs))
+            provider = Path(directory) / 'provider'
+            (provider / 'usr/lib').mkdir(parents=True)
+            (provider / 'usr/lib/ld-linux-x86-64.so.2').touch()
+            (provider / 'graphics_provider.json').write_text('{}')
+            self.assertFalse(observer.needs_rootfs('STEAM_COMPAT_GRAPHICS_PROVIDER=' + str(provider / 'graphics_provider.json') + ' /FEX-Emu/fex-compat-tool', rootfs))
             rootfs.mkdir()
+            self.assertTrue(observer.needs_rootfs('/FEX-Emu/fex-compat-tool', rootfs))
+            (rootfs / 'lib64').mkdir()
+            (rootfs / 'lib64/ld-linux-x86-64.so.2').touch()
             self.assertFalse(observer.needs_rootfs('/FEX-Emu/fex-compat-tool', rootfs))
 
     def test_fast_exit_is_detected_from_output_and_status_is_preserved(self):

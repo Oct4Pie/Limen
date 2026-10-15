@@ -217,8 +217,8 @@ if mountpoint -q /mnt/mac/Shared && test -d /mnt/mac/Shared/LimenLogs; then
     printf '%s\n' 1 > /proc/sys/kernel/core_pipe_limit
     ulimit -c unlimited
     echo LIMEN_NATIVE_CORE_READY:64MiB:4-records:15s-pipe-timeout
-    mkdir -p /run/limen/windows-crashes
-    if mount -t tmpfs -o size=64m,mode=0700,uid=1000,gid=1000,nosuid,nodev tmpfs /run/limen/windows-crashes; then
+    install -d -o 1000 -g 1000 /home/limen/.cache /home/limen/build/limen /home/limen/build/limen/windows-crashes
+    if mount -t tmpfs -o size=64m,mode=0700,uid=1000,gid=1000,nosuid,nodev tmpfs /home/limen/build/limen/windows-crashes; then
         echo LIMEN_WINDOWS_CRASH_READY:64MiB-tmpfs:4-records:30s-debugger-timeout
     else
         echo LIMEN_RUNTIME_WARNING:windows-crash-tmpfs-unavailable

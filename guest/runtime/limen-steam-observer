@@ -15,10 +15,18 @@ MESSAGE = ("This Proton version needs the x86-64 runtime, which Limen doesn't in
 def needs_rootfs(command, rootfs=Path('/usr/share/guestos/fex-mesa')):
     # Match the actual Valve tool, not a title mentioning FEX or Proton.
     provider = re.search(r'STEAM_COMPAT_GRAPHICS_PROVIDER=(?:\x27([^\x27]*)\x27|"([^"]*)"|(\S+))', command)
-    if provider and Path(next(value for value in provider.groups() if value is not None)).parent.is_dir():
-        return False
+    if provider:
+        manifest = Path(next(value for value in provider.groups() if value is not None))
+        if manifest.is_file() and rootfs_present(manifest.parent):
+            return False
     command = command.replace("'", '').replace('"', '')
-    return ('/FEX-Emu/fex-compat-tool' in command or '/FEX/fex-compat-tool' in command) and not rootfs.exists()
+    return ('/FEX-Emu/fex-compat-tool' in command or '/FEX/fex-compat-tool' in command) and not rootfs_present(rootfs)
+
+
+def rootfs_present(root):
+    return any((root / loader).is_file() for loader in (
+        'lib64/ld-linux-x86-64.so.2', 'usr/lib/ld-linux-x86-64.so.2',
+        'lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'))
 
 
 def active_tools(proc=Path('/proc')):

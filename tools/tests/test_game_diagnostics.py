@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
+import threading
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'guest/runtime/limen-game-diagnostics'
@@ -60,6 +61,9 @@ class GameDiagnosticsTests(unittest.TestCase):
                 watch.poll(32)
                 self.assertEqual(run.call_count, 1)
                 self.assertEqual(run.call_args.kwargs['env']['WINEPREFIX'], '/game/pfx')
+                limit.side_effect = PermissionError('stricter pre-existing limit')
+                watch.poll(63)
+                self.assertEqual(run.call_count, 2)
 
     def test_prefix_configuration_has_both_views_and_no_dialog(self):
         calls = []
@@ -82,6 +86,28 @@ class GameDiagnosticsTests(unittest.TestCase):
         self.assertEqual(sum('/reg:32' in call for call in calls), 3)
         self.assertTrue(any('ShowCrashDialog' in call and '0' in call for call in calls))
         self.assertTrue(any(any(value.startswith('winedbg --file "Z:') and value.endswith(' %ld %ld') for value in call) for call in calls))
+
+    def test_dump_publication_has_byte_and_record_caps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / 'scratch'
+            scratch.mkdir()
+            watch = D['CrashWatch'].__new__(D['CrashWatch'])
+            watch.env, watch.root = {'STEAM_COMPAT_DATA_PATH': str(root)}, root / 'Mac'
+            watch.stop = threading.Event()
+            watch.worker = SimpleNamespace(join=lambda **kwargs: None)
+            watch.poll = lambda now: set()
+            with patch.dict(watch.close.__globals__, {'SCRATCH': scratch, 'DUMP_BYTES': 32}):
+                for index in range(6):
+                    source = scratch / f'crash-{index}'
+                    source.mkdir()
+                    (source / 'game.mdmp').write_bytes(b'x' * 64)
+                    (root / 'limen-crash-workdir').write_text(str(source))
+                    watch.close()
+                    self.assertFalse(source.exists())
+            records = list(watch.root.glob('crash-*'))
+            self.assertEqual(len(records), D['RECORDS'])
+            self.assertTrue(all((record / 'game.mdmp').stat().st_size == 32 for record in records))
 
     def test_valve_entry_point_keeps_verb_and_exit_code(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -16,8 +16,13 @@ import tempfile
 import threading
 import time
 import atexit
+import signal
 
 SHARE = Path('/mnt/mac/Shared/LimenLogs')
+# Steam Runtime shares the account's home; arbitrary /run directories
+# needn't survive its namespace setup. The boot owner mounts the bounded
+# tmpfs here.
+SCRATCH = Path('/home/limen/build/limen/windows-crashes')
 LOG_BYTES = 16 * 1024 * 1024
 DUMP_BYTES = 64 * 1024 * 1024
 RECORDS = 4
@@ -113,7 +118,7 @@ def install_logging(session_type):
     return logs
 
 
-def configure_prefix(wine, env, output=None, scratch=Path('/run/limen/windows-crashes')):
+def configure_prefix(wine, env, output=None, scratch=SCRATCH):
     if env.get('LIMEN_CRASH_DIAGNOSTICS', '0') != '1':
         return
     # The boot-owned 64 MiB tmpfs makes the dump bound independent of a
@@ -174,13 +179,25 @@ class CrashWatch:
                 active.add(pid)
                 self.started.setdefault(pid, now)
                 # Defense in depth; the tmpfs already bounds an early write.
-                resource.prlimit(pid, resource.RLIMIT_FSIZE, (DUMP_BYTES, DUMP_BYTES))
+                try:
+                    resource.prlimit(pid, resource.RLIMIT_FSIZE, (DUMP_BYTES, DUMP_BYTES))
+                except OSError:
+                    pass  # A pre-existing stricter limit mustn't disable the deadline.
                 if now - self.started[pid] > 30:
                     print('LIMEN_WINDOWS_CRASH:debugger-timeout:stopping-faulted-prefix', flush=True)
-                    subprocess.run(['/opt/limen/proton/files/bin-arm64/wineserver', '-k'],
-                                   env=dict(self.env, WINEPREFIX=str(Path(self.env['STEAM_COMPAT_DATA_PATH']) / 'pfx')),
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, timeout=10, check=False)
+                    self.started[pid] = now
+                    try:
+                        subprocess.run(['/opt/limen/proton/files/bin-arm64/wineserver', '-k'],
+                                       env=dict(self.env, WINEPREFIX=str(Path(self.env['STEAM_COMPAT_DATA_PATH']) / 'pfx')),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=10, check=False)
+                    except subprocess.TimeoutExpired:
+                        # Recheck identity after the wait before using a native
+                        # signal; never target a PID reused by another prefix.
+                        with (process / 'environ').open('rb') as source:
+                            owned = prefix in source.read(128 * 1024).split(b'\0')
+                        if owned and (process / 'comm').read_text().strip().lower() in ('winedbg', 'winedbg.exe'):
+                            os.kill(pid, signal.SIGKILL)
             except (OSError, ValueError):
                 continue
         return active
@@ -203,7 +220,7 @@ class CrashWatch:
         if not plan.is_file():
             return
         source = Path(plan.read_text())
-        if source.parent != Path('/run/limen/windows-crashes') or source.is_symlink():
+        if source.parent != SCRATCH or source.is_symlink():
             raise ValueError('invalid Windows crash workdir')
         dump = source / 'game.mdmp'
         if not dump.is_file():
