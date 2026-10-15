@@ -33,13 +33,13 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
     NSApplicationDelegate, NSApplicationPresentationOptions, NSApplicationTerminateReply,
-    NSBackingStoreType, NSButton, NSColor, NSEventModifierFlags, NSFont, NSImage, NSMenu,
-    NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSRunningApplication, NSScreen,
-    NSScrollView, NSTextField, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
-    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemIdentifier, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
-    NSWindowToolbarStyle, NSWorkspace, NSWorkspaceDidWakeNotification,
-    NSWorkspaceWillSleepNotification,
+    NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSEventModifierFlags, NSFont, NSImage,
+    NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSRunningApplication,
+    NSScreen, NSScrollView, NSTextAlignment, NSTextField, NSTitlePosition, NSToolbar,
+    NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
+    NSToolbarItemIdentifier, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle, NSWorkspace,
+    NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint,
@@ -94,6 +94,12 @@ struct SettingsViews {
     message: Retained<NSTextField>,
 }
 
+// Home's notice card: padding around the text and the action buttons below it.
+const NOTICE_PADDING: f64 = 24.0;
+const NOTICE_BUTTON_WIDTH: f64 = 140.0;
+const NOTICE_BUTTON_HEIGHT: f64 = 32.0;
+const NOTICE_BUTTON_GAP: f64 = 12.0;
+
 /// The primary Limen window.  This is deliberately separate from Settings:
 /// lifecycle belongs in the app's Home, while settings only edit the next safe
 /// launch configuration.
@@ -101,6 +107,7 @@ struct HomeViews {
     window: Retained<NSWindow>,
     presentation: HomePresentationHost,
     toolbar: Retained<NSToolbar>,
+    notice_card: Retained<NSBox>,
     stopped_notice: Retained<NSTextField>,
     recovery_button: Retained<NSButton>,
     recover_button: Retained<NSButton>,
@@ -2055,7 +2062,8 @@ impl AppDelegate {
         let presentation = HomePresentationHost::new(mtm, content.bounds(), &display_preferences)
             .expect("Limen Home needs a Metal presentation host");
         content.addSubview(presentation.view());
-        let (stopped_notice, recovery_button) = self.make_stopped_home_controls(mtm, &content);
+        let (notice_card, stopped_notice, recovery_button) =
+            self.make_stopped_home_controls(mtm, &content);
         let repair_action = self.make_home_action(mtm, &content, "Recover", sel!(recoverDisk:));
         let force_stop_button =
             self.make_home_action(mtm, &content, "Force Stop", sel!(forceStopVm:));
@@ -2073,6 +2081,7 @@ impl AppDelegate {
             window,
             presentation,
             toolbar,
+            notice_card,
             stopped_notice,
             recovery_button,
             recover_button: repair_action,
@@ -2088,13 +2097,25 @@ impl AppDelegate {
         &self,
         mtm: MainThreadMarker,
         content: &NSView,
-    ) -> (Retained<NSTextField>, Retained<NSButton>) {
+    ) -> (Retained<NSBox>, Retained<NSTextField>, Retained<NSButton>) {
+        // The card keeps the notice and its actions together and readable
+        // over a still-presenting guest desktop.
+        let card = NSBox::initWithFrame(NSBox::alloc(mtm), NSRect::ZERO);
+        card.setBoxType(NSBoxType::Custom);
+        card.setTitlePosition(NSTitlePosition::NoTitle);
+        card.setBorderWidth(0.5);
+        card.setBorderColor(&NSColor::colorWithWhite_alpha(1.0, 0.12));
+        card.setFillColor(&NSColor::colorWithWhite_alpha(0.08, 0.92));
+        card.setCornerRadius(12.0);
+        card.setHidden(true);
+        content.addSubview(&card);
         let notice = NSTextField::wrappingLabelWithString(
             &NSString::from_str("Limen is off.\nPress Play to start."),
             mtm,
         );
         notice.setFont(Some(&NSFont::systemFontOfSize(20.0)));
         notice.setSelectable(true);
+        notice.setAlignment(NSTextAlignment::Center);
         notice.setTextColor(Some(&NSColor::whiteColor()));
         notice.setHidden(true);
         content.addSubview(&notice);
@@ -2110,7 +2131,7 @@ impl AppDelegate {
             recovery_button.setAction(Some(sel!(showDiskRecovery:)));
         }
         content.addSubview(&recovery_button);
-        (notice, recovery_button)
+        (card, notice, recovery_button)
     }
 
     fn prepare_home_resize(&self) {
@@ -2152,27 +2173,56 @@ impl AppDelegate {
         };
         views.presentation.set_frame(content.bounds());
         let bounds = content.bounds();
-        let notice_width = (bounds.size.width - 48.0).clamp(0.0, 760.0);
-        let notice_height = (bounds.size.height - 120.0).clamp(0.0, 280.0);
+        // Lay the notice and whichever actions are visible out as one centered
+        // group, so a long message never pushes its buttons away from it.
+        let notice_width = (bounds.size.width - 48.0 - 2.0 * NOTICE_PADDING).clamp(0.0, 560.0);
+        let text_height = views
+            .stopped_notice
+            .sizeThatFits(NSSize::new(notice_width, f64::MAX))
+            .height
+            .ceil()
+            .min((bounds.size.height - 120.0).max(0.0));
+        let buttons: Vec<&NSButton> = [
+            &views.recovery_button,
+            &views.recover_button,
+            &views.force_stop_button,
+        ]
+        .into_iter()
+        .map(|button| &**button)
+        .filter(|button| !button.isHidden())
+        .collect();
+        let buttons_height = if buttons.is_empty() {
+            0.0
+        } else {
+            20.0 + NOTICE_BUTTON_HEIGHT
+        };
+        let group_height = text_height + buttons_height;
+        let group_bottom = ((bounds.size.height - group_height) / 2.0).max(0.0);
+        let text_bottom = group_bottom + buttons_height;
         views.stopped_notice.setFrame(NSRect::new(
+            NSPoint::new((bounds.size.width - notice_width) / 2.0, text_bottom),
+            NSSize::new(notice_width, text_height),
+        ));
+        #[allow(clippy::cast_precision_loss)]
+        let row_width =
+            buttons.len() as f64 * (NOTICE_BUTTON_WIDTH + NOTICE_BUTTON_GAP) - NOTICE_BUTTON_GAP;
+        let mut x = (bounds.size.width - row_width) / 2.0;
+        for button in buttons {
+            button.setFrame(NSRect::new(
+                NSPoint::new(x, group_bottom),
+                NSSize::new(NOTICE_BUTTON_WIDTH, NOTICE_BUTTON_HEIGHT),
+            ));
+            x += NOTICE_BUTTON_WIDTH + NOTICE_BUTTON_GAP;
+        }
+        let card_width = notice_width.max(row_width) + 2.0 * NOTICE_PADDING;
+        views.notice_card.setFrame(NSRect::new(
             NSPoint::new(
-                (bounds.size.width - notice_width) / 2.0,
-                (bounds.size.height - notice_height) / 2.0 + 28.0,
+                (bounds.size.width - card_width) / 2.0,
+                group_bottom - NOTICE_PADDING,
             ),
-            NSSize::new(notice_width, notice_height),
+            NSSize::new(card_width, group_height + 2.0 * NOTICE_PADDING),
         ));
-        views.recovery_button.setFrameOrigin(NSPoint::new(
-            bounds.size.width / 2.0 - 148.0,
-            (bounds.size.height - notice_height) / 2.0 - 20.0,
-        ));
-        views.recover_button.setFrameOrigin(NSPoint::new(
-            bounds.size.width / 2.0 + 8.0,
-            (bounds.size.height - notice_height) / 2.0 - 20.0,
-        ));
-        views.force_stop_button.setFrameOrigin(NSPoint::new(
-            (bounds.size.width - 140.0) / 2.0,
-            (bounds.size.height - notice_height) / 2.0 - 20.0,
-        ));
+        views.notice_card.setHidden(views.stopped_notice.isHidden());
         views.setup.layout(content.bounds());
     }
 
@@ -3560,6 +3610,7 @@ impl AppDelegate {
                 views.recover_button.setHidden(!status.check_disk);
                 views.recover_button.setEnabled(status.recover);
                 views.force_stop_button.setHidden(!status.force_stop);
+                self.layout_home();
                 Self::point_recovery_at_failure(&views.recovery_button, status.open_settings);
                 Self::set_home_toolbar_item_enabled(
                     &views.toolbar,

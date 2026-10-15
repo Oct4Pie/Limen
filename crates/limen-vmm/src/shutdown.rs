@@ -33,6 +33,15 @@ enum ShutdownPhase {
     GuestPoweredOff,
 }
 
+/// Who ends a host shutdown request that the guest never answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostShutdownPolicy {
+    /// The VMM fails the session after the escalation timeout.
+    Escalate,
+    /// The owning app offers Force Stop; the request stays pending.
+    AppForceStop,
+}
+
 /// Owns host-originated VM shutdown semantics.
 ///
 /// Presentation and signal handlers only report intent. This coordinator decides
@@ -41,15 +50,19 @@ enum ShutdownPhase {
 pub(crate) struct ShutdownCoordinator {
     phase: ShutdownPhase,
     escalation_timeout: Duration,
+    host_policy: HostShutdownPolicy,
     terminal_failure: Option<String>,
     stop_presentation: bool,
 }
 
 impl ShutdownCoordinator {
-    pub(crate) fn new(escalation_timeout: Duration) -> Self {
+    /// Graphics and guest failures always escalate; `host_policy` decides
+    /// only for an unanswered host shutdown request.
+    pub(crate) fn new(escalation_timeout: Duration, host_policy: HostShutdownPolicy) -> Self {
         Self {
             phase: ShutdownPhase::Running,
             escalation_timeout,
+            host_policy,
             terminal_failure: None,
             stop_presentation: false,
         }
@@ -115,6 +128,11 @@ impl ShutdownCoordinator {
             | ShutdownPhase::GuestNotified { trigger, deadline } => (trigger, deadline),
             ShutdownPhase::Running | ShutdownPhase::GuestPoweredOff => return None,
         };
+        if trigger == ShutdownTrigger::HostSignal
+            && self.host_policy == HostShutdownPolicy::AppForceStop
+        {
+            return None;
+        }
         if now < deadline {
             return None;
         }
@@ -144,7 +162,7 @@ mod tests {
     #[test]
     fn host_shutdown_moves_through_one_guest_request_path() {
         let started = Instant::now();
-        let mut shutdown = ShutdownCoordinator::new(TIMEOUT);
+        let mut shutdown = ShutdownCoordinator::new(TIMEOUT, HostShutdownPolicy::Escalate);
 
         assert!(shutdown.request_host_shutdown(started));
         assert!(shutdown.guest_shutdown_pending());
@@ -171,9 +189,36 @@ mod tests {
     }
 
     #[test]
+    fn app_owned_host_shutdown_never_escalates_by_itself() {
+        let started = Instant::now();
+        let mut shutdown = ShutdownCoordinator::new(TIMEOUT, HostShutdownPolicy::AppForceStop);
+
+        assert!(shutdown.request_host_shutdown(started));
+        shutdown.guest_shutdown_accepted();
+        assert!(
+            shutdown
+                .escalation_error(started + Duration::from_secs(3600))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn app_owned_vm_still_escalates_graphics_failures() {
+        let started = Instant::now();
+        let mut shutdown = ShutdownCoordinator::new(TIMEOUT, HostShutdownPolicy::AppForceStop);
+
+        assert!(shutdown.request_graphics_failure("renderer disconnected".into(), started));
+        assert!(
+            shutdown
+                .escalation_error(started + Duration::from_secs(2))
+                .is_some()
+        );
+    }
+
+    #[test]
     fn window_close_stops_presentation_and_is_idempotent() {
         let started = Instant::now();
-        let mut shutdown = ShutdownCoordinator::new(TIMEOUT);
+        let mut shutdown = ShutdownCoordinator::new(TIMEOUT, HostShutdownPolicy::Escalate);
 
         assert!(shutdown.should_pump_presentation());
         assert!(shutdown.request_window_close(started));
@@ -184,7 +229,7 @@ mod tests {
     #[test]
     fn graphics_failure_survives_a_clean_guest_poweroff() {
         let started = Instant::now();
-        let mut shutdown = ShutdownCoordinator::new(TIMEOUT);
+        let mut shutdown = ShutdownCoordinator::new(TIMEOUT, HostShutdownPolicy::Escalate);
 
         assert!(shutdown.request_graphics_failure("renderer disconnected".into(), started));
         shutdown.guest_shutdown_accepted();
@@ -196,7 +241,7 @@ mod tests {
     #[test]
     fn later_failures_do_not_hide_the_original_graphics_failure() {
         let started = Instant::now();
-        let mut shutdown = ShutdownCoordinator::new(TIMEOUT);
+        let mut shutdown = ShutdownCoordinator::new(TIMEOUT, HostShutdownPolicy::Escalate);
 
         shutdown.request_graphics_failure("first failure".into(), started);
         shutdown.request_graphics_failure(
@@ -210,7 +255,7 @@ mod tests {
     #[test]
     fn guest_failure_has_a_deadline_even_without_control_or_serial_progress() {
         let started = Instant::now();
-        let mut shutdown = ShutdownCoordinator::new(TIMEOUT);
+        let mut shutdown = ShutdownCoordinator::new(TIMEOUT, HostShutdownPolicy::Escalate);
         assert!(shutdown.request_guest_failure("artifact hash mismatch".into(), started));
         // Repeated failure lines may request shutdown again, but cannot reset
         // its deadline and leave PID 1/VMM running indefinitely.

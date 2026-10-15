@@ -50,7 +50,7 @@ use crate::{
         VIRTIO_SOUND_SPI_OFFSET, VIRTIO_SOUND_START,
     },
     presentation::MetalWindowSink,
-    shutdown::ShutdownCoordinator,
+    shutdown::{HostShutdownPolicy, ShutdownCoordinator},
     virtio::{
         BlockDevice, ConsoleDevice, FsDevice, GpuDevice, GuestAddressSpace, HostInputEvent,
         HostPresentationEvent, InputDevice, InputKind, NetDevice, ShareListWatcher, SoundDevice,
@@ -473,6 +473,11 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         &mut serial,
         request.display.is_some(),
         request.wait_for_poweroff,
+        if request.host_owns_force_stop {
+            HostShutdownPolicy::AppForceStop
+        } else {
+            HostShutdownPolicy::Escalate
+        },
         inject_scripted_input,
         presentation_stall_timeout,
         hardware_tso,
@@ -1343,6 +1348,7 @@ fn run_vcpus(
     serial: &mut SerialOutput,
     display: bool,
     wait_for_poweroff: bool,
+    host_shutdown_policy: HostShutdownPolicy,
     inject_scripted_input: bool,
     presentation_stall_timeout: Option<Duration>,
     hardware_tso: GuestMemoryModel,
@@ -1439,7 +1445,8 @@ fn run_vcpus(
             // Every host-originated stop, including renderer/presentation
             // failure, flows through this coordinator. A dead renderer still
             // leaves the guest a bounded chance to flush and power off.
-            let mut shutdown = ShutdownCoordinator::new(SHUTDOWN_ESCALATION_TIMEOUT);
+            let mut shutdown =
+                ShutdownCoordinator::new(SHUTDOWN_ESCALATION_TIMEOUT, host_shutdown_policy);
             let mut guest_failure_reported = false;
             let mut gpu_pending_wake = GPU_PENDING_WORK_WAKE_MIN;
             let mut last_network_poll = Instant::now()

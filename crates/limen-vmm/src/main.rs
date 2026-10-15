@@ -192,6 +192,11 @@ enum Command {
         #[arg(long, requires = "control")]
         keep_control_session: bool,
 
+        /// Leave an unanswered host shutdown request pending instead of ending
+        /// the VM after the escalation timeout; the owning app offers Force Stop.
+        #[arg(long)]
+        host_owns_force_stop: bool,
+
         /// Kernel command line.
         #[arg(
             long,
@@ -353,6 +358,7 @@ fn main() -> Result<()> {
             shared_folders_file,
             shutdown_after_probe,
             keep_control_session,
+            host_owns_force_stop,
             command_line,
             memory_mib,
             cpus,
@@ -415,6 +421,7 @@ fn main() -> Result<()> {
                 cpus,
                 success_marker,
                 wait_for_poweroff,
+                host_owns_force_stop,
             })
         }
         Command::RendererSmoke {

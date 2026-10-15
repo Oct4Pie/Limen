@@ -45,6 +45,9 @@ pub struct DirectBootRequest {
     pub cpus: usize,
     pub success_marker: String,
     pub wait_for_poweroff: bool,
+    /// The owning app offers Force Stop for an unanswered host shutdown
+    /// request, so the VMM must not end that request by itself.
+    pub host_owns_force_stop: bool,
 }
 
 impl DirectBootRequest {

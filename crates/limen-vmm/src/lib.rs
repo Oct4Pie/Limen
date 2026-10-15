@@ -196,6 +196,7 @@ mod tests {
             cpus: 4,
             success_marker: "READY".to_owned(),
             wait_for_poweroff: true,
+            host_owns_force_stop: false,
         }
     }
 

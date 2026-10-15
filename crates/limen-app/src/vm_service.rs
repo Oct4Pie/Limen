@@ -416,6 +416,9 @@ fn direct_vmm_arguments(request: &DirectBootRequest) -> Vec<OsString> {
     if matches!(request.control, ControlMode::ProbeAndShutdown) {
         arguments.push(OsString::from("--shutdown-after-probe"));
     }
+    if request.host_owns_force_stop {
+        arguments.push(OsString::from("--host-owns-force-stop"));
+    }
     if request.gpu {
         arguments.push(OsString::from("--gpu"));
     }
@@ -629,6 +632,9 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
         cpus: usize::from(preferences.vm.cpus),
         success_marker: "LIMEN_RUNTIME_COMPLETE".to_owned(),
         wait_for_poweroff: true,
+        // Home offers Force Stop after its own timeout; the VMM must not
+        // end an unanswered shutdown request without that user choice.
+        host_owns_force_stop: true,
     };
     request.validate()?;
     // The running guest rereads its per-API routes from here at each launch.
@@ -1462,6 +1468,7 @@ mod tests {
         let arguments = direct_vmm_arguments(&request);
         assert!(arguments.contains(&OsString::from("--control")));
         assert!(arguments.contains(&OsString::from("--keep-control-session")));
+        assert!(arguments.contains(&OsString::from("--host-owns-force-stop")));
         assert!(arguments.contains(&OsString::from("--clipboard")));
         assert!(arguments.contains(&OsString::from("off")));
         // Dependency downloads are always shared, even with game logs off.
