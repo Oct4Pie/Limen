@@ -1,0 +1,79 @@
+#!/usr/bin/python3 -I
+"""Bound a launcher's captured output without restricting the game's files."""
+import fcntl
+import os
+from pathlib import Path
+import selectors
+import stat
+import subprocess
+import sys
+import time
+
+# Reserve room for limen-open-exe's own short headers and exit notices.
+LOG_BYTES = 16 * 1024 * 1024 - 16 * 1024
+
+
+def append(stream, block, limit):
+    """Keep the opening diagnostics and a rolling tail, including late errors."""
+    marker = b'\nLIMEN_LAUNCHER_LOG_CAPPED: retaining first diagnostics and latest output\n'
+    tail_bytes = min(65536, limit // 4)
+    head_bytes = limit - tail_bytes - len(marker)
+    if head_bytes < 1:
+        raise ValueError('log limit too small')
+    fcntl.flock(stream, fcntl.LOCK_EX)
+    try:
+        size = os.fstat(stream.fileno()).st_size
+        stream.seek(min(size, head_bytes))
+        count = min(len(block), max(0, head_bytes - size))
+        stream.write(block[:count])
+        block = block[count:]
+        if block or size > head_bytes:
+            size = os.fstat(stream.fileno()).st_size
+            stream.seek(max(head_bytes, size - tail_bytes - len(marker)))
+            previous = stream.read().removeprefix(marker)
+            tail = (previous + block)[-tail_bytes:]
+            stream.seek(head_bytes)
+            stream.write(marker + tail)
+            stream.truncate()
+    finally:
+        fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def run(path, command, limit=LOG_BYTES):
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'r+b', buffering=0) as output:
+        if not stat.S_ISREG(os.fstat(output.fileno()).st_mode):
+            raise ValueError('launcher log must be a regular file')
+        append(output, b'', limit)
+        child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        selector = selectors.DefaultSelector()
+        selector.register(child.stdout, selectors.EVENT_READ)
+        exited_at = None
+        log_failed = False
+        try:
+            while selector.get_map() or child.poll() is None:
+                if child.poll() is not None:
+                    exited_at = exited_at or time.monotonic()
+                    if time.monotonic() - exited_at > 1:
+                        break  # A surviving Wine helper mustn't hold launch exit open.
+                for key, _ in selector.select(0.1):
+                    block = os.read(key.fd, 65536)
+                    if not block:
+                        selector.unregister(key.fileobj)
+                    elif not log_failed:
+                        try:
+                            append(output, block, limit)
+                        except OSError as error:
+                            print(f'LIMEN_LAUNCHER_LOG_FAILED:{error}', file=sys.stderr, flush=True)
+                            log_failed = True  # Keep draining so the game can finish.
+            status = child.wait()
+            return status if status >= 0 else 128 - status
+        finally:
+            selector.close()
+            child.stdout.close()
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 3:
+        raise SystemExit('usage: limen-run-logged LOG COMMAND [ARGUMENTS...]')
+    raise SystemExit(run(Path(sys.argv[1]), sys.argv[2:]))

@@ -35,6 +35,7 @@ ASSETS = {
     "limen-steam-policy": "/usr/local/bin/limen-steam-policy",
     "limen-title-routes": "/usr/local/bin/limen-title-routes",
     "limen-open-exe": "/usr/local/bin/limen-open-exe",
+    "limen-run-logged": "/usr/local/bin/limen-run-logged",
     "limen-deps": "/usr/local/bin/limen-deps",
     "limen-deps-wine": "/usr/local/bin/limen-deps-wine",
     "limen-pe-apis": "/usr/local/bin/limen-pe-apis",

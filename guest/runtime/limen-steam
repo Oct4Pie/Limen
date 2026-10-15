@@ -5,6 +5,8 @@
 set -eu
 export PATH=/usr/local/bin:/usr/bin:/bin
 export LANG=${LANG:-C.UTF-8}
+logged=${LIMEN_STEAM_LOG_ACTIVE:-0}
+unset LIMEN_STEAM_LOG_ACTIVE
 # Desktop activation must not fail invisibly. Do not copy account/session
 # files or log input; this dialog reports only the launcher exit status.
 temporary=
@@ -42,7 +44,10 @@ fex_target="$steam_root/compatibilitytools.d/limen-fex-2609"
 if test -n "${DISPLAY:-}"; then
     log_dir="${XDG_CACHE_HOME:-$user_home/.cache}/limen/log"
     mkdir -p "$log_dir"
-    exec >> "$log_dir/steam-launch.log" 2>&1
+    if test "$logged" != 1; then
+        exec env LIMEN_STEAM_LOG_ACTIVE=1 python3 -I /usr/local/bin/limen-run-logged \
+            "$log_dir/steam-launch.log" /bin/sh "$0" "$@"
+    fi
 fi
 
 # Serialize only the initial copy/configuration, not the running Steam client.

@@ -697,6 +697,7 @@ write_runtime_manifest() {
         /usr/local/bin/proton-run \
         /usr/local/bin/limen-proton-steam \
         /usr/local/bin/limen-game-diagnostics \
+        /usr/local/bin/limen-run-logged \
         /usr/local/bin/limen-steam-observer \
         /usr/local/bin/limen-steam-policy \
         /usr/local/bin/limen-title-routes \
@@ -857,6 +858,7 @@ install -m 0755 "$project_dir/guest/runtime/proton-run" \
     "$stage/usr/local/bin/proton-run"
 install -m 0755 "$project_dir/guest/runtime/limen-proton-steam" "$stage/usr/local/bin/limen-proton-steam"
 install -m 0755 "$project_dir/guest/runtime/limen-game-diagnostics" "$stage/usr/local/bin/limen-game-diagnostics"
+install -m 0755 "$project_dir/guest/runtime/limen-run-logged" "$stage/usr/local/bin/limen-run-logged"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-policy" "$stage/usr/local/bin/limen-steam-policy"
 install -m 0755 "$project_dir/guest/runtime/limen-title-routes" "$stage/usr/local/bin/limen-title-routes"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-prefix" "$stage/usr/local/bin/limen-steam-prefix"
@@ -1162,6 +1164,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/proton-run" \
         "$project_dir/guest/runtime/limen-proton-steam" \
         "$project_dir/guest/runtime/limen-game-diagnostics" \
+        "$project_dir/guest/runtime/limen-run-logged" \
         "$project_dir/guest/runtime/limen-steam-policy" \
         "$project_dir/guest/runtime/limen-title-routes" \
         "$project_dir/guest/runtime/limen-steam-observer" \

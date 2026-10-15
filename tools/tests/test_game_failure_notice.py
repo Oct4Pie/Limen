@@ -19,6 +19,7 @@ class GameFailureNoticeTests(unittest.TestCase):
             proton.write_text(f'#!{sys.executable}\nimport os\nfrom pathlib import Path\n'
                 'Path(os.environ["PROTON_LOG_DIR"], "steam-480.log").write_text('
                 '"\\n".join("wine-debug-" + str(i) for i in range(140)))\n'
+                'os.write(1, b"verbose-output" * 1500000)\n'
                 'print("LIMEN_GAME_RECOVERY:closed game loader-lock owner 015c")\n'
                 'raise SystemExit(124)\n')
             proton.chmod(0o755)
@@ -36,13 +37,17 @@ class GameFailureNoticeTests(unittest.TestCase):
                        DISPLAY=':99', PATH=str(helpers) + os.pathsep + os.environ['PATH'],
                        TEST_TRANSCRIPT=str(transcript))
             source = Path(__file__).resolve().parents[2] / 'guest/runtime/limen-open-exe'
-            result = subprocess.run(['sh', str(source), str(target)], env=env,
+            fixture = root / 'limen-open-exe'
+            fixture.write_text(source.read_text().replace('/usr/local/bin/limen-run-logged',
+                                                         str(source.with_name('limen-run-logged'))))
+            result = subprocess.run(['sh', str(fixture), str(target)], env=env,
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 124)
             text = transcript.read_text()
             reason = 'The game could not finish closing. Limen stopped the stalled game prefix.'
             self.assertIn(reason, text)
             self.assertGreater(text.rfind(reason), text.rfind('wine-debug-139'))
+            self.assertLessEqual((root / 'logs/unrelated-game.log').stat().st_size, 16 * 1024 * 1024)
 
 
 if __name__ == '__main__':
