@@ -54,11 +54,17 @@ fex_recovery_patch="$project_dir/patches/fex/0003-2610-damaged-cache-recovery.pa
 fex_recovery_patch_sha256=none
 # Candidate-only SMC, anti-tamper and trap patches imported from the Age of
 # Empires IV FEX work (see each file's header). They apply in this order after
-# 0002/0003 and are recorded as one combined hash.
+# 0002/0003 and are recorded as one combined hash. The local WoW64 context
+# diagnostic (0012) is included only when explicitly requested.
 fex_smc_patches=
 fex_smc_known_patches=
 fex_smc_patches_sha256=none
 fex_code_buffer_mib=128
+fex_context_trace=${LIMEN_PROTON_FEX_CONTEXT_TRACE:-0}
+case "$fex_context_trace" in
+    0|1) ;;
+    *) echo 'LIMEN_PROTON_FEX_CONTEXT_TRACE must be 0 or 1' >&2; exit 2 ;;
+esac
 if test "$profile" = fex-2610-candidate; then
     # A memory-only A/B control. This selects the existing imported patch;
     # it does not author new FEX code or change the stable runtime.
@@ -69,13 +75,16 @@ if test "$profile" = fex-2610-candidate; then
     esac
     fex_cache_patch_sha256=$(shasum -a 256 "$fex_cache_patch" | awk '{print $1}')
     fex_recovery_patch_sha256=$(shasum -a 256 "$fex_recovery_patch" | awk '{print $1}')
-    for number in 0004 0005 0006 0007 0008 0009 0010 0011; do
+    for number in 0004 0005 0006 0007 0008 0009 0010 0011 0012; do
         for file in "$project_dir/patches/fex/$number-2610-"*.patch; do
             test -f "$file" || {
                 printf '%s\n' "missing FEX candidate patch $number" >&2
                 exit 1
             }
             fex_smc_known_patches="$fex_smc_known_patches $file"
+            if test "$number" = 0012 && test "$fex_context_trace" != 1; then
+                continue
+            fi
             if test "$number" != 0008 || test "$fex_code_buffer_mib" = 512; then
                 fex_smc_patches="$fex_smc_patches $file"
             fi
