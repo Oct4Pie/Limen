@@ -583,12 +583,15 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
     // 4x at the 2x desktop. Runtime 4 sessions predate the guest-side fix in
     // limen-desktop-session, so the host supplies it; 96 is right at 1x too.
     command_line.push_str(" QT_FONT_DPI=96");
+    // A directory alone doesn't enable Proton logging. Expose the Mac sink
+    // even with Minimal logs, including Steam tools that bypass our wrapper.
+    command_line.push_str(" PROTON_LOG_DIR=");
+    command_line.push_str(GAME_LOG_DIR);
     if preferences.vm.game_logs == limen_core::GameLogs::Verbose {
         // Keep Proton's normal Wine/translator log without FEX's expensive
         // per-fault debug output. Both pinned launchers recognize -fex and
         // append it to WINEDEBUG without removing the normal Wine channels.
-        command_line.push_str(" PROTON_LOG=-fex PROTON_LOG_DIR=");
-        command_line.push_str(GAME_LOG_DIR);
+        command_line.push_str(" PROTON_LOG=-fex");
         command_line.push_str(" LIMEN_CRASH_DIAGNOSTICS=1 LIMEN_GAME_LOG_DIR=");
         command_line.push_str(LAUNCHER_LOG_DIR);
     }
@@ -1449,16 +1452,17 @@ mod tests {
         assert!(request.command_line.contains("limen.cache_key=sha256-"));
         assert!(request.command_line.contains("limen.control=1"));
         assert!(request.command_line.contains(" QT_FONT_DPI=96"));
-        assert!(
-            request
-                .command_line
-                .contains(" PROTON_LOG=-fex PROTON_LOG_DIR=")
-        );
+        assert!(request.command_line.contains(" PROTON_LOG=-fex"));
         let mut quiet = preferences_with_legacy_desktop();
         assert!(request.command_line.contains(" LIMEN_CRASH_DIAGNOSTICS=1"));
         quiet.vm.game_logs = limen_core::GameLogs::Minimal;
         let quiet_request = build_direct_boot_request(&quiet, stack, artifacts_for_quiet).unwrap();
-        assert!(!quiet_request.command_line.contains("PROTON_LOG"));
+        assert!(!quiet_request.command_line.contains(" PROTON_LOG="));
+        assert!(
+            quiet_request
+                .command_line
+                .contains(" PROTON_LOG_DIR=/mnt/mac/Shared/LimenLogs/proton")
+        );
         assert!(
             !quiet_request
                 .command_line

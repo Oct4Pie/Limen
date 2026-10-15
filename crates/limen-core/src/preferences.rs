@@ -209,6 +209,14 @@ pub struct SharedFolder {
 }
 
 impl SharedFolder {
+    /// File-size policy for the app-owned diagnostic share. Keep this product
+    /// policy outside the VMM; ordinary user shares have no imposed limit.
+    #[must_use]
+    pub fn file_size_limit(name: &str) -> Option<u64> {
+        name.eq_ignore_ascii_case(GAME_LOGS_SHARE)
+            .then_some(64 * 1024 * 1024)
+    }
+
     /// The guest directory this folder appears at.
     #[must_use]
     pub fn guest_path(&self) -> String {
@@ -1278,6 +1286,19 @@ mod tests {
             path: PathBuf::from(path),
             read_only: false,
         }
+    }
+
+    #[test]
+    fn only_the_reserved_log_share_has_a_file_size_cap() {
+        assert_eq!(
+            SharedFolder::file_size_limit(GAME_LOGS_SHARE),
+            Some(64 * 1024 * 1024)
+        );
+        assert_eq!(
+            SharedFolder::file_size_limit("limenlogs"),
+            SharedFolder::file_size_limit(GAME_LOGS_SHARE)
+        );
+        assert_eq!(SharedFolder::file_size_limit("Games"), None);
     }
 
     #[test]

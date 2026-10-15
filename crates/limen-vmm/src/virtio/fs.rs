@@ -131,6 +131,7 @@ const EBADF: i32 = 9;
 const EEXIST: i32 = 17;
 const EXDEV: i32 = 18;
 const EINVAL: i32 = 22;
+const EFBIG: i32 = 27;
 const EROFS: i32 = 30;
 const ENOSYS: i32 = 38;
 const EPROTO: i32 = 71;
@@ -900,6 +901,13 @@ impl FuseServer {
         }
     }
 
+    fn check_handle_size(&self, handle: u64, size: u64) -> std::result::Result<(), i32> {
+        let Some(Handle::File { share_name, .. }) = self.handles.get(&handle) else {
+            return Err(EBADF);
+        };
+        check_share_file_size(share_name, size)
+    }
+
     fn new_file_handle(&self, file: File, relative: &Path) -> std::result::Result<Handle, i32> {
         let (share, _) = self.split(relative)?;
         Ok(Handle::File {
@@ -964,8 +972,10 @@ impl FuseServer {
         }
         if valid & FATTR_SIZE != 0 {
             let result = if valid & FATTR_FH != 0 && self.file_handle(handle).is_ok() {
+                self.check_handle_size(handle, size)?;
                 self.writable_file_handle(handle)?.set_len(size)
             } else {
+                check_share_file_size(Self::share_name(&relative).ok_or(EPERM)?, size)?;
                 Self::open_options()
                     .write(true)
                     .open(&host)
@@ -1229,6 +1239,7 @@ impl FuseServer {
         body.skip(4 + 8 + 4 + 4)?; // write_flags, lock_owner, flags, padding
         let data = body.take(size)?;
         let file = self.writable_file_handle(handle)?;
+        self.check_handle_size(handle, offset.checked_add(size as u64).ok_or(EFBIG)?)?;
         file.write_all_at(data, offset)
             .map_err(|error| errno(&error))?;
         let mut out = Vec::with_capacity(8);
@@ -1376,6 +1387,18 @@ impl FuseServer {
     }
 }
 
+fn check_share_file_size(name: &OsStr, size: u64) -> std::result::Result<(), i32> {
+    if name
+        .to_str()
+        .and_then(SharedFolder::file_size_limit)
+        .is_some_and(|limit| size > limit)
+    {
+        Err(EFBIG)
+    } else {
+        Ok(())
+    }
+}
+
 fn reply(unique: u64, error: i32, payload: &[u8]) -> Vec<u8> {
     let length = u32::try_from(OUT_HEADER + payload.len()).expect("FUSE reply fits u32");
     let mut out = Vec::with_capacity(OUT_HEADER + payload.len());
@@ -1517,6 +1540,51 @@ mod tests {
             0,
         );
         (directory, server, share, root)
+    }
+
+    #[test]
+    fn diagnostic_share_caps_writes_and_both_truncate_paths_without_limiting_user_shares() {
+        let (_directory, mut server, _, root) = server(false);
+        let ordinary = server.shares[OsStr::new("s")].clone();
+        let logs = limen_core::GAME_LOGS_SHARE;
+        server.set_shares(BTreeMap::from([
+            (OsString::from("s"), ordinary.clone()),
+            (OsString::from(logs), ordinary),
+        ]));
+        let log_share = u64_at(
+            &call(&mut server, LOOKUP, ROOT_NODE, &name(logs)).unwrap(),
+            0,
+        );
+        let (node, handle) = create(&mut server, log_share, "steam-123.log");
+        let limit = SharedFolder::file_size_limit(logs).unwrap();
+        let mut write = io_body(handle, limit - 1, 1);
+        write.push(b'x');
+        assert!(call(&mut server, WRITE, node, &write).is_ok());
+        let mut write = io_body(handle, limit, 1);
+        write.push(b'y');
+        assert_eq!(call(&mut server, WRITE, node, &write), Err(EFBIG));
+        assert_eq!(
+            fs::metadata(root.join("steam-123.log")).unwrap().len(),
+            limit
+        );
+        for flags in [FATTR_SIZE, FATTR_SIZE | FATTR_FH] {
+            let mut body = flags.to_le_bytes().to_vec();
+            body.extend_from_slice(&0_u32.to_le_bytes());
+            body.extend_from_slice(&handle.to_le_bytes());
+            body.extend_from_slice(&(limit + 1).to_le_bytes());
+            body.resize(88, 0);
+            assert_eq!(call(&mut server, SETATTR, node, &body), Err(EFBIG));
+            body[16..24].copy_from_slice(&0_u64.to_le_bytes());
+            assert!(call(&mut server, SETATTR, node, &body).is_ok());
+        }
+        let ordinary_share = u64_at(
+            &call(&mut server, LOOKUP, ROOT_NODE, &name("s")).unwrap(),
+            0,
+        );
+        let (ordinary_node, ordinary_handle) = create(&mut server, ordinary_share, "save.dat");
+        let mut write = io_body(ordinary_handle, limit + 1, 1);
+        write.push(b'z');
+        assert!(call(&mut server, WRITE, ordinary_node, &write).is_ok());
     }
 
     #[test]
