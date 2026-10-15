@@ -24,6 +24,39 @@ PROTECTED_EXES = {'steam', 'steamwebhelper', 'labwc', 'Xwayland', 'limen-agent'}
 NOTICES = Path('/run/limen/memory-notices')
 
 
+def memory_snapshot(pid, proc=Path('/proc')):
+    """Read identity and pressure immediately; exited victims have explicit nulls."""
+    result = dict(parent_pid=None, parent_program=None, rss_kib=None,
+                  mem_available_kib=None, swap_used_kib=None, psi=None)
+    try:
+        # stat's comm may itself contain spaces and ')' characters.
+        fields = (proc / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+        parent = int(fields[1])
+        result['parent_pid'] = parent
+        result['parent_program'] = (proc / str(parent) / 'comm').read_text().strip()[:64]
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        status = (proc / str(pid) / 'status').read_text()
+        match = re.search(r'^VmRSS:\s+(\d+) kB', status, re.M)
+        if match:
+            result['rss_kib'] = int(match[1])
+    except OSError:
+        pass
+    try:
+        info = {key: int(value.split()[0]) for line in (proc / 'meminfo').read_text().splitlines()
+                for key, value in [line.split(':', 1)]}
+        result['mem_available_kib'] = info['MemAvailable']
+        result['swap_used_kib'] = info['SwapTotal'] - info['SwapFree']
+    except (OSError, KeyError, ValueError):
+        pass
+    try:
+        result['psi'] = (proc / 'pressure/memory').read_text()[:1024].strip()
+    except OSError:
+        pass
+    return result
+
+
 def protect_processes(proc=Path('/proc')):
     for entry in proc.iterdir():
         if not entry.name.isdecimal():
@@ -47,11 +80,12 @@ def protect_processes(proc=Path('/proc')):
 
 
 def record_notice(pid, name, action, actor='Limen', notices=NOTICES,
-                  log_path=Path('/var/log/limen/memory.log')):
+                  log_path=Path('/var/log/limen/memory.log'), snapshot=None):
     # comm is untrusted text. JSON encodes it; never interpret it as shell/markup.
     name = ''.join(char if char.isprintable() else '?' for char in name[:64])
     reason = 'Guest memory ran low or sustained memory stalls threatened the desktop.'
     event = dict(id=time.time_ns(), pid=pid, program=name, action=action, actor=actor, reason=reason)
+    event.update(snapshot or memory_snapshot(pid))
     message = f'{actor} {action} {name} (PID {pid}). {reason}'
     marker = 'LIMEN_MEMORY_NOTICE:' + json.dumps(event, ensure_ascii=True)
     print(marker, flush=True)
@@ -71,9 +105,10 @@ def record_notice(pid, name, action, actor='Limen', notices=NOTICES,
 
 def notify(notices=NOTICES, log_path=Path('/var/log/limen/memory.log'), proc=Path('/proc')):
     pid = int(os.environ['EARLYOOM_PID'])
+    snapshot = memory_snapshot(pid, proc)
     action = 'asked to stop' if (proc / str(pid)).exists() else 'stopped'
     record_notice(pid, os.environ.get('EARLYOOM_NAME', 'program'), action,
-                  notices=notices, log_path=log_path)
+                  notices=notices, log_path=log_path, snapshot=snapshot)
 
 
 def kernel_notice(record, notices=NOTICES, log_path=Path('/var/log/limen/memory.log')):
@@ -114,7 +149,9 @@ def serve():
     child = subprocess.Popen(['/usr/local/bin/earlyoom', '-m', '3,1', '-s', '100,100',
                               '-r', '30', '--sort-by-rss', '--ignore-root-user',
                               '--ignore', PROTECTED.pattern, '--prefer', PREFERRED.pattern,
-                              '-N', '/usr/local/sbin/limen-memory-notify'], env=env)
+                              # -N runs after kill_wait, when identity/RSS are
+                              # usually gone. v1.9.0's -P waits up to 200 ms.
+                              '-P', '/usr/local/sbin/limen-memory-notify'], env=env)
     def stop(_sig, _frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)

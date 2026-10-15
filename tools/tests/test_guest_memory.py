@@ -15,6 +15,28 @@ GUARD = runpy.run_path(str(ROOT / 'guest/runtime/limen-memory-guard'))
 
 
 class MemoryTests(unittest.TestCase):
+    def test_kill_snapshot_keeps_parent_and_pressure_even_with_complex_comm(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            for name, text in {
+                '123/stat': '123 (Cr) Renderer Main) R 45 0 0',
+                '123/status': 'Name:\tCrRendererMain\nVmRSS:\t123456 kB\n',
+                '45/comm': 'Rockstar.exe\n',
+                'meminfo': 'MemAvailable: 42000 kB\nSwapTotal: 80000 kB\nSwapFree: 10000 kB\n',
+                'pressure/memory': 'full avg10=28.5 avg60=12.1 total=987\n',
+            }.items():
+                path = proc / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            snapshot = GUARD['memory_snapshot'](123, proc)
+            self.assertEqual(snapshot['parent_pid'], 45)
+            self.assertEqual(snapshot['parent_program'], 'Rockstar.exe')
+            self.assertEqual(snapshot['rss_kib'], 123456)
+            self.assertEqual(snapshot['mem_available_kib'], 42000)
+            self.assertEqual(snapshot['swap_used_kib'], 70000)
+            self.assertIn('avg10=28.5', snapshot['psi'])
+            (proc / '123/stat').unlink()
+            self.assertIsNone(GUARD['memory_snapshot'](123, proc)['parent_pid'])
     def test_native_steam_helper_keeps_priority_after_comm_rename(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
