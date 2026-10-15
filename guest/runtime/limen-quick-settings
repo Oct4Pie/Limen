@@ -25,10 +25,9 @@ def command(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def mixer_level() -> int | None:
-    result = command("/usr/bin/amixer", "-c", "0", "sget", "Limen")
-    match = re.search(r"\[(\d{1,3})%\]", result.stdout)
-    if result.returncode == 0 and match:
-        return max(0, min(100, int(match.group(1))))
+    result = command("/usr/local/bin/limen-volume", "get")
+    if result.returncode == 0 and result.stdout.strip().isdigit():
+        return max(0, min(100, int(result.stdout.strip())))
     return None
 
 
@@ -170,9 +169,6 @@ class QuickSettings(Gtk.Window):
         self.mute = Gtk.CheckButton(label="Mute")
         sound.pack_end(self.mute, False, False, 0)
         level = mixer_level()
-        if level is None:
-            command("/usr/local/bin/limen-status", "volume")
-            level = mixer_level()
         self.volume_scale.set_sensitive(level is not None)
         self.mute.set_sensitive(level is not None)
         self.volume_scale.set_value(level or 0)
@@ -256,7 +252,7 @@ class QuickSettings(Gtk.Window):
 
     def apply_volume(self, level: int) -> bool:
         self.volume_timeout = 0
-        result = command("/usr/bin/amixer", "-q", "-c", "0", "sset", "Limen", f"{level}%")
+        result = command("/usr/local/bin/limen-volume", "set", str(level))
         if result.returncode != 0:
             self.volume_scale.set_sensitive(False)
             self.mute.set_sensitive(False)

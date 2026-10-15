@@ -29,6 +29,8 @@ fi
 
 log_dir="$XDG_CACHE_HOME/limen/log"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$HOME/Downloads" "$HOME/Shared" "$log_dir"
+. /usr/local/lib/limen/audio-session
+trap stop_audio_session EXIT
 panel_pidfile="$XDG_CACHE_HOME/limen/status-panel.pid"
 shutdown_request="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/limen-desktop.shutdown"
 rm -f "$panel_pidfile"
@@ -139,6 +141,7 @@ memory_notices_pid=$!
 
 cleanup() {
     trap - EXIT HUP INT TERM
+    stop_audio_session
     # Terminate every owned component before waiting for any one of them.
     # The WM must not outlive the session that owns its panels and D-Bus.
     for process_id in "$desktop_pid" "$tint2_pid" "$dimmer_pid" "$picom_pid" "$plank_pid" "$display_follow_pid" "$openbox_pid" "$memory_notices_pid"; do

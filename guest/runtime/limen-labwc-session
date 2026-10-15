@@ -30,6 +30,8 @@ fi
 
 . /usr/local/lib/limen/graphics-profile-env
 mkdir -p "$XDG_CACHE_HOME/limen/log" "$HOME/Desktop" "$HOME/Downloads" "$HOME/Shared"
+. /usr/local/lib/limen/audio-session
+trap stop_audio_session EXIT
 log="$XDG_CACHE_HOME/limen/log/labwc.log"
 shutdown_request="$XDG_RUNTIME_DIR/limen-desktop.shutdown"
 rm -f "$shutdown_request" "$XDG_RUNTIME_DIR/limen-desktop.ready"

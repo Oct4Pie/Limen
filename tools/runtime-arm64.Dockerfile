@@ -208,6 +208,19 @@ COPY --from=plank-build /out/usr/share/doc/libplank1/limen-build /usr/share/doc/
 COPY --from=labwc-build /out/usr/bin/labwc /usr/bin/labwc
 COPY --from=labwc-build /out/usr/share/doc/labwc/limen-build /usr/share/doc/labwc/limen-build
 
+# One desktop-owned server shares virtio-snd's single playback substream.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pipewire=1.4.2-1 \
+    pipewire-bin=1.4.2-1 \
+    pipewire-pulse=1.4.2-1 \
+    pipewire-alsa=1.4.2-1 \
+    libpipewire-0.3-modules=1.4.2-1 \
+    libspa-0.2-modules=1.4.2-1 \
+    wireplumber=0.5.8-2 \
+    pulseaudio-utils=17.0+dfsg1-2+b1 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
 FROM user AS dev
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

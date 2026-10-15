@@ -819,6 +819,17 @@ install -m 0644 "$project_dir/guest/runtime/tint2rc" \
     "$stage/etc/xdg/tint2/limen.tint2rc"
 install -m 0644 "$project_dir/guest/runtime/asound.conf" \
     "$stage/etc/asound.conf"
+install -d "$stage/etc/pipewire/pipewire.conf.d" "$stage/etc/wireplumber/wireplumber.conf.d"
+install -m 0644 "$project_dir/guest/runtime/pipewire-limen.conf" \
+    "$stage/etc/pipewire/pipewire.conf.d/90-limen.conf"
+install -m 0644 "$project_dir/guest/runtime/wireplumber-limen.conf" \
+    "$stage/etc/wireplumber/wireplumber.conf.d/90-limen.conf"
+install -m 0644 "$project_dir/guest/runtime/audio-session" \
+    "$stage/usr/local/lib/limen/audio-session"
+install -m 0755 "$project_dir/guest/runtime/limen-audio-session" \
+    "$stage/usr/local/bin/limen-audio-session"
+install -m 0755 "$project_dir/guest/runtime/limen-volume" \
+    "$stage/usr/local/bin/limen-volume"
 install -m 0755 "$project_dir/guest/runtime/limen-status" \
     "$stage/usr/local/bin/limen-status"
 install -m 0755 "$project_dir/guest/runtime/limen-quick-settings" \
@@ -1194,6 +1205,11 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/openbox-themerc" \
         "$project_dir/tools/build-openbox-theme.py" \
         "$project_dir/guest/runtime/asound.conf" \
+        "$project_dir/guest/runtime/pipewire-limen.conf" \
+        "$project_dir/guest/runtime/wireplumber-limen.conf" \
+        "$project_dir/guest/runtime/audio-session" \
+        "$project_dir/guest/runtime/limen-audio-session" \
+        "$project_dir/guest/runtime/limen-volume" \
         "$project_dir/guest/runtime/limen-display-follow" \
         "$project_dir/guest/runtime/limen-wayland-display-follow" \
         "$project_dir/tools/plank-limen-geometry.patch" \
