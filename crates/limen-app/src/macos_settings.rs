@@ -1190,7 +1190,8 @@ define_class!(
                     &stack.id,
                     self.ivars().controller.borrow().capabilities(),
                 )?;
-                Ok(format!("Saved {} for {title_id}.", stack.label))
+                let delivery = limen_app::title_routes::publish_selected(&self.ivars().application_support, &self.ivars().disks.default_disk_path(), &title_id)?;
+                Ok(format!("Saved {} for {title_id}. {}", stack.label, if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this choice." } else { "Later Steam launches use this choice; open games keep their route." }))
             })();
             match result {
                 Ok(message) => {
@@ -1247,7 +1248,8 @@ define_class!(
                 };
                 let title_id = self.selected_library_title_id(report)?;
                 self.library_model()?.revert_title_graphics_stack(&title_id)?;
-                Ok(format!("Returned {title_id} to the app graphics default."))
+                let delivery = self.publish_title_routes()?;
+                Ok(format!("Returned {title_id} to the app graphics default. {}", if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this reset." } else { "Later Steam launches use the global routes." }))
             })();
             match result {
                 Ok(message) => {
@@ -2777,6 +2779,13 @@ impl AppDelegate {
         url.path().map(|path| PathBuf::from(path.to_string()))
     }
 
+    fn publish_title_routes(&self) -> Result<limen_app::vm_service::LiveRoutes> {
+        limen_app::title_routes::publish(
+            &self.ivars().application_support,
+            &self.ivars().disks.default_disk_path(),
+        )
+    }
+
     /// Hand saved per-API graphics routes to a running VM. Returns the
     /// message to show when they changed; other Settings wait for a restart.
     fn publish_graphics_routes(&self) -> Option<&'static str> {
@@ -2786,7 +2795,12 @@ impl AppDelegate {
         let disk = self.ivars().disks.default_disk_path();
         let model = self.ivars().model.borrow();
         let preferences = model.as_ref()?.preferences();
-        match limen_app::vm_service::update_live_graphics_routes(&disk, preferences) {
+        let result = limen_app::vm_service::update_live_graphics_routes(&disk, preferences)
+            .and_then(|delivery| {
+                self.publish_title_routes()?;
+                Ok(delivery)
+            });
+        match result {
             Ok(limen_app::vm_service::LiveRoutes::Applied) => Some(
                 "Saved. Programs you open from now on use the new graphics route; \
                  open programs keep theirs.",

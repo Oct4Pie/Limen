@@ -1230,7 +1230,17 @@ impl PreferencesStore {
         remove_if_exists(&self.title_selection_preferences_path(title_id)?)
     }
 
-    fn title_preferences_path(&self, title_id: &str) -> Result<PathBuf, PreferencesError> {
+    /// Directory containing title-local preference records.
+    #[must_use]
+    pub fn titles_directory(&self) -> PathBuf {
+        self.root.join("games")
+    }
+
+    /// The path of one title's preference record.
+    ///
+    /// # Errors
+    /// Rejects a title ID that cannot safely name a directory.
+    pub fn title_preferences_path(&self, title_id: &str) -> Result<PathBuf, PreferencesError> {
         if title_id.is_empty()
             || !title_id
                 .bytes()
@@ -1239,8 +1249,7 @@ impl PreferencesStore {
             return Err(PreferencesError::UnsafeTitleId(title_id.to_owned()));
         }
         Ok(self
-            .root
-            .join("games")
+            .titles_directory()
             .join(title_id)
             .join("preferences.toml"))
     }

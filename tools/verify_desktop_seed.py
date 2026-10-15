@@ -33,6 +33,7 @@ ASSETS = {
     "limen-wallpaper.png": "/usr/share/backgrounds/limen/limen-wallpaper.png",
     "limen-steam": "/usr/local/bin/limen-steam",
     "limen-steam-policy": "/usr/local/bin/limen-steam-policy",
+    "limen-title-routes": "/usr/local/bin/limen-title-routes",
     "limen-open-exe": "/usr/local/bin/limen-open-exe",
     "limen-deps": "/usr/local/bin/limen-deps",
     "limen-deps-wine": "/usr/local/bin/limen-deps-wine",

@@ -53,6 +53,7 @@ if test -z "${STEAM_COMPAT_CLIENT_INSTALL_PATH:-}"; then
         export STEAM_COMPAT_CLIENT_INSTALL_PATH=/opt/limen/steam-stub
     fi
 fi
+steam_title_id=${STEAM_COMPAT_APP_ID:-${SteamAppId:-}}
 export SteamAppId="${SteamAppId:-480}"
 export SteamGameId="${SteamGameId:-$SteamAppId}"
 export PROTON_USE_ARM64=1
@@ -97,6 +98,11 @@ if test -r "$live_routes"; then
             unset "$key"
         fi
     done < "$live_routes"
+fi
+if test -n "$steam_verb"; then
+    title_routes=$(python3 -I "$launcher_dir/limen-title-routes" \
+        /mnt/mac/Shared/LimenSettings/graphics-title-routes.json "$steam_title_id") || exit 2
+    eval "$title_routes"
 fi
 # API metadata comes from the launch resolver, not a new per-title setting.
 # A desktop or Steam launch doesn't know the program's API: on a Venus

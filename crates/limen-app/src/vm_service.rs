@@ -177,6 +177,13 @@ fn prepare_direct_boot(
         launch_steam,
     )?;
     let launch = build_bundle_launch_plan(resources, preferences, stack, &request)?;
+    crate::title_routes::publish(
+        disks.data_root(),
+        request
+            .disk
+            .as_deref()
+            .context("boot request has no disk")?,
+    )?;
     Ok(PreparedDirectBoot {
         disk,
         request,
@@ -736,7 +743,7 @@ const API_ROUTES: [(limen_core::GraphicsApiFamily, &str); 7] = [
 ];
 
 /// Each API's guest graphics profile, or `None` where no route is chosen.
-fn api_profiles<'a>(
+pub(crate) fn api_profiles<'a>(
     catalogue: &'a GraphicsCatalogue,
     preferences: &AppPreferences,
     host_lane: &str,

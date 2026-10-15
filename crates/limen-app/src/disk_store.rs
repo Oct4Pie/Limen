@@ -57,6 +57,9 @@ pub struct DiskStore {
 }
 
 impl DiskStore {
+    pub(crate) fn data_root(&self) -> &Path {
+        &self.root
+    }
     /// Persistent diagnostics owned by this app's data root.
     #[must_use]
     pub fn session_logs_root(&self) -> PathBuf {

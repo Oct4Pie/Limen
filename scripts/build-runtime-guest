@@ -699,11 +699,13 @@ write_runtime_manifest() {
         /usr/local/bin/limen-game-diagnostics \
         /usr/local/bin/limen-steam-observer \
         /usr/local/bin/limen-steam-policy \
+        /usr/local/bin/limen-title-routes \
         /usr/local/bin/limen-steam-prefix \
         /opt/limen/steam-compat/proton \
         /opt/limen/steam-compat/toolmanifest.vdf \
         /opt/limen/steam-compat/compatibilitytool.vdf \
         /opt/limen/steam-compat/limen-steam-policy \
+        /opt/limen/steam-compat/limen-title-routes \
         /opt/limen/steam-compat/proton-run \
         /opt/limen/steam-compat/graphics-profile-env \
         /opt/limen/steam-compat/limen-pe-apis \
@@ -856,6 +858,7 @@ install -m 0755 "$project_dir/guest/runtime/proton-run" \
 install -m 0755 "$project_dir/guest/runtime/limen-proton-steam" "$stage/usr/local/bin/limen-proton-steam"
 install -m 0755 "$project_dir/guest/runtime/limen-game-diagnostics" "$stage/usr/local/bin/limen-game-diagnostics"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-policy" "$stage/usr/local/bin/limen-steam-policy"
+install -m 0755 "$project_dir/guest/runtime/limen-title-routes" "$stage/usr/local/bin/limen-title-routes"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-prefix" "$stage/usr/local/bin/limen-steam-prefix"
 install -d "$stage/opt/limen/steam-compat"
 python3 "$project_dir/tools/build_dependency_payload.py" "$stage/opt/limen/dependencies"
@@ -874,7 +877,7 @@ for helper in limen-deps limen-deps-wine limen_deps_host.py; do
 done
 ln -s limen-deps-wine "$stage/usr/local/bin/limen-deps-wineserver"
 ln -s limen-deps-wine "$stage/opt/limen/steam-compat/limen-deps-wineserver"
-for helper in limen-steam-policy proton-run graphics-profile-env limen-pe-apis limen-proton-steam limen-game-diagnostics; do
+for helper in limen-steam-policy limen-title-routes proton-run graphics-profile-env limen-pe-apis limen-proton-steam limen-game-diagnostics; do
     install -m 0755 "$project_dir/guest/runtime/$helper" "$stage/opt/limen/steam-compat/$helper"
 done
 install -m 0644 "$venus_runtime/lib/libvulkan_virtio.so" "$stage/opt/limen/steam-compat/libvulkan_virtio.so"
@@ -1160,6 +1163,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/limen-proton-steam" \
         "$project_dir/guest/runtime/limen-game-diagnostics" \
         "$project_dir/guest/runtime/limen-steam-policy" \
+        "$project_dir/guest/runtime/limen-title-routes" \
         "$project_dir/guest/runtime/limen-steam-observer" \
         "$project_dir/guest/runtime/limen-steam-prefix" \
         "$project_dir/guest/runtime/steam-compat/proton" \

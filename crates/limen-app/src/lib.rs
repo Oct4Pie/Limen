@@ -20,6 +20,7 @@ pub mod setup_control;
 pub mod single_instance;
 mod storage_capacity;
 pub mod test_runtime_setup;
+pub mod title_routes;
 pub mod vm_controller;
 mod vm_output;
 mod vm_process;

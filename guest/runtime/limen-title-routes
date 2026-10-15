@@ -1,0 +1,47 @@
+#!/usr/bin/python3 -I
+"""Read a host route snapshot as data; never source host/user shell text."""
+import json
+from pathlib import Path
+import re
+import shlex
+import sys
+
+KEYS = {'LIMEN_API_' + api + '_PROFILE' for api in
+        ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')}
+
+
+def selection(path, app_id):
+    if not app_id.isascii() or not app_id.isdecimal() or str(int(app_id)) != app_id or not 0 < int(app_id) <= 0xffffffff:
+        app_id = 'unknown'  # Steam shortcuts have no canonical store AppID.
+    try:
+        with Path(path).open('rb') as stream:
+            raw = stream.read(4 * 1024 * 1024 + 1)
+    except FileNotFoundError:
+        print(f'LIMEN_TITLE_ROUTE:app_id={app_id}:source=global:reason=no-host-snapshot', file=sys.stderr)
+        return {}
+    if len(raw) > 4 * 1024 * 1024:
+        raise ValueError('host title route snapshot exceeds 4 MiB')
+    snapshot = json.loads(raw)
+    if not isinstance(snapshot, dict) or snapshot.get('schema_version') != 1 or not isinstance(snapshot.get('titles'), dict):
+        raise ValueError('unsupported host title route snapshot')
+    title = snapshot['titles'].get(app_id)
+    if title is not None and (not isinstance(title, dict) or 'error' in title):
+        raise ValueError(f'saved title route is unavailable: {title.get("error", "invalid record") if isinstance(title, dict) else "invalid record"}')
+    profiles = snapshot.get('profiles') if title is None else title.get('profiles')
+    if not isinstance(profiles, dict) or set(profiles) != KEYS:
+        raise ValueError('host title route has incomplete API profiles')
+    for value in profiles.values():
+        if not isinstance(value, str) or not re.fullmatch('[a-z0-9-]*', value):
+            raise ValueError('host title route has an invalid graphics profile')
+    print(f'LIMEN_TITLE_ROUTE:app_id={app_id}:source={"title" if title is not None else "global"}', file=sys.stderr)
+    return profiles
+
+
+if __name__ == '__main__':
+    try:
+        profiles = selection(sys.argv[1], sys.argv[2])
+        for key, value in sorted(profiles.items()):
+            print('export ' + key + '=' + shlex.quote(value))
+    except (ValueError, OSError, IndexError) as error:
+        print(f'LIMEN_GAME_PROFILE_REJECTED:{error}', file=sys.stderr)
+        raise SystemExit(2)

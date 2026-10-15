@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import shutil
 import platform
+import json
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -81,7 +82,7 @@ def setup_steam_dir_drive():pass
         valve = Path('/opt/limen/proton')
         tool.mkdir(parents=True, exist_ok=True)
         valve.mkdir(parents=True, exist_ok=True)
-        for name in ('proton-run', 'limen-steam-policy', 'limen-proton-steam'):
+        for name in ('proton-run', 'limen-steam-policy', 'limen-proton-steam', 'limen-title-routes', 'limen-game-diagnostics'):
             shutil.copy2(ROOT / 'guest/runtime' / name, tool / name)
             (tool / name).chmod(0o755)
         shutil.copy2(ROOT / 'guest/runtime/steam-compat/proton', tool / 'proton')
@@ -104,6 +105,7 @@ class Session:
  def init_session(self,update):pass
  def run(self):
   print('TOOL_ROOT='+self.env['LIMEN_STEAM_TOOL_ROOT'],flush=True)
+  print('TITLE_ROUTE='+self.env.get('LIMEN_API_D3D11_PROFILE',''),flush=True)
   print('ARGS='+repr(sys.argv[2:]),flush=True)
   return 17
 def setup_game_dir_drive():pass
@@ -117,6 +119,13 @@ def setup_steam_dir_drive():pass
         for name in ('proton-run', 'limen-proton-steam', 'limen-pe-apis'):
             Path('/usr/local/bin', name).unlink(missing_ok=True)
         Path('/usr/local/lib/limen/graphics-profile-env').unlink(missing_ok=True)
+        routes = Path('/mnt/mac/Shared/LimenSettings/graphics-title-routes.json')
+        routes.parent.mkdir(parents=True, exist_ok=True)
+        profiles = {'LIMEN_API_' + api + '_PROFILE': '' for api in ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')}
+        profiles['LIMEN_API_D3D11_PROFILE'] = 'dxvk-moltenvk'
+        snapshot = dict(schema_version=1, profiles=profiles,
+                        titles={'123': {'profiles': dict(profiles, LIMEN_API_D3D11_PROFILE='dxvk-kosmickrisp')}})
+        routes.write_text(json.dumps(snapshot))
         with tempfile.TemporaryDirectory() as directory:
             game = Path(directory) / 'game.exe'
             game.write_bytes(b'fixture')
@@ -126,8 +135,18 @@ def setup_steam_dir_drive():pass
                 capture_output=True, text=True)
             self.assertEqual(result.returncode, 17, result.stderr)
             self.assertIn('TOOL_ROOT=/opt/limen/steam-compat', result.stdout)
+            self.assertIn('TITLE_ROUTE=dxvk-kosmickrisp', result.stdout)
+            self.assertIn('LIMEN_TITLE_ROUTE:app_id=123:source=title', result.stderr)
             self.assertIn("'space argument'", result.stdout)
             self.assertIn('LIMEN_STEAM_GAME_EXIT:appid=123:status=17', result.stdout)
+            snapshot['titles'].clear()
+            routes.write_text(json.dumps(snapshot))
+            reverted = subprocess.run([str(tool / 'proton'), 'run', str(game)],
+                env=dict(os.environ, HOME=directory, STEAM_COMPAT_DATA_PATH=directory+'/prefix',
+                         STEAM_COMPAT_CLIENT_INSTALL_PATH=directory+'/Steam', SteamAppId='123'),
+                capture_output=True, text=True)
+            self.assertEqual(reverted.returncode, 17, reverted.stderr)
+            self.assertIn('TITLE_ROUTE=dxvk-moltenvk', reverted.stdout)
 
     def test_valve_prefix_update_precedes_dxmt_install_and_verbs_keep_their_semantics(self):
         with tempfile.TemporaryDirectory() as temporary:
