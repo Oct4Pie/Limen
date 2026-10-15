@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -27,6 +27,9 @@ struct Writer {
     private_block: bool,
     markers: File,
     marker_bytes: u64,
+    marker_head: Vec<u8>,
+    marker_tail: std::collections::VecDeque<Vec<u8>>,
+    marker_head_sealed: bool,
 }
 
 /// Omit whole lines containing credential fields. Arbitrary user text isn't
@@ -91,6 +94,9 @@ impl SessionLog {
                 private_block: false,
                 markers,
                 marker_bytes: 0,
+                marker_head: Vec::new(),
+                marker_tail: std::collections::VecDeque::new(),
+                marker_head_sealed: false,
             })),
         })
     }
@@ -127,9 +133,8 @@ impl SessionLog {
             w.private_block = false;
         }
         let text = format!("[{stream}] {safe}\n");
-        if is_marker(line) && w.marker_bytes + text.len() as u64 <= MARKER_BYTES {
-            w.markers.write_all(text.as_bytes())?;
-            w.marker_bytes += text.len() as u64;
+        if is_marker(line) {
+            persist_marker(&mut w, text.as_bytes())?;
         }
         if w.bytes + text.len() as u64 > w.limit {
             w.file.flush()?;
@@ -185,6 +190,37 @@ impl SessionLog {
     }
 }
 
+fn persist_marker(w: &mut Writer, text: &[u8]) -> std::io::Result<()> {
+    if text.len() as u64 > MARKER_BYTES / 2 {
+        return Ok(());
+    }
+    if !w.marker_head_sealed && (w.marker_head.len() + text.len()) as u64 <= MARKER_BYTES / 4 {
+        w.marker_head.extend_from_slice(text);
+    } else {
+        w.marker_head_sealed = true;
+        w.marker_tail.push_back(text.to_vec());
+    }
+    w.marker_bytes += text.len() as u64;
+    let mut trimmed = false;
+    while w.marker_bytes > MARKER_BYTES {
+        if let Some(old) = w.marker_tail.pop_front() {
+            w.marker_bytes -= old.len() as u64;
+        }
+        trimmed = true;
+    }
+    if trimmed {
+        let mut retained = w.marker_head.clone();
+        for line in &w.marker_tail {
+            retained.extend_from_slice(line);
+        }
+        w.markers.set_len(0)?;
+        w.markers.seek(SeekFrom::Start(0))?;
+        w.markers.write_all(&retained)
+    } else {
+        w.markers.write_all(text)
+    }
+}
+
 fn is_marker(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("LIMEN_") || limen_core::GuestSessionFailure::from_log_line(line).is_some()
@@ -220,6 +256,11 @@ mod tests {
             log.line("stdout", &format!("LIMEN_TEST:{}", "x".repeat(4096)))
                 .unwrap();
         }
+        log.line("stdout", "LIMEN_LINUX_SHELL_FAILED:late failure")
+            .unwrap();
+        let markers = fs::read_to_string(log.path.join("markers.log")).unwrap();
+        assert!(markers.contains("LIMEN_MEMORY_READY"));
+        assert!(markers.contains("late failure"));
         assert!(fs::metadata(log.path.join("markers.log")).unwrap().len() <= MARKER_BYTES);
     }
     #[test]

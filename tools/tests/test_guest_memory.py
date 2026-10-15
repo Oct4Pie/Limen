@@ -35,6 +35,12 @@ class MemoryTests(unittest.TestCase):
             self.assertEqual(snapshot['mem_available_kib'], 42000)
             self.assertEqual(snapshot['swap_used_kib'], 70000)
             self.assertIn('avg10=28.5', snapshot['psi'])
+            with patch.dict(os.environ, {'EARLYOOM_PID': '123', 'EARLYOOM_NAME': 'CrRendererMain'}), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                GUARD['notify'](notices=proc / 'notices', log_path=proc / 'memory.log', proc=proc)
+            event = json.loads((proc / 'memory.log').read_text().split(':', 1)[1])
+            self.assertEqual(event['parent_program'], 'Rockstar.exe')
+            self.assertEqual(event['rss_kib'], 123456)
             (proc / '123/stat').unlink()
             self.assertIsNone(GUARD['memory_snapshot'](123, proc)['parent_pid'])
     def test_native_steam_helper_keeps_priority_after_comm_rename(self):

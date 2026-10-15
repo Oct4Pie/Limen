@@ -248,19 +248,14 @@ mod tests {
 
     #[test]
     fn filtered_capture_keeps_errors_and_bounds_unfiltered_and_single_line_output() {
-        let warnings = "expected warning\n".repeat(MAX_CAPTURE_BYTES as usize) + "real error\n";
+        let limit = usize::try_from(MAX_CAPTURE_BYTES).unwrap();
+        let warnings = "expected warning\n".repeat(limit) + "real error\n";
         assert_eq!(
             filtered_capture(warnings.as_bytes(), |s| s == "expected warning\n").unwrap(),
             b"real error\n"
         );
         assert!(filtered_capture(warnings.as_bytes(), |_| false).is_err());
-        assert!(
-            filtered_capture(
-                vec![b'x'; MAX_CAPTURE_BYTES as usize + 1].as_slice(),
-                |_| true
-            )
-            .is_err()
-        );
+        assert!(filtered_capture(vec![b'x'; limit + 1].as_slice(), |_| true).is_err());
     }
 
     #[test]

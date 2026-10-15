@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 const DISPLAY_PRESETS: &[(u16, u16)] = &[(1280, 720), (1920, 1080), (2560, 1440)];
 const REFRESH_PRESETS: &[u16] = &[60, 120, 144];
 /// Linux disk sizes in GiB. The disk only grows; 32 is the size it's built at.
-const DISK_SIZE_PRESETS: [u32; 6] = [32, 64, 128, 256, 512, 1024];
+pub(crate) const DISK_SIZE_PRESETS: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 
 const VM_RESOURCE_PRESETS: &[(u8, u32)] = &[(2, 4096), (4, 8192), (8, 16_384)];
 

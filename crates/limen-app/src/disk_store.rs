@@ -688,10 +688,10 @@ fn growth_capacity(current: u64, allocated: u64, available: u64, gib: u32) -> Re
         .saturating_sub(MACHINE_MARGIN_BYTES)
         .saturating_add(allocated)
         / GIB;
-    let smaller = [32, 64, 128, 256, 512, 1024]
+    let smaller = crate::settings_model::DISK_SIZE_PRESETS
         .into_iter()
-        .filter(|size| *size < u64::from(gib) && *size >= current.div_ceil(GIB) && *size <= fits)
-        .next_back();
+        .map(u64::from)
+        .rfind(|size| *size < u64::from(gib) && (*size <= fits || *size * GIB <= current));
     let alternative = smaller.map_or_else(
         || {
             format!(
@@ -699,7 +699,16 @@ fn growth_capacity(current: u64, allocated: u64, available: u64, gib: u32) -> Re
                 current.div_ceil(GIB)
             )
         },
-        |size| format!("choose {size} GB"),
+        |size| {
+            format!(
+                "choose {size} GB{}",
+                if size <= fits {
+                    ""
+                } else {
+                    " to keep its current size"
+                }
+            )
+        },
     );
     bail!(
         "To grow the Linux disk to {gib} GB, free at least {} GiB on your Mac, or open Settings > Linux disk size and {alternative}. Your existing disk hasn't changed.",

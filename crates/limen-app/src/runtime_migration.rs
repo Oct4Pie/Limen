@@ -237,15 +237,13 @@ fn inspect_batch(
     Ok(results)
 }
 
-fn inspect(
+fn inspect_ancestors(
     tools: &MigrationTools,
     disk: &Path,
     tree: &Path,
     control: &SetupControl,
 ) -> Result<BTreeMap<String, Entry>> {
-    fs::create_dir_all(tree)?;
     let mut output = BTreeMap::new();
-    let mut pending: Vec<String> = ROOTS.iter().map(|s| (*s).into()).collect();
     // Inspect all scaffolding ancestors before resolving owned roots. Never
     // traverse an image symlink, including one outside the ownership policy.
     let ancestors: std::collections::BTreeSet<_> = ROOTS
@@ -268,6 +266,18 @@ fn inspect(
             output.insert(path.to_string_lossy().into_owned(), Entry::Directory);
         }
     }
+    Ok(output)
+}
+
+fn inspect(
+    tools: &MigrationTools,
+    disk: &Path,
+    tree: &Path,
+    control: &SetupControl,
+) -> Result<BTreeMap<String, Entry>> {
+    fs::create_dir_all(tree)?;
+    let mut output = inspect_ancestors(tools, disk, tree, control)?;
+    let mut pending: Vec<String> = ROOTS.iter().map(|s| (*s).into()).collect();
     while !pending.is_empty() {
         let requests = pending
             .iter()
@@ -473,36 +483,42 @@ fn apply(
         }
     }
     let mut pending = String::new();
-    let run_batch = |text: &str| -> Result<()> {
-        let mut batch =
-            NamedTempFile::new_in(source.parent().context("migration tree has no parent")?)?;
-        batch.write_all(text.as_bytes())?;
-        batch.flush()?;
-        let output = control.run(
-            Command::new(&tools.debugfs)
-                .args(["-w", "-f"])
-                .arg(batch.path())
-                .arg(disk),
-            None,
-        )?;
-        if !output.status.success() {
-            bail!("runtime update failed");
-        }
-        Ok(())
-    };
     for command in commands.split_inclusive('\n') {
         if pending.len() + command.len() > 16 * 1024 {
-            run_batch(&pending)?;
+            write_batch(tools, disk, source, &pending, control)?;
             pending.clear();
         }
         pending.push_str(command);
     }
     if !pending.is_empty() {
-        run_batch(&pending)?;
+        write_batch(tools, disk, source, &pending, control)?;
     }
-    // debugfs can report individual failures with exit zero. Re-extraction and
-    // comparison below checks every expected file and link, not its exit alone.
+    // debugfs can report individual failures with exit zero. In-image
+    // comparison below checks every file, link and deletion, not exit alone.
     Ok(changed)
+}
+
+fn write_batch(
+    tools: &MigrationTools,
+    disk: &Path,
+    work: &Path,
+    text: &str,
+    control: &SetupControl,
+) -> Result<()> {
+    let mut batch = NamedTempFile::new_in(work)?;
+    batch.write_all(text.as_bytes())?;
+    batch.flush()?;
+    let output = control.run(
+        Command::new(&tools.debugfs)
+            .args(["-w", "-f"])
+            .arg(batch.path())
+            .arg(disk),
+        None,
+    )?;
+    if !output.status.success() {
+        bail!("runtime update failed");
+    }
+    Ok(())
 }
 
 fn exists_without_following(path: &Path) -> Result<bool> {
@@ -739,11 +755,43 @@ mod tests {
                 .success()
         );
         let old_tree = work.path().join("old");
+        write_batch(
+            &tools,
+            &disk,
+            work.path(),
+            &format!("symlink /opt/limen/long-link /home/{}\n", "x".repeat(100)),
+            &control,
+        )
+        .unwrap();
         let old = inspect(&tools, &disk, &old_tree, &control).unwrap();
         assert!(old.contains_key("/opt/limen/DriverStore/old"));
         assert!(old.contains_key("/opt/limen/driverstore/current"));
         let mut new = old.clone();
         new.retain(|name, _| !name.contains("DriverStore") && !name.ends_with("dropped-link"));
+        // A true case-only rename also creates a destination that didn't
+        // exist in the original image (and a new file payload).
+        let renamed = "/opt/limen/driverstore/Renamed";
+        let target = "/opt/limen/driverstore/renamed";
+        write_batch(
+            &tools,
+            &disk,
+            &old_tree,
+            &format!(
+                "write {} {}\n",
+                quote(&content).unwrap(),
+                quote(Path::new(renamed)).unwrap()
+            ),
+            &control,
+        )
+        .unwrap();
+        let old = inspect(&tools, &disk, &work.path().join("before"), &control).unwrap();
+        let renamed_entry = old[renamed].clone();
+        fs::copy(
+            payload(&work.path().join("before"), renamed),
+            payload(&old_tree, target),
+        )
+        .unwrap();
+        new.insert(target.into(), renamed_entry);
         let changed = apply(&tools, &disk, &old_tree, &old, &new, &control).unwrap();
         assert!(changed.contains(&"/opt/limen/DriverStore".to_owned()));
         let verified = inspect(&tools, &disk, &work.path().join("verified"), &control).unwrap();
@@ -755,6 +803,13 @@ mod tests {
             .unwrap();
         assert!(String::from_utf8_lossy(&output.stdout).contains("Inode:"));
         check(&tools, &disk, &control).unwrap();
+        write_batch(&tools, &disk, &old_tree, "symlink /usr /home\n", &control).unwrap();
+        let error = inspect(&tools, &disk, &work.path().join("unsafe"), &control).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("ancestor isn't a directory: /usr")
+        );
     }
     #[test]
     fn ownership_policy_excludes_persistent_state() {
