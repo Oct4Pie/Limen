@@ -1,7 +1,7 @@
-//! EDID 1.4 plus DisplayID 1.3 timings for the virtual connector.
+//! EDID 1.4 plus `DisplayID` 1.3 timings for the virtual connector.
 //!
 //! Detailed timings use fixed blanking (160 horizontal, 40 vertical pixels).
-//! DisplayID avoids the base EDID's 4095-pixel/655.35 MHz limits on Retina
+//! `DisplayID` avoids the base EDID's 4095-pixel/655.35 MHz limits on Retina
 //! outputs. The selected rate is first and preferred; no physical Mac panel
 //! capability is inferred from these virtual modes.
 
@@ -9,15 +9,26 @@ const RATES: [u16; 3] = [30, 60, 120];
 const STANDARD_SIZES: &[(u32, u32)] = &[
     (640, 480),
     (800, 600),
+    (848, 480),
     (1024, 768),
     (1280, 720),
+    (1280, 768),
     (1280, 800),
+    (1280, 960),
     (1280, 1024),
+    (1360, 768),
+    (1366, 768),
+    (1400, 1050),
     (1440, 900),
     (1600, 900),
+    (1600, 1200),
     (1680, 1050),
+    (1792, 1344),
+    (1856, 1392),
     (1920, 1080),
     (1920, 1200),
+    (1920, 1440),
+    (2048, 1152),
     (2560, 1440),
     (2560, 1600),
     (3840, 2160),
@@ -51,7 +62,7 @@ pub(super) fn build(width: u32, height: u32, preferred_hz: u16) -> Vec<u8> {
     }
     let mut edid = vec![0u8; 128];
     edid[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
-    edid[8..10].copy_from_slice(&0x31adu16.to_be_bytes()); // LIM
+    edid[8..10].copy_from_slice(&0x312du16.to_be_bytes()); // LIM
     edid[10] = 1;
     edid[16] = 1;
     edid[17] = 36; // 2026
@@ -90,7 +101,7 @@ pub(super) fn build(width: u32, height: u32, preferred_hz: u16) -> Vec<u8> {
     }
     edid[108..126].copy_from_slice(&[
         0, 0, 0, 0xfc, 0, b'L', b'i', b'm', b'e', b'n', b' ', b'D', b'i', b's', b'p', b'l', b'a',
-        b'\n',
+        b'y',
     ]);
     // Five 20-byte timings per extension, each with both an inner DisplayID
     // checksum and the mandatory outer 128-byte EDID checksum.
@@ -119,7 +130,7 @@ pub(super) fn build(width: u32, height: u32, preferred_hz: u16) -> Vec<u8> {
             for (offset, value) in [
                 (4, w - 1),
                 (6, 159),
-                (8, 47 | 0x8000),
+                (8, 0x002f | 0x8000),
                 (10, 31),
                 (12, h - 1),
                 (14, 39),
@@ -159,7 +170,7 @@ mod tests {
                 assert_eq!(usize::from(edid[126]) + 1, edid.len() / 128);
                 assert!(edid.len() <= 1024);
                 let mut rates = Vec::new();
-                for block in edid.chunks_exact(128) {
+                for block in edid.as_chunks::<128>().0 {
                     assert_eq!(block.iter().fold(0u8, |s, x| s.wrapping_add(*x)), 0);
                     if block[0] != 0x70 {
                         continue;
@@ -170,7 +181,7 @@ mod tests {
                             .fold(0u8, |s, x| s.wrapping_add(*x)),
                         0
                     );
-                    for t in block[8..8 + usize::from(block[7])].chunks_exact(20) {
+                    for t in block[8..8 + usize::from(block[7])].as_chunks::<20>().0 {
                         let read = |i| u32::from(u16::from_le_bytes([t[i], t[i + 1]])) + 1;
                         let (width, height) = (read(4), read(12));
                         let pixel_clock =

@@ -1101,6 +1101,7 @@ define_class!(
                 return;
             }
             if let Some(home) = self.ivars().home_views.get() {
+                home.presentation.update_guest_display(self.ivars().controller.borrow().display_report());
                 if let Err(error) = objc2::rc::autoreleasepool(|_| home.presentation.poll()) {
                     self.ivars().controller.borrow().record_session_diagnostic(&format!("Guest display failed: {error:#}"));
                     home.display_failed.set(true);
@@ -1108,6 +1109,7 @@ define_class!(
                     self.end_home_presentation();
                     self.refresh(&format!("Guest display failed: {error:#}"));
                 } else if let Some(warning) = home.presentation.take_mode_warning() {
+                    self.ivars().controller.borrow().record_session_diagnostic(&warning);
                     self.refresh(&warning);
                 }
             }
@@ -1647,6 +1649,7 @@ impl AppDelegate {
     fn start_presentation_timer(&self, refresh_hz: u16) {
         self.stop_presentation_timer();
         let refresh_hz = refresh_hz.clamp(30, 240);
+        eprintln!("LIMEN_PRESENTER_RATE:target_hz={refresh_hz}");
         // SAFETY: the selector is implemented by this main-thread delegate.
         let timer = unsafe {
             NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -1666,6 +1669,11 @@ impl AppDelegate {
     }
 
     fn current_refresh_hz(&self) -> u16 {
+        if self.ivars().controller.borrow().owns_process()
+            && let Some(home) = self.ivars().home_views.get()
+        {
+            return home.presentation.refresh_hz();
+        }
         self.ivars()
             .model
             .borrow()
@@ -2656,8 +2664,8 @@ impl AppDelegate {
             &advanced.choice(
                 &group,
                 1,
-                "Frame-rate target",
-                "Used in performance reports",
+                "Display refresh",
+                "Guest mode and Mac presenter · next start",
                 &SettingsModel::refresh_target_labels(),
             ),
             sel!(selectRefreshTarget:),

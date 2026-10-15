@@ -319,6 +319,9 @@ pub(crate) struct MetalWindowSink {
     presented: Arc<Mutex<VecDeque<PresentedTiming>>>,
     stats_layer: Retained<CATextLayer>,
     stats: StatsOverlay,
+    guest_telemetry: limen_core::DisplayTelemetry,
+    requested_refresh_hz: u16,
+    rate_warning: Option<String>,
 }
 
 /// On-screen presentation metrics, toggled with Command+Shift+P.
@@ -395,7 +398,7 @@ impl StatsOverlay {
         };
         format!(
             "Limen  {width}x{height}\n\
-             {:.1} fps   {frame_ms:.1} ms/frame\n\
+             Desktop: {:.1} fps   {frame_ms:.1} ms/frame\n\
              present  avg {:.2} ms   peak {:.2} ms\n\
              path {}   drawables {depth}\n\
              frames {total_frames}   blit waits {surface_waits}",
@@ -619,6 +622,9 @@ impl MetalWindowSink {
             frame_count: 0,
             presented: Arc::new(Mutex::new(VecDeque::new())),
             stats_layer,
+            guest_telemetry: limen_core::DisplayTelemetry::default(),
+            requested_refresh_hz: configuration.refresh_hz,
+            rate_warning: None,
             stats: StatsOverlay {
                 visible: stats_visible,
                 ..StatsOverlay::default()
@@ -990,6 +996,10 @@ impl MetalWindowSink {
 }
 
 impl FrameSink for MetalWindowSink {
+    fn update_guest_display(&mut self, report: &limen_core::GuestDisplayReport) {
+        let now = Instant::now();
+        self.guest_telemetry.update(report.clone(), now);
+    }
     fn present_cpu(&mut self, frame: CpuFrame<'_>) -> Result<PresentationReceipt> {
         let _profile = crate::profiling::span("present.cpu_upload", 0);
         let pixel_format = metal_pixel_format(frame.format)?;
@@ -1269,6 +1279,7 @@ impl FrameSink for MetalWindowSink {
                 }
             }
         }
+        self.update_rate_warning();
         self.update_stats_overlay();
         Ok(if self.window.isVisible() {
             HostPresentationEvent::Continue
@@ -1318,6 +1329,29 @@ impl MetalWindowSink {
         PointerCaptureAction::None
     }
 
+    fn update_rate_warning(&mut self) {
+        if self.epoch.elapsed().as_secs() < 5 {
+            return;
+        }
+        let warning = self
+            .guest_telemetry
+            .rate_warning(self.requested_refresh_hz, Instant::now());
+        if warning == self.rate_warning {
+            return;
+        }
+        if let Some(warning) = &warning {
+            eprintln!("LIMEN_DISPLAY_RATE_WARNING:{warning}");
+            self.stats.visible = true;
+            self.stats_layer.setHidden(false);
+        } else {
+            eprintln!(
+                "LIMEN_DISPLAY_RATE_CONFIRMED:{} Hz guest and presenter target",
+                self.requested_refresh_hz
+            );
+        }
+        self.rate_warning = warning;
+    }
+
     fn update_stats_overlay(&mut self) {
         if !self.stats.visible {
             return;
@@ -1333,6 +1367,11 @@ impl MetalWindowSink {
             self.presentation_depth,
             self.frame_count,
             self.virgl_surface_waits,
+        );
+        let text = format!(
+            "{text}\n{}",
+            self.guest_telemetry
+                .overlay_text(self.requested_refresh_hz, now)
         );
         if *TRACE_PRESENTATION
             .get_or_init(|| std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some())
@@ -1355,7 +1394,7 @@ impl MetalWindowSink {
         let height = f64::from(line_count) * 15.0 + 10.0;
         self.stats_layer.setBounds(CGRect::new(
             CGPoint::new(0.0, 0.0),
-            CGSize::new(260.0, height),
+            CGSize::new(520.0_f64.min(self.layer.bounds().size.width - 24.0), height),
         ));
         // A sublayer's position is expressed in the parent's bounds, not its
         // frame. With the anchor at the top-left, the y axis still runs upward,

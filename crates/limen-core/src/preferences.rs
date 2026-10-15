@@ -68,6 +68,14 @@ impl AppPreferences {
             }
             preferences.schema_version = 2;
         }
+        // 144 was a host-only timer preset. Preserve access to existing
+        // settings while moving that retired choice to an actual guest mode.
+        if preferences.display.refresh_hz == 144 {
+            preferences.display.refresh_hz = 120;
+            eprintln!(
+                "LIMEN_DISPLAY_PREFERENCE_MIGRATED:144 Hz host-only target -> 120 Hz guest + presenter"
+            );
+        }
         preferences.validate()?;
         Ok(preferences)
     }
@@ -466,13 +474,13 @@ impl DisplayPreferences {
     /// Returns the first invalid display field. Keeping this public lets each
     /// launch adapter reject bad input without reimplementing Settings rules.
     pub fn validate(&self) -> Result<(), PreferencesError> {
-        if self.width == 0 || self.height == 0 {
+        if self.width == 0 || self.height == 0 || self.width > 16_384 || self.height > 16_384 {
             return Err(PreferencesError::InvalidResolution {
                 width: self.width,
                 height: self.height,
             });
         }
-        if self.refresh_hz == 0 {
+        if ![30, 60, 120].contains(&self.refresh_hz) {
             return Err(PreferencesError::InvalidRefreshRate);
         }
         if self
@@ -1009,7 +1017,7 @@ pub enum PreferencesError {
     RelativeSharedFolder(PathBuf),
     #[error("invalid display resolution {width}x{height}")]
     InvalidResolution { width: u16, height: u16 },
-    #[error("display refresh rate must be greater than zero")]
+    #[error("guest display refresh rate must be 30, 60 or 120 Hz")]
     InvalidRefreshRate,
     #[error("selected display identifier cannot be empty")]
     EmptyDisplayId,
@@ -1818,5 +1826,17 @@ mod tests {
             store.load_title("../other"),
             Err(PreferencesError::UnsafeTitleId(_))
         ));
+    }
+
+    #[test]
+    fn retired_host_only_refresh_does_not_lock_users_out_of_settings() {
+        let mut preferences = AppPreferences::default();
+        preferences.display.refresh_hz = 144;
+        let stored = toml::to_string(&preferences).unwrap();
+        let loaded = AppPreferences::from_toml(&stored).unwrap();
+        assert_eq!(loaded.display.refresh_hz, 120);
+        assert_eq!(loaded.vm, preferences.vm);
+        assert_eq!(loaded.graphics, preferences.graphics);
+        assert!(preferences.display.validate().is_err());
     }
 }

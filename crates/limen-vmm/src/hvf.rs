@@ -568,6 +568,7 @@ fn create_gpu(graphics: bool, display: Option<&DisplayPreferences>) -> Result<Gp
     }?;
     if let Some(display) = display {
         gpu.set_initial_display_mode(u32::from(display.width), u32::from(display.height));
+        gpu.set_display_refresh_hz(display.refresh_hz);
     }
     Ok(gpu)
 }
@@ -803,6 +804,11 @@ struct DirectControl {
     library_requested: bool,
     supports_steam_library: bool,
     supports_clipboard: bool,
+    supports_display_report: bool,
+    display_report_pending: bool,
+    display_report_last_poll: Instant,
+    display_report: Option<limen_core::GuestDisplayReport>,
+    display_report_changed: bool,
     clipboard_mode: ClipboardSharing,
     clipboard: Option<HostClipboard>,
     clipboard_pending: Option<ClipboardPending>,
@@ -829,6 +835,11 @@ impl DirectControl {
             library_requested: false,
             supports_steam_library: false,
             supports_clipboard: false,
+            supports_display_report: false,
+            display_report_pending: false,
+            display_report_last_poll: Instant::now(),
+            display_report: None,
+            display_report_changed: false,
             clipboard_mode,
             clipboard: (clipboard_mode != ClipboardSharing::Off).then(HostClipboard::new),
             clipboard_pending: None,
@@ -897,6 +908,22 @@ impl DirectControl {
             self.handle_response(console, memory, &response)?;
         }
         self.poll_clipboard(console, memory)?;
+        if self.stage == ControlStage::Complete
+            && self.supports_display_report
+            && !self.display_report_pending
+            && self.display_report_last_poll.elapsed() >= Duration::from_millis(500)
+        {
+            queue_message(
+                console,
+                memory,
+                &Message::Request(Request {
+                    id: u64::MAX,
+                    command: RequestCommand::GetDisplayReport,
+                }),
+            )?;
+            self.display_report_pending = true;
+            self.display_report_last_poll = Instant::now();
+        }
         Ok(self.stage == ControlStage::Complete)
     }
 
@@ -906,6 +933,26 @@ impl DirectControl {
         memory: &mut impl GuestAddressSpace,
         response: &Response,
     ) -> Result<()> {
+        if self.display_report_pending && response.id == u64::MAX {
+            self.display_report_pending = false;
+            if let ResponseBody::Success {
+                payload: ResponsePayload::DisplayReport { report },
+            } = &response.body
+            {
+                let report = report
+                    .as_deref()
+                    .filter(|report| report.is_valid())
+                    .cloned();
+                if self.display_report != report {
+                    eprintln!("LIMEN_DISPLAY_REPORT:{}", serde_json::to_string(&report)?);
+                    self.display_report = report;
+                    self.display_report_changed = true;
+                }
+            } else {
+                eprintln!("LIMEN_DISPLAY_REPORT_UNAVAILABLE:guest rejected telemetry request");
+            }
+            return Ok(());
+        }
         if self.handle_clipboard_response(response)? {
             return Ok(());
         }
@@ -978,6 +1025,12 @@ impl DirectControl {
         protocol_version: u16,
         features: &[AgentFeature],
     ) -> Result<()> {
+        self.supports_display_report = features.contains(&AgentFeature::DisplayReport);
+        if !self.supports_display_report {
+            eprintln!(
+                "LIMEN_DISPLAY_REPORT_UNAVAILABLE:guest agent has no display telemetry; refresh and app fps cannot be confirmed"
+            );
+        }
         if protocol_version != PROTOCOL_VERSION {
             bail!("agent selected protocol {protocol_version}, expected {PROTOCOL_VERSION}");
         }
@@ -1668,6 +1721,14 @@ fn run_vcpus(
                 {
                     let probe_completed =
                         control.poll(console, memory, serial.contains(CONTROL_READY_MARKER))?;
+                    if control.display_report_changed {
+                        control.display_report_changed = false;
+                        if let (Some(gpu), Some(report)) =
+                            (gpu.as_mut(), control.display_report.as_ref())
+                        {
+                            gpu.update_guest_display(report);
+                        }
+                    }
                     if shutdown.guest_shutdown_pending()
                         && control.request_shutdown(console, memory)?
                     {

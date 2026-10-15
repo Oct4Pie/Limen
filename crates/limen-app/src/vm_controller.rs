@@ -51,6 +51,7 @@ pub struct VmController {
     logs: VecDeque<VmLogLine>,
     capabilities: Option<RuntimeCapabilities>,
     steam_library: Option<SteamLibraryReport>,
+    display_report: Option<limen_core::GuestDisplayReport>,
     revision: u64,
     session_logs_root: Option<PathBuf>,
     session_log: Option<crate::session_log::SessionLog>,
@@ -160,6 +161,11 @@ impl VmController {
     #[must_use]
     pub fn steam_library(&self) -> Option<&SteamLibraryReport> {
         self.steam_library.as_ref()
+    }
+
+    #[must_use]
+    pub fn display_report(&self) -> Option<&limen_core::GuestDisplayReport> {
+        self.display_report.as_ref()
     }
 
     /// Return the last bounded capability projection emitted by the active
@@ -709,6 +715,7 @@ impl VmController {
         self.process = Some(process);
         self.capabilities = None;
         self.steam_library = None;
+        self.display_report = None;
         if let Some(error) = output_error {
             return Err(self.fail(FailureStage::Vm, &error));
         }
@@ -1023,6 +1030,12 @@ impl VmController {
                     message: line.line.clone(),
                 })?;
                 visible_change = true;
+            }
+            if let Some(source) = line.line.strip_prefix("LIMEN_DISPLAY_REPORT:")
+                && let Ok(report) =
+                    serde_json::from_str::<Option<limen_core::GuestDisplayReport>>(source)
+            {
+                self.display_report = report.filter(limen_core::GuestDisplayReport::is_valid);
             }
             if let Some(report) = line
                 .line

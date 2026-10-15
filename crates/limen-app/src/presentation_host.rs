@@ -631,6 +631,10 @@ pub(crate) struct HomePresentationHost {
     host_suspended: Cell<bool>,
     stats_layer: Retained<CATextLayer>,
     stats: RefCell<FrameStats>,
+    guest_telemetry: RefCell<limen_core::DisplayTelemetry>,
+    requested_refresh_hz: Cell<u16>,
+    telemetry_started: Cell<Option<std::time::Instant>>,
+    rate_warning: RefCell<Option<String>>,
 }
 
 /// Frames Home actually presented, sampled for the Command-Shift-P overlay.
@@ -681,7 +685,7 @@ impl FrameStats {
         let frame_ms = if fps > 0.0 { 1000.0 / fps } else { 0.0 };
         let text = format!(
             "Limen  {}x{}\n\
-             {fps:.1} fps   {frame_ms:.1} ms/frame\n\
+             Desktop: {fps:.1} fps   {frame_ms:.1} ms/frame\n\
              worst gap {:.1} ms   skipped {}\n\
              frames {}   skipped total {}",
             guest.0,
@@ -779,6 +783,10 @@ impl HomePresentationHost {
             last_view_resize_at: Cell::new(None),
             snapshot_ready_since: Cell::new(None),
             mode_warning: RefCell::new(None),
+            guest_telemetry: RefCell::new(limen_core::DisplayTelemetry::default()),
+            requested_refresh_hz: Cell::new(display.refresh_hz),
+            telemetry_started: Cell::new(None),
+            rate_warning: RefCell::new(None),
             resize_policy: Cell::new(display.resize_policy),
             resize_debouncer: RefCell::new(ResizeDebouncer::default()),
             pixels_per_point: Cell::new(match display.retina_scale {
@@ -1095,6 +1103,12 @@ impl HomePresentationHost {
             };
             text
         };
+        let text = format!(
+            "{text}\n{}",
+            self.guest_telemetry
+                .borrow()
+                .overlay_text(self.requested_refresh_hz.get(), std::time::Instant::now())
+        );
         let string = objc2_foundation::NSString::from_str(&text);
         let parent = self.view.bounds();
         let scale = self.view.window().map_or(1.0, |w| w.backingScaleFactor());
@@ -1106,7 +1120,10 @@ impl HomePresentationHost {
         self.stats_layer.setContentsScale(scale);
         self.stats_layer.setBounds(CGRect::new(
             CGPoint::new(0.0, 0.0),
-            CGSize::new(260.0, f64::from(line_count) * 15.0 + 10.0),
+            CGSize::new(
+                520.0_f64.min(parent.size.width - 24.0),
+                f64::from(line_count) * 15.0 + 10.0,
+            ),
         ));
         self.stats_layer
             .setPosition(CGPoint::new(12.0, parent.size.height - 12.0));
@@ -1192,6 +1209,10 @@ impl HomePresentationHost {
         self.end_session();
         display.validate()?;
         self.update_display(display);
+        self.requested_refresh_hz.set(display.refresh_hz);
+        *self.guest_telemetry.borrow_mut() = limen_core::DisplayTelemetry::default();
+        self.telemetry_started.set(Some(std::time::Instant::now()));
+        self.rate_warning.borrow_mut().take();
         let session_id = random_session_id()?;
         let client = PresentationClient::connect()
             .map_err(anyhow::Error::msg)
@@ -1268,6 +1289,42 @@ impl HomePresentationHost {
 
     pub(crate) fn take_mode_warning(&self) -> Option<String> {
         self.mode_warning.borrow_mut().take()
+    }
+
+    pub(crate) fn refresh_hz(&self) -> u16 {
+        self.requested_refresh_hz.get()
+    }
+
+    pub(crate) fn update_guest_display(&self, report: Option<&limen_core::GuestDisplayReport>) {
+        let now = std::time::Instant::now();
+        if let Some(report) = report {
+            self.guest_telemetry
+                .borrow_mut()
+                .update(report.clone(), now);
+        }
+        if self
+            .telemetry_started
+            .get()
+            .is_none_or(|started| now.duration_since(started).as_secs() < 5)
+        {
+            return;
+        }
+        let warning = self
+            .guest_telemetry
+            .borrow()
+            .rate_warning(self.requested_refresh_hz.get(), now);
+        if *self.rate_warning.borrow() != warning {
+            if let Some(warning) = &warning {
+                eprintln!("LIMEN_DISPLAY_RATE_WARNING:{warning}");
+                *self.mode_warning.borrow_mut() = Some(warning.clone());
+            } else {
+                eprintln!(
+                    "LIMEN_DISPLAY_RATE_CONFIRMED:{} Hz guest and presenter target",
+                    self.requested_refresh_hz.get()
+                );
+            }
+            *self.rate_warning.borrow_mut() = warning;
+        }
     }
 
     #[allow(clippy::too_many_lines)] // Frame validation, submission and acknowledgement are one transaction.

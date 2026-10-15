@@ -9,7 +9,7 @@ use limen_core::{
 use std::path::{Path, PathBuf};
 
 const DISPLAY_PRESETS: &[(u16, u16)] = &[(1280, 720), (1920, 1080), (2560, 1440)];
-const REFRESH_PRESETS: &[u16] = &[60, 120, 144];
+const REFRESH_PRESETS: &[u16] = &[30, 60, 120];
 /// Linux disk sizes in GiB. The disk only grows; 32 is the size it's built at.
 pub(crate) const DISK_SIZE_PRESETS: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 
@@ -455,7 +455,7 @@ impl SettingsModel {
             ResizePolicy::FollowWindow => "Follow window",
         };
         format!(
-            "{} × {} guest pixels · {scale} · {resize} · {} Hz target{}",
+            "{} × {} guest pixels · {scale} · {resize} · {} Hz guest + presenter{}",
             display.width,
             display.height,
             display.refresh_hz,
@@ -607,7 +607,7 @@ impl SettingsModel {
     pub fn refresh_target_labels() -> Vec<String> {
         REFRESH_PRESETS
             .iter()
-            .map(|refresh| format!("{refresh} Hz target"))
+            .map(|refresh| format!("{refresh} Hz guest + presenter"))
             .collect()
     }
 
@@ -1206,8 +1206,8 @@ impl SettingsModel {
         };
     }
 
-    /// Move to the next requested presentation target. This records a launch
-    /// target; it does not claim to switch the physical macOS display mode.
+    /// Move to the next guest mode/presenter target, applied at next launch.
+    /// This does not switch the physical macOS panel mode.
     pub fn cycle_refresh_target(&mut self) {
         let display = &mut self.preferences.display;
         let next = REFRESH_PRESETS
@@ -2248,7 +2248,7 @@ mod tests {
             (2560, 1440)
         );
         assert!(restored.display.fullscreen);
-        assert_eq!(restored.display.refresh_hz, 144);
+        assert_eq!(restored.display.refresh_hz, 120);
         assert_eq!(
             restored.vm.fex_cache_policy,
             FexCachePolicy::EphemeralBounded

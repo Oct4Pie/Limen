@@ -330,6 +330,7 @@ pub(crate) enum HostPresentationEvent {
 }
 
 pub(crate) trait FrameSink {
+    fn update_guest_display(&mut self, _report: &limen_core::GuestDisplayReport) {}
     fn present_cpu(&mut self, frame: CpuFrame<'_>) -> Result<PresentationReceipt>;
     #[allow(dead_code)]
     fn present_metal(&mut self, frame: MetalFrame) -> Result<PresentationReceipt>;
@@ -934,6 +935,10 @@ impl GpuDevice {
             "LIMEN_DISPLAY_REQUEST:guest={}x{}@{hz},presenter_target_hz={hz}",
             self.display_width, self.display_height
         );
+    }
+
+    pub(crate) fn update_guest_display(&mut self, report: &limen_core::GuestDisplayReport) {
+        self.frame_sink.update_guest_display(report);
     }
 
     fn set_runtime_display_mode(&mut self, width: u32, height: u32) -> Result<()> {
@@ -1707,22 +1712,7 @@ impl GpuDevice {
         let response = match response_type {
             CommandResponse::Header(kind) => response_header(kind, Some(header)),
             CommandResponse::DisplayInfo => self.display_info_response(header),
-            CommandResponse::Edid => {
-                let edid = edid::build(
-                    self.display_width,
-                    self.display_height,
-                    self.display_refresh_hz,
-                );
-                let mut response = response_header(RESP_OK_EDID, Some(header));
-                response.resize(HEADER_BYTES + 8 + 1024, 0);
-                response[HEADER_BYTES..HEADER_BYTES + 4].copy_from_slice(
-                    &u32::try_from(edid.len())
-                        .expect("bounded EDID")
-                        .to_le_bytes(),
-                );
-                response[HEADER_BYTES + 8..HEADER_BYTES + 8 + edid.len()].copy_from_slice(&edid);
-                response
-            }
+            CommandResponse::Edid => self.edid_response(header),
             CommandResponse::CapsetInfo {
                 capset_id,
                 version,
@@ -1834,6 +1824,23 @@ impl GpuDevice {
 
     fn display_info_response(&self, header: ControlHeader) -> Vec<u8> {
         display_info_response(header, self.display_width, self.display_height)
+    }
+
+    fn edid_response(&self, header: ControlHeader) -> Vec<u8> {
+        let edid = edid::build(
+            self.display_width,
+            self.display_height,
+            self.display_refresh_hz,
+        );
+        let mut response = response_header(RESP_OK_EDID, Some(header));
+        response.resize(HEADER_BYTES + 8 + 1024, 0);
+        response[HEADER_BYTES..HEADER_BYTES + 4].copy_from_slice(
+            &u32::try_from(edid.len())
+                .expect("bounded EDID")
+                .to_le_bytes(),
+        );
+        response[HEADER_BYTES + 8..HEADER_BYTES + 8 + edid.len()].copy_from_slice(&edid);
+        response
     }
 
     fn capset_info(&self, request: &[u8]) -> CommandResponse {
@@ -3762,7 +3769,12 @@ impl GpuDevice {
     /// opt-in correctness diagnostic; host displayed FPS is a different clock.
     fn trace_flush_gap(&mut self, resource_id: u32) {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ENABLED.get_or_init(|| std::env::var_os("LIMEN_GPU_FLUSH_GAPS").is_some()) {
+        static INTERVALS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let intervals =
+            *INTERVALS.get_or_init(|| std::env::var_os("LIMEN_GPU_FLUSH_INTERVALS").is_some());
+        if !*ENABLED.get_or_init(|| std::env::var_os("LIMEN_GPU_FLUSH_GAPS").is_some())
+            && !intervals
+        {
             return;
         }
         let active = self
@@ -3778,6 +3790,12 @@ impl GpuDevice {
             let now = Instant::now();
             if let Some(previous) = self.last_traced_flush.replace(now) {
                 let gap = now.saturating_duration_since(previous);
+                if intervals {
+                    eprintln!(
+                        "LIMEN_GPU_FLUSH_INTERVAL:resource={resource_id},interval_us={}",
+                        gap.as_micros()
+                    );
+                }
                 if gap > Duration::from_millis(100) {
                     eprintln!(
                         "LIMEN_GPU_FLUSH_GAP:resource={resource_id},gap_us={}",

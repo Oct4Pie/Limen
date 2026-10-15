@@ -223,7 +223,8 @@ fn persist_marker(w: &mut Writer, text: &[u8]) -> std::io::Result<()> {
 
 fn is_marker(line: &str) -> bool {
     let line = line.trim_start();
-    line.starts_with("LIMEN_") || limen_core::GuestSessionFailure::from_log_line(line).is_some()
+    (line.starts_with("LIMEN_") && !line.starts_with("LIMEN_DISPLAY_REPORT:"))
+        || limen_core::GuestSessionFailure::from_log_line(line).is_some()
 }
 fn private_file(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
