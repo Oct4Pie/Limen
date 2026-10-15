@@ -437,7 +437,7 @@ install -m 0755 "$project_dir/guest/runtime/limen-agent-service" \
 # Native guest crash collector; the host share, not the guest disk, owns cores.
 install -m 0755 "$project_dir/guest/runtime/limen-core-dump" \
     "$stage/usr/local/bin/limen-core-dump"
-for helper in limen-memory-guard limen-memory-notices; do
+for helper in limen-memory-guard limen-memory-notices limen-steam-observer; do
     install -m 0755 "$project_dir/guest/runtime/$helper" "$stage/usr/local/bin/$helper"
 done
 for helper in limen-memory-setup limen-memory-notify; do
@@ -697,6 +697,7 @@ write_runtime_manifest() {
         /usr/local/bin/proton-run \
         /usr/local/bin/limen-proton-steam \
         /usr/local/bin/limen-steam-policy \
+        /usr/local/bin/limen-steam-observer \
         /usr/local/bin/limen-steam-prefix \
         /opt/limen/steam-compat/proton \
         /opt/limen/steam-compat/toolmanifest.vdf \
@@ -1135,6 +1136,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/proton-run" \
         "$project_dir/guest/runtime/limen-proton-steam" \
         "$project_dir/guest/runtime/limen-steam-policy" \
+        "$project_dir/guest/runtime/limen-steam-observer" \
         "$project_dir/guest/runtime/limen-steam-prefix" \
         "$project_dir/guest/runtime/steam-compat/proton" \
         "$project_dir/guest/runtime/steam-compat/toolmanifest.vdf" \

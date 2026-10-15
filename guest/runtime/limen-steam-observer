@@ -1,0 +1,89 @@
+#!/usr/bin/python3 -I
+"""Observe Steam launches without changing Valve's tool list or exit status."""
+import os
+from pathlib import Path
+import selectors
+import subprocess
+import sys
+import time
+import re
+
+MESSAGE = ("This Proton version needs the x86-64 runtime, which Limen doesn't include. "
+           "In Steam > Properties > Compatibility, use Limen Proton 11 or a Proton entry marked (ARM64).")
+
+
+def needs_rootfs(command, rootfs=Path('/usr/share/guestos/fex-mesa')):
+    # Match the actual Valve tool, not a title mentioning FEX or Proton.
+    provider = re.search(r'STEAM_COMPAT_GRAPHICS_PROVIDER=(?:\x27([^\x27]*)\x27|"([^"]*)"|(\S+))', command)
+    if provider and Path(next(value for value in provider.groups() if value is not None)).parent.is_dir():
+        return False
+    command = command.replace("'", '').replace('"', '')
+    return ('/FEX-Emu/fex-compat-tool' in command or '/FEX/fex-compat-tool' in command) and not rootfs.exists()
+
+
+def active_tools(proc=Path('/proc')):
+    """Read only executable names; never collect launch arguments/environments."""
+    for entry in proc.iterdir():
+        if entry.name.isdecimal():
+            try:
+                yield str((entry / 'exe').readlink())
+            except OSError:
+                pass
+
+
+def observe(command, notice=None, proc=Path('/proc'), rootfs=Path('/usr/share/guestos/fex-mesa')):
+    notice = notice or (lambda: subprocess.Popen(
+        ['/usr/local/bin/limen-quick-settings', '--info', 'Choose an ARM64 Proton version', MESSAGE],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    selector = selectors.DefaultSelector()
+    selector.register(child.stdout, selectors.EVENT_READ)
+    pending = b''
+    last_notice = -30.0
+    exited_at = None
+    def check(text):
+        nonlocal last_notice
+        now = time.monotonic()
+        if needs_rootfs(text, rootfs) and now - last_notice >= 30:
+            print('LIMEN_STEAM_TOOL_UNAVAILABLE:x86-64-rootfs-missing', flush=True)
+            try:
+                notice()
+            except OSError as error:
+                print(f'LIMEN_STEAM_NOTICE_FAILED:{error}', file=sys.stderr, flush=True)
+            last_notice = now
+    try:
+        while selector.get_map() or child.poll() is None:
+            if child.poll() is not None:
+                exited_at = exited_at or time.monotonic()
+                if time.monotonic() - exited_at > 1:
+                    break  # A surviving helper mustn't hold Steam's exit open.
+            for key, _ in selector.select(0.1):
+                data = os.read(key.fd, 16384)
+                if not data:
+                    selector.unregister(key.fileobj)
+                    continue
+                # Forward bounded chunks, even when Steam emits no newline.
+                sys.stdout.buffer.write(data)
+                sys.stdout.buffer.flush()
+                lines = (pending + data).split(b'\n')
+                pending = lines.pop()[-32768:]
+                for line in lines:
+                    text = line.decode(errors='replace')
+                    # Steam also prints tool registration at startup. That
+                    # isn't a game launch and must never produce a notice.
+                    if 'adding PID' in text:
+                        check(text)
+            for tool in active_tools(proc):
+                check(tool)
+        status = child.wait()
+        return status if status >= 0 else 128 - status
+    finally:
+        selector.close()
+        child.stdout.close()
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=5)
+
+
+if __name__ == '__main__':
+    raise SystemExit(observe(sys.argv[1:]))

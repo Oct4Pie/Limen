@@ -223,7 +223,7 @@ while :; do
         *ELF*64-bit*AArch64*|*ELF*64-bit*ARM*aarch64*) ;;
         *) echo "LIMEN_STEAM_NATIVE_CLIENT_REJECTED:updated client is not ARM64" >&2; exit 1 ;;
     esac
-    if "$native_steam" "$@"; then
+    if python3 -I /usr/local/bin/limen-steam-observer "$native_steam" "$@"; then
         exit 0
     else
         launch_status=$?

@@ -301,6 +301,7 @@ def main() -> None:
         dialog = Gtk.MessageDialog(message_type=kind, buttons=Gtk.ButtonsType.CLOSE,
                                    text=sys.argv[2])
         dialog.format_secondary_text(sys.argv[3])
+        dialog.set_focus_on_map(False)
         dialog.run()
         dialog.destroy()
         return
