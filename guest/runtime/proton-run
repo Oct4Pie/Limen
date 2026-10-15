@@ -139,7 +139,9 @@ fi
 # A crashing game otherwise starts winedbg. Under FEX its crash handler can
 # crash too and leave the game's dead fullscreen window over the desktop, so
 # let the process exit; the launcher still reports its failure and log.
-export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winedbg.exe=d"
+diagnostic_env=$(python3 -I "$launcher_dir/limen-game-diagnostics" environment)
+eval "$diagnostic_env"
+test -z "${PROTON_LOG_DIR:-}" || mkdir -p "$PROTON_LOG_DIR"
 # Heaven.exe does not match Mesa's lowercase, case-sensitive drirc entry.
 # Select the existing upstream application profile, rather than relaxing GLSL
 # validation for every game. Preserve an explicit diagnostic/user override.
@@ -182,7 +184,8 @@ if test -n "$steam_verb"; then
     # graphics DLLs after that update, before starting Wine.
     exec python3 "$launcher_dir/limen-proton-steam" "$steam_verb" "$program" "$@"
 fi
-python3 "$proton/proton" prepareprefix
+python3 -I "$launcher_dir/limen-game-diagnostics" proton "$proton/proton" prepareprefix
+python3 -I "$launcher_dir/limen-game-diagnostics" prefix "$proton/files/bin-arm64/wine"
 limen_install_dxmt_prefix
 cd "$(dirname "$program")"
 case "$program" in
@@ -197,14 +200,14 @@ case "$program" in
         export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$XDG_CACHE_HOME/limen/game-recovery-$$}"
         mkdir -p "$PROTON_LOG_DIR"
         exec python3 /usr/local/bin/proton-loader-watch \
-            python3 "$proton/proton" runinprefix "$program" "$@"
+            python3 -I "$launcher_dir/limen-game-diagnostics" proton "$proton/proton" runinprefix "$program" "$@"
         ;;
 esac
 case "$program" in
     *.[Mm][Ss][Ii])
-        exec python3 "$proton/proton" runinprefix msiexec /i "$program" "$@"
+        exec python3 -I "$launcher_dir/limen-game-diagnostics" proton "$proton/proton" runinprefix msiexec /i "$program" "$@"
         ;;
     *)
-        exec python3 "$proton/proton" runinprefix "$program" "$@"
+        exec python3 -I "$launcher_dir/limen-game-diagnostics" proton "$proton/proton" runinprefix "$program" "$@"
         ;;
 esac

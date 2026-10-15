@@ -49,6 +49,7 @@ def setup_steam_dir_drive():pass
                     for module in ('d3d9', 'd3d11'):
                         (directory / (module + '.dll')).write_text(f'{family}-{arch}-{module}')
             adapter = root / 'adapter'
+            shutil.copyfile(ROOT / 'guest/runtime/limen-game-diagnostics', root / 'limen-game-diagnostics')
             adapter.write_text((ROOT / 'guest/runtime/limen-proton-steam').read_text()
                               .replace('/opt/limen/proton/proton', str(valve)))
             for mode in ('b', 'n', 'b'):
@@ -166,6 +167,7 @@ def setup_steam_dir_drive():record('steam-drive')
             profile = root / 'profile'
             profile.write_text('limen_install_dxmt_prefix() { echo install >> "$TRACE"; }\n')
             adapter = root / 'adapter'
+            shutil.copyfile(ROOT / 'guest/runtime/limen-game-diagnostics', root / 'limen-game-diagnostics')
             adapter.write_text((ROOT / 'guest/runtime/limen-proton-steam').read_text()
                               .replace('/opt/limen/proton/proton', str(valve))
                               .replace('/usr/local/lib/limen/graphics-profile-env', str(profile)))

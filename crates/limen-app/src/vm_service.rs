@@ -589,7 +589,7 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
         // append it to WINEDEBUG without removing the normal Wine channels.
         command_line.push_str(" PROTON_LOG=-fex PROTON_LOG_DIR=");
         command_line.push_str(GAME_LOG_DIR);
-        command_line.push_str(" LIMEN_GAME_LOG_DIR=");
+        command_line.push_str(" LIMEN_CRASH_DIAGNOSTICS=1 LIMEN_GAME_LOG_DIR=");
         command_line.push_str(LAUNCHER_LOG_DIR);
     }
     append_api_profiles(&mut command_line, &catalogue, preferences, &host_lane)?;
@@ -1455,9 +1455,15 @@ mod tests {
                 .contains(" PROTON_LOG=-fex PROTON_LOG_DIR=")
         );
         let mut quiet = preferences_with_legacy_desktop();
+        assert!(request.command_line.contains(" LIMEN_CRASH_DIAGNOSTICS=1"));
         quiet.vm.game_logs = limen_core::GameLogs::Minimal;
         let quiet_request = build_direct_boot_request(&quiet, stack, artifacts_for_quiet).unwrap();
         assert!(!quiet_request.command_line.contains("PROTON_LOG"));
+        assert!(
+            !quiet_request
+                .command_line
+                .contains("LIMEN_CRASH_DIAGNOSTICS")
+        );
         let crash_logs = quiet_request
             .shared_folders
             .iter()

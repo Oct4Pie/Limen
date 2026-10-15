@@ -57,7 +57,7 @@ log="$log_dir/$slug.log"
 # every run its own directory and keep the newest 20 per program.
 proton_log=
 if test -n "${PROTON_LOG:-}" && test "${PROTON_LOG}" != 0; then
-    proton_base="${PROTON_LOG_DIR:-$log_dir}"
+    proton_base="${PROTON_LOG_DIR:-/mnt/mac/Shared/LimenLogs/proton}"
     run_dir="$proton_base/$slug/$(date -u '+%Y%m%dT%H%M%SZ')-$$"
     mkdir -p "$run_dir"
     export PROTON_LOG_DIR="$run_dir"

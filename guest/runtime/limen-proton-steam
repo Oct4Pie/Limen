@@ -10,6 +10,9 @@ import os
 import shutil
 import subprocess
 import sys
+import runpy
+
+diagnostics = runpy.run_path(os.path.join(os.path.dirname(__file__), 'limen-game-diagnostics'))
 
 path = "/opt/limen/proton/proton"
 sys.path.insert(0, os.path.dirname(path))  # Valve ships its own filelock module.
@@ -17,6 +20,7 @@ loader = importlib.machinery.SourceFileLoader("limen_valve_proton", path)
 spec = importlib.util.spec_from_loader(loader.name, loader)
 proton = importlib.util.module_from_spec(spec)
 loader.exec_module(proton)
+diagnostics['install_logging'](proton.Session)
 verb = sys.argv[1]
 if verb not in ("run", "waitforexitandrun"):
     raise SystemExit("unsupported routed Steam verb")
@@ -89,14 +93,23 @@ if os.environ.get("LIMEN_COMPOSED_D3D11") == "dxmt" or os.environ.get("LIMEN_GRA
     subprocess.run(["/bin/sh", "-ec",
                     '. "$1"; limen_install_dxmt_prefix', 'limen-dxmt-install', profile], check=True)
     dxmt_overrides = os.environ.get(
-        "LIMEN_COMPOSED_DXMT_OVERRIDES", "d3d11,dxgi=n;nptunix=b;d3d10,d3d10_1,d3d10core=") + ";winedbg.exe=d"
+        "LIMEN_COMPOSED_DXMT_OVERRIDES", "d3d11,dxgi=n;nptunix=b;d3d10,d3d10_1,d3d10core=")
     proton.g_session.env["WINEDLLOVERRIDES"] = ";".join(preserved + [dxmt_overrides])
+proton.g_session.env.update(diagnostics['environment'](proton.g_session.env))
+if os.environ.get('LIMEN_CRASH_DIAGNOSTICS') == '1':
+    diagnostics['configure_prefix'](proton.g_proton.wine_bin, proton.g_session.env,
+                                    proton.g_session.log_file)
 if verb == "waitforexitandrun":
     proton.g_session.run_proc([proton.g_proton.wineserver_bin, "-w"])
 else:
     proton.setup_game_dir_drive()
     proton.setup_steam_dir_drive()
-status = proton.g_session.run()
+watch = diagnostics['CrashWatch'](proton.g_session.env) if os.environ.get('LIMEN_CRASH_DIAGNOSTICS') == '1' else None
+try:
+    status = proton.g_session.run()
+finally:
+    if watch:
+        watch.close()
 print(f"LIMEN_STEAM_GAME_EXIT:appid={os.environ.get('SteamAppId', 'unknown')}:status={status}", flush=True)
 helpers = os.environ.get('LIMEN_STEAM_TOOL_ROOT', '/usr/local/bin')
 if os.path.isfile(os.path.join(helpers, 'limen-deps')):

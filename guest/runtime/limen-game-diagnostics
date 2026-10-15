@@ -1,0 +1,260 @@
+#!/usr/bin/python3 -I
+"""Shared Proton log and non-interactive Windows crash policy.
+
+No game file-size limit is imposed. A boot-owned tmpfs bounds minidump writes;
+only debugger processes get RLIMIT_FSIZE and a deadline.
+"""
+import fcntl
+import os
+from pathlib import Path
+import resource
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import atexit
+
+SHARE = Path('/mnt/mac/Shared/LimenLogs')
+LOG_BYTES = 16 * 1024 * 1024
+DUMP_BYTES = 64 * 1024 * 1024
+RECORDS = 4
+
+
+def environment(env, share=SHARE):
+    diagnostic = env.get('LIMEN_CRASH_DIAGNOSTICS', '0') == '1'
+    result = {}
+    if diagnostic:
+        result['PROTON_LOG'] = env.get('PROTON_LOG') or '-fex'
+        if result['PROTON_LOG'] == '0':
+            result['PROTON_LOG'] = '-fex'
+    if diagnostic or env.get('PROTON_LOG', '0') not in ('', '0'):
+        # A caller's explicit directory remains useful for isolated fixtures.
+        # With Minimal logs, an explicit PROTON_LOG still reaches the Mac.
+        result['PROTON_LOG_DIR'] = env.get('PROTON_LOG_DIR') or str(share / 'proton')
+    mode = 'b' if diagnostic else 'd'
+    overrides = []
+    for entry in env.get('WINEDLLOVERRIDES', '').split(';'):
+        names, sep, value = entry.partition('=')
+        names = [name for name in names.split(',') if name.lower() not in ('winedbg', 'winedbg.exe')]
+        if sep and names:
+            overrides.append(','.join(names) + '=' + value)
+    result['WINEDLLOVERRIDES'] = ';'.join(overrides + ['winedbg.exe=' + mode])
+    return result
+
+
+class CappedLog:
+    """Drain all child output through a pipe; retain at most limit bytes."""
+    def __init__(self, path, limit=LOG_BYTES):
+        self.path = Path(path)
+        if self.path.is_relative_to(SHARE) and not os.path.ismount(SHARE.parent):
+            raise ValueError('Mac game-log share is unavailable')
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_bytes(b'')
+        self.output = self.path.open('ab')
+        read_fd, write_fd = os.pipe()
+        self.stream = os.fdopen(write_fd, 'w', buffering=1)
+        self.worker = threading.Thread(target=self.drain, args=(read_fd, limit), daemon=True)
+        self.worker.start()
+
+    def drain(self, fd, limit):
+        try:
+            while True:
+                block = os.read(fd, 65536)
+                if not block:
+                    break
+                fcntl.flock(self.output, fcntl.LOCK_EX)
+                remaining = max(0, limit - os.fstat(self.output.fileno()).st_size)
+                marker = f'\nLIMEN_PROTON_LOG_CAPPED:limit_bytes={limit}\n'.encode()
+                if len(block) > remaining and remaining >= len(marker):
+                    self.output.write(block[:remaining - len(marker)] + marker)
+                else:
+                    self.output.write(block[:remaining])
+                self.output.flush()
+                fcntl.flock(self.output, fcntl.LOCK_UN)
+        except OSError as error:
+            print(f'LIMEN_GAME_LOG_FAILED:{error}', file=sys.stderr, flush=True)
+            # Keep draining if the host share fails, so Wine cannot deadlock.
+            try:
+                while os.read(fd, 65536):
+                    pass
+            except OSError:
+                pass
+        finally:
+            os.close(fd)
+            self.output.close()
+
+    def close(self):
+        self.stream.close()
+        self.worker.join(timeout=2)
+
+
+def install_logging(session_type):
+    """Replace Valve's file sink, preserving its setup_logging API/header."""
+    logs = []
+    def close_logs():
+        for log in logs:
+            if not log.stream.closed:
+                log.close()
+    atexit.register(close_logs)
+    def setup(session, *, append_forever):
+        appid = os.environ.get('SteamGameId', os.environ.get('SteamAppId', '480'))
+        if not appid.isdecimal():
+            raise ValueError('invalid Proton log app id')
+        name = 'steam-proton.log' if append_forever else f'steam-{appid}.log'
+        folder = session.env.get('PROTON_LOG_DIR') or str(SHARE / 'proton')
+        log = CappedLog(Path(folder) / name)
+        logs.append(log)
+        session.log_file = log.stream
+        return True
+    session_type.setup_logging = setup
+    return logs
+
+
+def configure_prefix(wine, env, output=None, scratch=Path('/run/limen/windows-crashes')):
+    if env.get('LIMEN_CRASH_DIAGNOSTICS', '0') != '1':
+        return
+    # The boot-owned 64 MiB tmpfs makes the dump bound independent of a
+    # process-polling race and never limits saves or other game file writes.
+    capacity = os.statvfs(scratch)
+    if not os.path.ismount(scratch) or capacity.f_blocks * capacity.f_frsize > DUMP_BYTES:
+        raise ValueError('bounded Windows crash tmpfs is unavailable')
+    prefix = Path(env['STEAM_COMPAT_DATA_PATH'])
+    previous = prefix / 'limen-crash-workdir'
+    if previous.is_file():
+        old = Path(previous.read_text())
+        if old.parent == scratch and old.name.startswith('crash-') and not old.is_symlink():
+            shutil.rmtree(old, ignore_errors=True)
+    record = Path(tempfile.mkdtemp(prefix='crash-', dir=scratch))
+    previous.write_text(str(record))
+    commands = record / 'commands.txt'
+    dump = 'Z:' + str(record / 'game.mdmp').replace('/', '\\')
+    commands.write_text('info reg\nbt\ndisas\ninfo share\ninfo threads\n'
+                        f'minidump "{dump}"\nkill\nquit\n')
+    # AeDebug must launch a real Wine process: a Unix script has no Wine
+    # process handle and cannot inherit the exception event.
+    debugger = 'winedbg --file "Z:' + str(commands).replace('/', '\\') + '" %ld %ld'
+    keys = [
+        ('HKCU\\Software\\Wine\\WineDbg', 'ShowCrashDialog', 'REG_DWORD', '0'),
+        ('HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AeDebug', 'Auto', 'REG_DWORD', '1'),
+        ('HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AeDebug', 'Debugger', 'REG_SZ', debugger),
+    ]
+    for arch in ('32', '64'):
+        for key, name, kind, value in keys:
+            subprocess.run([wine, 'reg.exe', 'add', key, '/v', name, '/t', kind, '/d', value,
+                            '/f', '/reg:' + arch], env=env, stdin=subprocess.DEVNULL,
+                           stdout=output, stderr=output, timeout=15, check=True)
+
+
+class CrashWatch:
+    """Time-limit only this prefix's debugger; publish its bounded tmpfs dump."""
+    def __init__(self, env, proc=Path('/proc'), root=SHARE / 'windows-crashes'):
+        self.env = dict(env)
+        self.proc, self.root = proc, root
+        self.started = {}
+        self.stop = threading.Event()
+        self.worker = threading.Thread(target=self.watch, daemon=True)
+        self.worker.start()
+
+    def poll(self, now):
+        active = set()
+        prefix = os.fsencode('WINEPREFIX=' + str(Path(self.env['STEAM_COMPAT_DATA_PATH']) / 'pfx'))
+        for process in self.proc.iterdir():
+            if not process.name.isdecimal():
+                continue
+            try:
+                if (process / 'comm').read_text().strip().lower() not in ('winedbg', 'winedbg.exe'):
+                    continue
+                with (process / 'environ').open('rb') as source:
+                    if prefix not in source.read(128 * 1024).split(b'\0'):
+                        continue
+                pid = int(process.name)
+                active.add(pid)
+                self.started.setdefault(pid, now)
+                # Defense in depth; the tmpfs already bounds an early write.
+                resource.prlimit(pid, resource.RLIMIT_FSIZE, (DUMP_BYTES, DUMP_BYTES))
+                if now - self.started[pid] > 30:
+                    print('LIMEN_WINDOWS_CRASH:debugger-timeout:stopping-faulted-prefix', flush=True)
+                    subprocess.run(['/opt/limen/proton/files/bin-arm64/wineserver', '-k'],
+                                   env=dict(self.env, WINEPREFIX=str(Path(self.env['STEAM_COMPAT_DATA_PATH']) / 'pfx')),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=10, check=False)
+            except (OSError, ValueError):
+                continue
+        return active
+
+    def watch(self):
+        try:
+            while not self.stop.wait(0.1):
+                self.poll(time.monotonic())
+        except Exception as error:
+            print(f'LIMEN_WINDOWS_CRASH_FAILED:{error}', file=sys.stderr, flush=True)
+
+    def close(self):
+        self.stop.set()
+        self.worker.join(timeout=2)
+        # Proton may return while its crash debugger is still finishing.
+        deadline = time.monotonic() + 32
+        while self.poll(time.monotonic()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        plan = Path(self.env['STEAM_COMPAT_DATA_PATH']) / 'limen-crash-workdir'
+        if not plan.is_file():
+            return
+        source = Path(plan.read_text())
+        if source.parent != Path('/run/limen/windows-crashes') or source.is_symlink():
+            raise ValueError('invalid Windows crash workdir')
+        dump = source / 'game.mdmp'
+        if not dump.is_file():
+            shutil.rmtree(source, ignore_errors=True)
+            return
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with (self.root / '.collector.lock').open('w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            records = sorted(p for p in self.root.glob('crash-*') if p.is_dir() and not p.is_symlink())
+            for old in records[:max(0, len(records) - RECORDS + 1)]:
+                shutil.rmtree(old)
+            destination = Path(tempfile.mkdtemp(prefix=f'crash-{time.time_ns()}-', dir=self.root))
+            with dump.open('rb') as incoming, (destination / 'game.mdmp').open('xb') as outgoing:
+                # Even malformed files in the guest cannot overrun the share.
+                remaining = DUMP_BYTES
+                while remaining:
+                    block = incoming.read(min(65536, remaining))
+                    if not block:
+                        break
+                    outgoing.write(block)
+                    remaining -= len(block)
+            (destination / 'status.txt').write_text(
+                'bounded dump; inspect debugger output in the Proton log for dump completion\n')
+        shutil.rmtree(source)
+        print(f'LIMEN_WINDOWS_CRASH:saved={destination.name}', flush=True)
+
+
+def main():
+    if sys.argv[1] == 'environment':
+        for key, value in environment(os.environ).items():
+            print('export ' + key + '=' + shlex.quote(value))
+    elif sys.argv[1] == 'prefix':
+        configure_prefix(sys.argv[2], dict(os.environ))
+    elif sys.argv[1] == 'proton':
+        path = sys.argv[2]
+        # Load Valve's class definitions without invoking its main entry point.
+        sys.path.insert(0, str(Path(path).parent))
+        sys.argv = [path, *sys.argv[3:]]
+        source = Path(path).read_text()
+        marker = 'if __name__ == "__main__":'
+        if source.count(marker) != 1:
+            raise ValueError('unsupported Proton launcher entry point')
+        source = source.replace(marker, '_limen_install_logging(Session)\n' + marker)
+        watch = CrashWatch(os.environ) if os.environ.get('LIMEN_CRASH_DIAGNOSTICS') == '1' and sys.argv[1] in ('run', 'waitforexitandrun', 'runinprefix') else None
+        try:
+            exec(compile(source, path, 'exec'), dict(__name__='__main__', __file__=path,
+                                                   _limen_install_logging=install_logging))
+        finally:
+            if watch:
+                watch.close()
+
+
+if __name__ == '__main__':
+    main()
