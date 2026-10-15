@@ -55,6 +55,14 @@ fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start(
         b"prefix survives"
     );
     assert_eq!(cat(&tools, &refreshed, "/opt/limen/proton/proton"), b"new");
+    for path in [
+        "/usr/bin/pipewire",
+        "/usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_pipewire.so",
+        "/usr/share/pipewire/pipewire.conf",
+        "/etc/pipewire/pipewire.conf.d/90-limen.conf",
+    ] {
+        assert_eq!(cat(&tools, &refreshed, path), b"new audio payload");
+    }
     let record = fs::read(disks.default_machine_record_path()).unwrap();
     refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
     assert_eq!(
@@ -165,6 +173,16 @@ fn fixture() -> (TempDir, DiskStore, PathBuf, MigrationTools) {
         if id == "new" {
             fs::create_dir_all(tree.join("usr/local/bin")).unwrap();
             fs::write(tree.join("usr/local/bin/limen-test"), "new utility").unwrap();
+            for path in [
+                "usr/bin/pipewire",
+                "usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_pipewire.so",
+                "usr/share/pipewire/pipewire.conf",
+                "etc/pipewire/pipewire.conf.d/90-limen.conf",
+            ] {
+                let file = tree.join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "new audio payload").unwrap();
+            }
         }
         fs::write(tree.join("home/limen/save"), "personal save").unwrap();
         fs::write(

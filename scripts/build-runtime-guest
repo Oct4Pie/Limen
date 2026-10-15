@@ -726,6 +726,11 @@ write_runtime_manifest() {
         /usr/share/backgrounds/limen/limen-wallpaper.png \
         /etc/xdg/tint2/limen.tint2rc \
         /etc/asound.conf \
+        /etc/pipewire/pipewire.conf.d/90-limen.conf \
+        /etc/wireplumber/wireplumber.conf.d/90-limen.conf \
+        /usr/local/lib/limen/audio-session \
+        /usr/local/bin/limen-audio-session \
+        /usr/local/bin/limen-volume \
         /etc/xdg/openbox/limen-menu.xml \
         /etc/skel/.config/picom/picom.conf \
         /etc/skel/.config/pcmanfm/limen/desktop-items-0.conf \
