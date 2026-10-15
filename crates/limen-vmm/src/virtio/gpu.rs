@@ -63,6 +63,10 @@ const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 const CMD_RESOURCE_DETACH_BACKING: u32 = 0x0107;
 const CMD_GET_CAPSET_INFO: u32 = 0x0108;
 const CMD_GET_CAPSET: u32 = 0x0109;
+const CMD_GET_EDID: u32 = 0x010a;
+const FEATURE_EDID: u64 = 1 << 1;
+#[path = "gpu_edid.rs"]
+mod edid;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const CMD_RESOURCE_CREATE_BLOB: u32 = 0x010c;
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -102,6 +106,7 @@ const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 const RESP_OK_CAPSET_INFO: u32 = 0x1102;
 const RESP_OK_CAPSET: u32 = 0x1103;
+const RESP_OK_EDID: u32 = 0x1104;
 #[cfg(all(target_os = "macos", feature = "venus"))]
 const RESP_OK_MAP_INFO: u32 = 0x1106;
 const RESP_ERR_UNSPEC: u32 = 0x1200;
@@ -518,6 +523,7 @@ pub(crate) struct GpuDevice {
     /// display contract, distinct from the `AppKit` point scale in the frame sink.
     display_width: u32,
     display_height: u32,
+    display_refresh_hz: u16,
     frame_sink: Box<dyn FrameSink>,
     graphics_failed: bool,
     queue_service_pending: [bool; 2],
@@ -782,7 +788,11 @@ impl GpuDevice {
 
     pub(crate) fn new_with_frame_sink(frame_sink: Box<dyn FrameSink>) -> Self {
         Self {
-            transport: MmioTransport::new(DEVICE_ID, 0, &[CONTROL_QUEUE_SIZE, CURSOR_QUEUE_SIZE]),
+            transport: MmioTransport::new(
+                DEVICE_ID,
+                FEATURE_EDID,
+                &[CONTROL_QUEUE_SIZE, CURSOR_QUEUE_SIZE],
+            ),
             resources: BTreeMap::new(),
             scanout: None,
             cursor: CursorState::default(),
@@ -795,6 +805,7 @@ impl GpuDevice {
             last_renderer_probe: None,
             display_width: DISPLAY_WIDTH,
             display_height: DISPLAY_HEIGHT,
+            display_refresh_hz: 60,
             frame_sink,
             graphics_failed: false,
             queue_service_pending: [false; 2],
@@ -865,7 +876,7 @@ impl GpuDevice {
         let mut device = Self::new_with_frame_sink(frame_sink);
         device.transport = MmioTransport::new(
             DEVICE_ID,
-            FEATURE_VIRGL | FEATURE_RESOURCE_BLOB | FEATURE_CONTEXT_INIT,
+            FEATURE_EDID | FEATURE_VIRGL | FEATURE_RESOURCE_BLOB | FEATURE_CONTEXT_INIT,
             &[CONTROL_QUEUE_SIZE, CURSOR_QUEUE_SIZE],
         )
         .with_shared_memory_region(SharedMemoryRegion {
@@ -915,6 +926,14 @@ impl GpuDevice {
     pub(crate) fn set_initial_display_mode(&mut self, width: u32, height: u32) {
         self.display_width = width;
         self.display_height = height;
+    }
+
+    pub(crate) fn set_display_refresh_hz(&mut self, hz: u16) {
+        self.display_refresh_hz = hz;
+        eprintln!(
+            "LIMEN_DISPLAY_REQUEST:guest={}x{}@{hz},presenter_target_hz={hz}",
+            self.display_width, self.display_height
+        );
     }
 
     fn set_runtime_display_mode(&mut self, width: u32, height: u32) -> Result<()> {
@@ -1688,6 +1707,22 @@ impl GpuDevice {
         let response = match response_type {
             CommandResponse::Header(kind) => response_header(kind, Some(header)),
             CommandResponse::DisplayInfo => self.display_info_response(header),
+            CommandResponse::Edid => {
+                let edid = edid::build(
+                    self.display_width,
+                    self.display_height,
+                    self.display_refresh_hz,
+                );
+                let mut response = response_header(RESP_OK_EDID, Some(header));
+                response.resize(HEADER_BYTES + 8 + 1024, 0);
+                response[HEADER_BYTES..HEADER_BYTES + 4].copy_from_slice(
+                    &u32::try_from(edid.len())
+                        .expect("bounded EDID")
+                        .to_le_bytes(),
+                );
+                response[HEADER_BYTES + 8..HEADER_BYTES + 8 + edid.len()].copy_from_slice(&edid);
+                response
+            }
             CommandResponse::CapsetInfo {
                 capset_id,
                 version,
@@ -1743,6 +1778,15 @@ impl GpuDevice {
         let kind = match command {
             CMD_GET_DISPLAY_INFO if request.len() >= HEADER_BYTES => {
                 return CommandResponse::DisplayInfo;
+            }
+            CMD_GET_EDID => {
+                return match get_u32(request, HEADER_BYTES) {
+                    Some(0) if request.len() >= HEADER_BYTES + 8 => CommandResponse::Edid,
+                    Some(_) if request.len() >= HEADER_BYTES + 8 => {
+                        CommandResponse::Header(RESP_ERR_INVALID_SCANOUT_ID)
+                    }
+                    _ => CommandResponse::Header(RESP_ERR_INVALID_PARAMETER),
+                };
             }
             CMD_RESOURCE_CREATE_2D => self.create_resource(request),
             CMD_RESOURCE_UNREF => self.unref_resource(memory, request),
@@ -3952,6 +3996,7 @@ impl From<Rectangle> for PresentationRectangle {
 enum CommandResponse {
     Header(u32),
     DisplayInfo,
+    Edid,
     CapsetInfo {
         capset_id: u32,
         version: u32,
@@ -3966,7 +4011,7 @@ impl CommandResponse {
     fn is_success(&self) -> bool {
         match self {
             Self::Header(kind) => *kind == RESP_OK_NODATA,
-            Self::DisplayInfo | Self::CapsetInfo { .. } | Self::Capset(_) => true,
+            Self::DisplayInfo | Self::Edid | Self::CapsetInfo { .. } | Self::Capset(_) => true,
             #[cfg(all(target_os = "macos", feature = "venus"))]
             Self::MapInfo(_) => true,
         }
@@ -5146,6 +5191,39 @@ mod tests {
     }
 
     #[test]
+    fn edid_wire_response_rejects_bad_scanouts_and_tracks_resize() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let mut query = request(CMD_GET_EDID, 32);
+        query[4..8].copy_from_slice(&FLAG_FENCE.to_le_bytes());
+        query[8..16].copy_from_slice(&42u64.to_le_bytes());
+        for (w, h) in [(1280, 720), (3024, 1700)] {
+            gpu.set_runtime_display_mode(w, h).unwrap();
+            gpu.set_display_refresh_hz(120);
+            let response = gpu.command(CONTROL_QUEUE, &mut memory, &query).response;
+            assert_eq!(get_u32(&response, 0), Some(RESP_OK_EDID));
+            assert_eq!(get_u64(&response, 8), Some(42));
+            assert_eq!(response.len(), 1056);
+            let length = get_u32(&response, 24).unwrap() as usize;
+            assert_eq!(&response[32..32 + length], &edid::build(w, h, 120));
+            assert!(response[32 + length..].iter().all(|byte| *byte == 0));
+        }
+        put_u32(&mut query, 24, 1);
+        assert_eq!(
+            get_u32(&gpu.command(CONTROL_QUEUE, &mut memory, &query).response, 0),
+            Some(RESP_ERR_INVALID_SCANOUT_ID)
+        );
+        assert_eq!(
+            get_u32(
+                &gpu.command(CONTROL_QUEUE, &mut memory, &query[..28])
+                    .response,
+                0
+            ),
+            Some(RESP_ERR_INVALID_PARAMETER)
+        );
+    }
+
+    #[test]
     fn exposes_one_scanout_and_no_accelerated_capsets() {
         let gpu = GpuDevice::new();
         assert_eq!(gpu.read(0x108, 4).unwrap(), 1);
@@ -5359,7 +5437,7 @@ mod tests {
         fn header(self) -> u32 {
             match self {
                 Self::Header(header) => header,
-                Self::DisplayInfo | Self::CapsetInfo { .. } | Self::Capset(_) => {
+                Self::DisplayInfo | Self::Edid | Self::CapsetInfo { .. } | Self::Capset(_) => {
                     panic!("expected header response")
                 }
                 #[cfg(all(target_os = "macos", feature = "venus"))]
