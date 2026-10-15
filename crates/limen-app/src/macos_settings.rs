@@ -1191,7 +1191,7 @@ define_class!(
                     self.ivars().controller.borrow().capabilities(),
                 )?;
                 let delivery = limen_app::title_routes::publish_selected(&self.ivars().application_support, &self.ivars().disks.default_disk_path(), &title_id)?;
-                Ok(format!("Saved {} for {title_id}. {}", stack.label, if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this choice." } else { "Later Steam launches use this choice; open games keep their route." }))
+                Ok(format!("Saved {} for {title_id}. {}", stack.label, if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this choice." } else { "Later launches through Limen Proton use this choice; open games keep their route." }))
             })();
             match result {
                 Ok(message) => {
@@ -1249,7 +1249,7 @@ define_class!(
                 let title_id = self.selected_library_title_id(report)?;
                 self.library_model()?.revert_title_graphics_stack(&title_id)?;
                 let delivery = self.publish_title_routes()?;
-                Ok(format!("Returned {title_id} to the app graphics default. {}", if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this reset." } else { "Later Steam launches use the global routes." }))
+                Ok(format!("Returned {title_id} to the app graphics default. {}", if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this reset." } else { "Later launches through Limen Proton use the global routes." }))
             })();
             match result {
                 Ok(message) => {
@@ -3010,7 +3010,7 @@ impl AppDelegate {
             Self::add_label(
                 &content,
                 mtm,
-                "Installed titles and their next-session stack",
+                "Installed titles and their next-launch stack",
                 250.0,
             );
             let titles = Self::add_multiline_label(&content, mtm, "", 188.0, 54.0);
@@ -3023,6 +3023,9 @@ impl AppDelegate {
                 114.0,
                 sel!(selectLibraryGraphicsStack:),
             );
+            stack_picker.setToolTip(Some(&NSString::from_str(
+                "Routes require Limen Proton 11 in Steam. Restart Steam after changing its compatibility tool. Launch options that replace %command% can bypass Limen routing.",
+            )));
             Self::add_button(
                 self,
                 &content,
