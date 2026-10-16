@@ -349,7 +349,13 @@ mod tests {
                 file.write_all(&(block * SECTOR).to_le_bytes()).unwrap();
                 file.write_all(&[0x41; SECTOR_SIZE]).unwrap();
             }
-            seal_blocks(&writes, &undo, &disk, &SetupControl::default()).unwrap();
+            file.write_all(&SECTOR.to_le_bytes()).unwrap();
+            file.write_all(&[0x73; SECTOR_SIZE]).unwrap();
+            assert_eq!(
+                seal_blocks(&writes, &undo, &disk, &SetupControl::default()).unwrap(),
+                3 * SECTOR
+            );
+            assert_eq!(fs::metadata(&writes).unwrap().len(), HEADER + 3 * RECORD);
             assert_eq!(fs::read(&disk).unwrap(), original);
             assert!(
                 replay_blocks(&writes, &disk, &SetupControl::fail_at_checkpoint(fail_at)).is_err()
@@ -391,6 +397,11 @@ mod tests {
         file.write_all(&0_u64.to_le_bytes()).unwrap();
         file.write_all(&[0; SECTOR_SIZE]).unwrap();
         assert!(validate_block_pair(&undo, &writes, original.len() as u64).is_err());
+        file.write_all(&0_u64.to_le_bytes()).unwrap();
+        file.write_all(&[0; SECTOR_SIZE]).unwrap();
+        assert!(replay_blocks(&writes, &disk, &SetupControl::default()).is_err());
+        file.set_len(HEADER + RECORD - 1).unwrap();
+        assert!(replay_blocks(&writes, &disk, &SetupControl::default()).is_err());
         assert_eq!(fs::read(&disk).unwrap(), original);
     }
 

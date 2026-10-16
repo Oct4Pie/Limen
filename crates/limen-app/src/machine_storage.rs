@@ -527,6 +527,34 @@ mod tests {
         assert_eq!(fs::read_to_string(&destination).unwrap(), "4\n");
     }
 
+    #[test]
+    fn metadata_plan_above_four_gib_uses_its_own_hard_limit() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let disk = root.path().join("runtime.ext4");
+        fs::File::create(&disk)
+            .unwrap()
+            .set_len(512 * 1024 * 1024 * 1024)
+            .unwrap();
+        let tool = root.path().join("fixture-e2image");
+        // Test resource-limit plumbing with a sparse output, not a 5 GiB
+        // allocation. Real format/content checks are covered by ext4 fixtures.
+        fs::write(&tool, "#!/bin/bash\nif [[ $2 == -n ]]; then echo 'Limen metadata end: 5368709120'; else printf x | /bin/dd of=\"$3\" bs=1 seek=5368709119 count=1 2>/dev/null; fi\n").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let destination = root.path().join("metadata.qcow2");
+        let lease = DiskSession::acquire(&disk, DiskAccess::Writable).unwrap();
+        preserve_metadata(
+            &tool,
+            &disk,
+            &destination,
+            lease.prepare_child_inheritance().unwrap(),
+        )
+        .unwrap();
+        let metadata = fs::metadata(destination).unwrap();
+        assert_eq!(metadata.len(), 5 * 1024 * 1024 * 1024);
+        assert!(metadata.blocks() * 512 < 1024 * 1024);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn opted_in_backup_keeps_old_bytes_until_confirmed_clean_stop() {
