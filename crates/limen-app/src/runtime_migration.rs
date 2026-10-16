@@ -179,7 +179,10 @@ pub(crate) fn digest(path: &Path, control: &SetupControl) -> Result<String> {
 fn hash_file(path: &Path, control: &SetupControl, progress: bool) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
-    let mut bytes = vec![0; 1024 * 1024];
+    // Inspection hashes many tiny files. Don't zero a MiB for each inode;
+    // retain the large streaming buffer for archives and complete disk images.
+    let capacity = usize::try_from(file.metadata()?.len().min(1024 * 1024))?.max(1);
+    let mut bytes = vec![0; capacity];
     let mut completed = 0;
     loop {
         control.check_cancelled()?;
@@ -854,6 +857,22 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streamed_hash_covers_empty_small_and_multiple_buffer_files() {
+        let work = tempfile::tempdir().unwrap();
+        let path = work.path().join("payload");
+        for size in [0, 1, 4096, 1024 * 1024 + 17] {
+            let mut bytes = vec![0x41; size];
+            if let Some(last) = bytes.last_mut() {
+                *last = 0x7f;
+            }
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(
+                digest(&path, &SetupControl::default()).unwrap(),
+                format!("{:x}", Sha256::digest(&bytes))
+            );
+        }
+    }
     #[test]
     fn refresh_removes_dropped_inodes_and_case_rename_without_host_collisions() {
         let bin = Path::new("/opt/homebrew/opt/e2fsprogs/sbin");

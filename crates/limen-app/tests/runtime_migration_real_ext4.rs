@@ -15,6 +15,59 @@ use std::{
 use tempfile::{TempDir, tempdir_in};
 
 #[test]
+#[ignore = "requires an approved stopped validation reference and disposable test root; correctness only"]
+fn refreshes_a_128gib_clone_without_touching_the_reference() {
+    use limen_disk_lease::{DiskAccess, DiskReuseState, DiskSession};
+    let source = required("LIMEN_MIGRATION_LARGE_SOURCE")
+        .canonicalize()
+        .unwrap();
+    let approved = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/results/validation-machine")
+        .canonicalize()
+        .unwrap();
+    assert!(source.starts_with(approved));
+    let lease = DiskSession::acquire(&source, DiskAccess::ReadOnly).unwrap();
+    assert_eq!(lease.reuse_state().unwrap(), DiskReuseState::Reusable);
+    let before = fs::metadata(&source).unwrap();
+    assert_eq!(before.len(), 128 * 1024 * 1024 * 1024);
+    let (work, disks, archive, tools) = fixture();
+    let original = disks.default_disk_path();
+    fs::remove_file(&original).unwrap();
+    assert!(
+        Command::new("/bin/cp")
+            .arg("-c")
+            .arg(&source)
+            .arg(&original)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        disks.default_machine_record_path(),
+        b"{\"format_version\":1,\"source_runtime_version\":\"5\"}\n",
+    )
+    .unwrap();
+    let profile = cat(&tools, &original, "/home/limen/.profile");
+    let hash = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+    let control = SetupControl::with_log(&work.path().join("setup-logs")).unwrap();
+    refresh_5(&disks, &archive, &hash, &tools, &control).unwrap();
+    let updated = disks.default_disk_path();
+    assert_ne!(updated, original);
+    assert_eq!(fs::metadata(&updated).unwrap().len(), before.len());
+    assert_eq!(cat(&tools, &updated, "/home/limen/.profile"), profile);
+    assert_eq!(cat(&tools, &updated, "/opt/limen/proton/proton"), b"new");
+    lease.validate_identity().unwrap();
+    let after = fs::metadata(&source).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    fs::copy(
+        control.log_path().unwrap().join("output.log"),
+        required("LIMEN_MIGRATION_TEST_ROOT").join("large-upgrade-phases.log"),
+    )
+    .unwrap();
+}
+
+#[test]
 #[ignore = "requires pinned native ext4 tools and disposable build/results root"]
 #[allow(clippy::too_many_lines)] // One scenario follows warm, rollback and successive rc updates.
 fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start() {
