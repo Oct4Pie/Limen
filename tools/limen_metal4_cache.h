@@ -197,12 +197,15 @@ limen_metal4_compute(id<MTL4Compiler> compiler, MTL4ComputePipelineDescriptor *d
 }
 
 static inline id<MTLRenderPipelineState>
-limen_metal4_render(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *desc, NSError **error)
+limen_metal4_render_linked(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *desc,
+                         MTL4RenderPipelineDynamicLinkingDescriptor *link, NSError **error)
 {
    LimenMetal4Cache *cache = limen_metal4_cache(compiler);
    [cache begin];
    for (id<MTL4Archive> archive in (cache ? cache->archives : nil)) {
-      id<MTLRenderPipelineState> pipeline = [archive newRenderPipelineStateWithDescriptor:desc error:NULL];
+      id<MTLRenderPipelineState> pipeline = link ?
+         [archive newRenderPipelineStateWithDescriptor:desc dynamicLinkingDescriptor:link error:NULL] :
+         [archive newRenderPipelineStateWithDescriptor:desc error:NULL];
       if (pipeline) {
          fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=1:pipeline-compile-required=0\n");
          [cache end:NO];
@@ -210,7 +213,35 @@ limen_metal4_render(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *desc, NSE
       }
    }
    fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache && cache->archives.count > 0);
-   id<MTLRenderPipelineState> pipeline = [compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+   id<MTLRenderPipelineState> pipeline = link ?
+      [compiler newRenderPipelineStateWithDescriptor:desc dynamicLinkingDescriptor:link compilerTaskOptions:nil error:error] :
+      [compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
    [cache end:pipeline != nil];
    return pipeline;
+}
+
+static inline id<MTLRenderPipelineState>
+limen_metal4_render(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *desc, NSError **error)
+{
+   return limen_metal4_render_linked(compiler, desc, nil, error);
+}
+
+static inline id<MTL4BinaryFunction>
+limen_metal4_binary(id<MTL4Compiler> compiler, MTL4BinaryFunctionDescriptor *desc, NSError **error)
+{
+   LimenMetal4Cache *cache = limen_metal4_cache(compiler);
+   [cache begin];
+   for (id<MTL4Archive> archive in (cache ? cache->archives : nil)) {
+      id<MTL4BinaryFunction> function = [archive newBinaryFunctionWithDescriptor:desc error:NULL];
+      if (function) {
+         fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:archive-hit=1:binary-compile-required=0\n");
+         [cache end:NO];
+         return function;
+      }
+   }
+   fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:archive-hit=0:binary-compile-required=1:previously-seen=%d\n",
+           cache && cache->archives.count > 0);
+   id<MTL4BinaryFunction> function = [compiler newBinaryFunctionWithDescriptor:desc compilerTaskOptions:nil error:error];
+   [cache end:function != nil];
+   return function;
 }

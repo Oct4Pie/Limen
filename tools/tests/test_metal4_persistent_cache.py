@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +12,46 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'native Apple Metal 4 control')
 class Metal4CacheTests(unittest.TestCase):
+    def test_binary_interpolation_body_and_linked_pipeline_persist(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'interpolation-air'
+            subprocess.run(['xcrun', 'clang', '-Wall', '-Wextra', '-Werror',
+                            '-mmacosx-version-min=26.0',
+                            str(ROOT / 'tools/tests/kosmickrisp_gpl_interpolation_air.m'),
+                            '-framework', 'Metal', '-framework', 'Foundation',
+                            '-o', str(binary)], check=True)
+            for mode in ((), ('--linear',)):
+                for encoding in ((), ('--metal4',)):
+                    result = subprocess.run([str(binary), *mode, *encoding],
+                        env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True,
+                        text=True, check=True, timeout=60)
+                    self.assertIn('samples=1024 components=4096 max_error=0', result.stdout)
+                    self.assertIn('link_source_requests=0 link_binary_requests=0', result.stdout)
+                cache = Path(temporary) / ('linear' if mode else 'perspective')
+                for phase in ('cold', 'warm'):
+                    result = subprocess.run([str(binary), *mode, '--metal4', '--cache', str(cache)],
+                        env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True,
+                        text=True, check=True, timeout=60)
+                    self.assertIn('samples=1024 components=4096 max_error=0', result.stdout)
+                    for kind in ('binary-function', 'render'):
+                        self.assertIn(f'kind={kind}:archive-hit={int(phase == "warm")}', result.stderr)
+                    if phase == 'warm':
+                        self.assertNotIn('compile-required=1', result.stderr)
+                changed = subprocess.run([str(binary), *mode, '--metal4', '--cache', str(cache),
+                                          '--corrupt-result'],
+                    env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True, text=True, timeout=60)
+                self.assertEqual(changed.returncode, 1)
+                self.assertIn('GPU reference: failed', changed.stderr)
+                self.assertIn('kind=binary-function:archive-hit=0:binary-compile-required=1', changed.stderr)
+                self.assertIn('kind=render:archive-hit=', changed.stderr)
+                mismatch = re.search(r'GPU_REFERENCE_MISMATCH .* error=(\S+)', changed.stderr)
+                self.assertIsNotNone(mismatch)
+                self.assertAlmostEqual(float(mismatch[1]), 0.1, places=5)
+            bad = subprocess.run([str(binary), '--corrupt-result'],
+                env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True, text=True, timeout=60)
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn('GPU reference: failed', bad.stderr)
+
     def test_checkpoint_drains_parallel_creates_and_reloads_before_release(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / 'checkpoint'
