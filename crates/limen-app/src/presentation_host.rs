@@ -2118,6 +2118,31 @@ pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result
     });
     let result = (|| -> Result<()> {
         restored.map_err(anyhow::Error::msg)?;
+        // Every request below must change a running guest, including the
+        // first one. A request delivered during boot only proves startup.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            anyhow::ensure!(child.try_wait()?.is_none(), "VMM exited during startup");
+            anyhow::ensure!(Instant::now() < deadline, "guest didn't start at 60 Hz");
+            let mut ready = false;
+            for report in reports.try_iter() {
+                ready |= report.width == 1280
+                    && report.height == 720
+                    && report.refresh_millihz.abs_diff(60_000) <= 100;
+                host.update_guest_display(Some(&report));
+                if ready {
+                    std::fs::write(
+                        run.join("initial-display-report.json"),
+                        serde_json::to_vec_pretty(&report)?,
+                    )?;
+                }
+            }
+            host.poll()?;
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         for (index, hz) in [30, 120, 60, 120, 30, 60].into_iter().enumerate() {
             anyhow::ensure!(host.request_refresh_rate(hz)?, "rate request wasn't sent");
             let deadline = Instant::now() + Duration::from_secs(30);
