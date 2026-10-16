@@ -165,7 +165,7 @@ class Ext4ToolsBuiltRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(data["app_bundle_resource"], "Contents/Resources/ext4-tools")
         shipping = [entry for entry in data["files"] if entry["classification"] == "shipping"]
-        self.assertEqual([entry["path"] for entry in shipping], ["bin/e2fsck"])
+        self.assertEqual([entry["path"] for entry in shipping], ["bin/e2fsck", "bin/e2image"])
 
     def test_relocated_runtime_checks_disposable_ext4(self):
         with tempfile.TemporaryDirectory() as directory:
