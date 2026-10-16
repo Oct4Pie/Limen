@@ -347,6 +347,8 @@ fn is_control_log_line(line: &str) -> bool {
         || line.starts_with("direct guest backend unavailable:")
         || line.starts_with(limen_core::GRAPHICS_FAILURE_PREFIX)
         || line.starts_with(limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX)
+        || line.contains(limen_core::PIPELINE_EVENT_PREFIX)
+        || line.contains(limen_core::RENDERER_ACTIVITY_PREFIX)
 }
 
 #[cfg(test)]

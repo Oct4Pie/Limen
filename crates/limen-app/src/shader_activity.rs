@@ -1,0 +1,296 @@
+//! Per-context compilation notices, independent of VM lifecycle and repaint FPS.
+use limen_core::{PipelineEvent, RendererActivity, RendererActivityKind};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+const NOTICE_DELAY: Duration = Duration::from_secs(2);
+const NO_PROGRESS: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Default)]
+struct ContextActivity {
+    name: String,
+    worker: u32,
+    active: BTreeMap<u64, (Instant, u32)>,
+    waiting: BTreeMap<(u8, u64), Instant>,
+    completed: u64,
+    host_ns: u64,
+    last_progress: Option<Instant>,
+    last_frame: Option<Instant>,
+    burst_started: Option<Instant>,
+    last_compile_activity: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ShaderActivity {
+    contexts: BTreeMap<u32, ContextActivity>,
+}
+
+impl ShaderActivity {
+    pub(crate) fn pipeline(&mut self, event: PipelineEvent, now: Instant) {
+        let state = self.contexts.entry(event.context).or_default();
+        if state.worker != event.worker {
+            if !event.begin {
+                return;
+            }
+            state.active.clear();
+            state.completed = 0;
+            state.host_ns = 0;
+            state.worker = event.worker;
+            state.last_progress = Some(now);
+            state.burst_started = None;
+            state.last_compile_activity = None;
+        }
+        if event.begin {
+            if state.active.is_empty()
+                && state
+                    .last_compile_activity
+                    .is_none_or(|last| now.saturating_duration_since(last) >= NOTICE_DELAY)
+            {
+                state.burst_started = Some(now);
+            }
+            state.last_compile_activity = Some(now);
+            state
+                .active
+                .entry(event.operation)
+                .or_insert((now, event.count));
+        } else if let Some((_, count)) = state.active.remove(&event.operation) {
+            state.last_compile_activity = Some(now);
+            state.completed = state.completed.saturating_add(u64::from(count));
+            state.host_ns = state.host_ns.saturating_add(event.host_ns);
+            state.last_progress = Some(now);
+        }
+    }
+
+    pub(crate) fn renderer(&mut self, event: RendererActivity, now: Instant) {
+        if event.kind == RendererActivityKind::Destroyed {
+            self.contexts.remove(&event.context);
+            return;
+        }
+        if event.kind == RendererActivityKind::Created {
+            let name = event.name;
+            let name = name
+                .strip_prefix("limen-lane=")
+                .and_then(|name| name.split_once(':'))
+                .map(|(_, name)| name.to_owned())
+                .unwrap_or(name);
+            self.contexts.insert(
+                event.context,
+                ContextActivity {
+                    name,
+                    ..ContextActivity::default()
+                },
+            );
+            return;
+        }
+        let state = self.contexts.entry(event.context).or_default();
+        match event.kind {
+            RendererActivityKind::Waiting => {
+                state
+                    .waiting
+                    .entry((event.ring, event.fence))
+                    .or_insert(now);
+            }
+            RendererActivityKind::Resumed => {
+                state.waiting.remove(&(event.ring, event.fence));
+                state.last_progress = Some(now);
+            }
+            RendererActivityKind::Frame => {
+                state.last_frame = Some(now);
+                state.last_progress = Some(now);
+            }
+            RendererActivityKind::Created | RendererActivityKind::Destroyed => unreachable!(),
+        }
+    }
+
+    pub(crate) fn lost(&mut self, context: u32) {
+        self.contexts.remove(&context);
+    }
+
+    /// Only new buffers from the same named application count, never desktop
+    /// damage or switching focus to an unrelated window.
+    pub(crate) fn app_frame(&mut self, app_name: &str, now: Instant) {
+        for state in self.contexts.values_mut() {
+            let name = state
+                .name
+                .split_once(':')
+                .map_or(state.name.as_str(), |(_, name)| name);
+            if !name.is_empty() && name.eq_ignore_ascii_case(app_name) {
+                state.last_frame = Some(now);
+                state.last_progress = Some(now);
+            }
+        }
+    }
+
+    pub(crate) fn notice(&self, now: Instant) -> Option<String> {
+        let mut waiting_notice = None;
+        for (&context, state) in &self.contexts {
+            let label = if state.name.is_empty() {
+                format!("context {context}")
+            } else {
+                state.name.clone()
+            };
+            let compiling = !state.active.is_empty()
+                || state
+                    .last_compile_activity
+                    .is_some_and(|last| now.saturating_duration_since(last) < NOTICE_DELAY);
+            if let Some(started) = state.burst_started.filter(|_| compiling) {
+                if now.saturating_duration_since(started) < NOTICE_DELAY {
+                    continue;
+                }
+                if state
+                    .last_frame
+                    .is_some_and(|frame| now.saturating_duration_since(frame) < NOTICE_DELAY)
+                {
+                    continue;
+                }
+                let pending: u64 = state
+                    .active
+                    .values()
+                    .map(|(_, count)| u64::from(*count))
+                    .sum();
+                let idle = now.saturating_duration_since(state.last_progress.unwrap_or(started));
+                let stalled = if idle >= NO_PROGRESS {
+                    format!(" · {} s without a completed pipeline", idle.as_secs())
+                } else {
+                    String::new()
+                };
+                return Some(format!(
+                    "Compiling shaders… {} completed, {pending} pending · {label}{stalled}",
+                    state.completed
+                ));
+            }
+            if let Some(started) = state.waiting.values().min() {
+                let idle = now.saturating_duration_since(
+                    state
+                        .last_progress
+                        .map_or(*started, |progress| progress.max(*started)),
+                );
+                if idle >= NO_PROGRESS {
+                    waiting_notice = Some(format!(
+                        "Graphics has no reported progress for {} s · {label}. Waiting for the renderer…",
+                        idle.as_secs()
+                    ));
+                }
+            }
+        }
+        waiting_notice
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn event(context: u32, operation: u64, begin: bool) -> PipelineEvent {
+        PipelineEvent {
+            context,
+            worker: 42,
+            operation,
+            count: 2,
+            begin,
+            host_ns: 123,
+            result: 0,
+        }
+    }
+
+    #[test]
+    fn continuous_short_compiles_show_notice_even_when_no_call_lasts_two_seconds() {
+        let mut activity = ShaderActivity::default();
+        let now = Instant::now();
+        for operation in 1..=4 {
+            let at = now + Duration::from_millis(operation * 750);
+            activity.pipeline(event(21, operation, true), at);
+            activity.pipeline(event(21, operation, false), at + Duration::from_millis(20));
+        }
+        assert!(
+            activity
+                .notice(now + Duration::from_millis(3100))
+                .unwrap()
+                .contains("8 completed")
+        );
+        assert!(activity.notice(now + Duration::from_secs(6)).is_none());
+    }
+
+    #[test]
+    fn parallel_counts_deduplicate_and_clear_after_last_compile() {
+        let mut activity = ShaderActivity::default();
+        let now = Instant::now();
+        activity.pipeline(event(21, 1, true), now);
+        activity.pipeline(event(21, 2, true), now);
+        activity.pipeline(event(21, 2, true), now);
+        assert!(activity.notice(now).is_none());
+        assert!(
+            activity
+                .notice(now + Duration::from_secs(3))
+                .unwrap()
+                .contains("4 pending")
+        );
+        activity.pipeline(event(21, 1, false), now);
+        activity.pipeline(event(21, 1, false), now);
+        assert!(
+            activity
+                .notice(now + Duration::from_secs(3))
+                .unwrap()
+                .contains("2 completed, 2 pending")
+        );
+        activity.pipeline(event(21, 2, false), now);
+        assert_eq!(activity.contexts[&21].host_ns, 246);
+        assert!(activity.notice(now + Duration::from_secs(3)).is_none());
+    }
+
+    #[test]
+    fn a_frame_hides_notice_but_new_stall_is_visible_and_loss_clears_it() {
+        let mut activity = ShaderActivity::default();
+        let now = Instant::now();
+        activity.renderer(
+            RendererActivity {
+                context: 21,
+                kind: RendererActivityKind::Created,
+                name: "Detroit.exe".into(),
+                ring: 0,
+                fence: 0,
+                command: 0,
+            },
+            now,
+        );
+        activity.pipeline(event(21, 1, true), now);
+        activity.app_frame("labwc", now + Duration::from_secs(3));
+        assert!(activity.notice(now + Duration::from_secs(3)).is_some());
+        activity.app_frame("Detroit.exe", now + Duration::from_secs(3));
+        assert!(activity.notice(now + Duration::from_secs(3)).is_none());
+        assert!(
+            activity
+                .notice(now + Duration::from_secs(40))
+                .unwrap()
+                .contains("without a completed pipeline")
+        );
+        activity.lost(21);
+        assert!(activity.notice(now + Duration::from_secs(40)).is_none());
+    }
+
+    #[test]
+    fn no_activity_and_no_frames_is_a_wait_notice_not_a_compile_notice() {
+        let mut activity = ShaderActivity::default();
+        let now = Instant::now();
+        let mut wait = RendererActivity {
+            context: 21,
+            kind: RendererActivityKind::Waiting,
+            name: String::new(),
+            ring: 1,
+            fence: 98,
+            command: 0x207,
+        };
+        activity.renderer(wait.clone(), now);
+        assert!(activity.notice(now + Duration::from_secs(29)).is_none());
+        assert!(
+            activity
+                .notice(now + Duration::from_secs(31))
+                .unwrap()
+                .contains("no reported progress")
+        );
+        wait.kind = RendererActivityKind::Resumed;
+        activity.renderer(wait, now + Duration::from_secs(32));
+        assert!(activity.notice(now + Duration::from_secs(90)).is_none());
+    }
+}

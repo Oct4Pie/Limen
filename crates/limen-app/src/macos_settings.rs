@@ -1777,6 +1777,9 @@ impl AppDelegate {
         match observation {
             VmProcessObservation::Running => {
                 let controller = self.ivars().controller.borrow();
+                if let Some(notice) = controller.shader_activity_notice() {
+                    return Ok(notice);
+                }
                 if matches!(
                     controller.lifecycle(),
                     limen_core::VmLifecycleState::DesktopReady
@@ -3673,12 +3676,13 @@ impl AppDelegate {
                         &failure_notice,
                     )
                 };
+                let compile_notice = self.running_shader_notice(owns_process);
                 let stopped_text = if status.force_stop {
                     status.notice.as_deref()
                 } else if owns_process && views.display_failed.get() {
                     Some("The guest display stopped.\nLimen is closing the session safely.")
                 } else {
-                    status.notice.as_deref()
+                    compile_notice.as_deref().or(status.notice.as_deref())
                 };
                 if let Some(text) = stopped_text {
                     views.stopped_notice.setFont(Some(&NSFont::systemFontOfSize(
@@ -3723,6 +3727,12 @@ impl AppDelegate {
                 .window
                 .setSubtitle(&NSString::from_str(&format!("Limen error: {error:#}"))),
         }
+    }
+
+    fn running_shader_notice(&self, owns_process: bool) -> Option<String> {
+        owns_process
+            .then(|| self.ivars().controller.borrow().shader_activity_notice())
+            .flatten()
     }
 
     fn refresh_recovery(&self) {

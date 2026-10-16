@@ -15,7 +15,13 @@ mod preferences;
 mod profile;
 mod qualification;
 mod selection;
+mod shader_activity;
 mod steam_library;
+
+pub use shader_activity::{
+    PIPELINE_EVENT_PREFIX, PipelineEvent, RENDERER_ACTIVITY_PREFIX, RendererActivity,
+    RendererActivityKind,
+};
 
 pub use app_state::{
     CLEAN_GUEST_POWEROFF_MARKER, FailureStage, GRAPHICS_CONTEXT_FAILURE_PREFIX,

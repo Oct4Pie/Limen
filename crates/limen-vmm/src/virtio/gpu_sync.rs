@@ -61,6 +61,10 @@ impl FenceRetirement {
         true
     }
 
+    pub(super) const fn wait_reported(&self) -> bool {
+        self.wait_reported
+    }
+
     pub(super) const fn policy(&self) -> FenceRetirementPolicy {
         self.policy
     }

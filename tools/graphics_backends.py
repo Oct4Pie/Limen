@@ -191,6 +191,7 @@ def configure_host_vulkan_environment(
 ) -> HostVulkanLane:
     lane = verify_host_vulkan_lane(root, name)
     environment["VIRGL_VULKAN_LIBRARY"] = str((root / lane.library).resolve())
+    environment.setdefault("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1")
 
     # Prevent inherited user/system Vulkan selection from changing the resolved
     # Limen lane.  KosmicKrisp uses exactly one app-local manifest; MoltenVK

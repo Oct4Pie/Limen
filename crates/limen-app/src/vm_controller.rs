@@ -61,6 +61,8 @@ pub struct VmController {
     force_stop_offered: bool,
     clean_guest_poweroff: bool,
     program_renderer_failure: Option<limen_core::GraphicsContextFailure>,
+    shader_activity: crate::shader_activity::ShaderActivity,
+    last_shader_notice: Option<String>,
 }
 
 impl VmController {
@@ -134,6 +136,24 @@ impl VmController {
                 failure.context
             )
         })
+    }
+
+    #[must_use]
+    pub fn shader_activity_notice(&self) -> Option<String> {
+        self.shader_activity.notice(Instant::now())
+    }
+
+    fn update_shader_notice_at(&mut self, now: Instant) {
+        let notice = self.shader_activity.notice(now);
+        if notice != self.last_shader_notice {
+            self.record_session_diagnostic(
+                notice
+                    .as_deref()
+                    .unwrap_or("Shader compilation notice cleared."),
+            );
+            self.last_shader_notice = notice;
+            self.bump_revision();
+        }
     }
 
     /// Create a controller with no guest process or mutable-disk operation.
@@ -711,6 +731,8 @@ impl VmController {
         let mut process = VmmProcess::new(child, disk_session);
         self.clean_guest_poweroff = false;
         self.program_renderer_failure = None;
+        self.shader_activity = crate::shader_activity::ShaderActivity::default();
+        self.last_shader_notice = None;
         let output_error = process.start_output_capture(self.session_log.clone()).err();
         self.process = Some(process);
         self.capabilities = None;
@@ -733,6 +755,7 @@ impl VmController {
     /// Returns an error if process observation itself fails.
     pub fn poll(&mut self) -> Result<VmProcessObservation> {
         self.drain_logs()?;
+        self.update_shader_notice_at(Instant::now());
         self.update_stop_timeout_at(Instant::now());
         let Some(process) = self.process.as_mut() else {
             bail!("Limen has no VMM child to observe");
@@ -981,7 +1004,24 @@ impl VmController {
             self.clean_guest_poweroff = true;
         }
         if let Some(failure) = limen_core::GraphicsContextFailure::from_log_line(&line.line) {
+            self.shader_activity.lost(failure.context);
             self.program_renderer_failure = Some(failure);
+            return true;
+        }
+        if let Some(event) = limen_core::PipelineEvent::from_log_line(&line.line) {
+            self.shader_activity.pipeline(event, Instant::now());
+            return true;
+        }
+        if let Some(event) = limen_core::RendererActivity::from_log_line(&line.line) {
+            if event.kind == limen_core::RendererActivityKind::Created
+                && self
+                    .program_renderer_failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.context == event.context)
+            {
+                self.program_renderer_failure = None;
+            }
+            self.shader_activity.renderer(event, Instant::now());
             return true;
         }
         false
@@ -1035,7 +1075,7 @@ impl VmController {
                 && let Ok(report) =
                     serde_json::from_str::<Option<limen_core::GuestDisplayReport>>(source)
             {
-                self.display_report = report.filter(limen_core::GuestDisplayReport::is_valid);
+                self.observe_display_progress(report);
             }
             if let Some(report) = line
                 .line
@@ -1085,6 +1125,23 @@ impl VmController {
             }
         }
         Ok(())
+    }
+
+    fn observe_display_progress(&mut self, report: Option<limen_core::GuestDisplayReport>) {
+        let report = report.filter(limen_core::GuestDisplayReport::is_valid);
+        if let Some(new) = &report
+            && self.display_report.as_ref().is_some_and(|old| {
+                old.compositor_pid == new.compositor_pid
+                    && old.focus_generation == new.focus_generation
+                    && old.app_name == new.app_name
+                    && new.sample_ms > old.sample_ms
+                    && new.buffer_commits > old.buffer_commits
+            })
+        {
+            self.shader_activity
+                .app_frame(&new.app_name, Instant::now());
+        }
+        self.display_report = report;
     }
 
     fn failure_diagnostic_tail(&self) -> Option<String> {
@@ -1162,6 +1219,80 @@ impl VmController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compile_notice_repaints_when_time_passes_without_another_log_line() {
+        let mut controller = VmController::new();
+        let now = Instant::now();
+        controller.shader_activity.pipeline(
+            limen_core::PipelineEvent {
+                context: 21,
+                worker: 42,
+                operation: 1,
+                count: 1,
+                begin: true,
+                host_ns: 0,
+                result: 0,
+            },
+            now,
+        );
+        controller.update_shader_notice_at(now);
+        let before = controller.revision();
+        controller.update_shader_notice_at(now + Duration::from_secs(3));
+        assert!(
+            controller
+                .last_shader_notice
+                .as_ref()
+                .unwrap()
+                .contains("Compiling shaders…")
+        );
+        assert_eq!(controller.revision(), before + 1);
+        controller.update_shader_notice_at(now + Duration::from_secs(4));
+        assert_eq!(controller.revision(), before + 1);
+        controller.shader_activity.lost(21);
+        controller.update_shader_notice_at(now + Duration::from_secs(5));
+        assert!(controller.last_shader_notice.is_none());
+        assert_eq!(controller.revision(), before + 2);
+    }
+
+    #[test]
+    fn guest_stdout_cannot_claim_host_pipeline_activity() {
+        let mut controller = VmController::new();
+        let event = limen_core::PipelineEvent {
+            context: 21,
+            worker: 42,
+            operation: 1,
+            count: 1,
+            begin: true,
+            host_ns: 0,
+            result: 0,
+        };
+        let line = format!(
+            "{}{}",
+            limen_core::PIPELINE_EVENT_PREFIX,
+            serde_json::to_string(&event).unwrap()
+        );
+        assert!(!controller.observe_host_context_event(&VmLogLine {
+            stream: VmLogStream::StandardOutput,
+            line: line.clone()
+        }));
+        assert!(
+            controller
+                .shader_activity
+                .notice(Instant::now() + Duration::from_secs(3))
+                .is_none()
+        );
+        assert!(controller.observe_host_context_event(&VmLogLine {
+            stream: VmLogStream::StandardError,
+            line
+        }));
+        assert!(
+            controller
+                .shader_activity
+                .notice(Instant::now() + Duration::from_secs(3))
+                .is_some()
+        );
+    }
     use crate::vm_process::TerminationFault;
     use limen_disk_lease::{DiskReuseState, disk_reuse_state, inspect_disk};
     use std::{

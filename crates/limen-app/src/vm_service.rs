@@ -391,6 +391,10 @@ fn graphics_environment(
     artifacts: &GraphicsLaunchArtifacts,
 ) -> BTreeMap<OsString, OsString> {
     let mut environment = BTreeMap::new();
+    environment.insert(
+        OsString::from("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION"),
+        OsString::from("1"),
+    );
     if let Some(GraphicsOptionValue::Integer(drawable_count)) = option_values.get("drawable-count")
     {
         environment.insert(

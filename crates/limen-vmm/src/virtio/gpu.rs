@@ -31,6 +31,28 @@ use crate::virgl::{
 };
 
 const DEVICE_ID: u32 = 16;
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+fn emit_renderer_activity(
+    context: u32,
+    kind: limen_core::RendererActivityKind,
+    name: String,
+    ring: u8,
+    fence: u64,
+    command: u32,
+) {
+    let event = limen_core::RendererActivity {
+        context,
+        kind,
+        name,
+        ring,
+        fence,
+        command,
+    };
+    if let Ok(event) = serde_json::to_string(&event) {
+        eprintln!("{}{event}", limen_core::RENDERER_ACTIVITY_PREFIX);
+    }
+}
 const CONTROL_QUEUE: u16 = 0;
 const CURSOR_QUEUE: u16 = 1;
 const CONTROL_QUEUE_SIZE: u16 = 256;
@@ -1967,6 +1989,18 @@ impl GpuDevice {
         }
         graphics.contexts.insert(context_id);
         graphics.context_policy.created(context_id, name);
+        emit_renderer_activity(
+            context_id,
+            limen_core::RendererActivityKind::Created,
+            String::from_utf8_lossy(name.strip_suffix(&[0]).unwrap_or(name))
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(255)
+                .collect(),
+            0,
+            0,
+            0,
+        );
         if name.starts_with(b"limen-lane=") && !name.contains(&b':') {
             eprintln!(
                 "LIMEN_GRAPHICS_CONTEXT_ROLE_UNKNOWN:context={context_id}:guest-lane-tag-has-no-process-name"
@@ -2001,6 +2035,14 @@ impl GpuDevice {
         graphics.context_policy.destroyed(context_id);
         graphics.gfxstream_contexts.remove(&context_id);
         graphics.renderer.destroy_context(context_id);
+        emit_renderer_activity(
+            context_id,
+            limen_core::RendererActivityKind::Destroyed,
+            String::new(),
+            0,
+            0,
+            0,
+        );
         self.fail_context_responses(context_id);
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if self.classic_render_context == Some(context_id) {
@@ -3046,6 +3088,14 @@ impl GpuDevice {
                 }
                 Ok(FenceRetirementStatus::Pending) => {
                     if pending.retirement.take_long_wait(Instant::now()) {
+                        emit_renderer_activity(
+                            pending.header.context_id,
+                            limen_core::RendererActivityKind::Waiting,
+                            String::new(),
+                            pending.header.ring_index,
+                            pending.header.fence_id,
+                            pending.command,
+                        );
                         eprintln!(
                             "LIMEN_RENDERER_WAIT:context={} ring={} fence={} command={:#x}; still waiting, guest response remains pending",
                             pending.header.context_id,
@@ -3144,6 +3194,16 @@ impl GpuDevice {
             .pending_renderer_completions
             .remove(index)
             .expect("pending fence was observed above");
+        if pending.retirement.wait_reported() {
+            emit_renderer_activity(
+                pending.header.context_id,
+                limen_core::RendererActivityKind::Resumed,
+                String::new(),
+                pending.header.ring_index,
+                pending.header.fence_id,
+                pending.command,
+            );
+        }
         if let Some(started) = pending.profile_started {
             crate::profiling::observe("renderer.deferred_fence_retirement", started.elapsed(), 0);
         }
