@@ -266,6 +266,35 @@ def guest_seed(seed: Path) -> dict:
                 if not local.exists():
                     dump(artifact['path'], local)
         record = guest_tree(stage)
+        # Runtime manifests describe desired patches. Old Mesa reuse could
+        # stamp those names onto older binaries, so also inspect the actual
+        # embedded component build locks and their artifact manifests.
+        known = {p.name: p for p in tracked_patches()}
+        for name, prefix in (('venus', '/opt/limen/venus-guest'), ('zink', '/opt/limen/zink')):
+            lock_path = stage / prefix.lstrip('/') / 'build.lock'
+            artifact_path = lock_path.with_name('artifacts.sha256')
+            for guest, local in ((prefix + '/build.lock', lock_path),
+                                 (prefix + '/artifacts.sha256', artifact_path)):
+                if not local.exists():
+                    dump(guest, local)
+            patches = list(record['components'][name].get('patches', []))
+            if name == 'zink':
+                patches += record['components'].get('zink-desktop', {}).get('patches', [])
+            lock = check_lock('embedded guest ' + name, lock_path, [known[p['id']] for p in patches])
+            if f"mesa_revision={record['components'][name]['source_revision']}" not in lock['lock_text']:
+                raise ValueError(f'embedded guest {name}: source pin differs from manifest')
+            hashes = dict((line.split(maxsplit=1)[1].lstrip('*'), line.split()[0])
+                          for line in artifact_path.read_text().splitlines())
+            required_artifacts = (
+                [('lib/libvulkan_virtio.so', '/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so'),
+                 ('icd.d/virtio_icd.json', '/usr/share/vulkan/icd.d/virtio_icd.json')]
+                if name == 'venus' else
+                [(entry['path'].lstrip('/'), entry['path'])
+                 for entry in record['components'][name]['artifacts']
+                 if entry['path'].lstrip('/') in hashes])
+            for relative, guest in required_artifacts:
+                if sha(stage / guest.lstrip('/')) != hashes.get(relative):
+                    raise ValueError(f'embedded guest {name}: build artifact mismatch: {guest}')
         for filename, key in (('build.lock', 'build_lock_text'),
                               ('submodules.lock', 'submodules_lock_text')):
             path = stage / 'opt/limen/proton' / filename
