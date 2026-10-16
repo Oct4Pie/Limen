@@ -18,6 +18,11 @@ import subprocess
 import tempfile
 import tomllib
 
+try:
+    from tools.runtime_requirement import read_package_manifest
+except ImportError:
+    from runtime_requirement import read_package_manifest
+
 ROOT = Path(__file__).resolve().parents[1]
 HEX = re.compile(r"(?<![a-f0-9])[a-f0-9]{64}(?![a-f0-9])")
 
@@ -369,8 +374,7 @@ def main() -> None:
         elif args.command == 'guest':
             record = guest_seed(args.seed)
         else:
-            manifest = json.loads(subprocess.check_output(
-                ['tar', '-xOf', str(args.package), 'manifest.json']))
+            manifest = read_package_manifest(args.package)
             record = manifest['graphics_provenance']
             check_guest_record(record)
             if ('compatibility_dxvk_bundled' not in record or not record.get('backends') or

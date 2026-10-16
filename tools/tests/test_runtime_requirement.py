@@ -1,9 +1,13 @@
 """Runtime-package metadata is sufficient to build a host-only app."""
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -13,6 +17,24 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RuntimeRequirementTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('zstd'), 'zstd is required for runtime packages')
+    def test_first_manifest_consumes_zstd_tail_and_rejects_truncation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            expected = {'format_version': 1, 'runtime_version': '1'}
+            raw = json.dumps(expected).encode()
+            source = root / 'runtime.tar'
+            with tarfile.open(source, 'w') as archive:
+                for name, data in [('manifest.json', raw), ('payload.bin', os.urandom(1024 * 1024))]:
+                    member = tarfile.TarInfo(name); member.size = len(data)
+                    archive.addfile(member, io.BytesIO(data))
+            package = root / 'runtime.tar.zst'
+            subprocess.run(['zstd', '-q', str(source), '-o', str(package)], check=True)
+            self.assertEqual(rr.read_package_manifest(package), expected)
+            package.write_bytes(package.read_bytes()[:-64])
+            with self.assertRaises((ValueError, RuntimeError, tarfile.TarError)):
+                rr.read_package_manifest(package)
+
     def record(self):
         return {"format_version": 1, "runtime_version": "1", "package_url": "https://example.invalid/runtime-1.tar.zst",
                 "package_sha256": "a" * 64, "package_size": 4096}

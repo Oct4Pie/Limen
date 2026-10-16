@@ -12,7 +12,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import subprocess
+import tarfile
 from urllib.parse import urlsplit
 
 FIELDS = {"format_version", "runtime_version", "package_url", "package_sha256", "package_size"}
@@ -61,6 +61,40 @@ def validate_record(record: dict, version: str, release: bool) -> dict:
     return record
 
 
+def read_package_manifest(package: Path) -> dict:
+    """Consume the archive stream so macOS tar/zstd early-close races cannot fail a valid package."""
+    with package.open('rb') as stream:
+        zstd = stream.read(4) == b'\x28\xb5\x2f\xfd'
+    if zstd:
+        # Lazy import: the release gate itself imports this module.
+        try:
+            from tools.runtime_release_gate import stream_tar_zst
+        except ImportError:
+            from runtime_release_gate import stream_tar_zst
+        context = stream_tar_zst(package)
+    else:
+        context = tarfile.open(package, 'r|*')
+    raw = None
+    with context as archive:
+        for member in archive:
+            if member.name != 'manifest.json':
+                continue
+            if raw is not None or not member.isfile() or member.size > MAX_RECORD_BYTES:
+                raise ValueError('duplicate, non-regular or oversized runtime manifest')
+            source = archive.extractfile(member)
+            if source is None:
+                raise ValueError('missing runtime manifest data')
+            raw = source.read(MAX_RECORD_BYTES + 1)
+            if len(raw) != member.size:
+                raise ValueError('truncated runtime manifest')
+    if raw is None:
+        raise ValueError('runtime package has no manifest')
+    manifest = json.loads(raw, object_pairs_hook=unique_object)
+    if not isinstance(manifest, dict):
+        raise ValueError('runtime manifest must be an object')
+    return manifest
+
+
 def from_package(package: Path, version: str, url: str | None, release: bool) -> dict:
     if not package.is_file() or package.stat().st_size == 0:
         raise ValueError(f"missing runtime package: {package}; build it or supply LIMEN_RUNTIME_REQUIREMENT")
@@ -69,11 +103,7 @@ def from_package(package: Path, version: str, url: str | None, release: bool) ->
             raise ValueError("LIMEN_RUNTIME_PACKAGE_URL is required for a release build")
         url = package.resolve().as_uri()
     validate_url(url, release)
-    output = subprocess.run(["/usr/bin/tar", "-xOf", str(package), "manifest.json"],
-                            capture_output=True, check=True, timeout=300)
-    if len(output.stdout) > MAX_RECORD_BYTES:
-        raise ValueError("runtime package manifest is too large")
-    manifest = json.loads(output.stdout, object_pairs_hook=unique_object)
+    manifest = read_package_manifest(package)
     if not isinstance(manifest, dict) or manifest.get("format_version") != 1 or manifest.get("runtime_version") != version:
         raise ValueError("runtime package version does not match required runtime version")
     digest = hashlib.sha256()
