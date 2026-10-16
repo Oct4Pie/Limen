@@ -144,6 +144,18 @@ impl VmController {
         self.shader_activity.notice(Instant::now())
     }
 
+    /// The compile/renderer-wait notice for the Home card, unless hidden.
+    #[must_use]
+    pub fn shader_activity_card_notice(&self) -> Option<String> {
+        self.shader_activity.card_notice(Instant::now())
+    }
+
+    /// Hide the current compile/renderer-wait notice from the Home card. The
+    /// window subtitle keeps reporting it.
+    pub fn hide_shader_activity_card(&mut self) {
+        self.shader_activity.hide_card(Instant::now());
+    }
+
     #[must_use]
     pub fn disk_space_notice(&self) -> Option<String> {
         self.disk_space

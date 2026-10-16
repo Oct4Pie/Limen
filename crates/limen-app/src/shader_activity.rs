@@ -20,6 +20,25 @@ struct ContextActivity {
     last_frame: Option<Instant>,
     burst_started: Option<Instant>,
     last_compile_activity: Option<Instant>,
+    /// The compile burst or renderer wait the player hid from the Home card.
+    hidden_burst: Option<Instant>,
+    hidden_wait: Option<Instant>,
+}
+
+impl ContextActivity {
+    fn compile_notice_shown(&self, now: Instant) -> bool {
+        let compiling = !self.active.is_empty()
+            || self
+                .last_compile_activity
+                .is_some_and(|last| now.saturating_duration_since(last) < NOTICE_DELAY);
+        self.burst_started.is_some_and(|started| {
+            compiling
+                && now.saturating_duration_since(started) >= NOTICE_DELAY
+                && self
+                    .last_frame
+                    .is_none_or(|frame| now.saturating_duration_since(frame) >= NOTICE_DELAY)
+        })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -123,7 +142,31 @@ impl ShaderActivity {
         }
     }
 
+    /// Every current notice, including ones hidden from the Home card, for
+    /// the window subtitle.
     pub(crate) fn notice(&self, now: Instant) -> Option<String> {
+        self.select_notice(now, true)
+    }
+
+    /// The notice to show on the Home card: the same text unless the player
+    /// hid it. A later compile burst or renderer wait shows the card again.
+    pub(crate) fn card_notice(&self, now: Instant) -> Option<String> {
+        self.select_notice(now, false)
+    }
+
+    /// Hide whatever the card currently shows.
+    pub(crate) fn hide_card(&mut self, now: Instant) {
+        for state in self.contexts.values_mut() {
+            if state.compile_notice_shown(now) {
+                state.hidden_burst = state.burst_started;
+            }
+            if let Some(started) = state.waiting.values().min() {
+                state.hidden_wait = Some(*started);
+            }
+        }
+    }
+
+    fn select_notice(&self, now: Instant, include_hidden: bool) -> Option<String> {
         let mut waiting_notice = None;
         for (&context, state) in &self.contexts {
             let label = if state.name.is_empty() {
@@ -136,12 +179,8 @@ impl ShaderActivity {
                     .last_compile_activity
                     .is_some_and(|last| now.saturating_duration_since(last) < NOTICE_DELAY);
             if let Some(started) = state.burst_started.filter(|_| compiling) {
-                if now.saturating_duration_since(started) < NOTICE_DELAY {
-                    continue;
-                }
-                if state
-                    .last_frame
-                    .is_some_and(|frame| now.saturating_duration_since(frame) < NOTICE_DELAY)
+                if !state.compile_notice_shown(now)
+                    || (!include_hidden && state.hidden_burst == Some(started))
                 {
                     continue;
                 }
@@ -162,6 +201,9 @@ impl ShaderActivity {
                 ));
             }
             if let Some(started) = state.waiting.values().min() {
+                if !include_hidden && state.hidden_wait == Some(*started) {
+                    continue;
+                }
                 let idle = now.saturating_duration_since(
                     state
                         .last_progress
@@ -192,6 +234,35 @@ mod tests {
             host_ns: 123,
             result: 0,
         }
+    }
+
+    #[test]
+    fn hidden_card_stays_hidden_for_its_burst_and_returns_for_the_next() {
+        let mut activity = ShaderActivity::default();
+        let now = Instant::now();
+        activity.pipeline(event(21, 1, true), now);
+        let shown = now + Duration::from_secs(3);
+        assert!(activity.card_notice(shown).is_some());
+        activity.hide_card(shown);
+        assert!(activity.card_notice(shown).is_none());
+        // The subtitle keeps reporting progress for the hidden burst.
+        assert!(activity.notice(shown).unwrap().contains("2 pending"));
+        activity.pipeline(event(21, 2, true), shown + Duration::from_secs(1));
+        assert!(
+            activity
+                .card_notice(shown + Duration::from_secs(4))
+                .is_none()
+        );
+        activity.pipeline(event(21, 1, false), shown + Duration::from_secs(5));
+        activity.pipeline(event(21, 2, false), shown + Duration::from_secs(5));
+        // After a quiet gap, a new burst shows the card again.
+        let later = shown + Duration::from_secs(10);
+        activity.pipeline(event(21, 3, true), later);
+        assert!(
+            activity
+                .card_notice(later + Duration::from_secs(3))
+                .is_some()
+        );
     }
 
     #[test]

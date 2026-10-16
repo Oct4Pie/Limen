@@ -113,6 +113,7 @@ struct HomeViews {
     recover_button: Retained<NSButton>,
     force_stop_button: Retained<NSButton>,
     resume_disk_button: Retained<NSButton>,
+    hide_notice_button: Retained<NSButton>,
     display_failed: Cell<bool>,
     setup: SetupView,
 }
@@ -767,6 +768,14 @@ define_class!(
         #[unsafe(method(selectDiskSize:))]
         fn select_disk_size(&self, _sender: &AnyObject) {
             self.change_selected(|views| &views.preferences.disk_size, SettingsModel::select_disk_size);
+        }
+
+        #[unsafe(method(hideShaderNotice:))]
+        fn hide_shader_notice(&self, _sender: &AnyObject) {
+            self.ivars().controller.borrow_mut().hide_shader_activity_card();
+            // The subtitle keeps the hidden progress visible.
+            let subtitle = self.ivars().controller.borrow().shader_activity_notice();
+            self.refresh_home(subtitle.as_deref().unwrap_or(""));
         }
 
         #[unsafe(method(resumeDiskIo:))]
@@ -2247,6 +2256,8 @@ impl AppDelegate {
             self.make_home_action(mtm, &content, "Force Stop", sel!(forceStopVm:));
         let resume_disk_button =
             self.make_home_action(mtm, &content, "Resume", sel!(resumeDiskIo:));
+        let hide_notice_button =
+            self.make_home_action(mtm, &content, "Hide", sel!(hideShaderNotice:));
         let setup = SetupView::new(mtm);
         // SAFETY: setupAction: is implemented by this retained main-thread delegate.
         unsafe {
@@ -2267,6 +2278,7 @@ impl AppDelegate {
             recover_button: repair_action,
             force_stop_button,
             resume_disk_button,
+            hide_notice_button,
             display_failed: Cell::new(false),
             setup,
         });
@@ -2368,6 +2380,7 @@ impl AppDelegate {
             &views.recover_button,
             &views.force_stop_button,
             &views.resume_disk_button,
+            &views.hide_notice_button,
         ]
         .into_iter()
         .map(|button| &**button)
@@ -3950,6 +3963,10 @@ impl AppDelegate {
                 views.recover_button.setEnabled(status.recover);
                 views.force_stop_button.setHidden(!status.force_stop);
                 views.resume_disk_button.setHidden(!disk_paused);
+                views.hide_notice_button.setHidden(
+                    compile_notice.is_none()
+                        || stopped_text.is_none_or(|text| Some(text) != compile_notice.as_deref()),
+                );
                 self.layout_home();
                 Self::point_recovery_at_failure(&views.recovery_button, status.open_settings);
                 Self::set_home_toolbar_item_enabled(
@@ -3978,7 +3995,12 @@ impl AppDelegate {
 
     fn running_shader_notice(&self, owns_process: bool) -> Option<String> {
         owns_process
-            .then(|| self.ivars().controller.borrow().shader_activity_notice())
+            .then(|| {
+                self.ivars()
+                    .controller
+                    .borrow()
+                    .shader_activity_card_notice()
+            })
             .flatten()
     }
 
