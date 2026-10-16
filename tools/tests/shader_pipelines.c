@@ -274,7 +274,8 @@ int main(int argc, char **argv) {
     VkDeviceQueueCreateInfo queue = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority };
     CHECK(vkEnumerateDeviceExtensionProperties(physical, NULL, &ext_count, NULL)); extensions = calloc(ext_count, sizeof(*extensions)); CHECK(vkEnumerateDeviceExtensionProperties(physical, NULL, &ext_count, extensions));
     const char *subset = "VK_KHR_portability_subset"; portable = 0;
-    for (uint32_t i = 0; i < ext_count; i++) portable |= !strcmp(extensions[i].extensionName, subset); free(extensions);
+    for (uint32_t i = 0; i < ext_count; i++) portable |= !strcmp(extensions[i].extensionName, subset);
+    free(extensions);
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue, .enabledExtensionCount = portable ? 1u : 0u, .ppEnabledExtensionNames = &subset };
     VkPhysicalDeviceVulkan11Features features11 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
     VkPhysicalDeviceFeatures2 features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features11 };
