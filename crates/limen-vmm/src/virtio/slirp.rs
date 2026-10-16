@@ -24,6 +24,7 @@ unsafe extern "C" {
     fn limen_slirp_input(slirp: *mut LimenSlirp, packet: *const u8, length: usize) -> c_int;
     fn limen_slirp_poll(slirp: *mut LimenSlirp) -> c_int;
     fn limen_slirp_version() -> *const c_char;
+    fn limen_slirp_forward_ssh(slirp: *mut LimenSlirp, port: u16) -> c_int;
 }
 
 struct CallbackState {
@@ -36,7 +37,7 @@ pub(super) struct SlirpNetworkBackend {
 }
 
 impl SlirpNetworkBackend {
-    pub(super) fn new() -> Result<Self> {
+    pub(super) fn new(ssh_port: Option<u16>) -> Result<Self> {
         let mut callbacks = Box::new(CallbackState {
             incoming: VecDeque::new(),
         });
@@ -50,7 +51,17 @@ impl SlirpNetworkBackend {
             eprintln!("libslirp NAT enabled: version={version}, guest=10.0.2.15/24");
         }
 
-        Ok(Self { slirp, callbacks })
+        let backend = Self { slirp, callbacks };
+        if let Some(port) = ssh_port {
+            let status = unsafe { limen_slirp_forward_ssh(backend.slirp.as_ptr(), port) };
+            if status != 0 {
+                return Err(std::io::Error::from_raw_os_error(status)).with_context(|| {
+                    format!("cannot forward SSH on 127.0.0.1:{port}; close the other listener and restart Linux")
+                });
+            }
+            eprintln!("SSH forwarding: 127.0.0.1:{port} -> 10.0.2.15:22 (TCP)");
+        }
+        Ok(backend)
     }
 
     fn drain_packets(&mut self, pending_rx: &mut VecDeque<Vec<u8>>) -> Result<()> {
@@ -99,4 +110,37 @@ unsafe extern "C" fn send_packet(data: *const u8, length: usize, opaque: *mut c_
     let bytes = unsafe { std::slice::from_raw_parts(data, length) };
     state.incoming.push_back(bytes.to_vec());
     isize::try_from(length).unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, TcpListener};
+
+    #[test]
+    fn ssh_is_loopback_only_and_busy_port_is_an_error() {
+        let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = reservation.local_addr().unwrap().port();
+        assert!(SlirpNetworkBackend::new(Some(port)).is_err());
+        drop(reservation);
+        let backend = SlirpNetworkBackend::new(Some(port)).unwrap();
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
+        // An INADDR_ANY listener would also occupy the Mac's other addresses.
+        let route = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        route.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).unwrap();
+        let address = route.local_addr().unwrap().ip();
+        if !address.is_loopback() && !address.is_unspecified() {
+            let other = TcpListener::bind((address, port)).unwrap();
+            drop(other);
+            assert!(
+                std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::new(address, port),
+                    std::time::Duration::from_millis(200)
+                )
+                .is_err()
+            );
+        }
+        drop(backend);
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    }
 }

@@ -26,6 +26,7 @@ struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)] // Parsed once on the CLI stack, never queued or copied.
 enum Command {
     /// Boot an ARM64 Linux kernel using Apple's Virtualization framework.
     Boot {
@@ -161,6 +162,14 @@ enum Command {
         /// Attach a rootless libslirp NAT-backed virtio-net device with Internet access.
         #[arg(long, conflicts_with = "network")]
         internet: bool,
+
+        /// Forward TCP localhost only to the guest SSH server; fails if busy.
+        #[arg(long, requires = "internet", value_parser = clap::value_parser!(u16).range(1..))]
+        ssh_port: Option<u16>,
+
+        /// Expose a private recovery login terminal on this Unix socket.
+        #[arg(long)]
+        console_socket: Option<PathBuf>,
 
         /// Attach a stereo virtio-snd playback device.
         #[arg(long)]
@@ -353,6 +362,8 @@ fn main() -> Result<()> {
             input,
             network,
             internet,
+            ssh_port,
+            console_socket,
             audio,
             clipboard,
             shares,
@@ -414,6 +425,8 @@ fn main() -> Result<()> {
                 input,
                 network,
                 internet,
+                ssh_port,
+                console_socket,
                 audio,
                 clipboard: parse_clipboard(&clipboard),
                 shared_folders: parse_shares(&shares, &read_only_shares)?,

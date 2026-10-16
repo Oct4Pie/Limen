@@ -9,6 +9,8 @@ use anyhow::bail;
 #[cfg(test)]
 use limen_core::DisplayPreferences;
 pub use limen_core::{ControlMode, DirectBootRequest};
+#[cfg(unix)]
+mod developer_console;
 #[cfg(target_os = "macos")]
 use limen_disk_lease::{DiskAccess, DiskSession};
 
@@ -191,6 +193,8 @@ mod tests {
             input: true,
             network: false,
             internet: true,
+            ssh_port: None,
+            console_socket: None,
             audio: true,
             clipboard: limen_core::ClipboardSharing::Off,
             shared_folders: Vec::new(),

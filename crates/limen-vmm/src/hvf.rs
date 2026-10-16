@@ -408,7 +408,8 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         gicd_size: gic.distributor_size as u64,
         gicr_size: advertised_gicr_size,
         has_block_device: request.disk.is_some(),
-        has_console_device: request.control != ControlMode::Disabled,
+        has_console_device: request.control != ControlMode::Disabled
+            || request.console_socket.is_some(),
         has_gpu_device: request.gpu,
         has_input_devices: request.input,
         has_network_device: request.network || request.internet,
@@ -430,7 +431,11 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     memory.write(INITRD_START, &initrd)?;
     memory.write(DTB_START, &dtb)?;
     let mut block = request.disk.as_deref().map(BlockDevice::open).transpose()?;
-    let mut console = (request.control != ControlMode::Disabled).then(ConsoleDevice::new);
+    let mut console = if let Some(path) = &request.console_socket {
+        Some(ConsoleDevice::with_recovery(path)?)
+    } else {
+        (request.control != ControlMode::Disabled).then(ConsoleDevice::new)
+    };
     let mut gpu = if request.gpu {
         Some(create_gpu(request.graphics, request.display.as_ref())?)
     } else {
@@ -445,7 +450,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         ]
     });
     let mut network = if request.internet {
-        Some(NetDevice::internet()?)
+        Some(NetDevice::internet(request.ssh_port)?)
     } else {
         request.network.then(NetDevice::deterministic)
     };
@@ -1759,6 +1764,10 @@ fn run_vcpus(
                         last_network_poll = now;
                     }
                     set_net_irq(network.interrupt_asserted())?;
+                }
+                if let Some(console) = console.as_mut() {
+                    console.poll_recovery(memory)?;
+                    set_console_irq(console.interrupt_asserted())?;
                 }
                 if completion.is_none()
                     && let (Some(control), Some(console)) = (control.as_mut(), console.as_mut())

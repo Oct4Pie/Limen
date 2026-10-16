@@ -32,6 +32,10 @@ pub struct DirectBootRequest {
     pub input: bool,
     pub network: bool,
     pub internet: bool,
+    /// TCP 127.0.0.1:port to 10.0.2.15:22. No configurable bind address.
+    pub ssh_port: Option<u16>,
+    /// Private local recovery terminal, independent of the guest agent.
+    pub console_socket: Option<PathBuf>,
     pub audio: bool,
     pub clipboard: ClipboardSharing,
     /// Mac folders shared with the guest at boot.
@@ -80,6 +84,9 @@ impl DirectBootRequest {
         }
         if self.network && self.internet {
             bail!("deterministic network and Internet NAT cannot both be enabled");
+        }
+        if self.ssh_port.is_some() && (!self.internet || self.ssh_port == Some(0)) {
+            bail!("SSH requires Internet NAT and a nonzero localhost port");
         }
         if self.clipboard != ClipboardSharing::Off
             && (self.control != ControlMode::Enabled || self.display.is_none())

@@ -170,6 +170,20 @@ void limen_slirp_free(struct LimenSlirp *state) {
     free(state);
 }
 
+/* Deliberately no caller-supplied address, protocol or guest endpoint. */
+int limen_slirp_forward_ssh(struct LimenSlirp *state, uint16_t port) {
+    struct in_addr host, guest;
+    if (!state || !state->slirp || !port ||
+        !set_ipv4(&host, "127.0.0.1") || !set_ipv4(&guest, "10.0.2.15")) {
+        return EINVAL;
+    }
+    errno = 0;
+    if (slirp_add_hostfwd(state->slirp, 0, host, port, guest, 22) != 0) {
+        return errno ? errno : EADDRINUSE;
+    }
+    return 0;
+}
+
 int limen_slirp_input(struct LimenSlirp *state,
                          const uint8_t *packet,
                          size_t length) {

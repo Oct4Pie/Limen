@@ -6,7 +6,7 @@ use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTran
 
 const DEVICE_ID: u32 = 3;
 const QUEUE_SIZE: u16 = 64;
-const PORT_COUNT: usize = 2;
+const PORT_COUNT: usize = 3;
 const QUEUE_COUNT: usize = (PORT_COUNT + 1) * 2;
 const VIRTIO_CONSOLE_F_MULTIPORT: u64 = 1 << 1;
 const MAX_PORT_BYTES: usize = 1024 * 1024;
@@ -20,6 +20,7 @@ const PORT_NAME: u16 = 7;
 
 #[derive(Debug)]
 pub(crate) struct ConsoleDevice {
+    recovery: Option<crate::developer_console::ConsoleSocket>,
     transport: MmioTransport,
     receive_buffers: [VecDeque<DescriptorChain>; PORT_COUNT],
     pending_input: [VecDeque<u8>; PORT_COUNT],
@@ -34,6 +35,7 @@ pub(crate) struct ConsoleDevice {
 impl ConsoleDevice {
     pub(crate) fn new() -> Self {
         Self {
+            recovery: None,
             transport: MmioTransport::new(
                 DEVICE_ID,
                 VIRTIO_CONSOLE_F_MULTIPORT,
@@ -50,11 +52,34 @@ impl ConsoleDevice {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_recovery(path: &std::path::Path) -> Result<Self> {
+        let mut device = Self::new();
+        device.recovery = Some(crate::developer_console::ConsoleSocket::bind(path)?);
+        Ok(device)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn poll_recovery(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        if self.recovery.is_some() {
+            let output = self.take_output(2)?;
+            let input = self
+                .recovery
+                .as_mut()
+                .expect("checked recovery")
+                .poll(&output)?;
+            if !input.is_empty() {
+                self.queue_input(2, &input, memory)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn read(&self, offset: u64, size: usize) -> Result<u64> {
         if offset < 0x100 {
             return Ok(u64::from(self.transport.read(offset, size)?));
         }
-        let config = console_config();
+        let config = console_config(if self.recovery.is_some() { 3 } else { 2 });
         read_config(&config, offset - 0x100, size)
     }
 
@@ -128,6 +153,8 @@ impl ConsoleDevice {
             3 => self.consume_control_output(memory),
             4 => self.collect_receive_buffers(1, memory),
             5 => self.consume_port_output(1, memory),
+            6 if self.recovery.is_some() => self.collect_receive_buffers(2, memory),
+            7 if self.recovery.is_some() => self.consume_port_output(2, memory),
             _ => bail!("virtio console queue {queue_index} does not exist"),
         }
     }
@@ -208,7 +235,7 @@ impl ConsoleDevice {
     fn handle_control_event(&mut self, event: ControlEvent) -> Result<()> {
         match event.event {
             DEVICE_READY if event.value == 1 => {
-                for port in 0..PORT_COUNT {
+                for port in 0..if self.recovery.is_some() { 3 } else { 2 } {
                     if !self.ports_added[port] {
                         self.queue_control(
                             u32::try_from(port).expect("port count fits u32"),
@@ -226,10 +253,10 @@ impl ConsoleDevice {
                     bail!("guest reported unannounced virtio console port {port} ready");
                 }
                 if !self.ports_ready[port] {
-                    let name = if port == 0 {
-                        b"org.limen.console".as_slice()
-                    } else {
-                        b"org.limen.control".as_slice()
+                    let name = match port {
+                        0 => b"org.limen.console".as_slice(),
+                        1 => b"org.limen.control".as_slice(),
+                        _ => b"org.limen.recovery".as_slice(),
                     };
                     self.queue_control(event.id, PORT_NAME, 0, name);
                     self.queue_control(event.id, CONSOLE_PORT, 1, &[]);
@@ -350,13 +377,9 @@ impl ControlEvent {
     }
 }
 
-fn console_config() -> [u8; 12] {
+fn console_config(port_count: u32) -> [u8; 12] {
     let mut config = [0_u8; 12];
-    config[4..8].copy_from_slice(
-        &u32::try_from(PORT_COUNT)
-            .expect("port count fits u32")
-            .to_le_bytes(),
-    );
+    config[4..8].copy_from_slice(&port_count.to_le_bytes());
     config
 }
 
@@ -490,11 +513,13 @@ mod tests {
     }
 
     #[test]
-    fn maps_the_six_multiport_queues() {
+    fn maps_the_agent_and_optional_recovery_queues() {
         assert_eq!(port_queue(0, false).unwrap(), 0);
         assert_eq!(port_queue(0, true).unwrap(), 1);
         assert_eq!(port_queue(1, false).unwrap(), 4);
         assert_eq!(port_queue(1, true).unwrap(), 5);
-        assert!(port_queue(2, false).is_err());
+        assert_eq!(port_queue(2, false).unwrap(), 6);
+        assert_eq!(port_queue(2, true).unwrap(), 7);
+        assert!(port_queue(3, false).is_err());
     }
 }
