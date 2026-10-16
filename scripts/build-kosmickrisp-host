@@ -7,6 +7,8 @@ output_dir=${LIMEN_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickri
 loader_dir="$output_dir/loader"
 export LIMEN_VULKAN_LOADER_OUTPUT_DIR="$loader_dir"
 mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
+patch41="$project_dir/patches/kosmickrisp/0041-gpl-retained-state-opt-in.patch"
+patch41_sha256=67bbe19640943fc6ed52e8e058a4b7306945e37746ef563b014982c59bebea17
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
 patch1_name=0001-mtlbuffer-import-export.patch
 patch1_sha256=f2b22ba36b446febee3dee317564202766d86ee3c51b295f7e7065d8171d76ff
@@ -147,7 +149,9 @@ src/poly/cl/geometry.cl
 src/poly/cl/tessellator.h
 src/poly/geometry.h
 src/poly/nir/poly_nir_lower_gs.c
-src/poly/tessellator.h'
+src/poly/tessellator.h
+src/vulkan/runtime/vk_pipeline.c
+src/vulkan/runtime/vk_shader.h'
 toolchain_dir="$project_dir/build/toolchains/kosmickrisp-test"
 llvm_prefix=/opt/homebrew/opt/llvm
 spirv_tools_prefix=/opt/homebrew/opt/spirv-tools
@@ -251,6 +255,9 @@ git -C "$build_source_dir" apply "$patch39"
 test "$(shasum -a 256 "$patch40" | awk '{print $1}')" = "$patch40_sha256" || exit 1
 git -C "$build_source_dir" apply --check "$patch40"
 git -C "$build_source_dir" apply "$patch40"
+test "$(shasum -a 256 "$patch41" | awk '{print $1}')" = "$patch41_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$patch41"
+git -C "$build_source_dir" apply "$patch41"
 if test "$linear_attachments" = 1; then
     test "$(shasum -a 256 "$patch37" | awk '{print $1}')" = "$patch37_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$patch37"
@@ -385,6 +392,9 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_compilation_patch_sha256=%s\n' "$patch39_sha256"
     printf 'kosmickrisp_vertex_subgroup_patch=0040-vertex-subgroup-compatibility.patch\n'
     printf 'kosmickrisp_vertex_subgroup_patch_sha256=%s\n' "$patch40_sha256"
+    printf 'kosmickrisp_gpl_patch=0041-gpl-retained-state-opt-in.patch\n'
+    printf 'kosmickrisp_gpl_patch_sha256=%s\n' "$patch41_sha256"
+    printf 'kosmickrisp_gpl_policy=opt-in-LIMEN_KK_GPL-1-retained-nir-no-fast-link\n'
     printf 'kosmickrisp_linear_attachments=%s\n' "$linear_attachments"
     if test "$linear_attachments" = 1; then
         printf 'kosmickrisp_extra_patch_set=0037-upstream-linear-attachments.patch,0038-linear-input-typed-read.patch\n'
