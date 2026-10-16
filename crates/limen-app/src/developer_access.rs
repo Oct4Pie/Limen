@@ -22,6 +22,17 @@ pub fn ssh_command(root: &Path) -> String {
     )
 }
 
+#[must_use]
+pub fn console_command(root: &Path) -> String {
+    format!(
+        "socat - {}",
+        shell_quote(&format!(
+            "UNIX-CONNECT:{}",
+            directory(root).join("console.sock").display()
+        ))
+    )
+}
+
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }

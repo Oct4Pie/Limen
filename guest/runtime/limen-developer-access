@@ -111,7 +111,7 @@ def main():
         while children:
             for service, process in list(children.items()):
                 if process.poll() is not None:
-                    if service == 'CONSOLE' and time.monotonic() - console_started > 1:
+                    if service == 'CONSOLE' and (process.returncode == 0 or time.monotonic() - console_started > 1):
                         children[service] = start_console()
                         console_started = time.monotonic()
                         continue

@@ -72,6 +72,8 @@ REQUIRED_PATHS = (
     "/usr/bin/ssh-keygen",
     "/usr/sbin/agetty",
     "/etc/pam.d/sshd",
+    "/usr/lib/aarch64-linux-gnu/libwrap.so.0",
+    "/usr/lib/aarch64-linux-gnu/libwtmpdb.so.0",
     "/usr/bin/cabextract",
     "/usr/bin/unzip",
     "/opt/limen/dependencies/winetricks",

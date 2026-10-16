@@ -2914,7 +2914,7 @@ impl AppDelegate {
                 &developer_group,
                 0,
                 "Allow SSH from this Mac (developer)",
-                "127.0.0.1:2222 · next start",
+                "127.0.0.1:2222 · keys only · next start",
                 &SettingsModel::enabled_labels(),
             ),
             sel!(selectDeveloperSsh:),
@@ -2947,10 +2947,8 @@ impl AppDelegate {
         ssh_command.setSelectable(true);
         advanced.note(
             &format!(
-                "Console: socat - UNIX-CONNECT:{}",
-                limen_app::developer_access::directory(self.ivars().disks.data_root())
-                    .join("console.sock")
-                    .display()
+                "Console: {}",
+                limen_app::developer_access::console_command(self.ivars().disks.data_root())
             ),
             64.0,
         );
