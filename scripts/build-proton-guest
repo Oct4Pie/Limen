@@ -102,6 +102,9 @@ wine_vao_patch_sha256=$(shasum -a 256 "$wine_vao_patch" | awk '{print $1}')
 dxvk_query_patch="$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch"
 dxvk_query_patch_sha256=$(shasum -a 256 "$dxvk_query_patch" | awk '{print $1}')
 dxvk_cache_patch="$project_dir/patches/proton/0008-dxvk-flush-cache-on-last-reference.patch"
+if test "$profile" = fex-2610-candidate; then
+    dxvk_cache_patch="$project_dir/patches/proton/0009-dxvk-seq-cst-cache-flush.patch"
+fi
 dxvk_cache_patch_sha256=$(shasum -a 256 "$dxvk_cache_patch" | awk '{print $1}')
 wine_msi_patch="$project_dir/patches/proton/0006-wine-msi-amd64-custom-action-host.patch"
 wine_msi_patch_sha256=$(shasum -a 256 "$wine_msi_patch" | awk '{print $1}')
