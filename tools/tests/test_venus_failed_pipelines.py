@@ -17,6 +17,46 @@ def function(text, name):
 
 
 class FailedPipelineTests(unittest.TestCase):
+    def test_null_bind_never_reaches_driver(self):
+        checkout = Path(os.environ.get("LIMEN_VENUS_HOST_SOURCE_DIR", ROOT / "build/upstream/virglrenderer"))
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = directory / "src/venus/vkr_command_buffer.c"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(subprocess.check_output(["git", "-C", str(checkout), "show", "a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e:src/venus/vkr_command_buffer.c"]))
+            subprocess.run(["git", "apply", str(ROOT / "patches/virglrenderer/0026-reject-null-pipeline-bind.patch")], cwd=directory, check=True)
+            body = function(path.read_text(), "vkr_dispatch_vkCmdBindPipeline")
+            code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#define VK_NULL_HANDLE 0
+#define vkr_log(...) fprintf(stderr, __VA_ARGS__)
+struct vkr_context { unsigned ctx_id; };
+struct vkr_cs_decoder { int fatal; };
+struct vn_dispatch_context { struct vkr_context *data; struct vkr_cs_decoder *decoder; };
+struct vn_command_vkCmdBindPipeline { uintptr_t pipeline; int pipelineBindPoint; };
+static int called;
+static void vkr_cs_decoder_set_fatal(struct vkr_cs_decoder *dec) { dec->fatal = 1; }
+#define VKR_CMD_CALL(cmd, args, ...) do { assert((args)->pipeline); called++; } while (0)
+''' + body + r'''
+int main(void) {
+ struct vkr_context ctx={17}; struct vkr_cs_decoder dec={0};
+ struct vn_dispatch_context dispatch={&ctx,&dec};
+ struct vn_command_vkCmdBindPipeline args={0,0};
+ vkr_dispatch_vkCmdBindPipeline(&dispatch,&args); assert(dec.fatal && !called);
+ dec.fatal=0; args.pipeline=123;
+ vkr_dispatch_vkCmdBindPipeline(&dispatch,&args); assert(!dec.fatal && called==1);
+ return 0;
+}
+'''
+            source_path = directory / "test.c"
+            source_path.write_text(code)
+            binary = directory / "test"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(source_path), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
+            self.assertIn("LIMEN_VKR_INVALID_PIPELINE:context=17", result.stderr)
+
     def test_actual_array_helper_and_decoder(self):
         checkout = Path(os.environ.get("LIMEN_VENUS_HOST_SOURCE_DIR", ROOT / "build/upstream/virglrenderer"))
         with tempfile.TemporaryDirectory() as directory:
@@ -76,6 +116,7 @@ static void create(struct vkr_context *ctx,bool async,uint64_t handle) {
 int main(void) {
  struct vkr_context ctx={0};int mutex=0;bool fatal=false;
  struct vkr_cs_decoder dec={&ctx.table,&mutex,&fatal,61};
+ assert(!vkr_cs_decoder_lookup_object(&dec,0,19));assert(!fatal);
  create(&ctx,true,0);
  assert(!vkr_cs_decoder_lookup_object(&dec,21295,19));assert(fatal);assert(ctx.table.entry.data);
  fatal=false;dec.command_type=67;
