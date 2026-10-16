@@ -17,6 +17,10 @@ patch44="$project_dir/patches/kosmickrisp/0044-reserve-fragment-helper-varying.p
 patch44_sha256=c72d3edc3043db7eb2b6ebeb1c9c8ac8d843a88ff93527c26b00f5b2f602b3fa
 patch45="$project_dir/patches/kosmickrisp/0045-gpl-precompiled-stage-bodies.patch"
 patch45_sha256=e1c569f86ba6810a8e336e693dccfaf7483b1379a77b6fa591efb347f44f57d3
+patch46="$project_dir/patches/kosmickrisp/0046-gpl-driver-integration.patch"
+patch46_sha256=1adbb316b7aeb3c012311b75e3784ed79069268ce05696bb3a1e0cb83f0ef0d3
+patch47="$project_dir/patches/kosmickrisp/0047-gpl-omit-unused-discard.patch"
+patch47_sha256=00bab6af38d5e24c4b223104d051c4fa09a56527fc25e983fe3c9ab8fd794123
 metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
 metal_cache_header_sha256=a6b49801c55f8bfdbb46715d973815ceff723b6a0dd296b39b8c15d931b99b72
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
@@ -160,6 +164,7 @@ src/kosmickrisp/vulkan/kk_query_pool.c
 src/kosmickrisp/vulkan/kk_queue.c
 src/kosmickrisp/vulkan/kk_shader.c
 src/kosmickrisp/vulkan/kk_shader.h
+src/kosmickrisp/vulkan/kk_shader_gpl.h
 src/kosmickrisp/vulkan/kk_sync.c
 src/kosmickrisp/vulkan/kk_sync.h
 src/kosmickrisp/vulkan/meson.build
@@ -290,6 +295,12 @@ git -C "$build_source_dir" apply "$patch44"
 test "$(shasum -a 256 "$patch45" | awk '{print $1}')" = "$patch45_sha256" || exit 1
 git -C "$build_source_dir" apply --check "$patch45"
 git -C "$build_source_dir" apply "$patch45"
+test "$(shasum -a 256 "$patch46" | awk '{print $1}')" = "$patch46_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$patch46"
+git -C "$build_source_dir" apply "$patch46"
+test "$(shasum -a 256 "$patch47" | awk '{print $1}')" = "$patch47_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$patch47"
+git -C "$build_source_dir" apply "$patch47"
 if test "$linear_attachments" = 1; then
     test "$(shasum -a 256 "$patch37" | awk '{print $1}')" = "$patch37_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$patch37"
@@ -426,14 +437,16 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_vertex_subgroup_patch_sha256=%s\n' "$patch40_sha256"
     printf 'kosmickrisp_gpl_patch=0041-gpl-retained-state-opt-in.patch\n'
     printf 'kosmickrisp_gpl_patch_sha256=%s\n' "$patch41_sha256"
-    printf 'kosmickrisp_gpl_policy=opt-in-LIMEN_KK_GPL-1-retained-nir-no-fast-link\n'
+    printf 'kosmickrisp_gpl_policy=opt-in-LIMEN_KK_GPL-1-binary-bodies-counted-fallback-no-fast-link\n'
     printf 'kosmickrisp_gpl_feedback_patch=0042-gpl-cache-feedback-and-interpolation.patch\n'
     printf 'kosmickrisp_gpl_feedback_patch_sha256=%s\n' "$patch42_sha256"
     printf 'kosmickrisp_metal_cache_patch_sha256=%s\n' "$patch43_sha256"
     printf 'kosmickrisp_metal_cache_header_sha256=%s\n' "$metal_cache_header_sha256"
     printf 'kosmickrisp_fragment_helper_varying_patch_sha256=%s\n' "$patch44_sha256"
     printf 'kosmickrisp_gpl_body_abi_patch_sha256=%s\n' "$patch45_sha256"
-    printf 'kosmickrisp_gpl_binary_bodies_policy=ABI-only-runtime-wiring-separate\n'
+    printf 'kosmickrisp_gpl_driver_integration_patch_sha256=%s\n' "$patch46_sha256"
+    printf 'kosmickrisp_gpl_discard_wrapper_patch_sha256=%s\n' "$patch47_sha256"
+    printf 'kosmickrisp_gpl_binary_bodies_policy=opt-in-counted-fallback-no-fast-link\n'
     printf 'kosmickrisp_linear_attachments=%s\n' "$linear_attachments"
     if test "$linear_attachments" = 1; then
         printf 'kosmickrisp_extra_patch_set=0037-upstream-linear-attachments.patch,0038-linear-input-typed-read.patch\n'

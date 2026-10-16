@@ -1,0 +1,17 @@
+KK: omit discard from binary-body wrappers unless the body uses it. Metal depth
+clamp clips every fragment if the AIR wrapper contains an unused discard path.
+All eight extended-dynamic-state depth-clamp-enable cases fail with the
+unconditional path and pass when it follows body metadata.
+
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -2768,7 +2768,7 @@ nir_to_msl(nir_shader *shader, const nir_shader_compiler_options *nir_options,
+       P(&ctx, "gpl_bodies[0](");
+       gpl_parameters(&ctx, &body, true, false);
+       P(&ctx, ");\n");
+-      if (shader->info.stage == MESA_SHADER_FRAGMENT)
++      if (shader->info.stage == MESA_SHADER_FRAGMENT && body.shader->info.fs.uses_discard)
+          P(&ctx, "if (gpl_out[%u].x != 0u) discard_fragment();\n", NUM_TOTAL_VARYING_SLOTS - 1);
+    }
+    emit_local_vars(&ctx, shader);
