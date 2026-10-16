@@ -91,6 +91,15 @@ patches="$patches $resource_error_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_buffer.c src/virtio/vulkan/vn_image.c \
     src/virtio/vulkan/vn_device_memory.c | LC_ALL=C sort -u)
+constructor_error_patch="$project_dir/patches/mesa/0018-venus-constructor-errors.patch"
+test "$(shasum -a 256 "$constructor_error_patch" | awk '{print $1}')" = \
+    97f88da33ed729300dd562a7eb28a3a41347507aa151783637ecc6f464b3ff33 || exit 1
+patches="$patches $constructor_error_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+    src/virtio/vulkan/vn_acceleration_structure.c \
+    src/virtio/vulkan/vn_command_buffer.c src/virtio/vulkan/vn_descriptor_set.c \
+    src/virtio/vulkan/vn_pipeline.c src/virtio/vulkan/vn_query_pool.c \
+    src/virtio/vulkan/vn_render_pass.c src/virtio/vulkan/vn_sync.c | LC_ALL=C sort -u)
 case "$desktop_wsi" in
     0) ;;
     1)
