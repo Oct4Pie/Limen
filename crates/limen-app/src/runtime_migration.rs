@@ -1083,13 +1083,15 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)] // Complete interruption scenario, with fresh filesystems per checkpoint.
     fn every_update_checkpoint_resumes_in_place_and_preserves_user_data() {
-        let bin = Path::new("/opt/homebrew/opt/e2fsprogs/sbin");
-        if !bin.join("e2image").exists() {
+        let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/runtime/ext4-tools");
+        let bin = runtime.join("dev-bin");
+        if !runtime.join("bin/e2image").exists() || !bin.join("mke2fs").exists() {
+            eprintln!("pinned real-ext4 interruption fixture unavailable; run scripts/build-ext4-tools-host");
             return;
         }
         let tools = MigrationTools {
             debugfs: bin.join("debugfs"),
-            e2fsck: bin.join("e2fsck"),
+            e2fsck: runtime.join("bin/e2fsck"),
         };
         let mut completed = false;
         for fail_at in 0..100 {
