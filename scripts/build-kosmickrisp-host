@@ -9,6 +9,8 @@ export LIMEN_VULKAN_LOADER_OUTPUT_DIR="$loader_dir"
 mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
 patch41="$project_dir/patches/kosmickrisp/0041-gpl-retained-state-opt-in.patch"
 patch41_sha256=67bbe19640943fc6ed52e8e058a4b7306945e37746ef563b014982c59bebea17
+patch42="$project_dir/patches/kosmickrisp/0042-gpl-cache-feedback-and-interpolation.patch"
+patch42_sha256=6ff67f513652d653e87189f7a1c0073d14481cd5e6c514a7a68a41e8b7b32a66
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
 patch1_name=0001-mtlbuffer-import-export.patch
 patch1_sha256=f2b22ba36b446febee3dee317564202766d86ee3c51b295f7e7065d8171d76ff
@@ -258,6 +260,9 @@ git -C "$build_source_dir" apply "$patch40"
 test "$(shasum -a 256 "$patch41" | awk '{print $1}')" = "$patch41_sha256" || exit 1
 git -C "$build_source_dir" apply --check "$patch41"
 git -C "$build_source_dir" apply "$patch41"
+test "$(shasum -a 256 "$patch42" | awk '{print $1}')" = "$patch42_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$patch42"
+git -C "$build_source_dir" apply "$patch42"
 if test "$linear_attachments" = 1; then
     test "$(shasum -a 256 "$patch37" | awk '{print $1}')" = "$patch37_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$patch37"
@@ -395,6 +400,8 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_gpl_patch=0041-gpl-retained-state-opt-in.patch\n'
     printf 'kosmickrisp_gpl_patch_sha256=%s\n' "$patch41_sha256"
     printf 'kosmickrisp_gpl_policy=opt-in-LIMEN_KK_GPL-1-retained-nir-no-fast-link\n'
+    printf 'kosmickrisp_gpl_feedback_patch=0042-gpl-cache-feedback-and-interpolation.patch\n'
+    printf 'kosmickrisp_gpl_feedback_patch_sha256=%s\n' "$patch42_sha256"
     printf 'kosmickrisp_linear_attachments=%s\n' "$linear_attachments"
     if test "$linear_attachments" = 1; then
         printf 'kosmickrisp_extra_patch_set=0037-upstream-linear-attachments.patch,0038-linear-input-typed-read.patch\n'
