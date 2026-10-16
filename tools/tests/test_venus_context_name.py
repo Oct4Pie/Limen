@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ContextName(unittest.TestCase):
-    def test_lane_preserves_process_identity_and_unset_lane_uses_kernel_name(self):
+    def test_process_identity_with_and_without_a_lane(self):
         checkout = ROOT / 'build/upstream/mesa-guest-stable-20261009'
         filename = 'src/virtio/vulkan/vn_renderer_virtgpu.c'
         text = subprocess.check_output(['git', '-C', str(checkout), 'show', 'HEAD:' + filename], text=True)
@@ -57,13 +57,27 @@ static int virtgpu_ioctl(struct virtgpu *gpu, int command, void *pointer) {
 BODY
 int main(void) {
  struct virtgpu gpu = {0};
- unsetenv("VN_LIMEN_HOST_LANE"); expected = NULL;
+ unsetenv("VN_LIMEN_HOST_LANE"); expected = "labwc";
  assert(!virtgpu_ioctl_context_init(&gpu, 4));
  setenv("VN_LIMEN_HOST_LANE", "kosmickrisp", 1);
  expected = "limen-lane=kosmickrisp:labwc";
  assert(!virtgpu_ioctl_context_init(&gpu, 4));
  process_name = "GTAIV.exe"; setenv("VN_LIMEN_HOST_LANE", "moltenvk", 1);
  expected = "limen-lane=moltenvk:GTAIV.exe";
+ assert(!virtgpu_ioctl_context_init(&gpu, 4));
+ setenv("VN_LIMEN_HOST_LANE", "", 1); expected = "GTAIV.exe";
+ assert(!virtgpu_ioctl_context_init(&gpu, 4));
+ process_name = "DetroitBecomeHuman.exe"; expected = process_name;
+ assert(!virtgpu_ioctl_context_init(&gpu, 4));
+ process_name = NULL; expected = NULL;
+ assert(!virtgpu_ioctl_context_init(&gpu, 4));
+ process_name = "";
+ assert(!virtgpu_ioctl_context_init(&gpu, 4));
+ process_name = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-long";
+ expected = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
+ assert(!virtgpu_ioctl_context_init(&gpu, 4));
+ setenv("VN_LIMEN_HOST_LANE", "kosmickrisp", 1);
+ expected = "limen-lane=kosmickrisp:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN";
  assert(!virtgpu_ioctl_context_init(&gpu, 4));
  return 0;
 }

@@ -67,7 +67,7 @@ test "$(shasum -a 256 "$lane_patch" | awk '{print $1}')" = \
 patches="$patches $lane_patch"
 process_name_patch="$project_dir/patches/mesa/0016-venus-context-process-name.patch"
 test "$(shasum -a 256 "$process_name_patch" | awk '{print $1}')" = \
-    b1ef238360c70311be1470253d7cf29762253b3af9972b6d42778a6ae6698f02 || {
+    ccd5e6a5a81a0efb5d122df1777bc7a4071977dc80c2c56c258d7e0767a08eda || {
     echo 'Venus context process-name patch hash mismatch' >&2; exit 1
 }
 patches="$patches $process_name_patch"
