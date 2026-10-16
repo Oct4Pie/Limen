@@ -794,7 +794,7 @@ define_class!(
 
         #[unsafe(method(deleteOldGenerations:))]
         fn delete_old_generations(&self, _sender: &AnyObject) {
-            self.offer_legacy_cleanup();
+            self.offer_legacy_cleanup(false);
         }
 
         #[unsafe(method(selectNetworking:))]
@@ -1128,7 +1128,7 @@ define_class!(
         fn auto_boot_timer(&self, _sender: &AnyObject) {
             let offered = self.ivars().disks.default_machine_record_path().with_file_name("storage-cleanup-offered-v1");
             if !offered.exists() && !limen_app::runtime_migration::has_pending_update(&self.ivars().disks) {
-                self.offer_legacy_cleanup();
+                self.offer_legacy_cleanup(true);
                 if let Some(parent) = offered.parent() && parent.exists() {
                     let _ = std::fs::write(&offered, b"offered\n");
                 }
@@ -1318,27 +1318,34 @@ define_class!(
 );
 
 impl AppDelegate {
-    fn offer_legacy_cleanup(&self) {
+    /// `automatic` is the one-time first-launch offer: it stays silent when
+    /// there is nothing to clean up or Limen is busy.
+    fn offer_legacy_cleanup(&self, automatic: bool) {
         if self.ivars().controller.borrow().owns_process()
             || self.ivars().boot_preparation.borrow().is_some()
             || self.ivars().storage_worker.borrow().is_some()
         {
-            self.refresh("Shut down Limen before deleting old disks.");
+            if !automatic {
+                self.refresh("Shut down Limen before deleting old disk copies.");
+            }
             return;
         }
         match limen_app::machine_storage::legacy_summary(&self.ivars().disks) {
             Ok(Some(summary)) => {
                 let alert = objc2_app_kit::NSAlert::new(self.mtm());
-                alert.setMessageText(&NSString::from_str("Delete old Limen environments?"));
-                alert.setInformativeText(&NSString::from_str(&format!("{summary}\nThis removes their rollback disks and records. Games and saves on your selected disk stay in place.")));
-                alert.addButtonWithTitle(&NSString::from_str("Keep for Now"));
-                alert.addButtonWithTitle(&NSString::from_str("Delete Old Disks"));
+                alert.setMessageText(&NSString::from_str(
+                    "Free up space from older Limen versions?",
+                ));
+                alert.setInformativeText(&NSString::from_str(&summary));
+                alert.addButtonWithTitle(&NSString::from_str("Keep Copies"));
+                alert.addButtonWithTitle(&NSString::from_str("Delete Old Copies"));
                 if alert.runModal() == 1001 {
                     self.start_storage_cleanup(true);
                 }
             }
-            Ok(None) => self.refresh("No old disk generations to delete."),
-            Err(error) => self.refresh(&format!("Could not inspect old disks: {error:#}")),
+            Ok(None) if automatic => {}
+            Ok(None) => self.refresh("No old disk copies to delete."),
+            Err(error) => self.refresh(&format!("Could not check for old disk copies: {error:#}")),
         }
     }
 
@@ -2601,8 +2608,8 @@ impl AppDelegate {
             &group,
             6,
             "Storage",
-            "Backups and old environments",
-            &["Delete Backup", "Delete Old Disks…"],
+            "Update backup and old disk copies",
+            &["Delete Backup", "Delete Old Copies…"],
         );
         unsafe {
             storage_buttons[0].setTarget(Some(self));

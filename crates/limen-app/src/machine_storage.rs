@@ -329,9 +329,14 @@ pub fn legacy_summary(disks: &DiskStore) -> Result<Option<String>> {
         Ok(sum.saturating_add(fs::symlink_metadata(path)?.blocks().saturating_mul(512)))
     })?;
     Ok(Some(format!(
-        "Old environments: {} allocated (includes shared APFS blocks). Your selected disk will be kept. {}",
-        human_bytes(allocated),
-        storage_summary(disks)?
+        "Earlier Limen versions kept a full copy of your Linux disk each time \
+         they updated, so you could go back. Limen now updates your one disk in \
+         place, so these copies are no longer needed.\n\n\
+         Old copies: up to {} (copies share space on your Mac, so less may be \
+         freed).\n\n\
+         Your current disk, games and saves are not touched. You can also do \
+         this later in Settings › Storage.",
+        human_bytes(allocated)
     )))
 }
 
@@ -343,13 +348,13 @@ pub fn delete_legacy_generations(disks: &DiskStore) -> Result<()> {
     let selected = disks.default_disk_path();
     let selected_lease = DiskSession::acquire(&selected, DiskAccess::ReadOnly)?;
     let metadata = fs::symlink_metadata(&selected)
-        .context("selected disk is missing; keep the old environments until it is recovered")?;
+        .context("selected disk is missing; keep the old disk copies until it is recovered")?;
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
         || metadata.len() == 0
         || selected_lease.reuse_state()? != DiskReuseState::Reusable
     {
-        bail!("recover the selected disk before deleting old environments");
+        bail!("recover your current disk before deleting old copies");
     }
     if crate::runtime_migration::has_pending_update(disks) {
         bail!("finish the pending update before cleanup");
