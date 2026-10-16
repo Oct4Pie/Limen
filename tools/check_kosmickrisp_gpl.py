@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the pinned native GPL correctness cases without activating a window."""
 import argparse
+from collections import Counter
 import gzip
 import hashlib
 import json
@@ -68,6 +69,21 @@ def main():
     with (output / "stdout.log").open("w") as stdout, (output / "dyld.log").open("w") as stderr:
         process = subprocess.run(command, cwd=resources, env=env, stdout=stdout, stderr=stderr)
     trace = (output / "dyld.log").read_text() + (output / "query.dyld").read_text()
+    fallbacks = Counter()
+    for line in trace.splitlines():
+        if "LIMEN_GPL:fallback=1" in line:
+            reason = line.split("reason=", 1)[-1].split(":", 1)[0]
+            fallbacks[reason] += 1
+    activity = dict(integrated_links=trace.count("LIMEN_GPL:executable=1:"),
+                    body_sources=trace.count("LIMEN_GPL:body-source-request=1:"),
+                    wrapper_sources=trace.count("LIMEN_GPL:wrapper-source-request=1"),
+                    body_binary_failures=trace.count("body-binary-request=1:success=0"),
+                    source_failures=trace.count("source-library-request=1:success=0"),
+                    archive_exceptions=trace.count("binary-archive-exception="),
+                    linked_pso_failures=trace.count("LIMEN_GPL:linked-pso-failed:"),
+                    function_table_failures=trace.count("LIMEN_GPL:function-table-failed:"),
+                    missing_body_functions=trace.count("LIMEN_GPL:body-function-absent=1"),
+                    fallbacks=dict(fallbacks))
     loaded = {}
     for name, directory in (("libvulkan_kosmickrisp", driver / "lib"),
                             ("libSPIRV-Tools", driver / "lib"),
@@ -81,12 +97,17 @@ def main():
     actual = [case["case"] for case in result["cases"]]
     result.update(gpl=args.gpl, returncode=process.returncode, loaded=loaded,
                   unexpected_driver=other_driver, expected_cases=len(cases),
-                  exact_cases=actual == cases, inputs=identity, command=command)
+                  exact_cases=actual == cases, inputs=identity, command=command,
+                  binary_activity=activity)
     (output / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps({k: result[k] for k in ("gpl", "returncode", "counts", "complete",
                                             "exact_cases", "loaded", "unexpected_driver")}))
     if not (result["complete"] and result["exact_cases"] and all(loaded.values()) and not other_driver):
         raise SystemExit("incomplete suite, mismatched cases, or unpinned loaded libraries")
+    if args.gpl == "enabled" and any(activity[key] for key in
+            ("body_binary_failures", "source_failures", "archive_exceptions",
+             "linked_pso_failures", "function_table_failures", "missing_body_functions")):
+        raise SystemExit("binary integration errors occurred despite CTS status; see binary_activity")
     if any(case["status"] not in ("Pass", "NotSupported") for case in result["cases"]):
         raise SystemExit(1)
 

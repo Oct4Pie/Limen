@@ -23,8 +23,10 @@ patch47="$project_dir/patches/kosmickrisp/0047-gpl-omit-unused-discard.patch"
 patch47_sha256=00bab6af38d5e24c4b223104d051c4fa09a56527fc25e983fe3c9ab8fd794123
 patch48="$project_dir/patches/kosmickrisp/0048-gpl-preserve-outputless-fragment-effects.patch"
 patch48_sha256=3ba46edd376b3194acd86deb7e37fe19a3b86ac514bebf74ef96d8461f6b7539
+patch49="$project_dir/patches/kosmickrisp/0049-gpl-air-sample-position-and-body-archive-keys.patch"
+patch49_sha256=e89a9f24d621ff45f8ddb82c79ee36619ffb839ed7ac29b9f0a18c25313d1576
 metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
-metal_cache_header_sha256=a6b49801c55f8bfdbb46715d973815ceff723b6a0dd296b39b8c15d931b99b72
+metal_cache_header_sha256=06fc497904412dde5142a4947aeef6dc19214808fc0a39f649a492d4a134832c
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
 patch1_name=0001-mtlbuffer-import-export.patch
 patch1_sha256=f2b22ba36b446febee3dee317564202766d86ee3c51b295f7e7065d8171d76ff
@@ -306,6 +308,9 @@ git -C "$build_source_dir" apply "$patch47"
 test "$(shasum -a 256 "$patch48" | awk '{print $1}')" = "$patch48_sha256" || exit 1
 git -C "$build_source_dir" apply --check "$patch48"
 git -C "$build_source_dir" apply "$patch48"
+test "$(shasum -a 256 "$patch49" | awk '{print $1}')" = "$patch49_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$patch49"
+git -C "$build_source_dir" apply "$patch49"
 if test "$linear_attachments" = 1; then
     test "$(shasum -a 256 "$patch37" | awk '{print $1}')" = "$patch37_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$patch37"
@@ -452,6 +457,7 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_gpl_driver_integration_patch_sha256=%s\n' "$patch46_sha256"
     printf 'kosmickrisp_gpl_discard_wrapper_patch_sha256=%s\n' "$patch47_sha256"
     printf 'kosmickrisp_gpl_outputless_effects_patch_sha256=%s\n' "$patch48_sha256"
+    printf 'kosmickrisp_gpl_sample_position_archive_keys_patch_sha256=%s\n' "$patch49_sha256"
     printf 'kosmickrisp_gpl_binary_bodies_policy=opt-in-counted-fallback-no-fast-link\n'
     printf 'kosmickrisp_linear_attachments=%s\n' "$linear_attachments"
     if test "$linear_attachments" = 1; then

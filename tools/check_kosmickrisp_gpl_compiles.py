@@ -64,7 +64,8 @@ def summarize(text, *, direct=False):
         raise ValueError("pipeline or source-library creation failed")
     if not observed:
         raise ValueError("no source-request records; trace instrumentation hasn't been established")
-    if set(re.findall(r"GPL_GUEST_OK:lto=([01]) nested-library-inputs-destroyed-before-link pixels=48", text)) != {"0", "1"}:
+    lifetime = r"(?:library-inputs-destroyed-before-draw|nested-library-inputs-destroyed-before-link)"
+    if set(re.findall(rf"GPL_GUEST_OK:lto=([01]) {lifetime} pixels=48", text)) != {"0", "1"}:
         raise ValueError("missing completed GPU pixel controls")
     totals = {phase: sum(r["source_requests"] for r in records if r["phase"] == phase)
               for phase in ("library", "combined-library", "executable-link")}

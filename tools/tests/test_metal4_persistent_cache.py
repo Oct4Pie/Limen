@@ -32,6 +32,7 @@ class Metal4CacheTests(unittest.TestCase):
                     result = subprocess.run([str(binary), *mode, '--metal4', '--cache', str(cache)],
                         env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True,
                         text=True, check=True, timeout=60)
+                    self.assertNotIn('binary-archive-exception=', result.stderr)
                     self.assertRegex(result.stdout, r'\bsamples=1024 components=4096 max_error=0\s')
                     for kind in ('binary-function', 'render'):
                         self.assertIn(f'kind={kind}:archive-hit={int(phase == "warm")}', result.stderr)
@@ -41,6 +42,7 @@ class Metal4CacheTests(unittest.TestCase):
                                           '--corrupt-result'],
                     env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True, text=True, timeout=60)
                 self.assertEqual(changed.returncode, 1)
+                self.assertNotIn('binary-archive-exception=', changed.stderr)
                 self.assertIn('GPU reference: failed', changed.stderr)
                 self.assertIn('kind=binary-function:archive-hit=0:binary-compile-required=1', changed.stderr)
                 self.assertIn('kind=render:archive-hit=', changed.stderr)

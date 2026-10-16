@@ -26,6 +26,7 @@ static id<MTLLibrary> library(id<MTL4Compiler> compiler, NSString *source)
    NSError *error = nil;
    ++sources;
    id<MTLLibrary> lib = [compiler newLibraryWithDescriptor:desc error:&error];
+   limen_metal4_tag_library(lib, desc.source, desc.options);
    require(lib != nil, @"source library", error);
    return lib;
 }

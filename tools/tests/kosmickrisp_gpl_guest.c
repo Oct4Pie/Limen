@@ -116,7 +116,7 @@ int main(int argc, char **argv)
     for (unsigned lto = 0; lto < 2; ++lto) {
         gpl_lto = lto;
         gpl_color_control(physical, device, family, argv[1], argv[2]);
-        printf("GPL_GUEST_OK:lto=%u nested-library-inputs-destroyed-before-link pixels=48\n", lto);
+        printf("GPL_GUEST_OK:lto=%u library-inputs-destroyed-before-draw pixels=48\n", lto);
     }
     vkDestroyDevice(device, NULL);
     vkDestroyInstance(instance, NULL);

@@ -32,7 +32,7 @@ def trace(*, direct=False, binary=True, fallback=False):
                     if fallback:
                         lines += ["LIMEN_GPL:fallback=1:reason=unsupported-link"]
                 lines += [f"GPL_COMPILE_PHASE end phase={phase} part={part} lto={lto} result=0"]
-        lines += [f"GPL_GUEST_OK:lto={lto} nested-library-inputs-destroyed-before-link pixels=48"]
+        lines += [f"GPL_GUEST_OK:lto={lto} library-inputs-destroyed-before-draw pixels=48"]
     return "\n".join(lines)
 
 
