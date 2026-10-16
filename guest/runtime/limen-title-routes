@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import re
+import runpy
 import shlex
 import sys
 
@@ -43,5 +44,6 @@ if __name__ == '__main__':
         for key, value in sorted(profiles.items()):
             print('export ' + key + '=' + shlex.quote(value))
     except (ValueError, OSError, IndexError) as error:
-        print(f'LIMEN_GAME_PROFILE_REJECTED:{error}', file=sys.stderr)
+        diagnostics = runpy.run_path(str(Path(__file__).with_name('limen-game-diagnostics')))
+        diagnostics['route_notice'](f'LIMEN_GAME_PROFILE_REJECTED:requested=host-title-route:actual=none:reason={error}')
         raise SystemExit(2)

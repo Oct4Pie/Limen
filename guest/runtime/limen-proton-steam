@@ -21,6 +21,17 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 proton = importlib.util.module_from_spec(spec)
 loader.exec_module(proton)
 diagnostics['install_logging'](proton.Session)
+
+
+def reject_route(message):
+    diagnostics['route_notice'](message)
+    log = getattr(proton.g_session, 'log_file', None)
+    if log:
+        log.write(message + '\n')
+        log.flush()
+    raise SystemExit(2)
+
+
 verb = sys.argv[1]
 if verb not in ("run", "waitforexitandrun"):
     raise SystemExit("unsupported routed Steam verb")
@@ -34,7 +45,7 @@ proton.g_session = proton.Session()
 for option in ("wined3d", "wined3d11", "dxvkd3d8", "nod3d10", "nod3d11"):
     config = getattr(proton.g_session, "compat_config", set())
     if option in config:
-        print(f"LIMEN_GRAPHICS_ROUTE_OVERRIDDEN:variable=SteamCompatConfig.{option}:action=stripped", flush=True)
+        diagnostics['route_notice'](f"LIMEN_GRAPHICS_ROUTE_OVERRIDDEN:variable=SteamCompatConfig.{option}:requested={option}:actual=saved-route-policy:reason=translator-config-stripped")
         config.discard(option)
 proton.g_session.init_wine()
 if proton.g_proton.missing_default_prefix():
@@ -68,7 +79,7 @@ for name, mode in selected.items():
         # its default overrides; no physical module can make the pair valid.
         continue
     else:
-        raise SystemExit("LIMEN_GRAPHICS_ROUTE_REJECTED:unsupported-module-mode:" + name)
+        reject_route(f"LIMEN_GRAPHICS_ROUTE_REJECTED:requested={name}={mode}:actual=none:reason=unsupported-module-mode")
     for wow64, namespace in ((False, "system32"), (True, "syswow64")):
         source = os.path.join(proton.g_proton.arch_pe_dir(family, wow64), name + ".dll")
         destination = os.path.join(proton.g_compatdata.prefix_dir, "drive_c/windows", namespace, name + ".dll")
@@ -76,7 +87,7 @@ for name, mode in selected.items():
             # Some optional Wine D3D12 modules aren't present in every ABI.
             if name in ("d3d12", "d3d12core"):
                 continue
-            raise SystemExit("LIMEN_GRAPHICS_ROUTE_REJECTED:missing-module:" + name)
+            reject_route(f"LIMEN_GRAPHICS_ROUTE_REJECTED:requested={family}/{name}:actual=none:reason=missing-module:{namespace}")
         if os.path.islink(destination):
             os.unlink(destination)
         shutil.copyfile(source, destination)
@@ -90,8 +101,17 @@ for entry in proton.g_session.env.get("WINEDLLOVERRIDES", "").split(";"):
 proton.g_session.env["WINEDLLOVERRIDES"] = ";".join(preserved + [route_overrides])
 if os.environ.get("LIMEN_COMPOSED_D3D11") == "dxmt" or os.environ.get("LIMEN_GRAPHICS_PROFILE") == "dxmt":
     profile = os.path.join(os.environ['LIMEN_STEAM_TOOL_ROOT'], 'graphics-profile-env') if os.environ.get('LIMEN_STEAM_TOOL_ROOT') else '/usr/local/lib/limen/graphics-profile-env'
-    subprocess.run(["/bin/sh", "-ec",
-                    '. "$1"; limen_install_dxmt_prefix', 'limen-dxmt-install', profile], check=True)
+    installed = subprocess.run(["/bin/sh", "-ec",
+                    '. "$1"; limen_install_dxmt_prefix', 'limen-dxmt-install', profile],
+                    capture_output=True, text=True)
+    print(installed.stdout, end='', flush=True)
+    print(installed.stderr, end='', file=sys.stderr, flush=True)
+    log = getattr(proton.g_session, 'log_file', None)
+    if log:
+        log.write(installed.stdout + installed.stderr)
+        log.flush()
+    if installed.returncode:
+        reject_route('LIMEN_GRAPHICS_ROUTE_REJECTED:requested=dxmt:actual=none:reason=neptune-prefix-install-failed')
     dxmt_overrides = os.environ.get(
         "LIMEN_COMPOSED_DXMT_OVERRIDES", "d3d11,dxgi=n;nptunix=b;d3d10,d3d10_1,d3d10core=")
     proton.g_session.env["WINEDLLOVERRIDES"] = ";".join(preserved + [dxmt_overrides])

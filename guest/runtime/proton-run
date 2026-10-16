@@ -10,6 +10,15 @@ proton=/opt/limen/proton
 launcher_dir=${LIMEN_STEAM_TOOL_ROOT:-/usr/local/bin}
 profile_env=/usr/local/lib/limen/graphics-profile-env
 test -z "${LIMEN_STEAM_TOOL_ROOT:-}" || profile_env="$LIMEN_STEAM_TOOL_ROOT/graphics-profile-env"
+route_rejected() {
+    notice_helper="$launcher_dir/limen-game-diagnostics"
+    if test -f "$notice_helper"; then
+        python3 -I "$notice_helper" route-notice "$*"
+    else
+        printf '%s\n' "$*" >&2
+    fi
+    exit 2
+}
 steam_verb=
 if test "$1" = --steam; then
     shift
@@ -69,10 +78,24 @@ export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
 # Limen's read-only settings share; the boot-time values are the fallback.
 # A route this launch set itself (one that differs from the boot value) wins.
 live_routes=/mnt/mac/Shared/LimenSettings/graphics-routes.env
+boot_cmdline=$(cat /proc/cmdline 2>/dev/null || true)
+# Steam's policy sanitizes renderer variables. Restore the trusted boot lane
+# here too, so direct desktop launches survive an equally sparse environment.
+for word in $boot_cmdline; do
+    case "$word" in
+        limen.vulkan_lane=*) export LIMEN_VULKAN_LANE="${LIMEN_VULKAN_LANE:-${word#*=}}" ;;
+        limen.vulkan_lane_qualified=*) export LIMEN_VULKAN_LANE_QUALIFIED="${LIMEN_VULKAN_LANE_QUALIFIED:-${word#*=}}" ;;
+    esac
+done
 if test -r "$live_routes"; then
-    boot_cmdline=$(cat /proc/cmdline 2>/dev/null || true)
     while IFS='=' read -r key value; do
         case "$key" in
+            LIMEN_VULKAN_LANE|\#\ lane)
+                case "$value" in
+                    moltenvk|kosmickrisp) export LIMEN_VULKAN_LANE="$value" ;;
+                    *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=lane-$value:actual=none:reason=invalid-settings-lane" ;;
+                esac
+                continue ;;
             LIMEN_API_VULKAN_PROFILE) api=vulkan ;;
             LIMEN_API_OPENGL_PROFILE) api=opengl ;;
             LIMEN_API_D3D8_PROFILE) api=d3d8 ;;
@@ -118,7 +141,7 @@ case "${LIMEN_GAME_API:-auto}" in
                 fi
                 export LIMEN_PROCESS_APIS
                 ;;
-            *) profile=${LIMEN_API_D3D11_PROFILE:-${LIMEN_GAME_GRAPHICS_PROFILE:-dxvk-moltenvk}} ;;
+            *) profile=${LIMEN_API_D3D11_PROFILE:-${LIMEN_GAME_GRAPHICS_PROFILE:-dxvk-${LIMEN_VULKAN_LANE:-}}} ;;
         esac
         ;;
     vulkan) profile=${LIMEN_API_VULKAN_PROFILE:-} ;;
@@ -126,13 +149,13 @@ case "${LIMEN_GAME_API:-auto}" in
     d3d8) profile=${LIMEN_API_D3D8_PROFILE:-} ;;
     d3d9) profile=${LIMEN_API_D3D9_PROFILE:-} ;;
     d3d10) profile=${LIMEN_API_D3D10_PROFILE:-} ;;
-    d3d11) profile=${LIMEN_API_D3D11_PROFILE:-${LIMEN_GAME_GRAPHICS_PROFILE:-dxvk-moltenvk}} ;;
+    d3d11) profile=${LIMEN_API_D3D11_PROFILE:-${LIMEN_GAME_GRAPHICS_PROFILE:-dxvk-${LIMEN_VULKAN_LANE:-}}} ;;
     d3d12) profile=${LIMEN_API_D3D12_PROFILE:-} ;;
-    *) echo "LIMEN_GAME_PROFILE_REJECTED:unknown-api" >&2; exit 2 ;;
+    *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=${LIMEN_GAME_API:-auto}:actual=none:reason=unknown-api" ;;
 esac
-test -n "$profile" || { echo 'LIMEN_GAME_PROFILE_REJECTED:no-policy-for-api' >&2; exit 2; }
+test -n "$profile" || route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=${LIMEN_GAME_API:-auto}:actual=none:reason=no-policy-for-api"
 export LIMEN_GRAPHICS_PROFILE="$profile"
-export LIMEN_VULKAN_LANE="${LIMEN_VULKAN_LANE:-moltenvk}"
+export LIMEN_VULKAN_LANE="${LIMEN_VULKAN_LANE:-}"
 export LIMEN_VULKAN_LANE_QUALIFIED="${LIMEN_VULKAN_LANE_QUALIFIED:-0}"
 . "$profile_env"
 # Steam Runtime owns /usr, so the tool carries the exact same pinned Venus

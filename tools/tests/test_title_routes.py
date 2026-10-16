@@ -47,6 +47,7 @@ class TitleRoutes(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, '')
                 self.assertIn('LIMEN_GAME_PROFILE_REJECTED:', result.stderr)
+            self.assertIn('requested=host-title-route:actual=none:reason=', result.stderr)
 
     def test_host_records_are_logged_without_eval_and_missing_snapshot_keeps_legacy_policy(self):
         with tempfile.TemporaryDirectory() as name:

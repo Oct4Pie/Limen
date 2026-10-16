@@ -26,6 +26,43 @@ SCRATCH = Path('/home/limen/build/limen/windows-crashes')
 LOG_BYTES = 16 * 1024 * 1024
 DUMP_BYTES = 64 * 1024 * 1024
 RECORDS = 4
+ROUTE_BYTES = 64 * 1024
+
+
+def route_notice(message, env=None, share=SHARE, *, emit=True, remember=True):
+    """Expose routing decisions even before Proton opens (or declines) a log.
+
+    The shared file is available through the app's game logs with Minimal
+    logging too. Keep the most recent 64 KiB across concurrent title launches.
+    Early messages also travel to Proton's eventual log in the environment.
+    """
+    env = os.environ if env is None else env
+    message = message.replace('\n', ' ').replace('\r', ' ')[:8192]
+    if emit:
+        print(message, file=sys.stderr, flush=True)
+    if remember:
+        env['LIMEN_GRAPHICS_ROUTE_NOTICES'] = (env.get('LIMEN_GRAPHICS_ROUTE_NOTICES', '') + message + '\n')[-ROUTE_BYTES:]
+    try:
+        if share == SHARE and not os.path.ismount(share.parent):
+            # Never leave guest-only logs behind an unmounted Mac share.
+            return
+        share.mkdir(parents=True, exist_ok=True)
+        with (share / 'graphics-routes.log').open('a+b') as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            stream.seek(0)
+            previous = stream.read(ROUTE_BYTES)
+            appid = env.get('STEAM_COMPAT_APP_ID', env.get('SteamAppId', 'desktop'))
+            appid = appid if appid.isascii() and appid.isdecimal() else 'desktop'
+            record = f'{time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())} appid={appid} {message}\n'.encode()
+            payload = previous + record
+            if len(payload) > ROUTE_BYTES:
+                payload = payload[-ROUTE_BYTES:].split(b'\n', 1)[-1]
+            stream.seek(0)
+            stream.truncate()
+            stream.write(payload)
+            stream.flush()
+    except OSError as error:
+        print(f'LIMEN_ROUTE_LOG_FAILED:{error}', file=sys.stderr, flush=True)
 
 
 def environment(env, share=SHARE):
@@ -113,6 +150,10 @@ def install_logging(session_type):
         log = CappedLog(Path(folder) / name)
         logs.append(log)
         session.log_file = log.stream
+        notices = session.env.get('LIMEN_GRAPHICS_ROUTE_NOTICES', '')
+        if notices:
+            session.log_file.write(notices[-ROUTE_BYTES:])
+            session.log_file.flush()
         return True
     session_type.setup_logging = setup
     return logs
@@ -249,7 +290,9 @@ class CrashWatch:
 
 
 def main():
-    if sys.argv[1] == 'environment':
+    if sys.argv[1] in ('route-notice', 'publish-route'):
+        route_notice(sys.argv[2], emit=sys.argv[1] == 'route-notice', remember=False)
+    elif sys.argv[1] == 'environment':
         for key, value in environment(os.environ).items():
             print('export ' + key + '=' + shlex.quote(value))
     elif sys.argv[1] == 'prefix':

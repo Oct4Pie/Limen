@@ -4,8 +4,28 @@
 # lane is unavailable.
 
 : "${LIMEN_GRAPHICS_PROFILE:=dxvk-moltenvk}"
-: "${LIMEN_VULKAN_LANE:=moltenvk}"
+# Steam strips loader environment before invoking this script. Recover the
+# configured lane even for callers outside proton-run; never invent a lane.
+if test -z "${LIMEN_VULKAN_LANE:-}"; then
+    for word in $(cat /proc/cmdline 2>/dev/null); do
+        case "$word" in limen.vulkan_lane=*) LIMEN_VULKAN_LANE=${word#*=} ;; esac
+    done
+fi
+: "${LIMEN_VULKAN_LANE:=}"
 : "${LIMEN_VULKAN_LANE_QUALIFIED:=0}"
+
+limen_route_notice() {
+    printf '%s\n' "$*" >&2
+    # Proton creates its log after route composition. Carry these early
+    # messages into its log header as well as publishing them immediately.
+    LIMEN_GRAPHICS_ROUTE_NOTICES="${LIMEN_GRAPHICS_ROUTE_NOTICES:-}$*
+"
+    export LIMEN_GRAPHICS_ROUTE_NOTICES
+    notice_helper=${LIMEN_STEAM_TOOL_ROOT:-/usr/local/bin}/limen-game-diagnostics
+    if test -f "$notice_helper"; then
+        python3 -I "$notice_helper" publish-route "$*"
+    fi
+}
 
 # A game inherits the desktop's process environment. Remove the previous
 # profile's renderer and translator choices before applying this one.
@@ -47,14 +67,14 @@ limen_install_dxmt_abi() {
         prefix_marker=arm64ec-neptune
     fi
     test -d "$prefix_windows" || {
-        echo "LIMEN_DXMT_PREFIX_REJECTED:missing-$neptune_windows" >&2
+        limen_route_notice "LIMEN_DXMT_PREFIX_REJECTED:missing-$neptune_windows"
         return 1
     }
     (
         cd "$neptune_root"
         sha256sum -c artifacts.sha256
     ) || {
-        echo 'LIMEN_DXMT_PREFIX_REJECTED:artifact-hash' >&2
+        limen_route_notice 'LIMEN_DXMT_PREFIX_REJECTED:artifact-hash'
         return 1
     }
     python3 - "$neptune_root/$neptune_windows/nptunix.dll" <<'PY'
@@ -88,13 +108,13 @@ limen_select_zink() {
            test ! -r "$zink_root/lib/aarch64-linux-gnu/libEGL.so.1" ||
            test ! -r "$zink_root/lib/aarch64-linux-gnu/libgbm.so.1" ||
            test ! -r "$zink_root/lib/aarch64-linux-gnu/libGLESv2.so.2"; then
-            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:desktop-zink-artifacts-required' >&2
+            limen_route_notice 'LIMEN_GRAPHICS_PROFILE_REJECTED:desktop-zink-artifacts-required'
             return 2
         fi
     fi
     test -r "$zink_root/artifacts.sha256" &&
         (cd / && sha256sum -c "$zink_root/artifacts.sha256") || {
-        echo "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:zink-artifact-provenance" >&2
+        limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:zink-artifact-provenance"
         return 2
     }
     export LD_LIBRARY_PATH="$zink_root/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -118,7 +138,7 @@ limen_require_lane() {
     test -n "$lane" || return 0
     case "$lane" in
         moltenvk|kosmickrisp) ;;
-        *) echo "LIMEN_GRAPHICS_PROFILE_REJECTED:composed:$1:unknown-vulkan-lane" >&2; return 2 ;;
+        *) limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:composed:$1:unknown-vulkan-lane"; return 2 ;;
     esac
 }
 
@@ -155,37 +175,30 @@ limen_profile_device() {
 # launch installs every selected translator at once, as Proton does. Each DLL
 # follows its own API's selection; unset D3D8-10 selections follow D3D11.
 limen_compose_profiles() {
+    case "$LIMEN_VULKAN_LANE" in
+        moltenvk|kosmickrisp) ;;
+        *) limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:requested=composed:actual=none:reason=configured-vulkan-lane-missing-or-invalid:$LIMEN_VULKAN_LANE"; return 2 ;;
+    esac
     case "${LIMEN_API_D3D8_PROFILE:-} ${LIMEN_API_D3D9_PROFILE:-} ${LIMEN_API_D3D10_PROFILE:-} ${LIMEN_API_D3D11_PROFILE:-} ${LIMEN_API_D3D12_PROFILE:-} ${LIMEN_API_VULKAN_PROFILE:-} ${LIMEN_API_OPENGL_PROFILE:-}" in
         *gfxstream*)
-            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:composed:gfxstream-guest-ICD-and-presentation-unavailable:no-Venus-fallback' >&2
+            limen_route_notice 'LIMEN_GRAPHICS_PROFILE_REJECTED:composed:gfxstream-guest-ICD-and-presentation-unavailable:no-Venus-fallback'
             return 2 ;;
     esac
     lane_default="dxvk-$LIMEN_VULKAN_LANE"
     d3d11=${LIMEN_API_D3D11_PROFILE:-$lane_default}
     d3d12=${LIMEN_API_D3D12_PROFILE:-vkd3d-proton}
     apis=" $(printf '%s' "${LIMEN_PROCESS_APIS:-}" | tr '\n' ' ') "
-    # CreateProcess children inherit this environment and aren't scanned by
-    # the host launcher. Neptune has no D3D10 device transport, even though
-    # native host DXMT does. Choose one compatible stack for the whole tree;
-    # inspecting only the parent's imports misses Rockstar's D2D/CEF child.
-    tree_dxmt=$d3d11
-    case "$apis" in *" d3d12 "*) tree_dxmt= ;;
-    esac
-    if test "$tree_dxmt" = dxmt && test "${LIMEN_DXMT_DIAGNOSTIC:-0}" != 1; then
-        tree_profile=${LIMEN_API_D3D10_PROFILE:-$lane_default}
-        if test "$tree_profile" = dxmt; then
-            echo 'LIMEN_GRAPHICS_PROFILE_REJECTED:dxmt:d3d10-neptune-transport-unavailable' >&2
-            return 2
-        fi
-        echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=dxmt->$tree_profile:reason=child-processes-need-matching-d3d10-d3d11-dxgi"
-        d3d11=$tree_profile
-    fi
+    # Preserve the requested D3D11 route for unknown launcher trees. An
+    # imported D3D10 program still needs matching D3D11/DXGI below. Unscanned
+    # children inherit disabled D3D10 DLLs under DXMT, never Wine's incompatible
+    # D3D10 + Neptune DXGI (Rockstar's Direct2D/CEF abort).
     case "$apis" in
         *" d3d12 "*) ;;
         *" d3d10 "*)
-            if test -n "${LIMEN_API_D3D10_PROFILE:-}" && test "$d3d11" != "$LIMEN_API_D3D10_PROFILE"; then
-                echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=$d3d11->$LIMEN_API_D3D10_PROFILE:reason=d3d10-program-needs-matching-d3d11-dxgi"
-                d3d11=$LIMEN_API_D3D10_PROFILE
+            d3d10_requested=${LIMEN_API_D3D10_PROFILE:-$lane_default}
+            if test "$d3d11" != "$d3d10_requested"; then
+                limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=$d3d11->$d3d10_requested:reason=d3d10-program-needs-matching-d3d11-dxgi"
+                d3d11=$d3d10_requested
             fi ;;
     esac
     # D3D12 can't use another translator's DXGI: VKD3D-Proton needs DXVK's,
@@ -208,7 +221,7 @@ limen_compose_profiles() {
                     fi ;;
                 *) adjusted=wined3d ;;
             esac
-            echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=$d3d11->$adjusted:reason=d3d12-program-needs-$d3d12_dxgi-dxgi"
+            limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=$d3d11->$adjusted:reason=d3d12-program-needs-$d3d12_dxgi-dxgi"
             d3d11=$adjusted
             d3d11_family=$d3d12_dxgi
         fi ;;
@@ -227,9 +240,9 @@ limen_compose_profiles() {
         d3d10_family=$(limen_d3d_family "$LIMEN_API_D3D10_PROFILE")
     if test "$d3d11_family" = dxmt; then
         d3d10_family=disabled
-        echo 'LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:reason=dxmt-diagnostic-neptune-has-no-d3d10-transport'
+        limen_route_notice "LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:requested=${LIMEN_API_D3D10_PROFILE:-$lane_default}:actual=disabled:reason=neptune-has-no-d3d10-transport:action=select-a-matching-DXVK-or-WineD3D-route-for-D3D10-launcher-children"
     elif test "$d3d10_family" != "$d3d11_family"; then
-        echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d10=$d3d10_family->$d3d11_family:reason=all-children-need-matching-d3d11-dxgi"
+        limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d10=$d3d10_family->$d3d11_family:reason=all-children-need-matching-d3d11-dxgi"
         d3d10_family=$d3d11_family
     fi
     d3d9_default=$d3d11
@@ -248,7 +261,7 @@ limen_compose_profiles() {
     case "$apis:$d3d8_family" in
         *" d3d8 "*:dxvk)
             if test "$d3d9_family" != dxvk; then
-                echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d9=$d3d9_family->dxvk:reason=d3d8-needs-dxvk-d3d9"
+                limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d9=$d3d9_family->dxvk:reason=d3d8-needs-dxvk-d3d9"
                 d3d9_family=dxvk
             fi ;;
     esac
@@ -278,8 +291,8 @@ limen_compose_profiles() {
         test -n "$requested_device" && test "$requested_device" != "$process_device" || continue
         case "$requested_device:$process_device" in
             *lavapipe*)
-                echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:$api:vulkan-device=$requested_device->$process_device:reason=one-vulkan-device-per-process-highest-api-wins" ;;
-            *) echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:$api:host-lane=$requested_device->$process_device:reason=one-host-lane-per-process-highest-api-wins" ;;
+                limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:$api:vulkan-device=$requested_device->$process_device:reason=one-vulkan-device-per-process-highest-api-wins" ;;
+            *) limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:$api:host-lane=$requested_device->$process_device:reason=one-host-lane-per-process-highest-api-wins" ;;
         esac
     done
     process_lane=$process_device
@@ -307,6 +320,9 @@ limen_compose_profiles() {
     # isn't the one its D3D12 route needs, the route line says D3D12 won't work.
     d3d12_route=$d3d12
     test "$d3d11_family" = "$d3d12_dxgi" || d3d12_route="none-$d3d11_family-dxgi"
+    if test "$d3d12_route" != "$d3d12"; then
+        limen_route_notice "LIMEN_GRAPHICS_ROUTE_DISABLED:d3d12:requested=$d3d12:actual=$d3d12_route:reason=selected-d3d11-route-owns-incompatible-dxgi"
+    fi
     case "$d3d12_dxgi:$d3d11_family" in
         dxvk:dxvk) add_dll d3d12 native; add_dll d3d12core native ;;
         *) add_dll d3d12 builtin; add_dll d3d12core builtin ;;
@@ -339,7 +355,7 @@ limen_compose_profiles() {
         if test -n "$gl_profile"; then
             process_gl=$gl_profile
             if test -n "$opengl" && test "$process_gl" != "$opengl"; then
-                echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:opengl=$opengl->$process_gl:reason=$api-wined3d-needs-its-gl-route"
+                limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:opengl=$opengl->$process_gl:reason=$api-wined3d-needs-its-gl-route"
             fi
             break
         fi
@@ -347,7 +363,7 @@ limen_compose_profiles() {
     case "$apis:$d3d12" in
         *" d3d12 "*:wine-vkd3d-lavapipe)
             if test "$process_gl" != wined3d-llvmpipe; then
-                echo "LIMEN_GRAPHICS_ROUTE_ADJUSTED:opengl=$process_gl->wined3d-llvmpipe:reason=wine-d3d12-cpu-adapter-needs-software-gl"
+                limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:opengl=$process_gl->wined3d-llvmpipe:reason=wine-d3d12-cpu-adapter-needs-software-gl"
             fi
             process_gl=wined3d-llvmpipe ;;
     esac
@@ -367,10 +383,10 @@ limen_compose_profiles() {
     if test "$process_device" = lavapipe; then
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
         process_vulkan=lavapipe
-        echo 'LIMEN_GRAPHICS_ROUTE_ADJUSTED:process-vulkan=lavapipe:reason=selected-software-api-route'
+        limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:process-vulkan=venus-$LIMEN_VULKAN_LANE->lavapipe:reason=selected-software-api-route"
     fi
     export WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+loaddll"
-    echo "LIMEN_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12_route:opengl=${process_gl:-none}:vulkan=$process_vulkan:d3d8=$d3d8_family"
+    limen_route_notice "LIMEN_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12_route:opengl=${process_gl:-none}:vulkan=$process_vulkan:d3d8=$d3d8_family"
 }
 
 case "$LIMEN_GRAPHICS_PROFILE" in
@@ -378,10 +394,8 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         limen_compose_profiles || return $?
         ;;
     dxmt)
-        # Explicit single-stack diagnostics remain DXMT, but must never load
-        # Wine's d3d10core against Neptune DXGI. Composed launcher trees above
-        # use their compatible D3D10 route instead.
-        echo 'LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:reason=dxmt-diagnostic-neptune-has-no-d3d10-transport'
+        # Children must never load Wine's d3d10core against Neptune DXGI.
+        limen_route_notice 'LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:requested=unavailable:actual=disabled:reason=neptune-has-no-d3d10-transport'
         # Prepare the prefix without Proton copying DXVK. The caller then
         # installs the separately staged ARM64EC Neptune PE DLLs into this
         # backend's own prefix and switches to native overrides before the
@@ -433,7 +447,7 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         candidate_lane=${candidate_lane%-candidate}
         if test "$LIMEN_VULKAN_LANE" != "$candidate_lane" ||
            test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
-            echo "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:vulkan-lane-unqualified" >&2
+            limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:vulkan-lane-unqualified"
             return 2
         fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
@@ -510,7 +524,7 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         fi
         ;;
     *)
-        echo "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:unknown-profile" >&2
+        limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:unknown-profile"
         return 2
         ;;
 esac

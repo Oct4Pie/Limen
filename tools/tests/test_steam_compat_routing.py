@@ -7,11 +7,119 @@ import unittest
 import shutil
 import platform
 import json
+import hashlib
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class SteamCompatRoutingTests(unittest.TestCase):
+    def test_real_tool_chain_keeps_dxmt_for_launcher_child_and_restores_lane(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tool = root / 'tool'
+            tool.mkdir()
+            valve = root / 'valve'
+            valve.mkdir()
+            neptune = root / 'neptune'
+            hashes = []
+            for arch in ('aarch64-windows', 'i386-windows'):
+                directory = neptune / arch
+                directory.mkdir(parents=True)
+                for name in ('d3d11', 'dxgi', 'nptunix'):
+                    payload = b'Neptune ' + name.encode()
+                    if name == 'nptunix':
+                        payload = bytes(0x40) + b'Wine builtin DLL' + payload
+                    (directory / (name+'.dll')).write_bytes(payload)
+                    hashes.append(hashlib.sha256(payload).hexdigest()+'  '+arch+'/'+name+'.dll')
+            (neptune / 'artifacts.sha256').write_text('\n'.join(hashes)+'\n')
+            cmdline = root / 'cmdline'
+            cmdline.write_text('limen.desktop_profile=opengl-virgl limen.vulkan_lane=moltenvk '
+                               'limen.api_profile_d3d11=dxvk-moltenvk\n')
+            settings = root / 'settings'
+            settings.write_text('LIMEN_VULKAN_LANE=kosmickrisp\n')
+            routes = root / 'titles.json'
+            profiles = dict.fromkeys(('LIMEN_API_'+api+'_PROFILE' for api in
+                                     ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')), '')
+            profiles['LIMEN_API_D3D11_PROFILE'] = 'dxmt'
+            profiles['LIMEN_API_D3D10_PROFILE'] = 'dxvk-kosmickrisp'
+            routes.write_text(json.dumps(dict(schema_version=1, profiles=profiles, titles={})))
+            for name in ('limen-steam-policy', 'limen-title-routes', 'proton-run',
+                         'graphics-profile-env', 'limen-pe-apis', 'limen-proton-steam', 'limen-game-diagnostics'):
+                source = (ROOT / 'guest/runtime' / name).read_text()
+                source = (source.replace('/proc/cmdline', str(cmdline))
+                          .replace('/mnt/mac/Shared/LimenSettings/graphics-routes.env', str(settings))
+                          .replace('/mnt/mac/Shared/LimenSettings/graphics-title-routes.json', str(routes))
+                          .replace('/mnt/mac/Shared/LimenLogs', str(root / 'logs'))
+                          .replace('/opt/limen/proton', str(valve))
+                          .replace('/opt/limen/neptune', str(neptune))
+                          .replace('os.path.ismount(share.parent)', 'True')
+                          .replace('os.path.ismount(SHARE.parent)', 'True')
+                          .replace("environment['PATH'] = '/usr/local/bin:/usr/bin:/bin'",
+                                   "environment['PATH'] = " + repr(str(root)+os.pathsep+os.environ['PATH'])))
+                (tool / name).write_text(source)
+                (tool / name).chmod(0o755)
+            shutil.copyfile(ROOT / 'guest/runtime/steam-compat/proton', tool / 'proton')
+            (tool / 'proton').chmod(0o755)
+            # readlink -f/sha256sum exist in the guest; make the fixture portable
+            # on macOS without writing its /opt or /usr/local namespaces.
+            (root / 'readlink').write_text('#!/usr/bin/env python3\nimport os,sys\nprint(os.path.realpath(sys.argv[-1]))\n')
+            (root / 'readlink').chmod(0o755)
+            (root / 'flock').write_text('#!/usr/bin/env python3\nimport fcntl,sys\nfcntl.flock(int(sys.argv[-1]), fcntl.LOCK_SH | fcntl.LOCK_NB)\n')
+            (root / 'flock').chmod(0o755)
+            (valve / 'proton').write_text('''import os,sys,subprocess,json
+from pathlib import Path
+class Proton:
+ def __init__(self,path): self.wineserver_bin='wineserver'
+ def arch_pe_dir(self,family,wow64): return str(Path(__file__).parent/family/('i386' if wow64 else 'aarch64'))
+ def cleanup_legacy_dist(self): pass
+ def do_steampipe_fixups(self): pass
+ def missing_default_prefix(self): return False
+class CompatData:
+ def __init__(self,path):
+  self.prefix_dir=path+'/pfx/'
+  for namespace in ('system32','syswow64'):
+   directory=Path(self.prefix_dir)/'drive_c/windows'/namespace
+   directory.mkdir(parents=True,exist_ok=True)
+   for dll in ('d3d11','dxgi'): (directory/(dll+'.dll')).write_text('cached DXVK')
+class Session:
+ def __init__(self): self.env=dict(os.environ)
+ def init_wine(self): pass
+ def init_session(self,update):
+  self.setup_logging(append_forever=False)
+  self.env['WINEDLLOVERRIDES']+=';d3d10core=n;d3d11=n;dxgi=n'
+ def run(self):
+  child='import os,json; print("CHILD="+json.dumps({k:os.environ.get(k) for k in ("WINEDLLOVERRIDES","LIMEN_COMPOSED_D3D11","VN_LIMEN_HOST_LANE")}))'
+  return subprocess.call([sys.executable,'-c',child],env=self.env)
+def setup_game_dir_drive(): pass
+def setup_steam_dir_drive(): pass
+''')
+            for arch in ('aarch64', 'i386'):
+                directory = valve / 'wine/dxvk' / arch
+                directory.mkdir(parents=True)
+                for name in ('d3d8', 'd3d9'):
+                    (directory / (name+'.dll')).write_bytes(b'fixture DXVK')
+            program = root / 'Launcher.exe'
+            program.touch()
+            result = subprocess.run([str(tool / 'proton'), 'run', str(program)],
+                env={'PATH': str(root)+os.pathsep+os.environ['PATH'], 'HOME': temporary,
+                     'SteamAppId': '230410', 'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
+                     'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'Steam'),
+                     'LIMEN_VULKAN_LANE': 'moltenvk', 'LIMEN_API_D3D11_PROFILE': 'dxvk-moltenvk'},
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            child = json.loads(next(line[6:] for line in result.stdout.splitlines() if line.startswith('CHILD=')))
+            self.assertEqual(child['LIMEN_COMPOSED_D3D11'], 'dxmt')
+            self.assertEqual(child['VN_LIMEN_HOST_LANE'], 'kosmickrisp')
+            self.assertIn('nptunix=b', child['WINEDLLOVERRIDES'])
+            self.assertIn('d3d10,d3d10_1,d3d10core=', child['WINEDLLOVERRIDES'])
+            self.assertNotIn('d3d10core=n', child['WINEDLLOVERRIDES'])
+            for namespace in ('system32', 'syswow64'):
+                self.assertEqual((root / 'prefix/pfx/drive_c/windows' / namespace / 'd3d11.dll').read_bytes(), b'Neptune d3d11')
+            self.assertIn('LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:', result.stderr)
+            self.assertNotIn('LIMEN_GRAPHICS_ROUTE_DISABLED', result.stdout)
+            for path in (root / 'logs/graphics-routes.log', root / 'logs/proton/steam-230410.log'):
+                self.assertIn('neptune-has-no-d3d10-transport', path.read_text())
+
     def test_mixed_wined3d_route_replaces_cached_dxvk_and_can_switch_back(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

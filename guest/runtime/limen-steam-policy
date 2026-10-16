@@ -8,6 +8,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -216,17 +217,22 @@ def sanitize(environment):
     exact.add('LIMEN_STEAM_TOOL_ROOT')
     prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_')
     harmless = {'DXVK_HUD', 'DXVK_LOG_LEVEL', 'DXVK_LOG_PATH', 'VKD3D_DEBUG', 'VKD3D_SHADER_DEBUG'}
+    # A launcher must not spoof a previous route's notices in the Proton log.
+    environment.pop('LIMEN_GRAPHICS_ROUTE_NOTICES', None)
+    diagnostics = runpy.run_path(str(Path(__file__).with_name('limen-game-diagnostics')))
     removed = []
     for key in list(environment):
         if key not in harmless and (key in exact or key.startswith(prefixes)):
             del environment[key]
             removed.append(key)
     for key in sorted(removed):
-        print(f'LIMEN_GRAPHICS_ROUTE_OVERRIDDEN:variable={key}:action=stripped', file=sys.stderr, flush=True)
+        diagnostics['route_notice'](f'LIMEN_GRAPHICS_ROUTE_OVERRIDDEN:variable={key}:requested=external-environment:actual=saved-route-policy:reason=translator-environment-stripped', env=environment)
     # Steam's own title defaults can also request WineD3D. Limen routes win.
     config = environment.get('STEAM_COMPAT_CONFIG', '').split(',')
-    environment['STEAM_COMPAT_CONFIG'] = ','.join(value for value in config
-        if value not in ('wined3d', 'wined3d11', 'dxvkd3d8', 'nod3d10', 'nod3d11'))
+    stripped = {'wined3d', 'wined3d11', 'dxvkd3d8', 'nod3d10', 'nod3d11'}
+    for option in sorted(set(config) & stripped):
+        diagnostics['route_notice'](f'LIMEN_GRAPHICS_ROUTE_OVERRIDDEN:variable=SteamCompatConfig.{option}:requested={option}:actual=saved-route-policy:reason=translator-config-stripped', env=environment)
+    environment['STEAM_COMPAT_CONFIG'] = ','.join(value for value in config if value not in stripped)
     return environment
 
 
@@ -249,6 +255,10 @@ def main():
                 environment['LIMEN_DESKTOP_PROFILE'] = word.partition('=')[2]
             elif word.startswith('limen.graphics_profile='):
                 environment['LIMEN_GAME_GRAPHICS_PROFILE'] = word.partition('=')[2]
+            elif word.startswith('limen.vulkan_lane='):
+                environment['LIMEN_VULKAN_LANE'] = word.partition('=')[2]
+            elif word.startswith('limen.vulkan_lane_qualified='):
+                environment['LIMEN_VULKAN_LANE_QUALIFIED'] = word.partition('=')[2]
         os.execve(str(tool / 'proton-run'), ['proton-run', '--steam', *sys.argv[2:]], environment)
     else:
         raise ValueError('unknown Steam policy operation')

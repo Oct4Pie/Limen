@@ -74,6 +74,8 @@ class SteamPolicyTests(unittest.TestCase):
                            PROTON_LOG='1', DXVK_HUD='fps', PROTON_NO_FSYNC='1',
                            STEAM_COMPAT_CONFIG='wined3d,nod3d11,nofsync')
         result = policy.sanitize(environment)
+        notices = result.pop('LIMEN_GRAPHICS_ROUTE_NOTICES')
+        self.assertIn('requested=external-environment:actual=saved-route-policy', notices)
         self.assertEqual(result, dict(PROTON_LOG='1', DXVK_HUD='fps', PROTON_NO_FSYNC='1', STEAM_COMPAT_CONFIG='nofsync'))
 
     def test_native_runtime_tools_are_not_reconfigured_as_windows_games(self):

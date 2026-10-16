@@ -1,5 +1,7 @@
 """Environment composition and bounded pipes; no Wine, games or guest required."""
 import os
+import contextlib
+import io
 from pathlib import Path
 import runpy
 import subprocess
@@ -16,6 +18,28 @@ D = runpy.run_path(str(SCRIPT))
 
 
 class GameDiagnosticsTests(unittest.TestCase):
+    def test_route_notices_reach_stderr_share_and_later_proton_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            share = Path(directory)
+            env = {'SteamAppId': '230410', 'PROTON_LOG_DIR': directory}
+            message = 'LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:requested=dxvk-kosmickrisp:actual=disabled:reason=neptune-has-no-d3d10-transport'
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                D['route_notice'](message, env, share)
+            self.assertIn(message, stderr.getvalue())
+            self.assertIn('appid=230410 '+message, (share / 'graphics-routes.log').read_text())
+            session = type('Session', (), {'env': env})()
+            session_type = type(session)
+            logs = D['install_logging'](session_type)
+            with patch.dict(os.environ, {'SteamAppId': '230410'}):
+                session.setup_logging(append_forever=False)
+            logs[0].close()
+            self.assertIn(message, (share / 'steam-230410.log').read_text())
+            with contextlib.redirect_stderr(io.StringIO()):
+                for _ in range(12):
+                    D['route_notice']('LIMEN_ROUTE_TEST:'+('x'*8000), env, share)
+            self.assertLessEqual((share / 'graphics-routes.log').stat().st_size, D['ROUTE_BYTES'])
+
     def test_minimal_explicit_log_and_verbose_diagnostic_composition(self):
         for route in ('d3d11,dxgi=n;nptunix=b;d3d10core=', 'd3d11,dxgi=b', 'd3d9=n;dxgi=n'):
             for diagnostic in ('0', '1'):

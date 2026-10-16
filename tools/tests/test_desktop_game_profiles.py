@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import subprocess
+import textwrap
 import tempfile
 import unittest
 
@@ -9,6 +10,61 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DesktopGameProfileTests(unittest.TestCase):
+    def test_missing_lane_environment_recovers_settings_then_boot_and_never_defaults(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            proton = root / 'proton'
+            proton.mkdir()
+            (proton / 'proton').write_text('import os,sys\nif sys.argv[1] == "runinprefix": print(os.environ["LIMEN_VULKAN_LANE"])\n')
+            profile = root / 'profile'
+            profile.write_text('limen_install_dxmt_prefix() { :; }\n')
+            watch = root / 'watch'
+            watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
+            cmdline = root / 'cmdline'
+            routes = root / 'routes'
+            helper = root / 'proton-run'
+            helper.write_text(self.launcher_source(root)
+                .replace('/opt/limen/proton', str(proton))
+                .replace('/usr/local/bin/proton-loader-watch', str(watch))
+                .replace('/usr/local/lib/limen/graphics-profile-env', str(profile))
+                .replace('/proc/cmdline', str(cmdline))
+                .replace('/mnt/mac/Shared/LimenSettings/graphics-routes.env', str(routes)))
+            program = root / 'game.exe'
+            program.touch()
+            for boot, live, expected in [
+                ('kosmickrisp', '', 'kosmickrisp'),
+                ('moltenvk', 'LIMEN_VULKAN_LANE=kosmickrisp\n', 'kosmickrisp'),
+                ('moltenvk', '# lane=kosmickrisp\n', 'kosmickrisp'),
+                ('kosmickrisp', 'LIMEN_VULKAN_LANE=moltenvk\n', 'moltenvk'),
+                ('kosmickrisp', 'LIMEN_VULKAN_LANE=invalid\n', None),
+            ]:
+                cmdline.write_text('limen.vulkan_lane='+boot+'\n')
+                routes.write_text(live)
+                result = subprocess.run(['sh', str(helper), str(program)],
+                    env={'PATH': self.fixture_path(root), 'HOME': temporary,
+                         'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
+                         'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam')},
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2 if expected is None else 0, result.stderr)
+                if expected is None:
+                    self.assertIn('actual=none:reason=invalid-settings-lane', result.stderr)
+                else:
+                    self.assertEqual(result.stdout.strip(), expected)
+
+    def launcher_source(self, root):
+        # Use the real helper payload under a fixture path, as the Steam tool
+        # does; the Mac has no guest /usr/local/bin helpers.
+        helpers = root / 'helpers'
+        helpers.mkdir(exist_ok=True)
+        for name in ('limen-pe-apis', 'limen-game-diagnostics'):
+            (helpers / name).write_text((ROOT / 'guest/runtime' / name).read_text()
+                .replace('/mnt/mac/Shared/LimenLogs', str(root / 'logs')))
+        valve = root / 'proton/proton'
+        valve.write_text('class Session: pass\nif __name__ == "__main__":\n' +
+                         textwrap.indent(valve.read_text(), '    '))
+        return ((ROOT / 'guest/runtime/proton-run').read_text()
+                .replace('${LIMEN_STEAM_TOOL_ROOT:-/usr/local/bin}', str(helpers)))
+
     def test_recovery_logging_silences_fex_and_preserves_explicit_diagnostics(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -22,7 +78,7 @@ class DesktopGameProfileTests(unittest.TestCase):
             watch = root / 'watch'
             watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
             helper = root / 'proton-run'
-            helper.write_text((ROOT / 'guest/runtime/proton-run').read_text()
+            helper.write_text(self.launcher_source(root)
                 .replace('/opt/limen/proton', str(proton))
                 .replace('/usr/local/bin/proton-loader-watch', str(watch))
                 .replace('/usr/local/lib/limen/graphics-profile-env', str(profile)))
@@ -66,7 +122,7 @@ class DesktopGameProfileTests(unittest.TestCase):
             watch = root / 'proton-loader-watch'
             watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
             helper = root / 'proton-run'
-            helper.write_text((ROOT / 'guest/runtime/proton-run').read_text()
+            helper.write_text(self.launcher_source(root)
                 .replace('/opt/limen/proton', str(proton))
                 .replace('/usr/local/bin/proton-loader-watch', str(watch))
                 .replace('/usr/local/lib/limen/graphics-profile-env', str(profile)))
@@ -118,7 +174,7 @@ class DesktopGameProfileTests(unittest.TestCase):
             cmdline = root / 'cmdline'
             cmdline.write_text('root=/dev/vda limen.api_profile_d3d11=dxvk-kosmickrisp\n')
             helper = root / 'proton-run'
-            helper.write_text((ROOT / 'guest/runtime/proton-run').read_text()
+            helper.write_text(self.launcher_source(root)
                 .replace('/opt/limen/proton', str(proton))
                 .replace('/usr/local/bin/proton-loader-watch', str(watch))
                 .replace('/usr/local/lib/limen/graphics-profile-env', str(profile))
