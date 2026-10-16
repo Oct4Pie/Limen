@@ -27,6 +27,8 @@ def main():
     cases = case_text.splitlines()
     if not cases or len(cases) != len(set(cases)):
         raise SystemExit("empty or duplicate case list")
+    if any("compare_link_times" in case for case in cases):
+        raise SystemExit("compare_link_times needs a quiet timing run; this runner is for correctness")
     case_file = output / "cases.txt"
     case_file.write_text("\n".join(cases) + "\n")
     cts = root / "build/runtime/vulkan-cts-1.4.6.2/bin/deqp-vk"
@@ -39,7 +41,9 @@ def main():
         env.pop(name, None)
     env.update(VK_DRIVER_FILES=str(manifest),
                DYLD_LIBRARY_PATH=f"{loader}:{driver / 'lib'}",
-               DYLD_PRINT_LIBRARIES="1", LIMEN_KK_GPL="1" if args.gpl == "enabled" else "0")
+               DYLD_PRINT_LIBRARIES="1", LIMEN_KK_GPL="1" if args.gpl == "enabled" else "0",
+               LIMEN_KK_METAL_CACHE_DIR=str(output / "metal-cache"),
+               MESA_SHADER_CACHE_DIR=str(output / "mesa-cache"))
     query_source = root / "tools/tests/kosmickrisp_gpl_query.c"
     query = output / "query"
     subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
@@ -57,6 +61,7 @@ def main():
     if lock.exists():
         (output / "build.lock").write_bytes(lock.read_bytes())
     command = [str(cts), "--deqp-visibility=hidden",
+               "--deqp-log-images=disable", "--deqp-log-shader-sources=disable",
                f"--deqp-vk-library-path={loader / 'libvulkan.1.dylib'}",
                f"--deqp-caselist-file={case_file}",
                f"--deqp-log-filename={output / 'results.qpa'}"]

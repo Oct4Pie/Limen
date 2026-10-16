@@ -6,6 +6,21 @@
 
 static bool gpl_lto;
 
+static VkResult gpl_phase(VkDevice device, VkPipelineCache cache,
+                          const VkGraphicsPipelineCreateInfo *info,
+                          const VkAllocationCallbacks *alloc, VkPipeline *out,
+                          const char *phase, unsigned part)
+{
+    bool trace = getenv("LIMEN_GPL_COMPILE_PHASES") != NULL;
+    if (trace)
+        fprintf(stderr, "GPL_COMPILE_PHASE begin phase=%s part=%u lto=%u\n", phase, part, gpl_lto);
+    VkResult result = vkCreateGraphicsPipelines(device, cache, 1, info, alloc, out);
+    if (trace)
+        fprintf(stderr, "GPL_COMPILE_PHASE end phase=%s part=%u lto=%u result=%d\n",
+                phase, part, gpl_lto, result);
+    return result;
+}
+
 static VkResult gpl_create(VkDevice device, VkPipelineCache cache, uint32_t count,
                           const VkGraphicsPipelineCreateInfo *info,
                           const VkAllocationCallbacks *alloc, VkPipeline *out)
@@ -23,7 +38,7 @@ static VkResult gpl_create(VkDevice device, VkPipelineCache cache, uint32_t coun
         part.pStages = part.stageCount ? &info->pStages[i == 1 ? 0 : 1] : NULL;
         if (i == 0 || i == 3) part.layout = VK_NULL_HANDLE;
         if (i == 0) part.renderPass = VK_NULL_HANDLE;
-        CHECK(vkCreateGraphicsPipelines(device, cache, 1, &part, alloc, &libraries[i]));
+        CHECK(gpl_phase(device, cache, &part, alloc, &libraries[i], "library", i));
     }
     VkPipelineLibraryCreateInfoKHR link = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR,
         .libraryCount = 4, .pLibraries = libraries };
@@ -32,12 +47,12 @@ static VkResult gpl_create(VkDevice device, VkPipelineCache cache, uint32_t coun
         .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR |
                  VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT };
     VkPipeline combined;
-    CHECK(vkCreateGraphicsPipelines(device, cache, 1, &linked, alloc, &combined));
+    CHECK(gpl_phase(device, cache, &linked, alloc, &combined, "combined-library", 4));
     for (unsigned i = 0; i < 4; ++i) vkDestroyPipeline(device, libraries[i], alloc);
     link.libraryCount = 1;
     link.pLibraries = &combined;
     linked.flags = gpl_lto ? VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT : 0;
-    VkResult result = vkCreateGraphicsPipelines(device, cache, 1, &linked, alloc, out);
+    VkResult result = gpl_phase(device, cache, &linked, alloc, out, "executable-link", 5);
     vkDestroyPipeline(device, combined, alloc);
     return result;
 }
