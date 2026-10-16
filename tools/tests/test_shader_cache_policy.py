@@ -60,6 +60,12 @@ class ShaderCacheTests(unittest.TestCase):
             for explicit in ({'MESA_SHADER_CACHE_DISABLE': 'true'}, {'MESA_SHADER_CACHE_DIR': '/run/test'}):
                 self.assertEqual(CACHE['environment'](self.env(home) | explicit, '42', '/x', False), {})
 
+    def test_non_vulkan_profiles_do_not_require_or_invent_a_lane(self):
+        with tempfile.TemporaryDirectory() as home:
+            for profile in ('dxmt', 'opengl-virgl', 'wined3d', 'opengl-software'):
+                env = dict(HOME=home, LIMEN_GRAPHICS_PROFILE=profile)
+                self.assertEqual(CACHE['environment'](env, '42', '/x', False), {})
+
     def test_cleanup_preserves_leased_namespace_and_outside_symlink(self):
         with tempfile.TemporaryDirectory() as home:
             base = CACHE['root'](self.env(home))

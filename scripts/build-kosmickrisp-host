@@ -11,6 +11,10 @@ patch41="$project_dir/patches/kosmickrisp/0041-gpl-retained-state-opt-in.patch"
 patch41_sha256=67bbe19640943fc6ed52e8e058a4b7306945e37746ef563b014982c59bebea17
 patch42="$project_dir/patches/kosmickrisp/0042-gpl-cache-feedback-and-interpolation.patch"
 patch42_sha256=6ff67f513652d653e87189f7a1c0073d14481cd5e6c514a7a68a41e8b7b32a66
+patch43="$project_dir/patches/kosmickrisp/0043-persistent-metal4-pipeline-archives.patch"
+patch43_sha256=c5838e23adc0b19469a51661fc8a059d900caeda79ab867efc5217236252cd97
+metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
+metal_cache_header_sha256=af14ec8025c5eb7cc965c19d5cfc0fbb63211591e172858a2d41d5abe0d1ee7b
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
 patch1_name=0001-mtlbuffer-import-export.patch
 patch1_sha256=f2b22ba36b446febee3dee317564202766d86ee3c51b295f7e7065d8171d76ff
@@ -95,8 +99,10 @@ if test "$linear_attachments" = 1 && test "$output_dir" = "$project_dir/build/ru
     exit 2
 fi
 expected_changed_files='src/compiler/nir/nir_lower_blend.c
+src/kosmickrisp/bridge/limen_metal4_cache.h
 src/kosmickrisp/bridge/mtl_command_queue.h
 src/kosmickrisp/bridge/mtl_command_queue.m
+src/kosmickrisp/bridge/mtl_compiler.h
 src/kosmickrisp/bridge/mtl_compiler.m
 src/kosmickrisp/bridge/mtl_device.h
 src/kosmickrisp/bridge/mtl_device.m
@@ -106,6 +112,7 @@ src/kosmickrisp/bridge/mtl_heap.h
 src/kosmickrisp/bridge/mtl_heap.m
 src/kosmickrisp/bridge/mtl_types.h
 src/kosmickrisp/bridge/stubs/mtl_command_queue.c
+src/kosmickrisp/bridge/stubs/mtl_compiler.c
 src/kosmickrisp/bridge/stubs/mtl_device.c
 src/kosmickrisp/bridge/stubs/mtl_encoder.c
 src/kosmickrisp/bridge/vk_to_mtl_map.c
@@ -263,6 +270,11 @@ git -C "$build_source_dir" apply "$patch41"
 test "$(shasum -a 256 "$patch42" | awk '{print $1}')" = "$patch42_sha256" || exit 1
 git -C "$build_source_dir" apply --check "$patch42"
 git -C "$build_source_dir" apply "$patch42"
+test "$(shasum -a 256 "$patch43" | awk '{print $1}')" = "$patch43_sha256" || exit 1
+test "$(shasum -a 256 "$metal_cache_header" | awk '{print $1}')" = "$metal_cache_header_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$patch43"
+git -C "$build_source_dir" apply "$patch43"
+cp "$metal_cache_header" "$build_source_dir/src/kosmickrisp/bridge/limen_metal4_cache.h"
 if test "$linear_attachments" = 1; then
     test "$(shasum -a 256 "$patch37" | awk '{print $1}')" = "$patch37_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$patch37"
@@ -402,6 +414,8 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_gpl_policy=opt-in-LIMEN_KK_GPL-1-retained-nir-no-fast-link\n'
     printf 'kosmickrisp_gpl_feedback_patch=0042-gpl-cache-feedback-and-interpolation.patch\n'
     printf 'kosmickrisp_gpl_feedback_patch_sha256=%s\n' "$patch42_sha256"
+    printf 'kosmickrisp_metal_cache_patch_sha256=%s\n' "$patch43_sha256"
+    printf 'kosmickrisp_metal_cache_header_sha256=%s\n' "$metal_cache_header_sha256"
     printf 'kosmickrisp_linear_attachments=%s\n' "$linear_attachments"
     if test "$linear_attachments" = 1; then
         printf 'kosmickrisp_extra_patch_set=0037-upstream-linear-attachments.patch,0038-linear-input-typed-read.patch\n'

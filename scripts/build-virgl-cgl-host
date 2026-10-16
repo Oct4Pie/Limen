@@ -68,6 +68,24 @@ if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
     cp "$project_dir/tools/limen_device_loss.h" "$source_dir/src/venus/limen_device_loss.h"
     git -C "$source_dir" apply "$patch"
 fi
+# Keep existing CGL checkouts current with Venus pipeline prerequisites too.
+for record in \
+    '0025-pipeline-activity-and-failed-objects.patch|LIMEN_PIPELINE_EVENT' \
+    '0026-reject-null-pipeline-bind.patch|LIMEN_VKR_INVALID_PIPELINE' \
+    '0027-persistent-pipeline-cache.patch|limen_cache_init'; do
+    prerequisite=${record%%|*}
+    marker=${record#*|}
+    case "$prerequisite" in
+        0025-*) check_file=src/venus/vkr_pipeline.c ;;
+        0026-*) check_file=src/venus/vkr_command_buffer.c ;;
+        *) check_file=src/venus/vkr_device.c ;;
+    esac
+    if ! grep -q "$marker" "$source_dir/$check_file"; then
+        git -C "$source_dir" apply --check "$project_dir/patches/virglrenderer/$prerequisite"
+        git -C "$source_dir" apply "$project_dir/patches/virglrenderer/$prerequisite"
+    fi
+done
+cp "$project_dir/tools/limen_pipeline_cache.h" "$source_dir/src/venus/limen_pipeline_cache.h"
 if ! git -C "$source_dir" apply --reverse --check "$clip_patch" 2>/dev/null; then
     git -C "$source_dir" apply "$clip_patch"
 fi
@@ -97,7 +115,7 @@ git -C "$source_dir" add -N src/vrend/vrend_cgl.h src/vrend/vrend_cgl.m
 inputs="$output_dir/inputs.next"
 {
     printf 'revision=%s\nepoxy_revision=%s\nsdk=27.0\nmeson=1.12.0\nplatforms=cgl\nbuildtype=release\n' "$revision" "$epoxy_revision"
-    shasum -a 256 "$0" "$patch" "$clip_patch" "$instance_patch" "$tess_patch" "$shm_import_patch" "$rgba_import_patch" "$project_dir/tools/limen_device_loss.h"
+    shasum -a 256 "$0" "$patch" "$clip_patch" "$instance_patch" "$tess_patch" "$shm_import_patch" "$rgba_import_patch" "$project_dir/tools/limen_device_loss.h" "$project_dir/tools/limen_pipeline_cache.h"
     git -C "$project_dir" ls-files 'patches/virglrenderer/*.patch' | while IFS= read -r prerequisite; do
         shasum -a 256 "$project_dir/$prerequisite"
     done

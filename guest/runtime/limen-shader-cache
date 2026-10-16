@@ -66,6 +66,9 @@ def environment(env, appid, program, replay):
     lane = env.get('VN_LIMEN_HOST_LANE', '')
     if env.get('VK_DRIVER_FILES', '').endswith('/lvp_icd.json'):
         lane = 'lavapipe'
+    if not lane and env.get('LIMEN_GRAPHICS_PROFILE') in ('dxmt', 'opengl-virgl', 'wined3d', 'wined3d-gl', 'virgl-cgl', 'opengl-software', 'wined3d-llvmpipe'):
+        print('LIMEN_SHADER_CACHE:no-Vulkan-consumer:profile=' + env['LIMEN_GRAPHICS_PROFILE'], file=sys.stderr)
+        return {}
     if lane not in ('moltenvk', 'kosmickrisp', 'lavapipe'):
         raise ValueError('missing-effective-lane')
     title = title_id(appid, program)
