@@ -4,11 +4,25 @@ import copy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 from tools import graphics_provenance as gate
 
 
 class GraphicsProvenanceTests(unittest.TestCase):
+    def test_guest_artifact_follows_image_symlinks_and_rejects_cycles(self):
+        with patch.object(gate.subprocess, 'run', side_effect=[
+                SimpleNamespace(stdout='Type: symlink\nFast link dest: "libdril_dri.so"\n'),
+                SimpleNamespace(stdout='Type: symlink\nFast link dest: "../libgallium.so"\n'),
+                SimpleNamespace(stdout='Type: regular\n')]):
+            result = gate.resolve_seed_path(Path('debugfs'), Path('seed'), '/opt/zink/dri/zink_dri.so')
+            self.assertEqual(result, '/opt/zink/libgallium.so')
+        with patch.object(gate.subprocess, 'run', return_value=SimpleNamespace(
+                stdout='Type: symlink\nFast link dest: "loop"\n')):
+            with self.assertRaisesRegex(ValueError, 'too many symbolic links'):
+                gate.resolve_seed_path(Path('debugfs'), Path('seed'), '/opt/loop')
+
     def test_old_lock_cannot_claim_new_patch(self):
         required = gate.recipe_patches('build-venus-guest')
         with tempfile.TemporaryDirectory() as directory:

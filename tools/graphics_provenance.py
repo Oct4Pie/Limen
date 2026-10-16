@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import tempfile
@@ -188,6 +189,22 @@ def guest_tree(stage: Path) -> dict:
     return record
 
 
+def resolve_seed_path(debugfs: Path, seed: Path, guest: str) -> str:
+    """Follow guest links inside ext4, without resolving them on the host."""
+    path = posixpath.normpath('/' + guest.lstrip('/'))
+    for _ in range(16):
+        stat = subprocess.run([str(debugfs), '-R', f'stat {path}', str(seed)],
+                              check=True, capture_output=True, text=True).stdout
+        if not re.search(r'Type:\s+symlink\b', stat):
+            return path
+        fast = re.search(r'^Fast link dest: "(.*)"$', stat, re.MULTILINE)
+        target = fast[1] if fast else subprocess.run(
+            [str(debugfs), '-R', f'cat {path}', str(seed)], check=True,
+            capture_output=True, text=True).stdout
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+    raise ValueError(f'too many symbolic links in guest graphics artifact: {guest}')
+
+
 def guest_seed(seed: Path) -> dict:
     # Read-only, offline, and small: extract only the signed manifest and its
     # graphics artifacts, not another full disk. The package gate separately
@@ -199,7 +216,8 @@ def guest_seed(seed: Path) -> dict:
         manifest.parent.mkdir(parents=True)
         def dump(guest: str, local: Path) -> None:
             local.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run([str(debugfs), '-R', f'dump {guest} {local}', str(seed)],
+            resolved = resolve_seed_path(debugfs, seed, guest)
+            subprocess.run([str(debugfs), '-R', f'dump {resolved} {local}', str(seed)],
                            check=True, capture_output=True)
             if not local.is_file():
                 raise ValueError(f'graphics seed missing {guest}')
