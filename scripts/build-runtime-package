@@ -54,6 +54,8 @@ trap cleanup EXIT HUP INT TERM
 
 stage="$temporary/stage"
 mkdir -p "$stage/kernel" "$stage/initrd" "$stage/guest-seed"
+python3 "$project_dir/tools/graphics_provenance.py" guest --seed "$seed" \
+    --output "$temporary/graphics-provenance.json"
 cp "$kernel" "$stage/kernel/Image"
 cp "$initrd" "$stage/initrd/initramfs-limen"
 
@@ -72,7 +74,7 @@ else
     tar -C "$(dirname -- "$seed")" -caf "$stage/guest-seed/runtime-root.ext4.tar.zst" "$(basename -- "$seed")"
 fi
 
-python3 - "$stage" "$runtime_version" <<'PY'
+python3 - "$stage" "$runtime_version" "$temporary/graphics-provenance.json" <<'PY'
 from __future__ import annotations
 import hashlib
 import json
@@ -102,6 +104,7 @@ manifest = {
     "format_version": 1,
     "runtime_version": version,
     "files": records,
+    "graphics_provenance": json.loads(Path(sys.argv[3]).read_text()),
 }
 (root / "manifest.json").write_text(
     json.dumps(manifest, indent=2, sort_keys=True) + "\n",

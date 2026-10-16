@@ -4,7 +4,8 @@ set -eu
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 source_dir=${LIMEN_KOSMICKRISP_SOURCE_DIR:-"$project_dir/build/upstream/mesa-kosmickrisp-main"}
 output_dir=${LIMEN_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickrisp"}
-loader_dir="$project_dir/build/runtime/kosmickrisp/loader"
+loader_dir="$output_dir/loader"
+export LIMEN_VULKAN_LOADER_OUTPUT_DIR="$loader_dir"
 mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
 patch1_name=0001-mtlbuffer-import-export.patch

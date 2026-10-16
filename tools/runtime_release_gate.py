@@ -167,7 +167,7 @@ def _load_unique_json(raw: bytes, label: str) -> dict:
 
 
 def _validate_manifest(manifest: dict, version: str | None = None) -> dict[str, dict]:
-    if set(manifest) != {"format_version", "runtime_version", "files"}:
+    if set(manifest) - {"graphics_provenance"} != {"format_version", "runtime_version", "files"}:
         raise GateError("runtime manifest contains unexpected or missing top-level fields")
     if type(manifest["format_version"]) is not int or manifest["format_version"] != 1:
         raise GateError("unsupported runtime manifest format")

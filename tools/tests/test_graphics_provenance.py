@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+import tempfile
+import unittest
+
+from tools import graphics_provenance as gate
+
+
+class GraphicsProvenanceTests(unittest.TestCase):
+    def test_old_lock_cannot_claim_new_patch(self):
+        required = gate.recipe_patches('build-venus-guest')
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / 'build.lock'
+            lock.write_text('\n'.join(gate.sha(p) for p in required if p.name[:4] != '0018'))
+            with self.assertRaisesRegex(ValueError, '0018-venus-constructor-errors'):
+                gate.check_lock('venus', lock, required)
+            lock.write_text('\n'.join(gate.sha(p) for p in required))
+            record = gate.check_lock('venus', lock, required)
+            self.assertEqual(len(record['patches']), len(required))
+
+    def test_artifact_bytes_must_match_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / 'libdriver.dylib'
+            binary.write_bytes(b'current build')
+            manifest = root / 'artifacts.sha256'
+            manifest.write_text(f'{gate.sha(binary)}  {binary.name}\n')
+            gate.check_artifacts(manifest, root)
+            binary.write_bytes(b'stale build')
+            with self.assertRaisesRegex(ValueError, 'artifact changed'):
+                gate.check_artifacts(manifest, root)
+
+    def test_guest_record_rejects_missing_constructor_and_zink_map_fixes(self):
+        pin = gate.re.search(r'guest_mesa_stable_revision=(\w+)',
+                            (gate.ROOT / 'config/guest-mesa-stable.env').read_text())[1]
+        def patches(builder, excluded):
+            return [{'id': p.name, 'sha256': gate.sha(p)}
+                    for p in gate.recipe_patches(builder) if p.name[:4] not in excluded]
+        record = {'schema_version': 1, 'components': {
+            'venus': {'source_revision': pin, 'patches': patches('build-venus-guest', ('0010',))},
+            'zink': {'patches': patches('build-zink-guest', ('0004', '0006', '0009'))},
+            'zink-desktop': {},
+        }}
+        gate.check_guest_record(record)
+        for component, number in (('venus', '0018'), ('zink', '0014')):
+            old = copy.deepcopy(record)
+            old['components'][component]['patches'] = [p for p in old['components'][component]['patches']
+                                                       if not p['id'].startswith(number)]
+            with self.assertRaisesRegex(ValueError, number):
+                gate.check_guest_record(old)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -61,8 +61,8 @@ fi
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || exit 1
 if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
     test -z "$(git -C "$source_dir" status --porcelain)" || { echo 'unrecorded CGL source changes' >&2; exit 1; }
-    for prerequisite in "$project_dir"/patches/virglrenderer/*.patch; do
-        git -C "$source_dir" apply "$prerequisite"
+    for prerequisite in $(git -C "$project_dir" ls-files 'patches/virglrenderer/*.patch'); do
+        git -C "$source_dir" apply "$project_dir/$prerequisite"
     done
     # Patch 0019 includes this header; build-venus-host copies it the same way.
     cp "$project_dir/tools/limen_device_loss.h" "$source_dir/src/venus/limen_device_loss.h"
@@ -97,7 +97,10 @@ git -C "$source_dir" add -N src/vrend/vrend_cgl.h src/vrend/vrend_cgl.m
 inputs="$output_dir/inputs.next"
 {
     printf 'revision=%s\nepoxy_revision=%s\nsdk=27.0\nmeson=1.12.0\nplatforms=cgl\nbuildtype=release\n' "$revision" "$epoxy_revision"
-    shasum -a 256 "$0" "$patch" "$clip_patch" "$instance_patch" "$tess_patch" "$shm_import_patch" "$rgba_import_patch" "$project_dir"/patches/virglrenderer/*.patch "$project_dir/tools/limen_device_loss.h"
+    shasum -a 256 "$0" "$patch" "$clip_patch" "$instance_patch" "$tess_patch" "$shm_import_patch" "$rgba_import_patch" "$project_dir/tools/limen_device_loss.h"
+    git -C "$project_dir" ls-files 'patches/virglrenderer/*.patch' | while IFS= read -r prerequisite; do
+        shasum -a 256 "$project_dir/$prerequisite"
+    done
     git -C "$source_dir" diff HEAD | shasum -a 256
     xcrun clang --version
 } >"$inputs"
