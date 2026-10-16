@@ -112,6 +112,7 @@ struct HomeViews {
     recovery_button: Retained<NSButton>,
     recover_button: Retained<NSButton>,
     force_stop_button: Retained<NSButton>,
+    resume_disk_button: Retained<NSButton>,
     display_failed: Cell<bool>,
     setup: SetupView,
 }
@@ -767,6 +768,15 @@ define_class!(
         #[unsafe(method(selectDiskSize:))]
         fn select_disk_size(&self, _sender: &AnyObject) {
             self.change_selected(|views| &views.preferences.disk_size, SettingsModel::select_disk_size);
+        }
+
+        #[unsafe(method(resumeDiskIo:))]
+        fn resume_disk_io(&self, _sender: &AnyObject) {
+            let result = self.ivars().controller.borrow().resume_disk_io();
+            match result {
+                Ok(()) => self.refresh("Retrying Linux disk I/O…"),
+                Err(error) => self.refresh(&format!("Could not resume disk I/O: {error:#}")),
+            }
         }
 
         #[unsafe(method(selectUpdateBackup:))]
@@ -1887,6 +1897,9 @@ impl AppDelegate {
                 ) {
                     self.ivars().update_boot_seen.set(true);
                 }
+                if let Some(notice) = controller.disk_space_notice() {
+                    return Ok(notice);
+                }
                 if let Some(notice) = controller.shader_activity_notice() {
                     return Ok(notice);
                 }
@@ -2145,6 +2158,7 @@ impl AppDelegate {
         main_menu
     }
 
+    #[allow(clippy::too_many_lines)] // One native factory owns Home's controls and retained lifetimes.
     fn create_home_window(&self, mtm: MainThreadMarker) -> &HomeViews {
         if let Some(views) = self.ivars().home_views.get() {
             return views;
@@ -2225,6 +2239,8 @@ impl AppDelegate {
         let repair_action = self.make_home_action(mtm, &content, "Recover", sel!(recoverDisk:));
         let force_stop_button =
             self.make_home_action(mtm, &content, "Force Stop", sel!(forceStopVm:));
+        let resume_disk_button =
+            self.make_home_action(mtm, &content, "Resume", sel!(resumeDiskIo:));
         let setup = SetupView::new(mtm);
         // SAFETY: setupAction: is implemented by this retained main-thread delegate.
         unsafe {
@@ -2244,6 +2260,7 @@ impl AppDelegate {
             recovery_button,
             recover_button: repair_action,
             force_stop_button,
+            resume_disk_button,
             display_failed: Cell::new(false),
             setup,
         });
@@ -2344,6 +2361,7 @@ impl AppDelegate {
             &views.recovery_button,
             &views.recover_button,
             &views.force_stop_button,
+            &views.resume_disk_button,
         ]
         .into_iter()
         .map(|button| &**button)
@@ -2550,7 +2568,7 @@ impl AppDelegate {
                 &group,
                 5,
                 "Linux disk size",
-                "Grows at next start · uses Mac space only as filled; freed space returns at start",
+                "Maximum grows at next start · no reservation · 1 GiB Mac free required · deleted space returns via TRIM",
                 &SettingsModel::disk_size_labels(),
             ),
             sel!(selectDiskSize:),
@@ -3780,6 +3798,7 @@ impl AppDelegate {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Keep the notice, its actions and toolbar state in one repaint.
     fn refresh_home(&self, message: &str) {
         let Some(views) = self.ivars().home_views.get() else {
             return;
@@ -3830,11 +3849,19 @@ impl AppDelegate {
                     )
                 };
                 let compile_notice = self.running_shader_notice(owns_process);
-                let stopped_text = if status.force_stop {
+                let disk_notice = owns_process
+                    .then(|| self.ivars().controller.borrow().disk_space_notice())
+                    .flatten();
+                let disk_paused = self.ivars().controller.borrow().disk_io_paused();
+                let stopped_text = if disk_paused {
+                    disk_notice.as_deref()
+                } else if status.force_stop {
                     status.notice.as_deref()
                 } else if owns_process && views.display_failed.get() {
                     Some("The guest display stopped.\nLimen is closing the session safely.")
                 } else {
+                    // Low-space warnings stay in the window subtitle, leaving
+                    // gameplay visible. Actual storage stalls need the card.
                     compile_notice.as_deref().or(status.notice.as_deref())
                 };
                 if let Some(text) = stopped_text {
@@ -3856,6 +3883,7 @@ impl AppDelegate {
                 views.recover_button.setHidden(!status.check_disk);
                 views.recover_button.setEnabled(status.recover);
                 views.force_stop_button.setHidden(!status.force_stop);
+                views.resume_disk_button.setHidden(!disk_paused);
                 self.layout_home();
                 Self::point_recovery_at_failure(&views.recovery_button, status.open_settings);
                 Self::set_home_toolbar_item_enabled(

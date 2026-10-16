@@ -2,6 +2,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -33,6 +34,19 @@ pub(crate) struct BlockDevice {
     file: File,
     capacity_bytes: u64,
     transport: MmioTransport,
+    // Keep the descriptor and a snapshot of the payload. Never publish a used
+    // entry or status byte until a storage-full operation has actually finished.
+    pending: Option<PendingRequest>,
+    last_space_check: Option<Instant>,
+    last_report: Option<limen_core::DiskSpaceReport>,
+    #[cfg(test)]
+    io_faults: std::collections::VecDeque<i32>,
+}
+
+struct PendingRequest {
+    chain: DescriptorChain,
+    request: Vec<u8>,
+    first_writable: usize,
 }
 
 impl BlockDevice {
@@ -49,6 +63,11 @@ impl BlockDevice {
         Ok(Self {
             file,
             capacity_bytes,
+            pending: None,
+            last_space_check: None,
+            last_report: None,
+            #[cfg(test)]
+            io_faults: std::collections::VecDeque::new(),
             transport: MmioTransport::new(
                 DEVICE_ID,
                 VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_DISCARD,
@@ -89,7 +108,12 @@ impl BlockDevice {
             .try_into()
             .map_err(|_| anyhow::anyhow!("virtio-mmio control write does not fit u32"))?;
         match self.transport.write(offset, size, value)? {
-            MmioAction::None | MmioAction::Reset => {}
+            MmioAction::None => {}
+            // A driver reset explicitly cancels its outstanding descriptors.
+            // Ordinary storage-full recovery never resets the device.
+            MmioAction::Reset => {
+                self.pending = None;
+            }
             MmioAction::Notify(queue_index) => self.process_queue(queue_index, memory)?,
         }
         Ok(())
@@ -108,6 +132,9 @@ impl BlockDevice {
         queue_index: u16,
         memory: &mut impl GuestAddressSpace,
     ) -> Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
         loop {
             let chain = self
                 .transport
@@ -116,34 +143,102 @@ impl BlockDevice {
             let Some(chain) = chain else {
                 break;
             };
-            let written = self.process_request(memory, &chain)?;
-            let notify = self
-                .transport
-                .queue_mut(queue_index)?
-                .add_used(memory, chain.head, written)?;
-            if notify {
-                self.transport.raise_used_interrupt();
+            let pending = prepare_request(memory, chain)?;
+            if !self.execute_or_hold(memory, pending, queue_index)? {
+                break;
             }
         }
         Ok(())
     }
 
+    fn execute_or_hold(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+        pending: PendingRequest,
+        queue_index: u16,
+    ) -> Result<bool> {
+        if let Some(written) = self.process_request(memory, &pending)? {
+            let notify = self.transport.queue_mut(queue_index)?.add_used(
+                memory,
+                pending.chain.head,
+                written,
+            )?;
+            if notify {
+                self.transport.raise_used_interrupt();
+            }
+            Ok(true)
+        } else {
+            self.pending = Some(pending);
+            self.report_space(true);
+            Ok(false)
+        }
+    }
+
+    /// Sample the *open disk's volume*, including headless runs. Retry the held
+    /// request before consuming any newer request, preserving flush ordering.
+    pub(crate) fn service_storage(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+        resume: bool,
+    ) -> Result<()> {
+        let now = Instant::now();
+        if !resume
+            && self
+                .last_space_check
+                .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
+        {
+            return Ok(());
+        }
+        self.last_space_check = Some(now);
+        let available = volume_available_bytes(&self.file);
+        if self.pending.is_some()
+            && (resume
+                || available.is_some_and(|bytes| bytes >= limen_core::DISK_SPACE_RETRY_BYTES))
+        {
+            let pending = self.pending.take().expect("checked held request");
+            if self.execute_or_hold(memory, pending, 0)? {
+                eprintln!("virtio block storage resumed; held request completed");
+                self.process_queue(0, memory)?;
+            }
+        }
+        self.report_space(false);
+        Ok(())
+    }
+
+    fn report_space(&mut self, force: bool) {
+        let report = limen_core::DiskSpaceReport {
+            available_bytes: volume_available_bytes(&self.file),
+            paused: self.pending.is_some(),
+        };
+        // Report transitions immediately, plus changes in free MiB below the
+        // warning threshold. Avoid flooding logs when the Mac has ample space.
+        let changed = self.last_report.is_none_or(|last| {
+            last.paused != report.paused
+                || last.notice().is_some() != report.notice().is_some()
+                || (report.notice().is_some()
+                    && last.available_bytes.map(|b| b >> 20)
+                        != report.available_bytes.map(|b| b >> 20))
+        });
+        if changed || (force && self.last_report.is_none_or(|last| !last.paused)) {
+            eprintln!(
+                "{}{}",
+                limen_core::DISK_SPACE_PREFIX,
+                serde_json::to_string(&report).expect("disk space report serializes")
+            );
+            if let Some(notice) = report.notice() {
+                eprintln!("{notice}");
+            }
+            self.last_report = Some(report);
+        }
+    }
+
     fn process_request(
         &mut self,
         memory: &mut impl GuestAddressSpace,
-        chain: &DescriptorChain,
-    ) -> Result<u32> {
-        let first_writable = chain
-            .descriptors
-            .iter()
-            .position(|descriptor| descriptor.writable)
-            .context("virtio block request has no writable status byte")?;
-        let readable = &chain.descriptors[..first_writable];
-        let writable = &chain.descriptors[first_writable..];
-        let request = read_descriptors(memory, readable)?;
-        if request.len() < 16 {
-            bail!("virtio block request header is shorter than 16 bytes");
-        }
+        pending: &PendingRequest,
+    ) -> Result<Option<u32>> {
+        let writable = &pending.chain.descriptors[pending.first_writable..];
+        let request = &pending.request;
         let request_type = u32::from_le_bytes(request[0..4].try_into().unwrap());
         let sector = u64::from_le_bytes(request[8..16].try_into().unwrap());
         let writable_bytes = descriptor_bytes(writable)?;
@@ -151,33 +246,52 @@ impl BlockDevice {
             bail!("virtio block request has no writable status byte");
         }
 
-        let result = match request_type {
-            VIRTIO_BLK_T_IN => {
-                let data_bytes = writable_bytes - 1;
-                self.read_request(memory, writable, sector, data_bytes)
-            }
-            VIRTIO_BLK_T_OUT => self.write_request(sector, &request[16..]),
-            VIRTIO_BLK_T_FLUSH => self
-                .file
-                .sync_data()
-                .context("could not flush virtio block image")
-                .map(|()| 0),
-            VIRTIO_BLK_T_DISCARD => self.discard_request(&request[16..]),
-            _ => {
-                write_status(memory, writable, VIRTIO_BLK_S_UNSUPP)?;
-                return Ok(1);
+        #[cfg(test)]
+        let fault = self.io_faults.pop_front().filter(|errno| *errno != 0);
+        #[cfg(not(test))]
+        let fault: Option<i32> = None;
+        let result = if let Some(errno) = fault {
+            Err(std::io::Error::from_raw_os_error(errno).into())
+        } else {
+            match request_type {
+                VIRTIO_BLK_T_IN => {
+                    let data_bytes = writable_bytes - 1;
+                    self.read_request(memory, writable, sector, data_bytes)
+                }
+                VIRTIO_BLK_T_OUT => self.write_request(sector, &request[16..]),
+                VIRTIO_BLK_T_FLUSH => self
+                    .file
+                    .sync_data()
+                    .context("could not flush virtio block image")
+                    .map(|()| 0),
+                VIRTIO_BLK_T_DISCARD => self.discard_request(&request[16..]),
+                _ => {
+                    write_status(memory, writable, VIRTIO_BLK_S_UNSUPP)?;
+                    return Ok(Some(1));
+                }
             }
         };
 
         match result {
             Ok(data_written) => {
                 write_status(memory, writable, VIRTIO_BLK_S_OK)?;
-                u32::try_from(data_written + 1).context("virtio block used length exceeds u32")
+                Ok(Some(
+                    u32::try_from(data_written + 1)
+                        .context("virtio block used length exceeds u32")?,
+                ))
+            }
+            Err(error) if storage_full(&error) => {
+                if self.last_report.is_none_or(|report| !report.paused) {
+                    eprintln!(
+                        "virtio block holding request type {request_type}, sector {sector}: {error:#}"
+                    );
+                }
+                Ok(None)
             }
             Err(error) => {
                 eprintln!("virtio block request failed: {error:#}");
                 write_status(memory, writable, VIRTIO_BLK_S_IOERR)?;
-                Ok(1)
+                Ok(Some(1))
             }
         }
     }
@@ -230,6 +344,58 @@ impl BlockDevice {
         }
         Ok(offset)
     }
+}
+
+fn prepare_request(
+    memory: &impl GuestAddressSpace,
+    chain: DescriptorChain,
+) -> Result<PendingRequest> {
+    let first_writable = chain
+        .descriptors
+        .iter()
+        .position(|d| d.writable)
+        .context("virtio block request has no writable status byte")?;
+    let request = read_descriptors(memory, &chain.descriptors[..first_writable])?;
+    if request.len() < 16 {
+        bail!("virtio block request header is shorter than 16 bytes");
+    }
+    Ok(PendingRequest {
+        chain,
+        request,
+        first_writable,
+    })
+}
+
+fn storage_full(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|e| e.downcast_ref::<std::io::Error>())
+        .any(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+            )
+        })
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn volume_available_bytes(file: &File) -> Option<u64> {
+    use std::os::fd::AsRawFd;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: fstatvfs initializes the supplied structure on success. The
+    // open file pins the volume, so renamed paths cannot select another disk.
+    if unsafe { libc::fstatvfs(file.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: successful fstatvfs initialized stats.
+    let stats = unsafe { stats.assume_init() };
+    u64::from(stats.f_bavail).checked_mul(stats.f_frsize)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn volume_available_bytes(_file: &File) -> Option<u64> {
+    None
 }
 
 /// Byte ranges to free for a discard request: each segment is
@@ -390,6 +556,167 @@ fn validate_data_length(bytes: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Memory(Vec<u8>);
+
+    impl GuestAddressSpace for Memory {
+        fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()> {
+            let start = usize::try_from(address)?;
+            bytes.copy_from_slice(&self.0[start..start + bytes.len()]);
+            Ok(())
+        }
+        fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+            let start = usize::try_from(address)?;
+            self.0[start..start + bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        }
+    }
+
+    fn fixture(path: &Path, kind: u32) -> (BlockDevice, Memory) {
+        File::create(path).unwrap().set_len(32 << 20).unwrap();
+        let mut device = BlockDevice::open(path).unwrap();
+        let queue = device.transport.queue_mut(0).unwrap();
+        queue.set_size(8).unwrap();
+        queue.set_descriptor_low(0x1000).unwrap();
+        queue.set_driver_low(0x2000).unwrap();
+        queue.set_device_low(0x3000).unwrap();
+        queue.set_ready(1).unwrap();
+        let mut memory = Memory(vec![0; 0x10000]);
+        for (index, address, length, flags, next) in [
+            (
+                0_u64,
+                0x4000_u64,
+                if kind == VIRTIO_BLK_T_OUT {
+                    528_u32
+                } else {
+                    16
+                },
+                1_u16,
+                1_u16,
+            ),
+            (1, 0x5000, 1, 2, 0),
+        ] {
+            let mut descriptor = address.to_le_bytes().to_vec();
+            descriptor.extend(length.to_le_bytes());
+            descriptor.extend(flags.to_le_bytes());
+            descriptor.extend(next.to_le_bytes());
+            memory.write(0x1000 + index * 16, &descriptor).unwrap();
+        }
+        memory.write(0x4000, &kind.to_le_bytes()).unwrap();
+        memory.write(0x4010, &[0xa5; 512]).unwrap();
+        memory.write(0x5000, &[0xff]).unwrap();
+        memory.write(0x2002, &1_u16.to_le_bytes()).unwrap();
+        (device, memory)
+    }
+
+    #[test]
+    fn writes_and_flushes_hold_status_and_used_ring_until_resume() {
+        for kind in [VIRTIO_BLK_T_OUT, VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN] {
+            for errno in [libc::ENOSPC, libc::EDQUOT] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut device, mut memory) = fixture(&dir.path().join("disk"), kind);
+                device.io_faults.extend([errno, errno]);
+                device.process_queue(0, &mut memory).unwrap();
+                assert!(device.pending.is_some());
+                assert_eq!(memory.0[0x5000], 0xff);
+                assert_eq!(&memory.0[0x3002..0x3004], &[0, 0]);
+                assert!(!device.interrupt_asserted());
+                // Notifications while stalled must neither consume another
+                // descriptor nor overwrite the saved payload.
+                memory.write(0x4010, &[0xbb; 512]).unwrap();
+                device.process_queue(0, &mut memory).unwrap();
+                device.service_storage(&mut memory, true).unwrap();
+                assert!(device.pending.is_some());
+                assert_eq!(memory.0[0x5000], 0xff);
+                device.service_storage(&mut memory, true).unwrap();
+                assert!(device.pending.is_none());
+                assert_eq!(memory.0[0x5000], VIRTIO_BLK_S_OK);
+                assert_eq!(&memory.0[0x3002..0x3004], &[1, 0]);
+                assert!(device.interrupt_asserted());
+                // A redundant Resume cannot complete it twice.
+                device.service_storage(&mut memory, true).unwrap();
+                assert_eq!(&memory.0[0x3002..0x3004], &[1, 0]);
+                if kind == VIRTIO_BLK_T_OUT {
+                    device.file.seek(SeekFrom::Start(0)).unwrap();
+                    let mut data = [0; 512];
+                    device.file.read_exact(&mut data).unwrap();
+                    assert_eq!(data, [0xa5; 512]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unrelated_errors_are_still_reported_and_nested_full_errors_are_recognized() {
+        let error =
+            anyhow::Error::new(std::io::Error::from_raw_os_error(libc::EDQUOT)).context("flush");
+        assert!(storage_full(&error));
+        let dir = tempfile::tempdir().unwrap();
+        let (mut device, mut memory) = fixture(&dir.path().join("disk"), VIRTIO_BLK_T_OUT);
+        device.io_faults.push_back(libc::EIO);
+        device.process_queue(0, &mut memory).unwrap();
+        assert!(device.pending.is_none());
+        assert_eq!(memory.0[0x5000], VIRTIO_BLK_S_IOERR);
+        assert_eq!(&memory.0[0x3002..0x3004], &[1, 0]);
+    }
+
+    #[test]
+    fn held_partial_write_is_replayed_before_the_next_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut device, mut memory) = fixture(&dir.path().join("disk"), VIRTIO_BLK_T_OUT);
+        // Emulate the prefix left by a short host write followed by ENOSPC.
+        device.file.write_all(&[0xa5; 256]).unwrap();
+        // Publish a second, flush request behind the write.
+        for (index, address, length, flags, next) in [
+            (2_u64, 0x6000_u64, 16_u32, 1_u16, 3_u16),
+            (3, 0x7000, 1, 2, 0),
+        ] {
+            let mut descriptor = address.to_le_bytes().to_vec();
+            descriptor.extend(length.to_le_bytes());
+            descriptor.extend(flags.to_le_bytes());
+            descriptor.extend(next.to_le_bytes());
+            memory.write(0x1000 + index * 16, &descriptor).unwrap();
+        }
+        memory
+            .write(0x6000, &VIRTIO_BLK_T_FLUSH.to_le_bytes())
+            .unwrap();
+        memory.write(0x7000, &[0xff]).unwrap();
+        memory.write(0x2006, &2_u16.to_le_bytes()).unwrap();
+        memory.write(0x2002, &2_u16.to_le_bytes()).unwrap();
+        device.io_faults.push_back(libc::ENOSPC);
+        device.process_queue(0, &mut memory).unwrap();
+        assert_eq!(memory.0[0x7000], 0xff);
+        assert_eq!(&memory.0[0x3002..0x3004], &[0, 0]);
+        // Retry succeeds, then the flush stalls. Only the write is completed.
+        device.io_faults.extend([0, libc::ENOSPC]);
+        // Zero is a test sentinel for an actual successful host operation.
+        device.service_storage(&mut memory, true).unwrap();
+        assert_eq!(memory.0[0x5000], VIRTIO_BLK_S_OK);
+        assert_eq!(memory.0[0x7000], 0xff);
+        assert_eq!(&memory.0[0x3002..0x3004], &[1, 0]);
+        device.service_storage(&mut memory, true).unwrap();
+        assert_eq!(memory.0[0x7000], VIRTIO_BLK_S_OK);
+        assert_eq!(&memory.0[0x3002..0x3004], &[2, 0]);
+        device.file.seek(SeekFrom::Start(0)).unwrap();
+        let mut data = [0; 512];
+        device.file.read_exact(&mut data).unwrap();
+        assert_eq!(data, [0xa5; 512]);
+    }
+
+    #[test]
+    fn returning_host_space_automatically_retries_a_held_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut device, mut memory) = fixture(&dir.path().join("disk"), VIRTIO_BLK_T_OUT);
+        assert!(
+            volume_available_bytes(&device.file).unwrap() >= limen_core::DISK_SPACE_RETRY_BYTES
+        );
+        device.io_faults.push_back(libc::ENOSPC);
+        device.process_queue(0, &mut memory).unwrap();
+        device.service_storage(&mut memory, false).unwrap();
+        assert!(device.pending.is_none());
+        assert_eq!(memory.0[0x5000], VIRTIO_BLK_S_OK);
+        assert_eq!(&memory.0[0x3002..0x3004], &[1, 0]);
+    }
 
     #[test]
     fn reads_capacity_as_little_endian_config_words() {

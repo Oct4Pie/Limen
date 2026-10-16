@@ -341,6 +341,7 @@ fn send_log_line(
 fn is_control_log_line(line: &str) -> bool {
     line == "LIMEN_LINUX_SHELL_READY"
         || line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
+        || line.starts_with(limen_core::DISK_SPACE_PREFIX)
         || line.starts_with("LIMEN_LINUX_SHELL_FAILED:")
         || line.starts_with("LIMEN_STEAM_LIBRARY_REPORT:")
         || line.starts_with("LIMEN_CAPABILITIES_REPORT:")

@@ -63,6 +63,7 @@ pub struct VmController {
     program_renderer_failure: Option<limen_core::GraphicsContextFailure>,
     shader_activity: crate::shader_activity::ShaderActivity,
     last_shader_notice: Option<String>,
+    disk_space: Option<limen_core::DiskSpaceReport>,
 }
 
 impl VmController {
@@ -141,6 +142,30 @@ impl VmController {
     #[must_use]
     pub fn shader_activity_notice(&self) -> Option<String> {
         self.shader_activity.notice(Instant::now())
+    }
+
+    #[must_use]
+    pub fn disk_space_notice(&self) -> Option<String> {
+        self.disk_space
+            .and_then(limen_core::DiskSpaceReport::notice)
+    }
+
+    #[must_use]
+    pub fn disk_io_paused(&self) -> bool {
+        self.owns_process() && self.disk_space.is_some_and(|report| report.paused)
+    }
+
+    /// Retry the held host storage operation; only the VMM can confirm success.
+    /// # Errors
+    /// Returns an error if no paused child exists or signaling fails.
+    pub fn resume_disk_io(&self) -> Result<()> {
+        anyhow::ensure!(self.disk_io_paused(), "Linux disk I/O is not paused");
+        self.process
+            .as_ref()
+            .context("no VMM child")?
+            .request_storage_resume()?;
+        self.record_session_diagnostic("Resume disk I/O requested.");
+        Ok(())
     }
 
     fn update_shader_notice_at(&mut self, now: Instant) {
@@ -733,6 +758,7 @@ impl VmController {
         self.program_renderer_failure = None;
         self.shader_activity = crate::shader_activity::ShaderActivity::default();
         self.last_shader_notice = None;
+        self.disk_space = None;
         let output_error = process.start_output_capture(self.session_log.clone()).err();
         self.process = Some(process);
         self.capabilities = None;
@@ -1003,6 +1029,10 @@ impl VmController {
         if line.line == limen_core::CLEAN_GUEST_POWEROFF_MARKER {
             self.clean_guest_poweroff = true;
         }
+        if let Some(report) = limen_core::DiskSpaceReport::from_log_line(&line.line) {
+            self.disk_space = Some(report);
+            return true;
+        }
         if let Some(failure) = limen_core::GraphicsContextFailure::from_log_line(&line.line) {
             self.shader_activity.lost(failure.context);
             self.program_renderer_failure = Some(failure);
@@ -1219,6 +1249,49 @@ impl VmController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_storage_reports_change_notice_without_failing_the_vm() {
+        let mut controller = VmController::new();
+        for (paused, available) in [(false, 1), (true, 0), (false, u64::MAX)] {
+            let report = limen_core::DiskSpaceReport {
+                available_bytes: Some(available),
+                paused,
+            };
+            let line = format!(
+                "{}{}",
+                limen_core::DISK_SPACE_PREFIX,
+                serde_json::to_string(&report).unwrap()
+            );
+            // Guest stdout cannot impersonate host storage state.
+            let previous = controller.disk_space;
+            controller
+                .apply_log_lines(vec![VmLogLine {
+                    stream: VmLogStream::StandardOutput,
+                    line: line.clone(),
+                }])
+                .unwrap();
+            assert_eq!(controller.disk_space, previous);
+            let before = controller.revision();
+            controller
+                .apply_log_lines(vec![VmLogLine {
+                    stream: VmLogStream::StandardError,
+                    line,
+                }])
+                .unwrap();
+            assert!(controller.revision() > before);
+            assert_eq!(controller.disk_space, Some(report));
+            assert_eq!(
+                controller.disk_space_notice().is_some(),
+                available < limen_core::DISK_SPACE_WARNING_BYTES || paused
+            );
+            assert!(!matches!(
+                controller.lifecycle(),
+                VmLifecycleState::Failed { .. }
+            ));
+        }
+        assert!(controller.resume_disk_io().is_err());
+    }
 
     #[test]
     fn compile_notice_repaints_when_time_passes_without_another_log_line() {

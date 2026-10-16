@@ -13,6 +13,10 @@ unsafe extern "C" {
 }
 
 const SIGTERM: i32 = 15;
+#[cfg(target_os = "macos")]
+const SIGUSR2: i32 = 31;
+#[cfg(not(target_os = "macos"))]
+const SIGUSR2: i32 = 12;
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy)]
@@ -80,6 +84,16 @@ impl VmmProcess {
             return Err(anyhow::Error::from(std::io::Error::last_os_error()));
         }
         Ok(process_id)
+    }
+
+    pub(crate) fn request_storage_resume(&self) -> Result<()> {
+        let process_id = i32::try_from(self.child.id())?;
+        // SAFETY: PID belongs to the child retained by this controller. Direct
+        // VMM installs SIGUSR2 before it can emit a storage pause report.
+        if unsafe { kill(process_id, SIGUSR2) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
     }
 
     pub(crate) fn force_terminate(&mut self) -> Result<ExitStatus> {

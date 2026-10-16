@@ -103,6 +103,25 @@ const SIGNAL_ERROR: usize = usize::MAX;
 // handler does only the async-signal-safe atomic store; the coordinator later
 // serializes the normal guest-agent request on its own thread.
 static GRACEFUL_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+static STORAGE_RESUME_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn request_storage_resume(_signal: i32) {
+    STORAGE_RESUME_REQUESTED.store(true, Ordering::Release);
+}
+
+fn install_storage_resume_signal_handler() -> Result<()> {
+    STORAGE_RESUME_REQUESTED.store(false, Ordering::Release);
+    // SAFETY: installed before vCPU threads; the handler only sets an atomic.
+    if unsafe { signal(libc::SIGUSR2, request_storage_resume as *const () as usize) }
+        == SIGNAL_ERROR
+    {
+        bail!(
+            "could not install storage resume handler: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(())
+}
 
 extern "C" fn request_graceful_stop(_signal: i32) {
     GRACEFUL_STOP_REQUESTED.store(true, Ordering::Release);
@@ -447,6 +466,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         .as_deref()
         .map(ShareListWatcher::new);
     let mut control = DirectControl::new(request.control, request.clipboard);
+    install_storage_resume_signal_handler()?;
     if request.control == ControlMode::Enabled {
         install_graceful_stop_signal_handler()?;
     }
@@ -1526,6 +1546,13 @@ fn run_vcpus(
                 .unwrap_or_else(Instant::now);
 
             while completion.is_none() {
+                if let Some(block) = block.as_mut() {
+                    block.service_storage(
+                        memory,
+                        STORAGE_RESUME_REQUESTED.swap(false, Ordering::AcqRel),
+                    )?;
+                    set_block_irq(block.interrupt_asserted())?;
+                }
                 if let Some(reason) = serial.guest_failure.failure.as_ref() {
                     let error = format!("guest startup/runtime failed: {reason}");
                     if !guest_failure_reported {

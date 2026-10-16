@@ -1,7 +1,7 @@
 //! Safe ownership of the app's one mutable default guest disk.
 //!
 //! Owns disk locations and selection/legacy records. Lifecycle mutations use
-//! the shared disk lease; runtime_migration owns in-place runtime-file writes.
+//! the shared disk lease; `runtime_migration` owns in-place runtime-file writes.
 
 use crate::{
     archive_tool::tar_command,
