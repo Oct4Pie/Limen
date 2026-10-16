@@ -75,6 +75,8 @@ patch35_sha256=bc72fae28308a7c267075019157371eba3af9c9061f23c6116a7fc6958456dd3
 patch36="$project_dir/patches/kosmickrisp/0036-skip-empty-submit-residency.patch"
 patch36_name=0036-skip-empty-submit-residency.patch
 patch36_sha256=a1dec3ec99bd9b31321b614cf97b645a1f9ec88befe0244b958a008729b36d83
+patch39="$project_dir/patches/kosmickrisp/0039-compilation-concurrency-and-vertex-subgroups.patch"
+patch39_sha256=1d3ad4314165c8dc7bdb2632496083e344f071c60dd66b0121dfd3f810e73c44
 linear_attachments=${LIMEN_KOSMICKRISP_LINEAR_ATTACHMENTS:-0}
 case "$linear_attachments" in 0|1) ;; *) echo 'LIMEN_KOSMICKRISP_LINEAR_ATTACHMENTS must be 0 or 1' >&2; exit 2 ;; esac
 patch37="$project_dir/patches/kosmickrisp/0037-upstream-linear-attachments.patch"
@@ -239,6 +241,9 @@ test "$(shasum -a 256 "$patch36" | awk '{print $1}')" = "$patch36_sha256" || {
 }
 git -C "$build_source_dir" apply --check "$patch36"
 git -C "$build_source_dir" apply "$patch36"
+test "$(shasum -a 256 "$patch39" | awk '{print $1}')" = "$patch39_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$patch39"
+git -C "$build_source_dir" apply "$patch39"
 if test "$linear_attachments" = 1; then
     test "$(shasum -a 256 "$patch37" | awk '{print $1}')" = "$patch37_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$patch37"
@@ -369,6 +374,8 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_large_bo_reuse_patch_sha256=%s\n' "$patch34_sha256"
     printf 'kosmickrisp_semaphore_dependency_patch_sha256=%s\n' "$patch35_sha256"
     printf 'kosmickrisp_empty_submit_residency_patch_sha256=%s\n' "$patch36_sha256"
+    printf 'kosmickrisp_compilation_patch=0039-compilation-concurrency-and-vertex-subgroups.patch\n'
+    printf 'kosmickrisp_compilation_patch_sha256=%s\n' "$patch39_sha256"
     printf 'kosmickrisp_linear_attachments=%s\n' "$linear_attachments"
     if test "$linear_attachments" = 1; then
         printf 'kosmickrisp_extra_patch_set=0037-upstream-linear-attachments.patch,0038-linear-input-typed-read.patch\n'

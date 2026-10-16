@@ -46,6 +46,8 @@ context_health_patch="$project_dir/patches/virglrenderer/0020-context-worker-hea
 context_health_patch_sha256=38eefcf12332420a322b076be784f81d4e3edb621ffad7193ffec813bb17a10d
 pipeline_patch="$project_dir/patches/virglrenderer/0021-pipeline-creation-errors.patch"
 pipeline_patch_sha256=951a8c3b229134ca2f944b9c479626abbb589c2e8a4bd757c0f5335c070fb238
+pipeline_activity_patch="$project_dir/patches/virglrenderer/0025-pipeline-activity-and-failed-objects.patch"
+pipeline_activity_patch_sha256=fa0f61d36b801a6f06e0de33c152ddff6e053ebeb78596fddc78aa41ec0738a5
 lane_patch="$project_dir/patches/virglrenderer/0022-per-context-vulkan-lane.patch"
 lane_patch_sha256=7ac36b42d5b276f825cc1034082c7dda980039fb824e82a65343350f81dbac89
 bgra_patch="$project_dir/patches/virglrenderer/0023-neptune-bgra-present-exports.patch"
@@ -57,9 +59,15 @@ angle_dir="$project_dir/build/runtime/angle"
 epoxy_dir="$project_dir/build/runtime/epoxy-angle"
 moltenvk="$moltenvk_dir/libMoltenVK.dylib"
 epoxy="$epoxy_dir/lib/libepoxy.0.dylib"
-"$project_dir/scripts/build-moltenvk-host"
-"$project_dir/scripts/build-angle-host"
-"$project_dir/scripts/build-epoxy-angle-host"
+case "${LIMEN_VENUS_REUSE_DEPENDENCIES:-0}" in
+    0)
+        "$project_dir/scripts/build-moltenvk-host"
+        "$project_dir/scripts/build-angle-host"
+        "$project_dir/scripts/build-epoxy-angle-host"
+        ;;
+    1) ;; # Existing artifacts are still checked against their hash manifests below.
+    *) echo 'LIMEN_VENUS_REUSE_DEPENDENCIES must be 0 or 1' >&2; exit 2 ;;
+esac
 moltenvk_sha256=$(awk '$2 == "libMoltenVK.dylib" {print $1}' "$moltenvk_dir/artifacts.sha256")
 epoxy_sha256=$(awk '$2 == "lib/libepoxy.0.dylib" {print $1}' "$epoxy_dir/artifacts.sha256")
 angle_hashes=$(cat "$angle_dir/artifacts.sha256")
@@ -154,6 +162,10 @@ test "$actual_revision" = "$revision" || {
 }
 # Later patches change the context of 0009. Peel only these known patches
 # before the existing idempotence checks, then reapply them below.
+test "$(shasum -a 256 "$pipeline_activity_patch" | awk '{print $1}')" = "$pipeline_activity_patch_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$pipeline_activity_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$pipeline_activity_patch"
+fi
 test "$(shasum -a 256 "$bgra_patch" | awk '{print $1}')" = "$bgra_patch_sha256" || exit 1
 if git -C "$source_dir" apply --reverse --check "$bgra_patch" 2>/dev/null; then
     git -C "$source_dir" apply --reverse "$bgra_patch"
@@ -293,6 +305,8 @@ git -C "$source_dir" apply --check "$context_health_patch"
 git -C "$source_dir" apply "$context_health_patch"
 git -C "$source_dir" apply --check "$pipeline_patch"
 git -C "$source_dir" apply "$pipeline_patch"
+git -C "$source_dir" apply --check "$pipeline_activity_patch"
+git -C "$source_dir" apply "$pipeline_activity_patch"
 git -C "$source_dir" apply --check "$lane_patch"
 git -C "$source_dir" apply "$lane_patch"
 git -C "$source_dir" apply --check "$bgra_patch"
@@ -315,6 +329,7 @@ dependency_inputs=$(
         printf '%s\n' "$device_loss_patch_sha256" "$device_loss_header_sha256"
         printf '%s\n' "$context_health_patch_sha256"
         shasum -a 256 "$pipeline_patch"
+        shasum -a 256 "$pipeline_activity_patch"
         printf '%s\n' "$lane_patch_sha256" "$bgra_patch_sha256"
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256" "$linear_caps_patch_sha256" "$exact_pitch_patch_sha256"
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
@@ -353,6 +368,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
     shasum -a 256 "$device_loss_patch" "$device_loss_header"
     shasum -a 256 "$context_health_patch"
     shasum -a 256 "$pipeline_patch"
+    shasum -a 256 "$pipeline_activity_patch"
     shasum -a 256 "$lane_patch" "$bgra_patch"
     printf 'host_memory_upstream_head=99697d77c56bbf2fedbdb974e7cbc0a4f88a941c\n'
     shasum -a 256 "$host_memory_patch" "$host_memory_cleanup_patch"

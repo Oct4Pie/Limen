@@ -73,17 +73,24 @@ test "$(shasum -a 256 "$process_name_patch" | awk '{print $1}')" = \
 patches="$patches $process_name_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_renderer_virtgpu.c | LC_ALL=C sort -u)
 pipeline_patch="$project_dir/patches/mesa/0013-venus-pipeline-creation-errors.patch"
-case "${LIMEN_VENUS_SYNC_PIPELINES:-0}" in
+case "${LIMEN_VENUS_SYNC_PIPELINES:-1}" in
     0) ;;
     1)
         test "$(shasum -a 256 "$pipeline_patch" | awk '{print $1}')" = \
-            18a0e731adeda961f94d10df13772adcf5dad94046b1afa478d7602636c8d777 || exit 1
+            169ed7417b7e2f73cdbe7959b4623ba9b689ba3ada68b10b7343cd0dcee4ae51 || exit 1
         patches="$patches $pipeline_patch"
         expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_pipeline.c | LC_ALL=C sort)
         ;;
     *) echo 'LIMEN_VENUS_SYNC_PIPELINES must be 0 or 1' >&2; exit 2 ;;
 esac
 desktop_wsi=${LIMEN_VENUS_DESKTOP_WSI:-0}
+resource_error_patch="$project_dir/patches/mesa/0017-venus-resource-creation-errors.patch"
+test "$(shasum -a 256 "$resource_error_patch" | awk '{print $1}')" = \
+    b9f1593d986077fbe9b13a1cb67d6ad167dd7e9d6902621c36248e8eac40274d || exit 1
+patches="$patches $resource_error_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+    src/virtio/vulkan/vn_buffer.c src/virtio/vulkan/vn_image.c \
+    src/virtio/vulkan/vn_device_memory.c | LC_ALL=C sort -u)
 case "$desktop_wsi" in
     0) ;;
     1)

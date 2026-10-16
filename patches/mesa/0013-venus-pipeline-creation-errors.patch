@@ -3,10 +3,22 @@ handling retains partial successes and destroys failed guest handles. Use it
 also on the primary ring so host shader compile failure cannot become a dangling
 guest handle. Ray tracing deferred-operation policy is unchanged; not qualified
 here. Local correctness fix; pipeline-creation cost requalification remains
-quiet.
+quiet. The primary-ring async heuristic serialized those callers. Preserve the
+existing primary dependency wait and the explicit no_multi_ring diagnostic
+override.
 
 --- a/src/virtio/vulkan/vn_pipeline.c
 +++ b/src/virtio/vulkan/vn_pipeline.c
+@@ -458,9 +458,6 @@
+ static struct vn_ring *
+ vn_get_target_ring(struct vn_device *dev)
+ {
+-   if (vn_tls_get_async_pipeline_create())
+-      return dev->primary_ring;
+-
+    struct vn_ring *ring = vn_tls_get_ring(dev->instance);
+    if (!ring)
+       return NULL;
 @@ -1677,9 +1677,12 @@
  {
     struct vn_device *dev = vn_device_from_handle(device);

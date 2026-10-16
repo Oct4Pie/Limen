@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Build the real proxy implementation using its existing Meson compile flags."""
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parent.parent
-build = root / "build/upstream/virglrenderer/build-limen"
+build = Path(os.environ.get("LIMEN_VENUS_HOST_SOURCE_DIR", root / "build/upstream/virglrenderer")) / "build-limen"
 entries = json.loads((build / "compile_commands.json").read_text())
 entry = next(e for e in entries if e["file"].endswith("/proxy_socket.c"))
 args = shlex.split(entry["command"])
