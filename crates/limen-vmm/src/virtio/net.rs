@@ -124,6 +124,10 @@ impl NetDevice {
             }
             self.backend
                 .transmit(&packet[NET_HEADER_SIZE..], &mut self.pending_rx)?;
+            // ACKs can make slirp emit another window of TCP data. Deliver it
+            // before consuming the next ACK, rather than accumulating replies
+            // across the entire TX queue while this vCPU waits for its kick.
+            self.flush_rx(memory)?;
             self.trim_pending_rx();
             let notify = self
                 .transport
@@ -137,18 +141,26 @@ impl NetDevice {
     }
 
     pub(crate) fn pump_backend(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
+        // A guest may refill without kicking (the device never suppresses
+        // kicks, but notifications are advisory). Retry the existing backlog
+        // first. Do not read more host data while that backlog is blocked.
+        self.flush_rx(memory)?;
+        if !self.pending_rx.is_empty() || !self.transport.queue_ready(RX_QUEUE)? {
+            return Ok(());
+        }
         self.backend.poll(&mut self.pending_rx)?;
+        self.flush_rx(memory)?;
         self.trim_pending_rx();
-        self.flush_rx(memory)
+        Ok(())
     }
 
     fn trim_pending_rx(&mut self) {
         while self.pending_rx.len() > MAX_PENDING_RX_FRAMES {
-            self.pending_rx.pop_front();
+            self.pending_rx.pop_back();
             self.dropped_rx = self.dropped_rx.saturating_add(1);
             if self.dropped_rx.is_power_of_two() {
                 eprintln!(
-                    "virtio-net dropped {} received frames: the guest is not draining its receive ring",
+                    "virtio-net dropped {} received frames: RX backlog full after delivery (host burst or guest RX starvation)",
                     self.dropped_rx
                 );
             }
@@ -325,6 +337,99 @@ fn checksum(bytes: &[u8]) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DESC: usize = 0x1000;
+    const AVAIL: usize = 0x6000;
+    const USED: usize = 0x8000;
+    const DATA: usize = 0x10000;
+
+    struct Memory(Vec<u8>);
+
+    impl GuestAddressSpace for Memory {
+        fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()> {
+            let start = usize::try_from(address)?;
+            bytes.copy_from_slice(
+                self.0
+                    .get(start..start + bytes.len())
+                    .context("test read")?,
+            );
+            Ok(())
+        }
+
+        fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+            let start = usize::try_from(address)?;
+            self.0
+                .get_mut(start..start + bytes.len())
+                .context("test write")?
+                .copy_from_slice(bytes);
+            Ok(())
+        }
+    }
+
+    fn rx_queue(device: &mut NetDevice, size: u16, capacity: u32) -> Memory {
+        let mut memory = Memory(vec![0; 4 * 1024 * 1024]);
+        let queue = device.transport.queue_mut(RX_QUEUE).unwrap();
+        queue.set_size(u32::from(size)).unwrap();
+        queue.set_descriptor_low(DESC.try_into().unwrap()).unwrap();
+        queue.set_driver_low(AVAIL.try_into().unwrap()).unwrap();
+        queue.set_device_low(USED.try_into().unwrap()).unwrap();
+        queue.set_ready(1).unwrap();
+        for index in 0..usize::from(size) {
+            let descriptor = DESC + index * 16;
+            memory.0[descriptor..descriptor + 8]
+                .copy_from_slice(&u64::try_from(DATA + index * 2048).unwrap().to_le_bytes());
+            memory.0[descriptor + 8..descriptor + 12].copy_from_slice(&capacity.to_le_bytes());
+            memory.0[descriptor + 12..descriptor + 14].copy_from_slice(&2_u16.to_le_bytes());
+            memory.0[AVAIL + 4 + index * 2..AVAIL + 6 + index * 2]
+                .copy_from_slice(&u16::try_from(index).unwrap().to_le_bytes());
+        }
+        memory.0[AVAIL + 2..AVAIL + 4].copy_from_slice(&size.to_le_bytes());
+        memory
+    }
+
+    struct Burst(usize);
+
+    impl NetworkBackend for Burst {
+        fn transmit(&mut self, _: &[u8], _: &mut VecDeque<Vec<u8>>) -> Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self, pending: &mut VecDeque<Vec<u8>>) -> Result<()> {
+            pending.extend((0..self.0).map(|i| u32::try_from(i).unwrap().to_le_bytes().to_vec()));
+            self.0 = 0;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn delivers_burst_before_capping_backlog_and_retries_refill_without_kick() {
+        let mut device = NetDevice::new(Box::new(Burst(600)));
+        let mut memory = rx_queue(&mut device, 256, 2048);
+        device.pump_backend(&mut memory).unwrap();
+        assert_eq!(device.dropped_rx, 0); // Old code discards 88 despite 256 ready buffers.
+        assert_eq!(device.pending_rx.len(), 344);
+        assert!(device.interrupt_asserted());
+        memory.0[AVAIL + 2..AVAIL + 4].copy_from_slice(&512_u16.to_le_bytes());
+        device.pump_backend(&mut memory).unwrap();
+        assert_eq!(device.pending_rx.len(), 88);
+        assert_eq!(
+            &memory.0[DATA + NET_HEADER_SIZE..DATA + NET_HEADER_SIZE + 4],
+            &256_u32.to_le_bytes()
+        );
+    }
+
+    #[test]
+    fn blocked_backlog_defers_backend_poll_and_preserves_oldest_frames() {
+        let mut device = NetDevice::new(Box::new(Burst(600)));
+        let mut memory = rx_queue(&mut device, 256, 2048);
+        memory.0[AVAIL + 2..AVAIL + 4].fill(0);
+        device.pump_backend(&mut memory).unwrap();
+        assert_eq!(device.dropped_rx, 88);
+        assert_eq!(device.pending_rx.front().unwrap(), &0_u32.to_le_bytes());
+        device.backend = Box::new(Burst(100));
+        device.pump_backend(&mut memory).unwrap();
+        assert_eq!(device.dropped_rx, 88);
+        assert_eq!(device.pending_rx.len(), 512);
+    }
 
     #[test]
     fn replies_to_arp_for_peer_address() {
