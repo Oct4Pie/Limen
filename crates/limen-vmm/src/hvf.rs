@@ -1553,6 +1553,10 @@ fn run_vcpus(
                     )?;
                     set_block_irq(block.interrupt_asserted())?;
                 }
+                shutdown.set_storage_paused(
+                    block.as_ref().is_some_and(BlockDevice::storage_paused),
+                    Instant::now(),
+                );
                 if let Some(reason) = serial.guest_failure.failure.as_ref() {
                     let error = format!("guest startup/runtime failed: {reason}");
                     if !guest_failure_reported {
@@ -1706,6 +1710,7 @@ fn run_vcpus(
                         }
                     }
                     if shutdown.terminal_failure().is_none()
+                        && !block.as_ref().is_some_and(BlockDevice::storage_paused)
                         && let Some(timeout) = presentation_stall_timeout
                         && let Some(idle) = gpu.presentation_idle_for(Instant::now())
                         && idle >= timeout

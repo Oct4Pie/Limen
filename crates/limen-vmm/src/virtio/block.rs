@@ -123,6 +123,10 @@ impl BlockDevice {
         self.transport.interrupt_asserted()
     }
 
+    pub(crate) fn storage_paused(&self) -> bool {
+        self.pending.is_some()
+    }
+
     fn capacity_sectors(&self) -> u64 {
         self.capacity_bytes / SECTOR_SIZE
     }

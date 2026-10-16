@@ -1398,6 +1398,43 @@ mod tests {
         controller
     }
 
+    #[test]
+    fn resume_action_signals_its_owned_child_and_waits_for_host_confirmation() {
+        let mut controller = booting_controller();
+        controller
+            .start_plan(&shell_plan(
+                r#"
+            resumed='LIMEN_DISK_SPACE:{"available_bytes":30000000000,"paused":false}'
+            trap 'echo "$resumed" >&2; exit 0' USR2
+            echo 'LIMEN_DISK_SPACE:{"available_bytes":0,"paused":true}' >&2
+            while :; do sleep 0.01; done
+        "#,
+            ))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !controller.disk_io_paused() && Instant::now() < deadline {
+            controller.poll().unwrap();
+            thread::sleep(Duration::from_millis(5));
+        }
+        if !controller.disk_io_paused() {
+            controller.force_stop().unwrap();
+            panic!("child did not report its disk pause");
+        }
+        controller.resume_disk_io().unwrap();
+        // Sending the signal alone must not clear the pause notice.
+        assert!(controller.disk_io_paused());
+        while controller.owns_process() && Instant::now() < deadline {
+            controller.poll().unwrap();
+            thread::sleep(Duration::from_millis(5));
+        }
+        if controller.owns_process() {
+            controller.force_stop().unwrap();
+            panic!("Resume did not reach the owned child's SIGUSR2 handler");
+        }
+        assert!(controller.disk_space_notice().is_none());
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+    }
+
     fn writable_session(path: &Path) -> DiskSession {
         DiskSession::acquire(path, DiskAccess::Writable).unwrap()
     }

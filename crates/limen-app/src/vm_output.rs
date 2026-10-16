@@ -378,6 +378,7 @@ mod tests {
 
     #[test]
     fn graphics_failure_is_never_classified_as_discardable_noise() {
+        assert!(is_control_log_line("LIMEN_DISK_SPACE:{}"));
         assert!(is_control_log_line("LIMEN_GRAPHICS_SESSION_FAILED:{}"));
         assert!(is_control_log_line(limen_core::CLEAN_GUEST_POWEROFF_MARKER));
         assert!(is_control_log_line(

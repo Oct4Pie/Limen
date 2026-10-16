@@ -53,6 +53,7 @@ pub(crate) struct ShutdownCoordinator {
     host_policy: HostShutdownPolicy,
     terminal_failure: Option<String>,
     stop_presentation: bool,
+    storage_paused: bool,
 }
 
 impl ShutdownCoordinator {
@@ -65,6 +66,7 @@ impl ShutdownCoordinator {
             host_policy,
             terminal_failure: None,
             stop_presentation: false,
+            storage_paused: false,
         }
     }
 
@@ -127,6 +129,9 @@ impl ShutdownCoordinator {
     }
 
     pub(crate) fn escalation_error(&self, now: Instant) -> Option<String> {
+        if self.storage_paused {
+            return None;
+        }
         let (trigger, deadline) = match self.phase {
             ShutdownPhase::GuestRequestPending { trigger, deadline }
             | ShutdownPhase::GuestNotified { trigger, deadline } => (trigger, deadline),
@@ -155,6 +160,21 @@ impl ShutdownCoordinator {
     pub(crate) fn terminal_failure(&self) -> Option<&str> {
         self.terminal_failure.as_deref()
     }
+
+    /// A storage stall must not turn an unrelated shutdown timeout into lost
+    /// guest writes. After recovery give Linux a full shutdown grace period.
+    pub(crate) fn set_storage_paused(&mut self, paused: bool, now: Instant) {
+        if self.storage_paused && !paused {
+            match &mut self.phase {
+                ShutdownPhase::GuestRequestPending { deadline, .. }
+                | ShutdownPhase::GuestNotified { deadline, .. } => {
+                    *deadline = now + self.escalation_timeout;
+                }
+                ShutdownPhase::Running | ShutdownPhase::GuestPoweredOff => {}
+            }
+        }
+        self.storage_paused = paused;
+    }
 }
 
 #[cfg(test)]
@@ -162,6 +182,24 @@ mod tests {
     use super::*;
 
     const TIMEOUT: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn full_host_never_escalates_and_resume_gives_linux_time_to_flush() {
+        let started = Instant::now();
+        let mut shutdown = ShutdownCoordinator::new(TIMEOUT, HostShutdownPolicy::Escalate);
+        shutdown.set_storage_paused(true, started);
+        shutdown.request_graphics_failure("renderer failed while disk full".into(), started);
+        shutdown.guest_shutdown_accepted();
+        let resumed = started + Duration::from_secs(3600);
+        assert!(shutdown.escalation_error(resumed).is_none());
+        shutdown.set_storage_paused(false, resumed);
+        assert!(
+            shutdown
+                .escalation_error(resumed + Duration::from_secs(1))
+                .is_none()
+        );
+        assert!(shutdown.escalation_error(resumed + TIMEOUT).is_some());
+    }
 
     #[test]
     fn host_shutdown_moves_through_one_guest_request_path() {
