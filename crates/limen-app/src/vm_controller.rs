@@ -1120,30 +1120,13 @@ impl VmController {
                 .strip_prefix("LIMEN_CAPABILITIES_REPORT:")
                 .and_then(|source| serde_json::from_str::<RuntimeCapabilities>(source).ok())
             {
+                // A full Mac may reject diagnostics too. Keep consuming this
+                // batch so a later pause/resume report reaches Home.
+                self.persist_session_capabilities(&capabilities)
+                    .unwrap_or_else(|error| {
+                        eprintln!("Could not save session capabilities: {error:#}");
+                    });
                 self.capabilities = Some(capabilities);
-                if let Some(log) = &self.session_log {
-                    let capabilities = self
-                        .capabilities
-                        .as_ref()
-                        .expect("just stored capabilities");
-                    log.capabilities(capabilities)?;
-                    if let Some(catalogue) = &self.session_catalogue {
-                        for stack in &catalogue.stacks {
-                            let reasons =
-                                catalogue.stack_capability_rejections(stack, capabilities);
-                            if !reasons.is_empty() {
-                                log.line(
-                                    "graphics",
-                                    &format!(
-                                        "LIMEN_GRAPHICS_ROUTE_REJECTED:{}:{}",
-                                        stack.id,
-                                        reasons.join("; ")
-                                    ),
-                                )?;
-                            }
-                        }
-                    }
-                }
                 visible_change = true;
             }
             if visible_change {
@@ -1152,6 +1135,29 @@ impl VmController {
             self.logs.push_back(line);
             if self.logs.len() > MAX_RETAINED_LOG_LINES {
                 self.logs.pop_front();
+            }
+        }
+        Ok(())
+    }
+
+    fn persist_session_capabilities(&self, capabilities: &RuntimeCapabilities) -> Result<()> {
+        let Some(log) = &self.session_log else {
+            return Ok(());
+        };
+        log.capabilities(capabilities)?;
+        if let Some(catalogue) = &self.session_catalogue {
+            for stack in &catalogue.stacks {
+                let reasons = catalogue.stack_capability_rejections(stack, capabilities);
+                if !reasons.is_empty() {
+                    log.line(
+                        "graphics",
+                        &format!(
+                            "LIMEN_GRAPHICS_ROUTE_REJECTED:{}:{}",
+                            stack.id,
+                            reasons.join("; ")
+                        ),
+                    )?;
+                }
             }
         }
         Ok(())
@@ -1249,6 +1255,31 @@ impl VmController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_write_failure_cannot_drop_a_later_storage_pause() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = crate::session_log::SessionLog::create(directory.path()).unwrap();
+        // A deterministic host write failure at the same fallible boundary
+        // as ENOSPC, without filling the developer's real data volume.
+        std::fs::create_dir(log.path().join("capabilities.json")).unwrap();
+        let mut controller = VmController::new();
+        controller.session_log = Some(log);
+        controller
+            .apply_log_lines(vec![
+                VmLogLine {
+                    stream: VmLogStream::StandardError,
+                    line: "LIMEN_CAPABILITIES_REPORT:{\"schema_version\":1}".into(),
+                },
+                VmLogLine {
+                    stream: VmLogStream::StandardError,
+                    line: "LIMEN_DISK_SPACE:{\"available_bytes\":0,\"paused\":true}".into(),
+                },
+            ])
+            .unwrap();
+        assert!(controller.capabilities().is_some());
+        assert!(controller.disk_space_notice().unwrap().contains("Resume"));
+    }
 
     #[test]
     fn host_storage_reports_change_notice_without_failing_the_vm() {
