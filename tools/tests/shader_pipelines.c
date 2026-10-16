@@ -35,6 +35,70 @@ static VkResult graphics(VkDevice device, VkPipelineLayout layout, VkRenderPass 
 }
 
 struct work_barrier { pthread_mutex_t mutex; pthread_cond_t cond; unsigned ready, total; };
+
+/* Deliberate invalid-lifetime diagnostic: destroy a captured attachment before
+ * submit. The host must reject the command, then accept a valid clear-only pass.
+ * Venus's asynchronous submit may return success before the host sees the error;
+ * the guest runner must also require the host's rejection log in that mode.
+ */
+static void image_control(VkPhysicalDevice physical, VkDevice device, uint32_t family) {
+    VkImageCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = { 4, 4, 1 }, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
+    VkImage image; CHECK(vkCreateImage(device, &ici, NULL, &image));
+    VkImageViewCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = ici.format,
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+    VkImageView view = VK_NULL_HANDLE;
+    VkMemoryRequirements req; vkGetImageMemoryRequirements(device, image, &req);
+    VkPhysicalDeviceMemoryProperties memory; vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+    uint32_t index = 0; while (index < memory.memoryTypeCount && !(req.memoryTypeBits & (1u << index))) index++;
+    if (index == memory.memoryTypeCount) exit(1);
+    VkMemoryAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = index };
+    VkDeviceMemory allocation; CHECK(vkAllocateMemory(device, &ai, NULL, &allocation));
+    CHECK(vkBindImageMemory(device, image, allocation, 0));
+    CHECK(vkCreateImageView(device, &vi, NULL, &view));
+    VkAttachmentDescription attachment = { .format = ici.format, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED, .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkAttachmentReference reference = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkSubpassDescription sub = { .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = 1, .pColorAttachments = &reference };
+    VkRenderPassCreateInfo rp = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 1, .pAttachments = &attachment, .subpassCount = 1, .pSubpasses = &sub };
+    VkRenderPass pass; CHECK(vkCreateRenderPass(device, &rp, NULL, &pass));
+    VkFramebufferCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = pass, .attachmentCount = 1, .pAttachments = &view, .width = 4, .height = 4, .layers = 1 };
+    VkFramebuffer framebuffer; CHECK(vkCreateFramebuffer(device, &fi, NULL, &framebuffer));
+    VkCommandPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family,
+        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT };
+    VkCommandPool pool; CHECK(vkCreateCommandPool(device, &pci, NULL, &pool));
+    VkCommandBufferAllocateInfo cai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+    VkCommandBuffer command; CHECK(vkAllocateCommandBuffers(device, &cai, &command));
+    VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO }; CHECK(vkBeginCommandBuffer(command, &bi));
+    VkClearValue clear = { .color = { .float32 = { 1, 0, 0, 1 } } };
+    VkRenderPassBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = pass, .framebuffer = framebuffer, .renderArea = { { 0, 0 }, { 4, 4 } }, .clearValueCount = 1, .pClearValues = &clear };
+    vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE); vkCmdEndRenderPass(command);
+    CHECK(vkEndCommandBuffer(command));
+    VkQueue queue; vkGetDeviceQueue(device, family, 0, &queue);
+    VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &command };
+    vkDestroyImageView(device, view, NULL);
+    VkResult result = vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
+    printf("SHADER_PROBE_STALE_VIEW:submit=%d async=%u\n", result, getenv("LIMEN_SHADER_ASYNC_SUBMIT") != NULL); fflush(stdout);
+    if (result != VK_ERROR_INITIALIZATION_FAILED && !(getenv("LIMEN_SHADER_ASYNC_SUBMIT") && result == VK_SUCCESS)) exit(1);
+    CHECK(vkQueueWaitIdle(queue));
+    CHECK(vkResetCommandBuffer(command, 0));
+    vkDestroyFramebuffer(device, framebuffer, NULL);
+    CHECK(vkCreateImageView(device, &vi, NULL, &view));
+    CHECK(vkCreateFramebuffer(device, &fi, NULL, &framebuffer));
+    begin.framebuffer = framebuffer;
+    CHECK(vkBeginCommandBuffer(command, &bi));
+    vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE); vkCmdEndRenderPass(command);
+    CHECK(vkEndCommandBuffer(command));
+    CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE)); CHECK(vkQueueWaitIdle(queue));
+    vkDestroyCommandPool(device, pool, NULL); vkDestroyFramebuffer(device, framebuffer, NULL);
+    vkDestroyRenderPass(device, pass, NULL); vkDestroyImageView(device, view, NULL);
+    vkDestroyImage(device, image, NULL); vkFreeMemory(device, allocation, NULL);
+    puts("SHADER_PROBE_IMAGE_CONTROL_OK:rejected-stale then cleared-live-image"); fflush(stdout);
+}
 struct thread_work { VkDevice device; VkPipelineLayout layout; VkShaderModule shader; uint32_t index, pipelines, family; struct work_barrier *barrier; };
 static void *compile(void *data) {
     struct thread_work *work = data;
@@ -91,6 +155,12 @@ int main(int argc, char **argv) {
     const char *subset = "VK_KHR_portability_subset"; portable = 0;
     for (uint32_t i = 0; i < ext_count; i++) portable |= !strcmp(extensions[i].extensionName, subset); free(extensions);
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue, .enabledExtensionCount = portable ? 1u : 0u, .ppEnabledExtensionNames = &subset };
+    VkPhysicalDeviceVulkan11Features features11 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
+    VkPhysicalDeviceFeatures2 features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features11 };
+    vkGetPhysicalDeviceFeatures2(physical, &features);
+    printf("SHADER_PROBE_DRAW_PARAMETERS:supported=%u\n", features11.shaderDrawParameters);
+    VkPhysicalDeviceVulkan11Features enabled11 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .shaderDrawParameters = features11.shaderDrawParameters };
+    dci.pNext = &enabled11;
     VkDevice device; CHECK(vkCreateDevice(physical, &dci, NULL, &device));
     VkPipelineLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     VkPipelineLayout layout; CHECK(vkCreatePipelineLayout(device, &lci, NULL, &layout));
@@ -112,8 +182,9 @@ int main(int argc, char **argv) {
     printf("SHADER_PROBE_VERTEX_SUBGROUP:result=%d\n", result);
     int expected_error = atoi(argv[6]);
     if (expected_error == 1) expected_error = VK_ERROR_FEATURE_NOT_PRESENT;
-    if (expected_error && result != expected_error) return 1;
+    if (result != expected_error) return 1;
     CHECK(graphics(device, layout, pass, control));
+    if (getenv("LIMEN_SHADER_IMAGE_CONTROL")) image_control(physical, device, family);
     pthread_t workers[64]; struct thread_work work[64];
     struct work_barrier barrier = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, threads };
     for (unsigned i = 0; i < threads; i++) { work[i] = (struct thread_work){ device, layout, compute, i, pipelines, family, &barrier }; if (pthread_create(&workers[i], NULL, compile, &work[i])) return 1; }

@@ -32,6 +32,8 @@ reserved_types_patch="$project_dir/patches/moltenvk/0021-upstream-msl-reserved-t
 mesh_buffer_array_patch="$project_dir/patches/moltenvk/0022-mesh-buffer-array-arguments.patch"
 dynamic_cache_patch="$project_dir/patches/moltenvk/0029-upstream-symmetric-dynamic-cache-matching.patch"
 effective_topology_patch="$project_dir/patches/moltenvk/0031-upstream-effective-topology.patch"
+draw_index_patch="$project_dir/patches/moltenvk/0032-upstream-draw-index.patch"
+attachment_patch="$project_dir/patches/moltenvk/0033-reject-dead-render-attachments.patch"
 # Driftline lifetime candidates are deliberately opt-in until each has a
 # failing-before/passing-after regression. They are not part of the canonical
 # production baseline merely because they address a plausible upstream gap.
@@ -72,7 +74,7 @@ if test -d "$source_dir/.git"; then
     if test -n "$post_patch" && git -C "$source_dir" apply --reverse --check "$post_patch" 2>/dev/null; then
         git -C "$source_dir" apply --reverse "$post_patch"
     fi
-    for local_patch in "$dynamic_cache_patch" "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch" "$effective_topology_patch"; do
+    for local_patch in "$attachment_patch" "$draw_index_patch" "$dynamic_cache_patch" "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch" "$effective_topology_patch"; do
         if git -C "$source_dir" apply --reverse --check "$local_patch" 2>/dev/null; then
             git -C "$source_dir" apply --reverse "$local_patch"
         fi
@@ -155,7 +157,7 @@ cleanup_patches() {
     if test "$post_patch_applied" = 1; then
         git -C "$source_dir" apply --reverse "$post_patch" || true
     fi
-    for local_patch in "$dynamic_cache_patch" "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch" "$effective_topology_patch"; do
+    for local_patch in "$attachment_patch" "$draw_index_patch" "$dynamic_cache_patch" "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch" "$effective_topology_patch"; do
         if git -C "$source_dir" apply --reverse --check "$local_patch" 2>/dev/null; then
             git -C "$source_dir" apply --reverse "$local_patch"
         fi
@@ -283,6 +285,10 @@ fi
 dynamic_cache_patch_sha256=$(shasum -a 256 "$dynamic_cache_patch" | awk '{print $1}')
 effective_topology_patch_sha256=$(shasum -a 256 "$effective_topology_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$post_patch_sha256" "$dynamic_cache_patch_sha256" "$effective_topology_patch_sha256")
+draw_index_patch_sha256=$(shasum -a 256 "$draw_index_patch" | awk '{print $1}')
+inputs=$(printf '%s\n' "$inputs" "$draw_index_patch_sha256")
+attachment_patch_sha256=$(shasum -a 256 "$attachment_patch" | awk '{print $1}')
+inputs=$(printf '%s\n' "$inputs" "$attachment_patch_sha256")
 if test -f "$output_dir/build.inputs" && test -f "$output_dir/libMoltenVK.dylib" &&
    test "$(cat "$output_dir/build.inputs")" = "$inputs" &&
    (cd "$output_dir" && shasum -a 256 -c artifacts.sha256 >/dev/null 2>&1); then
@@ -382,7 +388,7 @@ if test -n "$extra_patch"; then
     git -C "$source_dir" apply "$extra_patch"
     extra_patch_applied=1
 fi
-for local_patch in "$effective_topology_patch" "$geometry_adjacency_patch" "$mesh_no_fragment_patch" "$pipeline_cache_patch" "$reserved_types_patch" "$mesh_buffer_array_patch" "$dynamic_cache_patch"; do
+for local_patch in "$effective_topology_patch" "$geometry_adjacency_patch" "$mesh_no_fragment_patch" "$pipeline_cache_patch" "$reserved_types_patch" "$mesh_buffer_array_patch" "$dynamic_cache_patch" "$draw_index_patch" "$attachment_patch"; do
     git -C "$source_dir" apply --check "$local_patch"
     git -C "$source_dir" apply "$local_patch"
 done
@@ -459,6 +465,8 @@ cp "$source_dir/LICENSE" "$output_dir/LICENSE"
     printf 'mesh_buffer_array_patch_sha256=%s\n' "$mesh_buffer_array_patch_sha256"
     printf 'dynamic_cache_upstream_commit=cbe497918d1d24772de4753eaa199be74fa62d07\ndynamic_cache_patch_sha256=%s\n' "$dynamic_cache_patch_sha256"
     printf 'effective_topology_upstream_commit=368e50db3326e8d98294ae5a1fdd94acacde99e5\neffective_topology_patch_sha256=%s\n' "$effective_topology_patch_sha256"
+    printf 'draw_index_upstream_pr=2742\ndraw_index_spirv_cross_upstream_pr=2634\ndraw_index_patch_sha256=%s\n' "$draw_index_patch_sha256"
+    printf 'dead_attachment_upstream_issue=2810\nattachment_patch_sha256=%s\n' "$attachment_patch_sha256"
     printf 'argument_buffer_hazard_patch_sha256=%s\n' "$argument_buffer_hazard_patch_sha256"
     printf 'texture_view_residency_patch_sha256=%s\n' "$texture_view_residency_patch_sha256"
     printf 'extra_patch_sha256=%s\n' "$extra_patch_sha256"
