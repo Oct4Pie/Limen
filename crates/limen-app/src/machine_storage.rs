@@ -220,38 +220,56 @@ fn remove_backup(disks: &DiskStore) -> Result<()> {
     Ok(())
 }
 
-/// Create a compact e2image metadata file, never a raw image of game contents.
-/// The child has a hard 4 GiB file limit even for a corrupt superblock.
+/// Create compact QCOW2 metadata. Upstream's read-only planning pass skips
+/// uninitialized inode groups and unused table tails; its maximum output
+/// offset sets the hard file bound and Mac space requirement before repair.
 pub(crate) fn preserve_metadata(
     tool: &Path,
     disk: &Path,
     destination: &Path,
     lease: limen_disk_lease::ChildLeaseInheritance,
 ) -> Result<()> {
-    preserve_metadata_format(tool, disk, destination, false, lease)
-}
-
-pub(crate) fn preserve_metadata_qcow(
-    tool: &Path,
-    disk: &Path,
-    destination: &Path,
-    lease: limen_disk_lease::ChildLeaseInheritance,
-) -> Result<()> {
-    preserve_metadata_format(tool, disk, destination, true, lease)
-}
-
-fn preserve_metadata_format(
-    tool: &Path,
-    disk: &Path,
-    destination: &Path,
-    qcow: bool,
-    lease: limen_disk_lease::ChildLeaseInheritance,
-) -> Result<()> {
-    const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+    use std::io::{BufRead, Seek};
+    let mut planning = tempfile::tempfile()?;
+    let scratch =
+        tempfile::NamedTempFile::new_in(destination.parent().context("metadata has no parent")?)?;
+    let mut command = Command::new(tool);
+    command
+        .env("LC_ALL", "C")
+        .args(["-Q", "-n"])
+        .arg(disk)
+        .arg(scratch.path())
+        .stdout(planning.try_clone()?);
+    lease.try_clone()?.configure_command(&mut command);
+    let planned = command
+        .output()
+        .context("could not plan filesystem metadata preservation")?;
+    if !planned.status.success() || metadata_errors(&planned.stderr) {
+        bail!(
+            "could not inspect metadata backup size; disk was not repaired: {}",
+            String::from_utf8_lossy(&planned.stderr)
+        );
+    }
+    planning.rewind()?;
+    let mut limit = 0_u64;
+    for line in std::io::BufReader::new(planning).lines() {
+        if let Some(end) = line?.strip_prefix("Limen metadata end: ") {
+            limit = limit.max(end.parse()?);
+        }
+    }
+    if limit == 0 || limit > fs::metadata(disk)?.len().saturating_mul(2) {
+        bail!("metadata planner did not provide a valid size; rebuild the bundled ext4 tools");
+    }
+    // Round the resource limit up to bash's KiB units. Reserve the same amount
+    // again for in-place metadata repairs, plus normal working space.
+    let limit = limit.div_ceil(1024) * 1024;
     require_available_bytes(
         destination,
-        LIMIT + MACHINE_MARGIN_BYTES,
-        "preserve filesystem metadata before repair",
+        limit
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(MACHINE_MARGIN_BYTES))
+            .context("metadata space overflow")?,
+        "preserve and repair filesystem metadata",
     )?;
     // A pre_exec hook would make std fork instead of posix_spawn, and macOS
     // flock state is shared with a forked child until exec, so another
@@ -262,11 +280,9 @@ fn preserve_metadata_format(
         .env_remove("POSIXLY_CORRECT")
         .env_remove("BASH_ENV")
         .arg("-c")
-        .arg(format!("ulimit -f {} && exec \"$0\" \"$@\"", LIMIT / 1024))
+        .arg(format!("ulimit -f {} && exec \"$0\" \"$@\"", limit / 1024))
         .arg(tool);
-    if qcow {
-        command.arg("-Q");
-    }
+    command.arg("-Q");
     command.env("LC_ALL", "C").arg(disk).arg(destination);
     lease.configure_command(&mut command);
     let output = command
@@ -277,14 +293,12 @@ fn preserve_metadata_format(
             fs::remove_file(destination)?;
         }
         bail!(
-            "metadata backup failed (4 GiB maximum); disk was not repaired: {}",
+            "metadata backup failed (planned maximum {}); disk was not repaired: {}",
+            human_bytes(limit),
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    if String::from_utf8_lossy(&output.stderr)
-        .lines()
-        .any(|line| !line.trim().is_empty() && !line.starts_with("e2image "))
-    {
+    if metadata_errors(&output.stderr) {
         bail!(
             "metadata backup reported errors; refusing disk writes: {}",
             String::from_utf8_lossy(&output.stderr)
@@ -294,7 +308,7 @@ fn preserve_metadata_format(
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
         || metadata.len() == 0
-        || metadata.len() > LIMIT
+        || metadata.len() > limit
     {
         bail!("metadata backup is invalid; refusing repair");
     }
@@ -306,6 +320,12 @@ fn preserve_metadata_format(
     )?
     .sync_all()?;
     Ok(())
+}
+
+fn metadata_errors(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .any(|line| !line.trim().is_empty() && !line.starts_with("e2image "))
 }
 
 /// Only call after this app has observed a successful boot and clean shutdown.
@@ -481,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_tool_runs_with_hard_size_limit_and_inherited_lease() {
+    fn metadata_tool_runs_with_planned_size_limit_and_inherited_lease() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let disk = root.path().join("runtime.ext4");
@@ -491,7 +511,7 @@ mod tests {
             &tool,
             "#!/bin/bash\n\
              test \"$LIMEN_DISK_LEASE_FD\" = 0 && test -f /dev/fd/0 || exit 3\n\
-             ulimit -Hf > \"$2\"\n",
+             if [[ $2 == -n ]]; then echo 'Limen metadata end: 4096'; else ulimit -Hf > \"$3\"; fi\n",
         )
         .unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
@@ -504,7 +524,7 @@ mod tests {
             lease.prepare_child_inheritance().unwrap(),
         )
         .unwrap();
-        assert_eq!(fs::read_to_string(&destination).unwrap(), "4194304\n");
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "4\n");
     }
 
     #[cfg(target_os = "macos")]

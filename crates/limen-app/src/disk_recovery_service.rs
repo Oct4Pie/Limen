@@ -438,11 +438,6 @@ impl DiskRecoveryService {
         // Preen performs only safe metadata repairs; it stops for repairs that
         // require a human decision, including cloning multiply-claimed file
         // blocks. Budget metadata output and metadata writes, not a game copy.
-        crate::storage_capacity::require_available_bytes(
-            recovery.disk_path(),
-            2 * crate::metadata_undo::LIMIT + crate::storage_capacity::MACHINE_MARGIN_BYTES,
-            "check and repair filesystem metadata in place",
-        )?;
         let paths = self.attempt_paths(DiskRecoveryOperation::Recover, recovery.disk_path())?;
         let mut record = RecoveryRecord::new(
             DiskRecoveryOperation::Recover,
@@ -466,7 +461,7 @@ impl DiskRecoveryService {
         }
 
         progress(DiskRecoveryStage::PreservingMetadata);
-        let metadata = paths.copy.with_extension("e2i");
+        let metadata = paths.copy.with_extension("metadata.qcow2");
         let copy = match crate::machine_storage::preserve_metadata(
             &self.e2image,
             recovery.disk_path(),
@@ -777,12 +772,23 @@ impl DiskRecoveryService {
 
     #[cfg(test)]
     fn new_for_test(e2fsck: PathBuf, destinations: RecoveryDestinationPolicy) -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
         validate_executable(&e2fsck, "test e2fsck")?;
+        fs::create_dir_all(&destinations.root)?;
+        let mut e2image = e2fsck.with_file_name("e2image");
+        if !e2image.exists() {
+            e2image = destinations.root.join("fixture-e2image");
+            fs::write(
+                &e2image,
+                "#!/bin/bash\nif [[ $2 == -n ]]; then echo \"Limen metadata end: $(/usr/bin/stat -f %z \"$3\")\"; else exec /bin/cp \"$2\" \"$3\"; fi\n",
+            )?;
+            fs::set_permissions(&e2image, fs::Permissions::from_mode(0o755))?;
+        }
         Ok(Self {
             e2fsck,
             // Unit fixtures use a tiny synthetic filesystem header. Real-ext4
             // integration tests exercise the actual bundled e2image.
-            e2image: PathBuf::from("/bin/cp"),
+            e2image,
             destinations,
             clone_program: PathBuf::from("/bin/cp"),
             fail_final_record: false,
@@ -1158,7 +1164,10 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(result.repair_ran, !case.clean, "{}", case.name);
-            assert_eq!(fs::read(result.metadata_backup.unwrap()).unwrap(), before);
+            assert_eq!(
+                &fs::read(result.metadata_backup.unwrap()).unwrap()[..4],
+                b"QFI\xfb"
+            );
             assert!(result.recovery_copy.is_none());
             assert!(result.quarantine_cleared);
             assert!(
