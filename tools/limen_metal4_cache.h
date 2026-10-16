@@ -16,8 +16,14 @@
    id<MTL4PipelineDataSetSerializer> serializer;
    NSArray<id<MTL4Archive>> *archives;
    uint64_t misses;
+   NSCondition *gate;
+   NSUInteger active;
+   BOOL checkpoint;
+   BOOL flushing;
 }
 - (id)initWithDevice:(id<MTLDevice>)dev descriptor:(MTL4CompilerDescriptor *)desc;
+- (void)begin;
+- (void)end:(BOOL)miss;
 - (void)flush;
 @end
 
@@ -27,6 +33,7 @@
    if (!(self = [super init]))
       return nil;
    device = [dev retain];
+   gate = [[NSCondition alloc] init];
    const char *override = getenv("LIMEN_KK_METAL_CACHE_DIR");
    if (override && !strcmp(override, "0"))
       return self;
@@ -75,8 +82,36 @@
    fprintf(stderr, "LIMEN_METAL_CACHE:loaded=%zu:path=%s\n", (size_t)archives.count, directory.UTF8String);
    return self;
 }
+- (void)begin
+{
+   [gate lock];
+   while (checkpoint || flushing)
+      [gate wait];
+   active++;
+   [gate unlock];
+}
+- (void)end:(BOOL)miss
+{
+   [gate lock];
+   if (miss) misses++;
+   active--;
+   if (serializer && misses >= 128) checkpoint = YES;
+   if (!active && checkpoint) {
+      flushing = YES;
+      [gate unlock];
+      [self flush];
+      [gate lock];
+      checkpoint = NO;
+      flushing = NO;
+      [gate broadcast];
+   }
+   [gate unlock];
+}
 - (void)flush
 {
+   /* Final compiler release, or a checkpoint after active calls drain.
+    * New calls are blocked only during the checkpoint, never per compile.
+    */
    if (!directory || !serializer || !misses)
       return;
    NSString *lockPath = [directory stringByAppendingPathComponent:@".lock"];
@@ -97,6 +132,16 @@
       NSString *final = [directory stringByAppendingPathComponent:
          [NSString stringWithFormat:@"%020llu-%@.metalarc", (unsigned long long)(NSDate.date.timeIntervalSince1970*1000000), NSUUID.UUID.UUIDString]];
       saved = saved && [fm moveItemAtPath:temporary toPath:final error:&error];
+      if (saved) {
+         id<MTL4Archive> archive = [device newArchiveWithURL:[NSURL fileURLWithPath:final] error:&error];
+         if (archive) {
+            NSMutableArray *next = [NSMutableArray arrayWithArray:archives ?: @[]];
+            [next addObject:archive];
+            [archive release];
+            while (next.count > 16) [next removeObjectAtIndex:0];
+            [archives release]; archives = [next copy];
+         }
+      }
    } else saved = NO;
    [fm removeItemAtPath:temporary error:NULL];
    /* Segments avoid overwriting another worker's binaries. Eviction bounds
@@ -121,7 +166,7 @@
 }
 - (void)dealloc
 {
-   [directory release]; [device release]; [serializer release]; [archives release];
+   [directory release]; [device release]; [serializer release]; [archives release]; [gate release];
    [super dealloc];
 }
 @end
@@ -136,30 +181,36 @@ static inline id<MTLComputePipelineState>
 limen_metal4_compute(id<MTL4Compiler> compiler, MTL4ComputePipelineDescriptor *desc, NSError **error)
 {
    LimenMetal4Cache *cache = limen_metal4_cache(compiler);
+   [cache begin];
    for (id<MTL4Archive> archive in (cache ? cache->archives : nil)) {
       id<MTLComputePipelineState> pipeline = [archive newComputePipelineStateWithDescriptor:desc error:NULL];
       if (pipeline) {
          fprintf(stderr, "LIMEN_METAL_CACHE:kind=compute:archive-hit=1:pipeline-compile-required=0\n");
+         [cache end:NO];
          return pipeline;
       }
    }
-   @synchronized(cache) { if (cache) cache->misses++; }
    fprintf(stderr, "LIMEN_METAL_CACHE:kind=compute:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache && cache->archives.count > 0);
-   return [compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+   id<MTLComputePipelineState> pipeline = [compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+   [cache end:pipeline != nil];
+   return pipeline;
 }
 
 static inline id<MTLRenderPipelineState>
 limen_metal4_render(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *desc, NSError **error)
 {
    LimenMetal4Cache *cache = limen_metal4_cache(compiler);
+   [cache begin];
    for (id<MTL4Archive> archive in (cache ? cache->archives : nil)) {
       id<MTLRenderPipelineState> pipeline = [archive newRenderPipelineStateWithDescriptor:desc error:NULL];
       if (pipeline) {
          fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=1:pipeline-compile-required=0\n");
+         [cache end:NO];
          return pipeline;
       }
    }
-   @synchronized(cache) { if (cache) cache->misses++; }
    fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache && cache->archives.count > 0);
-   return [compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+   id<MTLRenderPipelineState> pipeline = [compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+   [cache end:pipeline != nil];
+   return pipeline;
 }

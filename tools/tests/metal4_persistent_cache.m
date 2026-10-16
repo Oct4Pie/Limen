@@ -4,7 +4,7 @@
 
 int main(int argc, char **argv)
 {
-   assert(argc == 3);
+   assert(argc == 3 || argc == 4);
    setenv("LIMEN_KK_METAL_CACHE_DIR", argv[1], 1);
    @autoreleasepool {
       id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -64,6 +64,25 @@ int main(int argc, char **argv)
       uint8_t pixels[64]; [texture getBytes:pixels bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,4,4) mipmapLevel:0];
       for (uint32_t i=0; i<16; i++) {
          assert(pixels[i*4] == 64 && pixels[i*4+1] == 128 && pixels[i*4+2] == 191 && pixels[i*4+3] == 255);
+      }
+      if (argc == 4 && strcmp(argv[3], "miss") == 0) {
+         assert(warm);
+         libraryDesc.source = @"#include <metal_stdlib>\nusing namespace metal; kernel void cache_miss_fixture(device uint *out [[buffer(0)]],uint tid [[thread_position_in_grid]]) {out[tid]=tid*7+23;}";
+         id<MTLLibrary> changed = [compiler newLibraryWithDescriptor:libraryDesc error:&error];
+         assert(changed);
+         function.library = changed; function.name = @"cache_miss_fixture";
+         desc.computeFunctionDescriptor = function;
+         id<MTLComputePipelineState> missed = limen_metal4_compute(compiler, desc, &error);
+         assert(missed && cache->misses == 1);
+         id<MTLCommandBuffer> dispatch = [queue commandBuffer];
+         id<MTLComputeCommandEncoder> changedEncoder = [dispatch computeCommandEncoder];
+         [changedEncoder setComputePipelineState:missed]; [changedEncoder setBuffer:output offset:0 atIndex:0];
+         [changedEncoder dispatchThreads:MTLSizeMake(16,1,1) threadsPerThreadgroup:MTLSizeMake(16,1,1)];
+         [changedEncoder endEncoding]; [dispatch commit]; [dispatch waitUntilCompleted];
+         assert(dispatch.status == MTLCommandBufferStatusCompleted);
+         for (uint32_t i=0; i<16; i++) assert(values[i] == i*7+23);
+         puts("METAL4_REPEAT_MISS_PASS:new-function:verified-values=16");
+         [missed release]; [changed release];
       }
       [cache flush];
       fprintf(stdout, "METAL4_CACHE_PASS:mode=%s:archive-hit=%d:values=16:pixels=16\n", argv[2], warm);
