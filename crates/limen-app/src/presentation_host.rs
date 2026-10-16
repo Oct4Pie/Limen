@@ -2010,6 +2010,193 @@ mod display_epoch_tests {
     }
 }
 
+/// Background correctness probe of the real Home request/report path. No
+/// window is ordered and no input is sent. The Python harness owns the clone,
+/// offline fsck and evidence; this process owns its one VMM through shutdown.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result<()> {
+    use std::{
+        io::BufRead,
+        process::{Command, Stdio},
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/results/freeze-20261015")
+        .canonicalize()?;
+    let command_file = command_file.canonicalize()?;
+    anyhow::ensure!(
+        command_file.starts_with(&root),
+        "probe command must belong to freeze-20261015"
+    );
+    let run = command_file
+        .parent()
+        .context("probe command has no parent")?;
+    let command: Vec<String> = serde_json::from_slice(&std::fs::read(&command_file)?)?;
+    anyhow::ensure!(
+        command.len() > 2 && command[1] == "hvf-boot",
+        "expected the disposable HVF command"
+    );
+    let disk_index = command
+        .iter()
+        .position(|arg| arg == "--disk")
+        .context("missing disposable disk")?;
+    let disk = std::path::Path::new(
+        command
+            .get(disk_index + 1)
+            .context("missing disk argument")?,
+    )
+    .canonicalize()?;
+    anyhow::ensure!(
+        disk.parent() == Some(run)
+            && disk.file_name() == Some(std::ffi::OsStr::new("runtime-root.ext4")),
+        "probe disk must be its own runtime-root.ext4 clone"
+    );
+    let busy = Command::new("pgrep").args(["-fl", "limen-vmm"]).output()?;
+    anyhow::ensure!(
+        busy.stdout.is_empty(),
+        "another VM is running; leave it alone"
+    );
+    let storage = Command::new("df")
+        .args(["-Pk", "/System/Volumes/Data"])
+        .output()?;
+    let storage = String::from_utf8(storage.stdout)?;
+    let available: u64 = storage
+        .lines()
+        .nth(1)
+        .and_then(|line| line.split_whitespace().nth(3))
+        .context("missing free-space check")?
+        .parse()?;
+    anyhow::ensure!(available >= 100 * 1024 * 1024, "less than 100 GiB free");
+    eprintln!("LIMEN_BACKGROUND_REFRESH_STORAGE:{storage}");
+    let mtm = MainThreadMarker::new().context("background probe requires main thread")?;
+    NSApplication::sharedApplication(mtm)
+        .setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Prohibited);
+    let display = DisplayPreferences::default();
+    let host = HomePresentationHost::new(
+        mtm,
+        NSRect::new(NSPoint::ZERO, NSSize::new(1280.0, 720.0)),
+        &display,
+    )?;
+    let launch = host.begin_session(&display, "background-refresh-check".into())?;
+    let mut child_command = Command::new(&command[0]);
+    child_command
+        .args(&command[1..])
+        .env("LIMEN_PRESENTATION_SESSION", &launch.session_id)
+        .env("LIMEN_PRESENTATION_CONFIGURATION", &launch.configuration_id)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
+    let inheritance = launch
+        .relay
+        .prepare_child(&mut child_command)
+        .map_err(anyhow::Error::msg)?;
+    let busy = Command::new("pgrep").args(["-fl", "limen-vmm"]).output()?;
+    anyhow::ensure!(
+        busy.stdout.is_empty(),
+        "another VM started during probe setup; leave it alone"
+    );
+    let child = child_command.spawn();
+    let restored = inheritance.restore();
+    let mut child = child?;
+    let (send, reports) = mpsc::channel();
+    let stderr = child.stderr.take().context("missing VMM stderr")?;
+    let reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            if let Some(value) = line.strip_prefix("LIMEN_DISPLAY_REPORT:")
+                && let Ok(Some(report)) =
+                    serde_json::from_str::<Option<limen_core::GuestDisplayReport>>(value)
+            {
+                let _ = send.send(report);
+            }
+            if !line.starts_with("LIMEN_STEAM_LIBRARY_REPORT:") {
+                eprintln!("{line}");
+            }
+        }
+    });
+    let result = (|| -> Result<()> {
+        restored.map_err(anyhow::Error::msg)?;
+        for (index, hz) in [30, 120, 60, 120, 30, 60].into_iter().enumerate() {
+            anyhow::ensure!(host.request_refresh_rate(hz)?, "rate request wasn't sent");
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                anyhow::ensure!(
+                    child.try_wait()?.is_none(),
+                    "VMM exited before mode confirmation"
+                );
+                anyhow::ensure!(Instant::now() < deadline, "guest didn't confirm {hz} Hz");
+                for report in reports.try_iter() {
+                    host.update_guest_display(Some(&report));
+                }
+                host.update_guest_display(None);
+                host.poll()?;
+                if let Some(message) = host.take_mode_warning() {
+                    eprintln!("LIMEN_BACKGROUND_REFRESH_STATUS:{message}");
+                    if message.starts_with(&format!("Guest refresh confirmed at {hz} Hz")) {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let temporary = run.join("rate-confirmed.tmp");
+            std::fs::write(&temporary, format!("{index} {hz}\n"))?;
+            std::fs::rename(temporary, run.join("rate-confirmed"))?;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !run.join(format!("rate-{index}-snapshot")).exists() {
+                anyhow::ensure!(
+                    Instant::now() < deadline,
+                    "guest didn't snapshot confirmed mode"
+                );
+                anyhow::ensure!(
+                    child.try_wait()?.is_none(),
+                    "VMM exited before mode snapshot"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        std::fs::write(
+            run.join("probe-complete"),
+            b"30,120,60,120,30,60 confirmed\n",
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !run.join("complete").exists() {
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "guest didn't finish its metadata capture"
+            );
+            anyhow::ensure!(
+                child.try_wait()?.is_none(),
+                "VMM exited before metadata capture"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    })();
+    host.request_close();
+    // Never orphan or kill a VM after a failed check. Keep owning it until
+    // normal shutdown, and leave the disk retained if shutdown gets stuck.
+    let mut warning_at = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= warning_at {
+            eprintln!(
+                "LIMEN_BACKGROUND_REFRESH_SHUTDOWN_PENDING:VMM still owned; disk must not be checked or deleted"
+            );
+            warning_at = Instant::now() + Duration::from_secs(60);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = reader.join();
+    host.end_session();
+    result?;
+    anyhow::ensure!(status.success(), "VMM shutdown failed: {status}");
+    Ok(())
+}
+
 /// Exercise native `NSEvent` dispatch on an unattached, offscreen Home view.
 /// Does not post input, create a window, hide a cursor, or start a VM.
 pub(crate) fn check_offscreen_capture_release() -> Result<()> {

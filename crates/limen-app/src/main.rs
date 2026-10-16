@@ -10,6 +10,21 @@ mod setup_view;
 #[cfg(target_os = "macos")]
 fn main() {
     if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--background-refresh-check"))
+    {
+        let result = (|| -> anyhow::Result<()> {
+            let path = std::env::args_os()
+                .nth(2)
+                .ok_or_else(|| anyhow::anyhow!("provide the disposable VM command JSON"))?;
+            presentation_host::check_background_refresh(std::path::Path::new(&path))
+        })();
+        if let Err(error) = result {
+            eprintln!("Background refresh check failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--offscreen-capture-release-check"))
     {
         if let Err(error) = presentation_host::check_offscreen_capture_release() {
