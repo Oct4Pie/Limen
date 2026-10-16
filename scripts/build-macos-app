@@ -66,6 +66,13 @@ set -- host --virgl "$virgl_dir" --moltenvk "$moltenvk_dir" \
     --kosmickrisp "$kosmickrisp_dir" --output "$graphics_records/host.json"
 if test "$bundle_cgl" = 1; then set -- "$@" --cgl "$cgl_runtime"; fi
 python3 "$project_dir/tools/graphics_provenance.py" "$@"
+if test -n "$runtime_requirement"; then
+    # A reviewed requirement must identify the same local package whose guest
+    # provenance we record, rather than an older download beside a newer cache.
+    python3 "$project_dir/tools/runtime_release_gate.py" package "$runtime_package" \
+        --version "$runtime_version" --requirement "$runtime_requirement" \
+        > "$graphics_records/requirement-package.json"
+fi
 python3 "$project_dir/tools/graphics_provenance.py" package \
     --package "$runtime_package" --output "$graphics_records/guest.json"
 if test -n "$test_application_support_root" && test "${test_application_support_root#/}" = "$test_application_support_root"; then
@@ -86,8 +93,8 @@ if test -n "$test_desktop_backend"; then
         exit 2
     fi
 fi
-# Host-only builds may consume just the reviewed runtime lock. They do not
-# require a Linux build tree or even the runtime package on this machine.
+# Host-only builds can use a reviewed download lock, with its matching local
+# package required above for graphics provenance. No Linux build tree is needed.
 set -- --version "$runtime_version"
 if test -n "$runtime_requirement"; then
     if test -n "${LIMEN_RUNTIME_PACKAGE:-}" || test -n "$runtime_package_url"; then
