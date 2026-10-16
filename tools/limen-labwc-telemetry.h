@@ -45,6 +45,13 @@ limen_telemetry_tick(void *data)
 		if (output->wlr_output->enabled) { wlr_output = output->wlr_output; break; }
 	}
 	if (!wlr_output || clock_gettime(CLOCK_MONOTONIC, &now)) { return 0; }
+	if (getenv("LIMEN_FRAME_TRACE")) {
+		int callbacks = view && view->surface
+			? wl_list_length(&view->surface->current.frame_callback_list) : 0;
+		fprintf(stderr, "LIMEN_FRAME_TRACE:%ld.%09ld:heartbeat:pending=%d:needs=%d:callbacks=%d\n",
+			(long)now.tv_sec, now.tv_nsec, wlr_output->frame_pending,
+			wlr_output->needs_frame, callbacks);
+	}
 	if (view && view->mapped) {
 		app_name = view->app_id && *view->app_id ? view->app_id : view->title;
 		if (!app_name || !*app_name) { app_name = "Unnamed window"; }

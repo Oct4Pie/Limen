@@ -19,7 +19,12 @@ esac
 archive="/workspace/build/upstream/linux-$version.tar.xz"
 source_dir="/build/linux-$version"
 build_dir="/build/linux-$version-build-$page_size"
-output_dir="/workspace/build/boot/linux-$version-$page_size"
+output_dir=${LIMEN_KERNEL_OUTPUT_DIR:-"/workspace/build/boot/linux-$version-$page_size"}
+if test -n "${LIMEN_KERNEL_OUTPUT_DIR:-}"; then
+    case "$output_dir" in /workspace/build/results/*) ;; *) echo 'diagnostic kernel output must be under build/results' >&2; exit 2 ;; esac
+fi
+trace=${LIMEN_KERNEL_TRACE:-0}
+case "$trace" in 0|1) ;; *) echo 'LIMEN_KERNEL_TRACE must be 0 or 1' >&2; exit 2 ;; esac
 virtgpu_patch="/workspace/tools/linux-kernel-builder/virtio-gpu-host-visible-16k.patch"
 tso_patch="/workspace/tools/linux-kernel-builder/limen-fixed-tso-prctl.patch"
 scanout_patch="/workspace/tools/linux-kernel-builder/limen-scanout-release.patch"
@@ -117,6 +122,11 @@ $config --enable DRM_FBDEV_EMULATION
 $config --enable SERIAL_AMBA_PL011
 $config --enable SERIAL_AMBA_PL011_CONSOLE
 $config --disable DEBUG_INFO_BTF
+if test "$trace" = 1; then
+    for feature in FTRACE FUNCTION_TRACER FUNCTION_GRAPH_TRACER DYNAMIC_FTRACE; do
+        $config --enable "$feature"
+    done
+fi
 
 make -C "$source_dir" O="$build_dir" olddefconfig
 for feature in $memory_features; do
