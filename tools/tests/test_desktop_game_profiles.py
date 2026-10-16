@@ -190,7 +190,8 @@ class DesktopGameProfileTests(unittest.TestCase):
                  'dxvk-kosmickrisp', 'dxmt'),
                 # A route the launch chose itself wins over the file.
                 ('LIMEN_API_D3D11_PROFILE=dxmt\n', 'dxvk-moltenvk', 'dxvk-moltenvk'),
-                # Malformed values are ignored.
+                # Malformed settings stop the launch instead of keeping an
+                # older route that the player hasn't selected.
                 ('LIMEN_API_D3D11_PROFILE=dx;mt\n', 'dxvk-kosmickrisp', 'dxvk-kosmickrisp'),
             ]:
                 with self.subTest(contents=contents, launch=launch):
@@ -205,6 +206,10 @@ class DesktopGameProfileTests(unittest.TestCase):
                            'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam')}
                     result = subprocess.run(['sh', str(helper), str(program)],
                                             env=env, capture_output=True, text=True)
+                    if contents and 'dx;mt' in contents:
+                        self.assertEqual(result.returncode, 2)
+                        self.assertIn('actual=none:reason=invalid-settings-profile', result.stderr)
+                        continue
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.strip(), expected)
             # An empty value removes a route, as a missing boot parameter does.

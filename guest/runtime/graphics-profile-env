@@ -67,17 +67,17 @@ limen_install_dxmt_abi() {
         prefix_marker=arm64ec-neptune
     fi
     test -d "$prefix_windows" || {
-        limen_route_notice "LIMEN_DXMT_PREFIX_REJECTED:missing-$neptune_windows"
+        limen_route_notice "LIMEN_DXMT_PREFIX_REJECTED:requested=dxmt:actual=none:reason=missing-$neptune_windows"
         return 1
     }
     (
         cd "$neptune_root"
         sha256sum -c artifacts.sha256
     ) || {
-        limen_route_notice 'LIMEN_DXMT_PREFIX_REJECTED:artifact-hash'
+        limen_route_notice 'LIMEN_DXMT_PREFIX_REJECTED:requested=dxmt:actual=none:reason=artifact-hash'
         return 1
     }
-    python3 - "$neptune_root/$neptune_windows/nptunix.dll" <<'PY'
+    if ! python3 - "$neptune_root/$neptune_windows/nptunix.dll" <<'PY'
 import pathlib
 import sys
 
@@ -85,12 +85,24 @@ payload = pathlib.Path(sys.argv[1]).read_bytes()
 if payload[0x40:0x50] != b"Wine builtin DLL":
     raise SystemExit("staged nptunix.dll has no Wine builtin marker")
 PY
+    then
+        limen_route_notice 'LIMEN_DXMT_PREFIX_REJECTED:requested=dxmt:actual=none:reason=nptunix-builtin-marker'
+        return 1
+    fi
     # The PE marker is required in the architecture-correct prefix namespace
     # as well as in the staged runtime. WINEDLLPATH then resolves the PE32 or
     # ARM64EC builtin together with the native AArch64 Unixlib.
     for dll in d3d11.dll dxgi.dll nptunix.dll; do
-        cp "$neptune_root/$neptune_windows/$dll" "$prefix_windows/$dll"
-        cmp "$neptune_root/$neptune_windows/$dll" "$prefix_windows/$dll"
+        # Proton can leave symlinks into its read-only component tree. Never
+        # follow one and overwrite a shared DXVK/Wine DLL while installing DXMT.
+        if test -L "$prefix_windows/$dll"; then
+            rm "$prefix_windows/$dll" || return 1
+        fi
+        if ! cp "$neptune_root/$neptune_windows/$dll" "$prefix_windows/$dll" ||
+           ! cmp "$neptune_root/$neptune_windows/$dll" "$prefix_windows/$dll"; then
+            limen_route_notice "LIMEN_DXMT_PREFIX_REJECTED:requested=dxmt:actual=none:reason=prefix-copy:$neptune_windows/$dll"
+            return 1
+        fi
     done
 
     # `prepareprefix` deliberately used builtin overrides to prevent Proton
@@ -108,13 +120,13 @@ limen_select_zink() {
            test ! -r "$zink_root/lib/aarch64-linux-gnu/libEGL.so.1" ||
            test ! -r "$zink_root/lib/aarch64-linux-gnu/libgbm.so.1" ||
            test ! -r "$zink_root/lib/aarch64-linux-gnu/libGLESv2.so.2"; then
-            limen_route_notice 'LIMEN_GRAPHICS_PROFILE_REJECTED:desktop-zink-artifacts-required'
+            limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:requested=$LIMEN_GRAPHICS_PROFILE:actual=none:reason=desktop-zink-artifacts-required"
             return 2
         fi
     fi
     test -r "$zink_root/artifacts.sha256" &&
         (cd / && sha256sum -c "$zink_root/artifacts.sha256") || {
-        limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:zink-artifact-provenance"
+        limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:requested=$LIMEN_GRAPHICS_PROFILE:actual=none:reason=zink-artifact-provenance"
         return 2
     }
     export LD_LIBRARY_PATH="$zink_root/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -138,7 +150,7 @@ limen_require_lane() {
     test -n "$lane" || return 0
     case "$lane" in
         moltenvk|kosmickrisp) ;;
-        *) limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:composed:$1:unknown-vulkan-lane"; return 2 ;;
+        *) limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:requested=$1:actual=none:reason=unknown-vulkan-lane"; return 2 ;;
     esac
 }
 
@@ -181,7 +193,7 @@ limen_compose_profiles() {
     esac
     case "${LIMEN_API_D3D8_PROFILE:-} ${LIMEN_API_D3D9_PROFILE:-} ${LIMEN_API_D3D10_PROFILE:-} ${LIMEN_API_D3D11_PROFILE:-} ${LIMEN_API_D3D12_PROFILE:-} ${LIMEN_API_VULKAN_PROFILE:-} ${LIMEN_API_OPENGL_PROFILE:-}" in
         *gfxstream*)
-            limen_route_notice 'LIMEN_GRAPHICS_PROFILE_REJECTED:composed:gfxstream-guest-ICD-and-presentation-unavailable:no-Venus-fallback'
+            limen_route_notice 'LIMEN_GRAPHICS_PROFILE_REJECTED:requested=composed-gfxstream:actual=none:reason=gfxstream-guest-ICD-and-presentation-unavailable:no-Venus-fallback'
             return 2 ;;
     esac
     lane_default="dxvk-$LIMEN_VULKAN_LANE"
@@ -447,7 +459,7 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         candidate_lane=${candidate_lane%-candidate}
         if test "$LIMEN_VULKAN_LANE" != "$candidate_lane" ||
            test "$LIMEN_VULKAN_LANE_QUALIFIED" != 1; then
-            limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:vulkan-lane-unqualified"
+            limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:requested=$LIMEN_GRAPHICS_PROFILE:actual=none:reason=vulkan-lane-unqualified"
             return 2
         fi
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
@@ -524,7 +536,7 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         fi
         ;;
     *)
-        limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:$LIMEN_GRAPHICS_PROFILE:unknown-profile"
+        limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:requested=$LIMEN_GRAPHICS_PROFILE:actual=none:reason=unknown-profile"
         return 2
         ;;
 esac

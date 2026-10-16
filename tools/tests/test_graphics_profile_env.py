@@ -1,4 +1,5 @@
 import os
+import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -33,6 +34,27 @@ printf 'VN_LIMEN_HOST_LANE=%s\n' "${{VN_LIMEN_HOST_LANE-}}"
 
 
 class GraphicsProfileEnvironmentTests(unittest.TestCase):
+    def test_bad_dxmt_marker_stops_install_even_in_an_or_list(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            neptune = root / 'neptune'
+            modules = neptune / 'aarch64-windows'
+            modules.mkdir(parents=True)
+            dll = modules / 'nptunix.dll'
+            dll.write_bytes(bytes(128))  # hash-valid, but not Wine builtin
+            (neptune / 'artifacts.sha256').write_text(hashlib.sha256(dll.read_bytes()).hexdigest()+'  aarch64-windows/nptunix.dll\n')
+            prefix = root / 'prefix'
+            (prefix / 'pfx/drive_c/windows/system32').mkdir(parents=True)
+            script = root / 'profile'
+            script.write_text(PROFILE_ENV.read_text().replace('/opt/limen/neptune', str(neptune)))
+            result = subprocess.run(['sh', '-c',
+                '. "$1"; limen_install_dxmt_prefix || exit $?', 'profile-test', str(script)],
+                env=dict(PATH=os.environ['PATH'], LIMEN_GRAPHICS_PROFILE='dxmt',
+                         STEAM_COMPAT_DATA_PATH=str(prefix)), capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('actual=none:reason=nptunix-builtin-marker', result.stderr)
+            self.assertNotIn('LIMEN_DXMT_PREFIX_READY:', result.stdout)
+
     def test_native_opengl_proof_does_not_require_direct3d_libraries(self):
         source = (ROOT / "guest/runtime/limen-runtime-init").read_text()
         start = source.index('    if test "$status" = 0 && {')
@@ -102,8 +124,8 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
         result = run_profile("moltenvk", "0")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
-            "LIMEN_GRAPHICS_PROFILE_REJECTED:"
-            "vkd3d-moltenvk-candidate:vulkan-lane-unqualified",
+            "LIMEN_GRAPHICS_PROFILE_REJECTED:requested="
+            "vkd3d-moltenvk-candidate:actual=none:reason=vulkan-lane-unqualified",
             result.stderr,
         )
 

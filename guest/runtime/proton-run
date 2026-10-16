@@ -105,7 +105,9 @@ if test -r "$live_routes"; then
             LIMEN_API_D3D12_PROFILE) api=d3d12 ;;
             *) continue ;;
         esac
-        case "$value" in *[!a-z0-9-]*) continue ;; esac
+        case "$value" in
+            *[!a-z0-9-]*) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=$key:actual=none:reason=invalid-settings-profile" ;;
+        esac
         boot=
         for word in $boot_cmdline; do
             case "$word" in "limen.api_profile_$api="*) boot=${word#*=} ;; esac

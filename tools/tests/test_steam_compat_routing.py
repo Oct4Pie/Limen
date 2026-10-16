@@ -80,9 +80,12 @@ class CompatData:
   for namespace in ('system32','syswow64'):
    directory=Path(self.prefix_dir)/'drive_c/windows'/namespace
    directory.mkdir(parents=True,exist_ok=True)
-   for dll in ('d3d11','dxgi'): (directory/(dll+'.dll')).write_text('cached DXVK')
+   for dll in ('d3d11','dxgi'):
+    shared=Path(__file__).with_name(dll+'.dll')
+    shared.write_text('cached DXVK')
+    (directory/(dll+'.dll')).symlink_to(shared)
 class Session:
- def __init__(self): self.env=dict(os.environ)
+ def __init__(self): self.env=dict(os.environ); self.compat_config={'wined3d'}
  def init_wine(self): pass
  def init_session(self,update):
   self.setup_logging(append_forever=False)
@@ -115,10 +118,14 @@ def setup_steam_dir_drive(): pass
             self.assertNotIn('d3d10core=n', child['WINEDLLOVERRIDES'])
             for namespace in ('system32', 'syswow64'):
                 self.assertEqual((root / 'prefix/pfx/drive_c/windows' / namespace / 'd3d11.dll').read_bytes(), b'Neptune d3d11')
+                self.assertFalse((root / 'prefix/pfx/drive_c/windows' / namespace / 'd3d11.dll').is_symlink())
+            self.assertEqual((valve / 'd3d11.dll').read_text(), 'cached DXVK')
+            self.assertEqual((valve / 'dxgi.dll').read_text(), 'cached DXVK')
             self.assertIn('LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:', result.stderr)
             self.assertNotIn('LIMEN_GRAPHICS_ROUTE_DISABLED', result.stdout)
             for path in (root / 'logs/graphics-routes.log', root / 'logs/proton/steam-230410.log'):
                 self.assertIn('neptune-has-no-d3d10-transport', path.read_text())
+                self.assertIn('SteamCompatConfig.wined3d', path.read_text())
 
     def test_mixed_wined3d_route_replaces_cached_dxvk_and_can_switch_back(self):
         with tempfile.TemporaryDirectory() as temporary:

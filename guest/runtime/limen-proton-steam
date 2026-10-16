@@ -47,6 +47,7 @@ for option in ("wined3d", "wined3d11", "dxvkd3d8", "nod3d10", "nod3d11"):
     if option in config:
         diagnostics['route_notice'](f"LIMEN_GRAPHICS_ROUTE_OVERRIDDEN:variable=SteamCompatConfig.{option}:requested={option}:actual=saved-route-policy:reason=translator-config-stripped")
         config.discard(option)
+proton.g_session.env['LIMEN_GRAPHICS_ROUTE_NOTICES'] = os.environ.get('LIMEN_GRAPHICS_ROUTE_NOTICES', '')
 proton.g_session.init_wine()
 if proton.g_proton.missing_default_prefix():
     proton.g_proton.make_default_prefix()
