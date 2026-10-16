@@ -3083,6 +3083,16 @@ impl GpuDevice {
                 .context("accelerated renderer disappeared with a pending fence")?;
             match pending.retirement.poll(&graphics.renderer) {
                 Ok(status) if status.permits_new_presentation() => {
+                    if pending.retirement.take_wait_end() {
+                        emit_renderer_activity(
+                            pending.header.context_id,
+                            limen_core::RendererActivityKind::Resumed,
+                            String::new(),
+                            pending.header.ring_index,
+                            pending.header.fence_id,
+                            pending.command,
+                        );
+                    }
                     pending.fence_ready = true;
                     false
                 }
@@ -3190,11 +3200,11 @@ impl GpuDevice {
                 }
             }
         }
-        let pending = self
+        let mut pending = self
             .pending_renderer_completions
             .remove(index)
             .expect("pending fence was observed above");
-        if pending.retirement.wait_reported() {
+        if pending.retirement.take_wait_end() {
             emit_renderer_activity(
                 pending.header.context_id,
                 limen_core::RendererActivityKind::Resumed,

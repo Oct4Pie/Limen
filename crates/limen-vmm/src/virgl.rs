@@ -518,6 +518,29 @@ struct CallbackState {
 }
 
 impl CallbackState {
+    fn poll_fence(&self, fence: RendererFence) -> Result<RendererFenceStatus> {
+        let complete = match fence.target {
+            RendererFenceTarget::Legacy { fence_id } => {
+                remove_legacy_fence(&self.legacy_fences, fence_id)?
+            }
+            RendererFenceTarget::Context {
+                context_id,
+                ring_index,
+                fence_id,
+            } => take_context_fence_completion(
+                &self.context_fences,
+                (context_id, ring_index, fence_id),
+            )?,
+        };
+        // Cold pipeline compilation has no completion deadline. Elapsed time
+        // is diagnostic; only a real callback or cancellation retires work.
+        Ok(if complete {
+            RendererFenceStatus::Complete
+        } else {
+            RendererFenceStatus::Pending
+        })
+    }
+
     fn wake_coordinator(&self) {
         if let Ok(wakeup) = self.completion_wakeup.lock()
             && let Some(wakeup) = wakeup.as_ref()
@@ -1289,31 +1312,9 @@ impl VirglRenderer {
         unsafe { virgl_renderer_poll() };
     }
 
-    fn fence_completed(&self, fence: RendererFence) -> Result<bool> {
-        match fence.target {
-            RendererFenceTarget::Legacy { fence_id } => {
-                remove_legacy_fence(&self.callback_state.legacy_fences, fence_id)
-            }
-            RendererFenceTarget::Context {
-                context_id,
-                ring_index,
-                fence_id,
-            } => take_context_fence_completion(
-                &self.callback_state.context_fences,
-                (context_id, ring_index, fence_id),
-            ),
-        }
-    }
-
     pub(crate) fn poll_fence(&self, fence: RendererFence) -> Result<RendererFenceStatus> {
         self.poll_fences();
-        if self.fence_completed(fence)? {
-            return Ok(RendererFenceStatus::Complete);
-        }
-        // Vulkan work (notably cold pipeline compilation) has no five-second
-        // completion guarantee. Only completion/cancellation or worker loss
-        // can retire this request. Elapsed time is diagnostic, never an error.
-        Ok(RendererFenceStatus::Pending)
+        self.callback_state.poll_fence(fence)
     }
 
     pub(crate) fn reset(&self) {
@@ -1668,17 +1669,21 @@ mod tests {
 
     #[test]
     fn long_compile_keeps_fence_registered_until_real_completion() {
-        let fences = Mutex::new(ContextFenceState::default());
-        let fence = RendererFence::test_context(21, 0, 98);
-        register_context_fence(&fences, 21, 0, 98).unwrap();
-        assert!(
-            fence.waiting_for(Instant::now() + Duration::from_secs(1800))
-                >= Duration::from_secs(1800)
+        let state = CallbackState::default();
+        let mut fence = RendererFence::test_context(21, 0, 98);
+        fence.submitted_at -= Duration::from_secs(1800);
+        register_context_fence(&state.context_fences, 21, 0, 98).unwrap();
+        assert!(fence.waiting_for(Instant::now()) >= Duration::from_secs(1800));
+        assert_eq!(
+            state.poll_fence(fence).unwrap(),
+            RendererFenceStatus::Pending
         );
-        assert!(!take_context_fence_completion(&fences, (21, 0, 98)).unwrap());
-        assert!(clear_context_fences(&fences, 21).is_err());
-        retire_context_fences(&mut fences.lock().unwrap(), 21, 0, 98);
-        assert!(take_context_fence_completion(&fences, (21, 0, 98)).unwrap());
+        assert!(clear_context_fences(&state.context_fences, 21).is_err());
+        retire_context_fences(&mut state.context_fences.lock().unwrap(), 21, 0, 98);
+        assert_eq!(
+            state.poll_fence(fence).unwrap(),
+            RendererFenceStatus::Complete
+        );
     }
 
     #[test]

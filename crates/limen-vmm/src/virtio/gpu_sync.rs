@@ -18,6 +18,7 @@ pub(super) struct FenceRetirement {
     fence: RendererFence,
     policy: FenceRetirementPolicy,
     wait_reported: bool,
+    wait_ended: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,7 @@ impl FenceRetirement {
             fence,
             policy,
             wait_reported: false,
+            wait_ended: false,
         }
     }
 
@@ -61,8 +63,8 @@ impl FenceRetirement {
         true
     }
 
-    pub(super) const fn wait_reported(&self) -> bool {
-        self.wait_reported
+    pub(super) fn take_wait_end(&mut self) -> bool {
+        self.wait_reported && !std::mem::replace(&mut self.wait_ended, true)
     }
 
     pub(super) const fn policy(&self) -> FenceRetirementPolicy {
@@ -84,6 +86,9 @@ mod tests {
         assert!(!retirement.take_long_wait(now));
         assert!(retirement.take_long_wait(now + Duration::from_secs(6)));
         assert!(!retirement.take_long_wait(now + Duration::from_secs(1800)));
+        assert!(retirement.take_wait_end());
+        assert!(!retirement.take_wait_end());
+        assert!(!retirement.take_long_wait(now + Duration::from_secs(3600)));
         assert!(!FenceRetirementStatus::Pending.permits_new_presentation());
     }
 
