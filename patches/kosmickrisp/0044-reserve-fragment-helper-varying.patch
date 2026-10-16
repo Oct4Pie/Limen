@@ -1,0 +1,19 @@
+KK: reserve fragment input capacity for helper-lane statistics instrumentation.
+The local statistics patch inserts simd_is_helper_thread in fragment shaders. A
+native Metal control accepts 124 user components without that intrinsic, but
+only 123 with it (124 produces 125 components against Metal's 124 limit).
+Expose 120 fragment inputs, the supported whole-vec4 capacity. Leave producer
+limits unchanged. This fixes maximum-varying links, not GPL precompilation.
+
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -628,7 +628,7 @@
+       .maxGeometryOutputComponents = 128,
+       .maxGeometryOutputVertices = 1024,
+       .maxGeometryTotalOutputComponents = 1024,
+-      .maxFragmentInputComponents = 128,
++      .maxFragmentInputComponents = 120,
+       .maxFragmentOutputAttachments = KK_MAX_RTS,
+       .maxFragmentDualSrcAttachments = 1,
+       .maxFragmentCombinedOutputResources = KK_MAX_DESCRIPTORS,

@@ -13,6 +13,8 @@ patch42="$project_dir/patches/kosmickrisp/0042-gpl-cache-feedback-and-interpolat
 patch42_sha256=6ff67f513652d653e87189f7a1c0073d14481cd5e6c514a7a68a41e8b7b32a66
 patch43="$project_dir/patches/kosmickrisp/0043-persistent-metal4-pipeline-archives.patch"
 patch43_sha256=c5838e23adc0b19469a51661fc8a059d900caeda79ab867efc5217236252cd97
+patch44="$project_dir/patches/kosmickrisp/0044-reserve-fragment-helper-varying.patch"
+patch44_sha256=c72d3edc3043db7eb2b6ebeb1c9c8ac8d843a88ff93527c26b00f5b2f602b3fa
 metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
 metal_cache_header_sha256=dbcf1bd4cb9b9533430f174701dd95526726faf4fe2f243b7ecab338e4286093
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
@@ -275,6 +277,9 @@ test "$(shasum -a 256 "$metal_cache_header" | awk '{print $1}')" = "$metal_cache
 git -C "$build_source_dir" apply --check "$patch43"
 git -C "$build_source_dir" apply "$patch43"
 cp "$metal_cache_header" "$build_source_dir/src/kosmickrisp/bridge/limen_metal4_cache.h"
+test "$(shasum -a 256 "$patch44" | awk '{print $1}')" = "$patch44_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$patch44"
+git -C "$build_source_dir" apply "$patch44"
 if test "$linear_attachments" = 1; then
     test "$(shasum -a 256 "$patch37" | awk '{print $1}')" = "$patch37_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$patch37"
@@ -416,6 +421,7 @@ codesign --verify --strict "$final_driver"
     printf 'kosmickrisp_gpl_feedback_patch_sha256=%s\n' "$patch42_sha256"
     printf 'kosmickrisp_metal_cache_patch_sha256=%s\n' "$patch43_sha256"
     printf 'kosmickrisp_metal_cache_header_sha256=%s\n' "$metal_cache_header_sha256"
+    printf 'kosmickrisp_fragment_helper_varying_patch_sha256=%s\n' "$patch44_sha256"
     printf 'kosmickrisp_linear_attachments=%s\n' "$linear_attachments"
     if test "$linear_attachments" = 1; then
         printf 'kosmickrisp_extra_patch_set=0037-upstream-linear-attachments.patch,0038-linear-input-typed-read.patch\n'
