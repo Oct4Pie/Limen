@@ -33,6 +33,17 @@ const ROOTS: &[&str] = &[
     "/usr/local/lib/limen",
     "/usr/local/share/limen",
     "/usr/sbin/limen-runtime-init",
+    // Developer SSH's package closure, without replacing account files or
+    // per-disk host keys. The boot helper adds the sshd account if needed.
+    "/usr/sbin/sshd",
+    "/usr/lib/openssh",
+    "/usr/bin/ssh-keygen",
+    "/etc/pam.d/sshd",
+    "/usr/share/limen-openssh-package.lock",
+    "/usr/lib/aarch64-linux-gnu/libwrap.so.0",
+    "/usr/lib/aarch64-linux-gnu/libwrap.so.0.7.6",
+    "/usr/lib/aarch64-linux-gnu/libwtmpdb.so.0",
+    "/usr/lib/aarch64-linux-gnu/libwtmpdb.so.0.73.0",
     "/usr/share/fex-emu",
     "/usr/lib/aarch64-linux-gnu/fex-emu",
     "/usr/share/wine",

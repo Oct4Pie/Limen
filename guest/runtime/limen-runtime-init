@@ -6,6 +6,11 @@ set -eu
 runtime_poweroff() {
     trap - EXIT
     set +eu
+    if test -n "${developer_access_pid:-}"; then
+        kill "$developer_access_pid" 2>/dev/null || true
+        wait "$developer_access_pid" 2>/dev/null || true
+        developer_access_pid=
+    fi
     if test -n "${memory_guard_pid:-}"; then
         kill "$memory_guard_pid" 2>/dev/null || true
         wait "$memory_guard_pid" 2>/dev/null || true
@@ -538,6 +543,15 @@ fi
 
 
 prepare_clock
+
+# Independent of the graphical session and guest-agent channel. Both are
+# boot-only choices; a Settings save cannot start a server in a running VM.
+if grep -Eq '(^| )limen\.(ssh_port=[0-9]+|developer_console=1)( |$)' /proc/cmdline; then
+    prepare_desktop_home_ownership
+    prepare_internet || echo 'LIMEN_SSH_FAILED:{"message":"guest network setup failed"}'
+    /usr/local/sbin/limen-developer-access &
+    developer_access_pid=$!
+fi
 
 # The desktop keeps running until its user chooses Shut Down.  When the native
 # app owns this boot, give its dedicated virtio-console agent a chance to

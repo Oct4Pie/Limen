@@ -12,6 +12,9 @@ import subprocess
 
 
 ASSETS = {
+    "sshd_config": "/etc/limen/sshd_config",
+    "console-login": "/usr/local/lib/limen/console-login",
+    "limen-developer-access": "/usr/local/sbin/limen-developer-access",
     "limen-runtime-init": "/sbin/limen-runtime-init",
     "limen-desktop-session": "/usr/local/bin/limen-desktop-session",
     "limen-desktop-setup": "/usr/local/bin/limen-desktop-setup",
@@ -63,6 +66,12 @@ ASSETS = {
 # desktop/Steam closure that has previously caused a packaged app to look
 # healthy while failing only after the native Steam updater completed.
 REQUIRED_PATHS = (
+    "/usr/sbin/sshd",
+    "/usr/lib/openssh/sshd-session",
+    "/usr/lib/openssh/sshd-auth",
+    "/usr/bin/ssh-keygen",
+    "/usr/sbin/agetty",
+    "/etc/pam.d/sshd",
     "/usr/bin/cabextract",
     "/usr/bin/unzip",
     "/opt/limen/dependencies/winetricks",
@@ -122,6 +131,24 @@ def verify(image: Path, source: Path, debugfs: Path) -> list[str]:
     if not image.is_file() or not debugfs.is_file():
         raise ValueError("the immutable guest seed and debugfs must exist")
     mismatches = []
+    package = subprocess.run(
+        [str(debugfs), "-R", "cat /usr/share/limen-openssh-package.lock", str(image)],
+        capture_output=True, check=False, timeout=15,
+    )
+    if package.returncode or package.stdout != b"openssh-server=1:10.0p1-7+deb13u2\n":
+        mismatches.append("openssh-server=1:10.0p1-7+deb13u2")
+    status = subprocess.run(
+        [str(debugfs), "-R", "cat /var/lib/dpkg/status", str(image)],
+        capture_output=True, check=False, timeout=15,
+    )
+    installed = any(
+        paragraph.startswith(b"Package: openssh-server\n")
+        and b"\nStatus: install ok installed\n" in paragraph
+        and b"\nVersion: 1:10.0p1-7+deb13u2\n" in paragraph + b"\n"
+        for paragraph in status.stdout.split(b"\n\n")
+    )
+    if status.returncode or not installed:
+        mismatches.append("dpkg openssh-server installed version 1:10.0p1-7+deb13u2")
     for filename, guest_path in ASSETS.items():
         expected = (source / filename).read_bytes()
         result = subprocess.run(

@@ -117,8 +117,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libsdl2-2.0-0=2.32.4+dfsg-1 \
     lsof=4.99.4+dfsg-2 \
     pciutils=1:3.13.0-2 \
+    openssh-server=1:10.0p1-7+deb13u2 \
+    openssh-client=1:10.0p1-7+deb13u2 \
+    openssh-sftp-server=1:10.0p1-7+deb13u2 \
+    libwrap0=7.6.q-36 \
+    libwtmpdb0=0.73.0-3+deb13u1 \
     && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/ssh/ssh_host_* \
+    && printf '%s\n' 'openssh-server=1:10.0p1-7+deb13u2' > /usr/share/limen-openssh-package.lock
 
 # Rebuild only Plank's ABI-compatible library. Debian 0.11.89-6 shadows the
 # cached monitor rectangle in its resize handler. Plank also skips moving its

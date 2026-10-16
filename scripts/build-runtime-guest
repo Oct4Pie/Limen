@@ -426,6 +426,9 @@ for file in VERSIONS.txt ConfigTemplate.json emulator.json toolmanifest.vdf; do
 done
 install -m 0755 "$project_dir/guest/runtime/limen-runtime-init" \
     "$stage/sbin/limen-runtime-init"
+install -d "$stage/etc/limen" "$stage/usr/local/sbin"
+install -m 0644 "$project_dir/guest/runtime/sshd_config" "$stage/etc/limen/sshd_config"
+install -m 0755 "$project_dir/guest/runtime/limen-developer-access" "$stage/usr/local/sbin/limen-developer-access"
 install -d "$stage/usr/local/bin" "$stage/usr/local/lib/limen" \
     "$stage/usr/local/sbin" "$stage/usr/local/share/limen"
 install -m 0755 \
@@ -703,6 +706,11 @@ write_runtime_manifest() {
         /opt/limen/steam-compat/limen-deps /opt/limen/steam-compat/limen-deps-wine /opt/limen/steam-compat/limen_deps_host.py
     write_component desktop "$control_version" \
         'https://github.com/example/limen' "$project_revision" \
+        /etc/limen/sshd_config \
+        /usr/local/sbin/limen-developer-access \
+        /usr/local/lib/limen/console-login \
+        /usr/sbin/sshd /usr/lib/openssh/sshd-session /usr/lib/openssh/sshd-auth \
+        /usr/bin/ssh-keygen /etc/pam.d/sshd /usr/share/limen-openssh-package.lock \
         /usr/local/bin/proton-run \
         /usr/local/bin/limen-proton-steam \
         /usr/local/bin/limen-game-diagnostics \
@@ -847,6 +855,7 @@ install -m 0644 "$project_dir/guest/runtime/limits-limen-audio.conf" \
     "$stage/etc/security/limits.d/90-limen-audio.conf"
 install -m 0644 "$project_dir/guest/runtime/audio-session" \
     "$stage/usr/local/lib/limen/audio-session"
+install -m 0755 "$project_dir/guest/runtime/console-login" "$stage/usr/local/lib/limen/console-login"
 install -m 0755 "$project_dir/guest/runtime/limen-audio-session" \
     "$stage/usr/local/bin/limen-audio-session"
 install -m 0755 "$project_dir/guest/runtime/limen-volume" \
@@ -1211,6 +1220,9 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/limen-memory-notify" \
         "$project_dir/guest/runtime/limen-memory-notices" \
         "$project_dir/guest/runtime/limen-runtime-init" \
+        "$project_dir/guest/runtime/sshd_config" \
+        "$project_dir/guest/runtime/limen-developer-access" \
+        "$project_dir/guest/runtime/console-login" \
         "$project_dir/guest/runtime/limen-agent-service" \
         "$project_dir/guest/runtime/limen-desktop-session" \
         "$project_dir/guest/runtime/limen-labwc-session" \
