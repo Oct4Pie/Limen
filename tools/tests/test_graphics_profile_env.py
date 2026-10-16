@@ -34,6 +34,19 @@ printf 'VN_LIMEN_HOST_LANE=%s\n' "${{VN_LIMEN_HOST_LANE-}}"
 
 
 class GraphicsProfileEnvironmentTests(unittest.TestCase):
+    def test_composed_launch_without_any_configured_lane_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'cmdline').write_text('console=ttyAMA0\n')
+            source = root / 'profile'
+            source.write_text(PROFILE_ENV.read_text().replace('/proc/cmdline', str(root / 'cmdline')))
+            result = subprocess.run(['sh', '-c', '. "$1"', 'profile-test', str(source)],
+                env=dict(PATH=os.environ['PATH'], LIMEN_GRAPHICS_PROFILE='composed'),
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('actual=none:reason=configured-vulkan-lane-missing-or-invalid', result.stderr)
+            self.assertNotIn('LIMEN_GRAPHICS_ROUTES:', result.stderr)
+
     def test_bad_dxmt_marker_stops_install_even_in_an_or_list(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

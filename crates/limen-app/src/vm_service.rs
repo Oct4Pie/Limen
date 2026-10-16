@@ -917,7 +917,7 @@ fn graphics_routes_source(
 ) -> String {
     let mut source = format!(
         "# Written by Limen; proton-run reads it at each launch.\n\
-# desktop={:?}\n# lane={host_lane}\n",
+# desktop={:?}\n# lane={host_lane}\nLIMEN_VULKAN_LANE={host_lane}\n",
         preferences.graphics.desktop
     );
     for (name, stack) in api_profiles(catalogue, preferences, host_lane) {
@@ -1321,6 +1321,7 @@ mod tests {
         let routes = guest_settings_dir(&disk).join(GRAPHICS_ROUTES_FILE);
         let booted = std::fs::read_to_string(&routes).unwrap();
         assert!(booted.contains("# desktop=ZinkVenusKosmickrisp\n# lane=kosmickrisp\n"));
+        assert!(booted.contains("\nLIMEN_VULKAN_LANE=kosmickrisp\n"));
         // The file matches the boot parameters: D3D11 follows the lane's DXVK.
         assert!(booted.contains("LIMEN_API_OPENGL_PROFILE=wined3d-zink-kosmickrisp\n"));
         assert!(booted.contains("LIMEN_API_D3D11_PROFILE=\n"));

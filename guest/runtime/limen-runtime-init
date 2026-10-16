@@ -613,7 +613,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
     export LIMEN_API_D3D12_PROFILE="$(kernel_parameter limen.api_profile_d3d12 || true)"
     export LIMEN_GRAPHICS_PROFILE="$graphics_profile"
     export LIMEN_REQUIRE_ZINK_DESKTOP="$(kernel_parameter limen.require_zink_desktop || printf '%s' 0)"
-    export LIMEN_VULKAN_LANE="$(kernel_parameter limen.vulkan_lane || printf '%s' moltenvk)"
+    export LIMEN_VULKAN_LANE="$(kernel_parameter limen.vulkan_lane || true)"
     export LIMEN_VULKAN_LANE_QUALIFIED="$(kernel_parameter limen.vulkan_lane_qualified || printf '%s' 0)"
     if ! . /usr/local/lib/limen/graphics-profile-env; then
         echo LIMEN_LINUX_SHELL_FAILED:graphics-profile-rejected
@@ -1185,7 +1185,7 @@ if grep -Eqw 'limen\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|window
     graphics_profile=$(kernel_parameter limen.graphics_profile || true)
     : "${graphics_profile:=dxvk-moltenvk}"
     export LIMEN_GRAPHICS_PROFILE="$graphics_profile"
-    export LIMEN_VULKAN_LANE="$(kernel_parameter limen.vulkan_lane || printf '%s' moltenvk)"
+    export LIMEN_VULKAN_LANE="$(kernel_parameter limen.vulkan_lane || true)"
     export LIMEN_VULKAN_LANE_QUALIFIED="$(kernel_parameter limen.vulkan_lane_qualified || printf '%s' 0)"
     if ! . /usr/local/lib/limen/graphics-profile-env; then
         echo "$failure_marker:graphics-profile-rejected"
