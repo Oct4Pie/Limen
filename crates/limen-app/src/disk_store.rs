@@ -802,40 +802,16 @@ pub enum DiskGrowth {
     Grown { from: u64, to: u64 },
 }
 
-fn growth_capacity(current: u64, allocated: u64, available: u64, gib: u32) -> Result<()> {
+fn growth_capacity(available: u64, gib: u32) -> Result<()> {
     const GIB: u64 = 1024 * 1024 * 1024;
-    let required = (u64::from(gib) * GIB).saturating_sub(allocated) + MACHINE_MARGIN_BYTES;
+    // Sparse set_len needs no reservation. Leave 1 GiB for filesystem
+    // metadata and boot-time ext4 growth, independently of the chosen maximum.
+    let required = GIB;
     if available >= required {
         return Ok(());
     }
-    let fits = available
-        .saturating_sub(MACHINE_MARGIN_BYTES)
-        .saturating_add(allocated)
-        / GIB;
-    let smaller = crate::settings_model::DISK_SIZE_PRESETS
-        .into_iter()
-        .map(u64::from)
-        .rfind(|size| *size < u64::from(gib) && (*size <= fits || *size * GIB <= current));
-    let alternative = smaller.map_or_else(
-        || {
-            format!(
-                "choose {} GB to keep its current size",
-                current.div_ceil(GIB)
-            )
-        },
-        |size| {
-            format!(
-                "choose {size} GB{}",
-                if size <= fits {
-                    ""
-                } else {
-                    " to keep its current size"
-                }
-            )
-        },
-    );
     bail!(
-        "To grow the Linux disk to {gib} GB, free at least {} GiB on your Mac, or open Settings > Linux disk size and {alternative}. Your existing disk hasn't changed.",
+        "To grow the Linux disk to {gib} GB, free at least {} GiB on your Mac for the 1 GiB safety margin. The maximum size is not reserved. Your existing disk hasn't changed.",
         (required - available).div_ceil(GIB),
     )
 }
@@ -845,14 +821,13 @@ fn growth_capacity(current: u64, allocated: u64, available: u64, gib: u32) -> Re
 ///
 /// Call only while holding the disk's writable lease and before the VM
 /// starts. The new space is a sparse hole, so it costs nothing until Linux
-/// writes to it; the Mac must still have room for the whole disk, so a full
-/// guest can't fill the Mac's own disk.
+/// writes to it. Only a fixed 1 GiB of current Mac free space is required;
+/// the VMM holds requests on host ENOSPC/EDQUOT until storage is available.
 ///
 /// # Errors
 /// Fails without changing the file when the Mac lacks the space, or when
 /// the file can't be resized.
 pub fn grow_disk(path: &Path, gib: u32) -> Result<DiskGrowth> {
-    use std::os::unix::fs::MetadataExt;
     const GIB: u64 = 1024 * 1024 * 1024;
     let target = u64::from(gib) * GIB;
     let file = fs::OpenOptions::new()
@@ -864,13 +839,7 @@ pub fn grow_disk(path: &Path, gib: u32) -> Result<DiskGrowth> {
     if target <= current {
         return Ok(DiskGrowth::Unchanged { bytes: current });
     }
-    let allocated = metadata.blocks().saturating_mul(512);
-    growth_capacity(
-        current,
-        allocated,
-        crate::storage_capacity::available_bytes(path)?,
-        gib,
-    )?;
+    growth_capacity(crate::storage_capacity::available_bytes(path)?, gib)?;
     file.set_len(target)
         .with_context(|| format!("could not grow the Linux disk to {gib} GB"))?;
     file.sync_all()?;
@@ -883,21 +852,15 @@ pub fn grow_disk(path: &Path, gib: u32) -> Result<DiskGrowth> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn growth_refusal_offers_an_action_and_keeps_the_full_capacity_rule() {
+    fn sparse_growth_requires_only_a_fixed_margin_for_every_preset() {
         const GIB: u64 = 1024 * 1024 * 1024;
-        let message = growth_capacity(32 * GIB, 8 * GIB, 80 * GIB, 128)
-            .unwrap_err()
-            .to_string();
-        assert!(message.contains("free at least 41 GiB"));
-        assert!(message.contains("choose 64 GB"));
-        let message = growth_capacity(64 * GIB, 8 * GIB, GIB, 128)
-            .unwrap_err()
-            .to_string();
-        assert!(message.contains("choose 64 GB to keep its current size"));
-        assert!(growth_capacity(32 * GIB, 8 * GIB, 120 * GIB + MACHINE_MARGIN_BYTES, 128).is_ok());
-        assert!(
-            growth_capacity(32 * GIB, 8 * GIB, 120 * GIB + MACHINE_MARGIN_BYTES - 1, 128).is_err()
-        );
+        for preset in crate::settings_model::DISK_SIZE_PRESETS {
+            assert!(growth_capacity(GIB, preset).is_ok());
+            assert!(growth_capacity(GIB - 1, preset).is_err());
+        }
+        let message = growth_capacity(0, 1024).unwrap_err().to_string();
+        assert!(message.contains("free at least 1 GiB"));
+        assert!(message.contains("maximum size is not reserved"));
     }
     #[test]
     fn disk_grows_sparsely_and_never_shrinks() {
@@ -934,19 +897,15 @@ mod tests {
     }
 
     #[test]
-    fn disk_growth_refuses_more_than_the_mac_could_hold() {
+    fn disk_growth_allows_a_maximum_larger_than_mac_free_space() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("runtime.ext4");
         fs::File::create(&path)
             .unwrap()
             .set_len(1024 * 1024)
             .unwrap();
-        let error = grow_disk(&path, 4096 * 1024).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("grow the Linux disk"),
-            "{error:#}"
-        );
-        assert_eq!(fs::metadata(&path).unwrap().len(), 1024 * 1024);
+        grow_disk(&path, 1024).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 1024_u64.pow(4));
     }
 
     use super::*;

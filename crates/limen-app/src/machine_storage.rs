@@ -173,8 +173,17 @@ pub fn storage_summary(disks: &DiskStore) -> Result<String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "none".into(),
         Err(e) => return Err(e.into()),
     };
+    let usage = match fs::metadata(&disk) {
+        Ok(m) => format!(
+            "Linux disk: {} used on Mac / {} maximum · ",
+            human_bytes(m.blocks().saturating_mul(512)),
+            human_bytes(m.len())
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
     Ok(format!(
-        "Mac free: {} · Backup: {size} (allocated; may share blocks)",
+        "{usage}Mac free: {} · Backup: {size} (allocated; may share blocks)",
         human_bytes(available_bytes(&disk)?)
     ))
 }
