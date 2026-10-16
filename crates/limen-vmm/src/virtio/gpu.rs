@@ -325,6 +325,7 @@ pub(crate) struct CursorPosition {
 pub(crate) enum HostPresentationEvent {
     Continue,
     Resize { width: u32, height: u32 },
+    RefreshRate { hz: u16 },
     ClipboardMode { mode: u8 },
     CloseRequested,
 }
@@ -918,6 +919,10 @@ impl GpuDevice {
                 self.set_runtime_display_mode(width, height)?;
                 Ok(HostPresentationEvent::Continue)
             }
+            HostPresentationEvent::RefreshRate { hz } => {
+                self.set_runtime_refresh_rate(hz)?;
+                Ok(HostPresentationEvent::Continue)
+            }
             event => Ok(event),
         }
     }
@@ -939,6 +944,19 @@ impl GpuDevice {
 
     pub(crate) fn update_guest_display(&mut self, report: &limen_core::GuestDisplayReport) {
         self.frame_sink.update_guest_display(report);
+    }
+
+    fn set_runtime_refresh_rate(&mut self, hz: u16) -> Result<()> {
+        if !matches!(hz, 30 | 60 | 120) {
+            bail!("invalid runtime guest refresh rate {hz}");
+        }
+        if self.display_refresh_hz != hz {
+            self.set_display_refresh_hz(hz);
+            // A rate-only change must re-request EDID too. Geometry is unchanged.
+            self.events_read |= EVENT_DISPLAY;
+            self.transport.raise_config_change_interrupt();
+        }
+        Ok(())
     }
 
     fn set_runtime_display_mode(&mut self, width: u32, height: u32) -> Result<()> {
@@ -3791,8 +3809,12 @@ impl GpuDevice {
             if let Some(previous) = self.last_traced_flush.replace(now) {
                 let gap = now.saturating_duration_since(previous);
                 if intervals {
+                    let unix_us = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_micros();
                     eprintln!(
-                        "LIMEN_GPU_FLUSH_INTERVAL:resource={resource_id},interval_us={}",
+                        "LIMEN_GPU_FLUSH_INTERVAL:resource={resource_id},interval_us={},unix_us={unix_us}",
                         gap.as_micros()
                     );
                 }
@@ -5273,6 +5295,27 @@ mod tests {
         let response = gpu.display_info_response(header);
         assert_eq!(get_u32(&response, 32), Some(2560));
         assert_eq!(get_u32(&response, 36), Some(1440));
+    }
+
+    #[test]
+    fn runtime_rate_only_change_rebuilds_edid_and_notifies_guest() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let query = request(CMD_GET_EDID, 32);
+        for hz in [30, 120, 60] {
+            gpu.set_runtime_refresh_rate(hz).unwrap();
+            assert_eq!(gpu.read(0x100, 4).unwrap(), u64::from(EVENT_DISPLAY));
+            assert!(gpu.interrupt_asserted());
+            let response = gpu.command(CONTROL_QUEUE, &mut memory, &query).response;
+            let expected = edid::build(DISPLAY_WIDTH, DISPLAY_HEIGHT, hz);
+            assert_eq!(&response[32..32 + expected.len()], expected.as_slice());
+            gpu.write_config(4, 4, u64::from(EVENT_DISPLAY)).unwrap();
+            gpu.set_runtime_refresh_rate(hz).unwrap();
+            assert_eq!(gpu.read(0x100, 4).unwrap(), 0);
+        }
+        assert!(gpu.set_runtime_refresh_rate(144).is_err());
+        assert_eq!(gpu.display_refresh_hz, 60);
+        assert_eq!(gpu.read(0x100, 4).unwrap(), 0);
     }
 
     #[test]

@@ -1111,6 +1111,9 @@ define_class!(
                 } else if let Some(warning) = home.presentation.take_mode_warning() {
                     self.ivars().controller.borrow().record_session_diagnostic(&warning);
                     self.refresh(&warning);
+                    if let Some(settings) = self.ivars().settings_views.get() {
+                        settings.message.setStringValue(&NSString::from_str(&warning));
+                    }
                 }
             }
         }
@@ -2665,7 +2668,7 @@ impl AppDelegate {
                 &group,
                 1,
                 "Display refresh",
-                "Guest mode and Mac presenter · next start",
+                "Guest mode and Mac presenter · applies while running",
                 &SettingsModel::refresh_target_labels(),
             ),
             sel!(selectRefreshTarget:),
@@ -3328,7 +3331,9 @@ impl AppDelegate {
             .and_then(|model| model.change_and_save(change));
         match result {
             Ok(()) => {
-                let message = self.publish_graphics_routes();
+                let live_message = self.apply_live_refresh();
+                let routes_message = self.publish_graphics_routes();
+                let message = live_message.as_deref().or(routes_message);
                 self.refresh(message.unwrap_or("Saved. Changes apply at the next start."));
                 if let Some(views) = self.ivars().settings_views.get() {
                     views
@@ -3346,6 +3351,36 @@ impl AppDelegate {
                 }
             }
         }
+    }
+
+    fn apply_live_refresh(&self) -> Option<String> {
+        let home = self.ivars().home_views.get()?;
+        if !self.ivars().controller.borrow().owns_process() {
+            return None;
+        }
+        let hz = self
+            .ivars()
+            .model
+            .borrow()
+            .as_ref()?
+            .preferences()
+            .display
+            .refresh_hz;
+        let message = match home.presentation.request_refresh_rate(hz) {
+            Ok(false) => return None,
+            Ok(true) => {
+                self.start_presentation_timer(hz);
+                format!(
+                    "Requested {hz} Hz in the running guest; Mac presenter target updated. Waiting for guest confirmation."
+                )
+            }
+            Err(error) => format!("Saved for next start. Live refresh failed: {error:#}"),
+        };
+        self.ivars()
+            .controller
+            .borrow()
+            .record_session_diagnostic(&message);
+        Some(message)
     }
 
     fn change_selected(

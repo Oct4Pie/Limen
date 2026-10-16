@@ -96,6 +96,12 @@ fn xpc_presentation_cross_process_smoke() -> Result<(), String> {
         .map(|_| limen_xpc::PresentationSurface::new_bgra(WIDTH, HEIGHT))
         .collect::<Result<Vec<_>, _>>()?;
     client.register_session(SESSION, &surfaces)?;
+    // Exercise the native broker and inherited relay, without a VM or input.
+    // Adjacent rate requests coalesce, while resize/clipboard events survive.
+    client.send_resize(SESSION, WIDTH, HEIGHT)?;
+    client.send_refresh_rate(SESSION, 30)?;
+    client.send_refresh_rate(SESSION, 120)?;
+    client.send_clipboard_mode(SESSION, 2)?;
     eprintln!("Home smoke presentation broker pid: {}", client.peer_pid());
     let relay = limen_xpc::PresentationRelay::new(client.clone())?;
 
@@ -115,6 +121,7 @@ fn xpc_presentation_cross_process_smoke() -> Result<(), String> {
             "64",
             "--height",
             "32",
+            "--expect-refresh",
         ]);
         let inheritance = relay.prepare_child(&mut command)?;
         let status = command

@@ -243,6 +243,8 @@ enum Command {
         width: u32,
         #[arg(long)]
         height: u32,
+        #[arg(long)]
+        expect_refresh: bool,
     },
 
     /// Initialize native Venus and Neptune backends and inspect both capsets.
@@ -436,11 +438,27 @@ fn main() -> Result<()> {
             session,
             width,
             height,
+            expect_refresh,
         } => {
             let client = limen_xpc::PresentationClient::connect()
                 .map_err(anyhow::Error::msg)
                 .context("VMM probe could not connect to the presentation broker")?;
             eprintln!("VMM probe presentation broker pid: {}", client.peer_pid());
+            if expect_refresh {
+                for expected in [
+                    limen_xpc::VmmEvent::Resize { width, height },
+                    limen_xpc::VmmEvent::RefreshRate { hz: 120 },
+                    limen_xpc::VmmEvent::ClipboardMode { mode: 2 },
+                ] {
+                    let event = client
+                        .poll_vmm_event(&session)
+                        .map_err(anyhow::Error::msg)?;
+                    if event != Some(expected) {
+                        bail!("live refresh broker event was lost or reordered: {event:?}");
+                    }
+                }
+                println!("cross-process live refresh coalescing and ordering passed");
+            }
             let surface = client
                 .acquire_surface(&session, 0)
                 .map_err(anyhow::Error::msg)

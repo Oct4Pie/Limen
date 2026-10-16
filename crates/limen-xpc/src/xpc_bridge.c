@@ -608,9 +608,10 @@ int limen_xpc_presentation_frame_consumed(
 int limen_xpc_presentation_send_event(
     void *opaque, const char *session, uint32_t kind, int32_t a, int32_t b, int32_t c) {
     if (!valid_name(session, MAX_SESSION) || kind < 1 ||
-        (kind > 9 && kind != 11) ||
+        (kind > 9 && kind != 11 && kind != 12) ||
         (kind == 8 && (a < 0 || a > 32767 || b < 0 || b > 32767)) ||
-        (kind == 11 && (a < 0 || a > 3 || b != 0 || c != 0))) {
+        (kind == 11 && (a < 0 || a > 3 || b != 0 || c != 0)) ||
+        (kind == 12 && ((a != 30 && a != 60 && a != 120) || b != 0 || c != 0))) {
         return LIMEN_XPC_INVALID_ARGUMENT;
     }
     PresentationClient *client = (PresentationClient *)opaque;
@@ -940,9 +941,9 @@ static int enqueue_event_locked(LimenRawEvent event) {
             return 1;
         }
     }
-    /* Only the latest adjacent size or clipboard direction matters. Never
+    /* Only the latest adjacent size, refresh rate or clipboard direction matters. Never
        coalesce across an input/control boundary. */
-    if (presentation.event_count > 0 && (event.kind == 6 || event.kind == 11)) {
+    if (presentation.event_count > 0 && (event.kind == 6 || event.kind == 11 || event.kind == 12)) {
         size_t tail = (presentation.event_head + presentation.event_count - 1) % MAX_EVENTS;
         if (presentation.events[tail].kind == event.kind) {
             presentation.events[tail] = event;
@@ -1221,10 +1222,12 @@ static void receive_request(xpc_connection_t connection, xpc_object_t event) {
         };
         pthread_mutex_lock(&presentation_lock);
         if (!session_matches_locked(session) || queued.kind < 1 ||
-            (queued.kind > 9 && queued.kind != 11) ||
+            (queued.kind > 9 && queued.kind != 11 && queued.kind != 12) ||
             (queued.kind == 8 && (queued.a < 0 || queued.a > 32767 ||
                                  queued.b < 0 || queued.b > 32767)) ||
             (queued.kind == 11 && (queued.a < 0 || queued.a > 3 ||
+                                   queued.b != 0 || queued.c != 0)) ||
+            (queued.kind == 12 && ((queued.a != 30 && queued.a != 60 && queued.a != 120) ||
                                    queued.b != 0 || queued.c != 0)) ||
             !enqueue_event_locked(queued)) {
             fail_reply(reply);

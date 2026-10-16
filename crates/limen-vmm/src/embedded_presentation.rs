@@ -663,6 +663,7 @@ impl FrameSink for EmbeddedPresentationSink {
         self.take_async_error()?;
         let mut resize = None;
         let mut clipboard_mode = None;
+        let mut refresh_rate = None;
         for _ in 0..64 {
             let event = if let Some(event) = self.deferred_events.pop_front() {
                 Some(event)
@@ -699,9 +700,21 @@ impl FrameSink for EmbeddedPresentationSink {
                 VmmEvent::VisibilityChanged { visible } => self.visible = visible,
                 VmmEvent::SlotReleased { slot } => self.observe_slot_release(slot)?,
                 VmmEvent::Resize { width, height } => resize = Some((width, height)),
+                VmmEvent::RefreshRate { hz } => refresh_rate = Some(hz),
                 VmmEvent::ClipboardMode { mode } => clipboard_mode = Some(mode),
                 VmmEvent::CloseRequested => return Ok(HostPresentationEvent::CloseRequested),
             }
+        }
+        if let Some(hz) = refresh_rate {
+            if let Some((width, height)) = resize {
+                self.deferred_events
+                    .push_back(VmmEvent::Resize { width, height });
+            }
+            if let Some(mode) = clipboard_mode {
+                self.deferred_events
+                    .push_back(VmmEvent::ClipboardMode { mode });
+            }
+            return Ok(HostPresentationEvent::RefreshRate { hz });
         }
         if let Some(mode) = clipboard_mode {
             if let Some((width, height)) = resize {

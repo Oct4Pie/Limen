@@ -162,6 +162,21 @@ mod clipboard_event_tests {
     use std::{ffi::CString, ptr};
 
     #[test]
+    fn native_send_gate_checks_live_refresh_rates_and_unused_fields() {
+        let session = CString::new("test-session").unwrap();
+        for hz in [0, 30, 60, 120, 144] {
+            let status = unsafe {
+                limen_xpc_presentation_send_event(ptr::null_mut(), session.as_ptr(), 12, hz, 0, 0)
+            };
+            assert_eq!(status, if matches!(hz, 30 | 60 | 120) { 2 } else { 4 });
+        }
+        let status = unsafe {
+            limen_xpc_presentation_send_event(ptr::null_mut(), session.as_ptr(), 12, 60, 1, 0)
+        };
+        assert_eq!(status, 4);
+    }
+
+    #[test]
     fn native_send_gate_accepts_live_clipboard_modes() {
         let session = CString::new("test-session").unwrap();
         for mode in 0..=3 {
@@ -350,6 +365,9 @@ pub enum VmmEvent {
     Resize {
         width: u32,
         height: u32,
+    },
+    RefreshRate {
+        hz: u16,
     },
     ClipboardMode {
         mode: u8,
@@ -1329,6 +1347,22 @@ impl PresentationClient {
         self.send_event(session_id, 6, width, height, 0)
     }
 
+    /// Request a new virtual monitor rate in the running guest session.
+    ///
+    /// # Errors
+    /// Reports an unsupported rate, invalid session or transport error.
+    pub fn send_refresh_rate(&self, session_id: &str, hz: u16) -> Result<(), String> {
+        validate_message(&Message {
+            sequence: 0,
+            body: MessageBody::RefreshRate {
+                session_id: session_id.to_owned(),
+                hz,
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        self.send_event(session_id, 12, i32::from(hz), 0, 0)
+    }
+
     /// Change text-clipboard direction in the running guest session.
     ///
     /// # Errors
@@ -1447,6 +1481,11 @@ impl PresentationClient {
             11 if (0..=3).contains(&raw.a) => VmmEvent::ClipboardMode {
                 mode: u8::try_from(raw.a).map_err(|_| "invalid clipboard direction")?,
             },
+            12 if matches!(raw.a, 30 | 60 | 120) && raw.b == 0 && raw.c == 0 => {
+                VmmEvent::RefreshRate {
+                    hz: u16::try_from(raw.a).map_err(|_| "invalid refresh rate")?,
+                }
+            }
             7 => VmmEvent::CloseRequested,
             8 if (0..=32_767).contains(&raw.a) && (0..=32_767).contains(&raw.b) => {
                 VmmEvent::Input(InputEvent::PointerAbsolute {

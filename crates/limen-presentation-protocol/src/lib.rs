@@ -55,6 +55,10 @@ pub enum MessageBody {
         width: u32,
         height: u32,
     },
+    RefreshRate {
+        session_id: String,
+        hz: u16,
+    },
     /// Live text-clipboard direction: off, Mac to Linux, Linux to Mac, both.
     ClipboardMode {
         session_id: String,
@@ -230,6 +234,12 @@ pub fn validate_message(message: &Message) -> Result<(), ProtocolError> {
             validate_session(session_id)?;
             validate_dimensions(*width, *height)?;
         }
+        MessageBody::RefreshRate { session_id, hz } => {
+            validate_session(session_id)?;
+            if !matches!(hz, 30 | 60 | 120) {
+                return Err(ProtocolError::Invalid("unsupported guest refresh rate"));
+            }
+        }
         MessageBody::ClipboardMode { session_id, mode } => {
             validate_session(session_id)?;
             if *mode > 3 {
@@ -385,6 +395,28 @@ mod tests {
             },
         };
         assert!(validate_message(&message).is_err());
+    }
+
+    #[test]
+    fn live_refresh_accepts_only_guest_presets_and_roundtrips() {
+        for hz in [0, 30, 60, 120, 144, u16::MAX] {
+            let message = Message {
+                sequence: 1,
+                body: MessageBody::RefreshRate {
+                    session_id: "session-123".into(),
+                    hz,
+                },
+            };
+            assert_eq!(
+                validate_message(&message).is_ok(),
+                matches!(hz, 30 | 60 | 120)
+            );
+            if validate_message(&message).is_ok() {
+                let mut bytes = Vec::new();
+                write_message(&mut bytes, &message).unwrap();
+                assert_eq!(read_message(&mut &bytes[..]).unwrap(), Some(message));
+            }
+        }
     }
 
     #[test]

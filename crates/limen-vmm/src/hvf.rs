@@ -1598,8 +1598,11 @@ fn run_vcpus(
                     if display && shutdown.should_pump_presentation() {
                         match gpu.pump_host_events(&mut host_input) {
                             Ok(HostPresentationEvent::Continue) => {}
-                            Ok(HostPresentationEvent::Resize { .. }) => {
-                                unreachable!("GpuDevice consumes host resize events internally")
+                            Ok(
+                                HostPresentationEvent::Resize { .. }
+                                | HostPresentationEvent::RefreshRate { .. },
+                            ) => {
+                                unreachable!("GpuDevice consumes host display events internally")
                             }
                             Ok(HostPresentationEvent::ClipboardMode { mode }) => {
                                 let mode = match mode {

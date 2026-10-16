@@ -44,6 +44,13 @@ pub struct DisplayTelemetry {
 }
 
 impl DisplayTelemetry {
+    /// Require a new compositor sample after a host mode request. Keep the
+    /// previous identity so re-reading an old report cannot confirm the change.
+    pub fn invalidate(&mut self) {
+        self.received = None;
+        self.app_fps = None;
+    }
+
     pub fn update(&mut self, report: GuestDisplayReport, now: Instant) {
         if !report.is_valid() {
             return;
@@ -148,6 +155,19 @@ mod tests {
             buffer_commits: frames,
         }
     }
+    #[test]
+    fn rate_change_needs_a_new_compositor_sample() {
+        let now = Instant::now();
+        let mut state = DisplayTelemetry::default();
+        state.update(report(1, 500), now);
+        assert!(state.rate_warning(30, now).is_none());
+        state.invalidate();
+        state.update(report(1, 500), now);
+        assert!(state.rate_warning(30, now).unwrap().contains("unavailable"));
+        state.update(report(2, 1000), now);
+        assert!(state.rate_warning(30, now).is_none());
+    }
+
     #[test]
     fn app_counts_are_independent_of_desktop_and_expire_when_stale() {
         let mut state = DisplayTelemetry::default();

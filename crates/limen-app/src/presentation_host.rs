@@ -1295,6 +1295,27 @@ impl HomePresentationHost {
         self.requested_refresh_hz.get()
     }
 
+    pub(crate) fn request_refresh_rate(&self, hz: u16) -> Result<bool> {
+        if self.requested_refresh_hz.get() == hz {
+            return Ok(false);
+        }
+        let session = self.session.borrow();
+        let Some(session) = session.as_ref() else {
+            return Ok(false);
+        };
+        session
+            .client
+            .send_refresh_rate(&session.session_id, hz)
+            .map_err(anyhow::Error::msg)
+            .context("could not request live guest refresh")?;
+        self.requested_refresh_hz.set(hz);
+        self.guest_telemetry.borrow_mut().invalidate();
+        self.telemetry_started.set(Some(std::time::Instant::now()));
+        *self.rate_warning.borrow_mut() = Some(format!("Waiting for guest {hz} Hz confirmation"));
+        eprintln!("LIMEN_DISPLAY_RATE_PENDING:{hz} Hz");
+        Ok(true)
+    }
+
     pub(crate) fn update_guest_display(&self, report: Option<&limen_core::GuestDisplayReport>) {
         let now = std::time::Instant::now();
         if let Some(report) = report {
