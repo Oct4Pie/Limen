@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / 'guest/runtime/limen-shader-cache'
@@ -65,6 +66,23 @@ class ShaderCacheTests(unittest.TestCase):
             for profile in ('dxmt', 'opengl-virgl', 'wined3d', 'opengl-software'):
                 env = dict(HOME=home, LIMEN_GRAPHICS_PROFILE=profile)
                 self.assertEqual(CACHE['environment'](env, '42', '/x', False), {})
+
+    def test_steam_restores_trusted_boot_cache_policy_after_sanitization(self):
+        policy = runpy.run_path(str(ROOT / 'guest/runtime/limen-steam-policy'))
+        for mode in ('disabled', 'ephemeral-bounded'):
+            cmdline = f'limen.graphics_cache={mode} limen.cache_key=sha256-{"a"*64}'
+            with tempfile.TemporaryDirectory() as home, \
+                 mock.patch.dict(os.environ, {'HOME': home}, clear=True), \
+                 mock.patch.object(sys, 'argv', ['policy', 'run', 'run', '/game.exe']), \
+                 mock.patch.object(Path, 'read_text', return_value=cmdline), \
+                 mock.patch.object(os, 'execve') as execute:
+                policy['main']()
+                env = execute.call_args.args[2]
+                if mode == 'disabled':
+                    self.assertEqual(env['DXVK_SHADER_CACHE'], '0')
+                    self.assertEqual(env['VKD3D_SHADER_CACHE_PATH'], '0')
+                else:
+                    self.assertEqual(env['DXVK_SHADER_CACHE_PATH'], '/run/limen/graphics-cache/'+('a'*64)+'/dxvk')
 
     def test_cleanup_preserves_leased_namespace_and_outside_symlink(self):
         with tempfile.TemporaryDirectory() as home:
