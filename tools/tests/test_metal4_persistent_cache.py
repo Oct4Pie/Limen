@@ -25,14 +25,14 @@ class Metal4CacheTests(unittest.TestCase):
                     result = subprocess.run([str(binary), *mode, *encoding],
                         env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True,
                         text=True, check=True, timeout=60)
-                    self.assertIn('samples=1024 components=4096 max_error=0', result.stdout)
+                    self.assertRegex(result.stdout, r'\bsamples=1024 components=4096 max_error=0\s')
                     self.assertIn('link_source_requests=0 link_binary_requests=0', result.stdout)
                 cache = Path(temporary) / ('linear' if mode else 'perspective')
                 for phase in ('cold', 'warm'):
                     result = subprocess.run([str(binary), *mode, '--metal4', '--cache', str(cache)],
                         env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True,
                         text=True, check=True, timeout=60)
-                    self.assertIn('samples=1024 components=4096 max_error=0', result.stdout)
+                    self.assertRegex(result.stdout, r'\bsamples=1024 components=4096 max_error=0\s')
                     for kind in ('binary-function', 'render'):
                         self.assertIn(f'kind={kind}:archive-hit={int(phase == "warm")}', result.stderr)
                     if phase == 'warm':
