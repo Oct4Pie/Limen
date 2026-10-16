@@ -23,6 +23,8 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 /// Environment variable used to pass the exact writer lease through `exec`.
@@ -544,7 +546,8 @@ pub fn inspect_disk(disk_path: &Path) -> DiskInspection {
             };
         }
     };
-    match flock(file.as_fd(), FlockOperation::NonBlockingLockExclusive) {
+    // A shared probe never makes a concurrent inspection or owner look busy.
+    match flock(file.as_fd(), FlockOperation::NonBlockingLockShared) {
         Ok(()) => DiskInspection::Available { reuse_state },
         Err(error)
             if error == rustix::io::Errno::WOULDBLOCK || error == rustix::io::Errno::AGAIN =>
@@ -589,13 +592,37 @@ impl DiskLease {
             .truncate(false)
             .open(&lock_path)
             .with_context(|| format!("could not open disk lease {}", lock_path.display()))?;
-        flock(file.as_fd(), FlockOperation::NonBlockingLockExclusive).with_context(|| {
+        lock_exclusive_after_release_grace(&file).with_context(|| {
             format!(
                 "disk is already owned by another Limen process: {}",
                 disk_path.display()
             )
         })?;
         Ok(Self { file })
+    }
+}
+
+/// How long a just-released lease may still look held.
+///
+/// XNU copies the whole descriptor table into a child before closing its
+/// `CLOEXEC` entries, so a process spawned on any thread briefly references a
+/// lease this process has already dropped, and a concurrent inspection holds
+/// a momentary shared lock. A real owner holds the lease far longer.
+const RELEASE_GRACE: Duration = Duration::from_millis(250);
+
+fn lock_exclusive_after_release_grace(file: &File) -> rustix::io::Result<()> {
+    let deadline = Instant::now() + RELEASE_GRACE;
+    loop {
+        match flock(file.as_fd(), FlockOperation::NonBlockingLockExclusive) {
+            Err(error)
+                if (error == rustix::io::Errno::WOULDBLOCK
+                    || error == rustix::io::Errno::AGAIN)
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            result => return result,
+        }
     }
 }
 
@@ -873,6 +900,21 @@ mod tests {
         assert!(DiskSession::open_with_inherited_fd(&disk, DiskAccess::Writable, None).is_err());
         drop(first);
         reacquire_after_concurrent_forks_quiesce(&disk);
+    }
+
+    #[test]
+    fn a_lease_released_moments_ago_can_be_acquired() {
+        let directory = tempdir().unwrap();
+        let disk = directory.path().join("runtime.ext4");
+        let first = DiskSession::open_with_inherited_fd(&disk, DiskAccess::Writable, None).unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            drop(first);
+        });
+        // Inspection must never make the owner or a waiting acquirer look busy.
+        assert_eq!(inspect_disk(&disk), DiskInspection::OwnedElsewhere);
+        DiskSession::open_with_inherited_fd(&disk, DiskAccess::Writable, None).unwrap();
+        release.join().unwrap();
     }
 
     #[test]

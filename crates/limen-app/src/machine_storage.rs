@@ -247,32 +247,28 @@ fn preserve_metadata_format(
     qcow: bool,
     lease: limen_disk_lease::ChildLeaseInheritance,
 ) -> Result<()> {
-    use std::os::unix::process::CommandExt;
     const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
     require_available_bytes(
         destination,
         LIMIT + MACHINE_MARGIN_BYTES,
         "preserve filesystem metadata before repair",
     )?;
-    let mut command = Command::new(tool);
+    // A pre_exec hook would make std fork instead of posix_spawn, and macOS
+    // flock state is shared with a forked child until exec, so another
+    // thread's CLOEXEC disk lease briefly appears owned elsewhere. Let bash
+    // (not POSIX mode: 1024-byte units) set the soft and hard limits instead.
+    let mut command = Command::new("/bin/bash");
+    command
+        .env_remove("POSIXLY_CORRECT")
+        .env_remove("BASH_ENV")
+        .arg("-c")
+        .arg(format!("ulimit -f {} && exec \"$0\" \"$@\"", LIMIT / 1024))
+        .arg(tool);
     if qcow {
         command.arg("-Q");
     }
     command.env("LC_ALL", "C").arg(disk).arg(destination);
     lease.configure_command(&mut command);
-    // SAFETY: only the async-signal-safe setrlimit syscall runs in the child.
-    unsafe {
-        command.pre_exec(|| {
-            rustix::process::setrlimit(
-                rustix::process::Resource::Fsize,
-                rustix::process::Rlimit {
-                    current: Some(LIMIT),
-                    maximum: Some(LIMIT),
-                },
-            )?;
-            Ok(())
-        });
-    }
     let output = command
         .output()
         .context("could not start bundled metadata backup tool")?;
@@ -477,6 +473,33 @@ mod tests {
         fs::remove_file(intent).unwrap();
         delete_update_backup(&disks).unwrap();
         assert!(!backup_path(&disks).exists());
+    }
+
+    #[test]
+    fn metadata_tool_runs_with_hard_size_limit_and_inherited_lease() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let disk = root.path().join("runtime.ext4");
+        fs::write(&disk, vec![0; 4096]).unwrap();
+        let tool = root.path().join("fake-e2image");
+        fs::write(
+            &tool,
+            "#!/bin/bash\n\
+             test \"$LIMEN_DISK_LEASE_FD\" = 0 && test -f /dev/fd/0 || exit 3\n\
+             ulimit -Hf > \"$2\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let destination = root.path().join("metadata.e2i");
+        let lease = DiskSession::acquire(&disk, DiskAccess::Writable).unwrap();
+        preserve_metadata(
+            &tool,
+            &disk,
+            &destination,
+            lease.prepare_child_inheritance().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "4194304\n");
     }
 
     #[cfg(target_os = "macos")]
