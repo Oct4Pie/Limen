@@ -50,7 +50,12 @@ fn emit_renderer_activity(
         command,
     };
     if let Ok(event) = serde_json::to_string(&event) {
-        eprintln!("{}{event}", limen_core::RENDERER_ACTIVITY_PREFIX);
+        use std::io::Write as _;
+        // Workers share this pipe but not Rust's stderr lock. Send the whole
+        // record in one write so a pipeline event cannot split our JSON.
+        // Context names are at most 64 input bytes; records fit PIPE_BUF.
+        let line = format!("{}{event}\n", limen_core::RENDERER_ACTIVITY_PREFIX);
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
     }
 }
 const CONTROL_QUEUE: u16 = 0;
