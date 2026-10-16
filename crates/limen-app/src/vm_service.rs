@@ -395,6 +395,12 @@ fn graphics_environment(
         OsString::from("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION"),
         OsString::from("1"),
     );
+    // Detroit's cache-save phase otherwise retains gigabytes of MSL source.
+    // LZ4 uses MoltenVK's existing compressed archive format.
+    environment.insert(
+        OsString::from("MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM"),
+        OsString::from("3"),
+    );
     if let Some(GraphicsOptionValue::Integer(drawable_count)) = option_values.get("drawable-count")
     {
         environment.insert(
@@ -1875,6 +1881,11 @@ mod tests {
             plan.environment
                 .get(&OsString::from("RENDER_SERVER_EXEC_PATH")),
             Some(&resources.virgl_render_server().into_os_string())
+        );
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM")),
+            Some(&OsString::from("3"))
         );
         // A DXVK session still serves DXMT to a route switched while it runs.
         assert_eq!(

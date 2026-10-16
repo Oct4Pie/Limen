@@ -192,6 +192,8 @@ def configure_host_vulkan_environment(
     lane = verify_host_vulkan_lane(root, name)
     environment["VIRGL_VULKAN_LIBRARY"] = str((root / lane.library).resolve())
     environment.setdefault("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1")
+    # LZ4 keeps large game shader caches from retaining uncompressed MSL.
+    environment.setdefault("MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM", "3")
 
     # Prevent inherited user/system Vulkan selection from changing the resolved
     # Limen lane.  KosmicKrisp uses exactly one app-local manifest; MoltenVK

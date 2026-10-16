@@ -96,6 +96,10 @@ class HostVulkanLaneTests(unittest.TestCase):
                 environment, root, "moltenvk"
             )
             self.assertEqual(lane.name, "moltenvk")
+            self.assertEqual(environment["MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM"], "3")
+            environment["MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM"] = "1"
+            MODULE.configure_host_vulkan_environment(environment, root, "moltenvk")
+            self.assertEqual(environment["MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM"], "1")
             self.assertNotIn("VK_DRIVER_FILES", environment)
             self.assertNotIn("VK_ICD_FILENAMES", environment)
             self.assertEqual(
