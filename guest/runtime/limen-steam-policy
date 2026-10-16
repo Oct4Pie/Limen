@@ -259,6 +259,17 @@ def main():
                 environment['LIMEN_VULKAN_LANE'] = word.partition('=')[2]
             elif word.startswith('limen.vulkan_lane_qualified='):
                 environment['LIMEN_VULKAN_LANE_QUALIFIED'] = word.partition('=')[2]
+            elif word == 'limen.graphics_cache=disabled':
+                environment.update(MESA_SHADER_CACHE_DISABLE='true', DXVK_SHADER_CACHE='0', VKD3D_SHADER_CACHE_PATH='0')
+            elif word == 'limen.graphics_cache=ephemeral-bounded':
+                # Init created this trusted boot-local mount before Steam.
+                cache_key = next((item.partition('=')[2].removeprefix('sha256-') for item in cmdline if item.startswith('limen.cache_key=')), '')
+                if not re.fullmatch('[0-9a-f]{64}', cache_key):
+                    raise ValueError('invalid boot-local shader cache key')
+                cache = '/run/limen/graphics-cache/' + cache_key
+                environment.update(MESA_SHADER_CACHE_DIR=cache+'/mesa', MESA_SHADER_CACHE_MAX_SIZE='256M',
+                                   DXVK_SHADER_CACHE='1', DXVK_SHADER_CACHE_PATH=cache+'/dxvk',
+                                   VKD3D_SHADER_CACHE_PATH=cache+'/vkd3d')
         mode = '--shader-replay' if sys.argv[1] == 'replay' else '--steam'
         os.execve(str(tool / 'proton-run'), ['proton-run', mode, *sys.argv[2:]], environment)
     else:

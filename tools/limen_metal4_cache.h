@@ -34,8 +34,16 @@
       [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/Limen/Shaders/v1/metal4"];
    if (![root isAbsolutePath])
       return self;
+   /* registryID belongs to the I/O registry lifetime, not a persistent cache
+    * identity. Names/architecture survive worker, bundle and host restarts;
+    * Metal still validates each archive against the actual device/OS.
+    */
+   NSString *identity = [NSString stringWithFormat:@"%@:%@", dev.name, dev.architecture.name];
+   uint64_t identityHash = 14695981039346656037ull;
+   for (const unsigned char *p = (const unsigned char *)identity.UTF8String; *p; p++)
+      identityHash = (identityHash ^ *p) * 1099511628211ull;
    directory = [[root stringByAppendingPathComponent:
-      [NSString stringWithFormat:@"device-%llx", (unsigned long long)dev.registryID]] retain];
+      [NSString stringWithFormat:@"device-%016llx", (unsigned long long)identityHash]] retain];
    NSError *error = nil;
    if (![[NSFileManager defaultManager] createDirectoryAtPath:directory
       withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:&error]) {

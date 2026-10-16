@@ -136,17 +136,20 @@ index f7491f75..0117eef6 100644
  }
  
  static void
-@@ -160,8 +182,20 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+@@ -160,8 +182,21 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
     const bool keep_failed = !(((struct vkr_cs_decoder *)dispatch->decoder)->command_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT);
     uint64_t operation = vkr_pipeline_event(ctx, 0, arr.count, true, 0, VK_SUCCESS);
-    uint64_t started = vkr_pipeline_clock();
+-   uint64_t started = vkr_pipeline_clock();
 +   struct vkr_pipeline_cache persistent = { .base.handle.pipeline_cache = dev->limen_cache };
 +   pthread_rwlock_rdlock(&dev->limen_cache_lock);
 +   if (!args->pipelineCache && dev->limen_cache)
 +      args->pipelineCache = (VkPipelineCache)&persistent;
++   uint64_t started = vkr_pipeline_clock();
     vkr_graphics_pipeline_create_driver_handles(ctx, args, &arr);
++   uint64_t host_ns = vkr_pipeline_clock() - started;
 +   pthread_rwlock_unlock(&dev->limen_cache_lock);
-    vkr_pipeline_event(ctx, operation, arr.count, false, vkr_pipeline_clock() - started, args->ret);
+-   vkr_pipeline_event(ctx, operation, arr.count, false, vkr_pipeline_clock() - started, args->ret);
++   vkr_pipeline_event(ctx, operation, arr.count, false, host_ns, args->ret);
 +   pthread_rwlock_wrlock(&dev->limen_cache_lock);
 +   if (dev->limen_cache && ++dev->limen_cache_dirty >= 128) {
 +      if (args->pipelineCache && args->pipelineCache != dev->limen_cache)
@@ -157,17 +160,20 @@ index f7491f75..0117eef6 100644
     if (args->ret != VK_SUCCESS) {
        for (uint32_t i = 0; i < arr.count; i++) {
           const struct vkr_object *obj = arr.objects[i];
-@@ -194,8 +228,20 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
+@@ -194,8 +228,21 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
     const bool keep_failed = !(((struct vkr_cs_decoder *)dispatch->decoder)->command_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT);
     uint64_t operation = vkr_pipeline_event(ctx, 0, arr.count, true, 0, VK_SUCCESS);
-    uint64_t started = vkr_pipeline_clock();
+-   uint64_t started = vkr_pipeline_clock();
 +   struct vkr_pipeline_cache persistent = { .base.handle.pipeline_cache = dev->limen_cache };
 +   pthread_rwlock_rdlock(&dev->limen_cache_lock);
 +   if (!args->pipelineCache && dev->limen_cache)
 +      args->pipelineCache = (VkPipelineCache)&persistent;
++   uint64_t started = vkr_pipeline_clock();
     vkr_compute_pipeline_create_driver_handles(ctx, args, &arr);
++   uint64_t host_ns = vkr_pipeline_clock() - started;
 +   pthread_rwlock_unlock(&dev->limen_cache_lock);
-    vkr_pipeline_event(ctx, operation, arr.count, false, vkr_pipeline_clock() - started, args->ret);
+-   vkr_pipeline_event(ctx, operation, arr.count, false, vkr_pipeline_clock() - started, args->ret);
++   vkr_pipeline_event(ctx, operation, arr.count, false, host_ns, args->ret);
 +   pthread_rwlock_wrlock(&dev->limen_cache_lock);
 +   if (dev->limen_cache && ++dev->limen_cache_dirty >= 128) {
 +      if (args->pipelineCache && args->pipelineCache != dev->limen_cache)

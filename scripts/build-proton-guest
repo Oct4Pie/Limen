@@ -101,6 +101,8 @@ wine_vao_patch="$project_dir/patches/proton/0004-wine-core-gamma-blit-vao.patch"
 wine_vao_patch_sha256=$(shasum -a 256 "$wine_vao_patch" | awk '{print $1}')
 dxvk_query_patch="$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch"
 dxvk_query_patch_sha256=$(shasum -a 256 "$dxvk_query_patch" | awk '{print $1}')
+dxvk_cache_patch="$project_dir/patches/proton/0008-dxvk-flush-cache-on-last-reference.patch"
+dxvk_cache_patch_sha256=$(shasum -a 256 "$dxvk_cache_patch" | awk '{print $1}')
 wine_msi_patch="$project_dir/patches/proton/0006-wine-msi-amd64-custom-action-host.patch"
 wine_msi_patch_sha256=$(shasum -a 256 "$wine_msi_patch" | awk '{print $1}')
 wine_system_info_patch="$project_dir/patches/proton/0007-upstream-wine-arm64-native-system-info.patch"
@@ -251,6 +253,7 @@ runtime_lock_matches() {
         grep -Fqx "wine_msi_amd64_host_patch_sha256=$wine_msi_patch_sha256" "$lock" &&
         grep -Fqx "wine_arm64_system_info_patch_sha256=$wine_system_info_patch_sha256" "$lock" &&
         grep -Fqx "dxvk_query_feature_patch_sha256=$dxvk_query_patch_sha256" "$lock" &&
+        grep -Fqx "dxvk_cache_lifetime_patch_sha256=$dxvk_cache_patch_sha256" "$lock" &&
         grep -Fqx 'dxvk_shared_clear_abis=arm64ec,i386' "$lock"
 }
 
@@ -434,6 +437,10 @@ if test "$fex_only" = 1; then
         printf '%s\n' 'FEX-only refresh requires an existing pinned Proton runtime' >&2
         exit 1
     }
+    grep -Fqx "dxvk_cache_lifetime_patch_sha256=$dxvk_cache_patch_sha256" "$output_dir/build.lock" || {
+        printf '%s\n' 'FEX-only refresh requires DXVK cache lifetime fix from a full Proton build first' >&2
+        exit 1
+    }
     grep -Fqx "wine_msi_amd64_host_patch_sha256=$wine_msi_patch_sha256" "$output_dir/build.lock" || {
         printf '%s\n' 'FEX-only refresh requires Wine MSI patch from a full Proton build first' >&2
         exit 1
@@ -561,6 +568,8 @@ if patch --batch --forward --dry-run -d "$dxvk_source" -p1 < "$dxvk_query_patch"
 else
     patch --batch --reverse --dry-run -d "$dxvk_source" -p1 < "$dxvk_query_patch" >/dev/null
 fi
+patch --batch --forward --dry-run -d "$dxvk_source" -p1 < "$dxvk_cache_patch" >/dev/null
+patch --batch --forward -d "$dxvk_source" -p1 < "$dxvk_cache_patch"
 for dxvk_abi in arm64ec i386; do
     case "$dxvk_abi" in
         arm64ec) dxvk_install_arch=aarch64-windows ;;
@@ -570,9 +579,11 @@ for dxvk_abi in arm64ec i386; do
         --volume "$project_dir:$project_dir" \
         --workdir "$build_dir/obj-dxvk-$dxvk_abi" \
         "$sdk_image" sh -ec '
-            ninja -j "$1" src/d3d11/d3d11.dll
-            llvm-objcopy --strip-debug src/d3d11/d3d11.dll "$2"
-        ' sh "$jobs" "$output_dir/files/lib/wine/dxvk/$dxvk_install_arch/d3d11.dll"
+            ninja -j "$1" src/d3d11/d3d11.dll src/d3d9/d3d9.dll src/dxgi/dxgi.dll
+            for module in d3d11 d3d9 dxgi; do
+                llvm-objcopy --strip-debug "src/$module/$module.dll" "$2/$module.dll"
+            done
+        ' sh "$jobs" "$output_dir/files/lib/wine/dxvk/$dxvk_install_arch"
 done
 
 wine_description=$(file -b "$output_dir/files/bin-arm64/wine")
@@ -669,6 +680,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'wine_msi_amd64_host_patch_sha256=%s\n' "$wine_msi_patch_sha256"
     printf 'wine_arm64_system_info_patch_sha256=%s\n' "$wine_system_info_patch_sha256"
     printf 'dxvk_query_feature_patch_sha256=%s\n' "$dxvk_query_patch_sha256"
+    printf 'dxvk_cache_lifetime_patch_sha256=%s\n' "$dxvk_cache_patch_sha256"
     printf 'dxvk_shared_clear_abis=arm64ec,i386\n'
     printf 'wine=%s\n' "$wine_description"
     printf 'wineserver=%s\n' "$wineserver_description"

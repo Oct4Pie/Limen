@@ -85,8 +85,10 @@ limen_cache_init(struct vkr_device *dev)
    pthread_rwlock_init(&dev->limen_cache_lock, NULL);
    const char *root = getenv("LIMEN_VKR_CACHE_DIR");
    char directory[PATH_MAX];
-   if (root && !strcmp(root, "0"))
+   if (root && !strcmp(root, "0")) {
+      vkr_log("LIMEN_PIPELINE_CACHE:disabled:explicit-policy");
       return;
+   }
    if (!root) {
       const char *home = getenv("HOME");
       if (!home || home[0] != '/')
