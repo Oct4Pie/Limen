@@ -208,6 +208,7 @@ def write_metadata(
             "path": "tools/build_ext4_tools.py",
             "sha256": ext4_tools.sha256_file(Path(__file__)),
             "lock_sha256": ext4_tools.sha256_file(LOCK_FILE),
+            "overlay_io_sha256": ext4_tools.sha256_file(TOOLS / "ext4_overlay_io.c"),
         },
         "toolchain": {
             "compiler": compiler_identity(),
@@ -276,6 +277,31 @@ def build(output: Path, jobs: int) -> None:
         temp = Path(temporary)
         run(["/usr/bin/tar", "-xf", str(archive), "-C", str(temp)])
         source_dir = temp / f"e2fsprogs-{version}"
+        # Limen-only IO manager: intercept every debugfs write into a block
+        # overlay while the personal disk descriptor stays read-only. Keep
+        # this reproducible here, never only in a generated source checkout.
+        shutil.copy2(TOOLS / "ext4_overlay_io.c", source_dir / "debugfs/limen_overlay_io.c")
+        debugfs_source = source_dir / "debugfs/debugfs.c"
+        text = debugfs_source.read_text()
+        anchor = "static void open_filesystem(char *device, int open_flags, blk64_t superblock,"
+        if text.count(anchor) != 1:
+            raise BuildError("debugfs overlay insertion point changed")
+        text = text.replace(anchor, '#include "limen_overlay_io.c"\n\n' + anchor)
+        anchor = "io_manager io_ptr = unix_io_manager;"
+        if text.count(anchor) != 1:
+            raise BuildError("debugfs IO selection changed")
+        text = text.replace(anchor, anchor + '\n\tif (!strncmp(device, "limen-overlay-v1:", 17))\n\t\tio_ptr = &lm_manager;')
+        debugfs_source.write_text(text)
+        # Expose the maximum output offset during upstream's existing no-write
+        # pass. QCOW2's inode selection already skips INODE_UNINIT and unused
+        # inode-table tails. Never budget all inode tables by virtual capacity.
+        image_source = source_dir / "misc/e2image.c"
+        text = image_source.read_text()
+        anchor = '\tif (nop_flag) {\n'
+        if text.count(anchor) != 1:
+            raise BuildError("e2image planning insertion point changed")
+        text = text.replace(anchor, anchor + '\t\tprintf("Limen metadata end: %llu\\n", (unsigned long long)(seek_relative(fd, 0) + blocksize));\n')
+        image_source.write_text(text)
         notice = source_dir / "NOTICE"
         if not notice.is_file():
             raise BuildError(f"upstream source archive is missing NOTICE: {notice}")
