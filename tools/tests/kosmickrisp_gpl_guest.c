@@ -46,6 +46,12 @@ static VkResult gpl_create(VkDevice device, VkPipelineCache cache, uint32_t coun
         .pNext = &link, .layout = info->layout,
         .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR |
                  VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT };
+    if (getenv("LIMEN_GPL_DIRECT_LINK")) {
+        linked.flags = gpl_lto ? VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT : 0;
+        VkResult result = gpl_phase(device, cache, &linked, alloc, out, "executable-link", 5);
+        for (unsigned i = 0; i < 4; ++i) vkDestroyPipeline(device, libraries[i], alloc);
+        return result;
+    }
     VkPipeline combined;
     CHECK(gpl_phase(device, cache, &linked, alloc, &combined, "combined-library", 4));
     for (unsigned i = 0; i < 4; ++i) vkDestroyPipeline(device, libraries[i], alloc);
@@ -104,6 +110,8 @@ int main(int argc, char **argv)
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &gpl,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
         .enabledExtensionCount = 2, .ppEnabledExtensionNames = extensions };
+    VkPhysicalDeviceFeatures enabled = { .sampleRateShading = features.features.sampleRateShading };
+    dci.pEnabledFeatures = &enabled;
     VkDevice device; CHECK(vkCreateDevice(physical, &dci, NULL, &device));
     for (unsigned lto = 0; lto < 2; ++lto) {
         gpl_lto = lto;
