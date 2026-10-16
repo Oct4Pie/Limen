@@ -86,9 +86,19 @@ class GraphicsProvenanceTests(unittest.TestCase):
             elif change == 'desktop':
                 old['components']['zink-desktop']['patches'] = []
             else:
-                old['components']['neptune'] = {'patches': []}
+                old['components']['neptune'] = {'source_revision': gate.re.search(
+                    r'write_component neptune ([a-f0-9]{40})',
+                    (gate.ROOT / 'scripts/build-runtime-guest').read_text())[1], 'patches': []}
             with self.assertRaisesRegex(ValueError, message):
                 gate.check_guest_record(old)
+        old = copy.deepcopy(record)
+        old['components']['proton'] = {'source_revision': '0' * 40}
+        with self.assertRaisesRegex(ValueError, 'Proton: stale source pin'):
+            gate.check_guest_record(old)
+        old = copy.deepcopy(record)
+        old['distribution_packages'] = {'libgl1-mesa-dri': {'Version': 'old'}}
+        with self.assertRaisesRegex(ValueError, 'stale distribution graphics package'):
+            gate.check_guest_record(old)
 
 
 if __name__ == '__main__':

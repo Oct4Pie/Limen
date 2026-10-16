@@ -146,6 +146,16 @@ def check_guest_record(record: dict) -> None:
     venus = [p for p in venus if p.name != omit and (
         'zink-desktop' in components or p.name[:4] not in ('0007', '0008'))]
     for name, component in components.items():
+        if name == 'proton':
+            allowed = set(re.findall(r'^\s*revision=([a-f0-9]{40})$',
+                                     (ROOT / 'scripts/build-proton-guest').read_text(), re.MULTILINE))
+            if component.get('source_revision') not in allowed:
+                raise ValueError('guest Proton: stale source pin')
+        if name == 'neptune':
+            current = re.search(r'write_component neptune ([a-f0-9]{40})',
+                                (ROOT / 'scripts/build-runtime-guest').read_text())[1]
+            if component.get('source_revision') != current:
+                raise ValueError('guest Neptune: stale source pin')
         hashes = {p['sha256'] for p in component.get('patches', [])}
         required = venus if name == 'venus' else []
         # The runtime assembler defines the frozen Proton/Neptune patch set,
@@ -161,6 +171,12 @@ def check_guest_record(record: dict) -> None:
             required = recipe_patches('build-zink-guest')
             required = [p for p in required if p.name[:4] not in ('0004', '0006') and (
                 not stable or p.name[:4] != '0009')]
+        if name == 'dxvk-compat':
+            required = recipe_patches('build-dxvk-compat')
+            current = re.search(r'^revision=([a-f0-9]{40})$',
+                                (ROOT / 'scripts/build-dxvk-compat').read_text(), re.MULTILINE)[1]
+            if component.get('source_revision') != current:
+                raise ValueError('guest compatibility DXVK: stale source pin')
         missing = [str(p.relative_to(ROOT)) for p in required if sha(p) not in hashes]
         if missing:
             raise ValueError(f'guest {name}: stale seed; missing current patches: {missing}')
@@ -168,6 +184,19 @@ def check_guest_record(record: dict) -> None:
             candidates = [p for p in tracked_patches() if p.name == patch['id']]
             if len(candidates) != 1 or sha(candidates[0]) != patch['sha256']:
                 raise ValueError(f'guest {name}: unknown or changed patch: {patch}')
+    proton = components.get('proton', {})
+    links = proton.get('submodules_lock_text', '')
+    for name, path in (('wine-vkd3d', 'wine'), ('vkd3d-proton', 'vkd3d-proton')):
+        if name in components and links:
+            revision = re.search(r'^\s*([a-f0-9]{40}) ' + re.escape(path) + r' ', links, re.MULTILINE)
+            if not revision or components[name]['source_revision'] != revision[1]:
+                raise ValueError(f'guest {name}: source differs from the bundled Proton gitlink')
+    if 'distribution_packages' in record:
+        recipe = (ROOT / 'tools/runtime-arm64.Dockerfile').read_text()
+        for name in ('libgl1-mesa-dri', 'mesa-vulkan-drivers', 'libvulkan1'):
+            version = re.search(re.escape(name) + r'=([^\s\\]+)', recipe)[1]
+            if record['distribution_packages'].get(name, {}).get('Version') != version:
+                raise ValueError(f'guest {name}: stale distribution graphics package')
 
 
 def guest_tree(stage: Path) -> dict:
@@ -181,7 +210,12 @@ def guest_tree(stage: Path) -> dict:
             if sha(stage / artifact['path'].lstrip('/')) != artifact['sha256']:
                 raise ValueError(f'guest {name}: artifact changed: {artifact["path"]}')
         result[name] = component
-    record = {'schema_version': 1, 'components': result}
+    backends = manifest.get('backends', {})
+    for backend in backends.values():
+        for artifact in backend.get('artifacts', []):
+            if sha(stage / artifact['path'].lstrip('/')) != artifact['sha256']:
+                raise ValueError(f'guest backend artifact changed: {artifact["path"]}')
+    record = {'schema_version': 1, 'components': result, 'backends': backends}
     check_guest_record(record)
     for component in result.values():
         patches = {p['id']: p['sha256'] for p in component.get('patches', [])}
@@ -226,7 +260,63 @@ def guest_seed(seed: Path) -> dict:
         for name in GUEST_GRAPHICS:
             for artifact in data.get('components', {}).get(name, {}).get('artifacts', []):
                 dump(artifact['path'], stage / artifact['path'].lstrip('/'))
-        return guest_tree(stage)
+        for backend in data.get('backends', {}).values():
+            for artifact in backend.get('artifacts', []):
+                local = stage / artifact['path'].lstrip('/')
+                if not local.exists():
+                    dump(artifact['path'], local)
+        record = guest_tree(stage)
+        for filename, key in (('build.lock', 'build_lock_text'),
+                              ('submodules.lock', 'submodules_lock_text')):
+            path = stage / 'opt/limen/proton' / filename
+            if path.is_file():
+                record['components']['proton'][key] = path.read_text()
+        # Separate ARM64EC compatibility DLLs exist only in developer images.
+        # If bundled, they must not be confused with Proton's own DXVK gitlink.
+        compat_path = '/opt/limen/dxvk-compat/d3d11.dll'
+        compat_stat = subprocess.run([str(debugfs), '-R', f'stat {compat_path}', str(seed)],
+                                     check=True, capture_output=True, text=True).stdout
+        compat_bundled = bool(re.search(r'Type:\s+(regular|symlink)\b', compat_stat))
+        record['compatibility_dxvk_bundled'] = compat_bundled
+        if compat_bundled:
+            directory = ROOT / 'build/runtime/dxvk-compat'
+            required = recipe_patches('build-dxvk-compat')
+            lock = check_lock('compatibility DXVK', directory / 'build.lock', required)
+            artifacts = check_artifacts(directory / 'artifacts.sha256', directory)
+            revision = re.search(r'^revision=([a-f0-9]{40})$',
+                                 (ROOT / 'scripts/build-dxvk-compat').read_text(), re.MULTILINE)[1]
+            if f'dxvk_revision={revision}' not in lock['lock_text']:
+                raise ValueError('compatibility DXVK build lock has a stale source pin')
+            entries = []
+            for filename in ('d3d11.dll', 'dxgi.dll'):
+                guest = '/opt/limen/dxvk-compat/' + filename
+                local = stage / guest.lstrip('/')
+                dump(guest, local)
+                digest = artifacts[str(directory / filename)]
+                if sha(local) != digest:
+                    raise ValueError(f'guest compatibility DXVK differs from current build: {guest}')
+                entries.append({'path': guest, 'sha256': digest})
+            patches = {p.name: sha(p) for p in required}
+            record['components']['dxvk-compat'] = {
+                'source_repository': 'https://github.com/doitsujin/dxvk',
+                'source_revision': revision, 'build_lock_sha256': lock['lock_sha256'],
+                'build_lock_text': lock['lock_text'],
+                'patch_set_sha256': hashlib.sha256(json.dumps(patches, sort_keys=True).encode()).hexdigest(),
+                'patches': [{'id': name, 'sha256': digest} for name, digest in patches.items()],
+                'artifacts': entries,
+            }
+        # Distribution graphics have no Limen patches. Preserve their actual
+        # package/source versions alongside the signed backend library hashes.
+        status = stage / 'dpkg-status'
+        dump('/var/lib/dpkg/status', status)
+        packages = {}
+        for paragraph in status.read_text().split('\n\n'):
+            fields = dict(re.findall(r'^(Package|Source|Version): (.+)$', paragraph, re.MULTILINE))
+            if fields.get('Package') in ('libgl1-mesa-dri', 'mesa-vulkan-drivers', 'libegl-mesa0', 'libgbm1', 'libvulkan1'):
+                packages[fields['Package']] = fields
+        record['distribution_packages'] = packages
+        check_guest_record(record)
+        return record
 
 
 def main() -> None:
@@ -254,6 +344,11 @@ def main() -> None:
                 ['tar', '-xOf', str(args.package), 'manifest.json']))
             record = manifest['graphics_provenance']
             check_guest_record(record)
+            if ('compatibility_dxvk_bundled' not in record or not record.get('backends') or
+                    record['compatibility_dxvk_bundled'] != ('dxvk-compat' in record['components']) or
+                    not record.get('distribution_packages') or
+                    not record['components'].get('proton', {}).get('submodules_lock_text')):
+                raise ValueError('package lacks complete guest graphics provenance; rebuild the package')
         args.output.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f'Graphics provenance rejected: {exc}\n')
