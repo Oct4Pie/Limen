@@ -255,7 +255,15 @@ fn inspect_batch(
     control: &SetupControl,
 ) -> Result<Vec<String>> {
     let mut results = Vec::new();
-    for chunk in requests.chunks(32) {
+    // stat/dump replies are small, but each debugfs process opens the image
+    // and reloads its metadata. Amortize that work over more inodes. Directory
+    // listings can be large, so keep their existing capture bound unchanged.
+    let batch_size = if requests.iter().any(|request| request.starts_with("ls ")) {
+        32
+    } else {
+        256
+    };
+    for chunk in requests.chunks(batch_size) {
         let mut batch = NamedTempFile::new_in(work)?;
         for request in chunk {
             writeln!(batch, "{request}")?;

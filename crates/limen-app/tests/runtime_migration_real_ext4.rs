@@ -78,6 +78,12 @@ fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start(
         b"prefix survives"
     );
     assert_eq!(cat(&tools, &refreshed, "/opt/limen/proton/proton"), b"new");
+    for index in [0, 31, 32, 255, 256, 299] {
+        assert_eq!(
+            cat(&tools, &refreshed, &format!("/opt/limen/batch/{index}")),
+            format!("new-{index}").as_bytes()
+        );
+    }
     for path in [
         "/usr/bin/pipewire",
         "/usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_pipewire.so",
@@ -193,6 +199,14 @@ fn fixture() -> (TempDir, DiskStore, PathBuf, MigrationTools) {
         fs::write(tree.join("opt/limen/proton/proton"), id).unwrap();
         fs::write(tree.join("opt/limen/zink/driver"), id).unwrap();
         fs::write(tree.join("usr/sbin/limen-runtime-init"), id).unwrap();
+        fs::create_dir_all(tree.join("opt/limen/batch")).unwrap();
+        for index in 0..300 {
+            fs::write(
+                tree.join(format!("opt/limen/batch/{index}")),
+                format!("{id}-{index}"),
+            )
+            .unwrap();
+        }
         if id == "new" {
             fs::create_dir_all(tree.join("usr/local/bin")).unwrap();
             fs::write(tree.join("usr/local/bin/limen-test"), "new utility").unwrap();

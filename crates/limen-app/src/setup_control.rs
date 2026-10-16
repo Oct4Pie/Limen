@@ -123,6 +123,7 @@ struct SetupState {
     cancelled: AtomicBool,
     progress: Mutex<SetupProgress>,
     log: Mutex<Option<crate::session_log::SessionLog>>,
+    started: Option<std::time::Instant>,
 }
 
 /// Cloneable control shared by exactly one preparation worker and its UI owner.
@@ -137,6 +138,7 @@ impl SetupControl {
     pub fn with_log(root: &Path) -> Result<Self> {
         Ok(Self(Arc::new(SetupState {
             log: Mutex::new(Some(crate::session_log::SessionLog::create(root)?)),
+            started: Some(std::time::Instant::now()),
             ..SetupState::default()
         })))
     }
@@ -148,7 +150,15 @@ impl SetupControl {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            && let Err(error) = log.line("setup", message)
+            && let Err(error) = log.line(
+                "setup",
+                &format!(
+                    "elapsed_ms={} {message}",
+                    self.0
+                        .started
+                        .map_or(0, |started| started.elapsed().as_millis())
+                ),
+            )
         {
             eprintln!("could not write setup log: {error:#}");
         }
@@ -389,6 +399,20 @@ mod tests {
         let log = fs::read_to_string(control.log_path().unwrap().join("output.log")).unwrap();
         assert_eq!(log.matches("Phase: Clone game disk").count(), 1);
         assert!(log.contains("Phase: Verify updated disk"));
+        let elapsed: Vec<u128> = log
+            .lines()
+            .map(|line| {
+                line.strip_prefix("[setup] elapsed_ms=")
+                    .unwrap()
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(elapsed.len(), 2);
+        assert!(elapsed[1] >= elapsed[0]);
         control.cancel();
         control.phase("Switch to checked disk", 1, false);
         assert_eq!(control.progress(), SetupProgress::Cancelling);
