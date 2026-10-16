@@ -5,6 +5,10 @@
 //! preferences are outside this policy. A durable host intent and replacement
 //! payload survive interruption; the disk is never bootable mid-update.
 
+#[cfg(test)]
+#[path = "runtime_migration_large_tests.rs"]
+mod large_tests;
+
 use crate::{
     disk_store::{DiskStore, PreparedDisk},
     setup_control::{SetupControl, SetupProgress},
@@ -172,6 +176,8 @@ struct UpdateIntent {
     inode: u64,
     seed_archive_sha256: String,
     metadata_sha256: String,
+    #[serde(default)]
+    writes_sha256: Option<String>,
     zero_metadata: Vec<crate::metadata_undo::ZeroRange>,
     original: BTreeMap<String, Entry>,
     replacement: BTreeMap<String, Entry>,
@@ -594,7 +600,7 @@ fn apply_commands(
     control: &SetupControl,
 ) -> Result<()> {
     #[cfg(test)]
-    if control.injects_interruptions() {
+    if control.injects_interruptions() && !disk.to_string_lossy().starts_with("limen-overlay-v1:") {
         // Exercise interruption after each debugfs mutation, including the gap
         // between unlink/write and every inode-field write.
         for command in commands.split_inclusive('\n') {
@@ -603,7 +609,11 @@ fn apply_commands(
         return Ok(());
     }
     control.phase(
-        "Apply runtime files",
+        if disk.to_string_lossy().starts_with("limen-overlay-v1:") {
+            "Prepare runtime changes"
+        } else {
+            "Apply runtime files"
+        },
         commands.lines().count() as u64,
         false,
     );
@@ -779,7 +789,6 @@ pub fn resume_pending_update(
         (&stage, true),
         (&stage.join("new"), true),
         (&stage.join("intent.json"), false),
-        (&stage.join("metadata.qcow2"), false),
     ] {
         let metadata = fs::symlink_metadata(path)?;
         if metadata.file_type().is_symlink()
@@ -795,7 +804,7 @@ pub fn resume_pending_update(
     let intent: UpdateIntent = serde_json::from_slice(&fs::read(stage.join("intent.json"))?)?;
     let disk = disks.default_disk_path();
     let metadata = fs::symlink_metadata(&disk)?;
-    if intent.format_version != 1
+    if !matches!(intent.format_version, 1 | 2)
         || intent.disk != disk
         || metadata.ino() != intent.inode
         || metadata.file_type().is_symlink()
@@ -859,11 +868,9 @@ fn update_runtime5(
     let staging_peak = seed_size
         .checked_add(2 * MAX_PAYLOAD_BYTES)
         .context("staging estimate overflow")?;
-    let write_peak = 3 * MAX_PAYLOAD_BYTES + 2 * crate::metadata_undo::LIMIT;
     crate::storage_capacity::require_available_bytes(
         &original,
         staging_peak
-            .max(write_peak)
             .checked_add(backup_size)
             .and_then(|n| n.checked_add(crate::storage_capacity::MACHINE_MARGIN_BYTES))
             .context("runtime update storage estimate overflow")?,
@@ -907,29 +914,48 @@ fn update_runtime5(
         fs::File::open(stage.join("new"))?.sync_all()?;
         control.checkpoint("replacement payload synced")?;
         let metadata = fs::metadata(&original)?;
-        let zero_metadata = crate::metadata_undo::zero_ranges(&original)?;
-        control.phase(
-            "Save filesystem metadata for interruption recovery",
-            0,
-            false,
-        );
-        let preimage = stage.join("metadata.qcow2");
-        crate::machine_storage::preserve_metadata_qcow(
-            &tools.e2fsck.with_file_name("e2image"),
-            &original,
-            &preimage,
-            lease.prepare_child_inheritance()?,
+        control.phase("Prepare runtime changes", 0, false);
+        let writes = stage.join("writes.blocks");
+        crate::metadata_undo::create_overlay(&writes, metadata.len())?;
+        let overlay = crate::metadata_undo::overlay_device(&writes, &original)?;
+        apply(
+            tools,
+            &overlay,
+            &stage.join("new"),
+            &old,
+            &replacement,
+            control,
         )?;
-        crate::metadata_undo::validate(&preimage, metadata.len())?;
+        control.checkpoint("runtime block writes staged")?;
+        let verified = inspect(tools, &overlay, &stage.join("verified"), control)?;
+        verify_replacement(&replacement, &verified)?;
+        fs::remove_dir_all(stage.join("verified"))?;
+        control.checkpoint("staged block payload verified")?;
+        control.phase("Save changes for interruption recovery", 0, false);
+        let preimage = stage.join("before.blocks");
+        let changed_bytes =
+            crate::metadata_undo::seal_blocks(&writes, &preimage, &original, control)?;
+        crate::storage_capacity::require_available_bytes(
+            &original,
+            changed_bytes
+                + MAX_PAYLOAD_BYTES
+                + backup_size
+                + crate::storage_capacity::MACHINE_MARGIN_BYTES,
+            "apply the staged runtime blocks and verify the update",
+        )?;
+        control.log(&format!("Update write set: {changed_bytes} bytes; before-images: {} bytes; staged writes: {} bytes", fs::metadata(&preimage)?.len(), fs::metadata(&writes)?.len()));
+        control.checkpoint("update block journals synced")?;
         let metadata_sha256 = digest(&preimage, control)?;
+        let writes_sha256 = Some(digest(&writes, control)?);
         let intent = UpdateIntent {
-            format_version: 1,
+            format_version: 2,
             disk: original.clone(),
             device: metadata.dev(),
             inode: metadata.ino(),
             seed_archive_sha256,
             metadata_sha256,
-            zero_metadata,
+            writes_sha256,
+            zero_metadata: Vec::new(),
             original: old,
             replacement,
         };
@@ -985,6 +1011,22 @@ fn validate_types(old: &BTreeMap<String, Entry>, new: &BTreeMap<String, Entry>) 
     Ok(())
 }
 
+fn verify_replacement(
+    replacement: &BTreeMap<String, Entry>,
+    verified: &BTreeMap<String, Entry>,
+) -> Result<()> {
+    if replacement
+        .iter()
+        .any(|(name, entry)| verified.get(name) != Some(entry))
+        || verified
+            .keys()
+            .any(|name| owned(name) && !replacement.contains_key(name))
+    {
+        bail!("installed runtime files differ from the saved update payload");
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 fn complete_update(
     disks: &DiskStore,
@@ -997,11 +1039,31 @@ fn complete_update(
     let stage = journal_dir(disks);
     let disk = &intent.disk;
     lease.validate()?;
-    let preimage = stage.join("metadata.qcow2");
+    let blocks = intent.format_version == 2;
+    let preimage = stage.join(if blocks {
+        "before.blocks"
+    } else {
+        "metadata.qcow2"
+    });
+    let writes = stage.join("writes.blocks");
+    for path in std::iter::once(&preimage).chain(blocks.then_some(&writes)) {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            bail!("unsafe interrupted update block journal");
+        }
+    }
     if digest(&preimage, control)? != intent.metadata_sha256 {
         bail!("saved filesystem metadata failed verification");
     }
-    crate::metadata_undo::validate(&preimage, fs::metadata(disk)?.len())?;
+    let changed_bytes = if blocks {
+        if Some(digest(&writes, control)?) != intent.writes_sha256 {
+            bail!("saved runtime block writes failed verification");
+        }
+        crate::metadata_undo::validate_block_pair(&preimage, &writes, fs::metadata(disk)?.len())?
+    } else {
+        crate::metadata_undo::validate(&preimage, fs::metadata(disk)?.len())?;
+        crate::metadata_undo::LEGACY_LIMIT
+    };
     // Check all saved files before any write, including on restart. This
     // compares only runtime bytes, never the complete machine disk.
     for (name, entry) in &intent.replacement {
@@ -1017,9 +1079,7 @@ fn complete_update(
     }
     crate::storage_capacity::require_available_bytes(
         disk,
-        2 * MAX_PAYLOAD_BYTES
-            + crate::metadata_undo::LIMIT
-            + crate::storage_capacity::MACHINE_MARGIN_BYTES,
+        MAX_PAYLOAD_BYTES + changed_bytes + crate::storage_capacity::MACHINE_MARGIN_BYTES,
         "finish the interrupted runtime update",
     )?;
     control.checkpoint("saved payload checked")?;
@@ -1027,7 +1087,11 @@ fn complete_update(
     control.checkpoint("disk mutation armed")?;
     if restore_metadata {
         control.phase("Restore interrupted update metadata", 0, false);
-        crate::metadata_undo::restore(&preimage, disk, &intent.zero_metadata, control)?;
+        if blocks {
+            crate::metadata_undo::replay_blocks(&preimage, disk, control)?;
+        } else {
+            crate::metadata_undo::restore(&preimage, disk, &intent.zero_metadata, control)?;
+        }
     }
     if restore_metadata {
         check(tools, disk, control)?;
@@ -1044,14 +1108,20 @@ fn complete_update(
     // replacements. Unchanged files were never freed or overwritten.
     validate_types(&intent.original, &intent.replacement)?;
     control.checkpoint("current runtime inspected")?;
-    apply(
-        tools,
-        disk,
-        &stage.join("new"),
-        &intent.original,
-        &intent.replacement,
-        control,
-    )?;
+    if blocks {
+        control.phase("Apply runtime files", changed_bytes, true);
+        crate::metadata_undo::replay_blocks(&writes, disk, control)?;
+        control.advance(changed_bytes);
+    } else {
+        apply(
+            tools,
+            disk,
+            &stage.join("new"),
+            &intent.original,
+            &intent.replacement,
+            control,
+        )?;
+    }
     fs::File::open(disk)?.sync_all()?;
     control.checkpoint("runtime writes synced")?;
     control.phase("Check updated filesystem (fsck)", 0, false);
@@ -1107,7 +1177,10 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)] // Complete interruption scenario, with fresh filesystems per checkpoint.
     fn every_update_checkpoint_resumes_in_place_and_preserves_user_data() {
-        let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/runtime/ext4-tools");
+        let runtime = std::env::var_os("LIMEN_TEST_EXT4_RUNTIME").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/runtime/ext4-tools"),
+            PathBuf::from,
+        );
         let bin = runtime.join("dev-bin");
         if !runtime.join("bin/e2image").exists() || !bin.join("mke2fs").exists() {
             eprintln!(

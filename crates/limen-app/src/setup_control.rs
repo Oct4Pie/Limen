@@ -182,6 +182,12 @@ impl SetupControl {
 
     pub(crate) fn checkpoint(&self, name: &str) -> Result<()> {
         self.check_cancelled()?;
+        // A test subprocess exits without Rust destructors to model an app
+        // crash (including loss of the lease owner), not just an error return.
+        #[cfg(test)]
+        if std::env::var("LIMEN_TEST_UPDATE_CRASH_AT").as_deref() == Ok(name) {
+            std::process::exit(73);
+        }
         #[cfg(test)]
         if let Some(remaining) = self.0.failure_checkpoint.lock().unwrap().as_mut() {
             if *remaining == 0 {

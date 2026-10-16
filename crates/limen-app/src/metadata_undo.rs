@@ -1,15 +1,160 @@
-//! Read only the QCOW2 v2 metadata subset emitted by pinned e2image 1.47.4.
-//! This isn't a VM image backend. Restore represented blocks without truncating
-//! the player's raw disk; absent clusters never mean zero game data. e2image
-//! omits zero metadata, so fixed bitmap/inode-table ranges are saved
-//! separately.
+//! Write-scoped undo/redo for offline ext4 updates. libext2fs first runs on a
+//! read-only-base overlay. Seal only changed sectors and their before-images,
+//! then replay on the leased, quarantined disk. No whole-filesystem snapshot.
+//! The QCOW2 reader below remains solely to resume format-1 update intents
+//! produced by earlier apps, including their saved zero-metadata ranges.
 
 use crate::setup_control::SetupControl;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs::File, os::unix::fs::FileExt, path::Path};
 
-pub(crate) const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+pub(crate) const LEGACY_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
+// Limits the update's write set, never the filesystem's capacity/inode tables.
+pub(crate) const MAX_WRITE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+const SECTOR: u64 = 4096;
+const SECTOR_SIZE: usize = 4096;
+const RECORD: u64 = 8 + SECTOR;
+const HEADER: u64 = 16;
+
+/// An unpatched debugfs cannot open this pseudo-device and fails closed.
+pub(crate) fn overlay_device(overlay: &Path, disk: &Path) -> Result<std::path::PathBuf> {
+    let overlay = overlay.to_str().context("overlay path isn't UTF-8")?;
+    let disk = disk.to_str().context("disk path isn't UTF-8")?;
+    if [overlay, disk]
+        .iter()
+        .any(|s| s.contains(':') || s.chars().any(char::is_control))
+    {
+        bail!("unsupported character in block overlay path");
+    }
+    Ok(format!("limen-overlay-v1:{overlay}:{disk}").into())
+}
+
+pub(crate) fn create_overlay(path: &Path, disk_size: u64) -> Result<()> {
+    use std::io::Write;
+    let mut file = File::options().write(true).create_new(true).open(path)?;
+    file.write_all(b"LMOV0001")?;
+    file.write_all(&disk_size.to_le_bytes())?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn block_plan(file: &File, disk_size: u64) -> Result<BTreeMap<u64, u64>> {
+    let header = read::<16>(file, 0)?;
+    let length = file.metadata()?.len();
+    if &header[..8] != b"LMOV0001"
+        || u64::from_le_bytes(header[8..].try_into()?) != disk_size
+        || disk_size == 0
+        || !disk_size.is_multiple_of(SECTOR)
+        || length < HEADER
+        || !(length - HEADER).is_multiple_of(RECORD)
+        || (length - HEADER) / RECORD > MAX_WRITE_BYTES / SECTOR
+    {
+        bail!("invalid saved update block journal");
+    }
+    let mut blocks = BTreeMap::new();
+    for slot in 0..(length - HEADER) / RECORD {
+        let at = HEADER + slot * RECORD;
+        let offset = u64::from_le_bytes(read::<8>(file, at)?);
+        if !offset.is_multiple_of(SECTOR)
+            || offset > disk_size - SECTOR
+            || blocks.insert(offset, at + 8).is_some()
+        {
+            bail!("invalid or duplicate saved update block");
+        }
+    }
+    Ok(blocks)
+}
+
+/// Save exact before-images, including data reused after unlink and allocation.
+/// Both files and their directory are synced before the caller publishes intent.
+/// No personal-disk writer exists during this preparation.
+pub(crate) fn seal_blocks(
+    overlay: &Path,
+    undo: &Path,
+    disk: &Path,
+    control: &SetupControl,
+) -> Result<u64> {
+    use std::io::Write;
+    let source = File::open(overlay)?;
+    let base = File::open(disk)?;
+    let size = base.metadata()?.len();
+    let plan = block_plan(&source, size)?;
+    crate::storage_capacity::require_available_bytes(
+        undo,
+        u64::try_from(plan.len())? * (SECTOR + RECORD)
+            + crate::storage_capacity::MACHINE_MARGIN_BYTES,
+        "save changed blocks before updating the runtime",
+    )?;
+    create_overlay(undo, size)?;
+    let mut before = File::options().append(true).open(undo)?;
+    let mut buffer = [0; SECTOR_SIZE];
+    let mut written = [0; SECTOR_SIZE];
+    let mut compact =
+        tempfile::NamedTempFile::new_in(overlay.parent().context("overlay has no parent")?)?;
+    compact.write_all(b"LMOV0001")?;
+    compact.write_all(&size.to_le_bytes())?;
+    for (offset, from) in plan {
+        control.check_cancelled()?;
+        base.read_exact_at(&mut buffer, offset)?;
+        source.read_exact_at(&mut written, from)?;
+        // libext2fs flushes some unchanged group descriptors/bitmaps. They
+        // aren't part of the final disk write set and need no before-image.
+        if buffer == written {
+            continue;
+        }
+        before.write_all(&offset.to_le_bytes())?;
+        before.write_all(&buffer)?;
+        compact.write_all(&offset.to_le_bytes())?;
+        compact.write_all(&written)?;
+    }
+    before.sync_all()?;
+    compact.as_file().sync_all()?;
+    compact.persist(overlay).map_err(|error| error.error)?;
+    File::open(undo.parent().context("journal has no parent")?)?.sync_all()?;
+    File::open(overlay.parent().context("overlay has no parent")?)?.sync_all()?;
+    validate_block_pair(undo, overlay, size)
+}
+
+pub(crate) fn validate_block_pair(undo: &Path, after: &Path, size: u64) -> Result<u64> {
+    let before = block_plan(&File::open(undo)?, size)?;
+    let after = block_plan(&File::open(after)?, size)?;
+    if before.keys().ne(after.keys()) {
+        bail!("before/after update block sets differ");
+    }
+    Ok(u64::try_from(before.len())? * SECTOR)
+}
+
+/// Replaying either side is repeatable, including a crash partway through undo.
+/// The caller verifies the complete file hash and pair BEFORE opening a writer.
+pub(crate) fn replay_blocks(path: &Path, disk: &Path, control: &SetupControl) -> Result<()> {
+    let source = File::open(path)?;
+    let size = std::fs::metadata(disk)?.len();
+    let plan = block_plan(&source, size)?;
+    let target = File::options().write(true).open(disk)?;
+    let mut buffer = [0; SECTOR_SIZE];
+    #[cfg(test)]
+    let stride = if control.injects_interruptions() && plan.len() <= 16 {
+        1
+    } else {
+        256
+    };
+    #[cfg(not(test))]
+    let stride = 256;
+    for (index, (offset, from)) in plan.into_iter().enumerate() {
+        control.check_cancelled()?;
+        source.read_exact_at(&mut buffer, from)?;
+        target.write_all_at(&buffer, offset)?;
+        // Exercise partial disk application without making one checkpoint per
+        // block a fixture-size-dependent number of whole update scenarios.
+        if index.is_multiple_of(stride) {
+            control.checkpoint("update block group written")?;
+        }
+    }
+    target.sync_all()?;
+    control.checkpoint("update block journal synced")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ZeroRange {
@@ -22,98 +167,6 @@ fn read<const N: usize>(file: &File, offset: u64) -> Result<[u8; N]> {
     file.read_exact_at(&mut bytes, offset)?;
     Ok(bytes)
 }
-fn le32(bytes: &[u8], offset: usize) -> u64 {
-    u64::from(u32::from_le_bytes(
-        bytes[offset..offset + 4].try_into().expect("fixed field"),
-    ))
-}
-fn le16(bytes: &[u8], offset: usize) -> u64 {
-    u64::from(u16::from_le_bytes(
-        bytes[offset..offset + 2].try_into().expect("fixed field"),
-    ))
-}
-
-/// Fixed metadata whose all-zero blocks e2image may omit. Refuse layouts this
-/// narrowly scoped restorer hasn't implemented, before publishing any intent.
-pub(crate) fn zero_ranges(disk: &Path) -> Result<Vec<ZeroRange>> {
-    let file = File::open(disk)?;
-    let disk_size = file.metadata()?.len();
-    let sb = read::<1024>(&file, 1024)?;
-    let feature = le32(&sb, 96);
-    if le16(&sb, 56) != 0xef53 || feature & 0x10 != 0 || le32(&sb, 24) > 6 {
-        bail!("runtime updates require ext4 without meta_bg metadata layout");
-    }
-    let block = 1024_u64 << le32(&sb, 24);
-    let blocks = le32(&sb, 4)
-        | if feature & 0x80 != 0 {
-            le32(&sb, 336) << 32
-        } else {
-            0
-        };
-    let first = le32(&sb, 20);
-    let per_group = le32(&sb, 32);
-    let inode_bytes = le32(&sb, 40)
-        .checked_mul(le16(&sb, 88))
-        .context("inode table overflow")?;
-    let inode_blocks = inode_bytes.div_ceil(block);
-    let desc_size = if feature & 0x80 != 0 {
-        le16(&sb, 254)
-    } else {
-        32
-    };
-    if per_group == 0
-        || blocks <= first
-        || !(32..=64).contains(&desc_size)
-        || inode_bytes == 0
-        || blocks
-            .checked_mul(block)
-            .is_none_or(|size| size > disk_size)
-    {
-        bail!("unsupported ext4 metadata geometry");
-    }
-    let groups = (blocks - first).div_ceil(per_group);
-    if groups > 65536 {
-        bail!("too many ext4 groups for bounded metadata recovery");
-    }
-    let mut ranges = Vec::new();
-    let mut total = 0_u64;
-    for group in 0..groups {
-        let offset = (first + 1) * block + group * desc_size;
-        let mut desc = [0; 64];
-        file.read_exact_at(&mut desc[..usize::try_from(desc_size)?], offset)?;
-        for (low, high, count) in [(0, 32, 1), (4, 36, 1), (8, 40, inode_blocks)] {
-            let start = le32(&desc, low)
-                | if desc_size == 64 {
-                    le32(&desc, high) << 32
-                } else {
-                    0
-                };
-            if start == 0 || start.checked_add(count).is_none_or(|end| end > blocks) {
-                bail!("invalid ext4 metadata range");
-            }
-            let length = count * block;
-            total = total
-                .checked_add(length)
-                .context("metadata size overflow")?;
-            if total > LIMIT {
-                bail!("filesystem metadata exceeds the 4 GiB update limit");
-            }
-            ranges.push(ZeroRange {
-                offset: start * block,
-                length,
-            });
-        }
-    }
-    ranges.sort_by_key(|range| range.offset);
-    if ranges
-        .windows(2)
-        .any(|p| p[0].offset + p[0].length > p[1].offset)
-    {
-        bail!("overlapping ext4 metadata ranges");
-    }
-    Ok(ranges)
-}
-
 struct MetadataImage {
     block: u64,
     virtual_size: u64,
@@ -139,7 +192,7 @@ fn image_plan(file: &File, disk_size: u64) -> Result<MetadataImage> {
         bail!("unsupported saved filesystem metadata image");
     }
     let length = file.metadata()?.len();
-    if length > LIMIT {
+    if length > LEGACY_LIMIT {
         bail!("metadata image exceeds its limit");
     }
     let block = 1_u64 << bits;
@@ -172,7 +225,7 @@ fn image_plan(file: &File, disk_size: u64) -> Result<MetadataImage> {
             continue;
         }
         total_tables += block;
-        if total_tables > LIMIT {
+        if total_tables > LEGACY_LIMIT {
             bail!("metadata tables exceed their size limit");
         }
         let l2 = checked_offset(entry, block)?;
@@ -192,7 +245,7 @@ fn image_plan(file: &File, disk_size: u64) -> Result<MetadataImage> {
                 bail!("metadata writes beyond disk");
             }
             represented.insert(destination, source);
-            if u64::try_from(represented.len())? * block > LIMIT {
+            if u64::try_from(represented.len())? * block > LEGACY_LIMIT {
                 bail!("metadata restore exceeds its limit");
             }
         }
@@ -231,7 +284,7 @@ pub(crate) fn restore(
             .context("metadata range overflow")?;
         if range.offset % plan.block != 0
             || range.length % plan.block != 0
-            || total > LIMIT
+            || total > LEGACY_LIMIT
             || range
                 .offset
                 .checked_add(range.length)
@@ -279,6 +332,67 @@ pub(crate) fn restore(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn block_journal_recovers_after_each_data_write_and_each_undo_write() {
+        use std::io::Write;
+        for fail_at in 0..=3 {
+            let root = tempfile::tempdir().unwrap();
+            let disk = root.path().join("disk");
+            let writes = root.path().join("writes");
+            let undo = root.path().join("before");
+            let original = vec![0x73; 4 * SECTOR_SIZE];
+            fs::write(&disk, &original).unwrap();
+            create_overlay(&writes, original.len() as u64).unwrap();
+            let mut file = File::options().append(true).open(&writes).unwrap();
+            for block in [0, 2, 3] {
+                file.write_all(&(block * SECTOR).to_le_bytes()).unwrap();
+                file.write_all(&[0x41; SECTOR_SIZE]).unwrap();
+            }
+            seal_blocks(&writes, &undo, &disk, &SetupControl::default()).unwrap();
+            assert_eq!(fs::read(&disk).unwrap(), original);
+            assert!(
+                replay_blocks(&writes, &disk, &SetupControl::fail_at_checkpoint(fail_at)).is_err()
+            );
+            assert!(
+                replay_blocks(&undo, &disk, &SetupControl::fail_at_checkpoint(fail_at)).is_err()
+            );
+            replay_blocks(&undo, &disk, &SetupControl::default()).unwrap();
+            assert_eq!(fs::read(&disk).unwrap(), original);
+            replay_blocks(&writes, &disk, &SetupControl::default()).unwrap();
+            let after = fs::read(&disk).unwrap();
+            assert_eq!(&after[SECTOR_SIZE..2 * SECTOR_SIZE], &[0x73; SECTOR_SIZE]);
+            assert_eq!(&after[..SECTOR_SIZE], &[0x41; SECTOR_SIZE]);
+        }
+    }
+
+    #[test]
+    fn malformed_block_journals_and_mismatched_pairs_never_open_a_disk_writer() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let disk = root.path().join("disk");
+        let writes = root.path().join("writes");
+        let undo = root.path().join("before");
+        let original = vec![0x73; 4 * SECTOR_SIZE];
+        fs::write(&disk, &original).unwrap();
+        for offset in [1, original.len() as u64, u64::MAX] {
+            let _ = fs::remove_file(&writes);
+            create_overlay(&writes, original.len() as u64).unwrap();
+            let mut file = File::options().append(true).open(&writes).unwrap();
+            file.write_all(&offset.to_le_bytes()).unwrap();
+            file.write_all(&[0; SECTOR_SIZE]).unwrap();
+            assert!(replay_blocks(&writes, &disk, &SetupControl::default()).is_err());
+            assert_eq!(fs::read(&disk).unwrap(), original);
+        }
+        fs::remove_file(&writes).unwrap();
+        create_overlay(&writes, original.len() as u64).unwrap();
+        seal_blocks(&writes, &undo, &disk, &SetupControl::default()).unwrap();
+        let mut file = File::options().append(true).open(&writes).unwrap();
+        file.write_all(&0_u64.to_le_bytes()).unwrap();
+        file.write_all(&[0; SECTOR_SIZE]).unwrap();
+        assert!(validate_block_pair(&undo, &writes, original.len() as u64).is_err());
+        assert_eq!(fs::read(&disk).unwrap(), original);
+    }
 
     fn image() -> Vec<u8> {
         let mut data = vec![0; 5 * 4096];

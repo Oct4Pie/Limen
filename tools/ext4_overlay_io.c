@@ -154,11 +154,15 @@ static errcode_t lm_transfer(io_channel ch, uint64_t at, uint64_t size, void *da
 
 static errcode_t lm_read64(io_channel ch, unsigned long long block, int count, void *data)
 {
+    struct lm_overlay *p = ch->private_data;
+    if (block > p->size / ch->block_size) { errno = EINVAL; lm_die("block offset overflow"); }
     return lm_transfer(ch, block * ch->block_size,
         count < 0 ? -(int64_t)count : (uint64_t)count * ch->block_size, data, 0);
 }
 static errcode_t lm_write64(io_channel ch, unsigned long long block, int count, const void *data)
 {
+    struct lm_overlay *p = ch->private_data;
+    if (block > p->size / ch->block_size) { errno = EINVAL; lm_die("block offset overflow"); }
     return lm_transfer(ch, block * ch->block_size,
         count < 0 ? -(int64_t)count : (uint64_t)count * ch->block_size, (void *)data, 1);
 }
@@ -173,7 +177,9 @@ static errcode_t lm_byte(io_channel ch, unsigned long offset, int count, const v
 }
 static errcode_t lm_blocksize(io_channel ch, int size)
 {
-    if (size <= 0) { errno = EINVAL; lm_die("invalid block size"); }
+    if (size <= 0 || size > 65536 || (size & (size - 1))) {
+        errno = EINVAL; lm_die("invalid block size");
+    }
     ch->block_size = size; return 0;
 }
 static errcode_t lm_flush(io_channel ch)
