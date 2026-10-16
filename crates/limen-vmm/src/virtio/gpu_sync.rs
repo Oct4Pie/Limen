@@ -1,4 +1,5 @@
 use anyhow::Result;
+use std::time::{Duration, Instant};
 
 use crate::virgl::{RendererFence, RendererFenceStatus, VirglRenderer};
 
@@ -16,6 +17,7 @@ pub(super) enum FenceRetirementPolicy {
 pub(super) struct FenceRetirement {
     fence: RendererFence,
     policy: FenceRetirementPolicy,
+    wait_reported: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,9 +28,6 @@ pub(super) enum FenceRetirementStatus {
     /// Producer work is complete. The new surface may now replace the
     /// previous known-good frame.
     Complete,
-    /// Synchronization failed to establish completion. Keep the previous
-    /// known-good frame and fail the new guest operation.
-    TimedOut,
 }
 
 impl FenceRetirementStatus {
@@ -39,15 +38,27 @@ impl FenceRetirementStatus {
 
 impl FenceRetirement {
     pub(super) const fn new(fence: RendererFence, policy: FenceRetirementPolicy) -> Self {
-        Self { fence, policy }
+        Self {
+            fence,
+            policy,
+            wait_reported: false,
+        }
     }
 
     pub(super) fn poll(&self, renderer: &VirglRenderer) -> Result<FenceRetirementStatus> {
         match renderer.poll_fence(self.fence)? {
             RendererFenceStatus::Pending => Ok(FenceRetirementStatus::Pending),
             RendererFenceStatus::Complete => Ok(FenceRetirementStatus::Complete),
-            RendererFenceStatus::TimedOut => Ok(FenceRetirementStatus::TimedOut),
         }
+    }
+
+    /// Report a long wait once, without consuming or failing the fence.
+    pub(super) fn take_long_wait(&mut self, now: Instant) -> bool {
+        if self.wait_reported || self.fence.waiting_for(now) < Duration::from_secs(5) {
+            return false;
+        }
+        self.wait_reported = true;
+        true
     }
 
     pub(super) const fn policy(&self) -> FenceRetirementPolicy {
@@ -58,6 +69,19 @@ impl FenceRetirement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_wait_is_reported_once_and_never_permits_presentation() {
+        let mut retirement = FenceRetirement::new(
+            RendererFence::test_context(21, 0, 98),
+            FenceRetirementPolicy::DeferredGuestResponse,
+        );
+        let now = Instant::now();
+        assert!(!retirement.take_long_wait(now));
+        assert!(retirement.take_long_wait(now + Duration::from_secs(6)));
+        assert!(!retirement.take_long_wait(now + Duration::from_secs(1800)));
+        assert!(!FenceRetirementStatus::Pending.permits_new_presentation());
+    }
 
     #[test]
     fn retirement_policies_are_distinct_contracts() {
@@ -71,6 +95,5 @@ mod tests {
     fn only_completed_producer_work_can_replace_the_known_good_frame() {
         assert!(!FenceRetirementStatus::Pending.permits_new_presentation());
         assert!(FenceRetirementStatus::Complete.permits_new_presentation());
-        assert!(!FenceRetirementStatus::TimedOut.permits_new_presentation());
     }
 }

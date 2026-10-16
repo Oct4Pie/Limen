@@ -764,6 +764,7 @@ struct CommandExecution {
 #[cfg(all(target_os = "macos", feature = "venus"))]
 struct PendingRendererCompletion {
     fence_ready: bool,
+    context_lost: bool,
     dependencies: CommandDependencies,
     profile_started: Option<Instant>,
     command: u32,
@@ -1033,7 +1034,7 @@ impl GpuDevice {
 
     /// A worker exit loses one guest context, not the session, unless that
     /// context belongs to the compositor named by the launcher. The guest sees the ring's
-    /// fatal bit as device loss; its pending fences fail at their deadline.
+    /// fatal bit as device loss; its pending fences fail on the next service.
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn contain_lost_context(&mut self, context_id: u32) -> Result<()> {
         let graphics = self.graphics.as_mut().context("graphics state")?;
@@ -1041,6 +1042,7 @@ impl GpuDevice {
             bail!("renderer worker disconnected for context {context_id}");
         }
         graphics.lost_contexts.insert(context_id);
+        self.fail_context_responses(context_id);
         let failure = limen_core::GraphicsContextFailure {
             context: context_id,
             message: format!("renderer worker disconnected for context {context_id}"),
@@ -1054,6 +1056,15 @@ impl GpuDevice {
             "virtio-gpu renderer worker for context {context_id} exited; failing only that context"
         );
         Ok(())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn fail_context_responses(&mut self, context_id: u32) {
+        for pending in &mut self.pending_renderer_completions {
+            if pending.header.context_id == context_id {
+                pending.context_lost = true;
+            }
+        }
     }
 
     /// Returns elapsed host time since a frame reached the presentation sink.
@@ -1440,6 +1451,7 @@ impl GpuDevice {
                     }
                     ChainCompletion::PendingRenderer(Box::new(PendingRendererCompletion {
                         fence_ready: false,
+                        context_lost: false,
                         dependencies,
                         profile_started: crate::profiling::enabled().then(Instant::now),
                         command,
@@ -1470,6 +1482,7 @@ impl GpuDevice {
                     return Ok(ChainCompletion::PendingRenderer(Box::new(
                         PendingRendererCompletion {
                             fence_ready: false,
+                            context_lost: false,
                             dependencies,
                             profile_started: crate::profiling::enabled().then(Instant::now),
                             command,
@@ -1988,6 +2001,7 @@ impl GpuDevice {
         graphics.context_policy.destroyed(context_id);
         graphics.gfxstream_contexts.remove(&context_id);
         graphics.renderer.destroy_context(context_id);
+        self.fail_context_responses(context_id);
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if self.classic_render_context == Some(context_id) {
             self.classic_render_context = None;
@@ -3016,7 +3030,7 @@ impl GpuDevice {
             .graphics
             .as_ref()
             .is_some_and(|graphics| graphics.lost_contexts.contains(&pending.header.context_id));
-        let mut response_failed = if self.graphics_failed || context_lost {
+        let mut response_failed = if self.graphics_failed || context_lost || pending.context_lost {
             true
         } else if pending.fence_ready {
             false
@@ -3030,10 +3044,17 @@ impl GpuDevice {
                     pending.fence_ready = true;
                     false
                 }
-                Ok(FenceRetirementStatus::Pending) => return Ok(false),
-                Ok(FenceRetirementStatus::TimedOut) => {
-                    eprintln!("virtio-gpu renderer fence timed out; returning an error response");
-                    true
+                Ok(FenceRetirementStatus::Pending) => {
+                    if pending.retirement.take_long_wait(Instant::now()) {
+                        eprintln!(
+                            "LIMEN_RENDERER_WAIT:context={} ring={} fence={} command={:#x}; still waiting, guest response remains pending",
+                            pending.header.context_id,
+                            pending.header.ring_index,
+                            pending.header.fence_id,
+                            pending.command
+                        );
+                    }
+                    return Ok(false);
                 }
                 Ok(FenceRetirementStatus::Complete) => {
                     unreachable!("completed renderer fences permit presentation")
@@ -5004,6 +5025,7 @@ mod tests {
         };
         PendingRendererCompletion {
             fence_ready: false,
+            context_lost: false,
             dependencies: CommandDependencies {
                 resources: BTreeSet::from([11]),
                 contexts: BTreeSet::from([context_id]),
@@ -5045,6 +5067,20 @@ mod tests {
         assert!(!gpu.response_has_predecessor(3));
         gpu.pending_renderer_completions.pop_front();
         assert!(!gpu.response_has_predecessor(0));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn lost_context_responses_stay_failed_when_id_is_reused() {
+        let mut gpu = GpuDevice::new();
+        gpu.pending_renderer_completions
+            .extend([pending(21, 0, 1), pending(22, 0, 1)]);
+        gpu.fail_context_responses(21);
+        gpu.pending_renderer_completions
+            .push_back(pending(21, 0, 1));
+        assert!(gpu.pending_renderer_completions[0].context_lost);
+        assert!(!gpu.pending_renderer_completions[1].context_lost);
+        assert!(!gpu.pending_renderer_completions[2].context_lost);
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]

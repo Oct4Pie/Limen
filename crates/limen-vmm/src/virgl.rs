@@ -27,7 +27,6 @@ const VIRGL_RENDERER_NATIVE_SHARE_TEXTURE: i32 = 1 << 12;
 const VIRGL_RENDERER_NEPTUNE: i32 = 1 << 15;
 const MAX_CAPSET_BYTES: u32 = 64 * 1024;
 const VIRGL_RENDERER_FENCE_FLAGS_ORDERED: u32 = 0;
-const FENCE_TIMEOUT: Duration = Duration::from_secs(5);
 const NATIVE_HANDLE_METAL_TEXTURE: i32 = 2;
 
 pub(crate) fn trace_context_fence(
@@ -482,7 +481,13 @@ enum RendererFenceTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RendererFence {
     target: RendererFenceTarget,
-    deadline: Instant,
+    submitted_at: Instant,
+}
+
+impl RendererFence {
+    pub(crate) fn waiting_for(self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.submitted_at)
+    }
 }
 
 #[cfg(test)]
@@ -494,7 +499,7 @@ impl RendererFence {
                 ring_index,
                 fence_id,
             },
-            deadline: Instant::now() + FENCE_TIMEOUT,
+            submitted_at: Instant::now(),
         }
     }
 }
@@ -503,7 +508,6 @@ impl RendererFence {
 pub(crate) enum RendererFenceStatus {
     Pending,
     Complete,
-    TimedOut,
 }
 
 #[derive(Default)]
@@ -861,7 +865,10 @@ impl VirglRenderer {
         // SAFETY: The public renderer API accepts any context ID and ignores
         // destruction of renderer-owned state after the call returns.
         unsafe { virgl_renderer_context_destroy(context_id) };
-        if let Err(error) = clear_context_fences(&self.callback_state.context_fences, context_id) {
+        // Context destruction joins the proxy's callback thread. No callback
+        // from this lifetime may arrive after we allow its ID to be reused.
+        if let Err(error) = discard_context_fences(&self.callback_state.context_fences, context_id)
+        {
             eprintln!("could not clear renderer fence state for context {context_id}: {error:#}");
         }
     }
@@ -1273,7 +1280,7 @@ impl VirglRenderer {
 
         Ok(RendererFence {
             target,
-            deadline: Instant::now() + FENCE_TIMEOUT,
+            submitted_at: Instant::now(),
         })
     }
 
@@ -1303,24 +1310,10 @@ impl VirglRenderer {
         if self.fence_completed(fence)? {
             return Ok(RendererFenceStatus::Complete);
         }
-        if Instant::now() < fence.deadline {
-            return Ok(RendererFenceStatus::Pending);
-        }
-
-        if let RendererFenceTarget::Context {
-            context_id,
-            ring_index,
-            fence_id,
-        } = fence.target
-        {
-            unregister_context_fence(
-                &self.callback_state.context_fences,
-                context_id,
-                ring_index,
-                fence_id,
-            )?;
-        }
-        Ok(RendererFenceStatus::TimedOut)
+        // Vulkan work (notably cold pipeline compilation) has no five-second
+        // completion guarantee. Only completion/cancellation or worker loss
+        // can retire this request. Elapsed time is diagnostic, never an error.
+        Ok(RendererFenceStatus::Pending)
     }
 
     pub(crate) fn reset(&self) {
@@ -1582,6 +1575,19 @@ fn clear_context_fences(fences: &Mutex<ContextFenceState>, context_id: u32) -> R
     {
         bail!("renderer context {context_id} still has pending fences");
     }
+    discard_context_fences_locked(&mut fences, context_id);
+    Ok(())
+}
+
+fn discard_context_fences(fences: &Mutex<ContextFenceState>, context_id: u32) -> Result<()> {
+    let mut fences = fences
+        .lock()
+        .map_err(|_| anyhow::anyhow!("renderer context-fence state is poisoned"))?;
+    discard_context_fences_locked(&mut fences, context_id);
+    Ok(())
+}
+
+fn discard_context_fences_locked(fences: &mut ContextFenceState, context_id: u32) {
     fences
         .pending
         .retain(|&(context, _), _| context != context_id);
@@ -1591,7 +1597,6 @@ fn clear_context_fences(fences: &Mutex<ContextFenceState>, context_id: u32) -> R
     fences
         .cancelled
         .retain(|&(context, _, _)| context != context_id);
-    Ok(())
 }
 
 fn remove_legacy_fence(fences: &Mutex<Vec<u32>>, expected: u32) -> Result<bool> {
@@ -1644,6 +1649,37 @@ pub(super) fn host_smoke() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn destroyed_context_can_reuse_ids_after_unsignalled_fences() {
+        let fences = Mutex::new(ContextFenceState::default());
+        register_context_fence(&fences, 21, 0, 1).unwrap();
+        register_context_fence(&fences, 21, 3, 2).unwrap();
+        register_context_fence(&fences, 22, 0, 1).unwrap();
+        assert!(clear_context_fences(&fences, 21).is_err());
+        discard_context_fences(&fences, 21).unwrap();
+        clear_context_fences(&fences, 21).unwrap();
+        retire_context_fences(&mut fences.lock().unwrap(), 21, 0, 1);
+        assert!(!take_context_fence_completion(&fences, (21, 0, 1)).unwrap());
+        register_context_fence(&fences, 21, 0, 1).unwrap();
+        assert!(!take_context_fence_completion(&fences, (21, 0, 1)).unwrap());
+        assert!(clear_context_fences(&fences, 22).is_err());
+    }
+
+    #[test]
+    fn long_compile_keeps_fence_registered_until_real_completion() {
+        let fences = Mutex::new(ContextFenceState::default());
+        let fence = RendererFence::test_context(21, 0, 98);
+        register_context_fence(&fences, 21, 0, 98).unwrap();
+        assert!(
+            fence.waiting_for(Instant::now() + Duration::from_secs(1800))
+                >= Duration::from_secs(1800)
+        );
+        assert!(!take_context_fence_completion(&fences, (21, 0, 98)).unwrap());
+        assert!(clear_context_fences(&fences, 21).is_err());
+        retire_context_fences(&mut fences.lock().unwrap(), 21, 0, 98);
+        assert!(take_context_fence_completion(&fences, (21, 0, 98)).unwrap());
+    }
 
     #[test]
     fn cancelled_gpu_release_is_an_error_even_if_success_is_also_reported() {
