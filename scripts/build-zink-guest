@@ -2,7 +2,7 @@
 # Build the isolated native guest Zink/OpenGL qualification runtime.
 set -eu
 
-project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd -P)
 mesa_source="$project_dir/build/upstream/mesa-venus-guest-26.2.3"
 mesa_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
 vertex_patch="$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch"

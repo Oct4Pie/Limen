@@ -1,7 +1,7 @@
 #!/bin/sh
 # Export the pinned experimental compositor without rebuilding a runtime package.
 set -eu
-project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd -P)
 renderers=${LIMEN_LABWC_RENDERERS:-gles2,vulkan}
 case "$renderers" in
     gles2|vulkan|gles2,vulkan) ;;
