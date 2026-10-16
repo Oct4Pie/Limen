@@ -17,6 +17,7 @@ pub mod runtime_migration;
 pub mod runtime_store;
 mod session_log;
 pub mod settings_model;
+mod settings_resources;
 pub mod setup_control;
 mod shader_activity;
 #[cfg(unix)]

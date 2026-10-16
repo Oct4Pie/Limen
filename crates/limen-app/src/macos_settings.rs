@@ -154,7 +154,9 @@ struct PreferencePickers {
     fullscreen: Retained<NSPopUpButton>,
     resize_policy: Retained<NSPopUpButton>,
     refresh_target: Retained<NSPopUpButton>,
-    vm_resources: Retained<NSPopUpButton>,
+    cpu_cores: Retained<NSPopUpButton>,
+    memory: Retained<NSPopUpButton>,
+    resource_notice: Retained<NSTextField>,
     disk_size: Retained<NSPopUpButton>,
     update_backup: Retained<NSPopUpButton>,
     storage_summary: Retained<NSTextField>,
@@ -666,14 +668,6 @@ define_class!(
             });
         }
 
-        #[unsafe(method(cycleVmResources:))]
-        fn cycle_vm_resources(&self, _sender: &AnyObject) {
-            self.change(|model| {
-                model.cycle_vm_resources();
-                Ok(())
-            });
-        }
-
         #[unsafe(method(toggleNetworking:))]
         fn toggle_networking(&self, _sender: &AnyObject) {
             self.change(|model| {
@@ -760,9 +754,14 @@ define_class!(
             );
         }
 
-        #[unsafe(method(selectVmResources:))]
-        fn select_vm_resources(&self, _sender: &AnyObject) {
-            self.change_selected(|views| &views.preferences.vm_resources, SettingsModel::select_vm_resources);
+        #[unsafe(method(selectCpuCores:))]
+        fn select_cpu_cores(&self, _sender: &AnyObject) {
+            self.change_selected(|views| &views.preferences.cpu_cores, SettingsModel::select_cpu_cores);
+        }
+
+        #[unsafe(method(selectMemory:))]
+        fn select_memory(&self, _sender: &AnyObject) {
+            self.change_selected(|views| &views.preferences.memory, SettingsModel::select_memory);
         }
 
         #[unsafe(method(selectDiskSize:))]
@@ -2507,22 +2506,34 @@ impl AppDelegate {
             NSSize::new(640.0, content.bounds().size.height - 44.0),
         );
 
-        let general = SettingsForm::new(mtm, frame, 668.0, "General", "Hardware and sharing");
-        let group = general.group(8);
-        let vm_resources = self.bind_settings_choice(
+        let general = SettingsForm::new(mtm, frame, 928.0, "General", "Hardware and sharing");
+        let group = general.group(2);
+        let cpu_cores = self.bind_settings_choice(
             &general.choice(
                 &group,
                 0,
-                "Performance",
-                "Reserved while Limen runs",
-                &SettingsModel::vm_resource_labels(),
+                "CPU cores",
+                "Applies at next VM start",
+                &[] as &[&str],
             ),
-            sel!(selectVmResources:),
+            sel!(selectCpuCores:),
         );
-        let networking = self.bind_settings_choice(
+        let memory = self.bind_settings_choice(
             &general.choice(
                 &group,
                 1,
+                "Memory (MiB)",
+                "Independent of CPU cores · next VM start",
+                &[] as &[&str],
+            ),
+            sel!(selectMemory:),
+        );
+        let resource_notice = general.note("", 140.0);
+        let group = general.group(7);
+        let networking = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                0,
                 "Internet access",
                 "For games and browsing",
                 &SettingsModel::enabled_labels(),
@@ -2532,7 +2543,7 @@ impl AppDelegate {
         let audio = self.bind_settings_choice(
             &general.choice(
                 &group,
-                2,
+                1,
                 "Sound",
                 "Audio output",
                 &SettingsModel::enabled_labels(),
@@ -2542,7 +2553,7 @@ impl AppDelegate {
         let input = self.bind_settings_choice(
             &general.choice(
                 &group,
-                3,
+                2,
                 "Keyboard and mouse",
                 "Input Off is unavailable: the desktop requires virtual input devices",
                 &SettingsModel::enabled_labels(),
@@ -2556,7 +2567,7 @@ impl AppDelegate {
         let clipboard = self.bind_settings_choice(
             &general.choice(
                 &group,
-                4,
+                3,
                 "Text clipboard",
                 "Copied text only · New copies sync immediately",
                 &SettingsModel::clipboard_labels(),
@@ -2566,7 +2577,7 @@ impl AppDelegate {
         let disk_size = self.bind_settings_choice(
             &general.choice(
                 &group,
-                5,
+                4,
                 "Linux disk size",
                 "Maximum grows at next start · no reservation · 1 GiB Mac free required · deleted space returns via TRIM",
                 &SettingsModel::disk_size_labels(),
@@ -2576,7 +2587,7 @@ impl AppDelegate {
         let update_backup = self.bind_settings_choice(
             &general.choice(
                 &group,
-                6,
+                5,
                 "Keep a backup before updates",
                 "Off by default · Deleted after a clean boot and shutdown",
                 &["Off", "On"],
@@ -2588,7 +2599,7 @@ impl AppDelegate {
         ));
         let storage_buttons = general.buttons(
             &group,
-            7,
+            6,
             "Storage",
             "Backups and old environments",
             &["Delete Backup", "Delete Old Disks…"],
@@ -2902,7 +2913,9 @@ impl AppDelegate {
             fullscreen,
             resize_policy,
             refresh_target,
-            vm_resources,
+            cpu_cores,
+            memory,
+            resource_notice,
             disk_size,
             update_backup,
             storage_summary,
@@ -2931,6 +2944,7 @@ impl AppDelegate {
             message,
         });
         if let Some(model) = self.ivars().model.borrow().as_ref() {
+            Self::refresh_resource_pickers(model, &views.preferences);
             Self::apply_prerelease_picker_policy(model, &views.preferences);
         }
         self.show_settings_pane(0);
@@ -3070,6 +3084,39 @@ impl AppDelegate {
         row.picker.clone()
     }
 
+    fn refresh_resource_pickers(model: &SettingsModel, views: &PreferencePickers) {
+        for (picker, labels, selected) in [
+            (
+                &views.cpu_cores,
+                model.cpu_labels(),
+                model.selected_cpu_index(),
+            ),
+            (
+                &views.memory,
+                model.memory_labels(),
+                model.selected_memory_index(),
+            ),
+        ] {
+            let current: Vec<_> = (0..picker.numberOfItems())
+                .filter_map(|index| {
+                    picker
+                        .itemAtIndex(index)
+                        .map(|item| item.title().to_string())
+                })
+                .collect();
+            if current != labels {
+                picker.removeAllItems();
+                for label in labels {
+                    picker.addItemWithTitle(&NSString::from_str(&label));
+                }
+            }
+            Self::select_picker(picker, selected);
+        }
+        views
+            .resource_notice
+            .setStringValue(&NSString::from_str(&model.resource_notice()));
+    }
+
     fn apply_prerelease_picker_policy(model: &SettingsModel, views: &PreferencePickers) {
         if let Some(reason) = model.sharing_unavailable_reason() {
             for button in [&views.add_shared_folder, &views.remove_shared_folder] {
@@ -3091,7 +3138,8 @@ impl AppDelegate {
             ("fullscreen", &views.fullscreen),
             ("resize", &views.resize_policy),
             ("refresh", &views.refresh_target),
-            ("resources", &views.vm_resources),
+            ("cpu_cores", &views.cpu_cores),
+            ("memory_mib", &views.memory),
             ("disk", &views.disk_size),
             ("network", &views.networking),
             ("audio", &views.audio),
@@ -3498,6 +3546,20 @@ impl AppDelegate {
             .and_then(|model| model.change_and_save(change));
         match result {
             Ok(()) => {
+                let resource_error = self
+                    .ivars()
+                    .model
+                    .borrow()
+                    .as_ref()
+                    .and_then(|model| model.validate_vm_resources().err());
+                if let Some(error) = resource_error {
+                    let message = format!("Not saved yet: {error}");
+                    self.refresh(&message);
+                    if let Some(views) = self.ivars().settings_views.get() {
+                        views.message.setStringValue(&NSString::from_str(&message));
+                    }
+                    return;
+                }
                 let live_message = self.apply_live_refresh();
                 let routes_message = self.publish_graphics_routes();
                 let message = live_message.as_deref().or(routes_message);
@@ -3671,10 +3733,7 @@ impl AppDelegate {
                         &views.preferences.refresh_target,
                         model.selected_refresh_target_index(),
                     );
-                    Self::select_picker(
-                        &views.preferences.vm_resources,
-                        model.selected_vm_resource_index(),
-                    );
+                    Self::refresh_resource_pickers(model, &views.preferences);
                     Self::select_picker(
                         &views.preferences.disk_size,
                         model.selected_disk_size_index(),
@@ -4301,6 +4360,87 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         settings.preferences.update_backup.indexOfSelectedItem() == 0,
         "backup must default off on a fresh Settings root"
     );
+    let pickers = &settings.preferences;
+    anyhow::ensure!(
+        pickers
+            .cpu_cores
+            .titleOfSelectedItem()
+            .is_some_and(|title| title.to_string() == "4")
+            && pickers
+                .memory
+                .titleOfSelectedItem()
+                .is_some_and(|title| title.to_string() == "8192"),
+        "independent resource pickers lost their defaults"
+    );
+    anyhow::ensure!(
+        pickers.cpu_cores.action() == Some(sel!(selectCpuCores:))
+            && pickers.memory.action() == Some(sel!(selectMemory:)),
+        "CPU and memory must have separate actions"
+    );
+    let cpu_frame = pickers.cpu_cores.frame();
+    let memory_frame = pickers.memory.frame();
+    // These frames share the same group coordinates; compare in that space.
+    let cpu_parent = unsafe { pickers.cpu_cores.superview() }.context("CPU picker detached")?;
+    let memory_parent = unsafe { pickers.memory.superview() }.context("memory picker detached")?;
+    anyhow::ensure!(
+        std::ptr::eq(&raw const *cpu_parent, &raw const *memory_parent)
+            && memory_frame.origin.y + memory_frame.size.height <= cpu_frame.origin.y
+            && memory_frame.origin.y >= 0.0
+            && cpu_frame.origin.y + cpu_frame.size.height <= cpu_parent.bounds().size.height
+            && cpu_frame.origin.x + cpu_frame.size.width <= cpu_parent.bounds().size.width,
+        "resource rows overlap or escape their group"
+    );
+    anyhow::ensure!(
+        pickers
+            .resource_notice
+            .stringValue()
+            .to_string()
+            .contains("next VM start"),
+        "resource restart notice absent"
+    );
+    // Exercise warning rendering with production controls, using only the
+    // isolated temp root. No action/event dispatch or visible window is needed.
+    let source = toml::to_string(&limen_core::AppPreferences::default())?
+        .replace("cpus = 4", "cpus = -1")
+        .replace("memory_mib = 8192", "memory_mib = 0");
+    std::fs::write(root.path().join("preferences.toml"), source)?;
+    let mut invalid = SettingsModel::open(
+        root.path().to_owned(),
+        &delegate.ivars().resources.graphics_catalogue(),
+    )?;
+    AppDelegate::refresh_resource_pickers(&invalid, pickers);
+    anyhow::ensure!(
+        pickers
+            .cpu_cores
+            .titleOfSelectedItem()
+            .is_some_and(|title| title.to_string().contains("Saved: -1"))
+            && pickers
+                .memory
+                .titleOfSelectedItem()
+                .is_some_and(|title| title.to_string().contains("Saved: 0"))
+            && pickers
+                .resource_notice
+                .stringValue()
+                .to_string()
+                .contains("not saved"),
+        "invalid resource warnings are hidden"
+    );
+    invalid.change_and_save(|model| model.select_cpu_cores(3))?;
+    invalid.change_and_save(|model| model.select_memory(7))?;
+    AppDelegate::refresh_resource_pickers(&invalid, pickers);
+    anyhow::ensure!(
+        pickers.cpu_cores.numberOfItems() == isize::try_from(invalid.cpu_labels().len())?
+            && pickers
+                .memory
+                .titleOfSelectedItem()
+                .is_some_and(|title| title.to_string() == "8192")
+            && !pickers
+                .resource_notice
+                .stringValue()
+                .to_string()
+                .contains("not saved"),
+        "resource correction didn't remove stale warnings"
+    );
     anyhow::ensure!(
         settings
             .preferences
@@ -4311,7 +4451,7 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         "Settings doesn't show Mac free space"
     );
     println!(
-        "Home embeds its presentation layer; Settings and Library reuse one window each; Library menu is reachable; no windows ordered and no VM/disk created"
+        "Home embeds its presentation layer; Settings and Library reuse one window each; independent CPU/memory defaults, actions, layout, invalid warnings and correction pass; Library menu is reachable; no windows ordered and no VM/disk created"
     );
     Ok(())
 }

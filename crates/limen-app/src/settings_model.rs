@@ -1,6 +1,7 @@
 //! Native Settings state backed solely by `limen-core` preferences.
 
 use crate::bundle_resources::BundleResources;
+use crate::settings_resources::{HostResources, choices};
 use anyhow::{Context, Result, bail};
 use limen_core::{
     AppPreferences, ClipboardSharing, FexCachePolicy, GraphicsCatalogue, GraphicsOption,
@@ -12,8 +13,6 @@ const DISPLAY_PRESETS: &[(u16, u16)] = &[(1280, 720), (1920, 1080), (2560, 1440)
 const REFRESH_PRESETS: &[u16] = &[30, 60, 120];
 /// Linux disk sizes in GiB. The disk only grows; 32 is the size it's built at.
 pub(crate) const DISK_SIZE_PRESETS: [u32; 6] = [32, 64, 128, 256, 512, 1024];
-
-const VM_RESOURCE_PRESETS: &[(u8, u32)] = &[(2, 4096), (4, 8192), (8, 16_384)];
 
 /// A catalogue option in the form the native Settings view needs to render it.
 ///
@@ -38,6 +37,10 @@ pub struct SettingsModel {
     preferences: AppPreferences,
     capabilities: Option<limen_core::RuntimeCapabilities>,
     prerelease: Option<serde_json::Value>,
+    host: HostResources,
+    // Invalid resource fields are displayed verbatim. Valid placeholders used
+    // by the graphics resolver cannot be saved/launched until corrected.
+    invalid_resources: [Option<String>; 2],
 }
 
 impl SettingsModel {
@@ -246,7 +249,7 @@ impl SettingsModel {
             "desktop": Self::desktop_labels(), "api_rows": api_rows, "options": options,
             "resolution": Self::resolution_labels(), "retina": Self::retina_scale_labels(),
             "fullscreen": Self::fullscreen_labels(), "resize": Self::resize_policy_labels(),
-            "refresh_target": Self::refresh_target_labels(), "vm_resources": Self::vm_resource_labels(), "disk_size": Self::disk_size_labels(),
+            "refresh_target": Self::refresh_target_labels(), "cpu_cores": self.cpu_labels(), "memory_mib": self.memory_labels(), "resource_notice": self.resource_notice(), "disk_size": Self::disk_size_labels(),
             "network_audio_input": Self::enabled_labels(), "clipboard": Self::clipboard_labels(),
             "fex_cache": Self::fex_cache_policy_labels(), "game_logs": Self::game_log_labels(),
             "sharing": {"access": Self::shared_folder_access_labels(), "maximum_folders": 8},
@@ -404,6 +407,18 @@ impl SettingsModel {
     /// Returns an error for unreadable/invalid catalogue or preferences data,
     /// or for a relative application-support root.
     pub fn open(application_support: PathBuf, catalogue_path: &Path) -> Result<Self> {
+        Self::open_with_host(
+            application_support,
+            catalogue_path,
+            HostResources::detect()?,
+        )
+    }
+
+    fn open_with_host(
+        application_support: PathBuf,
+        catalogue_path: &Path,
+        host: HostResources,
+    ) -> Result<Self> {
         let store = PreferencesStore::new(application_support)?;
         let catalogue_source = std::fs::read_to_string(catalogue_path).with_context(|| {
             format!(
@@ -420,7 +435,7 @@ impl SettingsModel {
         } else {
             None
         };
-        let mut preferences = store.load_app()?;
+        let (mut preferences, invalid_resources) = load_resource_preferences(&store)?;
         if !store.app_preferences_path().exists() && prerelease.is_some() {
             preferences.graphics.desktop = limen_core::DesktopProfile::ZinkVenusKosmickrisp;
             preferences.graphics.api_stacks.insert(
@@ -440,6 +455,8 @@ impl SettingsModel {
             preferences,
             capabilities: None,
             prerelease,
+            host,
+            invalid_resources,
         })
     }
 
@@ -472,8 +489,12 @@ impl SettingsModel {
         let vm = &self.preferences.vm;
         format!(
             "{} vCPU · {} MiB RAM · network {} · audio {} · input {} · clipboard {} · shared folders {} · FEX cache {}",
-            vm.cpus,
-            vm.memory_mib,
+            self.invalid_resources[0]
+                .clone()
+                .unwrap_or_else(|| vm.cpus.to_string()),
+            self.invalid_resources[1]
+                .clone()
+                .unwrap_or_else(|| vm.memory_mib.to_string()),
             if vm.networking { "on" } else { "off" },
             if vm.audio { "on" } else { "off" },
             if vm.input { "on" } else { "off" },
@@ -612,11 +633,74 @@ impl SettingsModel {
     }
 
     #[must_use]
-    pub fn vm_resource_labels() -> Vec<String> {
-        VM_RESOURCE_PRESETS
-            .iter()
-            .map(|(cpus, memory_mib)| format!("{cpus} CPU cores · {} GB memory", memory_mib / 1024))
-            .collect()
+    pub fn cpu_labels(&self) -> Vec<String> {
+        self.cpu_choices().0
+    }
+
+    #[must_use]
+    pub fn memory_labels(&self) -> Vec<String> {
+        self.memory_choices().0
+    }
+
+    fn cpu_choices(&self) -> (Vec<String>, Vec<u32>, usize) {
+        let saved = u32::from(self.preferences.vm.cpus);
+        let raw = self.invalid_resources[0]
+            .clone()
+            .or_else(|| (!(1..=self.host.max_cpus()).contains(&saved)).then(|| saved.to_string()));
+        choices((1..=self.host.max_cpus()).collect(), saved, raw.as_deref())
+    }
+
+    fn memory_choices(&self) -> (Vec<String>, Vec<u32>, usize) {
+        let saved = self.preferences.vm.memory_mib;
+        let maximum = self.host.max_memory_mib();
+        let raw = self.invalid_resources[1]
+            .clone()
+            .or_else(|| (!(1024..=maximum).contains(&saved)).then(|| saved.to_string()));
+        let mut values: Vec<_> = (1024..=maximum).step_by(1024).collect();
+        if maximum >= 1024 && !values.contains(&maximum) {
+            values.push(maximum);
+        }
+        choices(values, saved, raw.as_deref())
+    }
+
+    /// Also used before the next VM start: invalid saved values never launch.
+    /// # Errors
+    /// Requires explicit correction of every invalid resource field.
+    pub fn validate_vm_resources(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.invalid_resources.iter().all(Option::is_none)
+                && (1..=self.host.max_cpus()).contains(&u32::from(self.preferences.vm.cpus))
+                && (1024..=self.host.max_memory_mib()).contains(&self.preferences.vm.memory_mib),
+            "Choose valid CPU cores and memory in Settings. Values: {} cores / {} MiB; this Mac allows 1–{} cores / 1024–{} MiB. Changes are not saved until both are valid.",
+            self.invalid_resources[0].clone().unwrap_or_else(|| self
+                .preferences
+                .vm
+                .cpus
+                .to_string()),
+            self.invalid_resources[1].clone().unwrap_or_else(|| self
+                .preferences
+                .vm
+                .memory_mib
+                .to_string()),
+            self.host.max_cpus(),
+            self.host.max_memory_mib()
+        );
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn resource_notice(&self) -> String {
+        let rule = format!(
+            "This Mac: {} cores, {} MiB RAM. Keep 2 cores (at least 1 for the VM) and max(4096 MiB, 25% RAM) for macOS. VM limit: {} cores / {} MiB. CPU and memory changes apply at the next VM start.",
+            self.host.cores,
+            self.host.memory_mib,
+            self.host.max_cpus(),
+            self.host.max_memory_mib()
+        );
+        match self.validate_vm_resources() {
+            Ok(()) => rule,
+            Err(error) => format!("{error}\n{rule}"),
+        }
     }
 
     #[must_use]
@@ -695,13 +779,13 @@ impl SettingsModel {
     }
 
     #[must_use]
-    pub fn selected_vm_resource_index(&self) -> usize {
-        VM_RESOURCE_PRESETS
-            .iter()
-            .position(|candidate| {
-                *candidate == (self.preferences.vm.cpus, self.preferences.vm.memory_mib)
-            })
-            .unwrap_or(1)
+    pub fn selected_cpu_index(&self) -> usize {
+        self.cpu_choices().2
+    }
+
+    #[must_use]
+    pub fn selected_memory_index(&self) -> usize {
+        self.memory_choices().2
     }
 
     #[must_use]
@@ -851,11 +935,27 @@ impl SettingsModel {
     /// # Errors
     ///
     /// Returns an error for an unavailable picker index.
-    pub fn select_vm_resources(&mut self, index: usize) -> Result<()> {
-        let (cpus, memory_mib) = *VM_RESOURCE_PRESETS
+    pub fn select_cpu_cores(&mut self, index: usize) -> Result<()> {
+        let cpus = *self
+            .cpu_choices()
+            .1
             .get(index)
-            .context("selected VM resource preset is no longer available")?;
-        (self.preferences.vm.cpus, self.preferences.vm.memory_mib) = (cpus, memory_mib);
+            .context("Choose a valid CPU core count")?;
+        self.preferences.vm.cpus = u8::try_from(cpus)?;
+        self.invalid_resources[0] = None;
+        Ok(())
+    }
+
+    /// Select memory without changing CPU cores.
+    /// # Errors
+    /// Rejects invalid and stale picker entries.
+    pub fn select_memory(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.memory_mib = *self
+            .memory_choices()
+            .1
+            .get(index)
+            .context("Choose a valid memory size")?;
+        self.invalid_resources[1] = None;
         Ok(())
     }
 
@@ -1271,15 +1371,6 @@ impl SettingsModel {
         );
     }
 
-    pub fn cycle_vm_resources(&mut self) {
-        let vm = &mut self.preferences.vm;
-        (vm.cpus, vm.memory_mib) = match (vm.cpus, vm.memory_mib) {
-            (2, 4096) => (4, 8192),
-            (4, 8192) => (8, 16_384),
-            _ => (2, 4096),
-        };
-    }
-
     pub fn toggle_networking(&mut self) {
         self.preferences.vm.networking = !self.preferences.vm.networking;
     }
@@ -1292,16 +1383,27 @@ impl SettingsModel {
         self.preferences.vm.input = !self.preferences.vm.input;
     }
 
-    /// Apply a Settings action and persist it as one transaction.
+    /// Apply a Settings action and persist it as one transaction. While resource
+    /// corrections are incomplete, keep edits in memory and leave the file
+    /// untouched; callers must display `validate_vm_resources`' pending notice.
     ///
     /// # Errors
     /// Returns the action or save error. A rejected choice must not remain in
     /// the live model that Home will use for its next launch.
     pub fn change_and_save(&mut self, change: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         let previous = self.preferences.clone();
-        let result = change(self).and_then(|()| self.save());
+        let previous_invalid = self.invalid_resources.clone();
+        let result = change(self).and_then(|()| {
+            // Let both invalid fields be corrected one at a time. Keep the
+            // original file intact until all resource choices are valid.
+            if self.validate_vm_resources().is_err() {
+                return Ok(());
+            }
+            self.save()
+        });
         if result.is_err() {
             self.preferences = previous;
+            self.invalid_resources = previous_invalid;
         }
         result
     }
@@ -1313,6 +1415,7 @@ impl SettingsModel {
     /// Returns an error for invalid settings, catalogue mismatch, or a failed
     /// atomic preference write.
     pub fn save(&self) -> Result<()> {
+        self.validate_vm_resources()?;
         self.validate_prerelease_choices()?;
         self.preferences.validate()?;
         resolve_graphics_preferences(&self.catalogue, &self.preferences, None)?;
@@ -1406,7 +1509,7 @@ impl SettingsModel {
         self.prerelease.as_ref()?["sharing_disabled_reason"].as_str()
     }
 
-    fn selected_picker_indices(&self) -> [(&str, usize); 14] {
+    fn selected_picker_indices(&self) -> [(&str, usize); 15] {
         [
             ("desktop", self.selected_desktop_index()),
             ("resolution", self.selected_resolution_index()),
@@ -1414,7 +1517,8 @@ impl SettingsModel {
             ("fullscreen", self.selected_fullscreen_index()),
             ("resize", self.selected_resize_policy_index()),
             ("refresh", self.selected_refresh_target_index()),
-            ("resources", self.selected_vm_resource_index()),
+            ("cpu_cores", self.selected_cpu_index()),
+            ("memory_mib", self.selected_memory_index()),
             ("disk", self.selected_disk_size_index()),
             ("network", self.selected_networking_index()),
             ("audio", self.selected_audio_index()),
@@ -1424,6 +1528,39 @@ impl SettingsModel {
             ("game_logs", self.selected_game_logs_index()),
         ]
     }
+}
+
+/// Recover only invalid CPU/memory fields. All other schema validation stays
+/// strict; the original file remains untouched until the player fixes both.
+fn load_resource_preferences(
+    store: &PreferencesStore,
+) -> Result<(AppPreferences, [Option<String>; 2])> {
+    let path = store.app_preferences_path();
+    if !path.exists() {
+        return Ok((store.load_app()?, [None, None]));
+    }
+    let source = std::fs::read_to_string(path)?;
+    let mut document: toml::Value = toml::from_str(&source)?;
+    let mut invalid = [None, None];
+    if let Some(vm) = document.get_mut("vm").and_then(toml::Value::as_table_mut) {
+        for (index, name, min, max, default) in [
+            (0, "cpus", 1, 64, 4),
+            (1, "memory_mib", 1024, i64::from(u32::MAX), 8192),
+        ] {
+            if let Some(value) = vm.get(name)
+                && !value
+                    .as_integer()
+                    .is_some_and(|number| (min..=max).contains(&number))
+            {
+                invalid[index] = Some(value.to_string());
+                vm.insert(name.into(), toml::Value::Integer(default));
+            }
+        }
+    }
+    Ok((
+        AppPreferences::from_toml(&toml::to_string(&document)?)?,
+        invalid,
+    ))
 }
 
 fn api_key(api: limen_core::GraphicsApiFamily) -> &'static str {
@@ -1546,6 +1683,170 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    const TEST_HOST: HostResources = HostResources {
+        cores: 16,
+        memory_mib: 65_536,
+    };
+
+    fn resource_model(root: &Path) -> SettingsModel {
+        SettingsModel::open_with_host(
+            root.to_owned(),
+            &default_catalogue_path().unwrap(),
+            TEST_HOST,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn resource_defaults_and_all_legacy_presets_load_exactly() {
+        let root = tempdir().unwrap();
+        let model = resource_model(root.path());
+        assert_eq!(
+            (model.preferences.vm.cpus, model.preferences.vm.memory_mib),
+            (4, 8192)
+        );
+        assert!(!root.path().join("preferences.toml").exists());
+        for (cpus, memory_mib) in [(2, 4096), (4, 8192), (8, 16_384)] {
+            let mut preferences = AppPreferences::default();
+            preferences.vm.cpus = cpus;
+            preferences.vm.memory_mib = memory_mib;
+            let source = toml::to_string(&preferences).unwrap();
+            std::fs::write(root.path().join("preferences.toml"), &source).unwrap();
+            let model = resource_model(root.path());
+            assert_eq!(model.preferences(), &preferences);
+            assert_eq!(
+                model.cpu_labels()[model.selected_cpu_index()],
+                cpus.to_string()
+            );
+            assert_eq!(
+                model.memory_labels()[model.selected_memory_index()],
+                memory_mib.to_string()
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("preferences.toml")).unwrap(),
+                source
+            );
+            model.save().unwrap();
+            assert_eq!(resource_model(root.path()).preferences(), &preferences);
+        }
+    }
+
+    #[test]
+    fn resource_choices_are_independent_and_round_trip() {
+        let root = tempdir().unwrap();
+        let mut model = resource_model(root.path());
+        for cpu in [0, 3, 13] {
+            for memory in [0, 7, 15, 47] {
+                let old_memory = model.preferences.vm.memory_mib;
+                model
+                    .change_and_save(|model| model.select_cpu_cores(cpu))
+                    .unwrap();
+                assert_eq!(model.preferences.vm.memory_mib, old_memory);
+                let old_cpu = model.preferences.vm.cpus;
+                model
+                    .change_and_save(|model| model.select_memory(memory))
+                    .unwrap();
+                assert_eq!(model.preferences.vm.cpus, old_cpu);
+                assert_eq!(
+                    resource_model(root.path()).preferences(),
+                    model.preferences()
+                );
+            }
+        }
+        assert!(model.select_cpu_cores(14).is_err());
+        assert!(model.select_memory(48).is_err());
+        // Arbitrary valid saved MiB values keep their exact selected value.
+        model.preferences.vm.memory_mib = 9001;
+        model.save().unwrap();
+        let model = resource_model(root.path());
+        assert_eq!(model.memory_labels()[model.selected_memory_index()], "9001");
+        assert_eq!(model.preferences.vm.memory_mib, 9001);
+    }
+
+    #[test]
+    fn resource_invalid_fields_are_visible_and_require_explicit_correction() {
+        for (cpu, memory) in [
+            ("0", "0"),
+            ("65", "512"),
+            ("9999", "-1"),
+            ("'oops'", "1.5"),
+            ("16", "65536"),
+        ] {
+            let root = tempdir().unwrap();
+            let source = toml::to_string(&AppPreferences::default())
+                .unwrap()
+                .replace("cpus = 4", &format!("cpus = {cpu}"))
+                .replace("memory_mib = 8192", &format!("memory_mib = {memory}"));
+            let path = root.path().join("preferences.toml");
+            std::fs::write(&path, &source).unwrap();
+            let mut model = resource_model(root.path());
+            assert!(model.cpu_labels()[model.selected_cpu_index()].contains("Saved:"));
+            assert!(model.memory_labels()[model.selected_memory_index()].contains("Saved:"));
+            assert!(model.resource_notice().contains("Changes are not saved"));
+            assert!(model.vm_summary().contains(cpu.trim_matches('\'')));
+            assert!(model.save().is_err());
+            assert!(model.select_cpu_cores(model.selected_cpu_index()).is_err());
+            model
+                .change_and_save(|model| model.select_cpu_cores(3))
+                .unwrap();
+            assert!(model.save().is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+            model
+                .change_and_save(|model| model.select_memory(7))
+                .unwrap();
+            assert!(model.validate_vm_resources().is_ok());
+            let restored = resource_model(root.path());
+            assert_eq!(
+                (
+                    restored.preferences.vm.cpus,
+                    restored.preferences.vm.memory_mib
+                ),
+                (4, 8192)
+            );
+            assert!(!restored.resource_notice().contains("not saved"));
+        }
+    }
+
+    #[test]
+    fn resource_correction_save_failure_restores_warning() {
+        let root = tempdir().unwrap();
+        let source = toml::to_string(&AppPreferences::default())
+            .unwrap()
+            .replace("cpus = 4", "cpus = -1");
+        std::fs::write(root.path().join("preferences.toml"), source).unwrap();
+        let mut model = resource_model(root.path());
+        // Force a reliable atomic-write failure, even when tests run as root.
+        std::fs::remove_file(root.path().join("preferences.toml")).unwrap();
+        std::fs::create_dir(root.path().join("preferences.toml")).unwrap();
+        assert!(
+            model
+                .change_and_save(|model| model.select_cpu_cores(3))
+                .is_err()
+        );
+        assert!(model.cpu_labels()[model.selected_cpu_index()].contains("Saved: -1"));
+    }
+
+    #[test]
+    fn resource_defaults_are_not_clamped_on_a_small_host() {
+        let root = tempdir().unwrap();
+        let model = SettingsModel::open_with_host(
+            root.path().to_owned(),
+            &default_catalogue_path().unwrap(),
+            HostResources {
+                cores: 4,
+                memory_mib: 8192,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (model.preferences.vm.cpus, model.preferences.vm.memory_mib),
+            (4, 8192)
+        );
+        assert!(model.cpu_labels()[model.selected_cpu_index()].contains("Saved: 4"));
+        assert!(model.memory_labels()[model.selected_memory_index()].contains("Saved: 8192"));
+        assert!(model.save().is_err());
+    }
+
     fn model() -> (SettingsModel, PathBuf) {
         let directory = tempdir().unwrap();
         let root = directory.keep();
@@ -1571,6 +1872,16 @@ mod tests {
         model.preferences.display.retina_scale = limen_core::RetinaScale::Retina;
         model.save().unwrap();
         let before = model.preferences.clone();
+        assert!(
+            model
+                .change_and_save(|model| model.select_cpu_cores(1))
+                .is_err()
+        );
+        assert!(
+            model
+                .change_and_save(|model| model.select_memory(3))
+                .is_err()
+        );
         assert!(
             model
                 .change_and_save(|model| model.switch_desktop_profile(2))
@@ -1789,10 +2100,8 @@ mod tests {
                 SettingsModel::refresh_target_labels().len(),
                 SettingsModel::select_refresh_target,
             ),
-            (
-                SettingsModel::vm_resource_labels().len(),
-                SettingsModel::select_vm_resources,
-            ),
+            (3, SettingsModel::select_cpu_cores),
+            (1, SettingsModel::select_memory),
             (
                 SettingsModel::enabled_labels().len(),
                 SettingsModel::select_networking,
@@ -1830,7 +2139,7 @@ mod tests {
             for combination in 0..count {
                 let mut remaining = combination;
                 for (field, (size, select)) in fields.iter().enumerate() {
-                    if field == 8 && remaining % size == 0 {
+                    if field == 9 && remaining % size == 0 {
                         // Rejected UI value still gets schema round-trip coverage.
                         assert!(select(&mut model, 0).is_err());
                         model.preferences.vm.input = false;
@@ -2136,7 +2445,7 @@ mod tests {
         model.cycle_graphics_stack().unwrap();
         model.cycle_drawable_depth().unwrap();
         model.toggle_graphics_diagnostics();
-        model.cycle_vm_resources();
+        model.select_cpu_cores(1).unwrap();
         model.toggle_networking();
         model.toggle_audio();
         model.save().unwrap();
@@ -2215,7 +2524,8 @@ mod tests {
     #[test]
     fn explicit_preference_pickers_save_exact_visible_values() {
         let (mut model, root) = model();
-        model.select_vm_resources(2).unwrap();
+        model.select_cpu_cores(7).unwrap();
+        model.select_memory(15).unwrap();
         model.select_networking(0).unwrap();
         model.select_audio(0).unwrap();
         model.select_input(1).unwrap();
@@ -2231,7 +2541,8 @@ mod tests {
         model.select_graphics_diagnostics(1).unwrap();
         model.save().unwrap();
 
-        assert_eq!(model.selected_vm_resource_index(), 2);
+        assert_eq!(model.selected_cpu_index(), 7);
+        assert_eq!(model.selected_memory_index(), 15);
         assert_eq!(model.selected_resolution_index(), 2);
         assert_eq!(model.selected_retina_scale_index(), 0);
         assert_eq!(model.selected_fullscreen_index(), 1);
