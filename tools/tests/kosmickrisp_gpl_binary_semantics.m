@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static unsigned sourceRequests, binaryRequests;
 
@@ -75,8 +76,11 @@ static void interpolationProbes(id<MTL4Compiler> compiler)
    }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+   bool metal4 = argc == 2 && !strcmp(argv[1], "--metal4");
+   if (argc != 1 && !metal4)
+      return 2;
    @autoreleasepool {
       id<MTLDevice> device = MTLCreateSystemDefaultDevice();
       require(device != nil && [device supportsFamily:MTLGPUFamilyMetal4], @"Metal 4 device", nil);
@@ -120,7 +124,7 @@ int main(void)
           " return body[0](fetch[0](data, i)); }\n"
           "fragment FragmentResult fs(FragmentInput in [[stage_in]], texture2d<float> tex [[texture(0)]],\n"
           " sampler smp [[sampler(0)]],\n"
-          " visible_function_table<float4(float2, texture2d<float>, sampler)> body [[buffer(1)]]) {\n"
+          " visible_function_table<float4(float2, texture2d<float>, sampler)> body [[buffer(3)]]) {\n"
           " float2 uv = in.uv.interpolate_at_offset(float2(0));\n"
           " return FragmentResult{body[0](uv, tex, smp), output_mask}; }\n"]);
 
@@ -151,10 +155,13 @@ int main(void)
       smpDesc.minFilter = MTLSamplerMinMagFilterNearest;
       smpDesc.magFilter = MTLSamplerMinMagFilterNearest;
       smpDesc.mipFilter = MTLSamplerMipFilterNearest;
+      smpDesc.supportArgumentBuffers = YES;
       id<MTLSamplerState> sampler = [device newSamplerStateWithDescriptor:smpDesc];
       require(sampler != nil, @"sampler", nil);
       id<MTLCommandQueue> queue = [device newCommandQueue];
       require(queue != nil, @"queue", nil);
+      id<MTL4CommandQueue> queue4 = metal4 ? [device newMTL4CommandQueue] : nil;
+      require(!metal4 || queue4 != nil, @"Metal 4 queue", nil);
       unsigned beforeLinkSources = sourceRequests, beforeLinkBinaries = binaryRequests;
       for (unsigned variant = 0; variant < 5; ++variant) {
          bool blended = variant & 1;
@@ -203,26 +210,80 @@ int main(void)
          targetDesc.usage = MTLTextureUsageRenderTarget;
          id<MTLTexture> target = [device newTextureWithDescriptor:targetDesc];
          require(target != nil, @"render target", nil);
-         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-         pass.colorAttachments[0].texture = target;
-         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-         id<MTLCommandBuffer> command = [queue commandBuffer];
-         id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
-         require(encoder != nil, @"encoder", nil);
-         [encoder setRenderPipelineState:pso];
-         [encoder setVertexBuffer:vbos[layout] offset:0 atIndex:0];
-         [encoder setVertexVisibleFunctionTable:vsTable atBufferIndex:1];
-         [encoder setVertexVisibleFunctionTable:fetchTable atBufferIndex:2];
-         [encoder setFragmentVisibleFunctionTable:fsTable atBufferIndex:1];
-         [encoder setFragmentTexture:image atIndex:0];
-         [encoder setFragmentSamplerState:sampler atIndex:0];
-         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-         [encoder endEncoding];
-         [command commit];
-         [command waitUntilCompleted];
-         require(command.status == MTLCommandBufferStatusCompleted, @"GPU completion", command.error);
+         if (metal4) {
+            MTL4ArgumentTableDescriptor *argsDesc = [MTL4ArgumentTableDescriptor new];
+            argsDesc.maxBufferBindCount = 4;
+            argsDesc.maxTextureBindCount = argsDesc.maxSamplerStateBindCount = 1;
+            id<MTL4ArgumentTable> args = [device newArgumentTableWithDescriptor:argsDesc error:&error];
+            require(args != nil, @"argument table", error);
+            [args setAddress:vbos[layout].gpuAddress atIndex:0];
+            [args setResource:vsTable.gpuResourceID atBufferIndex:1];
+            [args setResource:fetchTable.gpuResourceID atBufferIndex:2];
+            [args setResource:fsTable.gpuResourceID atBufferIndex:3];
+            [args setTexture:image.gpuResourceID atIndex:0];
+            [args setSamplerState:sampler.gpuResourceID atIndex:0];
+            MTLResidencySetDescriptor *resDesc = [MTLResidencySetDescriptor new];
+            resDesc.initialCapacity = 6;
+            id<MTLResidencySet> residency = [device newResidencySetWithDescriptor:resDesc error:&error];
+            require(residency != nil, @"residency set", error);
+            for (id<MTLAllocation> allocation in @[vbos[layout], image, target, vsTable, fetchTable, fsTable])
+               [residency addAllocation:allocation];
+            [residency commit];
+            [queue4 addResidencySet:residency];
+            id<MTL4CommandAllocator> allocator = [device newCommandAllocator];
+            id<MTL4CommandBuffer> command = [device newCommandBuffer];
+            require(allocator != nil && command != nil, @"Metal 4 command allocation", nil);
+            [command beginCommandBufferWithAllocator:allocator];
+            MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
+            pass.colorAttachments[0].texture = target;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+            id<MTL4RenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
+            require(encoder != nil, @"Metal 4 encoder", nil);
+            [encoder setRenderPipelineState:pso];
+            [encoder setArgumentTable:args atStages:MTLRenderStageVertex | MTLRenderStageFragment];
+            MTLViewport viewport = {0, 0, 4, 4, 0, 1};
+            MTLScissorRect scissor = {0, 0, 4, 4};
+            [encoder setViewports:&viewport count:1];
+            [encoder setScissorRects:&scissor count:1];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [encoder endEncoding];
+            [command endCommandBuffer];
+            dispatch_semaphore_t completed = dispatch_semaphore_create(0);
+            __block NSError *gpuError = nil;
+            MTL4CommitOptions *options = [MTL4CommitOptions new];
+            [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+               gpuError = feedback.error;
+               dispatch_semaphore_signal(completed);
+            }];
+            [queue4 commit:&command count:1 options:options];
+            require(dispatch_semaphore_wait(completed, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) == 0,
+                    @"Metal 4 completion timeout", nil);
+            require(gpuError == nil, @"Metal 4 GPU completion", gpuError);
+            [queue4 removeResidencySet:residency];
+         } else {
+            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = target;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+            id<MTLCommandBuffer> command = [queue commandBuffer];
+            id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
+            require(encoder != nil, @"encoder", nil);
+            [encoder setRenderPipelineState:pso];
+            [encoder setVertexBuffer:vbos[layout] offset:0 atIndex:0];
+            [encoder setVertexVisibleFunctionTable:vsTable atBufferIndex:1];
+            [encoder setVertexVisibleFunctionTable:fetchTable atBufferIndex:2];
+            [encoder setFragmentVisibleFunctionTable:fsTable atBufferIndex:3];
+            [encoder setFragmentTexture:image atIndex:0];
+            [encoder setFragmentSamplerState:sampler atIndex:0];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [encoder endEncoding];
+            [command commit];
+            [command waitUntilCompleted];
+            require(command.status == MTLCommandBufferStatusCompleted, @"GPU completion", command.error);
+         }
          unsigned char pixels[64];
          [target getBytes:pixels bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,4,4) mipmapLevel:0];
          for (unsigned y = 0; y < 4; ++y)
@@ -243,8 +304,8 @@ int main(void)
                   }
                }
             }
-         printf("BINARY_SEMANTICS variant=%u layout=%u blend=%u mask=%u pixels=16 pass\n",
-                variant, layout, blended, mask);
+         printf("BINARY_SEMANTICS metal4=%u variant=%u layout=%u blend=%u mask=%u pixels=16 pass\n",
+                metal4, variant, layout, blended, mask);
       }
       require(sourceRequests == beforeLinkSources && binaryRequests == beforeLinkBinaries,
               @"link-time source and binary compilation counters", nil);
