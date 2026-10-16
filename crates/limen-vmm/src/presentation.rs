@@ -585,7 +585,7 @@ impl MetalWindowSink {
              Control+Option (or Cmd+Escape) to release"
         );
         eprintln!("overlay: Cmd+Shift+P toggles presentation metrics on screen");
-        if std::env::var_os("LIMEN_INPUT_TRACE").is_some() {
+        if background || std::env::var_os("LIMEN_INPUT_TRACE").is_some() {
             eprintln!("LIMEN_INPUT_WINDOW:number={}", window.windowNumber());
         }
 

@@ -14,7 +14,7 @@ event, fence, buffer release or hidden-window scheduling behavior.
  #include <compint.h>
  #ifdef XWL_HAS_GLAMOR
  #include <glamor.h>
-@@ -180,6 +181,27 @@
+@@ -180,6 +181,29 @@
             !xorg_list_is_empty(&xwl_present_window->blocked_queue);
  }
  
@@ -28,7 +28,7 @@ event, fence, buffer release or hidden-window scheduling behavior.
 +    clock_gettime(CLOCK_MONOTONIC, &now);
 +    struct xwl_window *window = xwl_window_from_window(present->window);
 +    ErrorF("LIMEN_XWL_PRESENT:%ld.%09ld:%s:window=%llu:msc=%llu:armed=%u:"
-+           "callback=%d:listed=%d:flip=%d:wait=%d:blocked=%d:timeout=%u\n",
++           "callback=%d:listed=%d:flip=%d:wait=%d:blocked=%d:timeout=%u:top=%llu:surface=%u\n",
 +           (long)now.tv_sec, now.tv_nsec, stage,
 +           (unsigned long long)present->window->drawable.id,
 +           (unsigned long long)present->msc, present->timer_armed,
@@ -36,7 +36,9 @@ event, fence, buffer release or hidden-window scheduling behavior.
 +           !xorg_list_is_empty(&present->frame_callback_list),
 +           xwl_present_get_pending_flip(present) != NULL,
 +           !xorg_list_is_empty(&present->wait_list),
-+           !xorg_list_is_empty(&present->blocked_queue), timeout);
++           !xorg_list_is_empty(&present->blocked_queue), timeout,
++           (unsigned long long)(window && window->toplevel ? window->toplevel->drawable.id : 0),
++           window && window->surface ? wl_proxy_get_id((struct wl_proxy *)window->surface) : 0);
 +}
 +
  void
