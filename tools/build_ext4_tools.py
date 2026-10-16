@@ -101,6 +101,7 @@ def compiler_identity() -> str:
 def tool_sources(build_dir: Path) -> dict[str, Path]:
     return {
         "e2fsck": build_dir / "e2fsck/e2fsck",
+        "e2image": build_dir / "misc/e2image",
         "mke2fs": build_dir / "misc/mke2fs",
         "debugfs": build_dir / "debugfs/debugfs",
         "resize2fs": build_dir / "resize/resize2fs",
@@ -176,6 +177,7 @@ def write_metadata(
     checksum_lines: list[str] = []
     for relative in [
         Path("bin/e2fsck"),
+        Path("bin/e2image"),
         Path("dev-bin/mke2fs"),
         Path("dev-bin/debugfs"),
         Path("dev-bin/resize2fs"),
@@ -190,7 +192,7 @@ def write_metadata(
                 "sha256": digest,
                 "architecture": list(ext4_tools.macho_architectures(artifact)),
                 "dynamic_dependencies": dependencies,
-                "classification": "shipping" if relative == Path("bin/e2fsck") else "development",
+                "classification": "shipping" if relative.parent == Path("bin") else "development",
             }
         )
     (stage / "artifacts.sha256").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
@@ -292,12 +294,13 @@ def build(output: Path, jobs: int) -> None:
         try:
             sources = tool_sources(build_dir)
             copy_and_strip(sources["e2fsck"], stage / "bin/e2fsck")
+            copy_and_strip(sources["e2image"], stage / "bin/e2image")
             for name in ("mke2fs", "debugfs", "resize2fs"):
                 copy_and_strip(sources[name], stage / f"dev-bin/{name}")
             (stage / "lib").mkdir()
             (stage / "licenses").mkdir()
             shutil.copy2(notice, stage / "licenses/e2fsprogs-NOTICE")
-            for artifact in [stage / "bin/e2fsck", *sorted((stage / "dev-bin").iterdir())]:
+            for artifact in [*sorted((stage / "bin").iterdir()), *sorted((stage / "dev-bin").iterdir())]:
                 ensure_no_build_machine_paths(artifact)
             write_metadata(stage, lock, archive, environment)
             ext4_tools.verify_macho_runtime(stage)

@@ -36,6 +36,7 @@ if test -z "$runtime_requirement" && test -z "${LIMEN_RUNTIME_PACKAGE:-}" && \
 fi
 ext4_tools="$project_dir/build/runtime/ext4-tools"
 e2fsck="$ext4_tools/bin/e2fsck"
+e2image="$ext4_tools/bin/e2image"
 debugfs="$ext4_tools/dev-bin/debugfs"
 e2fsprogs_notice="$ext4_tools/licenses/e2fsprogs-NOTICE"
 ext4_tools_provenance="$ext4_tools/provenance.json"
@@ -131,7 +132,7 @@ for artifact in \
     "$kosmickrisp_dir/lib/libSPIRV-Tools.dylib" \
     "$kosmickrisp_dir/loader/lib/libvulkan.1.dylib" \
     "$kosmickrisp_dir/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
-    "$e2fsck" "$debugfs" "$e2fsprogs_notice" "$ext4_tools_provenance" \
+    "$e2fsck" "$e2image" "$debugfs" "$e2fsprogs_notice" "$ext4_tools_provenance" \
     "$zstd_host_binary" "$zstd_host_license"; do
     test -s "$artifact" || {
         printf '%s\n' "missing pinned bundle artifact: $artifact" >&2
@@ -287,7 +288,7 @@ grep -Fq '"../../../Frameworks/libvulkan_kosmickrisp.dylib"' \
     exit 1
 }
 cp "$e2fsck" "$resources/ext4-tools/bin/e2fsck"
-cp
+cp "$e2image" "$resources/ext4-tools/bin/e2image"
 cp "$debugfs" "$resources/ext4-tools/bin/debugfs"
 cp "$e2fsprogs_notice" "$resources/ext4-tools/licenses/e2fsprogs-NOTICE"
 cp "$ext4_tools_provenance" "$resources/ext4-tools/provenance.json"
@@ -335,7 +336,7 @@ while test "$changed" = 1; do
     changed=0
     for inspected in "$macos/Limen" "$macos/limen-vmm" "$macos/virgl_render_server" "$macos/zstd" \
         "$macos/limen-vmm-cgl" "$macos/virgl_render_server-cgl" \
-        "$resources/ext4-tools/bin/e2fsck" "$resources/ext4-tools/bin/debugfs" "$frameworks"/*.dylib "$frameworks/virgl-cgl"/*.dylib; do
+        "$resources/ext4-tools/bin/e2fsck" "$resources/ext4-tools/bin/e2image" "$resources/ext4-tools/bin/debugfs" "$frameworks"/*.dylib "$frameworks/virgl-cgl"/*.dylib; do
         test -f "$inspected" || continue
         dependencies=$(/usr/bin/otool -L "$inspected" | /usr/bin/sed '1d' | /usr/bin/awk '{print $1}')
         for dependency in $dependencies; do

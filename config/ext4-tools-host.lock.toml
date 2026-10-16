@@ -1,7 +1,7 @@
 # Limen-owned host ext4 tooling.  Update only after reviewing a new stable
 # upstream release and its macOS/ARM64 build behavior.
 schema_version = 1
-inspection_date = "2026-09-21"
+inspection_date = "2026-10-15"
 
 [upstream]
 repository = "https://git.kernel.org/pub/scm/fs/ext2/e2fsprogs.git"
@@ -22,11 +22,10 @@ configure_args = [
   "--without-libarchive",
   "--disable-rpath",
   "--disable-defrag",
-  "--disable-imager",
 ]
 
 [tools]
-shipping = ["e2fsck"]
+shipping = ["e2fsck", "e2image"]
 development = ["mke2fs", "debugfs", "resize2fs"]
 
 [layout]

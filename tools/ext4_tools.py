@@ -19,7 +19,7 @@ DEVELOPMENT_HOMEBREW_ROOT = Path("/opt/homebrew/opt/e2fsprogs/sbin")
 APP_RESOURCE_RELATIVE = Path("Contents/Resources/ext4-tools")
 APP_E2FSCK_RELATIVE = Path("bin/e2fsck")
 
-SHIPPING_TOOLS = {"e2fsck": Path("bin/e2fsck")}
+SHIPPING_TOOLS = {"e2fsck": Path("bin/e2fsck"), "e2image": Path("bin/e2image")}
 DEVELOPMENT_TOOLS = {
     "mke2fs": Path("dev-bin/mke2fs"),
     "debugfs": Path("dev-bin/debugfs"),
