@@ -61,7 +61,7 @@ impl HomeState {
             Some("The guest hasn't shut down. You can keep waiting or choose Force Stop.\nForce Stop interrupts disk writes; Disk Recovery will be required before Play.".into())
         } else if quarantined {
             Some(self.refused_start.as_ref().map_or_else(
-                || "The disk needs recovery before Limen can start.\nChoose Check Disk to inspect it, or Recover to preserve a copy and repair it.".into(),
+                || "The disk needs recovery before Limen can start.\nChoose Check Disk to inspect it, or Recover to save filesystem metadata and repair it in place.".into(),
                 |reason| format!("{reason}\nChoose Check Disk or Recover.")))
         } else if stopped {
             Some(self.refused_start.clone().unwrap_or_else(|| match disk {

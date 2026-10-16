@@ -155,6 +155,8 @@ struct PreferencePickers {
     refresh_target: Retained<NSPopUpButton>,
     vm_resources: Retained<NSPopUpButton>,
     disk_size: Retained<NSPopUpButton>,
+    update_backup: Retained<NSPopUpButton>,
+    storage_summary: Retained<NSTextField>,
     networking: Retained<NSPopUpButton>,
     audio: Retained<NSPopUpButton>,
     input: Retained<NSPopUpButton>,
@@ -196,6 +198,8 @@ struct AppDelegateIvars {
     home_state: RefCell<HomeState>,
     recovery: RefCell<AsyncDiskRecovery>,
     recovery_service: Arc<DiskRecoveryService>,
+    storage_worker: RefCell<Option<Receiver<std::result::Result<String, String>>>>,
+    update_boot_seen: Cell<bool>,
     boot_preparation: RefCell<Option<BootPreparation>>,
     presentation_timer: RefCell<Option<Retained<NSTimer>>>,
     last_runtime_revision: Cell<u64>,
@@ -237,6 +241,9 @@ define_class!(
                 self.ivars().termination_pending.set(true);
                 self.refresh("Cancelling setup…");
                 NSApplicationTerminateReply::TerminateLater
+            } else if self.ivars().storage_worker.borrow().is_some() {
+                self.refresh("Storage cleanup is still active. Wait for it to finish before quitting.");
+                NSApplicationTerminateReply::TerminateCancel
             } else if self.vm_is_inactive() {
                 self.end_home_presentation();
                 NSApplicationTerminateReply::TerminateNow
@@ -762,6 +769,25 @@ define_class!(
             self.change_selected(|views| &views.preferences.disk_size, SettingsModel::select_disk_size);
         }
 
+        #[unsafe(method(selectUpdateBackup:))]
+        fn select_update_backup(&self, _sender: &AnyObject) {
+            let enabled = self.create_settings_window(self.mtm()).preferences.update_backup.indexOfSelectedItem() == 1;
+            match limen_app::machine_storage::set_update_backup(&self.ivars().disks, enabled) {
+                Ok(()) => self.refresh("Backup preference saved. Applies before the next update."),
+                Err(error) => self.refresh(&format!("Could not save backup preference: {error:#}")),
+            }
+        }
+
+        #[unsafe(method(deleteUpdateBackup:))]
+        fn delete_update_backup(&self, _sender: &AnyObject) {
+            self.start_storage_cleanup(false);
+        }
+
+        #[unsafe(method(deleteOldGenerations:))]
+        fn delete_old_generations(&self, _sender: &AnyObject) {
+            self.offer_legacy_cleanup();
+        }
+
         #[unsafe(method(selectNetworking:))]
         fn select_networking(&self, _sender: &AnyObject) {
             self.change_selected(|views| &views.preferences.networking, SettingsModel::select_networking);
@@ -1033,6 +1059,12 @@ define_class!(
 
         #[unsafe(method(pollRecoveryTimer:))]
         fn poll_recovery_timer(&self, _sender: &AnyObject) {
+            let storage_result = self.ivars().storage_worker.borrow().as_ref()
+                .and_then(|receiver| receiver.try_recv().ok());
+            if let Some(result) = storage_result {
+                self.ivars().storage_worker.borrow_mut().take();
+                self.refresh(&result.unwrap_or_else(|error| format!("Storage cleanup failed: {error}")));
+            }
             if let Some(instance) = self.ivars().instance.get() {
                 match instance.take_activation() {
                     Ok(true) => self.show_main_window(),
@@ -1085,6 +1117,13 @@ define_class!(
 
         #[unsafe(method(autoBootTimer:))]
         fn auto_boot_timer(&self, _sender: &AnyObject) {
+            let offered = self.ivars().disks.default_machine_record_path().with_file_name("storage-cleanup-offered-v1");
+            if !offered.exists() && !limen_app::runtime_migration::has_pending_update(&self.ivars().disks) {
+                self.offer_legacy_cleanup();
+                if let Some(parent) = offered.parent() && parent.exists() {
+                    let _ = std::fs::write(&offered, b"offered\n");
+                }
+            }
             // Defer runtime download/install and first personal-disk creation
             // until AppKit has had a chance to present Home.
             if self.should_auto_boot() {
@@ -1270,6 +1309,59 @@ define_class!(
 );
 
 impl AppDelegate {
+    fn offer_legacy_cleanup(&self) {
+        if self.ivars().controller.borrow().owns_process()
+            || self.ivars().boot_preparation.borrow().is_some()
+            || self.ivars().storage_worker.borrow().is_some()
+        {
+            self.refresh("Shut down Limen before deleting old disks.");
+            return;
+        }
+        match limen_app::machine_storage::legacy_summary(&self.ivars().disks) {
+            Ok(Some(summary)) => {
+                let alert = objc2_app_kit::NSAlert::new(self.mtm());
+                alert.setMessageText(&NSString::from_str("Delete old Limen environments?"));
+                alert.setInformativeText(&NSString::from_str(&format!("{summary}\nThis removes their rollback disks and records. Games and saves on your selected disk stay in place.")));
+                alert.addButtonWithTitle(&NSString::from_str("Keep for Now"));
+                alert.addButtonWithTitle(&NSString::from_str("Delete Old Disks"));
+                if alert.runModal() == 1001 {
+                    self.start_storage_cleanup(true);
+                }
+            }
+            Ok(None) => self.refresh("No old disk generations to delete."),
+            Err(error) => self.refresh(&format!("Could not inspect old disks: {error:#}")),
+        }
+    }
+
+    fn start_storage_cleanup(&self, legacy: bool) {
+        if self.ivars().storage_worker.borrow().is_some()
+            || self.ivars().boot_preparation.borrow().is_some()
+            || self.ivars().controller.borrow().owns_process()
+            || self.ivars().recovery.borrow().is_active()
+        {
+            self.refresh("Shut down Limen and finish preparation/recovery before storage cleanup.");
+            return;
+        }
+        let disks = self.ivars().disks.clone();
+        let runtime_store = self.ivars().runtime_store.clone();
+        let (sender, receiver) = sync_channel(1);
+        *self.ivars().storage_worker.borrow_mut() = Some(receiver);
+        thread::spawn(move || {
+            let result = (|| -> Result<String> {
+                if legacy {
+                    limen_app::machine_storage::delete_legacy_generations(&disks)?;
+                } else {
+                    limen_app::machine_storage::delete_update_backup(&disks)?;
+                }
+                runtime_store.prune_machine_payloads(&disks)?;
+                limen_app::machine_storage::storage_summary(&disks)
+            })()
+            .map_err(|error| format!("{error:#}"));
+            let _ = sender.send(result);
+        });
+        self.refresh("Cleaning up storage…");
+    }
+
     fn show_main_window(&self) {
         if let Some(home) = self.ivars().home_views.get() {
             if home.window.isMiniaturized() {
@@ -1306,6 +1398,8 @@ impl AppDelegate {
             home_state: RefCell::new(HomeState::default()),
             recovery: RefCell::new(AsyncDiskRecovery::default()),
             recovery_service,
+            storage_worker: RefCell::new(None),
+            update_boot_seen: Cell::new(false),
             boot_preparation: RefCell::new(None),
             presentation_timer: RefCell::new(None),
             last_runtime_revision: Cell::new(u64::MAX),
@@ -1384,21 +1478,26 @@ impl AppDelegate {
             || self.ivars().controller.borrow().owns_process()
             || self.ivars().boot_preparation.borrow().is_some()
             || self.ivars().termination_pending.get()
+            || self.ivars().storage_worker.borrow().is_some()
         {
             return false;
         }
-        matches!(
-            self.ivars()
-                .controller
-                .borrow()
-                .default_disk_state(&self.ivars().disks),
-            VmDiskState::Available { .. } | VmDiskState::MissingCanCreate { .. }
-        )
+        limen_app::runtime_migration::has_pending_update(&self.ivars().disks)
+            || matches!(
+                self.ivars()
+                    .controller
+                    .borrow()
+                    .default_disk_state(&self.ivars().disks),
+                VmDiskState::Available { .. } | VmDiskState::MissingCanCreate { .. }
+            )
     }
 
     fn request_default_vm_start(&self) -> Result<String> {
         self.ivars().home_state.borrow_mut().user_acted();
         self.ensure_recovery_inactive()?;
+        if self.ivars().storage_worker.borrow().is_some() {
+            anyhow::bail!("Wait for storage cleanup to finish before Play.");
+        }
         if self.ivars().boot_preparation.borrow().is_some() {
             return Ok("Preparing your Limen environment…".to_owned());
         }
@@ -1413,7 +1512,7 @@ impl AppDelegate {
             VmDiskState::MissingCanCreate { .. }
         );
         // Every Runtime-5 boot checks the seed identity on the worker; warm
-        // starts skip refresh, while rc/production updates get a new disk.
+        // starts skip refresh; updates keep the selected disk in place.
         if runtime_missing
             || disk_missing
             || migration_needed
@@ -1431,6 +1530,11 @@ impl AppDelegate {
             thread::spawn(move || {
                 let result = (|| {
                     let runtime = runtime_store.ensure_installed_with_control(&worker_control)?;
+                    limen_app::runtime_migration::resume_pending_update(
+                        &disks,
+                        &migration_tools,
+                        &worker_control,
+                    )?;
                     let mut prepared = disks.prepare_default_disk_with_control(
                         &runtime.guest_seed(),
                         runtime.version(),
@@ -1445,8 +1549,7 @@ impl AppDelegate {
                             &worker_control,
                         )?;
                     }
-                    let machine_runtime = disks.retained_runtime_version()?;
-                    runtime_store.prune_unreferenced_versions(machine_runtime.as_deref())?;
+                    runtime_store.prune_machine_payloads(&disks)?;
                     Ok(prepared)
                 })()
                 .map_err(|error: anyhow::Error| {
@@ -1777,6 +1880,13 @@ impl AppDelegate {
         match observation {
             VmProcessObservation::Running => {
                 let controller = self.ivars().controller.borrow();
+                if matches!(
+                    controller.lifecycle(),
+                    limen_core::VmLifecycleState::DesktopReady
+                        | limen_core::VmLifecycleState::GameRunning { .. }
+                ) {
+                    self.ivars().update_boot_seen.set(true);
+                }
                 if let Some(notice) = controller.shader_activity_notice() {
                     return Ok(notice);
                 }
@@ -1798,6 +1908,9 @@ impl AppDelegate {
                 .to_owned())
             }
             VmProcessObservation::Exited(status) if status.success() => {
+                if self.ivars().update_boot_seen.replace(false) {
+                    limen_app::machine_storage::after_clean_shutdown(&self.ivars().disks)?;
+                }
                 Ok("Limen shut down cleanly.".to_owned())
             }
             VmProcessObservation::Exited(status) => {
@@ -2302,7 +2415,7 @@ impl AppDelegate {
             Self::add_multiline_label(
                 &content,
                 mtm,
-                "Inspect is read-only. Preserve creates a copy-on-write recovery copy and keeps quarantine. Recover always preserves first, repairs only if required, verifies again, and clears quarantine only after a clean final check.",
+                "Inspect is read-only. Full Backup is optional and keeps quarantine. Recover saves bounded filesystem metadata, repairs your disk in place, then verifies it before allowing Play. Metadata is not a backup of your game files.",
                 108.0,
                 48.0,
             );
@@ -2319,7 +2432,7 @@ impl AppDelegate {
                 self,
                 &content,
                 mtm,
-                "Preserve Copy",
+                "Full Backup",
                 274.0,
                 52.0,
                 sel!(preserveDisk:),
@@ -2376,8 +2489,8 @@ impl AppDelegate {
             NSSize::new(640.0, content.bounds().size.height - 44.0),
         );
 
-        let general = SettingsForm::new(mtm, frame, 520.0, "General", "Hardware and sharing");
-        let group = general.group(6);
+        let general = SettingsForm::new(mtm, frame, 668.0, "General", "Hardware and sharing");
+        let group = general.group(8);
         let vm_resources = self.bind_settings_choice(
             &general.choice(
                 &group,
@@ -2441,6 +2554,37 @@ impl AppDelegate {
                 &SettingsModel::disk_size_labels(),
             ),
             sel!(selectDiskSize:),
+        );
+        let update_backup = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                6,
+                "Keep a backup before updates",
+                "Off by default · Deleted after a clean boot and shutdown",
+                &["Off", "On"],
+            ),
+            sel!(selectUpdateBackup:),
+        );
+        update_backup.selectItemAtIndex(isize::from(
+            limen_app::machine_storage::keeps_update_backup(&self.ivars().disks).unwrap_or(false),
+        ));
+        let storage_buttons = general.buttons(
+            &group,
+            7,
+            "Storage",
+            "Backups and old environments",
+            &["Delete Backup", "Delete Old Disks…"],
+        );
+        unsafe {
+            storage_buttons[0].setTarget(Some(self));
+            storage_buttons[0].setAction(Some(sel!(deleteUpdateBackup:)));
+            storage_buttons[1].setTarget(Some(self));
+            storage_buttons[1].setAction(Some(sel!(deleteOldGenerations:)));
+        }
+        let storage_summary = general.note(
+            &limen_app::machine_storage::storage_summary(&self.ivars().disks)
+                .unwrap_or_else(|error| format!("{error:#}")),
+            40.0,
         );
         let display_form = SettingsForm::new(mtm, frame, 456.0, "Display", "Screen and window");
         let group = display_form.group(4);
@@ -2742,6 +2886,8 @@ impl AppDelegate {
             refresh_target,
             vm_resources,
             disk_size,
+            update_backup,
+            storage_summary,
             networking,
             audio,
             input,
@@ -3416,6 +3562,13 @@ impl AppDelegate {
         let Some(views) = self.ivars().settings_views.get() else {
             return;
         };
+        views
+            .preferences
+            .storage_summary
+            .setStringValue(&NSString::from_str(
+                &limen_app::machine_storage::storage_summary(&self.ivars().disks)
+                    .unwrap_or_else(|error| format!("Could not inspect storage: {error:#}")),
+            ));
         if !views.window.isVisible() {
             return;
         }
@@ -3920,7 +4073,7 @@ fn display_lines(lines: &[String], empty: &str) -> String {
 fn disk_recovery_idle_summary(state: &VmDiskState) -> String {
     match state {
         VmDiskState::Quarantined { path } => format!(
-            "{} is quarantined after an uncertain or failed mutable session. Inspect is read-only; Preserve keeps quarantine; Recover is the only action that can clear quarantine after preservation and a clean final verification.",
+            "{} is quarantined after an uncertain or failed mutable session. Inspect is read-only; Full Backup is optional; Recover saves filesystem metadata, repairs in place and checks the result before allowing Play.",
             path.display()
         ),
         VmDiskState::InUse { path } => format!(
@@ -3957,10 +4110,22 @@ fn recovery_ui_state(
     owns_process: bool,
     recovery_state: &AsyncDiskRecoveryState,
 ) -> RecoveryUiState {
-    let summary = match recovery_state {
+    let mut summary = match recovery_state {
         AsyncDiskRecoveryState::Idle => disk_recovery_idle_summary(disk_state),
         _ => recovery_state.summary(),
     };
+    let path = match disk_state {
+        VmDiskState::Quarantined { path }
+        | VmDiskState::InUse { path }
+        | VmDiskState::Available { path }
+        | VmDiskState::MissingCanCreate { path }
+        | VmDiskState::InvalidIdentity { path, .. }
+        | VmDiskState::InspectionError { path, .. } => path,
+    };
+    if let Ok(space) = limen_app::machine_storage::free_space_summary(path) {
+        summary.push('\n');
+        summary.push_str(&space);
+    }
     RecoveryUiState {
         summary,
         actions_enabled: !owns_process
@@ -4012,6 +4177,7 @@ fn one_decimal_unit(bytes: u64, unit: u64) -> String {
 /// Exercise the production view factories without launch, activation, timers,
 /// a singleton lease, XPC, a guest disk or any access to the player's data
 /// root.
+#[allow(clippy::too_many_lines)] // One native view-factory check shares the same prohibited-activation app.
 pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     let mtm = MainThreadMarker::new().context("offscreen checks require the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
@@ -4102,6 +4268,19 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     anyhow::ensure!(
         !delegate.ivars().disks.default_disk_path().exists(),
         "offscreen check created a guest disk"
+    );
+    anyhow::ensure!(
+        settings.preferences.update_backup.indexOfSelectedItem() == 0,
+        "backup must default off on a fresh Settings root"
+    );
+    anyhow::ensure!(
+        settings
+            .preferences
+            .storage_summary
+            .stringValue()
+            .to_string()
+            .contains("Mac free:"),
+        "Settings doesn't show Mac free space"
     );
     println!(
         "Home embeds its presentation layer; Settings and Library reuse one window each; Library menu is reachable; no windows ordered and no VM/disk created"
