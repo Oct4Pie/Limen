@@ -691,8 +691,7 @@ impl DiskRecoveryService {
         recovery.verify_identity_and_quarantine()?;
         crate::storage_capacity::require_available_bytes(
             destination,
-            fs::metadata(recovery.disk_path())?
-                .len()
+            crate::machine_storage::backup_retention_bytes(recovery.disk_path())?
                 .checked_add(crate::storage_capacity::MACHINE_MARGIN_BYTES)
                 .context("backup size overflow")?,
             "keep a full recovery backup",

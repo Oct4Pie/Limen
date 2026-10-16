@@ -60,6 +60,35 @@ fn backup_path(disks: &DiskStore) -> PathBuf {
         .with_file_name("update-backup.ext4")
 }
 
+/// An APFS clone can pin the source's allocated blocks as the selected disk
+/// changes. Sparse holes have no old blocks to retain. Compressed source files
+/// conservatively use logical size because allocation can expand on rewrite.
+pub(crate) fn backup_retention_bytes(source: &Path) -> Result<u64> {
+    let metadata = fs::metadata(source)?;
+    #[cfg(target_os = "macos")]
+    if std::os::macos::fs::MetadataExt::st_flags(&metadata) & 0x20 != 0 {
+        return Ok(metadata.len());
+    }
+    metadata
+        .blocks()
+        .checked_mul(512)
+        .context("backup allocation overflow")
+}
+
+pub(crate) fn new_backup_budget(disks: &DiskStore, source: &Path) -> Result<u64> {
+    if !keeps_update_backup(disks)? {
+        return Ok(0);
+    }
+    match fs::symlink_metadata(backup_path(disks)) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(0),
+        Ok(_) => bail!("unsafe update backup"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            backup_retention_bytes(source)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Caller holds the selected disk's exclusive lease, before its first write.
 pub(crate) fn ensure_update_backup(disks: &DiskStore, disk: &Path) -> Result<()> {
     if let Ok(metadata) = fs::symlink_metadata(backup_path(disks)) {
@@ -97,8 +126,7 @@ pub(crate) fn ensure_update_backup(disks: &DiskStore, disk: &Path) -> Result<()>
 pub(crate) fn clone_backup(source: &Path, destination: &Path) -> Result<()> {
     require_available_bytes(
         source,
-        fs::metadata(source)?
-            .len()
+        backup_retention_bytes(source)?
             .checked_add(MACHINE_MARGIN_BYTES)
             .context("backup size overflow")?,
         "keep a full disk backup",
@@ -341,6 +369,17 @@ mod tests {
         assert!(keeps_update_backup(&DiskStore::new(root.path().into()).unwrap()).unwrap());
         set_update_backup(&disks, false).unwrap();
         assert!(!keeps_update_backup(&disks).unwrap());
+    }
+
+    #[test]
+    fn sparse_backup_budget_counts_allocated_blocks_instead_of_virtual_capacity() {
+        let root = tempfile::tempdir().unwrap();
+        let disk = root.path().join("disk");
+        fs::File::create(&disk)
+            .unwrap()
+            .set_len(128 * 1024 * 1024 * 1024)
+            .unwrap();
+        assert!(backup_retention_bytes(&disk).unwrap() < 1024 * 1024);
     }
 
     #[test]

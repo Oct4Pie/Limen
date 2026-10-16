@@ -829,11 +829,7 @@ fn update_runtime5(
         bail!("refresh seed changed during preparation");
     }
     let seed_size = crate::disk_store::guest_seed_logical_size(archive, control)?;
-    let backup_size = if crate::machine_storage::keeps_update_backup(disks)? {
-        fs::metadata(&original)?.len()
-    } else {
-        0
-    };
+    let backup_size = crate::machine_storage::new_backup_budget(disks, &original)?;
     // Peak phases, not their sum: seed + two inspected trees; later, one
     // payload + metadata preimage + disk writes + verification tree. Seed
     // and old payload are removed before the latter phase starts.
@@ -1086,7 +1082,9 @@ mod tests {
         let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/runtime/ext4-tools");
         let bin = runtime.join("dev-bin");
         if !runtime.join("bin/e2image").exists() || !bin.join("mke2fs").exists() {
-            eprintln!("pinned real-ext4 interruption fixture unavailable; run scripts/build-ext4-tools-host");
+            eprintln!(
+                "pinned real-ext4 interruption fixture unavailable; run scripts/build-ext4-tools-host"
+            );
             return;
         }
         let tools = MigrationTools {
