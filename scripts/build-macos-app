@@ -57,24 +57,6 @@ test ! -e "$destination" || {
     printf '%s\n' "refusing to overwrite existing app bundle: $destination" >&2
     exit 1
 }
-# Check the bytes and every required patch before spending time on Cargo or
-# staging a bundle. Legacy locks are accepted only when they prove the complete
-# current patch set; recording a stale lock is not a freshness check.
-graphics_records=$(mktemp -d /tmp/limen-graphics-bundle.XXXXXX)
-trap 'rm -rf "$graphics_records"' EXIT HUP INT TERM
-set -- host --virgl "$virgl_dir" --moltenvk "$moltenvk_dir" \
-    --kosmickrisp "$kosmickrisp_dir" --output "$graphics_records/host.json"
-if test "$bundle_cgl" = 1; then set -- "$@" --cgl "$cgl_runtime"; fi
-python3 "$project_dir/tools/graphics_provenance.py" "$@"
-if test -n "$runtime_requirement"; then
-    # A reviewed requirement must identify the same local package whose guest
-    # provenance we record, rather than an older download beside a newer cache.
-    python3 "$project_dir/tools/runtime_release_gate.py" package "$runtime_package" \
-        --version "$runtime_version" --requirement "$runtime_requirement" \
-        > "$graphics_records/requirement-package.json"
-fi
-python3 "$project_dir/tools/graphics_provenance.py" package \
-    --package "$runtime_package" --output "$graphics_records/guest.json"
 if test -n "$test_application_support_root" && test "${test_application_support_root#/}" = "$test_application_support_root"; then
     printf '%s\n' 'LIMEN_TEST_APPLICATION_SUPPORT_ROOT must be an absolute path' >&2
     exit 1
@@ -122,6 +104,25 @@ if test "$release_build" = 1; then
         --test-cache-root "$test_cache_root"
 fi
 
+# Check the bytes and every required patch before spending time on Cargo or
+# staging a bundle, but after the cheap release-configuration guards above.
+# Legacy locks are accepted only when they prove the complete
+# current patch set; recording a stale lock is not a freshness check.
+graphics_records=$(mktemp -d /tmp/limen-graphics-bundle.XXXXXX)
+trap 'rm -rf "$graphics_records"' EXIT HUP INT TERM
+set -- host --virgl "$virgl_dir" --moltenvk "$moltenvk_dir" \
+    --kosmickrisp "$kosmickrisp_dir" --output "$graphics_records/host.json"
+if test "$bundle_cgl" = 1; then set -- "$@" --cgl "$cgl_runtime"; fi
+python3 "$project_dir/tools/graphics_provenance.py" "$@"
+if test -n "$runtime_requirement"; then
+    # A reviewed requirement must identify the same local package whose guest
+    # provenance we record, rather than an older download beside a newer cache.
+    python3 "$project_dir/tools/runtime_release_gate.py" package "$runtime_package" \
+        --version "$runtime_version" --requirement "$runtime_requirement" \
+        > "$graphics_records/requirement-package.json"
+fi
+python3 "$project_dir/tools/graphics_provenance.py" package \
+    --package "$runtime_package" --output "$graphics_records/guest.json"
 for artifact in \
     "$project_dir/config/macos/Limen-Info.plist" \
     "$project_dir/config/macos/Limen.icns" \
