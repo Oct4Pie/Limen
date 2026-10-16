@@ -1,4 +1,4 @@
-/* Native/guest Vulkan pipeline-creation correctness and opt-in load fixture. */
+/* Native/guest Vulkan creation correctness; tiny shaders aren't a timing baseline. */
 #define _POSIX_C_SOURCE 200809L
 #include <vulkan/vulkan.h>
 #include <pthread.h>
@@ -34,9 +34,22 @@ static VkResult graphics(VkDevice device, VkPipelineLayout layout, VkRenderPass 
     return result;
 }
 
-struct thread_work { VkDevice device; VkPipelineLayout layout; VkShaderModule shader; uint32_t index, pipelines; };
+struct work_barrier { pthread_mutex_t mutex; pthread_cond_t cond; unsigned ready, total; };
+struct thread_work { VkDevice device; VkPipelineLayout layout; VkShaderModule shader; uint32_t index, pipelines, family; struct work_barrier *barrier; };
 static void *compile(void *data) {
     struct thread_work *work = data;
+    /* This is the game-thread history that selects Venus's old async heuristic. */
+    VkCommandPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = work->family };
+    VkCommandPool pool; CHECK(vkCreateCommandPool(work->device, &pci, NULL, &pool));
+    VkCommandBufferAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+    VkCommandBuffer command; CHECK(vkAllocateCommandBuffers(work->device, &ai, &command));
+    VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    CHECK(vkBeginCommandBuffer(command, &begin)); CHECK(vkEndCommandBuffer(command));
+    printf("SHADER_PROBE_THREAD_READY:index=%u\n", work->index); fflush(stdout);
+    pthread_mutex_lock(&work->barrier->mutex);
+    if (++work->barrier->ready == work->barrier->total) pthread_cond_broadcast(&work->barrier->cond);
+    while (work->barrier->ready != work->barrier->total) pthread_cond_wait(&work->barrier->cond, &work->barrier->mutex);
+    pthread_mutex_unlock(&work->barrier->mutex);
     /* Cacheless calls on a shared device are legal without external locking. */
     for (uint32_t i = 0; i < work->pipelines; i++) {
         uint32_t value = work->index * work->pipelines + i;
@@ -46,6 +59,7 @@ static void *compile(void *data) {
         VkPipeline pipeline; CHECK(vkCreateComputePipelines(work->device, VK_NULL_HANDLE, 1, &info, NULL, &pipeline));
         vkDestroyPipeline(work->device, pipeline, NULL);
     }
+    vkDestroyCommandPool(work->device, pool, NULL);
     return NULL;
 }
 
@@ -96,11 +110,15 @@ int main(int argc, char **argv) {
     }
     VkResult result = graphics(device, layout, pass, bad);
     printf("SHADER_PROBE_VERTEX_SUBGROUP:result=%d\n", result);
-    if (atoi(argv[6]) && result != VK_ERROR_FEATURE_NOT_PRESENT) return 1;
+    int expected_error = atoi(argv[6]);
+    if (expected_error == 1) expected_error = VK_ERROR_FEATURE_NOT_PRESENT;
+    if (expected_error && result != expected_error) return 1;
     CHECK(graphics(device, layout, pass, control));
     pthread_t workers[64]; struct thread_work work[64];
-    for (unsigned i = 0; i < threads; i++) { work[i] = (struct thread_work){ device, layout, compute, i, pipelines }; if (pthread_create(&workers[i], NULL, compile, &work[i])) return 1; }
+    struct work_barrier barrier = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, threads };
+    for (unsigned i = 0; i < threads; i++) { work[i] = (struct thread_work){ device, layout, compute, i, pipelines, family, &barrier }; if (pthread_create(&workers[i], NULL, compile, &work[i])) return 1; }
     for (unsigned i = 0; i < threads; i++) if (pthread_join(workers[i], NULL)) return 1;
+    pthread_mutex_destroy(&barrier.mutex); pthread_cond_destroy(&barrier.cond);
     CHECK(vkDeviceWaitIdle(device));
     vkDestroyShaderModule(device, control, NULL); vkDestroyShaderModule(device, bad, NULL); vkDestroyShaderModule(device, compute, NULL);
     vkDestroyRenderPass(device, pass, NULL); vkDestroyPipelineLayout(device, layout, NULL); vkDestroyDevice(device, NULL); vkDestroyInstance(instance, NULL);

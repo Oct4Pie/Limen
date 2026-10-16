@@ -71,6 +71,7 @@ esac
 moltenvk_sha256=$(awk '$2 == "libMoltenVK.dylib" {print $1}' "$moltenvk_dir/artifacts.sha256")
 epoxy_sha256=$(awk '$2 == "lib/libepoxy.0.dylib" {print $1}' "$epoxy_dir/artifacts.sha256")
 angle_hashes=$(cat "$angle_dir/artifacts.sha256")
+(cd "$angle_dir" && shasum -a 256 -c artifacts.sha256 >/dev/null)
 export VIRGL_VULKAN_LIBRARY="$moltenvk"
 
 for command in git python3 pkg-config; do
