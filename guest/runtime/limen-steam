@@ -168,6 +168,9 @@ python3 -I /usr/local/bin/limen-steam-policy configure "$steam_root"
 flock -u 9
 exec 9>&-
 export STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam_root"
+# Valve's replayer execs this hook with its original argv and IPC descriptors.
+# Keep the client binary intact, including across Steam self-updates.
+export FOSSILIZE_REPLAY_WRAPPER=/opt/limen/steam-compat/limen-fossilize-replay
 # Steam Runtime containers replace /usr. The routed compatibility payload is
 # self-contained under /opt; expose the pinned runtime and live Settings only.
 export PRESSURE_VESSEL_FILESYSTEMS_RO="${PRESSURE_VESSEL_FILESYSTEMS_RO:+$PRESSURE_VESSEL_FILESYSTEMS_RO:}/opt/limen:/mnt/mac/Shared/LimenSettings"

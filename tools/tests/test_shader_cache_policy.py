@@ -1,0 +1,102 @@
+"""Shared replay/game policy, persistence, eviction and real exec inheritance."""
+import contextlib
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+HELPER = ROOT / 'guest/runtime/limen-shader-cache'
+CACHE = runpy.run_path(str(HELPER))
+
+
+class ShaderCacheTests(unittest.TestCase):
+    def env(self, home, lane='kosmickrisp'):
+        return dict(HOME=str(home), LIMEN_VULKAN_LANE=lane,
+                    VN_LIMEN_HOST_LANE=lane, LIMEN_GRAPHICS_PROFILE='composed',
+                    LIMEN_API_D3D11_PROFILE='dxvk-'+lane,
+                    LIMEN_DESKTOP_PROFILE='opengl-virgl', LIMEN_PROCESS_APIS='d3d11')
+
+    def test_game_and_replay_share_persistent_backend_isolated_path(self):
+        with tempfile.TemporaryDirectory() as home, contextlib.redirect_stderr(io.StringIO()) as log:
+            env = self.env(home)
+            game = CACHE['environment'](env, '230410', '/game.exe', False)
+            marker = Path(game['MESA_SHADER_CACHE_DIR']) / 'pipeline'
+            marker.write_bytes(b'cached')
+            replay = CACHE['environment'](env, '230410', '/fossilize_replay', True)
+            self.assertEqual(game, replay)
+            self.assertEqual(marker.read_bytes(), b'cached')
+            self.assertIn('previously_seen=1', log.getvalue())
+            other = CACHE['environment'](self.env(home, 'moltenvk'), '230410', '/game.exe', False)
+            self.assertNotEqual(game['MESA_SHADER_CACHE_DIR'], other['MESA_SHADER_CACHE_DIR'])
+            self.assertNotIn('prefix', game['MESA_SHADER_CACHE_DIR'])
+
+    def test_route_receipt_restores_imported_api_and_invalidates_on_policy_change(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.env(home)
+            env.update(LIMEN_API_D3D11_PROFILE='dxmt', LIMEN_PROCESS_APIS='d3d12')
+            CACHE['environment'](env, '42', '/game.exe', False)
+            self.assertEqual(CACHE['replay_apis'](env, '42'), 'd3d12')
+            env['LIMEN_API_D3D9_PROFILE'] = 'dxvk-moltenvk'
+            with self.assertRaisesRegex(ValueError, 'needs-game-route-receipt'):
+                CACHE['replay_apis'](env, '42')
+
+    def test_first_replay_requires_unambiguous_lane(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.env(home)
+            self.assertEqual(CACHE['replay_apis'](env, '42'), '')
+            env['LIMEN_API_D3D12_PROFILE'] = 'vkd3d-proton-moltenvk'
+            with self.assertRaisesRegex(ValueError, 'multiple-API-lanes'):
+                CACHE['replay_apis'](env, '42')
+
+    def test_explicit_diagnostics_keep_disabled_and_boot_local_paths(self):
+        with tempfile.TemporaryDirectory() as home:
+            for explicit in ({'MESA_SHADER_CACHE_DISABLE': 'true'}, {'MESA_SHADER_CACHE_DIR': '/run/test'}):
+                self.assertEqual(CACHE['environment'](self.env(home) | explicit, '42', '/x', False), {})
+
+    def test_cleanup_preserves_leased_namespace_and_outside_symlink(self):
+        with tempfile.TemporaryDirectory() as home:
+            base = CACHE['root'](self.env(home))
+            old = base / 'steam-1/moltenvk'
+            busy = base / 'steam-2/kosmickrisp'
+            outside = Path(home) / 'save'
+            outside.mkdir(); (outside / 'save.dat').write_bytes(b'SAVE')
+            for directory in (old, busy):
+                directory.mkdir(parents=True); (directory / 'data').write_bytes(b'x'*100)
+            (base / 'steam-3').symlink_to(outside, target_is_directory=True)
+            with (busy / '.lease').open('a') as lease:
+                fcntl.flock(lease, fcntl.LOCK_SH)
+                CACHE['prune'](base, 1)
+                self.assertFalse(old.exists())
+                self.assertTrue(busy.exists())
+                self.assertEqual((outside / 'save.dat').read_bytes(), b'SAVE')
+
+    def test_exec_retains_ipc_fd_and_replay_replaces_thread_limit(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.env(home)
+            env.update(CACHE['environment'](env, '42', '/x', True))
+            program = Path(home) / 'replayer'
+            program.write_text('#!'+sys.executable+'\nimport os,sys,json\nprint(json.dumps(dict(args=sys.argv[1:],ipc=os.read(int(os.environ["IPC"]),4).decode())))\n')
+            program.chmod(0o755)
+            read_fd, write_fd = os.pipe()
+            try:
+                os.write(write_fd, b'IPC!')
+                env['IPC'] = str(read_fd)
+                command = [sys.executable, '-I', str(HELPER), 'execute', sys.executable, '-I', str(HELPER), 'replay', str(program), '--num-threads', '18', '--num-threads=9', '--control-fd', str(read_fd)]
+                result = subprocess.run(command, env=env, pass_fds=(read_fd,), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                value = json.loads(result.stdout)
+                self.assertEqual(value['ipc'], 'IPC!')
+                self.assertEqual(value['args'], ['--control-fd', str(read_fd), '--num-threads', '2'])
+            finally:
+                os.close(read_fd); os.close(write_fd)
+
+
+if __name__ == '__main__':
+    unittest.main()

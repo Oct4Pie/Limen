@@ -1,0 +1,193 @@
+#!/usr/bin/python3 -I
+"""Shared game/replay cache policy. Never put saves or prefixes under this root.
+
+The 4 GiB high-water cleanup runs between launches and skips leased namespaces;
+it is not a filesystem quota on a running driver. Mesa additionally caps its
+own cache to 512 MiB. Driver UUIDs/formats own binary compatibility, so changing
+an app's install path, worker PID or bundle location doesn't invalidate data.
+"""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import sys
+
+APIS = ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')
+BUDGET = 4 * 1024**3
+
+
+def root(env):
+    return Path(env.get('XDG_CACHE_HOME', str(Path(env['HOME']) / '.cache'))) / 'limen/shaders/v1'
+
+
+def title_id(appid, program):
+    if re.fullmatch(r'[1-9][0-9]*', appid) and int(appid) <= 0xffffffff:
+        return 'steam-' + appid
+    return 'portable-' + hashlib.sha256(os.fsencode(os.path.realpath(program))).hexdigest()[:24]
+
+
+def policy(env):
+    keys = ['LIMEN_API_' + api + '_PROFILE' for api in APIS]
+    keys += ['LIMEN_VULKAN_LANE', 'LIMEN_GAME_GRAPHICS_PROFILE', 'LIMEN_DESKTOP_PROFILE']
+    return hashlib.sha256(json.dumps({k: env.get(k, '') for k in keys}, sort_keys=True).encode()).hexdigest()
+
+
+def replay_apis(env, appid):
+    receipt = root(env) / 'routes' / (title_id(appid, '') + '.json')
+    try:
+        saved = json.loads(receipt.read_text())
+        if saved['policy'] == policy(env):
+            apis = saved['apis'].split()
+            if all(api.upper() in APIS for api in apis):
+                return ' '.join(apis)
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        pass
+    # Before a title's first launch we can warm an unambiguous Vulkan lane.
+    # Different per-API lanes require a game receipt; native Vulkan replay
+    # cannot tell which Windows API originally produced a pipeline.
+    d3d11 = env.get('LIMEN_API_D3D11_PROFILE') or env.get('LIMEN_GAME_GRAPHICS_PROFILE') or 'dxvk-' + env.get('LIMEN_VULKAN_LANE', '')
+    if d3d11 == 'dxmt':
+        raise ValueError('title-needs-game-route-receipt:DXMT-has-no-Vulkan-replay')
+    lanes = {value.rsplit('-', 1)[-1] for key, value in env.items()
+             if key.startswith('LIMEN_API_') and key.endswith('_PROFILE')
+             and value.endswith(('-moltenvk', '-kosmickrisp', '-lavapipe'))}
+    lanes.add(d3d11.rsplit('-', 1)[-1])
+    lanes.add(env.get('LIMEN_VULKAN_LANE', ''))
+    if len(lanes) != 1 or '' in lanes:
+        raise ValueError('title-needs-game-route-receipt:multiple-API-lanes')
+    return ''
+
+
+def environment(env, appid, program, replay):
+    lane = env.get('VN_LIMEN_HOST_LANE', '')
+    if env.get('VK_DRIVER_FILES', '').endswith('/lvp_icd.json'):
+        lane = 'lavapipe'
+    if lane not in ('moltenvk', 'kosmickrisp', 'lavapipe'):
+        raise ValueError('missing-effective-lane')
+    title = title_id(appid, program)
+    base = root(env)
+    # Share the driver namespace between API translators and native replay.
+    # DXVK/VKD3D remain separate subdirectories, driver UUIDs distinguish builds.
+    directory = base / title / lane
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    seen = (directory / 'seen').exists()
+    (directory / 'seen').touch()
+    if not replay:
+        routes = base / 'routes'
+        routes.mkdir(exist_ok=True)
+        temporary = routes / (title + f'.{os.getpid()}.tmp')
+        temporary.write_text(json.dumps(dict(policy=policy(env), apis=env.get('LIMEN_PROCESS_APIS', ''), lane=lane)))
+        os.replace(temporary, routes / (title + '.json'))
+    print(f'LIMEN_SHADER_CACHE:title={title}:lane={lane}:previously_seen={int(seen)}:role={"replay" if replay else "game"}:path={directory}:miss-diagnostic=driver-feedback-required', file=sys.stderr)
+    # Explicit disabled/boot-local diagnostic policies must remain intact.
+    if env.get('MESA_SHADER_CACHE_DISABLE') == 'true' or env.get('MESA_SHADER_CACHE_DIR', '').startswith('/run/'):
+        print('LIMEN_SHADER_CACHE:explicit-diagnostic-policy-preserved', file=sys.stderr)
+        return {}
+    for name in ('mesa', 'dxvk', 'vkd3d'):
+        (directory / name).mkdir(exist_ok=True)
+    return dict(LIMEN_SHADER_CACHE_ROOT=str(directory),
+                MESA_SHADER_CACHE_DIR=str(directory / 'mesa'), MESA_SHADER_CACHE_MAX_SIZE='512M',
+                DXVK_SHADER_CACHE_PATH=str(directory / 'dxvk'), DXVK_STATE_CACHE_PATH=str(directory / 'dxvk'),
+                VKD3D_SHADER_CACHE_PATH=str(directory / 'vkd3d'))
+
+
+def prune(base, budget=BUDGET):
+    """Evict whole inactive namespaces; never unlink a live driver's files."""
+    entries = []
+    for title in base.iterdir():
+        if title.is_symlink() or not title.is_dir() or not title.name.startswith(('steam-', 'portable-')):
+            continue
+        for lane in title.iterdir():
+            if lane.is_symlink() or lane.name not in ('moltenvk', 'kosmickrisp', 'lavapipe') or not lane.is_dir():
+                continue
+            size = sum(p.lstat().st_size for p in lane.rglob('*') if p.is_file() and not p.is_symlink())
+            entries.append((lane.stat().st_mtime_ns, lane, size))
+    total = sum(entry[2] for entry in entries)
+    for _, lane, size in sorted(entries):
+        if total <= budget:
+            break
+        with (lane / '.lease').open('a') as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            shutil.rmtree(lane)
+            total -= size
+            print(f'LIMEN_SHADER_CACHE_EVICTED:path={lane}:bytes={size}', file=sys.stderr)
+    return total
+
+
+def execute(env, command):
+    directory = env.get('LIMEN_SHADER_CACHE_ROOT')
+    if not directory:
+        os.execvpe(command[0], command, env)
+    directory = Path(directory)
+    base = root(env)
+    # Every launcher takes the same lock before leasing, so cleanup cannot
+    # remove a namespace in the gap between mkdir and shared-lock acquisition.
+    base.mkdir(parents=True, exist_ok=True)
+    with (base / '.cleanup.lock').open('a') as cleanup:
+        fcntl.flock(cleanup, fcntl.LOCK_EX)
+        directory.mkdir(parents=True, exist_ok=True)
+        for name in ('mesa', 'dxvk', 'vkd3d'):
+            (directory / name).mkdir(exist_ok=True)
+        lease = (directory / '.lease').open('a')
+        fcntl.flock(lease, fcntl.LOCK_SH)
+        os.utime(directory)
+        total = prune(base)
+        if total > BUDGET:
+            print(f'LIMEN_SHADER_CACHE_BUDGET:active-bytes={total}:high-water={BUDGET}:cleanup-deferred', file=sys.stderr)
+    # Keep the lease until the launched process and its children exit. exec
+    # preserves Steam's control/shared-memory descriptors and signal semantics.
+    os.set_inheritable(lease.fileno(), True)
+    os.execvpe(command[0], command, env)
+
+
+def replay(program, args):
+    # Steam may queue several titles. Serialize replay jobs across processes;
+    # each job still uses two compiler threads. Keep the lock across exec.
+    base = root(os.environ)
+    base.mkdir(parents=True, exist_ok=True)
+    replay_lock = (base / '.replay.lock').open('a')
+    fcntl.flock(replay_lock, fcntl.LOCK_EX)
+    os.set_inheritable(replay_lock.fileno(), True)
+    # Replace every existing value (including --num-threads=N); retain Steam's
+    # master/control/shared-memory arguments and all inherited descriptors.
+    bounded = []
+    index = 0
+    while index < len(args):
+        if args[index] == '--num-threads':
+            index += 2
+            continue
+        if not args[index].startswith('--num-threads='):
+            bounded.append(args[index])
+        index += 1
+    bounded += ['--num-threads', '2']
+    os.nice(10)
+    if hasattr(os, 'sched_getaffinity'):
+        cpus = sorted(os.sched_getaffinity(0))[:2]
+        os.sched_setaffinity(0, cpus)
+    print('LIMEN_SHADER_REPLAY:jobs=1:threads=2:nice=10:affinity=at-most-2-guest-CPUs:host-Metal-workers-not-CPU-quota', file=sys.stderr, flush=True)
+    os.execv(program, [program, *bounded])
+
+
+if __name__ == '__main__':
+    try:
+        if sys.argv[1] == 'replay-apis':
+            print(replay_apis(os.environ, sys.argv[2]))
+        elif sys.argv[1] == 'environment':
+            for key, value in environment(os.environ, sys.argv[2], sys.argv[3], sys.argv[4] == '1').items():
+                print('export ' + key + '=' + shlex.quote(value))
+        elif sys.argv[1] == 'replay':
+            replay(sys.argv[2], sys.argv[3:])
+        elif sys.argv[1] == 'execute':
+            execute(dict(os.environ), sys.argv[2:])
+        else:
+            raise ValueError('unknown-operation')
+    except (ValueError, OSError) as error:
+        print(f'LIMEN_SHADER_CACHE_REJECTED:{error}', file=sys.stderr)
+        raise SystemExit(2)

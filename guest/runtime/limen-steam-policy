@@ -215,7 +215,7 @@ def sanitize(environment):
              'LIMEN_GAME_API', 'LIMEN_PROCESS_APIS', 'LIMEN_GRAPHICS_PROFILE',
              'LIMEN_DESKTOP_PROFILE', 'LIMEN_GAME_GRAPHICS_PROFILE'}
     exact.add('LIMEN_STEAM_TOOL_ROOT')
-    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_')
+    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_')
     harmless = {'DXVK_HUD', 'DXVK_LOG_LEVEL', 'DXVK_LOG_PATH', 'VKD3D_DEBUG', 'VKD3D_SHADER_DEBUG'}
     # A launcher must not spoof a previous route's notices in the Proton log.
     environment.pop('LIMEN_GRAPHICS_ROUTE_NOTICES', None)
@@ -239,7 +239,7 @@ def sanitize(environment):
 def main():
     if sys.argv[1] == 'configure':
         enforce(Path(sys.argv[2]))
-    elif sys.argv[1] == 'run':
+    elif sys.argv[1] in ('run', 'replay'):
         environment = sanitize(dict(os.environ))
         environment['PATH'] = '/usr/local/bin:/usr/bin:/bin'
         tool = Path(__file__).resolve().parent
@@ -259,7 +259,8 @@ def main():
                 environment['LIMEN_VULKAN_LANE'] = word.partition('=')[2]
             elif word.startswith('limen.vulkan_lane_qualified='):
                 environment['LIMEN_VULKAN_LANE_QUALIFIED'] = word.partition('=')[2]
-        os.execve(str(tool / 'proton-run'), ['proton-run', '--steam', *sys.argv[2:]], environment)
+        mode = '--shader-replay' if sys.argv[1] == 'replay' else '--steam'
+        os.execve(str(tool / 'proton-run'), ['proton-run', mode, *sys.argv[2:]], environment)
     else:
         raise ValueError('unknown Steam policy operation')
 
