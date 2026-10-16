@@ -123,6 +123,12 @@ pub fn prepare_title_direct_boot(
         .push_str(" limen.steam_app_id=");
     prepared.request.command_line.push_str(&app_id.to_string());
     prepared.launch = build_bundle_launch_plan(resources, preferences, stack, &prepared.request)?;
+    if preferences.vm.developer_ssh || preferences.vm.developer_console {
+        prepared.launch.environment.insert(
+            "LIMEN_DEVELOPER_ROOT".into(),
+            disks.data_root().as_os_str().to_owned(),
+        );
+    }
     Ok(prepared)
 }
 
@@ -150,10 +156,26 @@ fn prepare_direct_boot(
     stack: &GraphicsStack,
     launch_steam: bool,
 ) -> Result<PreparedDirectBoot> {
+    if preferences.vm.developer_ssh {
+        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, crate::developer_access::SSH_PORT))
+            .context("SSH port 127.0.0.1:2222 is busy; close the other listener or turn Allow SSH Off before starting Linux")?;
+    }
     let disk = disks.prepare_default_disk_from_archive(&runtime.guest_seed(), runtime.version())?;
     let disk_path = match &disk {
         PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path.clone(),
     };
+    if preferences.vm.developer_ssh || preferences.vm.developer_console {
+        let output = Command::new(resources.debugfs())
+            .args(["-R", "cat /usr/local/sbin/limen-developer-access"])
+            .arg(&disk_path)
+            .output()
+            .context("could not inspect developer shell support")?;
+        anyhow::ensure!(
+            output.status.success()
+                && output.stdout == include_bytes!("../../../guest/runtime/limen-developer-access"),
+            "this guest lacks current developer shell support; update the runtime before enabling SSH or the recovery console"
+        );
+    }
     if preferences.graphics.desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp {
         let output = Command::new(resources.debugfs())
             .args(["-R", "cat /usr/local/share/limen/runtime-manifest.toml"])
@@ -166,7 +188,7 @@ fn prepare_direct_boot(
         );
         validate_zink_desktop_manifest(std::str::from_utf8(&output.stdout)?)?;
     }
-    let request = build_direct_boot_request_with_steam(
+    let mut request = build_direct_boot_request_with_steam(
         preferences,
         stack,
         RuntimeArtifacts {
@@ -176,7 +198,29 @@ fn prepare_direct_boot(
         },
         launch_steam,
     )?;
-    let launch = build_bundle_launch_plan(resources, preferences, stack, &request)?;
+    if preferences.vm.developer_ssh || preferences.vm.developer_console {
+        crate::developer_access::prepare(
+            disks.data_root(),
+            &guest_settings_dir(
+                request
+                    .disk
+                    .as_deref()
+                    .context("boot request has no disk")?,
+            ),
+            preferences.vm.developer_ssh,
+        )?;
+        if preferences.vm.developer_console {
+            request.console_socket =
+                Some(crate::developer_access::directory(disks.data_root()).join("console.sock"));
+        }
+    }
+    let mut launch = build_bundle_launch_plan(resources, preferences, stack, &request)?;
+    if preferences.vm.developer_ssh || preferences.vm.developer_console {
+        launch.environment.insert(
+            "LIMEN_DEVELOPER_ROOT".into(),
+            disks.data_root().as_os_str().to_owned(),
+        );
+    }
     crate::title_routes::publish(
         disks.data_root(),
         request
@@ -435,6 +479,7 @@ fn graphics_environment(
     environment
 }
 
+#[allow(clippy::too_many_lines)] // One typed launch contract, including display and developer devices.
 fn direct_vmm_arguments(request: &DirectBootRequest) -> Vec<OsString> {
     let mut arguments = vec![OsString::from("hvf-boot")];
     push_path_argument(&mut arguments, "--kernel", &request.kernel);
@@ -501,6 +546,12 @@ fn direct_vmm_arguments(request: &DirectBootRequest) -> Vec<OsString> {
     }
     if request.internet {
         arguments.push(OsString::from("--internet"));
+    }
+    if let Some(port) = request.ssh_port {
+        push_argument(&mut arguments, "--ssh-port", port.to_string());
+    }
+    if let Some(path) = &request.console_socket {
+        push_path_argument(&mut arguments, "--console-socket", path);
     }
     if request.audio {
         arguments.push(OsString::from("--audio"));
@@ -569,6 +620,7 @@ pub fn build_direct_boot_request(
 ///
 /// Returns an error when preferences, artifacts, or the resulting VMM request
 /// fail their shared validation rules.
+#[allow(clippy::too_many_lines)] // Keep the complete boot snapshot together.
 pub fn build_direct_boot_request_with_steam(
     preferences: &AppPreferences,
     stack: &GraphicsStack,
@@ -576,6 +628,10 @@ pub fn build_direct_boot_request_with_steam(
     launch_steam: bool,
 ) -> Result<DirectBootRequest> {
     preferences.validate()?;
+    anyhow::ensure!(
+        !preferences.vm.developer_ssh || preferences.vm.networking,
+        "Allow SSH requires Networking On. Enable it in Settings, then restart Linux."
+    );
     let catalogue =
         GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
     let zink_desktop = validate_desktop_stack(preferences, stack, &catalogue)?;
@@ -647,6 +703,12 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
     if launch_steam {
         command_line.push_str(" limen.launch_steam=1");
     }
+    if preferences.vm.developer_ssh {
+        command_line.push_str(" limen.ssh_port=2222");
+    }
+    if preferences.vm.developer_console {
+        command_line.push_str(" limen.developer_console=1");
+    }
     let live_shares = shared_folders_file(&artifacts.disk);
     let shared_folders = served_shared_folders(preferences, &artifacts.disk)?;
     let request = DirectBootRequest {
@@ -661,6 +723,11 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
         input: preferences.vm.input,
         network: false,
         internet: preferences.vm.networking,
+        ssh_port: preferences
+            .vm
+            .developer_ssh
+            .then_some(crate::developer_access::SSH_PORT),
+        console_socket: None,
         audio: preferences.vm.audio,
         clipboard: preferences.vm.clipboard,
         shared_folders,
@@ -960,6 +1027,8 @@ fn identity_preferences(preferences: &AppPreferences) -> AppPreferences {
     let mut preferences = preferences.clone();
     preferences.vm.shared_folders.clear();
     preferences.vm.game_logs = limen_core::GameLogs::default();
+    preferences.vm.developer_ssh = false;
+    preferences.vm.developer_console = false;
     preferences
 }
 
@@ -1553,6 +1622,76 @@ mod tests {
             request
                 .command_line
                 .contains("PROTON_LOG_DIR=/mnt/mac/Shared/LimenLogs/proton")
+        );
+    }
+
+    #[test]
+    fn developer_access_is_opt_in_and_arguments_have_no_bind_address() {
+        let directory = tempdir().unwrap();
+        let mut request = valid_request(directory.path());
+        let off = direct_vmm_arguments(&request);
+        assert!(
+            !off.iter()
+                .any(|arg| arg == "--ssh-port" || arg == "--console-socket")
+        );
+        request.ssh_port = Some(2222);
+        request.console_socket = Some(directory.path().join("console.sock"));
+        let arguments = direct_vmm_arguments(&request);
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair[0] == "--ssh-port" && pair[1] == "2222")
+        );
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair[0] == "--console-socket"
+                    && pair[1] == directory.path().join("console.sock"))
+        );
+        assert!(!arguments.iter().any(|arg| arg == "0.0.0.0"));
+        request.internet = false;
+        assert!(
+            request
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("SSH requires")
+        );
+        request.internet = true;
+        request.ssh_port = Some(0);
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn developer_settings_reach_the_guest_boot_snapshot() {
+        let directory = tempdir().unwrap();
+        let base = valid_request(directory.path());
+        let artifacts = RuntimeArtifacts {
+            kernel: base.kernel,
+            initrd: base.initrd,
+            disk: base.disk.unwrap(),
+        };
+        let catalogue =
+            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
+                .unwrap();
+        let mut preferences = preferences_with_legacy_desktop();
+        preferences.vm.developer_ssh = true;
+        preferences.vm.developer_console = true;
+        let request = build_direct_boot_request(
+            &preferences,
+            catalogue.stacks.first().unwrap(),
+            artifacts.clone(),
+        )
+        .unwrap();
+        assert_eq!(request.ssh_port, Some(2222));
+        assert!(request.command_line.contains("limen.ssh_port=2222"));
+        assert!(request.command_line.contains("limen.developer_console=1"));
+        preferences.vm.networking = false;
+        assert!(
+            build_direct_boot_request(&preferences, catalogue.stacks.first().unwrap(), artifacts)
+                .unwrap_err()
+                .to_string()
+                .contains("Networking On")
         );
     }
 

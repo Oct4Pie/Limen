@@ -162,6 +162,8 @@ struct PreferencePickers {
     update_backup: Retained<NSPopUpButton>,
     storage_summary: Retained<NSTextField>,
     networking: Retained<NSPopUpButton>,
+    developer_ssh: Retained<NSPopUpButton>,
+    developer_console: Retained<NSPopUpButton>,
     audio: Retained<NSPopUpButton>,
     input: Retained<NSPopUpButton>,
     clipboard: Retained<NSPopUpButton>,
@@ -809,6 +811,30 @@ define_class!(
         #[unsafe(method(selectNetworking:))]
         fn select_networking(&self, _sender: &AnyObject) {
             self.change_selected(|views| &views.preferences.networking, SettingsModel::select_networking);
+        }
+
+        #[unsafe(method(selectDeveloperSsh:))]
+        fn select_developer_ssh(&self, _sender: &AnyObject) {
+            self.change_selected(|views| &views.preferences.developer_ssh, SettingsModel::select_developer_ssh);
+        }
+
+        #[unsafe(method(selectDeveloperConsole:))]
+        fn select_developer_console(&self, _sender: &AnyObject) {
+            self.change_selected(|views| &views.preferences.developer_console, SettingsModel::select_developer_console);
+        }
+
+        #[unsafe(method(copyDeveloperSsh:))]
+        fn copy_developer_ssh(&self, _sender: &AnyObject) {
+            use std::io::Write as _;
+            let command = limen_app::developer_access::ssh_command(self.ivars().disks.data_root());
+            let result = (|| -> Result<()> {
+                let mut child = std::process::Command::new("/usr/bin/pbcopy")
+                    .stdin(std::process::Stdio::piped()).spawn()?;
+                child.stdin.take().context("clipboard input unavailable")?.write_all(command.as_bytes())?;
+                anyhow::ensure!(child.wait()?.success(), "could not copy SSH command");
+                Ok(())
+            })();
+            self.refresh(&result.map_or_else(|error| format!("Copy failed: {error:#}"), |()| "SSH command copied. Enable SSH and restart Linux before connecting.".to_owned()));
         }
 
         #[unsafe(method(selectAudio:))]
@@ -1915,6 +1941,9 @@ impl AppDelegate {
                 if let Some(notice) = controller.disk_space_notice() {
                     return Ok(notice);
                 }
+                if let Some(error) = controller.developer_access_error() {
+                    return Ok(error.to_owned());
+                }
                 if let Some(notice) = controller.shader_activity_notice() {
                     return Ok(notice);
                 }
@@ -2847,7 +2876,7 @@ impl AppDelegate {
              Linux and games from changing a folder.",
             56.0,
         );
-        let advanced = SettingsForm::new(mtm, frame, 620.0, "Advanced", "Diagnostics");
+        let advanced = SettingsForm::new(mtm, frame, 1020.0, "Advanced", "Diagnostics");
         let group = advanced.group(3);
         let fex_cache_policy = self.bind_settings_choice(
             &advanced.choice(
@@ -2878,6 +2907,52 @@ impl AppDelegate {
                 &SettingsModel::game_log_labels(),
             ),
             sel!(selectGameLogs:),
+        );
+        let developer_group = advanced.group(3);
+        let developer_ssh = self.bind_settings_choice(
+            &advanced.choice(
+                &developer_group,
+                0,
+                "Allow SSH from this Mac (developer)",
+                "127.0.0.1:2222 · next start",
+                &SettingsModel::enabled_labels(),
+            ),
+            sel!(selectDeveloperSsh:),
+        );
+        let developer_console = self.bind_settings_choice(
+            &advanced.choice(
+                &developer_group,
+                1,
+                "Recovery console (developer)",
+                "Private Unix socket · next VM start",
+                &SettingsModel::enabled_labels(),
+            ),
+            sel!(selectDeveloperConsole:),
+        );
+        let copy_ssh = advanced.buttons(
+            &developer_group,
+            2,
+            "Connect with SSH",
+            "Command uses this app's developer key",
+            &["Copy command"],
+        );
+        unsafe {
+            copy_ssh[0].setTarget(Some(self));
+            copy_ssh[0].setAction(Some(sel!(copyDeveloperSsh:)));
+        }
+        let ssh_command = advanced.note(
+            &limen_app::developer_access::ssh_command(self.ivars().disks.data_root()),
+            64.0,
+        );
+        ssh_command.setSelectable(true);
+        advanced.note(
+            &format!(
+                "Console: socat - UNIX-CONNECT:{}",
+                limen_app::developer_access::directory(self.ivars().disks.data_root())
+                    .join("console.sock")
+                    .display()
+            ),
+            64.0,
         );
         let vm = advanced.note("", 28.0);
         let display = advanced.note("", 28.0);
@@ -2940,6 +3015,8 @@ impl AppDelegate {
             update_backup,
             storage_summary,
             networking,
+            developer_ssh,
+            developer_console,
             audio,
             input,
             clipboard,
@@ -3162,6 +3239,8 @@ impl AppDelegate {
             ("memory_mib", &views.memory),
             ("disk", &views.disk_size),
             ("network", &views.networking),
+            ("developer_ssh", &views.developer_ssh),
+            ("developer_console", &views.developer_console),
             ("audio", &views.audio),
             ("input", &views.input),
             ("clipboard", &views.clipboard),
@@ -3775,6 +3854,14 @@ impl AppDelegate {
                     Self::select_picker(
                         &views.preferences.game_logs,
                         model.selected_game_logs_index(),
+                    );
+                    Self::select_picker(
+                        &views.preferences.developer_ssh,
+                        model.selected_developer_ssh_index(),
+                    );
+                    Self::select_picker(
+                        &views.preferences.developer_console,
+                        model.selected_developer_console_index(),
                     );
                     if let Ok(options) = model.graphics_option_settings() {
                         for (picker, option) in

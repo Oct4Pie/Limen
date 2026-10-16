@@ -4,6 +4,7 @@ mod archive_tool;
 pub mod bundle_resources;
 pub mod dependency_model;
 pub mod desktop_geometry;
+pub mod developer_access;
 pub mod disk_recovery;
 pub mod disk_recovery_service;
 pub mod disk_store;

@@ -343,6 +343,8 @@ fn is_control_log_line(line: &str) -> bool {
         || line == limen_core::CLEAN_GUEST_POWEROFF_MARKER
         || line.starts_with(limen_core::DISK_SPACE_PREFIX)
         || line.starts_with("LIMEN_LINUX_SHELL_FAILED:")
+        || line.starts_with("LIMEN_SSH_")
+        || line.starts_with("LIMEN_CONSOLE_")
         || line.starts_with("LIMEN_STEAM_LIBRARY_REPORT:")
         || line.starts_with("LIMEN_CAPABILITIES_REPORT:")
         || line.starts_with("direct guest backend unavailable:")

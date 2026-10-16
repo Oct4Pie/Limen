@@ -163,17 +163,24 @@ impl SettingsForm {
         detail: &str,
     ) -> (f64, Retained<NSTextField>) {
         let top = group.bounds().size.height - f64::from(index) * ROW_HEIGHT;
+        let wraps = label.chars().count() > 30;
         self.text(
             group,
             label,
-            NSRect::new(NSPoint::new(16.0, top - 26.0), NSSize::new(190.0, 18.0)),
+            NSRect::new(
+                NSPoint::new(16.0, top - if wraps { 40.0 } else { 26.0 }),
+                NSSize::new(190.0, if wraps { 32.0 } else { 18.0 }),
+            ),
             12.5,
             false,
         );
         let detail = self.text(
             group,
             detail,
-            NSRect::new(NSPoint::new(16.0, top - 54.0), NSSize::new(190.0, 28.0)),
+            NSRect::new(
+                NSPoint::new(16.0, top - if wraps { 56.0 } else { 54.0 }),
+                NSSize::new(190.0, if wraps { 16.0 } else { 28.0 }),
+            ),
             10.5,
             true,
         );

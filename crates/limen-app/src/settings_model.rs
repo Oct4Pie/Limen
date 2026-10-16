@@ -803,6 +803,30 @@ impl SettingsModel {
     }
 
     #[must_use]
+    pub fn selected_developer_ssh_index(&self) -> usize {
+        usize::from(self.preferences.vm.developer_ssh)
+    }
+
+    #[must_use]
+    pub fn selected_developer_console_index(&self) -> usize {
+        usize::from(self.preferences.vm.developer_console)
+    }
+
+    /// # Errors
+    /// Rejects unknown picker values.
+    pub fn select_developer_ssh(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.developer_ssh = enabled_from_index(index, "developer SSH")?;
+        Ok(())
+    }
+
+    /// # Errors
+    /// Rejects unknown picker values.
+    pub fn select_developer_console(&mut self, index: usize) -> Result<()> {
+        self.preferences.vm.developer_console = enabled_from_index(index, "developer console")?;
+        Ok(())
+    }
+
+    #[must_use]
     pub fn selected_audio_index(&self) -> usize {
         usize::from(self.preferences.vm.audio)
     }
@@ -1509,7 +1533,7 @@ impl SettingsModel {
         self.prerelease.as_ref()?["sharing_disabled_reason"].as_str()
     }
 
-    fn selected_picker_indices(&self) -> [(&str, usize); 15] {
+    fn selected_picker_indices(&self) -> [(&str, usize); 17] {
         [
             ("desktop", self.selected_desktop_index()),
             ("resolution", self.selected_resolution_index()),
@@ -1521,6 +1545,8 @@ impl SettingsModel {
             ("memory_mib", self.selected_memory_index()),
             ("disk", self.selected_disk_size_index()),
             ("network", self.selected_networking_index()),
+            ("developer_ssh", self.selected_developer_ssh_index()),
+            ("developer_console", self.selected_developer_console_index()),
             ("audio", self.selected_audio_index()),
             ("input", self.selected_input_index()),
             ("clipboard", self.selected_clipboard_index()),
@@ -1852,6 +1878,27 @@ mod tests {
         let root = directory.keep();
         let model = SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
         (model, root)
+    }
+
+    #[test]
+    fn developer_access_defaults_off_and_persists_both_switches() {
+        let (mut model, root) = model();
+        assert_eq!(model.selected_developer_ssh_index(), 0);
+        assert_eq!(model.selected_developer_console_index(), 0);
+        model.select_desktop_profile(1).unwrap();
+        model
+            .change_and_save(|model| model.select_developer_ssh(1))
+            .unwrap();
+        model
+            .change_and_save(|model| model.select_developer_console(1))
+            .unwrap();
+        assert!(model.select_developer_ssh(2).is_err());
+        assert!(model.select_developer_console(2).is_err());
+        let reopened =
+            SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.selected_developer_ssh_index(), 1);
+        assert_eq!(reopened.selected_developer_console_index(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

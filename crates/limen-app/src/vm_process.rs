@@ -30,6 +30,7 @@ pub(crate) struct VmmProcess {
     child: Child,
     disk_session: Option<DiskSession>,
     output: Option<VmOutputIngress>,
+    developer_access: Option<DeveloperAccessFile>,
     #[cfg(test)]
     termination_fault: Option<TerminationFault>,
 }
@@ -40,9 +41,18 @@ impl VmmProcess {
             child,
             disk_session,
             output: None,
+            developer_access: None,
             #[cfg(test)]
             termination_fault: None,
         }
+    }
+
+    pub(crate) fn publish_developer_access(
+        &mut self,
+        publish: impl FnOnce(u32) -> Result<Option<std::path::PathBuf>>,
+    ) -> Result<()> {
+        self.developer_access = publish(self.child.id())?.map(DeveloperAccessFile);
+        Ok(())
     }
 
     pub(crate) fn start_output_capture(
@@ -156,5 +166,14 @@ impl VmmProcess {
         if let Some(session) = self.disk_session {
             session.finish_uncertain();
         }
+    }
+}
+
+#[derive(Debug)]
+struct DeveloperAccessFile(std::path::PathBuf);
+
+impl Drop for DeveloperAccessFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }

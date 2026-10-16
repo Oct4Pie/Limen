@@ -102,10 +102,15 @@ impl AppPreferences {
 /// service owns active-disk safety and exposes clone/resize actions separately.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)] // Independent boot-time device and developer switches.
 pub struct VmPreferences {
     pub cpus: u8,
     pub memory_mib: u32,
     pub networking: bool,
+    #[serde(default)]
+    pub developer_ssh: bool,
+    #[serde(default)]
+    pub developer_console: bool,
     pub audio: bool,
     pub input: bool,
     #[serde(default)]
@@ -156,6 +161,8 @@ impl Default for VmPreferences {
             cpus: 4,
             memory_mib: 8192,
             networking: true,
+            developer_ssh: false,
+            developer_console: false,
             audio: true,
             input: true,
             clipboard: ClipboardSharing::Off,

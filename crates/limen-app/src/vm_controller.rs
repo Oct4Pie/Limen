@@ -64,9 +64,14 @@ pub struct VmController {
     shader_activity: crate::shader_activity::ShaderActivity,
     last_shader_notice: Option<String>,
     disk_space: Option<limen_core::DiskSpaceReport>,
+    developer_access_error: Option<String>,
 }
 
 impl VmController {
+    #[must_use]
+    pub fn developer_access_error(&self) -> Option<&str> {
+        self.developer_access_error.as_deref()
+    }
     /// Configure persistent diagnostics before starting a session.
     ///
     /// # Errors
@@ -771,7 +776,15 @@ impl VmController {
         self.shader_activity = crate::shader_activity::ShaderActivity::default();
         self.last_shader_notice = None;
         self.disk_space = None;
-        let output_error = process.start_output_capture(self.session_log.clone()).err();
+        self.developer_access_error = None;
+        let output_error = process
+            .start_output_capture(self.session_log.clone())
+            .and_then(|()| {
+                process.publish_developer_access(|pid| {
+                    crate::developer_access::publish_running(plan, pid)
+                })
+            })
+            .err();
         self.process = Some(process);
         self.capabilities = None;
         self.steam_library = None;
@@ -1072,6 +1085,13 @@ impl VmController {
     fn apply_log_lines(&mut self, lines: Vec<VmLogLine>) -> Result<()> {
         for line in lines {
             let mut visible_change = self.observe_host_context_event(&line);
+            if line.line.starts_with("LIMEN_SSH_FAILED:")
+                || line.line.starts_with("LIMEN_CONSOLE_FAILED:")
+            {
+                self.developer_access_error =
+                    Some(format!("Developer shell unavailable: {}", line.line));
+                visible_change = true;
+            }
             if let Some(failure) = limen_core::GuestSessionFailure::from_log_line(&line.line)
                 && line.stream == VmLogStream::StandardError
                 && !matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. })
@@ -1267,6 +1287,37 @@ impl VmController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn developer_service_failure_remains_visible_after_later_logs() {
+        let mut controller = booting_controller();
+        controller
+            .apply_log_lines(vec![
+                VmLogLine {
+                    stream: VmLogStream::StandardOutput,
+                    line: "LIMEN_SSH_FAILED:{\"message\":\"public key missing\"}".into(),
+                },
+                VmLogLine {
+                    stream: VmLogStream::StandardOutput,
+                    line: "LIMEN_LINUX_SHELL_READY".into(),
+                },
+                VmLogLine {
+                    stream: VmLogStream::StandardOutput,
+                    line: "ordinary later log".into(),
+                },
+            ])
+            .unwrap();
+        assert!(
+            controller
+                .developer_access_error()
+                .unwrap()
+                .contains("public key missing")
+        );
+        assert!(matches!(
+            controller.lifecycle(),
+            VmLifecycleState::DesktopReady
+        ));
+    }
 
     #[test]
     fn diagnostic_write_failure_cannot_drop_a_later_storage_pause() {
