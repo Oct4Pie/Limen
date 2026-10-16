@@ -124,6 +124,7 @@ struct SetupState {
     progress: Mutex<SetupProgress>,
     log: Mutex<Option<crate::session_log::SessionLog>>,
     started: Option<std::time::Instant>,
+    child_lease: Mutex<Option<limen_disk_lease::ChildLeaseInheritance>>,
     #[cfg(test)]
     failure_checkpoint: Mutex<Option<usize>>,
 }
@@ -132,7 +133,41 @@ struct SetupState {
 #[derive(Debug, Clone, Default)]
 pub struct SetupControl(Arc<SetupState>);
 
+pub(crate) struct SetupLease {
+    control: SetupControl,
+}
+
+impl Drop for SetupLease {
+    fn drop(&mut self) {
+        self.control
+            .0
+            .child_lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+}
+
 impl SetupControl {
+    /// All utilities in this maintenance scope inherit ownership, including a
+    /// seed extractor that might otherwise outlive a crashed preparation worker.
+    pub(crate) fn bind_disk_lease(
+        &self,
+        lease: limen_disk_lease::ChildLeaseInheritance,
+    ) -> Result<SetupLease> {
+        let mut current = self
+            .0
+            .child_lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current.is_some() {
+            bail!("preparation already owns a disk lease");
+        }
+        *current = Some(lease);
+        Ok(SetupLease {
+            control: self.clone(),
+        })
+    }
     #[cfg(test)]
     pub(crate) fn fail_at_checkpoint(index: usize) -> Self {
         let control = Self::default();
@@ -319,8 +354,17 @@ impl SetupControl {
         self.check_cancelled()?;
         let mut stdout = tempfile::tempfile().context("could not allocate setup stdout")?;
         let mut stderr = tempfile::tempfile().context("could not allocate setup stderr")?;
+        command.stdin(Stdio::null());
+        if let Some(lease) = self
+            .0
+            .child_lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            lease.try_clone()?.configure_command(command);
+        }
         let child = command
-            .stdin(Stdio::null())
             .stdout(Stdio::from(stdout.try_clone()?))
             .stderr(Stdio::from(stderr.try_clone()?))
             .spawn()
@@ -409,6 +453,69 @@ impl Drop for SetupChild {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn child_retains_disk_lease_after_setup_worker_is_killed() {
+        use limen_disk_lease::{DiskAccess, DiskRecoverySession, DiskSession};
+        if let Some(root) = std::env::var_os("LIMEN_SETUP_LEASE_TEST_CHILD") {
+            let root = std::path::PathBuf::from(root);
+            let mut lease = DiskSession::acquire(&root.join("disk"), DiskAccess::Writable).unwrap();
+            lease.activate_mutable().unwrap();
+            let control = SetupControl::default();
+            let _binding = control
+                .bind_disk_lease(lease.prepare_child_inheritance().unwrap())
+                .unwrap();
+            control
+                .run(
+                    Command::new("/bin/sh")
+                        .args([
+                            "-c",
+                            "printf ready > \"$1\"; exec /bin/sleep 3",
+                            "lease-child",
+                        ])
+                        .arg(root.join("ready")),
+                    None,
+                )
+                .unwrap();
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let disk = root.path().join("disk");
+        fs::write(&disk, vec![0; 4096]).unwrap();
+        let mut worker = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "setup_control::tests::child_retains_disk_lease_after_setup_worker_is_killed",
+            ])
+            .env("LIMEN_SETUP_LEASE_TEST_CHILD", root.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !root.path().join("ready").exists() {
+            if Instant::now() >= deadline {
+                let _ = worker.kill();
+                let _ = worker.wait();
+                panic!("utility didn't start");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        worker.kill().unwrap();
+        worker.wait().unwrap(); // Only the artificial setup worker, never a VM.
+        assert!(
+            DiskSession::acquire(&disk, DiskAccess::ReadOnly).is_err(),
+            "orphan utility lost the exclusive lease"
+        );
+        while DiskSession::acquire(&disk, DiskAccess::ReadOnly).is_err() {
+            assert!(Instant::now() < deadline + Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(10));
+        }
+        DiskRecoverySession::acquire(&disk)
+            .unwrap()
+            .complete_verified_recovery(|| Ok(()))
+            .unwrap();
+    }
 
     #[test]
     fn phase_changes_are_logged_once_and_counts_and_cancellation_stay_visible() {

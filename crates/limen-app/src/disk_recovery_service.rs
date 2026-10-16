@@ -340,7 +340,7 @@ impl DiskRecoveryService {
     ) -> Result<DiskRecoveryResult> {
         progress(DiskRecoveryStage::InspectingFilesystem);
         recovery.verify_identity_and_quarantine()?;
-        let check = self.run_e2fsck(recovery.disk_path(), false)?;
+        let check = self.run_e2fsck(recovery, false)?;
         recovery.verify_identity_and_quarantine()?;
         let status = check.status.code();
         Ok(DiskRecoveryResult {
@@ -374,7 +374,7 @@ impl DiskRecoveryService {
         )?;
         progress(DiskRecoveryStage::InspectingFilesystem);
         recovery.verify_identity_and_quarantine()?;
-        let precheck = match self.run_e2fsck(recovery.disk_path(), false) {
+        let precheck = match self.run_e2fsck(recovery, false) {
             Ok(check) => {
                 recovery.verify_identity_and_quarantine()?;
                 record.pre_check_status = check.status.code();
@@ -452,7 +452,7 @@ impl DiskRecoveryService {
 
         progress(DiskRecoveryStage::InspectingFilesystem);
         recovery.verify_identity_and_quarantine()?;
-        let precheck = match self.run_e2fsck(recovery.disk_path(), false) {
+        let precheck = match self.run_e2fsck(&recovery, false) {
             Ok(check) => check,
             Err(error) => return Self::fail_record(&paths.record, &mut record, error),
         };
@@ -471,6 +471,7 @@ impl DiskRecoveryService {
             &self.e2image,
             recovery.disk_path(),
             &metadata,
+            recovery.prepare_child_inheritance()?,
         ) {
             Ok(()) => metadata,
             Err(error) => return Self::fail_record(&paths.record, &mut record, error),
@@ -558,7 +559,7 @@ impl DiskRecoveryService {
                 ),
             );
         }
-        let repaired = match self.run_e2fsck(recovery.disk_path(), true) {
+        let repaired = match self.run_e2fsck(recovery, true) {
             Ok(repaired) => repaired,
             Err(error) => return Self::fail_record(&paths.record, record, error),
         };
@@ -594,7 +595,7 @@ impl DiskRecoveryService {
     ) -> Result<()> {
         progress(DiskRecoveryStage::VerifyingFilesystem);
         recovery.verify_identity_and_quarantine()?;
-        let postcheck = match self.run_e2fsck(recovery.disk_path(), false) {
+        let postcheck = match self.run_e2fsck(recovery, false) {
             Ok(check) => check,
             Err(error) => return Self::fail_record(&paths.record, record, error),
         };
@@ -672,17 +673,29 @@ impl DiskRecoveryService {
         Err(error)
     }
 
-    fn run_e2fsck(&self, disk: &Path, repair: bool) -> Result<Output> {
+    fn e2fsck_command(&self, disk: &Path, repair: bool) -> Command {
         let flag = if repair { "-fp" } else { "-fn" };
         let mut command = Command::new(&self.e2fsck);
         command.env("LC_ALL", "C").env("LANG", "C").arg(flag);
-        if repair {
-            command.args(["-E", "fixes_only,no_optimize_extents"]);
-        } else {
-            command.args(["-E", "no_optimize_extents"]);
-        }
         command
-            .arg(disk)
+            .args([
+                "-E",
+                if repair {
+                    "fixes_only,no_optimize_extents"
+                } else {
+                    "no_optimize_extents"
+                },
+            ])
+            .arg(disk);
+        command
+    }
+
+    fn run_e2fsck(&self, recovery: &DiskRecoverySession, repair: bool) -> Result<Output> {
+        let mut command = self.e2fsck_command(recovery.disk_path(), repair);
+        recovery
+            .prepare_child_inheritance()?
+            .configure_command(&mut command);
+        command
             .output()
             .with_context(|| format!("could not run bundled e2fsck {}", self.e2fsck.display()))
     }
@@ -701,17 +714,17 @@ impl DiskRecoveryService {
                 .parent()
                 .context("recovery copy path has no parent")?,
         )?;
-        let output = Command::new(&self.clone_program)
-            .arg("-c")
-            .arg(recovery.disk_path())
-            .arg(destination)
-            .output()
-            .with_context(|| {
-                format!(
-                    "could not request copy-on-write recovery clone with {}",
-                    self.clone_program.display()
-                )
-            })?;
+        let mut command = Command::new(&self.clone_program);
+        command.arg("-c").arg(recovery.disk_path()).arg(destination);
+        recovery
+            .prepare_child_inheritance()?
+            .configure_command(&mut command);
+        let output = command.output().with_context(|| {
+            format!(
+                "could not request copy-on-write recovery clone with {}",
+                self.clone_program.display()
+            )
+        })?;
         if !output.status.success() {
             bail!(
                 "copy-on-write recovery preservation failed: {}",
@@ -1128,7 +1141,7 @@ mod tests {
                 RecoveryDestinationPolicy::app_owned(directory.path().join("recovery")).unwrap(),
             )
             .unwrap();
-            let check = service.run_e2fsck(&disk, false).unwrap();
+            let check = service.e2fsck_command(&disk, false).output().unwrap();
             assert_eq!(check.status.code(), Some(case.status), "{}", case.name);
             assert_eq!(
                 disk_verdict(&disk, &check).clean,
@@ -1148,7 +1161,13 @@ mod tests {
             assert_eq!(fs::read(result.metadata_backup.unwrap()).unwrap(), before);
             assert!(result.recovery_copy.is_none());
             assert!(result.quarantine_cleared);
-            assert!(disk_verdict(&disk, &service.run_e2fsck(&disk, false).unwrap()).clean);
+            assert!(
+                disk_verdict(
+                    &disk,
+                    &service.e2fsck_command(&disk, false).output().unwrap()
+                )
+                .clean
+            );
         }
     }
 

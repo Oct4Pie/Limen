@@ -386,6 +386,13 @@ impl DiskSession {
 }
 
 impl DiskRecoverySession {
+    /// Keep the exclusive lease in a recovery utility even if its owner dies.
+    /// # Errors
+    /// Returns identity/quarantine or descriptor duplication errors.
+    pub fn prepare_child_inheritance(&self) -> Result<ChildLeaseInheritance> {
+        self.verify_identity_and_quarantine()?;
+        self.session.prepare_child_inheritance()
+    }
     /// Acquire exclusive recovery ownership of an existing quarantined disk.
     ///
     /// # Errors
@@ -473,6 +480,13 @@ pub struct ChildLeaseInheritance {
 }
 
 impl ChildLeaseInheritance {
+    /// # Errors
+    /// Returns an error if the lease descriptor cannot be duplicated.
+    pub fn try_clone(&self) -> Result<Self> {
+        Ok(Self {
+            file: self.file.try_clone()?,
+        })
+    }
     /// Map the lease to child stdin using the shared protocol key.
     ///
     /// Consuming the handoff transfers its file into `Command`; no descriptor

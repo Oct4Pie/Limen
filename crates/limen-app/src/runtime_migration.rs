@@ -639,12 +639,12 @@ fn write_batch(
     Ok(())
 }
 
-/// Migrate the app-owned Runtime-4 snapshot using explicitly validated tools.
+/// Refresh the selected Runtime-4 disk in place using validated native tools.
 ///
 /// # Errors
-/// Failure or cancellation preserves the selected original disk. A prepared
-/// disk left after publication interruption is reusable only with a matching
-/// source/seed/result receipt. No incomplete migration gets a Runtime-5 record.
+/// Before intent publication, failure leaves disk contents unchanged. After
+/// publication, failure leaves quarantine and a durable re-apply journal.
+/// The runtime selection changes only after filesystem/file verification.
 pub fn migrate_4_to_5(
     disks: &DiskStore,
     archive: &Path,
@@ -654,11 +654,12 @@ pub fn migrate_4_to_5(
     update_runtime5(disks, archive, tools, control, None)
 }
 
-/// Refresh Runtime 5 from a verified seed, retaining the selected disk for rollback.
+/// Refresh Runtime 5 from a verified seed on the same selected disk.
 /// The expected hash comes from the installed package's verified manifest.
 ///
 /// # Errors
-/// Rejects changed seeds, live/quarantined disks and incomplete prepared copies.
+/// Rejects changed seeds, live disks and unrelated quarantine. An interrupted
+/// update resumes from its saved payload before checking the requested seed.
 pub fn refresh_5(
     disks: &DiskStore,
     archive: &Path,
@@ -719,6 +720,12 @@ enum UpdateLease {
 }
 
 impl UpdateLease {
+    fn child_lease(&self) -> Result<limen_disk_lease::ChildLeaseInheritance> {
+        match self {
+            Self::New(lease) => lease.prepare_child_inheritance(),
+            Self::Resume(lease) => lease.prepare_child_inheritance(),
+        }
+    }
     fn validate(&self) -> Result<()> {
         match self {
             Self::New(lease) => lease.validate_identity(),
@@ -793,6 +800,7 @@ pub fn resume_pending_update(
     } else {
         UpdateLease::New(DiskSession::acquire(&disk, DiskAccess::Writable)?)
     };
+    let _child_lease = control.bind_disk_lease(lease.child_lease()?)?;
     complete_update(disks, tools, control, &intent, lease, true)
 }
 
@@ -820,6 +828,7 @@ fn update_runtime5(
     }
     let original = disks.default_disk_path();
     let mut lease = DiskSession::acquire(&original, DiskAccess::Writable)?;
+    let _child_lease = control.bind_disk_lease(lease.prepare_child_inheritance()?)?;
     let stage = journal_dir(disks);
     control.set_progress(SetupProgress::MigratingMachine {
         source: if source_version == "4" { 4 } else { 5 },
@@ -898,6 +907,7 @@ fn update_runtime5(
             &tools.e2fsck.with_file_name("e2image"),
             &original,
             &preimage,
+            lease.prepare_child_inheritance()?,
         )?;
         crate::metadata_undo::validate(&preimage, metadata.len())?;
         let metadata_sha256 = digest(&preimage, control)?;
@@ -912,7 +922,11 @@ fn update_runtime5(
             original: old,
             replacement,
         };
-        crate::machine_storage::ensure_update_backup(disks, &original)?;
+        crate::machine_storage::ensure_update_backup(
+            disks,
+            &original,
+            lease.prepare_child_inheritance()?,
+        )?;
         control.checkpoint("optional backup prepared")?;
         // Quarantine is durable before intent publication. No VMM can boot
         // between a crash and resume and make the metadata snapshot stale.

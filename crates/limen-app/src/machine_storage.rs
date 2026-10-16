@@ -90,7 +90,11 @@ pub(crate) fn new_backup_budget(disks: &DiskStore, source: &Path) -> Result<u64>
 }
 
 /// Caller holds the selected disk's exclusive lease, before its first write.
-pub(crate) fn ensure_update_backup(disks: &DiskStore, disk: &Path) -> Result<()> {
+pub(crate) fn ensure_update_backup(
+    disks: &DiskStore,
+    disk: &Path,
+    lease: limen_disk_lease::ChildLeaseInheritance,
+) -> Result<()> {
     if let Ok(metadata) = fs::symlink_metadata(backup_path(disks)) {
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             bail!("unsafe update backup");
@@ -114,7 +118,7 @@ pub(crate) fn ensure_update_backup(disks: &DiskStore, disk: &Path) -> Result<()>
     if !keeps_update_backup(disks)? {
         return Ok(());
     }
-    clone_backup(disk, &backup_path(disks))?;
+    clone_backup(disk, &backup_path(disks), lease)?;
     write_json(
         &backup_path(disks).with_extension("json"),
         &serde_json::json!({
@@ -123,7 +127,11 @@ pub(crate) fn ensure_update_backup(disks: &DiskStore, disk: &Path) -> Result<()>
     )
 }
 
-pub(crate) fn clone_backup(source: &Path, destination: &Path) -> Result<()> {
+pub(crate) fn clone_backup(
+    source: &Path,
+    destination: &Path,
+    lease: limen_disk_lease::ChildLeaseInheritance,
+) -> Result<()> {
     require_available_bytes(
         source,
         backup_retention_bytes(source)?
@@ -134,11 +142,10 @@ pub(crate) fn clone_backup(source: &Path, destination: &Path) -> Result<()> {
     if destination.try_exists()? {
         bail!("backup destination already exists");
     }
-    let output = Command::new("/bin/cp")
-        .arg("-c")
-        .arg(source)
-        .arg(destination)
-        .output()?;
+    let mut command = Command::new("/bin/cp");
+    command.arg("-c").arg(source).arg(destination);
+    lease.configure_command(&mut command);
+    let output = command.output()?;
     if !output.status.success() {
         if destination.try_exists()? {
             fs::remove_file(destination)?;
@@ -206,12 +213,22 @@ fn remove_backup(disks: &DiskStore) -> Result<()> {
 
 /// Create a compact e2image metadata file, never a raw image of game contents.
 /// The child has a hard 4 GiB file limit even for a corrupt superblock.
-pub(crate) fn preserve_metadata(tool: &Path, disk: &Path, destination: &Path) -> Result<()> {
-    preserve_metadata_format(tool, disk, destination, false)
+pub(crate) fn preserve_metadata(
+    tool: &Path,
+    disk: &Path,
+    destination: &Path,
+    lease: limen_disk_lease::ChildLeaseInheritance,
+) -> Result<()> {
+    preserve_metadata_format(tool, disk, destination, false, lease)
 }
 
-pub(crate) fn preserve_metadata_qcow(tool: &Path, disk: &Path, destination: &Path) -> Result<()> {
-    preserve_metadata_format(tool, disk, destination, true)
+pub(crate) fn preserve_metadata_qcow(
+    tool: &Path,
+    disk: &Path,
+    destination: &Path,
+    lease: limen_disk_lease::ChildLeaseInheritance,
+) -> Result<()> {
+    preserve_metadata_format(tool, disk, destination, true, lease)
 }
 
 fn preserve_metadata_format(
@@ -219,6 +236,7 @@ fn preserve_metadata_format(
     disk: &Path,
     destination: &Path,
     qcow: bool,
+    lease: limen_disk_lease::ChildLeaseInheritance,
 ) -> Result<()> {
     use std::os::unix::process::CommandExt;
     const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
@@ -232,6 +250,7 @@ fn preserve_metadata_format(
         command.arg("-Q");
     }
     command.env("LC_ALL", "C").arg(disk).arg(destination);
+    lease.configure_command(&mut command);
     // SAFETY: only the async-signal-safe setrlimit syscall runs in the child.
     unsafe {
         command.pre_exec(|| {
@@ -466,10 +485,10 @@ mod tests {
         .unwrap();
         set_update_backup(&disks, true).unwrap();
         let mut lease = DiskSession::acquire(&disk, DiskAccess::Writable).unwrap();
-        ensure_update_backup(&disks, &disk).unwrap();
+        ensure_update_backup(&disks, &disk, lease.prepare_child_inheritance().unwrap()).unwrap();
         lease.activate_mutable().unwrap();
         fs::write(&disk, vec![2; 4096]).unwrap();
-        ensure_update_backup(&disks, &disk).unwrap();
+        ensure_update_backup(&disks, &disk, lease.prepare_child_inheritance().unwrap()).unwrap();
         assert_eq!(fs::read(backup_path(&disks)).unwrap(), vec![1; 4096]);
         assert!(after_clean_shutdown(&disks).is_err());
         lease.finish_clean().unwrap(); // Caller simulates the app's confirmed clean shutdown.

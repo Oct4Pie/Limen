@@ -1,8 +1,7 @@
 //! Safe ownership of the app's one mutable default guest disk.
 //!
-//! This module deliberately knows nothing about a running VM. Callers must
-//! serialize lifecycle transitions before preparing a disk; this service only
-//! creates the first clone or returns an existing regular file unchanged.
+//! Owns disk locations and selection/legacy records. Lifecycle mutations use
+//! the shared disk lease; runtime_migration owns in-place runtime-file writes.
 
 use crate::{
     archive_tool::tar_command,
