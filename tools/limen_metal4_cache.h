@@ -232,7 +232,13 @@ limen_metal4_binary(id<MTL4Compiler> compiler, MTL4BinaryFunctionDescriptor *des
    LimenMetal4Cache *cache = limen_metal4_cache(compiler);
    [cache begin];
    for (id<MTL4Archive> archive in (cache ? cache->archives : nil)) {
-      id<MTL4BinaryFunction> function = [archive newBinaryFunctionWithDescriptor:desc error:NULL];
+      id<MTL4BinaryFunction> function = nil;
+      @try {
+         function = [archive newBinaryFunctionWithDescriptor:desc error:NULL];
+      } @catch (NSException *exception) {
+         fprintf(stderr, "LIMEN_METAL_CACHE:binary-archive-exception=%s:reason=%s\n",
+                 exception.name.UTF8String, exception.reason.UTF8String);
+      }
       if (function) {
          fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:archive-hit=1:binary-compile-required=0\n");
          [cache end:NO];
