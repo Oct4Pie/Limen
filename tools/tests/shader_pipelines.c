@@ -84,9 +84,21 @@ static void draw_index_control(VkPhysicalDevice physical, VkDevice device, uint3
     VkPipelineCache cache; CHECK(vkCreatePipelineCache(device, &cci, NULL, &cache));
     size_t empty_cache_size; CHECK(vkGetPipelineCacheData(device, cache, &empty_cache_size, NULL));
     CHECK(create_graphics(device, layout, pass, shader, cache, &pipeline));
+    void *unsized_data = NULL;
+    size_t unsized_size = 1024 * 1024;
+    VkResult unsized_result = VK_SUCCESS;
+    if (getenv("LIMEN_SHADER_CACHE_UNSIZED")) {
+        unsized_data = malloc(unsized_size); if (!unsized_data) exit(1);
+        unsized_result = vkGetPipelineCacheData(device, cache, &unsized_size, unsized_data);
+    }
     size_t cache_size; CHECK(vkGetPipelineCacheData(device, cache, &cache_size, NULL));
     void *cache_data = malloc(cache_size); if (!cache_data) exit(1);
     CHECK(vkGetPipelineCacheData(device, cache, &cache_size, cache_data));
+    if (unsized_data) {
+        printf("SHADER_PROBE_CACHE_UNSIZED:result=%d bytes=%zu normal=%zu\n", unsized_result, unsized_size, cache_size); fflush(stdout);
+        if (unsized_result != VK_SUCCESS || unsized_size != cache_size || memcmp(unsized_data, cache_data, cache_size)) exit(1);
+        free(unsized_data);
+    }
     vkDestroyPipeline(device, pipeline, NULL); vkDestroyPipelineCache(device, cache, NULL);
     cci.initialDataSize = cache_size; cci.pInitialData = cache_data;
     if (cache_size >= 32 && !memcmp((unsigned char*)cache_data + 28, "\x4c\x4d\x00\x02", 4)) {
@@ -231,6 +243,8 @@ static void *compile(void *data) {
     return NULL;
 }
 
+#include "pipeline_color_control.h"
+
 int main(int argc, char **argv) {
     if (argc != 7) { fprintf(stderr, "usage: %s control.vert.spv subgroup.vert.spv work.comp.spv threads pipelines expect-rejection\n", argv[0]); return 2; }
     unsigned threads = (unsigned)strtoul(argv[4], NULL, 10), pipelines = (unsigned)strtoul(argv[5], NULL, 10);
@@ -276,6 +290,9 @@ int main(int argc, char **argv) {
         dci.pEnabledFeatures = &enabled;
     }
     VkDevice device; CHECK(vkCreateDevice(physical, &dci, NULL, &device));
+    const char *color_vertex = getenv("LIMEN_SHADER_COLOR_VERTEX");
+    const char *color_fragment = getenv("LIMEN_SHADER_COLOR_FRAGMENT");
+    if (color_vertex && color_fragment) color_control(physical, device, family, color_vertex, color_fragment);
     VkPipelineLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     VkPipelineLayout layout; CHECK(vkCreatePipelineLayout(device, &lci, NULL, &layout));
     VkSubpassDescription subpass = { .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS };

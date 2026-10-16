@@ -37,6 +37,7 @@ attachment_patch="$project_dir/patches/moltenvk/0033-reject-dead-render-attachme
 blend_patch="$project_dir/patches/moltenvk/0034-upstream-nonblendable-formats.patch"
 blend_warning_patch="$project_dir/patches/moltenvk/0035-upstream-blend-warning.patch"
 opaque_patch="$project_dir/patches/moltenvk/0036-upstream-opaque-temporaries.patch"
+cache_size_patch="$project_dir/patches/moltenvk/0037-detroit-cache-data-size.patch"
 # Driftline lifetime candidates are deliberately opt-in until each has a
 # failing-before/passing-after regression. They are not part of the canonical
 # production baseline merely because they address a plausible upstream gap.
@@ -77,7 +78,7 @@ if test -d "$source_dir/.git"; then
     if test -n "$post_patch" && git -C "$source_dir" apply --reverse --check "$post_patch" 2>/dev/null; then
         git -C "$source_dir" apply --reverse "$post_patch"
     fi
-    for local_patch in "$opaque_patch" "$blend_warning_patch" "$blend_patch" "$attachment_patch" "$draw_index_patch" "$dynamic_cache_patch" "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch" "$effective_topology_patch"; do
+    for local_patch in "$cache_size_patch" "$opaque_patch" "$blend_warning_patch" "$blend_patch" "$attachment_patch" "$draw_index_patch" "$dynamic_cache_patch" "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch" "$effective_topology_patch"; do
         if git -C "$source_dir" apply --reverse --check "$local_patch" 2>/dev/null; then
             git -C "$source_dir" apply --reverse "$local_patch"
         fi
@@ -160,7 +161,7 @@ cleanup_patches() {
     if test "$post_patch_applied" = 1; then
         git -C "$source_dir" apply --reverse "$post_patch" || true
     fi
-    for local_patch in "$opaque_patch" "$blend_warning_patch" "$blend_patch" "$attachment_patch" "$draw_index_patch" "$dynamic_cache_patch" "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch" "$effective_topology_patch"; do
+    for local_patch in "$cache_size_patch" "$opaque_patch" "$blend_warning_patch" "$blend_patch" "$attachment_patch" "$draw_index_patch" "$dynamic_cache_patch" "$mesh_buffer_array_patch" "$reserved_types_patch" "$pipeline_cache_patch" "$mesh_no_fragment_patch" "$geometry_adjacency_patch" "$effective_topology_patch"; do
         if git -C "$source_dir" apply --reverse --check "$local_patch" 2>/dev/null; then
             git -C "$source_dir" apply --reverse "$local_patch"
         fi
@@ -296,6 +297,8 @@ blend_patch_sha256=$(shasum -a 256 "$blend_patch" | awk '{print $1}')
 blend_warning_patch_sha256=$(shasum -a 256 "$blend_warning_patch" | awk '{print $1}')
 opaque_patch_sha256=$(shasum -a 256 "$opaque_patch" | awk '{print $1}')
 inputs=$(printf '%s\n' "$inputs" "$blend_patch_sha256" "$blend_warning_patch_sha256" "$opaque_patch_sha256")
+cache_size_patch_sha256=$(shasum -a 256 "$cache_size_patch" | awk '{print $1}')
+inputs=$(printf '%s\n' "$inputs" "$cache_size_patch_sha256")
 if test -f "$output_dir/build.inputs" && test -f "$output_dir/libMoltenVK.dylib" &&
    test "$(cat "$output_dir/build.inputs")" = "$inputs" &&
    (cd "$output_dir" && shasum -a 256 -c artifacts.sha256 >/dev/null 2>&1); then
@@ -395,7 +398,7 @@ if test -n "$extra_patch"; then
     git -C "$source_dir" apply "$extra_patch"
     extra_patch_applied=1
 fi
-for local_patch in "$effective_topology_patch" "$geometry_adjacency_patch" "$mesh_no_fragment_patch" "$pipeline_cache_patch" "$reserved_types_patch" "$mesh_buffer_array_patch" "$dynamic_cache_patch" "$draw_index_patch" "$attachment_patch" "$blend_patch" "$blend_warning_patch" "$opaque_patch"; do
+for local_patch in "$effective_topology_patch" "$geometry_adjacency_patch" "$mesh_no_fragment_patch" "$pipeline_cache_patch" "$reserved_types_patch" "$mesh_buffer_array_patch" "$dynamic_cache_patch" "$draw_index_patch" "$attachment_patch" "$blend_patch" "$blend_warning_patch" "$opaque_patch" "$cache_size_patch"; do
     git -C "$source_dir" apply --check "$local_patch"
     git -C "$source_dir" apply "$local_patch"
 done
@@ -482,6 +485,7 @@ cp "$source_dir/LICENSE" "$output_dir/LICENSE"
     printf 'extra_patch_sha256=%s\n' "$extra_patch_sha256"
     printf 'post_patch_sha256=%s\n' "$post_patch_sha256"
     printf 'architecture=arm64\nconfiguration=Release\nminimum_macos=26.0\n'
+    printf 'cache_size_upstream_commit=75b2e473005c6f5cfe99cfc558465fddd0781b4a\ncache_size_patch_sha256=%s\n' "$cache_size_patch_sha256"
     for pin in "$source_dir"/ExternalRevisions/*_repo_revision; do
         printf '%s=%s\n' "$(basename "$pin")" "$(cat "$pin")"
     done
