@@ -40,8 +40,8 @@ class GraphicsProvenanceTests(unittest.TestCase):
                     for p in gate.recipe_patches(builder) if p.name[:4] not in excluded]
         record = {'schema_version': 1, 'components': {
             'venus': {'source_revision': pin, 'patches': patches('build-venus-guest', ('0010',))},
-            'zink': {'patches': patches('build-zink-guest', ('0004', '0006', '0009'))},
-            'zink-desktop': {},
+            'zink': {'source_revision': pin, 'patches': patches('build-zink-guest', ('0004', '0006', '0009'))},
+            'zink-desktop': {'patches': patches('build-zink-guest', ('0005', '0009', '0014'))},
         }}
         gate.check_guest_record(record)
         for component, number in (('venus', '0018'), ('zink', '0014')):
@@ -49,6 +49,16 @@ class GraphicsProvenanceTests(unittest.TestCase):
             old['components'][component]['patches'] = [p for p in old['components'][component]['patches']
                                                        if not p['id'].startswith(number)]
             with self.assertRaisesRegex(ValueError, number):
+                gate.check_guest_record(old)
+        for change, message in [('source', 'unknown source'), ('desktop', '0006'), ('neptune', '0001')]:
+            old = copy.deepcopy(record)
+            if change == 'source':
+                old['components']['venus']['source_revision'] = '0' * 40
+            elif change == 'desktop':
+                old['components']['zink-desktop']['patches'] = []
+            else:
+                old['components']['neptune'] = {'patches': []}
+            with self.assertRaisesRegex(ValueError, message):
                 gate.check_guest_record(old)
 
 

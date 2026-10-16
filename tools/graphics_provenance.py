@@ -128,15 +128,30 @@ def check_guest_record(record: dict) -> None:
     if record.get('schema_version') != 1 or not {'venus', 'zink'} <= components.keys():
         raise ValueError('guest graphics provenance must identify Venus and Zink')
     venus = recipe_patches('build-venus-guest')
-    stable = components['venus']['source_revision'] == re.search(
+    stable_pin = re.search(
         r'guest_mesa_stable_revision=(\w+)', (ROOT / 'config/guest-mesa-stable.env').read_text())[1]
+    baseline_pin = re.search(r'mesa_revision=([a-f0-9]{40})',
+                             (ROOT / 'scripts/build-venus-guest').read_text())[1]
+    pin = components['venus']['source_revision']
+    if pin not in (stable_pin, baseline_pin):
+        raise ValueError('guest Venus: unknown source revision; rebuild with the current pin')
+    stable = pin == stable_pin
     omit = '0010-upstream-venus-tls-unload.patch' if stable else '0011-upstream-venus-sync-fd-signal-payload.patch'
     venus = [p for p in venus if p.name != omit and (
         'zink-desktop' in components or p.name[:4] not in ('0007', '0008'))]
     for name, component in components.items():
         hashes = {p['sha256'] for p in component.get('patches', [])}
         required = venus if name == 'venus' else []
+        # The runtime assembler defines the frozen Proton/Neptune patch set,
+        # including both Neptune ABIs. Do not consult a developer's in-progress
+        # build-neptune-guest overrides when validating a frozen user runtime.
+        if name not in ('venus', 'zink'):
+            recipe = (ROOT / 'scripts/build-runtime-guest').read_text().replace('\\\n', ' ')
+            for args in re.findall(r'write_component_patches ' + re.escape(name) + r'\s+([^\n]+)', recipe):
+                required += [ROOT / p for p in re.findall(r'patches/[\w./-]+\.patch', args)]
         if name == 'zink':
+            if component.get('source_revision') != pin:
+                raise ValueError('guest Zink: source revision differs from the selected Mesa pin')
             required = recipe_patches('build-zink-guest')
             required = [p for p in required if p.name[:4] not in ('0004', '0006') and (
                 not stable or p.name[:4] != '0009')]
@@ -162,6 +177,9 @@ def guest_tree(stage: Path) -> dict:
         result[name] = component
     record = {'schema_version': 1, 'components': result}
     check_guest_record(record)
+    for component in result.values():
+        patches = {p['id']: p['sha256'] for p in component.get('patches', [])}
+        component['patch_set_sha256'] = hashlib.sha256(json.dumps(patches, sort_keys=True).encode()).hexdigest()
     return record
 
 
