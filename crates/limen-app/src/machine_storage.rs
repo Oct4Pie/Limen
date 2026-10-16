@@ -1,0 +1,443 @@
+//! Machine storage policy shared by setup, recovery and native Settings.
+
+use crate::{
+    disk_store::DiskStore,
+    runtime_migration::write_json,
+    storage_capacity::{
+        MACHINE_MARGIN_BYTES, available_bytes, human_bytes, require_available_bytes,
+    },
+};
+use anyhow::{Context, Result, bail};
+use limen_disk_lease::{DiskAccess, DiskReuseState, DiskSession, disk_reuse_state};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoragePolicy {
+    keep_backup_before_updates: bool,
+}
+
+fn policy_path(disks: &DiskStore) -> PathBuf {
+    disks
+        .default_machine_record_path()
+        .with_file_name("storage-policy.json")
+}
+
+/// # Errors
+/// Rejects unreadable or malformed saved policy; a missing policy defaults off.
+pub fn keeps_update_backup(disks: &DiskStore) -> Result<bool> {
+    match fs::read(policy_path(disks)) {
+        Ok(bytes) => {
+            Ok(serde_json::from_slice::<StoragePolicy>(&bytes)?.keep_backup_before_updates)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// # Errors
+/// Returns a persistence error. This changes only the next update's policy.
+pub fn set_update_backup(disks: &DiskStore, enabled: bool) -> Result<()> {
+    let path = policy_path(disks);
+    fs::create_dir_all(path.parent().context("policy has no parent")?)?;
+    write_json(
+        &path,
+        &StoragePolicy {
+            keep_backup_before_updates: enabled,
+        },
+    )
+}
+
+fn backup_path(disks: &DiskStore) -> PathBuf {
+    disks
+        .default_machine_record_path()
+        .with_file_name("update-backup.ext4")
+}
+
+/// Caller holds the selected disk's exclusive lease, before its first write.
+pub(crate) fn ensure_update_backup(disks: &DiskStore, disk: &Path) -> Result<()> {
+    if let Ok(metadata) = fs::symlink_metadata(backup_path(disks)) {
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            bail!("unsafe update backup");
+        }
+        let record_path = backup_path(disks).with_extension("json");
+        let record_metadata = fs::symlink_metadata(&record_path).context(
+            "update backup has no selection record; delete it in Settings before updating",
+        )?;
+        if !record_metadata.is_file()
+            || record_metadata.file_type().is_symlink()
+            || record_metadata.len() > 16384
+        {
+            bail!("unsafe update backup record");
+        }
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(record_path)?)?;
+        if record["disk"].as_str() != disk.to_str() {
+            bail!("update backup belongs to another disk");
+        }
+        return Ok(());
+    }
+    if !keeps_update_backup(disks)? {
+        return Ok(());
+    }
+    clone_backup(disk, &backup_path(disks))?;
+    write_json(
+        &backup_path(disks).with_extension("json"),
+        &serde_json::json!({
+            "disk": disk, "machine_record": serde_json::from_slice::<serde_json::Value>(&fs::read(disks.default_machine_record_path())?)?
+        }),
+    )
+}
+
+pub(crate) fn clone_backup(source: &Path, destination: &Path) -> Result<()> {
+    require_available_bytes(
+        source,
+        fs::metadata(source)?
+            .len()
+            .checked_add(MACHINE_MARGIN_BYTES)
+            .context("backup size overflow")?,
+        "keep a full disk backup",
+    )?;
+    if destination.try_exists()? {
+        bail!("backup destination already exists");
+    }
+    let output = Command::new("/bin/cp")
+        .arg("-c")
+        .arg(source)
+        .arg(destination)
+        .output()?;
+    if !output.status.success() {
+        if destination.try_exists()? {
+            fs::remove_file(destination)?;
+        }
+        bail!(
+            "APFS backup failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    fs::File::open(destination)?.sync_all()?;
+    fs::File::open(destination.parent().context("backup has no parent")?)?.sync_all()?;
+    Ok(())
+}
+
+/// # Errors
+/// Returns filesystem inspection errors. Allocated size includes shared APFS
+/// blocks: macOS doesn't expose a reliable per-file exclusive-block count.
+pub fn storage_summary(disks: &DiskStore) -> Result<String> {
+    let disk = disks.default_disk_path();
+    let size = match fs::symlink_metadata(backup_path(disks)) {
+        Ok(m) if m.is_file() && !m.file_type().is_symlink() => {
+            human_bytes(m.blocks().saturating_mul(512))
+        }
+        Ok(_) => bail!("unsafe update backup"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "none".into(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(format!(
+        "Mac free: {} · Backup: {size} (allocated; may share blocks)",
+        human_bytes(available_bytes(&disk)?)
+    ))
+}
+
+/// # Errors
+/// Returns an error if the Mac filesystem's free space cannot be inspected.
+pub fn free_space_summary(path: &Path) -> Result<String> {
+    Ok(format!("Mac free: {}", human_bytes(available_bytes(path)?)))
+}
+
+/// # Errors
+/// Refuses deletion while a VM or update owns the disk, or an update is pending.
+pub fn delete_update_backup(disks: &DiskStore) -> Result<()> {
+    let _lease = DiskSession::acquire(&disks.default_disk_path(), DiskAccess::ReadOnly)?;
+    if crate::runtime_migration::has_pending_update(disks) {
+        bail!("finish the pending update before deleting its backup");
+    }
+    remove_backup(disks)
+}
+
+fn remove_backup(disks: &DiskStore) -> Result<()> {
+    for path in [
+        backup_path(disks),
+        backup_path(disks).with_extension("json"),
+    ] {
+        if path.try_exists()? {
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_file() || metadata.file_type().is_symlink() {
+                bail!("unsafe backup path");
+            }
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Create a compact e2image metadata file, never a raw image of game contents.
+/// The child has a hard 4 GiB file limit even for a corrupt superblock.
+pub(crate) fn preserve_metadata(tool: &Path, disk: &Path, destination: &Path) -> Result<()> {
+    preserve_metadata_format(tool, disk, destination, false)
+}
+
+pub(crate) fn preserve_metadata_qcow(tool: &Path, disk: &Path, destination: &Path) -> Result<()> {
+    preserve_metadata_format(tool, disk, destination, true)
+}
+
+fn preserve_metadata_format(
+    tool: &Path,
+    disk: &Path,
+    destination: &Path,
+    qcow: bool,
+) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+    require_available_bytes(
+        destination,
+        LIMIT + MACHINE_MARGIN_BYTES,
+        "preserve filesystem metadata before repair",
+    )?;
+    let mut command = Command::new(tool);
+    if qcow {
+        command.arg("-Q");
+    }
+    command.env("LC_ALL", "C").arg(disk).arg(destination);
+    // SAFETY: only the async-signal-safe setrlimit syscall runs in the child.
+    unsafe {
+        command.pre_exec(|| {
+            rustix::process::setrlimit(
+                rustix::process::Resource::Fsize,
+                rustix::process::Rlimit {
+                    current: Some(LIMIT),
+                    maximum: Some(LIMIT),
+                },
+            )?;
+            Ok(())
+        });
+    }
+    let output = command
+        .output()
+        .context("could not start bundled metadata backup tool")?;
+    if !output.status.success() {
+        if destination.try_exists()? {
+            fs::remove_file(destination)?;
+        }
+        bail!(
+            "metadata backup failed (4 GiB maximum); disk was not repaired: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    if String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .any(|line| !line.trim().is_empty() && !line.starts_with("e2image "))
+    {
+        bail!(
+            "metadata backup reported errors; refusing disk writes: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let metadata = fs::symlink_metadata(destination)?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() == 0
+        || metadata.len() > LIMIT
+    {
+        bail!("metadata backup is invalid; refusing repair");
+    }
+    fs::File::open(destination)?.sync_all()?;
+    fs::File::open(
+        destination
+            .parent()
+            .context("metadata backup has no parent")?,
+    )?
+    .sync_all()?;
+    Ok(())
+}
+
+/// Only call after this app has observed a successful boot and clean shutdown.
+/// # Errors
+/// Refuses a live, quarantined or incomplete-update disk.
+pub fn after_clean_shutdown(disks: &DiskStore) -> Result<()> {
+    if disk_reuse_state(&disks.default_disk_path())? != DiskReuseState::Reusable {
+        bail!("disk did not shut down cleanly");
+    }
+    delete_update_backup(disks)
+}
+
+/// # Errors
+/// Reports malformed old selection records or unavailable storage information.
+pub fn legacy_summary(disks: &DiskStore) -> Result<Option<String>> {
+    let files = disks.legacy_generation_files()?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let allocated = files.iter().try_fold(0_u64, |sum, path| -> Result<u64> {
+        Ok(sum.saturating_add(fs::symlink_metadata(path)?.blocks().saturating_mul(512)))
+    })?;
+    Ok(Some(format!(
+        "Old environments: {} allocated (includes shared APFS blocks). Your selected disk will be kept. {}",
+        human_bytes(allocated),
+        storage_summary(disks)?
+    )))
+}
+
+/// Delete only validated old generations, with every disk leased until all
+/// records are removed. A restart can finish cleanup after any deletion.
+/// # Errors
+/// Refuses live disks, pending updates and changed selection metadata.
+pub fn delete_legacy_generations(disks: &DiskStore) -> Result<()> {
+    let selected = disks.default_disk_path();
+    let selected_lease = DiskSession::acquire(&selected, DiskAccess::ReadOnly)?;
+    let metadata = fs::symlink_metadata(&selected)
+        .context("selected disk is missing; keep the old environments until it is recovered")?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() == 0
+        || selected_lease.reuse_state()? != DiskReuseState::Reusable
+    {
+        bail!("recover the selected disk before deleting old environments");
+    }
+    if crate::runtime_migration::has_pending_update(disks) {
+        bail!("finish the pending update before cleanup");
+    }
+    let files = disks.legacy_generation_files()?;
+    let _leases = files
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "ext4"))
+        .map(|path| DiskSession::acquire(path, DiskAccess::ReadOnly))
+        .collect::<Result<Vec<_>>>()?;
+    if disks.default_disk_path() != selected || disks.legacy_generation_files()? != files {
+        bail!("machine selection changed during cleanup");
+    }
+    // Disk first, then receipts/selection backups. Retention remains conservative
+    // across interruption; machine.json always keeps pointing to the same disk.
+    for path in files
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "ext4"))
+    {
+        fs::remove_file(path)?;
+    }
+    for path in files
+        .iter()
+        .filter(|p| p.extension().is_none_or(|e| e != "ext4"))
+    {
+        fs::remove_file(path)?;
+    }
+    fs::File::open(selected.parent().context("disk has no parent")?)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backup_defaults_off_and_policy_survives_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let disks = DiskStore::new(root.path().into()).unwrap();
+        assert!(!keeps_update_backup(&disks).unwrap());
+        set_update_backup(&disks, true).unwrap();
+        assert!(keeps_update_backup(&DiskStore::new(root.path().into()).unwrap()).unwrap());
+        set_update_backup(&disks, false).unwrap();
+        assert!(!keeps_update_backup(&disks).unwrap());
+    }
+
+    #[test]
+    fn cleanup_keeps_selected_disk_and_releases_runtime4_retention() {
+        let root = tempfile::tempdir().unwrap();
+        let disks = DiskStore::new(root.path().into()).unwrap();
+        let parent = disks.default_disk_path().parent().unwrap().to_owned();
+        fs::create_dir_all(&parent).unwrap();
+        let old = parent.join("runtime.ext4");
+        let selected = parent.join("runtime-5.ext4");
+        fs::write(&old, vec![1; 4096]).unwrap();
+        fs::write(&selected, vec![2; 4096]).unwrap();
+        fs::write(parent.join("machine.json"), b"{\"format_version\":2,\"source_runtime_version\":\"5\",\"disk_filename\":\"runtime-5.ext4\"}").unwrap();
+        fs::write(
+            parent.join("runtime-4.machine.json"),
+            b"{\"format_version\":1,\"source_runtime_version\":\"4\"}",
+        )
+        .unwrap();
+        fs::write(old.with_extension("migration.json"), b"old receipt").unwrap();
+        let machine_record = fs::read(disks.default_machine_record_path()).unwrap();
+        assert_eq!(
+            disks.retained_runtime_version().unwrap().as_deref(),
+            Some("4")
+        );
+        let held = DiskSession::acquire(&old, DiskAccess::ReadOnly).unwrap();
+        assert!(delete_legacy_generations(&disks).is_err());
+        assert!(old.exists());
+        drop(held);
+        fs::rename(&selected, selected.with_extension("temporarily-missing")).unwrap();
+        assert!(delete_legacy_generations(&disks).is_err());
+        assert!(old.exists());
+        fs::rename(selected.with_extension("temporarily-missing"), &selected).unwrap();
+        delete_legacy_generations(&disks).unwrap();
+        assert!(!old.exists());
+        assert!(!parent.join("runtime-4.machine.json").exists());
+        assert!(!old.with_extension("migration.json").exists());
+        assert_eq!(fs::read(&selected).unwrap(), vec![2; 4096]);
+        assert_eq!(
+            fs::read(disks.default_machine_record_path()).unwrap(),
+            machine_record
+        );
+        assert_eq!(
+            disks.retained_runtime_version().unwrap().as_deref(),
+            Some("5")
+        );
+        delete_legacy_generations(&disks).unwrap();
+    }
+
+    #[test]
+    fn backup_delete_refuses_a_live_or_pending_update_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let disks = DiskStore::new(root.path().into()).unwrap();
+        let disk = disks.default_disk_path();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        fs::write(&disk, vec![0; 4096]).unwrap();
+        fs::write(backup_path(&disks), b"backup").unwrap();
+        let mut held = DiskSession::acquire(&disk, DiskAccess::Writable).unwrap();
+        held.activate_mutable().unwrap();
+        assert!(delete_update_backup(&disks).is_err());
+        assert!(backup_path(&disks).exists());
+        held.finish_clean().unwrap();
+        let intent = disk.with_file_name("runtime-update/intent.json");
+        fs::create_dir_all(intent.parent().unwrap()).unwrap();
+        fs::write(&intent, b"{}").unwrap();
+        assert!(delete_update_backup(&disks).is_err());
+        assert!(backup_path(&disks).exists());
+        fs::remove_file(intent).unwrap();
+        delete_update_backup(&disks).unwrap();
+        assert!(!backup_path(&disks).exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opted_in_backup_keeps_old_bytes_until_confirmed_clean_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let disks = DiskStore::new(root.path().into()).unwrap();
+        let disk = disks.default_disk_path();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        fs::write(&disk, vec![1; 4096]).unwrap();
+        fs::write(
+            disks.default_machine_record_path(),
+            b"{\"format_version\":1,\"source_runtime_version\":\"5\"}",
+        )
+        .unwrap();
+        set_update_backup(&disks, true).unwrap();
+        let mut lease = DiskSession::acquire(&disk, DiskAccess::Writable).unwrap();
+        ensure_update_backup(&disks, &disk).unwrap();
+        lease.activate_mutable().unwrap();
+        fs::write(&disk, vec![2; 4096]).unwrap();
+        ensure_update_backup(&disks, &disk).unwrap();
+        assert_eq!(fs::read(backup_path(&disks)).unwrap(), vec![1; 4096]);
+        assert!(after_clean_shutdown(&disks).is_err());
+        lease.finish_clean().unwrap(); // Caller simulates the app's confirmed clean shutdown.
+        after_clean_shutdown(&disks).unwrap();
+        assert!(!backup_path(&disks).exists());
+        assert!(!backup_path(&disks).with_extension("json").exists());
+        assert!(keeps_update_backup(&disks).unwrap());
+        assert_eq!(fs::read(disk).unwrap(), vec![2; 4096]);
+    }
+}

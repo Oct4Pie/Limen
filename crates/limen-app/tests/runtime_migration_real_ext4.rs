@@ -52,7 +52,7 @@ fn refreshes_a_128gib_clone_without_touching_the_reference() {
     let control = SetupControl::with_log(&work.path().join("setup-logs")).unwrap();
     refresh_5(&disks, &archive, &hash, &tools, &control).unwrap();
     let updated = disks.default_disk_path();
-    assert_ne!(updated, original);
+    assert_eq!(updated, original);
     assert_eq!(fs::metadata(&updated).unwrap().len(), before.len());
     assert_eq!(cat(&tools, &updated, "/home/limen/.profile"), profile);
     assert_eq!(cat(&tools, &updated, "/opt/limen/proton/proton"), b"new");
@@ -70,7 +70,7 @@ fn refreshes_a_128gib_clone_without_touching_the_reference() {
 #[test]
 #[ignore = "requires pinned native ext4 tools and disposable build/results root"]
 #[allow(clippy::too_many_lines)] // One scenario follows warm, rollback and successive rc updates.
-fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start() {
+fn same_version_refresh_preserves_steam_state_in_place_and_skips_warm_start() {
     let (work, disks, archive, tools) = fixture();
     fs::write(
         disks.default_machine_record_path(),
@@ -78,7 +78,7 @@ fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start(
     )
     .unwrap();
     let original = disks.default_disk_path();
-    let before = fs::read(&original).unwrap();
+    let before = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&original).unwrap());
     let hash = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
     assert!(
         refresh_5(
@@ -98,15 +98,12 @@ fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start(
     for phase in [
         "Verify update archive",
         "Check original filesystem (fsck)",
-        "Verify original disk",
         "Extract runtime seed",
-        "Clone game disk",
         "Inspect new runtime files",
         "Apply runtime files",
         "Check updated filesystem (fsck)",
         "Verify installed runtime files",
-        "Verify updated disk",
-        "Switch to checked disk",
+        "Record installed runtime",
     ] {
         let at = log
             .find(&format!("Phase: {phase}"))
@@ -116,8 +113,11 @@ fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start(
     }
     assert!(log.contains("Runtime update completed"));
     let refreshed = disks.default_disk_path();
-    assert_ne!(refreshed, original);
-    assert_eq!(fs::read(&original).unwrap(), before);
+    assert_eq!(refreshed, original);
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::ino(&fs::metadata(&original).unwrap()),
+        before
+    );
     assert_eq!(
         cat(&tools, &refreshed, "/home/limen/save"),
         b"personal save"
@@ -151,14 +151,6 @@ fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start(
         fs::read(disks.default_machine_record_path()).unwrap(),
         record
     );
-    fs::copy(
-        original.with_extension("machine.json"),
-        disks.default_machine_record_path(),
-    )
-    .unwrap();
-    assert_eq!(disks.default_disk_path(), original);
-    refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
-    assert_eq!(disks.default_disk_path(), refreshed);
     // A later rc refresh must preserve the selected generation and its state,
     // rather than reusing the first update's fixed destination.
     let next_payload = work.path().join("next-proton");
@@ -199,12 +191,15 @@ fn same_version_refresh_preserves_steam_state_and_rollback_and_skips_warm_start(
     )
     .unwrap();
     let next = disks.default_disk_path();
-    assert_ne!(next, refreshed);
+    assert_eq!(next, refreshed);
     assert_eq!(
         cat(&tools, &next, "/opt/limen/proton/proton"),
         b"next rc payload"
     );
-    assert_eq!(cat(&tools, &refreshed, "/opt/limen/proton/proton"), b"new");
+    assert_eq!(
+        cat(&tools, &refreshed, "/opt/limen/proton/proton"),
+        b"next rc payload"
+    );
     assert_eq!(cat(&tools, &next, "/home/limen/save"), b"personal save");
     // Cancellation keeps the current selection even when another seed is requested.
     let control = SetupControl::default();
@@ -335,21 +330,24 @@ fn cat(tools: &MigrationTools, disk: &Path, path: &str) -> Vec<u8> {
 
 #[test]
 #[ignore = "requires pinned native ext4 tools and disposable build/results root"]
-fn migration_preserves_original_state_and_resumes_record_publication() {
+fn migration_preserves_state_on_the_same_inode() {
     let (work, disks, archive, tools) = fixture();
     let original = disks.default_disk_path();
-    let before = fs::read(&original).unwrap();
+    let before = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&original).unwrap());
     migrate_4_to_5(&disks, &archive, &tools, &SetupControl::default()).unwrap();
-    assert_eq!(fs::read(&original).unwrap(), before);
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::ino(&fs::metadata(&original).unwrap()),
+        before
+    );
     let migrated = disks.default_disk_path();
-    assert_ne!(migrated, original);
+    assert_eq!(migrated, original);
     assert_eq!(
         disks.recorded_runtime_version().unwrap().as_deref(),
         Some("5")
     );
     assert_eq!(
         disks.retained_runtime_version().unwrap().as_deref(),
-        Some("4")
+        Some("5")
     );
     assert_eq!(cat(&tools, &migrated, "/opt/limen/proton/proton"), b"new");
     assert_eq!(cat(&tools, &migrated, "/home/limen/save"), b"personal save");
@@ -368,37 +366,6 @@ fn migration_preserves_original_state_and_resumes_record_publication() {
     assert_eq!(
         fs::read(work.path().join("support/preferences.toml")).unwrap(),
         b"saved explicit settings"
-    );
-    let parent = original.parent().unwrap();
-    fs::copy(
-        parent.join("runtime-4.machine.json"),
-        disks.default_machine_record_path(),
-    )
-    .unwrap();
-    assert_eq!(disks.default_disk_path(), original);
-    migrate_4_to_5(&disks, &archive, &tools, &SetupControl::default()).unwrap();
-    assert_eq!(disks.default_disk_path(), migrated);
-    // A source modified after rollback must not reuse the prepared copy.
-    fs::copy(
-        parent.join("runtime-4.machine.json"),
-        disks.default_machine_record_path(),
-    )
-    .unwrap();
-    let marker = work.path().join("new-marker");
-    fs::write(&marker, "changed since snapshot").unwrap();
-    assert!(
-        Command::new(&tools.debugfs)
-            .args(["-w", "-R"])
-            .arg(format!("write {} /home/limen/later-save", marker.display()))
-            .arg(&original)
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(migrate_4_to_5(&disks, &archive, &tools, &SetupControl::default()).is_err());
-    assert_eq!(
-        disks.recorded_runtime_version().unwrap().as_deref(),
-        Some("4")
     );
 }
 
@@ -424,7 +391,7 @@ fn cancelled_migration_does_not_publish_or_change_the_original() {
 fn migration_rejects_prepared_symlink_and_unsafe_guest_ancestor() {
     let (_work, disks, archive, tools) = fixture();
     let original = disks.default_disk_path();
-    let destination = original.parent().unwrap().join("runtime-5.ext4");
+    let destination = original.parent().unwrap().join("runtime-update");
     symlink("missing.ext4", &destination).unwrap();
     assert!(migrate_4_to_5(&disks, &archive, &tools, &SetupControl::default()).is_err());
     fs::remove_file(&destination).unwrap();

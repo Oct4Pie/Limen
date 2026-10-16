@@ -80,7 +80,8 @@ fn bundled_helper_recovers_real_disposable_ext4_without_python_or_homebrew() {
     assert_eq!(result.post_check_status, Some(0));
     assert!(result.quarantine_cleared);
     assert!(!result.remains_quarantined);
-    assert!(result.recovery_copy.as_ref().unwrap().is_file());
+    assert!(result.metadata_backup.as_ref().unwrap().is_file());
+    assert!(result.recovery_copy.is_none());
     assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
 }
 
@@ -135,13 +136,9 @@ fn bundled_helper_preserves_repairs_and_verifies_real_ext4_corruption() {
     assert!(result.quarantine_cleared);
     assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
 
-    let preserved = result.recovery_copy.unwrap();
-    let preserved_check = Command::new(&checker)
-        .arg("-fn")
-        .arg(&preserved)
-        .output()
-        .unwrap();
-    assert_eq!(preserved_check.status.code(), Some(4));
+    let preserved = result.metadata_backup.unwrap();
+    assert!(fs::metadata(&preserved).unwrap().len() < fs::metadata(&disk).unwrap().len());
+    assert!(result.recovery_copy.is_none());
     let repaired_check = Command::new(&checker)
         .arg("-fn")
         .arg(&disk)

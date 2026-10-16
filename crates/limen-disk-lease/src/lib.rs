@@ -353,6 +353,23 @@ impl DiskSession {
         Ok(())
     }
 
+    /// Finalize maintenance metadata while retaining exclusive ownership.
+    /// Finalization runs before marker clearing, so a crash cannot leave an
+    /// update intent eligible for metadata restoration beside a bootable disk.
+    /// # Errors
+    /// Returns identity, marker or finalization errors.
+    pub fn finish_clean_with(mut self, finalize: impl FnOnce() -> Result<()>) -> Result<()> {
+        self.validate_identity()?;
+        if !self.marker_active || !matches!(&self.lease, SessionLease::Local(_)) {
+            bail!("maintenance finalization requires an active local writable session");
+        }
+        finalize()?;
+        self.validate_identity()?;
+        clear_unclean_marker(&self.disk_path)?;
+        self.marker_active = false;
+        Ok(())
+    }
+
     /// Finish an uncertain, failed, or forced session without clearing
     /// quarantine. Consuming the value releases any locally owned OS lease.
     pub fn finish_uncertain(self) {
@@ -429,28 +446,22 @@ impl DiskRecoverySession {
     /// Clear quarantine after verified recovery and durably finalize the
     /// caller's recovery record while this lease is still held.
     ///
-    /// If finalization fails, quarantine is restored before this function
-    /// returns. There is intentionally no public raw marker-clear primitive.
+    /// Finalize while quarantine still blocks all VM starts, then clear it.
+    /// Failure leaves quarantine in place. There is no raw clear primitive.
     ///
     /// # Errors
     ///
     /// Returns an error if identity/quarantine changed, marker clearing fails,
-    /// finalization fails, or quarantine cannot be restored after a finalizer
-    /// failure.
+    /// or finalization fails.
     pub fn complete_verified_recovery(
         self,
         finalize_recovered_record: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         self.verify_identity_and_quarantine()?;
+        finalize_recovered_record()
+            .context("recovery record finalization failed; disk remains quarantined")?;
+        self.verify_identity_and_quarantine()?;
         clear_unclean_marker(self.session.disk_path())?;
-        if let Err(finalize_error) = finalize_recovered_record() {
-            if let Err(restore_error) = write_unclean_marker(self.session.disk_path()) {
-                bail!(
-                    "recovery record finalization failed ({finalize_error:#}) and quarantine could not be restored ({restore_error:#})"
-                );
-            }
-            bail!("recovery record finalization failed; quarantine restored: {finalize_error:#}");
-        }
         Ok(())
     }
 }
@@ -1159,5 +1170,39 @@ mod tests {
             inspect_disk(&disk),
             DiskInspection::UnsafeIdentity { .. }
         ));
+    }
+
+    #[test]
+    fn maintenance_finalization_retains_lease_and_restores_quarantine_on_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let disk = root.path().join("disk.ext4");
+        fs::write(&disk, vec![0; 4096]).unwrap();
+        let mut session = DiskSession::acquire(&disk, DiskAccess::Writable).unwrap();
+        session.activate_mutable().unwrap();
+        assert!(
+            session
+                .finish_clean_with(|| {
+                    assert!(DiskSession::acquire(&disk, DiskAccess::ReadOnly).is_err());
+                    bail!("metadata sync failed")
+                })
+                .is_err()
+        );
+        assert_eq!(
+            disk_reuse_state(&disk).unwrap(),
+            DiskReuseState::Quarantined
+        );
+        DiskRecoverySession::acquire(&disk)
+            .unwrap()
+            .complete_verified_recovery(|| Ok(()))
+            .unwrap();
+        let mut session = DiskSession::acquire(&disk, DiskAccess::Writable).unwrap();
+        session.activate_mutable().unwrap();
+        session
+            .finish_clean_with(|| {
+                assert!(DiskSession::acquire(&disk, DiskAccess::ReadOnly).is_err());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
     }
 }

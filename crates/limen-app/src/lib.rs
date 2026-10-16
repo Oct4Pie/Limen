@@ -10,6 +10,8 @@ pub mod disk_store;
 pub mod home_state;
 pub mod library_model;
 pub mod library_presentation;
+pub mod machine_storage;
+mod metadata_undo;
 pub mod qualification_persistence;
 pub mod runtime_migration;
 pub mod runtime_store;

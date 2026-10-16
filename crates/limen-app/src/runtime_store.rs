@@ -328,6 +328,79 @@ impl RuntimeStore {
         Ok(retired)
     }
 
+    /// Retire immutable build-hash packages after their last disk/backup record
+    /// is removed. The current app package and every referenced seed survive.
+    /// # Errors
+    /// Rejects ambiguous machine records, pending updates and filesystem errors.
+    pub fn prune_machine_payloads(
+        &self,
+        disks: &crate::disk_store::DiskStore,
+    ) -> Result<Vec<String>> {
+        if crate::runtime_migration::has_pending_update(disks) {
+            bail!("cannot prune runtime payloads during an interrupted update");
+        }
+        let _lease = limen_disk_lease::DiskSession::acquire(
+            &disks.default_disk_path(),
+            limen_disk_lease::DiskAccess::ReadOnly,
+        )?;
+        let references = disks.runtime_references()?;
+        if !self.root.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let mut retired = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path == self.installed_path() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let version = if let Some(hash) = name.strip_prefix("5-") {
+                if validate_sha256(hash).is_err() {
+                    continue;
+                }
+                "5"
+            } else {
+                name
+            };
+            if validate_version(version).is_err() {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                continue;
+            }
+            // Unknown or modified directories aren't ours to remove.
+            if validate_retirable_runtime(&path, version).is_err() {
+                continue;
+            }
+            let resources = RuntimeResources {
+                root: path.clone(),
+                version: version.into(),
+            };
+            let seed = resources.guest_seed_sha256()?;
+            if references
+                .iter()
+                .any(|(v, s)| v == version && s.as_ref().is_none_or(|s| s == &seed))
+            {
+                continue;
+            }
+            if disks.runtime_references()? != references {
+                bail!("machine references changed during runtime cleanup");
+            }
+            fs::remove_dir_all(&path)?;
+            retired.push(name.into());
+        }
+        if !retired.is_empty() {
+            File::open(&self.root)?.sync_all()?;
+        }
+        retired.sort();
+        Ok(retired)
+    }
+
     /// Ensure the pinned runtime package is cached, verified, and installed.
     ///
     /// This function performs blocking network/disk I/O and is intended for the
@@ -1318,10 +1391,8 @@ mod tests {
         );
         requirement.package_sha256 = sha256_file(&package).unwrap();
         requirement.package_size = fs::metadata(&package).unwrap().len();
-        let second = RuntimeStore::new(&support, &cache, requirement)
-            .unwrap()
-            .ensure_installed()
-            .unwrap();
+        let second_store = RuntimeStore::new(&support, &cache, requirement).unwrap();
+        let second = second_store.ensure_installed().unwrap();
         assert_ne!(first.root(), second.root());
         assert_eq!(fs::read(first.guest_seed()).unwrap(), b"seed");
         assert_eq!(fs::read(second.guest_seed()).unwrap(), b"next seed");
@@ -1329,6 +1400,31 @@ mod tests {
             first.guest_seed_sha256().unwrap(),
             second.guest_seed_sha256().unwrap()
         );
+        let disks = crate::disk_store::DiskStore::new(support).unwrap();
+        let disk = disks.default_disk_path();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        fs::write(&disk, vec![0; 4096]).unwrap();
+        fs::write(disks.default_machine_record_path(), serde_json::to_vec(&serde_json::json!({
+            "format_version":4,"source_runtime_version":"5","disk_filename":"runtime.ext4","seed_sha256":second.guest_seed_sha256().unwrap()
+        })).unwrap()).unwrap();
+        let legacy = disk.with_file_name(format!("runtime-5-{}.machine.json", "a".repeat(64)));
+        fs::write(&legacy, serde_json::to_vec(&serde_json::json!({
+            "format_version":3,"source_runtime_version":"5","disk_filename":format!("runtime-5-{}.ext4", "a".repeat(64)),"seed_sha256":first.guest_seed_sha256().unwrap()
+        })).unwrap()).unwrap();
+        assert!(
+            second_store
+                .prune_machine_payloads(&disks)
+                .unwrap()
+                .is_empty()
+        );
+        crate::machine_storage::delete_legacy_generations(&disks).unwrap();
+        assert!(!legacy.exists());
+        assert_eq!(
+            second_store.prune_machine_payloads(&disks).unwrap(),
+            vec![first.root().file_name().unwrap().to_str().unwrap()]
+        );
+        assert!(!first.root().exists());
+        assert!(second.root().exists());
     }
 
     #[test]

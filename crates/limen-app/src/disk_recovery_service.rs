@@ -8,7 +8,6 @@ use crate::{bundle_resources::BundleResources, disk_recovery::VmDiskRecoveryTarg
 use anyhow::{Context, Result, bail};
 use limen_disk_lease::{DiskRecoverySession, DiskReuseState, disk_reuse_state};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
 use std::os::unix::fs::PermissionsExt;
 use std::{
     fs::{self, OpenOptions},
@@ -129,6 +128,10 @@ fn disk_verdict(disk: &Path, output: &Output) -> DiskVerdict {
     }
 }
 
+pub(crate) fn filesystem_clean(disk: &Path, output: &Output) -> bool {
+    disk_verdict(disk, output).clean
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DiskRecoveryOperation {
@@ -143,6 +146,7 @@ pub enum DiskRecoveryStage {
     InspectingFilesystem,
     PersistingRecord,
     PreservingCopy,
+    PreservingMetadata,
     RepairingFilesystem,
     VerifyingFilesystem,
     ClearingQuarantine,
@@ -153,6 +157,7 @@ pub struct DiskRecoveryResult {
     pub operation: DiskRecoveryOperation,
     pub source_disk: PathBuf,
     pub recovery_copy: Option<PathBuf>,
+    pub metadata_backup: Option<PathBuf>,
     pub record_path: Option<PathBuf>,
     pub pre_check_status: Option<i32>,
     pub repair_required: Option<bool>,
@@ -209,8 +214,8 @@ impl AsyncDiskRecoveryState {
                     optional_bool(result.repair_required)
                 ),
                 DiskRecoveryOperation::Recover => format!(
-                    "Recovery succeeded. Copy: {}. Write repair ran: {}. Final verification: clean. Disk is no longer quarantined.",
-                    result.recovery_copy.as_deref().map_or_else(
+                    "Recovery succeeded in place. Metadata backup: {}. Write repair ran: {}. Final verification: clean. Disk is no longer quarantined.",
+                    result.metadata_backup.as_deref().map_or_else(
                         || "unknown location".to_owned(),
                         |path| path.display().to_string()
                     ),
@@ -276,6 +281,7 @@ impl RecoveryDestinationPolicy {
 #[derive(Debug, Clone)]
 pub struct DiskRecoveryService {
     e2fsck: PathBuf,
+    e2image: PathBuf,
     destinations: RecoveryDestinationPolicy,
     clone_program: PathBuf,
     fail_final_record: bool,
@@ -293,8 +299,11 @@ impl DiskRecoveryService {
         destinations: RecoveryDestinationPolicy,
     ) -> Result<Self> {
         let e2fsck = resources.validated_e2fsck()?;
+        let e2image = e2fsck.with_file_name("e2image");
+        validate_executable(&e2image, "bundled e2image")?;
         Ok(Self {
             e2fsck,
+            e2image,
             destinations,
             clone_program: PathBuf::from("/bin/cp"),
             fail_final_record: false,
@@ -338,6 +347,7 @@ impl DiskRecoveryService {
             operation: DiskRecoveryOperation::Inspect,
             source_disk: recovery.disk_path().to_owned(),
             recovery_copy: None,
+            metadata_backup: None,
             record_path: None,
             pre_check_status: status,
             repair_required: status.and_then(|status| {
@@ -400,6 +410,7 @@ impl DiskRecoveryService {
             operation: DiskRecoveryOperation::Preserve,
             source_disk: recovery.disk_path().to_owned(),
             recovery_copy: Some(copy),
+            metadata_backup: None,
             record_path: Some(paths.record),
             pre_check_status: record.pre_check_status,
             repair_required: record.pre_check_status.and_then(|status| {
@@ -424,6 +435,14 @@ impl DiskRecoveryService {
         recovery: DiskRecoverySession,
         mut progress: impl FnMut(DiskRecoveryStage),
     ) -> Result<DiskRecoveryResult> {
+        // Preen performs only safe metadata repairs; it stops for repairs that
+        // require a human decision, including cloning multiply-claimed file
+        // blocks. Budget metadata output and metadata writes, not a game copy.
+        crate::storage_capacity::require_available_bytes(
+            recovery.disk_path(),
+            2 * crate::metadata_undo::LIMIT + crate::storage_capacity::MACHINE_MARGIN_BYTES,
+            "check and repair filesystem metadata in place",
+        )?;
         let paths = self.attempt_paths(DiskRecoveryOperation::Recover, recovery.disk_path())?;
         let mut record = RecoveryRecord::new(
             DiskRecoveryOperation::Recover,
@@ -446,12 +465,17 @@ impl DiskRecoveryService {
             return Self::fail_record(&paths.record, &mut record, error);
         }
 
-        progress(DiskRecoveryStage::PreservingCopy);
-        let copy = match self.preserve_copy(&recovery, &paths.copy) {
-            Ok(copy) => copy,
+        progress(DiskRecoveryStage::PreservingMetadata);
+        let metadata = paths.copy.with_extension("e2i");
+        let copy = match crate::machine_storage::preserve_metadata(
+            &self.e2image,
+            recovery.disk_path(),
+            &metadata,
+        ) {
+            Ok(()) => metadata,
             Err(error) => return Self::fail_record(&paths.record, &mut record, error),
         };
-        record.recovery_copy_path = Some(copy.clone());
+        record.metadata_backup_path = Some(copy.clone());
         "preserved".clone_into(&mut record.outcome);
         write_record(&paths.record, &record)?;
 
@@ -476,7 +500,8 @@ impl DiskRecoveryService {
         Ok(DiskRecoveryResult {
             operation: DiskRecoveryOperation::Recover,
             source_disk: target_source(&record),
-            recovery_copy: Some(copy),
+            recovery_copy: None,
+            metadata_backup: Some(copy),
             record_path: Some(paths.record),
             pre_check_status: record.pre_check_status,
             repair_required: record.pre_check_status.and_then(|status| {
@@ -528,7 +553,7 @@ impl DiskRecoveryService {
                 &paths.record,
                 record,
                 anyhow::anyhow!(
-                    "refusing write-capable filesystem repair without preserved copy: {}",
+                    "refusing write-capable filesystem repair without preserved metadata: {}",
                     copy.display()
                 ),
             );
@@ -648,10 +673,12 @@ impl DiskRecoveryService {
     }
 
     fn run_e2fsck(&self, disk: &Path, repair: bool) -> Result<Output> {
-        let flag = if repair { "-fy" } else { "-fn" };
+        let flag = if repair { "-fp" } else { "-fn" };
         let mut command = Command::new(&self.e2fsck);
         command.env("LC_ALL", "C").env("LANG", "C").arg(flag);
-        if !repair {
+        if repair {
+            command.args(["-E", "fixes_only,no_optimize_extents"]);
+        } else {
             command.args(["-E", "no_optimize_extents"]);
         }
         command
@@ -662,6 +689,14 @@ impl DiskRecoveryService {
 
     fn preserve_copy(&self, recovery: &DiskRecoverySession, destination: &Path) -> Result<PathBuf> {
         recovery.verify_identity_and_quarantine()?;
+        crate::storage_capacity::require_available_bytes(
+            destination,
+            fs::metadata(recovery.disk_path())?
+                .len()
+                .checked_add(crate::storage_capacity::MACHINE_MARGIN_BYTES)
+                .context("backup size overflow")?,
+            "keep a full recovery backup",
+        )?;
         fs::create_dir_all(
             destination
                 .parent()
@@ -733,6 +768,9 @@ impl DiskRecoveryService {
         validate_executable(&e2fsck, "test e2fsck")?;
         Ok(Self {
             e2fsck,
+            // Unit fixtures use a tiny synthetic filesystem header. Real-ext4
+            // integration tests exercise the actual bundled e2image.
+            e2image: PathBuf::from("/bin/cp"),
             destinations,
             clone_program: PathBuf::from("/bin/cp"),
             fail_final_record: false,
@@ -885,6 +923,7 @@ struct RecoveryRecord {
     canonical_source_disk: PathBuf,
     original_quarantine_state: &'static str,
     recovery_copy_path: Option<PathBuf>,
+    metadata_backup_path: Option<PathBuf>,
     record_path: PathBuf,
     pre_check_status: Option<i32>,
     pre_disk_verdict: Option<DiskVerdict>,
@@ -910,6 +949,7 @@ impl RecoveryRecord {
             canonical_source_disk: source.to_owned(),
             original_quarantine_state: "quarantined",
             recovery_copy_path: None,
+            metadata_backup_path: None,
             record_path: record_path.to_owned(),
             pre_check_status: None,
             pre_disk_verdict: None,
@@ -950,6 +990,7 @@ fn stage_label(stage: DiskRecoveryStage) -> &'static str {
         DiskRecoveryStage::InspectingFilesystem => "inspecting the filesystem without mutation",
         DiskRecoveryStage::PersistingRecord => "persisting the recovery record",
         DiskRecoveryStage::PreservingCopy => "preserving the copy-on-write recovery copy",
+        DiskRecoveryStage::PreservingMetadata => "preserving bounded filesystem metadata",
         DiskRecoveryStage::RepairingFilesystem => "repairing the preserved source explicitly",
         DiskRecoveryStage::VerifyingFilesystem => "verifying the filesystem read-only",
         DiskRecoveryStage::ClearingQuarantine => "finalizing verified recovery",
@@ -980,7 +1021,6 @@ fn require_existing_nonempty_disk(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
 fn validate_executable(path: &Path, label: &str) -> Result<()> {
     let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("could not inspect {label} at {}", path.display()))?;
@@ -1106,7 +1146,8 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(result.repair_ran, !case.clean, "{}", case.name);
-            assert_eq!(fs::read(result.recovery_copy.unwrap()).unwrap(), before);
+            assert_eq!(fs::read(result.metadata_backup.unwrap()).unwrap(), before);
+            assert!(result.recovery_copy.is_none());
             assert!(result.quarantine_cleared);
             assert!(disk_verdict(&disk, &service.run_e2fsck(&disk, false).unwrap()).clean);
         }
@@ -1203,7 +1244,8 @@ mod tests {
             .unwrap();
         assert!(!result.repair_ran);
         assert_eq!(result.post_check_status, Some(0));
-        assert!(result.recovery_copy.as_ref().unwrap().is_file());
+        assert!(result.metadata_backup.as_ref().unwrap().is_file());
+        assert!(result.recovery_copy.is_none());
         assert!(!result.remains_quarantined);
         assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
 
@@ -1220,9 +1262,9 @@ mod tests {
         );
         assert_eq!(record["original_quarantine_state"], "quarantined");
         assert_eq!(
-            record["recovery_copy_path"],
+            record["metadata_backup_path"],
             result
-                .recovery_copy
+                .metadata_backup
                 .as_ref()
                 .unwrap()
                 .to_string_lossy()
@@ -1340,7 +1382,7 @@ mod tests {
             RecoveryDestinationPolicy::app_owned(directory.path().join("recovery")).unwrap(),
         )
         .unwrap();
-        service.clone_program = directory.path().join("missing-cp");
+        service.e2image = directory.path().join("missing-e2image");
         let result = service.run(
             DiskRecoveryOperation::Recover,
             &VmDiskRecoveryTarget::new(disk.clone()),

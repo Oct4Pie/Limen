@@ -4342,6 +4342,7 @@ mod application_support_root_tests {
                 operation: DiskRecoveryOperation::Recover,
                 source_disk: path.clone(),
                 recovery_copy: Some(PathBuf::from("/tmp/recovery.ext4")),
+                metadata_backup: Some(PathBuf::from("/tmp/recovery.e2i")),
                 record_path: Some(PathBuf::from("/tmp/recovery.json")),
                 pre_check_status: Some(4),
                 repair_required: Some(true),

@@ -1,16 +1,18 @@
-//! Runtime 4 -> 5 updates an independent disk, never the original snapshot.
+//! Resumable in-place runtime updates (ADR 0008).
 //!
 //! Only runtime-owned paths are copied from the verified seed. Home directories,
 //! /var (including Steam and Proton state), accounts, machine identity and host
-//! preferences are outside this policy. A generation record selects the new disk
-//! after verification; the old disk remains available for rollback.
+//! preferences are outside this policy. A durable host intent and replacement
+//! payload survive interruption; the disk is never bootable mid-update.
 
 use crate::{
     disk_store::{DiskStore, PreparedDisk},
     setup_control::{SetupControl, SetupProgress},
 };
 use anyhow::{Context, Result, bail};
-use limen_disk_lease::{DiskAccess, DiskReuseState, DiskSession};
+use limen_disk_lease::{
+    DiskAccess, DiskRecoverySession, DiskReuseState, DiskSession, disk_reuse_state,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,10 +20,11 @@ use std::{
     fmt::Write as _,
     fs,
     io::{Read, Write},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
 };
-use tempfile::{NamedTempFile, tempdir_in};
+use tempfile::NamedTempFile;
 
 const ROOTS: &[&str] = &[
     "/opt/limen",
@@ -142,7 +145,7 @@ pub struct MigrationTools {
     pub e2fsck: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Entry {
     Directory,
     File { sha256: String, mode: u32 },
@@ -151,14 +154,16 @@ enum Entry {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Receipt {
+struct UpdateIntent {
     format_version: u32,
-    source_runtime_version: String,
-    target_runtime_version: String,
-    source_sha256: String,
+    disk: PathBuf,
+    device: u64,
+    inode: u64,
     seed_archive_sha256: String,
-    migrated_sha256: String,
-    changed_files: Vec<String>,
+    metadata_sha256: String,
+    zero_metadata: Vec<crate::metadata_undo::ZeroRange>,
+    original: BTreeMap<String, Entry>,
+    replacement: BTreeMap<String, Entry>,
 }
 
 fn quote(path: &Path) -> Result<String> {
@@ -206,46 +211,25 @@ fn hash_phase(path: &Path, control: &SetupControl, phase: &'static str) -> Resul
 
 fn check(tools: &MigrationTools, disk: &Path, control: &SetupControl) -> Result<()> {
     let output = control.run(
-        // Full consistency checking, without proposing optional rewrites
-        // which a read-only check must decline (and our verdict rejects).
         Command::new(&tools.e2fsck)
+            .env("LC_ALL", "C")
             .args(["-f", "-n", "-E", "no_optimize_extents"])
             .arg(disk),
         None,
     )?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    if !output.status.success() || !text.contains("Pass 5:") || !text.contains(" blocks") {
+    if !crate::disk_recovery_service::filesystem_clean(disk, &output) {
+        control.log(&format!(
+            "Filesystem check failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
         bail!(
-            "migration requires a clean, fully checked filesystem: {}",
-            disk.display()
-        );
-    }
-    // A clean exit alone can hide skipped checks; use the same diagnostic
-    // rejection list as the existing recovery/image contracts.
-    let contract: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tools/ext4_verdict.json"))?;
-    let lower = text.to_lowercase();
-    if contract["reject"]
-        .as_array()
-        .context("invalid filesystem check contract")?
-        .iter()
-        .filter_map(serde_json::Value::as_str)
-        .any(|s| lower.contains(s))
-    {
-        bail!(
-            "filesystem diagnostics reject migration: {}",
+            "runtime update requires a clean, fully checked filesystem: {}; use Disk Recovery",
             disk.display()
         );
     }
     Ok(())
 }
-
-// Guest names never become host names. APFS can conflate DriverStore and
-// driverstore; flat digest names also let us inspect an already broken disk.
 fn payload(tree: &Path, name: &str) -> PathBuf {
     tree.join(format!("{:x}", Sha256::digest(name.as_bytes())))
 }
@@ -343,6 +327,7 @@ fn inspect_ancestors(
     Ok(output)
 }
 
+#[allow(clippy::too_many_lines)] // One breadth-first walk keeps path validation beside inode decoding.
 fn inspect(
     tools: &MigrationTools,
     disk: &Path,
@@ -351,6 +336,7 @@ fn inspect(
 ) -> Result<BTreeMap<String, Entry>> {
     fs::create_dir_all(tree)?;
     let mut output = inspect_ancestors(tools, disk, tree, control)?;
+    let mut payload_bytes = 0_u64;
     let mut pending: Vec<String> = ROOTS.iter().map(|s| (*s).into()).collect();
     while !pending.is_empty() {
         control.advance(output.len() as u64);
@@ -367,6 +353,14 @@ fn inspect(
                     continue;
                 }
                 bail!("missing runtime inode {name}");
+            }
+            // Include host allocation rounding, inode/directory entries and
+            // manifest overhead in the staging bound, even for empty files.
+            payload_bytes = payload_bytes
+                .checked_add(16 * 1024)
+                .context("runtime metadata overflow")?;
+            if payload_bytes > MAX_PAYLOAD_BYTES {
+                bail!("runtime staging exceeds its 8 GiB limit");
             }
             let entry = if stat.contains("Type: directory") {
                 directories.push(name.clone());
@@ -388,6 +382,18 @@ fn inspect(
                 };
                 Entry::Symlink(target)
             } else if stat.contains("Type: regular") {
+                let size: u64 = stat
+                    .split("Size:")
+                    .nth(1)
+                    .and_then(|s| s.split_whitespace().next())
+                    .context("missing runtime size")?
+                    .parse()?;
+                payload_bytes = payload_bytes
+                    .checked_add(size)
+                    .context("runtime size overflow")?;
+                if payload_bytes > MAX_PAYLOAD_BYTES {
+                    bail!("runtime files exceed the 8 GiB staging limit; no update can start");
+                }
                 let mode = stat
                     .split("Mode:")
                     .nth(1)
@@ -451,12 +457,15 @@ fn inspect(
 }
 
 fn owned(name: &str) -> bool {
-    ROOTS.iter().any(|root| {
-        name == *root
-            || name
-                .strip_prefix(root)
-                .is_some_and(|tail| tail.starts_with('/'))
-    })
+    !Path::new(name)
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+        && ROOTS.iter().any(|root| {
+            name == *root
+                || name
+                    .strip_prefix(root)
+                    .is_some_and(|tail| tail.starts_with('/'))
+        })
 }
 
 fn apply(
@@ -573,6 +582,15 @@ fn apply_commands(
     commands: &str,
     control: &SetupControl,
 ) -> Result<()> {
+    #[cfg(test)]
+    if control.injects_interruptions() {
+        // Exercise interruption after each debugfs mutation, including the gap
+        // between unlink/write and every inode-field write.
+        for command in commands.split_inclusive('\n') {
+            write_batch(tools, disk, source, command, control)?;
+        }
+        return Ok(());
+    }
     control.phase(
         "Apply runtime files",
         commands.lines().count() as u64,
@@ -617,15 +635,8 @@ fn write_batch(
     if !output.status.success() {
         bail!("runtime update failed");
     }
+    control.checkpoint("runtime write batch completed")?;
     Ok(())
-}
-
-fn exists_without_following(path: &Path) -> Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
 }
 
 /// Migrate the app-owned Runtime-4 snapshot using explicitly validated tools.
@@ -655,11 +666,29 @@ pub fn refresh_5(
     tools: &MigrationTools,
     control: &SetupControl,
 ) -> Result<PreparedDisk> {
+    resume_pending_update(disks, tools, control)?;
     if disks.recorded_runtime_version()?.as_deref() != Some("5") {
         bail!("runtime refresh requires a recorded Runtime-5 machine");
     }
     control.check_cancelled()?;
     if disks.recorded_seed_sha256()?.as_deref() == Some(expected_seed_sha256) {
+        let disk = disks.default_disk_path();
+        let lease = DiskSession::acquire(&disk, DiskAccess::ReadOnly)?;
+        if lease.reuse_state()? != DiskReuseState::Reusable {
+            bail!("recover the quarantined disk before starting");
+        }
+        let stage = journal_dir(disks);
+        if stage.try_exists()? {
+            if has_pending_update(disks) {
+                bail!("runtime update intent changed during preparation");
+            }
+            let metadata = fs::symlink_metadata(&stage)?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                bail!("unsafe runtime staging directory");
+            }
+            fs::remove_dir_all(&stage)?;
+            fs::File::open(stage.parent().context("staging has no parent")?)?.sync_all()?;
+        }
         return Ok(PreparedDisk::Existing(disks.default_disk_path()));
     }
     if hash_phase(archive, control, "Verify update archive")? != expected_seed_sha256 {
@@ -668,6 +697,103 @@ pub fn refresh_5(
     update_runtime5(disks, archive, tools, control, Some(expected_seed_sha256))
 }
 
+/// True while a durable update must finish before the machine may boot.
+#[must_use]
+pub fn has_pending_update(disks: &DiskStore) -> bool {
+    journal_dir(disks).join("intent.json").exists()
+}
+
+fn journal_dir(disks: &DiskStore) -> PathBuf {
+    disks
+        .default_machine_record_path()
+        .with_file_name("runtime-update")
+}
+
+// Fixed limits make the storage estimate a maximum rather than a guess based
+// on APFS clone sharing. Inspection rejects oversized runtime payloads.
+const MAX_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+enum UpdateLease {
+    New(DiskSession),
+    Resume(DiskRecoverySession),
+}
+
+impl UpdateLease {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::New(lease) => lease.validate_identity(),
+            Self::Resume(lease) => lease.verify_identity_and_quarantine(),
+        }
+    }
+
+    fn activate(&mut self) -> Result<()> {
+        match self {
+            Self::New(lease) => lease.activate_mutable(),
+            Self::Resume(lease) => lease.verify_identity_and_quarantine(),
+        }
+    }
+
+    fn finish(self, finalize: impl FnOnce() -> Result<()>) -> Result<()> {
+        match self {
+            Self::New(lease) => lease.finish_clean_with(finalize),
+            Self::Resume(lease) => lease.complete_verified_recovery(finalize),
+        }
+    }
+}
+
+/// Resume the saved payload even when a newer package has since been installed.
+/// No package or old runtime can be pruned until this returns successfully.
+///
+/// # Errors
+/// A changed disk identity, damaged intent/payload or failed verification leaves
+/// the disk unavailable. Filesystem repair is limited to a previously armed intent.
+pub fn resume_pending_update(
+    disks: &DiskStore,
+    tools: &MigrationTools,
+    control: &SetupControl,
+) -> Result<()> {
+    if !has_pending_update(disks) {
+        return Ok(());
+    }
+    let stage = journal_dir(disks);
+    control.checkpoint("begin runtime preparation")?;
+    for (path, directory) in [
+        (&stage, true),
+        (&stage.join("new"), true),
+        (&stage.join("intent.json"), false),
+        (&stage.join("metadata.qcow2"), false),
+    ] {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink()
+            || metadata.is_dir() != directory
+            || (!directory && !metadata.is_file())
+        {
+            bail!("unsafe interrupted update path");
+        }
+    }
+    if fs::metadata(stage.join("intent.json"))?.len() > 64 * 1024 * 1024 {
+        bail!("update intent exceeds its size limit");
+    }
+    let intent: UpdateIntent = serde_json::from_slice(&fs::read(stage.join("intent.json"))?)?;
+    let disk = disks.default_disk_path();
+    let metadata = fs::symlink_metadata(&disk)?;
+    if intent.format_version != 1
+        || intent.disk != disk
+        || metadata.dev() != intent.device
+        || metadata.ino() != intent.inode
+        || metadata.file_type().is_symlink()
+    {
+        bail!("interrupted update belongs to a different disk; refusing to write");
+    }
+    let lease = if disk_reuse_state(&disk)? == DiskReuseState::Quarantined {
+        UpdateLease::Resume(DiskRecoverySession::acquire(&disk)?)
+    } else {
+        UpdateLease::New(DiskSession::acquire(&disk, DiskAccess::Writable)?)
+    };
+    complete_update(disks, tools, control, &intent, lease, true)
+}
+
+// One transaction owns the exclusive disk lease from inspection to publication.
 #[allow(clippy::too_many_lines)]
 fn update_runtime5(
     disks: &DiskStore,
@@ -676,9 +802,12 @@ fn update_runtime5(
     control: &SetupControl,
     refresh_seed: Option<&str>,
 ) -> Result<PreparedDisk> {
-    let source_version = if refresh_seed.is_some() { "5" } else { "4" };
-    if disks.recorded_runtime_version()?.as_deref() != Some(source_version) {
-        bail!("Runtime 4 -> 5 migration requires a recorded Runtime-4 machine");
+    resume_pending_update(disks, tools, control)?;
+    let source_version = disks
+        .recorded_runtime_version()?
+        .context("missing machine record")?;
+    if source_version != "4" && source_version != "5" {
+        bail!("runtime update requires a Runtime-4 or Runtime-5 machine");
     }
     for tool in [&tools.debugfs, &tools.e2fsck] {
         let metadata = fs::symlink_metadata(tool)?;
@@ -687,159 +816,253 @@ fn update_runtime5(
         }
     }
     let original = disks.default_disk_path();
-    let lease = DiskSession::acquire(&original, DiskAccess::ReadOnly)?;
-    if lease.reuse_state()? != DiskReuseState::Reusable {
-        bail!("recover the quarantined disk before migrating");
-    }
-    let progress = SetupProgress::MigratingMachine {
-        source: if refresh_seed.is_some() { 5 } else { 4 },
+    let mut lease = DiskSession::acquire(&original, DiskAccess::Writable)?;
+    let stage = journal_dir(disks);
+    control.set_progress(SetupProgress::MigratingMachine {
+        source: if source_version == "4" { 4 } else { 5 },
         target: 5,
-    };
-    control.set_progress(progress.clone());
+    });
     control.phase("Check original filesystem (fsck)", 0, false);
     check(tools, &original, control)?;
-    let parent = original.parent().context("machine has no directory")?;
-    let source_sha256 = hash_phase(&original, control, "Verify original disk")?;
     let seed_archive_sha256 = hash_phase(archive, control, "Verify seed archive")?;
     if refresh_seed.is_some_and(|hash| hash != seed_archive_sha256) {
         bail!("refresh seed changed during preparation");
     }
-    let filename = if refresh_seed.is_some() {
-        let generation = format!(
-            "{:x}",
-            Sha256::digest(format!("{source_sha256}:{seed_archive_sha256}").as_bytes())
-        );
-        format!("runtime-5-{generation}.ext4")
+    let seed_size = crate::disk_store::guest_seed_logical_size(archive, control)?;
+    let backup_size = if crate::machine_storage::keeps_update_backup(disks)? {
+        fs::metadata(&original)?.len()
     } else {
-        "runtime-5.ext4".into()
+        0
     };
-    let destination = parent.join(&filename);
-    let receipt_path = destination.with_extension("migration.json");
-    if exists_without_following(&destination)? {
-        for path in [&destination, &receipt_path] {
-            let metadata = fs::symlink_metadata(path)?;
-            if !metadata.is_file() || metadata.file_type().is_symlink() {
-                bail!("prepared migration path isn't a regular file");
-            }
+    // Peak phases, not their sum: seed + two inspected trees; later, one
+    // payload + metadata preimage + disk writes + verification tree. Seed
+    // and old payload are removed before the latter phase starts.
+    let staging_peak = seed_size
+        .checked_add(2 * MAX_PAYLOAD_BYTES)
+        .context("staging estimate overflow")?;
+    let write_peak = 3 * MAX_PAYLOAD_BYTES + 2 * crate::metadata_undo::LIMIT;
+    crate::storage_capacity::require_available_bytes(
+        &original,
+        staging_peak
+            .max(write_peak)
+            .checked_add(backup_size)
+            .and_then(|n| n.checked_add(crate::storage_capacity::MACHINE_MARGIN_BYTES))
+            .context("runtime update storage estimate overflow")?,
+        "update the runtime in place (bounded staging and disk writes)",
+    )?;
+    // An interrupted preparation has no intent and has never written the disk.
+    // Its fixed staging directory is safe to replace under the disk lease.
+    if stage.try_exists()? {
+        let metadata = fs::symlink_metadata(&stage)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            bail!("unsafe runtime staging directory");
         }
-        let receipt: Receipt = serde_json::from_slice(
-            &fs::read(&receipt_path).context("prepared migration has no receipt")?,
-        )?;
-        if receipt.format_version != 1
-            || receipt.source_runtime_version != source_version
-            || receipt.target_runtime_version != "5"
-            || receipt.source_sha256 != source_sha256
-            || receipt.seed_archive_sha256 != seed_archive_sha256
-            || receipt.migrated_sha256 != hash_phase(&destination, control, "Verify prepared disk")?
-        {
-            bail!(
-                "prepared migration doesn't match this source and seed; original remains selected"
-            );
-        }
-        control.phase("Check prepared filesystem (fsck)", 0, false);
-        check(tools, &destination, control)?;
-    } else {
-        let work = tempdir_in(parent)?;
-        let seed_store = DiskStore::new(work.path().join("seed"))?;
-        let seed = seed_store.prepare_default_disk_with_control(archive, "5", control)?;
-        let seed = match seed {
+        fs::remove_dir_all(&stage)?;
+    }
+    fs::create_dir(&stage)?;
+    let preparation = (|| -> Result<UpdateIntent> {
+        let seed_store = DiskStore::new(stage.join("seed"))?;
+        let seed = match seed_store.prepare_default_disk_with_control(archive, "5", control)? {
             PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path,
         };
         control.phase("Check seed filesystem (fsck)", 0, false);
         check(tools, &seed, control)?;
-        let candidate = work.path().join("candidate.ext4");
-        control.phase("Clone game disk", 1, false);
-        clone_or_copy_controlled(&original, &candidate, control)?;
-        control.advance(1);
-        let new_tree = work.path().join("new");
-        let old_tree = work.path().join("old");
         control.phase("Inspect new runtime files", 0, false);
-        let new = inspect(tools, &seed, &new_tree, control)?;
-        control.phase("Inspect existing runtime files", 0, false);
-        let old = inspect(tools, &candidate, &old_tree, control)?;
-        if !new.contains_key("/usr/sbin/limen-runtime-init") || !new.contains_key("/opt/limen/zink")
+        let replacement = inspect(tools, &seed, &stage.join("new"), control)?;
+        control.checkpoint("replacement payload extracted")?;
+        if !replacement.contains_key("/usr/sbin/limen-runtime-init")
+            || !replacement.contains_key("/opt/limen/zink")
         {
             bail!("Runtime-5 seed lacks required runtime update content");
         }
-        let changed_files = apply(tools, &candidate, &new_tree, &old, &new, control)?;
-        control.phase("Check updated filesystem (fsck)", 0, false);
-        check(tools, &candidate, control)?;
-        let verified_tree = work.path().join("verified");
-        control.phase("Verify installed runtime files", 0, false);
-        let verified = inspect(tools, &candidate, &verified_tree, control)?;
-        for name in old
-            .keys()
-            .filter(|name| owned(name) && !new.contains_key(*name))
-        {
-            if verified.contains_key(name) {
-                bail!("runtime update left removed path {name}");
-            }
+        // Fail unsafe paths/type transitions before publishing intent or writing.
+        control.phase("Inspect existing runtime files", 0, false);
+        let old = inspect(tools, &original, &stage.join("old"), control)?;
+        validate_types(&old, &replacement)?;
+        control.checkpoint("existing runtime inspected")?;
+        fs::remove_dir_all(stage.join("old"))?;
+        fs::remove_dir_all(stage.join("seed"))?;
+        for entry in fs::read_dir(stage.join("new"))? {
+            fs::File::open(entry?.path())?.sync_all()?;
         }
-        for (name, entry) in &new {
-            if verified.get(name) != Some(entry) {
-                bail!("runtime update verification failed at {name}");
-            }
-        }
-        let receipt = Receipt {
+        fs::File::open(stage.join("new"))?.sync_all()?;
+        control.checkpoint("replacement payload synced")?;
+        let metadata = fs::metadata(&original)?;
+        let zero_metadata = crate::metadata_undo::zero_ranges(&original)?;
+        control.phase(
+            "Save filesystem metadata for interruption recovery",
+            0,
+            false,
+        );
+        let preimage = stage.join("metadata.qcow2");
+        crate::machine_storage::preserve_metadata_qcow(
+            &tools.e2fsck.with_file_name("e2image"),
+            &original,
+            &preimage,
+        )?;
+        crate::metadata_undo::validate(&preimage, metadata.len())?;
+        let metadata_sha256 = digest(&preimage, control)?;
+        let intent = UpdateIntent {
             format_version: 1,
-            source_runtime_version: source_version.into(),
-            target_runtime_version: "5".into(),
-            source_sha256,
-            seed_archive_sha256: seed_archive_sha256.clone(),
-            migrated_sha256: hash_phase(&candidate, control, "Verify updated disk")?,
-            changed_files,
+            disk: original.clone(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            seed_archive_sha256,
+            metadata_sha256,
+            zero_metadata,
+            original: old,
+            replacement,
         };
-        fs::File::open(&candidate)?.sync_all()?;
-        write_json(&receipt_path, &receipt)?;
-        control.check_cancelled()?;
-        lease.validate_identity()?;
-        fs::hard_link(&candidate, &destination)
-            .context("could not publish prepared Runtime-5 copy")?;
-        fs::File::open(parent)?.sync_all()?;
-    }
-    control.check_cancelled()?;
-    lease.validate_identity()?;
-    control.phase("Switch to checked disk", 1, false);
-    if refresh_seed.is_some() {
-        disks.select_refreshed_runtime5(&original, &filename, &seed_archive_sha256)?;
-    } else {
-        disks.select_migrated_runtime5(&seed_archive_sha256)?;
-    }
-    lease.finish_clean()?;
-    control.advance(1);
-    control.log("Runtime update completed; previous disk retained for rollback");
-    Ok(PreparedDisk::Existing(destination))
+        crate::machine_storage::ensure_update_backup(disks, &original)?;
+        control.checkpoint("optional backup prepared")?;
+        // Quarantine is durable before intent publication. No VMM can boot
+        // between a crash and resume and make the metadata snapshot stale.
+        lease.activate_mutable()?;
+        control.checkpoint("quarantine armed before intent")?;
+        write_json(&stage.join("intent.json"), &intent)?;
+        control.checkpoint("update intent published")?;
+        Ok(intent)
+    })();
+    let intent = match preparation {
+        Ok(intent) => intent,
+        Err(error) => {
+            if !has_pending_update(disks) {
+                // Only host staging/marker writes occurred; the disk itself
+                // hasn't been opened by a writer and is still the checked old runtime.
+                fs::remove_dir_all(&stage)?;
+                lease.finish_clean()?;
+            }
+            return Err(error);
+        }
+    };
+    complete_update(
+        disks,
+        tools,
+        control,
+        &intent,
+        UpdateLease::New(lease),
+        false,
+    )?;
+    Ok(PreparedDisk::Existing(original))
 }
 
-fn clone_or_copy_controlled(
-    source: &Path,
-    destination: &Path,
+fn validate_types(old: &BTreeMap<String, Entry>, new: &BTreeMap<String, Entry>) -> Result<()> {
+    for (name, entry) in new {
+        if !owned(name) && *entry != Entry::Directory {
+            bail!("unowned runtime path {name}");
+        }
+        quote(Path::new(name))?;
+        if old.get(name).is_some_and(|previous| {
+            matches!(previous, Entry::Directory) != matches!(entry, Entry::Directory)
+        }) {
+            bail!("runtime inode type changed at {name}; migration requires inspection");
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn complete_update(
+    disks: &DiskStore,
+    tools: &MigrationTools,
     control: &SetupControl,
+    intent: &UpdateIntent,
+    mut lease: UpdateLease,
+    restore_metadata: bool,
 ) -> Result<()> {
-    let output = control.run(
-        Command::new("/bin/cp")
-            .arg("-c")
-            .arg(source)
-            .arg(destination),
-        None,
-    )?;
-    if output.status.success() {
-        return Ok(());
+    let stage = journal_dir(disks);
+    let disk = &intent.disk;
+    lease.validate()?;
+    let preimage = stage.join("metadata.qcow2");
+    if digest(&preimage, control)? != intent.metadata_sha256 {
+        bail!("saved filesystem metadata failed verification");
     }
-    control.log("APFS clone unavailable; copying the disk");
-    let total = fs::metadata(source)?.len();
-    control.phase("Copy game disk", total, true);
-    let output = control.run_tracking_file(
-        Command::new("/bin/cp").arg(source).arg(destination),
-        destination,
-        total,
-    )?;
-    if !output.status.success() {
-        bail!(
-            "game disk copy failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+    crate::metadata_undo::validate(&preimage, fs::metadata(disk)?.len())?;
+    // Check all saved files before any write, including on restart. This
+    // compares only runtime bytes, never the complete machine disk.
+    for (name, entry) in &intent.replacement {
+        if !owned(name) && *entry != Entry::Directory {
+            bail!("unowned journal path");
+        }
+        quote(Path::new(name))?;
+        if let Entry::File { sha256, .. } = entry
+            && digest(&payload(&stage.join("new"), name), control)? != *sha256
+        {
+            bail!("saved update payload failed verification at {name}");
+        }
     }
+    crate::storage_capacity::require_available_bytes(
+        disk,
+        2 * MAX_PAYLOAD_BYTES
+            + crate::metadata_undo::LIMIT
+            + crate::storage_capacity::MACHINE_MARGIN_BYTES,
+        "finish the interrupted runtime update",
+    )?;
+    control.checkpoint("saved payload checked")?;
+    lease.activate()?;
+    control.checkpoint("disk mutation armed")?;
+    if restore_metadata {
+        control.phase("Restore interrupted update metadata", 0, false);
+        crate::metadata_undo::restore(&preimage, disk, &intent.zero_metadata, control)?;
+    }
+    if restore_metadata {
+        check(tools, disk, control)?;
+    }
+    control.checkpoint("resume filesystem checked")?;
+    for name in ["current", "verified"] {
+        let path = stage.join(name);
+        if path.try_exists()? {
+            fs::remove_dir_all(path)?;
+        }
+    }
+    // Old runtime contents may already have been overwritten. Their saved
+    // manifest, together with restored directory/allocator metadata, decides
+    // replacements. Unchanged files were never freed or overwritten.
+    validate_types(&intent.original, &intent.replacement)?;
+    control.checkpoint("current runtime inspected")?;
+    apply(
+        tools,
+        disk,
+        &stage.join("new"),
+        &intent.original,
+        &intent.replacement,
+        control,
+    )?;
+    fs::File::open(disk)?.sync_all()?;
+    control.checkpoint("runtime writes synced")?;
+    control.phase("Check updated filesystem (fsck)", 0, false);
+    check(tools, disk, control)?;
+    control.checkpoint("updated filesystem checked")?;
+    control.phase("Verify installed runtime files", 0, false);
+    let verified = inspect(tools, disk, &stage.join("verified"), control)?;
+    if intent
+        .replacement
+        .iter()
+        .any(|(name, entry)| verified.get(name) != Some(entry))
+        || verified
+            .keys()
+            .any(|name| owned(name) && !intent.replacement.contains_key(name))
+    {
+        bail!("installed runtime files differ from the saved update payload");
+    }
+    lease.validate()?;
+    control.checkpoint("installed payload verified")?;
+    control.phase("Record installed runtime", 1, false);
+    disks.record_in_place_runtime5(disk, &intent.seed_archive_sha256)?;
+    control.checkpoint("machine metadata published")?;
+    // Remove intent before making the disk bootable. A crash during final
+    // cleanup leaves a fully checked updated disk quarantined for Check Disk,
+    // never a stale metadata preimage beside a disk that could have been booted.
+    lease.finish(|| {
+        fs::remove_file(stage.join("intent.json"))?;
+        fs::File::open(&stage)?.sync_all()?;
+        fs::remove_dir_all(&stage)?;
+        fs::File::open(disk.parent().context("disk has no parent")?)?.sync_all()?;
+        Ok(())
+    })?;
+    control.checkpoint("update committed")?;
+    control.advance(1);
+    control.log("Runtime update completed in place");
     Ok(())
 }
 
@@ -857,6 +1080,121 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[allow(clippy::too_many_lines)] // Complete interruption scenario, with fresh filesystems per checkpoint.
+    fn every_update_checkpoint_resumes_in_place_and_preserves_user_data() {
+        let bin = Path::new("/opt/homebrew/opt/e2fsprogs/sbin");
+        if !bin.join("e2image").exists() {
+            return;
+        }
+        let tools = MigrationTools {
+            debugfs: bin.join("debugfs"),
+            e2fsck: bin.join("e2fsck"),
+        };
+        let mut completed = false;
+        for fail_at in 0..100 {
+            let work = tempfile::tempdir().unwrap();
+            let disks = DiskStore::new(work.path().join("support")).unwrap();
+            let disk = disks.default_disk_path();
+            fs::create_dir_all(disk.parent().unwrap()).unwrap();
+            let seed = work.path().join("runtime-root.ext4");
+            for (path, version) in [(&disk, "old"), (&seed, "new")] {
+                let tree = work.path().join(version);
+                for name in ["opt/limen/zink", "usr/sbin", "home"] {
+                    fs::create_dir_all(tree.join(name)).unwrap();
+                }
+                fs::write(tree.join("opt/limen/zink/driver"), version).unwrap();
+                fs::write(tree.join("usr/sbin/limen-runtime-init"), version).unwrap();
+                fs::write(tree.join("home/save"), b"user game save").unwrap();
+                if version == "old" {
+                    fs::create_dir_all(tree.join("opt/limen/dropped")).unwrap();
+                    fs::write(tree.join("opt/limen/dropped/file"), b"removed").unwrap();
+                }
+                fs::File::create(path)
+                    .unwrap()
+                    .set_len(16 * 1024 * 1024)
+                    .unwrap();
+                assert!(
+                    Command::new(bin.join("mke2fs"))
+                        .args(["-q", "-F", "-t", "ext4", "-b", "4096", "-d"])
+                        .arg(&tree)
+                        .arg(path)
+                        .output()
+                        .unwrap()
+                        .status
+                        .success()
+                );
+            }
+            fs::write(
+                disks.default_machine_record_path(),
+                b"{\"format_version\":1,\"source_runtime_version\":\"5\"}",
+            )
+            .unwrap();
+            let archive = work.path().join("seed.tar");
+            assert!(
+                Command::new("/usr/bin/tar")
+                    .args(["-cf"])
+                    .arg(&archive)
+                    .arg("-C")
+                    .arg(work.path())
+                    .arg("runtime-root.ext4")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let hash = digest(&archive, &SetupControl::default()).unwrap();
+            let inode = fs::metadata(&disk).unwrap().ino();
+            let before = digest(&disk, &SetupControl::default()).unwrap();
+            let outcome = refresh_5(
+                &disks,
+                &archive,
+                &hash,
+                &tools,
+                &SetupControl::fail_at_checkpoint(fail_at),
+            );
+            if let Err(error) = &outcome {
+                assert!(
+                    format!("{error:#}").contains("injected interruption"),
+                    "checkpoint {fail_at}: {error:#}"
+                );
+                if !has_pending_update(&disks) && disks.recorded_seed_sha256().unwrap().is_none() {
+                    assert_eq!(digest(&disk, &SetupControl::default()).unwrap(), before);
+                }
+                refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
+            }
+            assert_eq!(disk, disks.default_disk_path());
+            assert_eq!(inode, fs::metadata(&disk).unwrap().ino());
+            assert_eq!(disk_reuse_state(&disk).unwrap(), DiskReuseState::Reusable);
+            assert!(!has_pending_update(&disks));
+            assert!(!journal_dir(&disks).exists());
+            let tree = work.path().join("verified-user");
+            fs::create_dir_all(&tree).unwrap();
+            let out = inspect_batch(
+                &tools,
+                &disk,
+                &["cat /home/limen/save".into()],
+                &tree,
+                &SetupControl::default(),
+            )
+            .unwrap();
+            assert_eq!(out[0].trim(), "user game save");
+            let out = inspect_batch(
+                &tools,
+                &disk,
+                &["cat /opt/limen/zink/driver".into()],
+                &tree,
+                &SetupControl::default(),
+            )
+            .unwrap();
+            assert_eq!(out[0].trim(), "new");
+            if outcome.is_ok() {
+                assert!(fail_at > 20);
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed, "all interruption checkpoints must be exercised");
+    }
     #[test]
     fn streamed_hash_covers_empty_small_and_multiple_buffer_files() {
         let work = tempfile::tempdir().unwrap();

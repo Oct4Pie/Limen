@@ -87,9 +87,9 @@ impl SetupProgress {
             Self::Verifying => "Verifying Limen Runtime...".to_owned(),
             Self::Installing => "Installing Limen Runtime...".to_owned(),
             Self::CreatingMachine => "Creating your private environment...".to_owned(),
-            Self::MigratingMachine { source, target } => format!(
-                "Updating Runtime {source} → {target} on a copy; keeping your previous Runtime {source} environment for rollback..."
-            ),
+            Self::MigratingMachine { source, target } => {
+                format!("Updating Runtime {source} → {target} on your disk...")
+            }
             Self::UpdatingMachine {
                 phase,
                 completed,
@@ -124,6 +124,8 @@ struct SetupState {
     progress: Mutex<SetupProgress>,
     log: Mutex<Option<crate::session_log::SessionLog>>,
     started: Option<std::time::Instant>,
+    #[cfg(test)]
+    failure_checkpoint: Mutex<Option<usize>>,
 }
 
 /// Cloneable control shared by exactly one preparation worker and its UI owner.
@@ -131,6 +133,30 @@ struct SetupState {
 pub struct SetupControl(Arc<SetupState>);
 
 impl SetupControl {
+    #[cfg(test)]
+    pub(crate) fn fail_at_checkpoint(index: usize) -> Self {
+        let control = Self::default();
+        *control.0.failure_checkpoint.lock().unwrap() = Some(index);
+        control
+    }
+
+    #[cfg(test)]
+    pub(crate) fn injects_interruptions(&self) -> bool {
+        self.0.failure_checkpoint.lock().unwrap().is_some()
+    }
+
+    pub(crate) fn checkpoint(&self, name: &str) -> Result<()> {
+        self.check_cancelled()?;
+        #[cfg(test)]
+        if let Some(remaining) = self.0.failure_checkpoint.lock().unwrap().as_mut() {
+            if *remaining == 0 {
+                bail!("injected interruption: {name}");
+            }
+            *remaining -= 1;
+        }
+        self.log(&format!("Checkpoint: {name}"));
+        Ok(())
+    }
     /// Persist preparation diagnostics even when no VMM is started.
     ///
     /// # Errors

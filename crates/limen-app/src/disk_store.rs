@@ -403,30 +403,6 @@ impl DiskStore {
         }
     }
 
-    pub(crate) fn select_migrated_runtime5(&self, seed: &str) -> Result<()> {
-        if self.recorded_runtime_version()?.as_deref() != Some("4") {
-            bail!("machine generation changed while migration was prepared");
-        }
-        let record = self.default_machine_record_path();
-        let parent = record.parent().context("machine record has no directory")?;
-        let backup = parent.join("runtime-4.machine.json");
-        if !backup.try_exists()? {
-            fs::hard_link(&record, &backup)?;
-            fs::File::open(parent)?.sync_all()?;
-        } else if fs::read(&backup)? != fs::read(&record)? {
-            bail!("Runtime-4 rollback record doesn't match this machine");
-        }
-        crate::runtime_migration::write_json(
-            &record,
-            &MachineRecord {
-                format_version: 2,
-                source_runtime_version: "5".into(),
-                disk_filename: Some("runtime-5.ext4".into()),
-                seed_sha256: Some(seed.into()),
-            },
-        )
-    }
-
     /// Seed identity recorded only after a complete, checked refresh.
     ///
     /// # Errors
@@ -438,34 +414,51 @@ impl DiskStore {
         Ok(record.seed_sha256)
     }
 
-    pub(crate) fn select_refreshed_runtime5(
-        &self,
-        original: &Path,
-        filename: &str,
-        seed: &str,
-    ) -> Result<()> {
-        if self.recorded_runtime_version()?.as_deref() != Some("5")
-            || self.default_disk_path() != original
-        {
+    pub(crate) fn record_in_place_runtime5(&self, original: &Path, seed: &str) -> Result<()> {
+        if self.default_disk_path() != original {
             bail!("machine generation changed while refresh was prepared");
         }
         let record = self.default_machine_record_path();
-        let backup = original.with_extension("machine.json");
-        if !backup.try_exists()? {
-            fs::hard_link(&record, &backup)?;
-        } else if fs::read(&backup)? != fs::read(&record)? {
-            bail!("rollback record doesn't match this machine");
-        }
         let next = MachineRecord {
-            format_version: 3,
+            format_version: 4,
             source_runtime_version: "5".into(),
-            disk_filename: Some(filename.into()),
+            disk_filename: Some(
+                original
+                    .file_name()
+                    .context("disk has no filename")?
+                    .to_str()
+                    .context("disk filename isn't UTF-8")?
+                    .into(),
+            ),
             seed_sha256: Some(seed.into()),
         };
         if !valid_selection(&next) {
             bail!("invalid refreshed machine selection");
         }
-        crate::runtime_migration::write_json(&record, &next)
+        crate::runtime_migration::write_json(&record, &next)?;
+        // These sidecars describe an immutable generation that has just been
+        // updated in place. They can no longer select a valid rollback state.
+        let mut obsolete = vec![
+            original.with_extension("machine.json"),
+            original.with_extension("migration.json"),
+        ];
+        if original
+            .file_name()
+            .is_some_and(|name| name == "runtime.ext4")
+        {
+            obsolete.push(original.with_file_name("runtime-4.machine.json"));
+        }
+        for path in obsolete {
+            if path.try_exists()? {
+                let metadata = fs::symlink_metadata(&path)?;
+                if !metadata.is_file() || metadata.file_type().is_symlink() {
+                    bail!("unsafe obsolete generation record");
+                }
+                fs::remove_file(path)?;
+            }
+        }
+        fs::File::open(record.parent().context("machine record has no parent")?)?.sync_all()?;
+        Ok(())
     }
 
     /// Keep the rollback runtime installed while its original disk is retained.
@@ -483,6 +476,121 @@ impl DiskStore {
         } else {
             self.recorded_runtime_version()
         }
+    }
+
+    /// Files belonging to historical copy-based generations. The selected disk
+    /// is never a candidate. Only validated app-written selection records may
+    /// name a disk; unknown files and directories are left alone.
+    /// # Errors
+    /// Rejects unsafe records or disk paths instead of following symlinks.
+    pub fn legacy_generation_files(&self) -> Result<Vec<PathBuf>> {
+        let selected = self.default_disk_path();
+        let parent = selected.parent().context("disk has no parent")?;
+        if !parent.try_exists()? {
+            return Ok(Vec::new());
+        }
+        self.recorded_runtime_version()?;
+        let mut files = Vec::new();
+        for item in fs::read_dir(parent)? {
+            let item = item?;
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name != "runtime.machine.json"
+                && (!name.starts_with("runtime-") || !name.ends_with(".machine.json"))
+            {
+                continue;
+            }
+            let path = item.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 4096 {
+                bail!("unsafe old generation record: {}", path.display());
+            }
+            let record: MachineRecord = serde_json::from_slice(&fs::read(&path)?)?;
+            if !valid_selection(&record) {
+                bail!("invalid old generation record");
+            }
+            validate_runtime_version(&record.source_runtime_version)?;
+            let disk = parent.join(record.disk_filename.as_deref().unwrap_or("runtime.ext4"));
+            if disk == selected {
+                files.push(path);
+                let receipt = disk.with_extension("migration.json");
+                if receipt.try_exists()? {
+                    let metadata = fs::symlink_metadata(&receipt)?;
+                    if !metadata.is_file() || metadata.file_type().is_symlink() {
+                        bail!("unsafe selected generation receipt");
+                    }
+                    files.push(receipt);
+                }
+                continue;
+            }
+            for candidate in [
+                disk.clone(),
+                disk.with_extension("migration.json"),
+                limen_disk_lease::dirty_marker_path(&disk),
+                path,
+            ] {
+                match fs::symlink_metadata(&candidate) {
+                    Ok(m) if m.is_file() && !m.file_type().is_symlink() => files.push(candidate),
+                    Ok(_) => bail!("unsafe old generation path"),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// Runtime packages referenced by the selected disk, old selections and an
+    /// optional update backup. A legacy Runtime-5 record without a seed keeps
+    /// all Runtime-5 packages until that disk's record is removed.
+    pub(crate) fn runtime_references(&self) -> Result<Vec<(String, Option<String>)>> {
+        self.recorded_runtime_version()?;
+        let mut records = Vec::new();
+        let parent = self
+            .default_machine_record_path()
+            .parent()
+            .context("machine has no parent")?
+            .to_owned();
+        if !parent.try_exists()? {
+            return Ok(records);
+        }
+        for entry in fs::read_dir(&parent)? {
+            let entry = entry?;
+            let path = entry.path();
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name != "machine.json"
+                && name != "runtime.machine.json"
+                && !(name.starts_with("runtime-") && name.ends_with(".machine.json"))
+                && name != "update-backup.json"
+            {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 16384 {
+                bail!("unsafe runtime reference");
+            }
+            let bytes = fs::read(path)?;
+            let record: MachineRecord = if name == "update-backup.json" {
+                let json: serde_json::Value = serde_json::from_slice(&bytes)?;
+                serde_json::from_value(json["machine_record"].clone())?
+            } else {
+                serde_json::from_slice(&bytes)?
+            };
+            if !valid_selection(&record) {
+                bail!("invalid runtime reference");
+            }
+            records.push((record.source_runtime_version, record.seed_sha256));
+        }
+        records.sort();
+        records.dedup();
+        Ok(records)
     }
 
     fn verify_machine_runtime(&self, runtime_version: &str) -> Result<()> {
@@ -503,6 +611,18 @@ impl DiskStore {
 
 fn valid_selection(record: &MachineRecord) -> bool {
     match record.format_version {
+        4 => {
+            record.source_runtime_version == "5"
+                && record.seed_sha256.as_deref().is_some_and(valid_hash)
+                && record.disk_filename.as_deref().is_some_and(|name| {
+                    name == "runtime.ext4"
+                        || name == "runtime-5.ext4"
+                        || name
+                            .strip_prefix("runtime-5-")
+                            .and_then(|s| s.strip_suffix(".ext4"))
+                            .is_some_and(valid_hash)
+                })
+        }
         1 => record.disk_filename.is_none() && record.seed_sha256.as_deref().is_none_or(valid_hash),
         2 => {
             record.source_runtime_version == "5"
@@ -611,7 +731,7 @@ fn validate_disk(path: &Path, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn guest_seed_logical_size(archive: &Path, control: &SetupControl) -> Result<u64> {
+pub(crate) fn guest_seed_logical_size(archive: &Path, control: &SetupControl) -> Result<u64> {
     control.check_cancelled()?;
     let output = control
         .run(
