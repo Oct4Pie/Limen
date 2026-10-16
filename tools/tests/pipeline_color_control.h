@@ -93,7 +93,8 @@ static void color_control(VkPhysicalDevice physical, VkDevice device, uint32_t f
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     }
     for (unsigned test = 0; test < 3; test++) {
-        blend.blendEnable = test != 2; blend.colorWriteMask = test == 1 ? 0 : 15;
+        blend.blendEnable = !getenv("LIMEN_SHADER_INTEGER_NO_BLEND") && test != 2;
+        blend.colorWriteMask = test == 1 ? 0 : 15;
         printf("SHADER_PROBE_COLOR_BEGIN:blend=%u mask=%u\n", blend.blendEnable, blend.colorWriteMask); fflush(stdout);
         VkPipeline pipeline; CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pi, NULL, &pipeline));
         CHECK(vkResetCommandBuffer(cmd, 0));
