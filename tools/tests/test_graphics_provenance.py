@@ -32,6 +32,21 @@ class GraphicsProvenanceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'artifact changed'):
                 gate.check_artifacts(manifest, root)
 
+    def test_renderer_embedded_dependency_manifest_has_its_own_base(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = [root / 'src/libvirglrenderer.1.dylib', root / 'server/virgl_render_server']
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'current renderer')
+            lock = root / 'limen-artifacts.lock'
+            lock.write_text('\n'.join(f'{gate.sha(p)}  {p}' for p in paths)
+                            + '\n' + '0' * 64 + '  lib/EGL.framework/Versions/A/EGL\n')
+            self.assertEqual(len(gate.check_renderer_artifacts(lock, root)), 2)
+            paths[0].write_bytes(b'changed renderer')
+            with self.assertRaisesRegex(ValueError, 'artifact missing or changed'):
+                gate.check_renderer_artifacts(lock, root)
+
     def test_guest_record_rejects_missing_constructor_and_zink_map_fixes(self):
         pin = gate.re.search(r'guest_mesa_stable_revision=(\w+)',
                             (gate.ROOT / 'config/guest-mesa-stable.env').read_text())[1]

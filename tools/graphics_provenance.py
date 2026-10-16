@@ -66,6 +66,21 @@ def check_artifacts(manifest: Path, base: Path) -> dict:
     return records
 
 
+def check_renderer_artifacts(lock: Path, directory: Path) -> dict:
+    # The renderer lock embeds ANGLE's relative dependency manifest too.
+    # Those bytes are verified by ANGLE's own component gate below.
+    records = {}
+    lines = lock.read_text().splitlines()
+    for relative in ('src/libvirglrenderer.1.dylib', 'server/virgl_render_server'):
+        path = directory / relative
+        matches = [line.split(maxsplit=1)[0] for line in lines
+                   if re.fullmatch(r'[a-f0-9]{64}  ' + re.escape(str(path)), line)]
+        if len(matches) != 1 or sha(path) != matches[0]:
+            raise ValueError(f'renderer artifact missing or changed: {path}')
+        records[str(path)] = matches[0]
+    return records
+
+
 def host(virgl: Path, kk: Path, mvk: Path, cgl: Path | None = None) -> dict:
     runtime = ROOT / 'build/runtime'
     specs = [
@@ -95,17 +110,7 @@ def host(virgl: Path, kk: Path, mvk: Path, cgl: Path | None = None) -> dict:
             raise ValueError(f'{name}: build lock does not match current source pin')
         record['source_revision'] = pin[1]
         if name == 'virglrenderer':
-            artifacts = {}
-            for line in (directory / lockname).read_text().splitlines():
-                if re.match(r'^[a-f0-9]{64}  ', line):
-                    digest, path = line.split(maxsplit=1)
-                    if '/patches/' not in path and '/tools/' not in path:
-                        if sha(Path(path)) != digest:
-                            raise ValueError(f'graphics artifact changed: {path}')
-                        artifacts[path] = digest
-            for relative in ('src/libvirglrenderer.1.dylib', 'server/virgl_render_server'):
-                if str(directory / relative) not in artifacts:
-                    raise ValueError(f'{name}: artifact missing from build lock: {relative}')
+            artifacts = check_renderer_artifacts(directory / lockname, directory)
         elif name == 'dxmt':
             artifact = directory / 'lib/libdxmt-native.dylib'
             digest = json.loads((directory / lockname).read_text())['artifact_sha256']
