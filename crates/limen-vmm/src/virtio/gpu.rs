@@ -1993,7 +1993,7 @@ impl GpuDevice {
             return RESP_ERR_UNSPEC;
         }
         graphics.contexts.insert(context_id);
-        graphics.context_policy.created(context_id, name);
+        let identity = graphics.context_policy.created(context_id, name);
         emit_renderer_activity(
             context_id,
             limen_core::RendererActivityKind::Created,
@@ -2006,14 +2006,28 @@ impl GpuDevice {
             0,
             0,
         );
-        if name.starts_with(b"limen-lane=") && !name.contains(&b':') {
-            eprintln!(
-                "LIMEN_GRAPHICS_CONTEXT_ROLE_UNKNOWN:context={context_id}:guest-lane-tag-has-no-process-name"
-            );
+        // Only accepted context creation emits identity diagnostics. Repeated
+        // submits/polls and rejected duplicate creates must not repeat them;
+        // destroying and reusing an ID starts a new context lifetime.
+        if let Some(reason) = identity.unknown_reason {
+            eprintln!("LIMEN_GRAPHICS_CONTEXT_ROLE_UNKNOWN:context={context_id}:{reason}");
         }
+        let desktop = graphics.context_policy.lost_desktop(context_id);
+        let role = if identity.process.is_none() {
+            "unknown"
+        } else if desktop {
+            "desktop"
+        } else {
+            "application"
+        };
         eprintln!(
-            "virtio-gpu context role: context={context_id}, desktop={}",
-            graphics.context_policy.lost_desktop(context_id)
+            "LIMEN_GRAPHICS_CONTEXT_OWNER:{}",
+            serde_json::json!({
+                "context": context_id,
+                "owner": identity.process,
+                "lane": identity.lane,
+                "role": role,
+            })
         );
         if requested_capset == 3 {
             graphics.gfxstream_contexts.insert(context_id);
