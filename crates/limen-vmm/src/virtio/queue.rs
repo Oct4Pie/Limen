@@ -171,26 +171,50 @@ impl SplitQueue {
         &mut self,
         memory: &impl GuestAddressSpace,
     ) -> Result<Option<DescriptorChain>> {
+        let chain = self.peek_available(memory, 0)?;
+        if chain.is_some() {
+            self.consume_peeked(1)?;
+        }
+        Ok(chain)
+    }
+
+    /// Inspect a chain without consuming it, so a device can reserve all the
+    /// buffers for one packet before publishing any of them to the driver.
+    pub(crate) fn peek_available(
+        &self,
+        memory: &impl GuestAddressSpace,
+        offset: u16,
+    ) -> Result<Option<DescriptorChain>> {
         if !self.ready {
             bail!("cannot consume an unready virtqueue");
         }
-        fence(Ordering::Acquire);
         let available_index = read_u16(memory, self.driver_address + 2)?;
+        // Pair the driver's publication of avail.idx with descriptor/ring
+        // reads. The barrier must follow the index load on weakly ordered CPUs.
+        fence(Ordering::Acquire);
         let pending = available_index.wrapping_sub(self.next_available);
-        if pending == 0 {
-            return Ok(None);
-        }
         if pending > self.size {
             bail!(
                 "virtqueue exposes {pending} buffers, exceeding queue size {}",
                 self.size
             );
         }
-        let ring_index = self.next_available % self.size;
+        if offset >= pending {
+            return Ok(None);
+        }
+        let ring_index = self.next_available.wrapping_add(offset) % self.size;
         let head = read_u16(memory, self.driver_address + 4 + u64::from(ring_index) * 2)?;
-        let chain = self.read_chain(memory, head)?;
-        self.next_available = self.next_available.wrapping_add(1);
-        Ok(Some(chain))
+        self.read_chain(memory, head).map(Some)
+    }
+
+    /// Advance over chains already validated by `peek_available`. The device
+    /// must have reserved each chain; no other consumer may share this queue.
+    pub(crate) fn consume_peeked(&mut self, count: u16) -> Result<()> {
+        if !self.ready || count == 0 || count > self.size {
+            bail!("invalid virtqueue reservation length");
+        }
+        self.next_available = self.next_available.wrapping_add(count);
+        Ok(())
     }
 
     pub(crate) fn add_used(
@@ -199,15 +223,30 @@ impl SplitQueue {
         head: u16,
         written: u32,
     ) -> Result<bool> {
+        self.add_used_batch(memory, &[(head, written)])
+    }
+
+    /// Publish one index update after all elements, including all buffers of a
+    /// mergeable network packet, have been written.
+    pub(crate) fn add_used_batch(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+        entries: &[(u16, u32)],
+    ) -> Result<bool> {
         if !self.ready {
             bail!("cannot complete a buffer on an unready virtqueue");
         }
-        let slot = self.next_used % self.size;
-        let element = self.device_address + 4 + u64::from(slot) * 8;
-        write_u32(memory, element, u32::from(head))?;
-        write_u32(memory, element + 4, written)?;
+        if entries.is_empty() || entries.len() > usize::from(self.size) {
+            bail!("invalid virtqueue completion batch length");
+        }
+        for (offset, &(head, written)) in entries.iter().enumerate() {
+            let slot = self.next_used.wrapping_add(u16::try_from(offset)?) % self.size;
+            let element = self.device_address + 4 + u64::from(slot) * 8;
+            write_u32(memory, element, u32::from(head))?;
+            write_u32(memory, element + 4, written)?;
+        }
         fence(Ordering::Release);
-        self.next_used = self.next_used.wrapping_add(1);
+        self.next_used = self.next_used.wrapping_add(u16::try_from(entries.len())?);
         write_u16(memory, self.device_address + 2, self.next_used)?;
         fence(Ordering::SeqCst);
         let available_flags = read_u16(memory, self.driver_address)?;
@@ -329,12 +368,14 @@ mod tests {
 
     struct TestMemory {
         bytes: Vec<u8>,
+        used_publications: Vec<u16>,
     }
 
     impl TestMemory {
         fn new() -> Self {
             Self {
                 bytes: vec![0; 0x5000],
+                used_publications: Vec::new(),
             }
         }
 
@@ -358,6 +399,10 @@ mod tests {
         }
 
         fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+            if address == USED + 2 {
+                self.used_publications
+                    .push(u16::from_le_bytes(bytes.try_into()?));
+            }
             let range = self.range(address, bytes.len())?;
             self.bytes[range].copy_from_slice(bytes);
             Ok(())
@@ -423,5 +468,34 @@ mod tests {
             .write(AVAIL, &AVAILABLE_F_NO_INTERRUPT.to_le_bytes())
             .unwrap();
         assert!(!queue().add_used(&mut memory, 0, 0).unwrap());
+    }
+
+    #[test]
+    fn reserves_across_available_wrap_and_publishes_used_batch_once() {
+        let mut memory = TestMemory::new();
+        descriptor(&mut memory, 2, 0x5000, DESCRIPTOR_F_WRITE, 0);
+        descriptor(&mut memory, 3, 0x5200, DESCRIPTOR_F_WRITE, 0);
+        memory.write(AVAIL + 2, &1_u16.to_le_bytes()).unwrap();
+        memory
+            .write(AVAIL + 4 + 7 * 2, &2_u16.to_le_bytes())
+            .unwrap();
+        memory.write(AVAIL + 4, &3_u16.to_le_bytes()).unwrap();
+        let mut queue = queue();
+        queue.next_available = u16::MAX;
+        queue.next_used = u16::MAX;
+        assert_eq!(queue.peek_available(&memory, 0).unwrap().unwrap().head, 2);
+        assert_eq!(queue.peek_available(&memory, 1).unwrap().unwrap().head, 3);
+        assert!(queue.peek_available(&memory, 2).unwrap().is_none());
+        assert_eq!(queue.next_available, u16::MAX);
+        queue.consume_peeked(2).unwrap();
+        assert!(queue.pop_available(&memory).unwrap().is_none());
+        assert!(
+            queue
+                .add_used_batch(&mut memory, &[(2, 512), (3, 32)])
+                .unwrap()
+        );
+        assert_eq!(memory.used_publications, [1]);
+        assert_eq!(read_u16(&memory, USED + 4 + 7 * 8).unwrap(), 2);
+        assert_eq!(read_u16(&memory, USED + 4).unwrap(), 3);
     }
 }

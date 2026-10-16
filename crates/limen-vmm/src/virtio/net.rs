@@ -7,8 +7,14 @@ use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTran
 const DEVICE_ID: u32 = 1;
 const RX_QUEUE: u16 = 0;
 const TX_QUEUE: u16 = 1;
-const QUEUE_SIZE: u16 = 256;
+const QUEUE_SIZE: u16 = 1024;
+const FEATURE_CSUM: u64 = 1 << 0;
+const FEATURE_GUEST_CSUM: u64 = 1 << 1;
 const FEATURE_MAC: u64 = 1 << 5;
+const FEATURE_MRG_RXBUF: u64 = 1 << 15;
+const FEATURES: u64 = FEATURE_MAC | FEATURE_CSUM | FEATURE_GUEST_CSUM | FEATURE_MRG_RXBUF;
+const HEADER_NEEDS_CSUM: u8 = 1;
+const HEADER_DATA_VALID: u8 = 2;
 // Modern virtio-net uses the 12-byte v1 header whenever VIRTIO_F_VERSION_1 is
 // negotiated, even when merged receive buffers are not offered.
 const NET_HEADER_SIZE: usize = 12;
@@ -55,6 +61,18 @@ pub(crate) struct NetDevice {
     backend: Box<dyn NetworkBackend>,
     pending_rx: VecDeque<Vec<u8>>,
     dropped_rx: u64,
+    stats: NetStats,
+}
+
+#[derive(Debug, Default)]
+struct NetStats {
+    rx_frames: u64,
+    rx_bytes: u64,
+    rx_checksum_valid: u64,
+    tx_checksums_completed: u64,
+    backend_polls: u64,
+    deferred_polls: u64,
+    peak_pending_rx: usize,
 }
 
 impl NetDevice {
@@ -71,10 +89,11 @@ impl NetDevice {
 
     pub(crate) fn new(backend: Box<dyn NetworkBackend>) -> Self {
         Self {
-            transport: MmioTransport::new(DEVICE_ID, FEATURE_MAC, &[QUEUE_SIZE, QUEUE_SIZE]),
+            transport: MmioTransport::new(DEVICE_ID, FEATURES, &[QUEUE_SIZE, QUEUE_SIZE]),
             backend,
             pending_rx: VecDeque::new(),
             dropped_rx: 0,
+            stats: NetStats::default(),
         }
     }
 
@@ -105,6 +124,14 @@ impl NetDevice {
             MmioAction::Notify(TX_QUEUE) => self.process_tx(memory)?,
             MmioAction::Notify(queue) => bail!("unknown virtio-net queue {queue}"),
         }
+        if offset == 0x070 && self.transport.driver_ok() {
+            eprintln!(
+                "virtio-net negotiated: csum={} guest_csum={} mrg_rxbuf={} queue_max={QUEUE_SIZE}",
+                self.transport.feature_negotiated(FEATURE_CSUM),
+                self.transport.feature_negotiated(FEATURE_GUEST_CSUM),
+                self.transport.feature_negotiated(FEATURE_MRG_RXBUF)
+            );
+        }
         Ok(())
     }
 
@@ -118,12 +145,15 @@ impl NetDevice {
             let Some(chain) = chain else {
                 break;
             };
-            let packet = read_chain(memory, &chain)?;
+            let mut packet = read_chain(memory, &chain)?;
             if packet.len() < NET_HEADER_SIZE {
                 bail!("virtio-net transmit buffer omits the device header");
             }
+            complete_tx_checksum(&mut packet, self.transport.feature_negotiated(FEATURE_CSUM))?;
+            self.stats.tx_checksums_completed += u64::from(packet[0] & HEADER_NEEDS_CSUM != 0);
             self.backend
                 .transmit(&packet[NET_HEADER_SIZE..], &mut self.pending_rx)?;
+            self.stats.peak_pending_rx = self.stats.peak_pending_rx.max(self.pending_rx.len());
             // ACKs can make slirp emit another window of TCP data. Deliver it
             // before consuming the next ACK, rather than accumulating replies
             // across the entire TX queue while this vCPU waits for its kick.
@@ -145,10 +175,16 @@ impl NetDevice {
         // kicks, but notifications are advisory). Retry the existing backlog
         // first. Do not read more host data while that backlog is blocked.
         self.flush_rx(memory)?;
-        if !self.pending_rx.is_empty() || !self.transport.queue_ready(RX_QUEUE)? {
+        if !self.pending_rx.is_empty()
+            || !self.transport.driver_ok()
+            || !self.transport.queue_ready(RX_QUEUE)?
+        {
+            self.stats.deferred_polls += 1;
             return Ok(());
         }
         self.backend.poll(&mut self.pending_rx)?;
+        self.stats.backend_polls += 1;
+        self.stats.peak_pending_rx = self.stats.peak_pending_rx.max(self.pending_rx.len());
         self.flush_rx(memory)?;
         self.trim_pending_rx();
         Ok(())
@@ -168,32 +204,78 @@ impl NetDevice {
     }
 
     fn flush_rx(&mut self, memory: &mut impl GuestAddressSpace) -> Result<()> {
-        if !self.transport.queue_ready(RX_QUEUE)? {
+        if !self.transport.driver_ok() || !self.transport.queue_ready(RX_QUEUE)? {
             return Ok(());
         }
         while let Some(frame) = self.pending_rx.front() {
             if frame.len() > MAX_PACKET_SIZE {
                 bail!("network backend returned an oversized packet");
             }
-            let chain = self.transport.queue_mut(RX_QUEUE)?.pop_available(memory)?;
-            let Some(chain) = chain else {
-                break;
-            };
+            let merge = self.transport.feature_negotiated(FEATURE_MRG_RXBUF);
+            // Do not consume a partial packet or expose a used header until
+            // every buffer it names is available and contains its payload.
+            let mut chains = Vec::new();
+            let mut capacity = 0;
+            while capacity < NET_HEADER_SIZE + frame.len() {
+                let offset = u16::try_from(chains.len())?;
+                let Some(chain) = self
+                    .transport
+                    .queue_mut(RX_QUEUE)?
+                    .peek_available(memory, offset)?
+                else {
+                    return Ok(());
+                };
+                let length = receive_capacity(&chain)?;
+                if length < NET_HEADER_SIZE {
+                    bail!("virtio-net receive buffer is smaller than header");
+                }
+                capacity += length;
+                chains.push(chain);
+                if !merge && capacity < NET_HEADER_SIZE + frame.len() {
+                    bail!("virtio-net receive buffer is smaller than packet");
+                }
+            }
             let mut packet = vec![0_u8; NET_HEADER_SIZE];
-            packet[10..12].copy_from_slice(&1_u16.to_le_bytes());
+            packet[10..12].copy_from_slice(&u16::try_from(chains.len())?.to_le_bytes());
+            if self.transport.feature_negotiated(FEATURE_GUEST_CSUM) && rx_checksum_valid(frame) {
+                packet[0] = HEADER_DATA_VALID;
+                self.stats.rx_checksum_valid += 1;
+            }
+            self.stats.rx_frames += 1;
+            self.stats.rx_bytes += u64::try_from(frame.len())?;
             packet.extend_from_slice(frame);
-            write_chain(memory, &chain, &packet)?;
+            let mut consumed = 0;
+            let mut completions = Vec::with_capacity(chains.len());
+            for chain in chains {
+                let count = receive_capacity(&chain)?.min(packet.len() - consumed);
+                write_chain(memory, &chain, &packet[consumed..consumed + count])?;
+                completions.push((chain.head, u32::try_from(count)?));
+                consumed += count;
+            }
+            self.transport
+                .queue_mut(RX_QUEUE)?
+                .consume_peeked(u16::try_from(completions.len())?)?;
             self.pending_rx.pop_front();
-            let written = u32::try_from(packet.len()).context("received packet length overflow")?;
-            let notify = self
+            if self
                 .transport
                 .queue_mut(RX_QUEUE)?
-                .add_used(memory, chain.head, written)?;
-            if notify {
+                .add_used_batch(memory, &completions)?
+            {
                 self.transport.raise_used_interrupt();
             }
         }
         Ok(())
+    }
+}
+
+impl Drop for NetDevice {
+    fn drop(&mut self) {
+        eprintln!(
+            "virtio-net totals: {:?} dropped_rx={} pending_rx={}",
+            self.stats,
+            self.dropped_rx,
+            self.pending_rx.len()
+        );
     }
 }
 
@@ -249,14 +331,7 @@ fn write_chain(
     chain: &DescriptorChain,
     bytes: &[u8],
 ) -> Result<()> {
-    if chain
-        .descriptors
-        .iter()
-        .any(|descriptor| !descriptor.writable)
-    {
-        bail!("virtio-net receive chain contains a readable descriptor");
-    }
-    let capacity = descriptor_bytes(&chain.descriptors)?;
+    let capacity = receive_capacity(chain)?;
     if capacity < bytes.len() {
         bail!("virtio-net receive buffer is smaller than packet");
     }
@@ -271,6 +346,95 @@ fn write_chain(
         consumed += count;
     }
     Ok(())
+}
+
+fn receive_capacity(chain: &DescriptorChain) -> Result<usize> {
+    if chain
+        .descriptors
+        .iter()
+        .any(|descriptor| !descriptor.writable)
+    {
+        bail!("virtio-net receive chain contains a readable descriptor");
+    }
+    chain
+        .descriptors
+        .iter()
+        .try_fold(0_usize, |total, descriptor| {
+            total
+                .checked_add(usize::try_from(descriptor.length)?)
+                .context("RX capacity overflow")
+        })
+}
+
+fn complete_tx_checksum(packet: &mut [u8], negotiated: bool) -> Result<()> {
+    if packet[1] != 0 {
+        bail!("virtio-net TX segmentation was not negotiated");
+    }
+    if packet[0] & !HEADER_NEEDS_CSUM != 0 {
+        bail!("virtio-net TX has unsupported header flags");
+    }
+    if packet[0] & HEADER_NEEDS_CSUM == 0 {
+        return Ok(());
+    }
+    if !negotiated {
+        bail!("virtio-net TX checksum offload was not negotiated");
+    }
+    let start = usize::from(u16::from_le_bytes([packet[6], packet[7]]));
+    let offset = usize::from(u16::from_le_bytes([packet[8], packet[9]]));
+    let frame = &mut packet[NET_HEADER_SIZE..];
+    let field = start + offset;
+    if field + 2 > frame.len() {
+        bail!("virtio-net TX checksum field exceeds frame");
+    }
+    // The guest has already put the pseudo-header seed in the checksum field.
+    let value = checksum(&frame[start..]);
+    frame[field..field + 2]
+        .copy_from_slice(&if value == 0 { u16::MAX } else { value }.to_be_bytes());
+    Ok(())
+}
+
+/// Validate ordinary IPv4 TCP/UDP from the raw Ethernet backend. Leave every
+/// other protocol, fragment or malformed packet for the guest to check.
+fn rx_checksum_valid(frame: &[u8]) -> bool {
+    if frame.len() < 34 || frame[12..14] != [8, 0] || frame[14] >> 4 != 4 {
+        return false;
+    }
+    let ip = &frame[14..];
+    let header = usize::from(ip[0] & 15) * 4;
+    let total = usize::from(u16::from_be_bytes([ip[2], ip[3]]));
+    if header < 20 || total < header || total > ip.len() || ip[6] & 0x3f != 0 || ip[7] != 0 {
+        return false;
+    }
+    if checksum(&ip[..header]) != 0 {
+        return false;
+    }
+    let payload = &ip[header..total];
+    match ip[9] {
+        6 if payload.len() >= 20 => {
+            let tcp_header = usize::from(payload[12] >> 4) * 4;
+            if tcp_header < 20 || tcp_header > payload.len() {
+                return false;
+            }
+        }
+        17 if payload.len() >= 8 => {
+            if usize::from(u16::from_be_bytes([payload[4], payload[5]])) != payload.len()
+                || payload[6..8] == [0, 0]
+            {
+                return false;
+            }
+        }
+        _ => return false,
+    }
+    let mut pseudo = Vec::with_capacity(12 + payload.len());
+    pseudo.extend_from_slice(&ip[12..20]);
+    pseudo.extend_from_slice(&[0, ip[9]]);
+    pseudo.extend_from_slice(
+        &u16::try_from(payload.len())
+            .expect("IPv4 length fits")
+            .to_be_bytes(),
+    );
+    pseudo.extend_from_slice(payload);
+    checksum(&pseudo) == 0
 }
 
 fn arp_reply(frame: &[u8]) -> Option<Vec<u8>> {
@@ -368,6 +532,7 @@ mod tests {
 
     fn rx_queue(device: &mut NetDevice, size: u16, capacity: u32) -> Memory {
         let mut memory = Memory(vec![0; 4 * 1024 * 1024]);
+        negotiate(device, FEATURE_MAC);
         let queue = device.transport.queue_mut(RX_QUEUE).unwrap();
         queue.set_size(u32::from(size)).unwrap();
         queue.set_descriptor_low(DESC.try_into().unwrap()).unwrap();
@@ -385,6 +550,17 @@ mod tests {
         }
         memory.0[AVAIL + 2..AVAIL + 4].copy_from_slice(&size.to_le_bytes());
         memory
+    }
+
+    fn negotiate(device: &mut NetDevice, features: u64) {
+        device.transport.write(0x024, 4, 0).unwrap();
+        device
+            .transport
+            .write(0x020, 4, u32::try_from(features).unwrap())
+            .unwrap();
+        device.transport.write(0x024, 4, 1).unwrap();
+        device.transport.write(0x020, 4, 1).unwrap();
+        device.transport.write(0x070, 4, 15).unwrap();
     }
 
     struct Burst(usize);
@@ -429,6 +605,172 @@ mod tests {
         device.pump_backend(&mut memory).unwrap();
         assert_eq!(device.dropped_rx, 88);
         assert_eq!(device.pending_rx.len(), 512);
+    }
+
+    #[test]
+    fn mergeable_packet_waits_for_all_buffers_and_has_one_header() {
+        let mut device = NetDevice::deterministic();
+        let mut memory = rx_queue(&mut device, 4, 64);
+        negotiate(&mut device, FEATURES);
+        memory.0[AVAIL + 2..AVAIL + 4].copy_from_slice(&1_u16.to_le_bytes());
+        device.pending_rx.push_back(vec![0xab; 100]);
+        device.flush_rx(&mut memory).unwrap();
+        assert_eq!(&memory.0[USED + 2..USED + 4], &[0, 0]);
+        assert_eq!(memory.0[DATA], 0);
+        memory.0[AVAIL + 2..AVAIL + 4].copy_from_slice(&2_u16.to_le_bytes());
+        device.flush_rx(&mut memory).unwrap();
+        assert!(device.pending_rx.is_empty());
+        assert_eq!(&memory.0[DATA + 10..DATA + 12], &2_u16.to_le_bytes());
+        assert_eq!(&memory.0[DATA + 12..DATA + 64], &[0xab; 52]);
+        assert_eq!(&memory.0[DATA + 2048..DATA + 2048 + 48], &[0xab; 48]);
+        assert_eq!(&memory.0[USED + 2..USED + 4], &2_u16.to_le_bytes());
+        assert_eq!(&memory.0[USED + 8..USED + 12], &64_u32.to_le_bytes());
+        assert_eq!(&memory.0[USED + 16..USED + 20], &48_u32.to_le_bytes());
+    }
+
+    #[test]
+    fn non_merge_guest_uses_one_chain_and_reset_forgets_features() {
+        let mut device = NetDevice::deterministic();
+        let mut memory = rx_queue(&mut device, 4, 64);
+        device.pending_rx.push_back(vec![0xab; 100]);
+        assert!(device.flush_rx(&mut memory).is_err());
+        assert_eq!(&memory.0[USED + 2..USED + 4], &[0, 0]);
+        negotiate(&mut device, FEATURES);
+        device.write(0x070, 4, 0, &mut memory).unwrap();
+        assert!(!device.transport.feature_negotiated(FEATURE_CSUM));
+        assert!(!device.transport.feature_negotiated(FEATURE_MRG_RXBUF));
+        assert!(device.pending_rx.is_empty());
+        assert!(!device.transport.queue_ready(RX_QUEUE).unwrap());
+    }
+
+    #[test]
+    fn larger_queue_delivers_burst_and_interrupt_suppression_is_advisory() {
+        let mut device = NetDevice::new(Box::new(Burst(600)));
+        let mut memory = rx_queue(&mut device, 1024, 2048);
+        memory.0[AVAIL..AVAIL + 2].copy_from_slice(&1_u16.to_le_bytes());
+        device.pump_backend(&mut memory).unwrap();
+        assert_eq!(device.stats.rx_frames, 600);
+        assert_eq!(device.dropped_rx, 0);
+        assert!(!device.interrupt_asserted());
+        assert_eq!(memory.0[DATA], 0); // Guest declined GUEST_CSUM.
+        assert_eq!(&memory.0[DATA + 10..DATA + 12], &[1, 0]);
+        memory.0[AVAIL..AVAIL + 2].fill(0);
+        device.pending_rx.push_back(vec![42]);
+        device.flush_rx(&mut memory).unwrap();
+        assert!(device.interrupt_asserted());
+    }
+
+    fn partial_packet(udp: bool) -> Vec<u8> {
+        let transport_len = if udp { 8 } else { 20 };
+        let length = 20 + transport_len + 5;
+        let mut packet = vec![0; NET_HEADER_SIZE + 14 + length];
+        packet[0] = HEADER_NEEDS_CSUM;
+        packet[6..8].copy_from_slice(&34_u16.to_le_bytes());
+        packet[8..10].copy_from_slice(&(if udp { 6_u16 } else { 16 }).to_le_bytes());
+        let frame = &mut packet[NET_HEADER_SIZE..];
+        frame[12..14].copy_from_slice(&[8, 0]);
+        let ip = &mut frame[14..];
+        ip[0] = 0x45;
+        ip[2..4].copy_from_slice(&u16::try_from(length).unwrap().to_be_bytes());
+        ip[8] = 64;
+        ip[9] = if udp { 17 } else { 6 };
+        ip[12..20].copy_from_slice(&[10, 0, 2, 2, 10, 0, 2, 15]);
+        let ip_sum = checksum(&ip[..20]);
+        ip[10..12].copy_from_slice(&ip_sum.to_be_bytes());
+        if udp {
+            ip[24..26].copy_from_slice(&u16::try_from(transport_len + 5).unwrap().to_be_bytes());
+        } else {
+            ip[32] = 0x50;
+        }
+        let mut pseudo = ip[12..20].to_vec();
+        pseudo.extend_from_slice(&[0, ip[9]]);
+        pseudo.extend_from_slice(&u16::try_from(transport_len + 5).unwrap().to_be_bytes());
+        let field = 20 + if udp { 6 } else { 16 };
+        ip[field..field + 2].copy_from_slice(&(!checksum(&pseudo)).to_be_bytes());
+        ip[length - 5..].copy_from_slice(&[1, 2, 3, 4, 5]);
+        packet
+    }
+
+    #[test]
+    fn completes_partial_tcp_udp_and_only_marks_verified_rx_when_negotiated() {
+        for udp in [false, true] {
+            let mut packet = partial_packet(udp);
+            assert!(!rx_checksum_valid(&packet[NET_HEADER_SIZE..]));
+            complete_tx_checksum(&mut packet, true).unwrap();
+            let frame = &packet[NET_HEADER_SIZE..];
+            assert!(rx_checksum_valid(frame));
+            for features in [FEATURE_MAC, FEATURE_MAC | FEATURE_GUEST_CSUM] {
+                let mut device = NetDevice::deterministic();
+                let mut memory = rx_queue(&mut device, 4, 2048);
+                negotiate(&mut device, features);
+                device.pending_rx.push_back(frame.to_vec());
+                device.flush_rx(&mut memory).unwrap();
+                assert_eq!(
+                    memory.0[DATA],
+                    if features & FEATURE_GUEST_CSUM != 0 {
+                        HEADER_DATA_VALID
+                    } else {
+                        0
+                    }
+                );
+            }
+            let mut corrupt = frame.to_vec();
+            *corrupt.last_mut().unwrap() ^= 1;
+            assert!(!rx_checksum_valid(&corrupt));
+            for end in 0..frame.len() {
+                assert!(!rx_checksum_valid(&frame[..end]));
+            }
+            let mut fragment = frame.to_vec();
+            fragment[20] = 0x20;
+            assert!(!rx_checksum_valid(&fragment));
+        }
+    }
+
+    #[test]
+    fn rejects_unnegotiated_checksum_segmentation_and_bad_offsets() {
+        let mut packet = partial_packet(false);
+        assert!(complete_tx_checksum(&mut packet, false).is_err());
+        packet[1] = 1;
+        assert!(complete_tx_checksum(&mut packet, true).is_err());
+        packet[1] = 0;
+        packet[6..8].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(complete_tx_checksum(&mut packet, true).is_err());
+        packet[0] = 0;
+        assert!(complete_tx_checksum(&mut packet, false).is_ok());
+    }
+
+    struct AckReplies;
+
+    impl NetworkBackend for AckReplies {
+        fn transmit(&mut self, _: &[u8], pending: &mut VecDeque<Vec<u8>>) -> Result<()> {
+            pending.extend((0..300).map(|_| vec![42]));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn delivers_ack_triggered_replies_between_tx_descriptors() {
+        let mut device = NetDevice::new(Box::new(AckReplies));
+        let mut memory = rx_queue(&mut device, 1024, 2048);
+        let queue = device.transport.queue_mut(TX_QUEUE).unwrap();
+        queue.set_size(4).unwrap();
+        queue.set_descriptor_low(0xa000).unwrap();
+        queue.set_driver_low(0xb000).unwrap();
+        queue.set_device_low(0xc000).unwrap();
+        queue.set_ready(1).unwrap();
+        for index in 0..2 {
+            let base = 0xa000 + index * 16;
+            memory.0[base..base + 8].copy_from_slice(&0x0030_0000_u64.to_le_bytes());
+            memory.0[base + 8..base + 12].copy_from_slice(&12_u32.to_le_bytes());
+            memory.0[0xb004 + index * 2..0xb006 + index * 2]
+                .copy_from_slice(&u16::try_from(index).unwrap().to_le_bytes());
+        }
+        memory.0[0xb002..0xb004].copy_from_slice(&2_u16.to_le_bytes());
+        device.process_tx(&mut memory).unwrap();
+        assert_eq!(device.stats.rx_frames, 600);
+        assert_eq!(device.stats.peak_pending_rx, 300);
+        assert_eq!(device.dropped_rx, 0);
+        assert_eq!(&memory.0[0xc002..0xc004], &2_u16.to_le_bytes());
     }
 
     #[test]

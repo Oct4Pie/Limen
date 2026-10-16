@@ -163,6 +163,10 @@ impl MmioTransport {
             .ok_or_else(|| anyhow::anyhow!("virtio queue {index} does not exist"))
     }
 
+    pub(crate) fn feature_negotiated(&self, feature: u64) -> bool {
+        self.status & STATUS_FEATURES_OK != 0 && self.driver_features & feature == feature
+    }
+
     pub(crate) fn raise_used_interrupt(&mut self) {
         self.interrupt_status |= INTERRUPT_USED_BUFFER;
     }
@@ -201,7 +205,7 @@ impl MmioTransport {
             .map_or(u32::MAX, value)
     }
 
-    fn driver_ok(&self) -> bool {
+    pub(crate) fn driver_ok(&self) -> bool {
         self.status & STATUS_DRIVER_OK != 0
     }
 
