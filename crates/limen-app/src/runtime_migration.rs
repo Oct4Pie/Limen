@@ -779,12 +779,15 @@ pub fn resume_pending_update(
     let metadata = fs::symlink_metadata(&disk)?;
     if intent.format_version != 1
         || intent.disk != disk
-        || metadata.dev() != intent.device
         || metadata.ino() != intent.inode
         || metadata.file_type().is_symlink()
     {
         bail!("interrupted update belongs to a different disk; refusing to write");
     }
+    // st_dev is mount-specific and may change across a host reboot. Keep it in
+    // the record for diagnostics, but persist the APFS file identity by path
+    // and inode. The newly acquired lease pins current device/inode for this
+    // maintenance session.
     let lease = if disk_reuse_state(&disk)? == DiskReuseState::Quarantined {
         UpdateLease::Resume(DiskRecoverySession::acquire(&disk)?)
     } else {
@@ -1159,6 +1162,14 @@ mod tests {
                 );
                 if !has_pending_update(&disks) && disks.recorded_seed_sha256().unwrap().is_none() {
                     assert_eq!(digest(&disk, &SetupControl::default()).unwrap(), before);
+                }
+                if has_pending_update(&disks) {
+                    // Host remounts may change st_dev without replacing the file.
+                    let path = journal_dir(&disks).join("intent.json");
+                    let mut intent: UpdateIntent =
+                        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                    intent.device = intent.device.wrapping_add(1);
+                    write_json(&path, &intent).unwrap();
                 }
                 refresh_5(&disks, &archive, &hash, &tools, &SetupControl::default()).unwrap();
             }
