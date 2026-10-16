@@ -1618,6 +1618,15 @@ fn run_vcpus(
                     gpu_pending_wake = GPU_PENDING_WORK_WAKE_MIN;
                     COORDINATOR_WAKE_INTERVAL
                 };
+                // The idle coordinator's 8 ms sleep must not turn the 2 ms
+                // network poll interval into an 8 ms one. Graphics wakeups
+                // remain independent and may still wake us sooner.
+                let wake_interval = if network.is_some() {
+                    wake_interval
+                        .min(NETWORK_POLL_INTERVAL.saturating_sub(last_network_poll.elapsed()))
+                } else {
+                    wake_interval
+                };
                 let event = match event_receiver.recv_timeout(wake_interval) {
                     Ok(event) => Some(event),
                     Err(RecvTimeoutError::Timeout) => None,
