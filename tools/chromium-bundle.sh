@@ -29,10 +29,12 @@ find "$dst" -maxdepth 1 -type f \( -name chromium -o -name '*.so' -o -name chrom
         cp -L "$library" "$deps/"
     done
 
-# NSS loads its PKCS#11 modules from an "nss" directory next to libnss3.
+# NSS dlopens its softoken, freebl and trust modules from libnss3's own
+# directory; ldd can't see them.
 if test -f "$deps/libnss3.so"; then
-    mkdir -p "$deps/nss"
-    cp -L /usr/lib/aarch64-linux-gnu/nss/*.so "$deps/nss/"
+    for module in libsoftokn3.so libfreebl3.so libfreeblpriv3.so libnssdbm3.so libnssckbi.so; do
+        cp -L "/usr/lib/aarch64-linux-gnu/$module" "$deps/"
+    done
 fi
 
 for file in "$dst"/chromium "$dst"/chrome_crashpad_handler "$dst"/*.so; do
@@ -41,9 +43,6 @@ for file in "$dst"/chromium "$dst"/chrome_crashpad_handler "$dst"/*.so; do
 done
 for file in "$deps"/*.so*; do
     patchelf --set-rpath '$ORIGIN' "$file"
-done
-for file in "$deps"/nss/*.so; do
-    patchelf --set-rpath '$ORIGIN/..' "$file"
 done
 
 # Every bundled object must resolve without the Debian package's private dir.
