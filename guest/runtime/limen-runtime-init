@@ -127,7 +127,9 @@ if test -e /dev/ttyAMA0; then
     chown 0:1000 /dev/ttyAMA0
     chmod 0620 /dev/ttyAMA0
 fi
-mountpoint -q /run || mount -t tmpfs tmpfs /run
+# tmpfs defaults to 1777. sshd StrictModes rejects any authorized_keys
+# parent that is group/world-writable, so /run must be the standard 0755.
+mountpoint -q /run || mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
 mountpoint -q /tmp || mount -t tmpfs -o mode=1777,size=64m tmpfs /tmp
 mkdir -p /dev/shm
 mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777,size=512m tmpfs /dev/shm

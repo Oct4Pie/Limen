@@ -32,6 +32,13 @@ def start_ssh(port):
     os.chown(authorized, 0, 0)
     authorized.chmod(0o644)
     run('/usr/bin/ssh-keygen', '-l', '-f', str(authorized))
+    # sshd StrictModes silently refuses keys under a group/world-writable or
+    # foreign-owned parent (a 1777 /run did this). Fail visibly instead.
+    for parent in [authorized, *authorized.parents]:
+        status = parent.stat()
+        if status.st_uid != 0 or status.st_mode & 0o022:
+            raise ValueError(f'unsafe owner or mode on {parent} '
+                             f'(uid {status.st_uid}, mode {status.st_mode & 0o7777:o})')
     host = Path('/var/lib/limen/ssh')
     host.mkdir(parents=True, exist_ok=True)
     os.chown(host, 0, 0)

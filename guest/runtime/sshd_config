@@ -19,4 +19,5 @@ AllowTcpForwarding no
 X11Forwarding no
 PermitTunnel no
 Subsystem sftp internal-sftp
-LogLevel ERROR
+# INFO records refused/accepted keys by fingerprint only, never key material.
+LogLevel INFO
