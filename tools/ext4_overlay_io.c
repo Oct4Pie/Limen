@@ -7,7 +7,6 @@
  */
 #include <errno.h>
 #include <fcntl.h>
-#include <search.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,12 +19,13 @@
 #define LM_RECORD (8 + LM_SECTOR)
 #define LM_LIMIT (16ULL * 1024 * 1024 * 1024)
 
-struct lm_slot { uint64_t offset, slot; struct lm_slot *next; };
+/* Open-addressed hash of block offset -> record. libc tsearch() is an
+ * unbalanced tree on macOS; ascending offsets made every open quadratic. */
+struct lm_slot { uint64_t key, slot; }; /* key = offset + 1; 0 is empty */
 struct lm_overlay {
     int base, overlay;
-    uint64_t size, count;
-    void *index;
-    struct lm_slot *slots;
+    uint64_t size, count, capacity;
+    struct lm_slot *index;
 };
 static struct struct_io_manager lm_manager;
 
@@ -46,27 +46,44 @@ static void lm_io(int fd, void *bytes, size_t size, uint64_t at, int writing)
     }
 }
 
-static int lm_compare(const void *a, const void *b)
+static uint64_t lm_hash(uint64_t offset)
 {
-    uint64_t x = ((const struct lm_slot *)a)->offset;
-    uint64_t y = ((const struct lm_slot *)b)->offset;
-    return (x > y) - (x < y);
+    uint64_t x = offset / LM_SECTOR;
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+    return x;
+}
+
+static struct lm_slot *lm_probe(struct lm_slot *index, uint64_t capacity, uint64_t offset)
+{
+    uint64_t mask = capacity - 1, i = lm_hash(offset) & mask;
+    while (index[i].key && index[i].key != offset + 1) i = (i + 1) & mask;
+    return &index[i];
+}
+
+static void lm_grow(struct lm_overlay *p)
+{
+    uint64_t capacity = p->capacity ? p->capacity * 2 : 4096;
+    struct lm_slot *index = calloc(capacity, sizeof(*index));
+    if (!index) lm_die("allocate index");
+    for (uint64_t i = 0; i < p->capacity; i++)
+        if (p->index[i].key) *lm_probe(index, capacity, p->index[i].key - 1) = p->index[i];
+    free(p->index);
+    p->index = index; p->capacity = capacity;
 }
 
 static struct lm_slot *lm_find(struct lm_overlay *p, uint64_t offset, int create)
 {
-    struct lm_slot key = { .offset = offset };
-    void *found = tfind(&key, &p->index, lm_compare);
-    if (found) return *(struct lm_slot **)found;
+    if (p->capacity) {
+        struct lm_slot *found = lm_probe(p->index, p->capacity, offset);
+        if (found->key) return found;
+    }
     if (!create) return NULL;
     if ((p->count + 1) * LM_SECTOR > LM_LIMIT) {
         errno = EFBIG; lm_die("update writes exceed 16 GiB; base is unchanged");
     }
-    struct lm_slot *slot = calloc(1, sizeof(*slot));
-    if (!slot) lm_die("allocate index");
-    slot->offset = offset; slot->slot = p->count++;
-    slot->next = p->slots; p->slots = slot;
-    if (!tsearch(slot, &p->index, lm_compare)) lm_die("index block");
+    if ((p->count + 1) * 2 > p->capacity) lm_grow(p);
+    struct lm_slot *slot = lm_probe(p->index, p->capacity, offset);
+    slot->key = offset + 1; slot->slot = p->count++;
     return slot;
 }
 
@@ -194,12 +211,7 @@ static errcode_t lm_close(io_channel ch)
     lm_flush(ch);
     struct lm_overlay *p = ch->private_data;
     close(p->base); close(p->overlay);
-    while (p->slots) {
-        struct lm_slot *slot = p->slots;
-        tdelete(slot, &p->index, lm_compare);
-        p->slots = slot->next; free(slot);
-    }
-    free(p); free(ch->name); free(ch);
+    free(p->index); free(p); free(ch->name); free(ch);
     return 0;
 }
 static struct struct_io_manager lm_manager = {
