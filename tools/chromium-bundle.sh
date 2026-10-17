@@ -19,8 +19,11 @@ mkdir -p "$deps"
 cp -a "$src/." "$dst/"
 
 # System-provided libraries: glibc, the C++ runtime and the graphics/display
-# stack (Mesa, GLVND, DRM, Vulkan, X11/XCB, Wayland, VA-API).
-system='/(ld-linux[^/]*|lib(c|m|dl|pthread|rt|resolv|util|anl|gcc_s|stdc\+\+|atomic|GL[^/]*|EGL[^/]*|gbm|drm[^/]*|vulkan|wayland-[^/]*|X[^/]*|xcb[^/]*|xkbcommon[^/]*|xshmfence|va[^/]*)\.so[^/]*)$'
+# stack (Mesa, GLVND, DRM, Vulkan, core X11/XCB, Wayland, VA-API). List X
+# libraries explicitly: a pattern like libX* also matched libXNVCtrl, which
+# older disks don't have, and the browser failed to start there.
+x11='X11|X11-xcb|Xau|Xdmcp|Xext|Xfixes|Xi|Xrandr|Xrender|Xcomposite|Xdamage|Xcursor|Xinerama|Xxf86vm|Xtst'
+system="/(ld-linux[^/]*|lib(c|m|dl|pthread|rt|resolv|util|anl|gcc_s|stdc\\+\\+|atomic|GL[^/]*|EGL[^/]*|gbm|drm[^/]*|vulkan|wayland-[^/]*|$x11|xcb[^/]*|xkbcommon[^/]*|xshmfence|va[^/]*)\\.so[^/]*)\$"
 
 find "$dst" -maxdepth 1 -type f \( -name chromium -o -name '*.so' -o -name chrome_crashpad_handler \) \
     -exec ldd {} \; 2>/dev/null |
