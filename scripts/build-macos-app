@@ -155,6 +155,17 @@ test "$(shasum -a 256 "$zstd_host_license" | awk '{print $1}')" = "$zstd_license
     printf '%s\n' 'host zstd license does not match the reviewed artifact' >&2
     exit 1
 }
+python3 - "$ext4_tools_provenance" "$project_dir" <<'PY' || exit 1
+import hashlib, json, sys
+from pathlib import Path
+builder = json.loads(Path(sys.argv[1]).read_text())["builder"]
+root = Path(sys.argv[2])
+for key, path in (("sha256", "tools/build_ext4_tools.py"),
+                  ("lock_sha256", "config/ext4-tools-host.lock.toml"),
+                  ("overlay_io_sha256", "tools/ext4_overlay_io.c")):
+    if builder.get(key) != hashlib.sha256((root / path).read_bytes()).hexdigest():
+        sys.exit(f"ext4-tools are stale for {path}; run tools/build_ext4_tools.py")
+PY
 
 if test "$bundle_cgl" = 1; then
     test -f "$cgl_runtime/build.lock" && test -f "$cgl_runtime/artifacts.sha256" || {
