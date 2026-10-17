@@ -168,7 +168,7 @@ case "$reuse_mesa" in
             grep -Fqx "desktop_shadow_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
         fi
         # Venus records its ordered patch paths and hashes as sha256sum lines.
-        venus_reuse_patches='0003-venus-26.2.3-disable-unreliable-x11-present-wait.patch 0011-upstream-venus-sync-fd-signal-payload.patch 0013-venus-pipeline-creation-errors.patch 0015-venus-limen-context-lane.patch 0016-venus-context-process-name.patch 0017-venus-resource-creation-errors.patch 0018-venus-constructor-errors.patch'
+        venus_reuse_patches='0003-venus-26.2.3-disable-unreliable-x11-present-wait.patch 0011-upstream-venus-sync-fd-signal-payload.patch 0013-venus-pipeline-creation-errors.patch 0015-venus-limen-context-lane.patch 0016-venus-context-process-name.patch 0017-venus-resource-creation-errors.patch 0018-venus-constructor-errors.patch 0019-venus-acquire-without-blocking-async-present.patch'
         if test "$desktop_zink" = 1; then
             venus_reuse_patches="$venus_reuse_patches 0007-venus-wsi-renderable-modifiers.patch 0008-venus-wsi-prime-native-linear-pitch.patch"
         fi
@@ -678,7 +678,8 @@ write_runtime_manifest() {
         "$project_dir/patches/mesa/0015-venus-limen-context-lane.patch" \
         "$project_dir/patches/mesa/0016-venus-context-process-name.patch" \
         "$project_dir/patches/mesa/0017-venus-resource-creation-errors.patch" \
-        "$project_dir/patches/mesa/0018-venus-constructor-errors.patch"
+        "$project_dir/patches/mesa/0018-venus-constructor-errors.patch" \
+        "$project_dir/patches/mesa/0019-venus-acquire-without-blocking-async-present.patch"
     case "$runtime_variant" in
         baseline|mesa-26.2.3|mesa-26.2-stable|vkd3d-3.0.1)
             write_component_patches venus \
