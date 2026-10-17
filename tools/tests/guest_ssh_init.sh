@@ -22,7 +22,7 @@ mountpoint -q /proc || mount -t proc proc /proc
 mountpoint -q /sys || mount -t sysfs sysfs /sys
 mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
 exec >/dev/ttyAMA0 2>&1
-mountpoint -q /run || mount -t tmpfs tmpfs /run
+mountpoint -q /run || mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
 mkdir -p /dev/pts /mnt/mac/Shared
 mountpoint -q /dev/pts || mount -t devpts -o gid=5,mode=0620,ptmxmode=0666 devpts /dev/pts
 chmod 666 /dev/null /dev/zero /dev/random /dev/urandom /dev/ptmx
