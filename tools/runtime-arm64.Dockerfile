@@ -232,6 +232,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+# Runtime refresh copies /opt/limen but never Debian's /usr, so ship the
+# browser self-contained there. The builder points /usr/bin/chromium and the
+# x-www-browser alternative at /usr/local/bin/limen-browser.
+COPY chromium-bundle.sh /tmp/chromium-bundle.sh
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    patchelf=0.18.0-1.4 \
+    && sh /tmp/chromium-bundle.sh \
+    && dpkg --remove chromium chromium-common \
+    && apt-get purge -y patchelf \
+    && rm /tmp/chromium-bundle.sh \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
 FROM user AS dev
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

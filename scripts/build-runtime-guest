@@ -984,6 +984,19 @@ install -m 0644 "$project_dir/guest/runtime/limen-browser.desktop" \
 install -m 0755 "$project_dir/guest/runtime/limen-browser" "$stage/usr/local/bin/limen-browser"
 install -d "$stage/etc/chromium/policies/managed"
 install -m 0644 "$project_dir/guest/runtime/chromium-policy.json" "$stage/etc/chromium/policies/managed/limen.json"
+# The image bundles Chromium under /opt/limen/chromium (see chromium-bundle.sh)
+# and removes Debian's package. Keep the usual browser entry points working.
+test -x "$stage/opt/limen/chromium/chromium" || {
+    echo 'runtime image lacks the bundled Chromium' >&2; exit 1
+}
+test ! -e "$stage/usr/lib/chromium" || {
+    echo 'runtime image still carries Debian Chromium files' >&2; exit 1
+}
+ln -sfn /usr/local/bin/limen-browser "$stage/usr/bin/chromium"
+for alternative in x-www-browser gnome-www-browser; do
+    ln -sfn "/usr/local/bin/limen-browser" "$stage/etc/alternatives/$alternative"
+    ln -sfn "/etc/alternatives/$alternative" "$stage/usr/bin/$alternative"
+done
 install -m 0644 "$project_dir/guest/runtime/limen-downloads.desktop" \
     "$stage/usr/share/applications/limen-downloads.desktop"
 install -m 0644 "$project_dir/guest/runtime/limen-steam.desktop" \

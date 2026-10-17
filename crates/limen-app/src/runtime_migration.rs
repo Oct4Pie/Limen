@@ -131,6 +131,22 @@ const ROOTS: &[&str] = &[
     "/usr/share/applications/limen-downloads.desktop",
     "/usr/share/applications/limen-terminal.desktop",
     "/usr/share/applications/limen-exe.desktop",
+    "/usr/share/applications/mimeapps.list",
+    // Chromium is bundled under /opt/limen/chromium. These entry points and
+    // its managed policy make it the default browser on disks created before
+    // it replaced Firefox.
+    "/etc/chromium",
+    "/usr/bin/chromium",
+    "/etc/alternatives/x-www-browser",
+    "/etc/alternatives/gnome-www-browser",
+    // Firefox ESR was the default browser before Runtime 5 switched to
+    // Chromium. The current image has none of these paths, so refresh removes
+    // them from older disks. Debian's package database still lists it.
+    "/usr/lib/firefox-esr",
+    "/usr/bin/firefox",
+    "/usr/bin/firefox-esr",
+    "/usr/share/applications/firefox-esr.desktop",
+    "/etc/firefox-esr",
     // Runtimes 4 and 5 used the project's earlier name for the same paths.
     "/opt/asterion",
     "/usr/local/lib/asterion",
