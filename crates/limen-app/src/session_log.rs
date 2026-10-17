@@ -67,24 +67,14 @@ pub(crate) fn redact(line: &str) -> String {
 
 impl SessionLog {
     pub(crate) fn create(root: &Path) -> Result<Self> {
+        crate::storage_retention::real_path(root)?;
         fs::create_dir_all(root)?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let path = root.join(format!("session-{stamp:020}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         let file = private_file(&path.join("output.log"))?;
         let markers = private_file(&path.join("markers.log"))?;
-        let mut sessions: Vec<_> = fs::read_dir(root)?
-            .filter_map(Result::ok)
-            .filter(|e| {
-                e.file_name().to_string_lossy().starts_with("session-")
-                    && e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink())
-            })
-            .collect();
-        sessions.sort_by_key(std::fs::DirEntry::file_name);
-        let remove = sessions.len().saturating_sub(SESSIONS);
-        for entry in sessions.into_iter().take(remove) {
-            fs::remove_dir_all(entry.path())?;
-        }
+        prune_sessions(root)?;
         Ok(Self {
             path,
             writer: Arc::new(Mutex::new(Writer {
@@ -190,6 +180,64 @@ impl SessionLog {
     }
 }
 
+pub(crate) fn prune_sessions(root: &Path) -> Result<()> {
+    crate::storage_retention::real_path(root)?;
+    if !root.try_exists()? {
+        return Ok(());
+    }
+    let mut sessions = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && known_session(&entry.path())? {
+            sessions.push(entry);
+        }
+    }
+    sessions.sort_by_key(std::fs::DirEntry::file_name);
+    let remove = sessions.len().saturating_sub(SESSIONS);
+    for entry in sessions.into_iter().take(remove) {
+        crate::storage_retention::remove(&entry.path())?;
+    }
+    Ok(())
+}
+
+fn known_session(path: &Path) -> Result<bool> {
+    let Some(name) = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("session-"))
+    else {
+        return Ok(false);
+    };
+    if !name.split_once('-').is_some_and(|(stamp, pid)| {
+        stamp.len() >= 20
+            && stamp.bytes().all(|c| c.is_ascii_digit())
+            && !pid.is_empty()
+            && pid.bytes().all(|c| c.is_ascii_digit())
+    }) {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file()
+            || !entry.file_name().to_str().is_some_and(|n| {
+                [
+                    "output.log",
+                    "output.1.log",
+                    "output.2.log",
+                    "output.3.log",
+                    "markers.log",
+                    "session.txt",
+                    "capabilities.json",
+                ]
+                .contains(&n)
+            })
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn persist_marker(w: &mut Writer, text: &[u8]) -> std::io::Result<()> {
     if text.len() as u64 > MARKER_BYTES / 2 {
         return Ok(());
@@ -238,6 +286,27 @@ fn private_file(path: &Path) -> std::io::Result<File> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn session_rotation_preserves_unknown_and_symlinked_entries() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..12 {
+            let path = root.path().join(format!("session-{n:020}-123"));
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("output.log"), b"diagnostic").unwrap();
+        }
+        let unknown = root.path().join("session-unknown");
+        fs::create_dir(&unknown).unwrap();
+        let malformed = root.path().join("session-00000000000000000000-456");
+        fs::create_dir(&malformed).unwrap();
+        fs::write(malformed.join("save.dat"), b"save").unwrap();
+        let linked = root.path().join("session-00000000000000000000-789");
+        std::os::unix::fs::symlink(&unknown, &linked).unwrap();
+        prune_sessions(root.path()).unwrap();
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 13);
+        assert!(unknown.exists());
+        assert!(malformed.join("save.dat").exists());
+        assert!(linked.is_symlink());
+    }
     #[test]
     fn markers_survive_frame_rotation_and_have_a_separate_size_cap() {
         let root = tempfile::tempdir().unwrap();

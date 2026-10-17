@@ -24,6 +24,7 @@ mod shader_activity;
 #[cfg(unix)]
 pub mod single_instance;
 mod storage_capacity;
+mod storage_retention;
 pub mod test_runtime_setup;
 pub mod title_routes;
 pub mod vm_controller;

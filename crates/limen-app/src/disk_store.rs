@@ -16,11 +16,12 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use tempfile::{NamedTempFile, tempdir_in};
+use tempfile::NamedTempFile;
 
 const MACHINE_RECORD_FORMAT_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MachineRecord {
     format_version: u32,
     source_runtime_version: String,
@@ -28,6 +29,15 @@ struct MachineRecord {
     disk_filename: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runtime_package_sha256: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct RuntimeReference {
+    pub version: String,
+    pub seed: Option<String>,
+    pub package: Option<String>,
 }
 
 /// Result of preparing the one app-owned default machine disk.
@@ -231,6 +241,7 @@ impl DiskStore {
     ///
     /// # Errors
     /// Cancellation or preparation failure leaves the personal disk untouched.
+    #[allow(clippy::too_many_lines)] // Keep first-use publication and its lease/child lifetime in one transaction.
     pub fn prepare_default_disk_with_control(
         &self,
         archive: &Path,
@@ -260,6 +271,17 @@ impl DiskStore {
         }
         // A record can remain if first-use publication was interrupted before
         // the disk was linked. Reuse only that exact runtime generation.
+        let lease = limen_disk_lease::DiskSession::acquire(
+            &destination,
+            limen_disk_lease::DiskAccess::ReadOnly,
+        )?;
+        // Migration's seed extraction already inherits the outer machine's
+        // lease; that also prevents cleanup while an orphan extractor runs.
+        let _child_lease = if control.has_disk_lease() {
+            None
+        } else {
+            Some(control.bind_disk_lease(lease.prepare_child_inheritance()?)?)
+        };
         self.verify_interrupted_creation(runtime_version, archive, control)?;
         let parent = destination
             .parent()
@@ -275,12 +297,16 @@ impl DiskStore {
             required,
             "create the expanded personal Limen machine",
         )?;
-        let temporary = tempdir_in(parent).with_context(|| {
-            format!(
-                "could not allocate a temporary guest-seed directory in {}",
-                parent.display()
-            )
-        })?;
+        let temporary = tempfile::Builder::new()
+            .prefix(".seed-")
+            .tempdir_in(parent)
+            .with_context(|| {
+                format!(
+                    "could not allocate a temporary guest-seed directory in {}",
+                    parent.display()
+                )
+            })?;
+        fs::write(temporary.path().join(".limen-seed-staging"), b"1\n")?;
         control.phase("Extract runtime seed", machine_size, true);
         let extracted = temporary.path().join("runtime-root.ext4");
         let output = control
@@ -380,6 +406,7 @@ impl DiskStore {
                 source_runtime_version: runtime_version.to_owned(),
                 disk_filename: None,
                 seed_sha256,
+                runtime_package_sha256: None,
             },
         )
         .context("could not serialize Limen machine record")?;
@@ -431,6 +458,7 @@ impl DiskStore {
                     .into(),
             ),
             seed_sha256: Some(seed.into()),
+            runtime_package_sha256: None,
         };
         if !valid_selection(&next) {
             bail!("invalid refreshed machine selection");
@@ -454,7 +482,7 @@ impl DiskStore {
                 if !metadata.is_file() || metadata.file_type().is_symlink() {
                     bail!("unsafe obsolete generation record");
                 }
-                fs::remove_file(path)?;
+                crate::storage_retention::remove(&path)?;
             }
         }
         fs::File::open(record.parent().context("machine record has no parent")?)?.sync_all()?;
@@ -544,12 +572,13 @@ impl DiskStore {
         Ok(files)
     }
 
-    /// Runtime packages referenced by the selected disk, old selections and an
+    /// Runtime packages referenced by the selected disk, retained old disks and an
     /// optional update backup. A legacy Runtime-5 record without a seed keeps
     /// all Runtime-5 packages until that disk's record is removed.
-    pub(crate) fn runtime_references(&self) -> Result<Vec<(String, Option<String>)>> {
+    pub(crate) fn runtime_references(&self) -> Result<Vec<RuntimeReference>> {
         self.recorded_runtime_version()?;
         let mut records = Vec::new();
+        let mut referenced_disks = std::collections::BTreeSet::new();
         let parent = self
             .default_machine_record_path()
             .parent()
@@ -583,14 +612,78 @@ impl DiskStore {
             } else {
                 serde_json::from_slice(&bytes)?
             };
-            if !valid_selection(&record) {
+            if !valid_selection(&record)
+                || validate_runtime_version(&record.source_runtime_version).is_err()
+            {
                 bail!("invalid runtime reference");
             }
-            records.push((record.source_runtime_version, record.seed_sha256));
+            let referenced_disk = if name == "update-backup.json" {
+                parent.join("update-backup.ext4")
+            } else {
+                parent.join(record.disk_filename.as_deref().unwrap_or("runtime.ext4"))
+            };
+            crate::storage_retention::real_path(&referenced_disk)?;
+            match fs::symlink_metadata(&referenced_disk) {
+                Ok(m) if m.is_file() && m.len() > 0 => {}
+                Ok(_) => bail!("unsafe referenced disk"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != "machine.json" => {
+                    continue;
+                }
+                // A first-use record is published before the selected disk.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            referenced_disks.insert(referenced_disk.clone());
+            // A historical sidecar of the selected disk stops describing a
+            // rollback as soon as that disk is refreshed in place.
+            if name != "machine.json"
+                && name != "update-backup.json"
+                && referenced_disk == self.default_disk_path()
+            {
+                continue;
+            }
+            records.push(RuntimeReference {
+                version: record.source_runtime_version,
+                seed: record.seed_sha256,
+                package: record.runtime_package_sha256,
+            });
+        }
+        for entry in fs::read_dir(&parent)? {
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|e| e == "ext4")
+                && !referenced_disks.contains(&entry.path())
+            {
+                bail!(
+                    "disk without a selection record; preserve runtime packages until its provenance is known: {}",
+                    entry.path().display()
+                );
+            }
         }
         records.sort();
         records.dedup();
         Ok(records)
+    }
+
+    /// Caller holds the exclusive selected-disk lease. Bind the boot package
+    /// only when its seed already matches the fully committed disk selection.
+    /// A seed hash alone can't distinguish kernel/initrd-only package updates.
+    pub(crate) fn bind_runtime_package(
+        &self,
+        requirement: &crate::runtime_store::RuntimeRequirement,
+        seed: &str,
+    ) -> Result<()> {
+        if self.recorded_runtime_version()?.as_deref() != Some(&requirement.runtime_version) {
+            return Ok(());
+        }
+        let path = self.default_machine_record_path();
+        let mut record: MachineRecord = serde_json::from_slice(&fs::read(&path)?)?;
+        if record.seed_sha256.as_deref() == Some(seed)
+            && record.runtime_package_sha256.as_deref() != Some(&requirement.package_sha256)
+        {
+            record.runtime_package_sha256 = Some(requirement.package_sha256.clone());
+            crate::runtime_migration::write_json(&path, &record)?;
+        }
+        Ok(())
     }
 
     fn verify_machine_runtime(&self, runtime_version: &str) -> Result<()> {
@@ -610,6 +703,13 @@ impl DiskStore {
 }
 
 fn valid_selection(record: &MachineRecord) -> bool {
+    if record
+        .runtime_package_sha256
+        .as_deref()
+        .is_some_and(|s| !valid_hash(s))
+    {
+        return false;
+    }
     match record.format_version {
         4 => {
             record.source_runtime_version == "5"

@@ -708,7 +708,7 @@ pub fn refresh_5(
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 bail!("unsafe runtime staging directory");
             }
-            fs::remove_dir_all(&stage)?;
+            crate::storage_retention::abandoned_update(&stage)?;
             fs::File::open(stage.parent().context("staging has no parent")?)?.sync_all()?;
         }
         return Ok(PreparedDisk::Existing(disks.default_disk_path()));
@@ -722,7 +722,13 @@ pub fn refresh_5(
 /// True while a durable update must finish before the machine may boot.
 #[must_use]
 pub fn has_pending_update(disks: &DiskStore) -> bool {
-    journal_dir(disks).join("intent.json").exists()
+    // A broken symlink, unreadable entry or symlinked stage is ambiguous,
+    // never evidence that an interrupted update has finished.
+    let stage = journal_dir(disks);
+    if crate::storage_retention::real_path(&stage).is_err() {
+        return true;
+    }
+    !matches!(fs::symlink_metadata(stage.join("intent.json")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn journal_dir(disks: &DiskStore) -> PathBuf {
@@ -883,9 +889,13 @@ fn update_runtime5(
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             bail!("unsafe runtime staging directory");
         }
-        fs::remove_dir_all(&stage)?;
+        crate::storage_retention::abandoned_update(&stage)?;
+        if stage.try_exists()? {
+            bail!("unknown update staging was preserved; inspect it before retrying");
+        }
     }
     fs::create_dir(&stage)?;
+    fs::write(stage.join(".limen-update-staging"), b"1\n")?;
     let preparation = (|| -> Result<UpdateIntent> {
         let seed_store = DiskStore::new(stage.join("seed"))?;
         let seed = match seed_store.prepare_default_disk_with_control(archive, "5", control)? {
@@ -906,8 +916,8 @@ fn update_runtime5(
         let old = inspect(tools, &original, &stage.join("old"), control)?;
         validate_types(&old, &replacement)?;
         control.checkpoint("existing runtime inspected")?;
-        fs::remove_dir_all(stage.join("old"))?;
-        fs::remove_dir_all(stage.join("seed"))?;
+        crate::storage_retention::clear_inspection(&stage.join("old"))?;
+        crate::storage_retention::clear_seed(&stage.join("seed"))?;
         for entry in fs::read_dir(stage.join("new"))? {
             fs::File::open(entry?.path())?.sync_all()?;
         }
@@ -930,7 +940,7 @@ fn update_runtime5(
         control.phase("Verify staged runtime files", 0, false);
         let verified = inspect(tools, &overlay, &stage.join("verified"), control)?;
         verify_replacement(&replacement, &verified)?;
-        fs::remove_dir_all(stage.join("verified"))?;
+        crate::storage_retention::clear_inspection(&stage.join("verified"))?;
         control.checkpoint("staged block payload verified")?;
         control.phase("Save changes for interruption recovery", 0, false);
         let preimage = stage.join("before.blocks");
@@ -980,7 +990,7 @@ fn update_runtime5(
             if !has_pending_update(disks) {
                 // Only host staging/marker writes occurred; the disk itself
                 // hasn't been opened by a writer and is still the checked old runtime.
-                fs::remove_dir_all(&stage)?;
+                crate::storage_retention::abandoned_update(&stage)?;
                 lease.finish_clean()?;
             }
             return Err(error);
@@ -1101,7 +1111,7 @@ fn complete_update(
     for name in ["current", "verified"] {
         let path = stage.join(name);
         if path.try_exists()? {
-            fs::remove_dir_all(path)?;
+            crate::storage_retention::clear_inspection(&path)?;
         }
     }
     // Old runtime contents may already have been overwritten. Their saved
@@ -1151,7 +1161,7 @@ fn complete_update(
     lease.finish(|| {
         fs::remove_file(stage.join("intent.json"))?;
         fs::File::open(&stage)?.sync_all()?;
-        fs::remove_dir_all(&stage)?;
+        crate::storage_retention::abandoned_update(&stage)?;
         fs::File::open(disk.parent().context("disk has no parent")?)?.sync_all()?;
         Ok(())
     })?;

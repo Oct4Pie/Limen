@@ -20,7 +20,6 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Command, Output},
 };
-use tempfile::tempdir_in;
 
 const RUNTIME_FORMAT_VERSION: u32 = 1;
 const MANIFEST_NAME: &str = "manifest.json";
@@ -269,7 +268,8 @@ impl RuntimeStore {
     /// # Errors
     /// Returns an error only when enumerating or removing a verified,
     /// unreferenced generation fails.
-    pub fn prune_unreferenced_versions(
+    #[cfg(test)]
+    fn prune_unreferenced_versions(
         &self,
         machine_runtime_version: Option<&str>,
     ) -> Result<Vec<String>> {
@@ -336,13 +336,77 @@ impl RuntimeStore {
         &self,
         disks: &crate::disk_store::DiskStore,
     ) -> Result<Vec<String>> {
-        if crate::runtime_migration::has_pending_update(disks) {
-            bail!("cannot prune runtime payloads during an interrupted update");
-        }
         let _lease = limen_disk_lease::DiskSession::acquire(
             &disks.default_disk_path(),
             limen_disk_lease::DiskAccess::ReadOnly,
         )?;
+        self.check_cleanup_state(disks)?;
+        self.prune_payloads_locked(disks)
+    }
+
+    fn check_cleanup_state(&self, disks: &crate::disk_store::DiskStore) -> Result<()> {
+        crate::storage_retention::real_path(disks.data_root())?;
+        crate::storage_retention::real_path(&disks.default_machine_record_path())?;
+        crate::storage_retention::real_path(&self.root)?;
+        if matches!(
+            disks.inspect_default_disk(),
+            crate::disk_store::DefaultDiskFileState::Invalid { .. }
+                | crate::disk_store::DefaultDiskFileState::InspectionError { .. }
+        ) {
+            bail!("cannot clean storage with an invalid selected disk");
+        }
+        if crate::runtime_migration::has_pending_update(disks) {
+            bail!("cannot clean storage during an interrupted update");
+        }
+        if limen_disk_lease::disk_reuse_state(&disks.default_disk_path())?
+            != limen_disk_lease::DiskReuseState::Reusable
+        {
+            bail!("cannot clean storage while the disk needs recovery");
+        }
+        Ok(())
+    }
+
+    /// Reclaim reproducible app data at startup, after preparation and after
+    /// shutdown. One exclusive lease covers reference inspection and deletion.
+    /// # Errors
+    /// Busy, quarantined, pending or ambiguous machines are left alone.
+    pub fn maintain_storage(&self, disks: &crate::disk_store::DiskStore) -> Result<()> {
+        let _lease = limen_disk_lease::DiskSession::acquire(
+            &disks.default_disk_path(),
+            limen_disk_lease::DiskAccess::ReadOnly,
+        )?;
+        self.check_cleanup_state(disks)?;
+        // Validate every reference before removing even unrelated staging.
+        disks.runtime_references()?;
+        if let Some(runtime) = self.installed()? {
+            disks.bind_runtime_package(&self.requirement, &runtime.guest_seed_sha256()?)?;
+        }
+        crate::storage_retention::abandoned_update(
+            &disks
+                .default_machine_record_path()
+                .with_file_name("runtime-update"),
+        )?;
+        crate::storage_retention::seed_staging(
+            disks
+                .default_machine_record_path()
+                .parent()
+                .context("machine has no parent")?,
+        )?;
+        self.prune_payloads_locked(disks)?;
+        self.prune_downloads()?;
+        crate::storage_retention::dependency_downloads(
+            &disks
+                .default_disk_path()
+                .with_file_name("dependency-downloads"),
+        )?;
+        crate::storage_retention::game_logs(&crate::vm_service::game_logs_dir(
+            &disks.default_disk_path(),
+        ))?;
+        crate::session_log::prune_sessions(&disks.session_logs_root())?;
+        Ok(())
+    }
+
+    fn prune_payloads_locked(&self, disks: &crate::disk_store::DiskStore) -> Result<Vec<String>> {
         let references = disks.runtime_references()?;
         if !self.root.try_exists()? {
             return Ok(Vec::new());
@@ -358,6 +422,18 @@ impl RuntimeStore {
             let Some(name) = name.to_str() else {
                 continue;
             };
+            if name.starts_with(".install-") {
+                if name
+                    .strip_prefix(".install-")
+                    .is_some_and(|s| s.len() == 6 && s.bytes().all(|c| c.is_ascii_alphanumeric()))
+                    && runtime_tree_known(&path).is_ok()
+                    && fs::read(path.join(".limen-install-staging")).is_ok_and(|v| v == b"1\n")
+                {
+                    crate::storage_retention::remove(&path)?;
+                    retired.push(name.into());
+                }
+                continue;
+            }
             let version = if let Some(hash) = name.strip_prefix("5-") {
                 if validate_sha256(hash).is_err() {
                     continue;
@@ -382,16 +458,21 @@ impl RuntimeStore {
                 version: version.into(),
             };
             let seed = resources.guest_seed_sha256()?;
-            if references
-                .iter()
-                .any(|(v, s)| v == version && s.as_ref().is_none_or(|s| s == &seed))
-            {
+            let receipt: RuntimeReceipt =
+                serde_json::from_slice(&fs::read(path.join(RECEIPT_NAME))?)?;
+            if references.iter().any(|r| {
+                r.version == version
+                    && r.seed.as_ref().is_none_or(|s| s == &seed)
+                    && r.package
+                        .as_ref()
+                        .is_none_or(|p| p == &receipt.package_sha256)
+            }) {
                 continue;
             }
             if disks.runtime_references()? != references {
                 bail!("machine references changed during runtime cleanup");
             }
-            fs::remove_dir_all(&path)?;
+            crate::storage_retention::remove(&path)?;
             retired.push(name.into());
         }
         if !retired.is_empty() {
@@ -399,6 +480,40 @@ impl RuntimeStore {
         }
         retired.sort();
         Ok(retired)
+    }
+
+    fn prune_downloads(&self) -> Result<()> {
+        crate::storage_retention::real_path(&self.cache)?;
+        if !self.cache.try_exists()? {
+            return Ok(());
+        }
+        let current = format!(
+            "LimenRuntime-{}-{}.tar.zst",
+            self.requirement.runtime_version,
+            &self.requirement.package_sha256[..16]
+        );
+        let installed = self.installed()?.is_some();
+        for entry in fs::read_dir(&self.cache)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let base = name.strip_suffix(".partial").unwrap_or(name);
+            let recognized = base
+                .strip_prefix("LimenRuntime-")
+                .and_then(|s| s.strip_suffix(".tar.zst"))
+                .and_then(|s| s.rsplit_once('-'))
+                .is_some_and(|(v, h)| {
+                    validate_version(v).is_ok()
+                        && h.len() == 16
+                        && h.bytes().all(|b| b.is_ascii_hexdigit())
+                });
+            if recognized && entry.file_type()?.is_file() && (base != current || installed) {
+                crate::storage_retention::remove(&entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     /// Ensure the pinned runtime package is cached, verified, and installed.
@@ -432,9 +547,12 @@ impl RuntimeStore {
         // copy after an atomic install only wastes disk space and makes Caches
         // look like persistent VM storage. A later reinstall can re-download
         // the package from the pinned URL.
-        match fs::remove_file(&package) {
+        match crate::storage_retention::remove(&package) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
             Err(error) => eprintln!(
                 "could not remove installed Limen runtime download {}: {error}",
                 package.display()
@@ -654,8 +772,11 @@ impl RuntimeStore {
         }
 
         validate_archive_members(package, control)?;
-        let staging =
-            tempdir_in(&self.root).context("could not allocate runtime staging directory")?;
+        let staging = tempfile::Builder::new()
+            .prefix(".install-")
+            .tempdir_in(&self.root)
+            .context("could not allocate runtime staging directory")?;
+        fs::write(staging.path().join(".limen-install-staging"), b"1\n")?;
         control.set_progress(SetupProgress::Installing);
         let output = control
             .run(
@@ -870,7 +991,8 @@ fn validate_installed_runtime(root: &Path, requirement: &RuntimeRequirement) -> 
 }
 
 fn validate_retirable_runtime(root: &Path, version: &str) -> Result<()> {
-    validate_extracted_runtime(root, version, false, &SetupControl::default())?;
+    runtime_tree_known(root)?;
+    validate_extracted_runtime(root, version, true, &SetupControl::default())?;
     let receipt_path = root.join(RECEIPT_NAME);
     let metadata = fs::symlink_metadata(&receipt_path).with_context(|| {
         format!(
@@ -887,6 +1009,49 @@ fn validate_retirable_runtime(root: &Path, version: &str) -> Result<()> {
         bail!("runtime receipt does not identify this generation");
     }
     validate_sha256(&receipt.package_sha256)?;
+    if let Some(hash) = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("5-"))
+        && hash != receipt.package_sha256
+    {
+        bail!("runtime name doesn't match its receipt");
+    }
+    Ok(())
+}
+
+fn runtime_tree_known(root: &Path) -> Result<()> {
+    crate::storage_retention::real_path(root)?;
+    crate::storage_retention::tree_bytes(root)?;
+    let allowed = [
+        MANIFEST_NAME,
+        RECEIPT_NAME,
+        KERNEL_PATH,
+        INITRD_PATH,
+        GUEST_SEED_PATH,
+    ];
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str().context("unknown runtime entry")?;
+        if entry.file_type()?.is_file()
+            && (allowed.contains(&name)
+                || (name == ".limen-install-staging"
+                    && fs::read(entry.path()).is_ok_and(|v| v == b"1\n")))
+        {
+            continue;
+        }
+        if !entry.file_type()?.is_dir() || !["kernel", "initrd", "guest-seed"].contains(&name) {
+            bail!("unknown runtime entry");
+        }
+        for child in fs::read_dir(entry.path())? {
+            let child = child?;
+            let relative = format!("{name}/{}", child.file_name().to_string_lossy());
+            if !child.file_type()?.is_file() || !allowed.contains(&relative.as_str()) {
+                bail!("unknown runtime content");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1411,20 +1576,243 @@ mod tests {
         fs::write(&legacy, serde_json::to_vec(&serde_json::json!({
             "format_version":3,"source_runtime_version":"5","disk_filename":format!("runtime-5-{}.ext4", "a".repeat(64)),"seed_sha256":first.guest_seed_sha256().unwrap()
         })).unwrap()).unwrap();
+        let old_disk = legacy.with_extension("ext4");
+        // The old record's disk_filename, not the sidecar extension, names it.
+        let old_disk = old_disk.with_file_name(format!("runtime-5-{}.ext4", "a".repeat(64)));
+        fs::write(&old_disk, b"retained original disk").unwrap();
+        let pending = disk.with_file_name("runtime-update");
+        fs::create_dir(&pending).unwrap();
+        fs::write(pending.join("intent.json"), b"interrupted").unwrap();
+        assert!(second_store.prune_machine_payloads(&disks).is_err());
+        assert!(first.root().exists());
+        fs::remove_dir_all(&pending).unwrap();
+        let lease =
+            limen_disk_lease::DiskSession::acquire(&disk, limen_disk_lease::DiskAccess::ReadOnly)
+                .unwrap();
+        assert!(second_store.maintain_storage(&disks).is_err());
+        drop(lease);
         assert!(
             second_store
                 .prune_machine_payloads(&disks)
                 .unwrap()
                 .is_empty()
         );
-        crate::machine_storage::delete_legacy_generations(&disks).unwrap();
-        assert!(!legacy.exists());
+        // A record without a retained original no longer offers rollback.
+        fs::remove_file(&old_disk).unwrap();
         assert_eq!(
             second_store.prune_machine_payloads(&disks).unwrap(),
             vec![first.root().file_name().unwrap().to_str().unwrap()]
         );
         assert!(!first.root().exists());
         assert!(second.root().exists());
+        assert!(legacy.exists());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // Exercise the production retention entry point across lifecycle transitions.
+    fn maintenance_keeps_selected_and_real_backup_and_preserves_unknown_payloads() {
+        use std::os::unix::fs::symlink;
+        let root = tempdir().unwrap();
+        let support = root.path().join("support");
+        let cache = root.path().join("cache");
+        let mut stores = Vec::new();
+        let mut runtimes = Vec::new();
+        for version in ["selected", "backup", "app"] {
+            let fixture = root.path().join(version);
+            fs::create_dir(&fixture).unwrap();
+            let (_, requirement) = package_fixture(&fixture, version);
+            let store = RuntimeStore::new(&support, &cache, requirement).unwrap();
+            runtimes.push(store.ensure_installed().unwrap());
+            stores.push(store);
+        }
+        let store = &stores[2];
+        let disks = crate::disk_store::DiskStore::new(support).unwrap();
+        let disk = disks.default_disk_path();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        let mut personal = vec![0; 4096];
+        personal[..24].copy_from_slice(b"personal saved game disk");
+        fs::write(&disk, &personal).unwrap();
+        fs::write(
+            disks.default_machine_record_path(),
+            br#"{"format_version":1,"source_runtime_version":"selected"}"#,
+        )
+        .unwrap();
+        let backup = disk.with_file_name("update-backup.ext4");
+        let backup_record = disk.with_file_name("update-backup.json");
+        fs::write(&backup, b"optional saved game disk backup").unwrap();
+        fs::write(
+            &backup_record,
+            br#"{"machine_record":{"format_version":1,"source_runtime_version":"backup"}}"#,
+        )
+        .unwrap();
+        store.maintain_storage(&disks).unwrap();
+        assert!(runtimes.iter().all(|r| r.root().exists()));
+        // A stray selection record without a backup disk cannot enable rollback.
+        fs::remove_file(&backup).unwrap();
+        store.maintain_storage(&disks).unwrap();
+        assert!(!runtimes[1].root().exists());
+        assert!(runtimes[0].root().exists());
+        assert!(runtimes[2].root().exists());
+        assert!(backup_record.exists());
+        fs::write(
+            disks.default_machine_record_path(),
+            br#"{"format_version":1,"source_runtime_version":"app"}"#,
+        )
+        .unwrap();
+        let selected = runtimes[0].root();
+        let extra = selected.join("personal-note");
+        fs::write(&extra, b"unknown").unwrap();
+        let installed_seed = runtimes[0].guest_seed();
+        let kernel = runtimes[0].kernel();
+        store.maintain_storage(&disks).unwrap();
+        assert!(selected.exists());
+        fs::remove_file(extra).unwrap();
+        fs::write(&kernel, b"BROKEN").unwrap(); // Same length; checksum must catch this.
+        store.maintain_storage(&disks).unwrap();
+        assert!(selected.exists());
+        fs::write(&kernel, b"kernel").unwrap();
+        fs::remove_file(&installed_seed).unwrap();
+        symlink(runtimes[2].guest_seed(), &installed_seed).unwrap();
+        store.maintain_storage(&disks).unwrap();
+        assert!(selected.exists());
+        fs::remove_file(&installed_seed).unwrap();
+        fs::write(&installed_seed, b"seed").unwrap();
+        let stage = disk.with_file_name("runtime-update");
+        fs::create_dir_all(stage.join("verified")).unwrap();
+        fs::write(
+            stage.join("verified/.tmpABC123"),
+            b"temporary inspection output",
+        )
+        .unwrap();
+        fs::write(stage.join("writes.blocks"), b"staged update").unwrap();
+        symlink(root.path().join("missing"), stage.join("intent.json")).unwrap();
+        assert!(store.maintain_storage(&disks).is_err());
+        assert!(stage.join("writes.blocks").exists());
+        assert!(selected.exists());
+        fs::remove_file(stage.join("intent.json")).unwrap();
+        store.maintain_storage(&disks).unwrap();
+        assert!(!stage.exists());
+        assert!(!selected.exists());
+        assert_eq!(fs::read(disk).unwrap(), personal);
+    }
+
+    #[test]
+    fn maintenance_prunes_obsolete_downloads_and_only_marked_install_staging() {
+        use std::os::unix::fs::symlink;
+        let root = tempdir().unwrap();
+        let (_, requirement) = package_fixture(root.path(), "5");
+        let store = RuntimeStore::new(
+            &root.path().join("support"),
+            &root.path().join("cache"),
+            requirement,
+        )
+        .unwrap();
+        let disks = crate::disk_store::DiskStore::new(root.path().join("support")).unwrap();
+        fs::create_dir_all(&store.cache).unwrap();
+        fs::create_dir_all(&store.root).unwrap();
+        let obsolete = store
+            .cache
+            .join(format!("LimenRuntime-5-{}.tar.zst.partial", "0".repeat(16)));
+        let current = store.cache.join(format!(
+            "LimenRuntime-5-{}.tar.zst.partial",
+            &store.requirement.package_sha256[..16]
+        ));
+        fs::write(&obsolete, b"obsolete partial").unwrap();
+        fs::write(&current, b"resumable partial").unwrap();
+        let unknown = store.cache.join("unknown.tar.zst");
+        fs::write(&unknown, b"unknown").unwrap();
+        let linked = store
+            .cache
+            .join(format!("LimenRuntime-5-{}.tar.zst", "1".repeat(16)));
+        symlink(&unknown, &linked).unwrap();
+        let marked = store.root.join(".install-ABC123");
+        fs::create_dir(&marked).unwrap();
+        fs::write(marked.join(".limen-install-staging"), b"1\n").unwrap();
+        let unmarked = store.root.join(".tmpABC123");
+        fs::create_dir(&unmarked).unwrap();
+        fs::write(unmarked.join("unknown"), b"unknown").unwrap();
+        store.maintain_storage(&disks).unwrap();
+        assert!(!obsolete.exists());
+        assert!(current.exists());
+        assert!(unknown.exists());
+        assert!(linked.is_symlink());
+        assert!(!marked.exists());
+        assert!(unmarked.exists());
+        fs::remove_file(&current).unwrap(); // The synthetic partial isn't a real package prefix.
+        store.ensure_installed().unwrap();
+        store.maintain_storage(&disks).unwrap();
+        assert!(!current.exists());
+    }
+
+    #[test]
+    fn same_seed_kernel_updates_retain_only_the_selected_package() {
+        let root = tempdir().unwrap();
+        let (package, mut requirement) = package_fixture(root.path(), "5");
+        let old_package_hash = requirement.package_sha256.clone();
+        let support = root.path().join("support");
+        let cache = root.path().join("cache");
+        let first = RuntimeStore::new(&support, &cache, requirement.clone())
+            .unwrap()
+            .ensure_installed()
+            .unwrap();
+        let source = root.path().join("source");
+        fs::write(source.join(KERNEL_PATH), b"new kernel").unwrap();
+        let mut manifest: RuntimeManifest =
+            serde_json::from_slice(&fs::read(source.join(MANIFEST_NAME)).unwrap()).unwrap();
+        let record = manifest.files.get_mut("kernel").unwrap();
+        record.sha256 = sha256_file(&source.join(KERNEL_PATH)).unwrap();
+        record.size = 10;
+        fs::write(
+            source.join(MANIFEST_NAME),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            Command::new("/usr/bin/tar")
+                .arg("-C")
+                .arg(&source)
+                .arg("-caf")
+                .arg(&package)
+                .args([MANIFEST_NAME, KERNEL_PATH, INITRD_PATH, GUEST_SEED_PATH])
+                .status()
+                .unwrap()
+                .success()
+        );
+        requirement.package_sha256 = sha256_file(&package).unwrap();
+        requirement.package_size = fs::metadata(&package).unwrap().len();
+        let store = RuntimeStore::new(&support, &cache, requirement.clone()).unwrap();
+        let second = store.ensure_installed().unwrap();
+        assert_eq!(
+            first.guest_seed_sha256().unwrap(),
+            second.guest_seed_sha256().unwrap()
+        );
+        let disks = crate::disk_store::DiskStore::new(support).unwrap();
+        let disk = disks.default_disk_path();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        fs::write(&disk, vec![0; 4096]).unwrap();
+        let previous = serde_json::json!({"format_version":4,"source_runtime_version":"5","disk_filename":"runtime.ext4","seed_sha256":second.guest_seed_sha256().unwrap(),"runtime_package_sha256":old_package_hash});
+        fs::write(
+            disks.default_machine_record_path(),
+            serde_json::to_vec(&previous).unwrap(),
+        )
+        .unwrap();
+        fs::copy(&disk, disk.with_file_name("update-backup.ext4")).unwrap();
+        fs::write(
+            disk.with_file_name("update-backup.json"),
+            serde_json::to_vec(&serde_json::json!({"disk":disk, "machine_record":previous}))
+                .unwrap(),
+        )
+        .unwrap();
+        store.maintain_storage(&disks).unwrap();
+        assert!(first.root().exists()); // Exact old package needed by the backup, even with an identical seed.
+        crate::machine_storage::delete_update_backup(&disks).unwrap();
+        store.maintain_storage(&disks).unwrap();
+        assert!(!first.root().exists());
+        assert!(second.root().exists());
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(disks.default_machine_record_path()).unwrap())
+                .unwrap();
+        assert_eq!(record["runtime_package_sha256"], requirement.package_sha256);
     }
 
     #[test]

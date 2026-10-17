@@ -149,6 +149,14 @@ impl Drop for SetupLease {
 }
 
 impl SetupControl {
+    pub(crate) fn has_disk_lease(&self) -> bool {
+        self.0
+            .child_lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
     /// All utilities in this maintenance scope inherit ownership, including a
     /// seed extractor that might otherwise outlive a crashed preparation worker.
     pub(crate) fn bind_disk_lease(

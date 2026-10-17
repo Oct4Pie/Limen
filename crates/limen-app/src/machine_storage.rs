@@ -214,7 +214,7 @@ fn remove_backup(disks: &DiskStore) -> Result<()> {
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 bail!("unsafe backup path");
             }
-            fs::remove_file(path)?;
+            crate::storage_retention::remove(&path)?;
         }
     }
     Ok(())
@@ -394,13 +394,13 @@ pub fn delete_legacy_generations(disks: &DiskStore) -> Result<()> {
         .iter()
         .filter(|p| p.extension().is_some_and(|e| e == "ext4"))
     {
-        fs::remove_file(path)?;
+        crate::storage_retention::remove(path)?;
     }
     for path in files
         .iter()
         .filter(|p| p.extension().is_none_or(|e| e != "ext4"))
     {
-        fs::remove_file(path)?;
+        crate::storage_retention::remove(path)?;
     }
     fs::File::open(selected.parent().context("disk has no parent")?)?.sync_all()?;
     Ok(())

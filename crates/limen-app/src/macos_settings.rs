@@ -1175,6 +1175,8 @@ define_class!(
                     Ok(message) => self.refresh(&message),
                     Err(error) => self.refresh(&self.vm_start_error_message(&error)),
                 }
+            } else {
+                self.start_automatic_storage_cleanup();
             }
         }
 
@@ -1353,6 +1355,26 @@ define_class!(
 );
 
 impl AppDelegate {
+    fn start_automatic_storage_cleanup(&self) {
+        if !self.vm_is_inactive() || self.ivars().storage_worker.borrow().is_some() {
+            return;
+        }
+        let disks = self.ivars().disks.clone();
+        let runtime_store = self.ivars().runtime_store.clone();
+        let (sender, receiver) = sync_channel(1);
+        *self.ivars().storage_worker.borrow_mut() = Some(receiver);
+        thread::spawn(move || {
+            let result = runtime_store
+                .maintain_storage(&disks)
+                .and_then(|()| limen_app::machine_storage::storage_summary(&disks))
+                .map_err(|e| {
+                    eprintln!("Limen automatic storage cleanup skipped: {e:#}");
+                    format!("{e:#}")
+                });
+            let _ = sender.send(result);
+        });
+    }
+
     /// `automatic` is the one-time first-launch offer: it stays silent when
     /// there is nothing to clean up or Limen is busy.
     fn offer_legacy_cleanup(&self, automatic: bool) {
@@ -1404,7 +1426,7 @@ impl AppDelegate {
                 } else {
                     limen_app::machine_storage::delete_update_backup(&disks)?;
                 }
-                runtime_store.prune_machine_payloads(&disks)?;
+                runtime_store.maintain_storage(&disks)?;
                 limen_app::machine_storage::storage_summary(&disks)
             })()
             .map_err(|error| format!("{error:#}"));
@@ -1580,6 +1602,11 @@ impl AppDelegate {
             let worker_control = control.clone();
             thread::spawn(move || {
                 let result = (|| {
+                    if let Err(error) = runtime_store.maintain_storage(&disks) {
+                        worker_control.log(&format!(
+                            "Storage cleanup skipped before preparation: {error:#}"
+                        ));
+                    }
                     let runtime = runtime_store.ensure_installed_with_control(&worker_control)?;
                     limen_app::runtime_migration::resume_pending_update(
                         &disks,
@@ -1600,7 +1627,7 @@ impl AppDelegate {
                             &worker_control,
                         )?;
                     }
-                    runtime_store.prune_machine_payloads(&disks)?;
+                    runtime_store.maintain_storage(&disks)?;
                     Ok(prepared)
                 })()
                 .map_err(|error: anyhow::Error| {
@@ -1968,6 +1995,7 @@ impl AppDelegate {
                 if self.ivars().update_boot_seen.replace(false) {
                     limen_app::machine_storage::after_clean_shutdown(&self.ivars().disks)?;
                 }
+                self.start_automatic_storage_cleanup();
                 Ok("Limen shut down cleanly.".to_owned())
             }
             VmProcessObservation::Exited(status) => {

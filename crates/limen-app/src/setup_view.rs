@@ -114,7 +114,7 @@ impl SetupView {
             "Preparing Limen"
         }));
         self.detail.setStringValue(&NSString::from_str(if updating {
-            "This can take several minutes on a large game disk. Your previous environment stays available for rollback."
+            "By default, Limen keeps a small record of changed parts, not a second disk copy. It can undo and retry an interrupted update, then deletes the record. Full backups are optional in Settings."
         } else { "Preparing your Linux environment. Your games and files stay separate from the Mac app." }));
         *self.current_status.borrow_mut() = value.message();
         self.tick();

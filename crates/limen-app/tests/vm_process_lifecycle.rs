@@ -2,6 +2,10 @@
 
 #[path = "../src/session_log.rs"]
 mod session_log;
+#[path = "../src/storage_capacity.rs"]
+mod storage_capacity;
+#[path = "../src/storage_retention.rs"]
+mod storage_retention;
 #[path = "../src/vm_output.rs"]
 mod vm_output;
 #[path = "../src/vm_process.rs"]
