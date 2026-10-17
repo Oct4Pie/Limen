@@ -104,7 +104,7 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
 # hold it across an unbounded acquire (Wolfenstein II X11 deadlock).
 acquire_patch="$project_dir/patches/mesa/0019-venus-acquire-without-blocking-async-present.patch"
 test "$(shasum -a 256 "$acquire_patch" | awk '{print $1}')" = \
-    61585d3d6747c6425cb2aac6514297591519b62ca49d5fd08a3869f65592aa63 || {
+    3ba2917e7801282c6df36f68c77546719820f834676cb398bb6c9f80daae648a || {
     echo 'Venus acquire patch hash mismatch' >&2; exit 1
 }
 patches="$patches $acquire_patch"
