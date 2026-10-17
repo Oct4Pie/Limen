@@ -100,6 +100,16 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_command_buffer.c src/virtio/vulkan/vn_descriptor_set.c \
     src/virtio/vulkan/vn_pipeline.c src/virtio/vulkan/vn_query_pool.c \
     src/virtio/vulkan/vn_render_pass.c src/virtio/vulkan/vn_sync.c | LC_ALL=C sort -u)
+# Async present re-takes acquire_mutex after waiting for rendering; don't
+# hold it across an unbounded acquire (Wolfenstein II X11 deadlock).
+acquire_patch="$project_dir/patches/mesa/0019-venus-acquire-without-blocking-async-present.patch"
+test "$(shasum -a 256 "$acquire_patch" | awk '{print $1}')" = \
+    61585d3d6747c6425cb2aac6514297591519b62ca49d5fd08a3869f65592aa63 || {
+    echo 'Venus acquire patch hash mismatch' >&2; exit 1
+}
+patches="$patches $acquire_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+    src/virtio/vulkan/vn_wsi.c | LC_ALL=C sort -u)
 case "$desktop_wsi" in
     0) ;;
     1)
