@@ -927,6 +927,7 @@ fn update_runtime5(
             control,
         )?;
         control.checkpoint("runtime block writes staged")?;
+        control.phase("Verify staged runtime files", 0, false);
         let verified = inspect(tools, &overlay, &stage.join("verified"), control)?;
         verify_replacement(&replacement, &verified)?;
         fs::remove_dir_all(stage.join("verified"))?;
