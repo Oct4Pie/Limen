@@ -276,6 +276,7 @@ fn validate_zink_desktop_manifest(source: &str) -> Result<()> {
 ///
 /// Returns an error for an incomplete bundle, an unsupported lane, or an
 /// invalid direct-VMM request before a child process exists.
+#[allow(clippy::too_many_lines)] // One renderer environment contract per launch.
 pub fn build_bundle_launch_plan(
     resources: &BundleResources,
     preferences: &AppPreferences,
@@ -344,14 +345,16 @@ pub fn build_bundle_launch_plan(
                 .or_insert_with(|| manifest.into_os_string());
             environment
                 .entry(OsString::from("MESA_KK_EXPERIMENTAL"))
-                .or_insert_with(|| OsString::from("custom_border"));
+                .or_insert_with(|| {
+                    OsString::from(kosmickrisp_experimental(&resolved.option_values))
+                });
         }
     }
     if let Some(manifest) = artifacts.vulkan_driver_files {
         environment.insert(OsString::from("VK_DRIVER_FILES"), manifest.into_os_string());
         environment.insert(
             OsString::from("MESA_KK_EXPERIMENTAL"),
-            OsString::from("custom_border"),
+            OsString::from(kosmickrisp_experimental(&resolved.option_values)),
         );
     }
     // Xwayland reads every DRI3 pixmap as BGRX, so on the Zink desktop
@@ -427,6 +430,21 @@ fn desktop_context_names(request: &DirectBootRequest) -> &'static str {
         "labwc"
     } else {
         "Xorg"
+    }
+}
+
+// Strict non-resident reads unlock D3D12 FL 12_0 but still fail one sparse
+// CTS case on Apple GPUs (KosmicKrisp 0069), so they stay an explicit opt-in.
+fn kosmickrisp_experimental(
+    option_values: &std::collections::BTreeMap<String, GraphicsOptionValue>,
+) -> &'static str {
+    if matches!(
+        option_values.get("d3d12-feature-level-12"),
+        Some(GraphicsOptionValue::Boolean(true))
+    ) {
+        "custom_border,sparse_non_resident_strict"
+    } else {
+        "custom_border"
     }
 }
 
@@ -2017,6 +2035,21 @@ mod tests {
                 .get(&OsString::from("MESA_KK_EXPERIMENTAL")),
             Some(&OsString::from("custom_border"))
         );
+        preferences.graphics.option_values.insert(
+            "d3d12-feature-level-12".to_owned(),
+            GraphicsOptionValue::Boolean(true),
+        );
+        let strict = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
+        assert_eq!(
+            strict
+                .environment
+                .get(&OsString::from("MESA_KK_EXPERIMENTAL")),
+            Some(&OsString::from("custom_border,sparse_non_resident_strict"))
+        );
+        preferences
+            .graphics
+            .option_values
+            .remove("d3d12-feature-level-12");
         assert_eq!(
             plan.environment
                 .get(&OsString::from("RENDER_SERVER_EXEC_PATH")),

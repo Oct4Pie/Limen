@@ -2555,16 +2555,19 @@ mod tests {
                 .iter()
                 .map(|option| option.id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["drawable-count", "graphics-debug"]
+            vec!["d3d12-feature-level-12", "drawable-count", "graphics-debug"]
         );
         assert!(options.iter().all(|option| option.supported));
-        assert_eq!(options[0].values, ["2", "3"]);
-        assert_eq!(options[0].selected_index, 1);
+        assert_eq!(options[0].values, ["Off", "On"]);
+        assert_eq!(options[0].selected_index, 0);
+        assert_eq!(options[1].values, ["2", "3"]);
+        assert_eq!(options[1].selected_index, 1);
         model.select_graphics_option("drawable-count", 0).unwrap();
         model.select_graphics_option("graphics-debug", 1).unwrap();
         let selected = model.graphics_option_settings().unwrap();
         assert_eq!(selected[0].selected_index, 0);
-        assert_eq!(selected[1].selected_index, 1);
+        assert_eq!(selected[1].selected_index, 0);
+        assert_eq!(selected[2].selected_index, 1);
         assert!(model.select_graphics_option("missing", 0).is_err());
     }
 
