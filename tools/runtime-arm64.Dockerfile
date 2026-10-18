@@ -213,7 +213,45 @@ RUN mkdir -p /build /out/usr/share/doc/labwc/limen-build \
     && cd /out/usr/share/doc/labwc/limen-build \
     && sha256sum labwc-0.9.8.tar.gz wlroots-0.19.0.tar.gz wlroots-cursor-disable.patch labwc-app-frames.patch labwc-frame-trace.patch limen-labwc-telemetry.h > source.sha256
 
+# The dock: sfwbar merges pinned apps with running windows through
+# wlr-foreign-toplevel and offers focus/minimise/close menus. Debian 13 has no
+# package for it. Install under /opt/limen because runtime refresh copies
+# /opt/limen to existing disks but never Debian's /usr; its own libraries
+# resolve through the build's rpath, and GTK, gtk-layer-shell and json-c come
+# from desktop-base.
+FROM desktop-base AS sfwbar-build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential patch curl meson ninja-build pkg-config \
+        libgtk-3-dev libgtk-layer-shell-dev libjson-c-dev libwayland-dev wayland-protocols \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+COPY sfwbar-auto-size-shrink.patch /build/
+RUN mkdir -p /build /out/opt/limen/sfwbar/share/doc/limen-build \
+    && curl -fL --retry 2 https://github.com/LBCrion/sfwbar/archive/a3594e55f47eda59b45cd01c49dd413e7fb40c50.tar.gz \
+        -o /build/sfwbar-a3594e55f47e.tar.gz \
+    && printf '%s  %s\n' \
+        3a9fc19793e9b4bded3983b5cdde1d7349273d98dafe69817c42a3105bfe779a /build/sfwbar-a3594e55f47e.tar.gz \
+        | sha256sum -c - \
+    && tar -xf /build/sfwbar-a3594e55f47e.tar.gz -C /build \
+    && cd /build/sfwbar-a3594e55f47eda59b45cd01c49dd413e7fb40c50 \
+    && patch --fuzz=0 -p1 < /build/sfwbar-auto-size-shrink.patch \
+    && meson setup build --prefix=/opt/limen/sfwbar --buildtype=release \
+        -Dalsa=disabled -Dbluez=disabled -Ddbus=disabled -Diwd=disabled -Dnm=disabled \
+        -Dncenter=disabled -Didle=disabled -Didleinhibit=disabled -Dnetwork=disabled \
+        -Dpulse=disabled -Dpipewire=disabled -Dmpd=disabled -Dxkb=disabled -Dbuild-docs=disabled \
+    && meson compile -C build \
+    && DESTDIR=/out meson install -C build \
+    && rm -rf /out/opt/limen/sfwbar/share/man \
+    && strip --strip-unneeded /out/opt/limen/sfwbar/bin/sfwbar \
+        /out/opt/limen/sfwbar/lib/aarch64-linux-gnu/sfwbar/*.so \
+    && cp /build/sfwbar-a3594e55f47e.tar.gz /build/sfwbar-auto-size-shrink.patch LICENSE \
+        /out/opt/limen/sfwbar/share/doc/limen-build/ \
+    && dpkg-query -W > /out/opt/limen/sfwbar/share/doc/limen-build/builder-packages.lock \
+    && cd /out/opt/limen/sfwbar/share/doc/limen-build \
+    && sha256sum sfwbar-a3594e55f47e.tar.gz sfwbar-auto-size-shrink.patch > source.sha256
+
 FROM desktop-base AS user
+COPY --from=sfwbar-build /out/opt/limen/sfwbar /opt/limen/sfwbar
 COPY --from=plank-build /out/usr/lib/aarch64-linux-gnu/libplank.so.1.0.0 /usr/lib/aarch64-linux-gnu/libplank.so.1.0.0
 COPY --from=plank-build /out/usr/share/doc/libplank1/limen-build /usr/share/doc/libplank1/limen-build
 COPY --from=labwc-build /out/usr/bin/labwc /usr/bin/labwc

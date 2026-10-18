@@ -1,6 +1,7 @@
 /* Keep both bars thin: at the default 1280x720 guest size, every pixel here is
    taken from game and app windows. Padding must fit inside the heights set in
-   limen-top.json (24 px) and limen-dock.json (38 px), or Waybar grows them. */
+   limen-top.json (24 px), or Waybar grows it. The dock is sfwbar
+   (limen-dock.config). */
 * { border: 0; border-radius: 0; font-family: "DejaVu Sans"; font-size: 11px;
     min-height: 0; }
 window#waybar { background: rgba(18, 27, 41, 0.96); color: #eaf0f7; }
@@ -13,6 +14,3 @@ window#waybar.limen-top #image { margin: 2px 2px; padding: 2px 5px;
 window#waybar.limen-top #image:hover { background: #314760; }
 #taskbar button { color: #e7edf4; padding: 0 6px; }
 #taskbar button.active { background: #35445a; }
-window#waybar.limen-dock { background: rgba(18, 27, 41, 0.89); }
-window#waybar.limen-dock #image { margin: 0 6px; padding: 4px; border-radius: 7px; }
-window#waybar.limen-dock #image:hover { background: rgba(255, 255, 255, 0.12); }

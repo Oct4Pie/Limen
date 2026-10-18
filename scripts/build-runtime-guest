@@ -949,8 +949,13 @@ install -m 0755 "$project_dir/guest/runtime/labwc-autostart" \
     "$stage/etc/xdg/labwc/autostart"
 install -m 0644 "$project_dir/guest/runtime/labwc-waybar-top.json" \
     "$stage/etc/xdg/waybar/limen-top.json"
-install -m 0644 "$project_dir/guest/runtime/labwc-waybar-dock.json" \
-    "$stage/etc/xdg/waybar/limen-dock.json"
+install -d "$stage/opt/limen/sfwbar/limen/applications"
+install -m 0644 "$project_dir/guest/runtime/limen-dock.config" \
+    "$stage/opt/limen/sfwbar/limen/limen-dock.config"
+install -m 0644 "$project_dir"/guest/runtime/limen-dock-pins/*.desktop \
+    "$stage/opt/limen/sfwbar/limen/applications/"
+install -m 0755 "$project_dir/guest/runtime/limen-dock" \
+    "$stage/usr/local/bin/limen-dock"
 install -m 0644 "$project_dir/guest/runtime/labwc-waybar.css" \
     "$stage/etc/xdg/waybar/limen.css"
 
@@ -1250,7 +1255,9 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/labwc-rc.xml" \
         "$project_dir/guest/runtime/labwc-menu.xml" \
         "$project_dir/guest/runtime/labwc-waybar-top.json" \
-        "$project_dir/guest/runtime/labwc-waybar-dock.json" \
+        "$project_dir/guest/runtime/limen-dock" \
+        "$project_dir/guest/runtime/limen-dock.config" \
+        "$project_dir"/guest/runtime/limen-dock-pins/*.desktop \
         "$project_dir/guest/runtime/labwc-waybar.css" \
         "$project_dir/guest/runtime/limen-desktop-setup" \
         "$project_dir/guest/runtime/limen-status" \
