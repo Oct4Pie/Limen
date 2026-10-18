@@ -91,8 +91,12 @@ def host(virgl: Path, kk: Path, mvk: Path, cgl: Path | None = None) -> dict:
     runtime = ROOT / 'build/runtime'
     specs = [
         ('virglrenderer', virgl, 'limen-artifacts.lock', 'build-venus-host', ()),
+        # 0014/0016/0033 are retired by the steamac sparse series; 0037/0038
+        # and 0068 are opt-in builds that default lanes leave out.
         ('kosmickrisp', kk, 'build.lock', 'build-kosmickrisp-host',
-         ('0037-upstream-linear-attachments.patch', '0038-linear-input-typed-read.patch')),
+         ('0014-placement-sparse-binding.patch', '0016-sparse-texel-buffers.patch',
+          '0033-rgb32-uniform-texel-buffers.patch', '0037-upstream-linear-attachments.patch',
+          '0038-linear-input-typed-read.patch', '0068-steamac-pre-render-unroll.patch')),
         ('moltenvk', mvk, 'build.lock', 'build-moltenvk-host', ()),
         ('angle', runtime / 'angle', 'build.lock', 'build-angle-host', ()),
         ('epoxy', runtime / 'epoxy-angle', 'build.lock', 'build-epoxy-angle-host', ()),
