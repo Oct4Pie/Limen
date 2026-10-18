@@ -179,6 +179,7 @@ export LIMEN_VULKAN_LANE_QUALIFIED="${LIMEN_VULKAN_LANE_QUALIFIED:-0}"
 if test -n "${LIMEN_STEAM_TOOL_ROOT:-}" &&
    test "$VK_DRIVER_FILES" = /usr/share/vulkan/icd.d/virtio_icd.json; then
     export VK_DRIVER_FILES="$LIMEN_STEAM_TOOL_ROOT/virtio_icd.json"
+    export LIMEN_D3D_HARDWARE_ICD="$VK_DRIVER_FILES"
 fi
 if test -f "$cache_helper"; then
     cache_environment=$(python3 -I "$cache_helper" environment "$steam_title_id" "$program" "$shader_replay") || exit 2
@@ -244,6 +245,7 @@ fi
 python3 -I "$launcher_dir/limen-game-diagnostics" proton "$proton/proton" prepareprefix
 python3 -I "$launcher_dir/limen-game-diagnostics" prefix "$proton/files/bin-arm64/wine"
 limen_install_dxmt_prefix
+limen_install_d3d_routes
 cd "$(dirname "$program")"
 case "$program" in
     *.[Ee][Xx][Ee])

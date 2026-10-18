@@ -70,7 +70,7 @@ class SteamCompatRoutingTests(unittest.TestCase):
 from pathlib import Path
 class Proton:
  def __init__(self,path): self.wineserver_bin='wineserver'
- def arch_pe_dir(self,family,wow64): return str(Path(__file__).parent/family/('i386' if wow64 else 'aarch64'))
+ def arch_pe_dir(self,family,wow64): return str(Path(__file__).parent/'files/lib'/family/('i386-windows' if wow64 else 'aarch64-windows'))
  def cleanup_legacy_dist(self): pass
  def do_steampipe_fixups(self): pass
  def missing_default_prefix(self): return False
@@ -96,11 +96,15 @@ class Session:
 def setup_game_dir_drive(): pass
 def setup_steam_dir_drive(): pass
 ''')
-            for arch in ('aarch64', 'i386'):
-                directory = valve / 'wine/dxvk' / arch
+            for arch in ('aarch64-windows', 'i386-windows'):
+                directory = valve / 'files/lib/wine/dxvk' / arch
                 directory.mkdir(parents=True)
-                for name in ('d3d8', 'd3d9'):
+                for name in ('d3d8', 'd3d9', 'dxgi', 'd3d11', 'd3d10core'):
                     (directory / (name+'.dll')).write_bytes(b'fixture DXVK')
+                directory = valve / 'files/lib/wine' / arch
+                directory.mkdir(parents=True)
+                for name in ('d3d10', 'd3d10_1', 'd3d10core', 'd3d11', 'dxgi'):
+                    (directory / (name+'.dll')).write_bytes(b'fixture Wine')
             program = root / 'Launcher.exe'
             program.touch()
             result = subprocess.run([str(tool / 'proton'), 'run', str(program)],
@@ -114,17 +118,42 @@ def setup_steam_dir_drive(): pass
             self.assertEqual(child['LIMEN_COMPOSED_D3D11'], 'dxmt')
             self.assertEqual(child['VN_LIMEN_HOST_LANE'], 'kosmickrisp')
             self.assertIn('nptunix=b', child['WINEDLLOVERRIDES'])
-            self.assertIn('d3d10,d3d10_1,d3d10core=', child['WINEDLLOVERRIDES'])
-            self.assertNotIn('d3d10core=n', child['WINEDLLOVERRIDES'])
+            self.assertIn('dxgi,d3d11,d3d10core,d3d10,d3d10_1=n,b', child['WINEDLLOVERRIDES'])
             for namespace in ('system32', 'syswow64'):
                 self.assertEqual((root / 'prefix/pfx/drive_c/windows' / namespace / 'd3d11.dll').read_bytes(), b'Neptune d3d11')
                 self.assertFalse((root / 'prefix/pfx/drive_c/windows' / namespace / 'd3d11.dll').is_symlink())
+                routes_dir = root / 'prefix/pfx/drive_c/windows/limen'
+                for name in ('dxgi', 'd3d11', 'd3d10core'):
+                    self.assertEqual((routes_dir / 'dxvk' / namespace / (name+'.dll')).read_bytes(), b'fixture DXVK')
+                for name in ('d3d10', 'd3d10_1'):
+                    self.assertEqual((routes_dir / 'dxvk' / namespace / (name+'.dll')).read_bytes(), b'fixture Wine')
+                for name in ('dxgi', 'd3d11'):
+                    self.assertEqual((routes_dir / 'dxmt' / namespace / (name+'.dll')).read_bytes(), ('Neptune '+name).encode())
+                self.assertFalse((routes_dir / 'dxmt' / namespace / 'd3d10core.dll').exists())
+            route_dxgi = routes_dir / 'dxvk/system32/dxgi.dll'
+            before_inode = route_dxgi.stat().st_ino
+            sentinel = root / 'unrelated.dll'
+            sentinel.write_bytes(b'do not overwrite')
+            route_d3d11 = routes_dir / 'dxvk/system32/d3d11.dll'
+            route_d3d11.unlink()
+            route_d3d11.symlink_to(sentinel)
+            repeated = subprocess.run(['sh', '-ec', '. "$1"; limen_install_d3d_routes',
+                'route-install', str(tool / 'graphics-profile-env')],
+                env=dict(PATH=os.environ['PATH'], LIMEN_GRAPHICS_PROFILE='composed',
+                         LIMEN_VULKAN_LANE='kosmickrisp', LIMEN_API_D3D11_PROFILE='dxmt',
+                         STEAM_COMPAT_DATA_PATH=str(root / 'prefix')),
+                capture_output=True, text=True)
+            self.assertEqual(repeated.returncode, 0, repeated.stderr)
+            self.assertEqual(route_dxgi.stat().st_ino, before_inode)
+            self.assertFalse(route_d3d11.is_symlink())
+            self.assertEqual(route_d3d11.read_bytes(), b'fixture DXVK')
+            self.assertEqual(sentinel.read_bytes(), b'do not overwrite')
             self.assertEqual((valve / 'd3d11.dll').read_text(), 'cached DXVK')
             self.assertEqual((valve / 'dxgi.dll').read_text(), 'cached DXVK')
-            self.assertIn('LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:', result.stderr)
+            self.assertNotIn('LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:', result.stderr)
             self.assertNotIn('LIMEN_GRAPHICS_ROUTE_DISABLED', result.stdout)
             for path in (root / 'logs/graphics-routes.log', root / 'logs/proton/steam-230410.log'):
-                self.assertIn('neptune-has-no-d3d10-transport', path.read_text())
+                self.assertIn('d3d10=dxvk:d3d11=dxmt', path.read_text())
                 self.assertIn('SteamCompatConfig.wined3d', path.read_text())
 
     def test_mixed_wined3d_route_replaces_cached_dxvk_and_can_switch_back(self):

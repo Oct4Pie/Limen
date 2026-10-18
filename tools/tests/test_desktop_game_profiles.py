@@ -17,7 +17,7 @@ class DesktopGameProfileTests(unittest.TestCase):
             proton.mkdir()
             (proton / 'proton').write_text('import os,sys\nif sys.argv[1] == "runinprefix": print(os.environ["LIMEN_VULKAN_LANE"])\n')
             profile = root / 'profile'
-            profile.write_text('limen_install_dxmt_prefix() { :; }\n')
+            profile.write_text('limen_install_dxmt_prefix() { :; }\nlimen_install_d3d_routes() { :; }\n')
             watch = root / 'watch'
             watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
             cmdline = root / 'cmdline'
@@ -74,7 +74,7 @@ class DesktopGameProfileTests(unittest.TestCase):
                 'import os,sys\n'
                 'if sys.argv[1] == "runinprefix": print(os.environ["PROTON_LOG"])\n')
             profile = root / 'profile'
-            profile.write_text('limen_install_dxmt_prefix() { :; }\n')
+            profile.write_text('limen_install_dxmt_prefix() { :; }\nlimen_install_d3d_routes() { :; }\n')
             watch = root / 'watch'
             watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
             helper = root / 'proton-run'
@@ -117,7 +117,7 @@ class DesktopGameProfileTests(unittest.TestCase):
                 'if sys.argv[1] == "runinprefix":\n'
                 ' print(os.environ.get("MESA_DRICONF_EXECUTABLE_OVERRIDE", "unset"))\n')
             profile = root / 'profile'
-            profile.write_text('limen_install_dxmt_prefix() { :; }\n')
+            profile.write_text('limen_install_dxmt_prefix() { :; }\nlimen_install_d3d_routes() { :; }\n')
             # The closed-game watcher only supervises; run its command directly.
             watch = root / 'proton-loader-watch'
             watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
@@ -167,7 +167,7 @@ class DesktopGameProfileTests(unittest.TestCase):
                 'if sys.argv[1] == "runinprefix":\n'
                 ' print(os.environ.get("LIMEN_GRAPHICS_PROFILE", "unset"))\n')
             profile = root / 'profile'
-            profile.write_text('limen_install_dxmt_prefix() { :; }\n')
+            profile.write_text('limen_install_dxmt_prefix() { :; }\nlimen_install_d3d_routes() { :; }\n')
             watch = root / 'proton-loader-watch'
             watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
             routes = root / 'graphics-routes.env'

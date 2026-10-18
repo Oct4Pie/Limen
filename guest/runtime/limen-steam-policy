@@ -215,7 +215,7 @@ def sanitize(environment):
              'LIMEN_GAME_API', 'LIMEN_PROCESS_APIS', 'LIMEN_GRAPHICS_PROFILE',
              'LIMEN_DESKTOP_PROFILE', 'LIMEN_GAME_GRAPHICS_PROFILE'}
     exact.add('LIMEN_STEAM_TOOL_ROOT')
-    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_')
+    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_', 'LIMEN_D3D')
     harmless = {'DXVK_HUD', 'DXVK_LOG_LEVEL', 'DXVK_LOG_PATH', 'VKD3D_DEBUG', 'VKD3D_SHADER_DEBUG'}
     # A launcher must not spoof a previous route's notices in the Proton log.
     environment.pop('LIMEN_GRAPHICS_ROUTE_NOTICES', None)

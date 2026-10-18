@@ -51,7 +51,7 @@ class ComposedRouteTests(unittest.TestCase):
             self.assertEqual(status, 0, err)
             self.assertTrue(any(":vulkan=lavapipe:" in line for line in err.splitlines()))
             modes = dll_modes(out[-1])
-            self.assertEqual((modes["dxgi"], modes["d3d12"]), (mode, mode))
+            self.assertEqual((modes["dxgi"], modes["d3d12"]), ("n,b", mode))
             if mode == "b":
                 self.assertTrue(any("wine-d3d12-cpu-adapter-needs-software-gl" in line for line in err.splitlines()))
 
@@ -66,8 +66,8 @@ class ComposedRouteTests(unittest.TestCase):
         self.assertEqual(status, 0, err)
         self.assertIn("lane=moltenvk", out)
         modes = dll_modes(out[-1])
-        self.assertEqual((modes["d3d11"], modes["dxgi"], modes["d3d12"]), ("n", "n", "n"))
-        self.assertTrue(any("d3d11=dxmt->dxvk-moltenvk" in line for line in err.splitlines()))
+        self.assertEqual((modes["d3d11"], modes["dxgi"], modes["d3d12"]), ("n,b", "n,b", "n"))
+        self.assertIn(":d3d11=dxmt:", err)
 
     def test_neptune_does_not_replace_an_imported_d3d9_lane(self):
         status, out, err = compose(apis="d3d9\nd3d11", diagnostic=True, d3d9="dxvk-moltenvk", d3d11="dxmt")
@@ -95,9 +95,9 @@ class ComposedRouteTests(unittest.TestCase):
                 status, out, err = compose(apis=api, d3d11="dxmt", **{api: "dxvk-moltenvk"})
                 self.assertEqual(status, 0, err)
                 self.assertIn("lane=moltenvk", out)
-                self.assertEqual(dll_modes(out[-1])[dll], "n")
+                self.assertEqual(dll_modes(out[-1])[dll], "n,b" if api == "d3d10" else "n")
                 if api == "d3d10":
-                    self.assertTrue(any("d3d10-program-needs-matching-d3d11-dxgi" in line for line in err.splitlines()))
+                    self.assertNotIn("d3d11=dxmt->", err)
 
     def test_conflicting_imported_lanes_are_reported(self):
         status, out, err = compose(apis="d3d9\nd3d11", d3d9="dxvk-moltenvk", d3d11="dxvk-kosmickrisp")
@@ -112,7 +112,7 @@ class ComposedRouteTests(unittest.TestCase):
                       ":d3d12=vkd3d-proton:opengl=none:vulkan=venus-kosmickrisp:d3d8=dxvk", err)
         modes = dll_modes(out[-1])
         for dll in ("d3d9", "d3d10core", "d3d11", "dxgi", "d3d12", "d3d12core"):
-            self.assertEqual(modes[dll], "n", dll)
+            self.assertEqual(modes[dll], "n,b" if dll in ("dxgi", "d3d11", "d3d10core") else "n", dll)
         self.assertEqual(modes["d3d8"], "n")
 
     def test_explicit_wined3d_d3d9_keeps_dxvk_for_d3d11(self):
@@ -120,79 +120,56 @@ class ComposedRouteTests(unittest.TestCase):
         self.assertEqual(status, 0, err)
         modes = dll_modes(out[-1])
         self.assertEqual(modes["d3d9"], "b")
-        self.assertEqual(modes["d3d11"], "n")
+        self.assertEqual(modes["d3d11"], "n,b")
 
-    def test_explicit_dxmt_diagnostic_disables_d3d10_instead_of_loading_a_mismatched_pair(self):
-        status, out, err = compose(diagnostic=True, d3d11="dxmt")
+    def test_dxmt_keeps_d3d10_enabled(self):
+        status, out, err = compose(d3d11="dxmt")
         self.assertEqual(status, 0, err)
         modes = dll_modes(out[-1])
-        self.assertEqual((modes["d3d11"], modes["dxgi"], modes["d3d9"]), ("n", "n", "n"))
-        self.assertEqual((modes["d3d10core"], modes["d3d10"], modes["d3d10_1"]), ("", "", ""))
-        self.assertEqual(modes["d3d12"], "b")
-        self.assertTrue(any('LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:' in line for line in err.splitlines()))
-        # Wine's d3d12 can't use DXMT's DXGI; the route line says so.
-        self.assertTrue(any(":d3d12=none-dxmt-dxgi:" in line for line in err.splitlines()), out)
+        for dll in ('dxgi', 'd3d11', 'd3d10core', 'd3d10', 'd3d10_1'):
+            self.assertEqual(modes[dll], 'n,b')
+        self.assertNotIn('LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10', err)
+        self.assertIn(':d3d10=dxvk:d3d11=dxmt:', err)
 
-    def test_dxmt_launcher_tree_preserves_d3d11_and_rejects_d3d10_visibly(self):
-        for apis in ('', 'd3d9', 'd3d11'):
-            for route in ('dxvk-moltenvk', 'wined3d-gl'):
+    def test_d3d10_selection_is_independent_of_parent_imports(self):
+        for apis in ('', 'd3d9', 'd3d10', 'd3d11', 'd3d10\nd3d11', 'd3d12'):
+            for route, family in (('dxvk-moltenvk', 'dxvk'), ('wined3d-gl', 'wined3d')):
                 with self.subTest(apis=apis, route=route):
-                    status, out, err = compose(apis=apis, d3d11='dxmt', d3d10=route)
+                    status, out, err = compose(apis=apis, descendant=True, d3d11='dxmt', d3d10=route)
                     self.assertEqual(status, 0, err)
-                    modes = dll_modes(out[-1])
-                    self.assertEqual((modes['d3d10core'], modes['d3d11'], modes['dxgi']), ('', 'n', 'n'))
-                    self.assertIn('LIMEN_GRAPHICS_ROUTE_DISABLED:d3d10:requested='+route+':actual=disabled', err)
+                    self.assertIn('LIMEN_D3D10_ROUTE=C:\\windows\\limen\\'+family, out)
+                    self.assertIn('LIMEN_D3D11_ROUTE=C:\\windows\\limen\\dxmt', out)
                     self.assertNotIn('d3d11=dxmt->', err)
-                    self.assertNotIn('LIMEN_GRAPHICS_ROUTE_DISABLED', '\n'.join(out))
 
-    def test_unscanned_grandchild_inherits_dxmt_and_disabled_d3d10(self):
-        status, out, err = compose(apis='d3d11', descendant=True, d3d11='dxmt', d3d10='dxvk-moltenvk')
+    def test_grandchild_inherits_choices_without_a_process_decision(self):
+        status, out, err = compose(apis='d3d11', descendant=True, d3d11='dxmt')
         self.assertEqual(status, 0, err)
-        overrides = next(line.split('=', 1)[1] for line in out if line.startswith('WINEDLLOVERRIDES='))
-        modes = dll_modes(overrides)
-        self.assertEqual((modes['d3d10core'], modes['d3d10'], modes['d3d10_1']), ('', '', ''))
-        self.assertEqual((modes['d3d11'], modes['dxgi']), ('n', 'n'))
-        self.assertIn('neptune-has-no-d3d10-transport', err)
+        self.assertIn('LIMEN_D3D10_ROUTE=C:\\windows\\limen\\dxvk', out)
+        self.assertIn('LIMEN_D3D11_ROUTE=C:\\windows\\limen\\dxmt', out)
+        self.assertFalse(any(line.startswith('LIMEN_PROCESS_ROUTE=') for line in out))
 
-    def test_d3d10_never_inherits_a_different_d3d11_family(self):
-        for d3d11, d3d10, mode in [('dxvk-kosmickrisp', 'wined3d-gl', 'n'),
-                                  ('wined3d-gl', 'dxvk-moltenvk', 'b')]:
-            status, out, err = compose(d3d11=d3d11, d3d10=d3d10)
+    def test_legacy_defaults_do_not_follow_d3d11(self):
+        for d3d11 in ('dxmt', 'wined3d-gl', 'dxvk-moltenvk'):
+            status, out, err = compose(d3d11=d3d11)
             self.assertEqual(status, 0, err)
-            modes = dll_modes(out[-1])
-            self.assertEqual((modes['d3d10core'], modes['d3d11'], modes['dxgi']), (mode, mode, mode))
-            self.assertTrue(any('all-children-need-matching-d3d11-dxgi' in line for line in err.splitlines()))
+            self.assertIn('LIMEN_GRAPHICS_ROUTES:d3d9=dxvk:d3d10=dxvk:', err)
 
-    def test_d3d12_program_keeps_dxvk_dxgi_when_d3d11_is_dxmt(self):
-        status, out, err = compose(apis="d3d12", d3d11="dxmt")
+    def test_d3d12_does_not_rewrite_d3d11_selection(self):
+        status, out, err = compose(apis='d3d12', descendant=True, d3d11='dxmt')
         self.assertEqual(status, 0, err)
-        self.assertIn("LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11=dxmt->dxvk-kosmickrisp"
-                      ":reason=d3d12-program-needs-dxvk-dxgi", err)
-        self.assertTrue(any(":d3d11=dxvk-kosmickrisp:d3d12=vkd3d-proton:" in line
-                            for line in err.splitlines()), out)
-        modes = dll_modes(out[-1])
-        for dll in ("d3d11", "dxgi", "d3d12", "d3d12core"):
-            self.assertEqual(modes[dll], "n", dll)
-        self.assertNotIn("nptunix", out[-1])
+        self.assertIn('LIMEN_D3D12_ROUTE=C:\\windows\\limen\\dxvk', out)
+        self.assertIn('LIMEN_D3D11_ROUTE=C:\\windows\\limen\\dxmt', out)
 
-    def test_wine_vkd3d_program_gets_wines_own_dxgi(self):
-        # Wine's d3d12 asks the adapter for IWineDXGIAdapter.
-        for d3d11 in ("dxmt", "dxvk-kosmickrisp"):
-            with self.subTest(d3d11=d3d11):
-                status, out, err = compose(apis="d3d12", d3d11=d3d11,
-                                           d3d12="wine-vkd3d-kosmickrisp")
-                self.assertEqual(status, 0, err)
-                self.assertIn(f"LIMEN_GRAPHICS_ROUTE_ADJUSTED:d3d11={d3d11}->wined3d"
-                              ":reason=d3d12-program-needs-wined3d-dxgi", err)
-                modes = dll_modes(out[-1])
-                for dll in ("d3d11", "dxgi", "d3d12", "d3d12core"):
-                    self.assertEqual(modes[dll], "b", dll)
-                self.assertIn("lane=kosmickrisp", out)
-
-    def test_route_line_says_when_d3d12_has_the_wrong_dxgi(self):
-        status, out, err = compose(d3d11="dxvk-kosmickrisp", d3d12="wine-vkd3d-kosmickrisp")
+    def test_wine_vkd3d_has_a_separate_dxgi_route(self):
+        status, out, err = compose(apis='d3d12', descendant=True, d3d11='dxmt', d3d12='wine-vkd3d-kosmickrisp')
         self.assertEqual(status, 0, err)
-        self.assertTrue(any(":d3d12=none-dxvk-dxgi:" in line for line in err.splitlines()), out)
+        self.assertIn('LIMEN_D3D12_ROUTE=C:\\windows\\limen\\wined3d', out)
+
+    def test_d3d12_is_no_longer_disabled_by_a_different_d3d11_choice(self):
+        status, out, err = compose(d3d11='dxmt', d3d12='wine-vkd3d-kosmickrisp')
+        self.assertEqual(status, 0, err)
+        self.assertIn(':d3d12=wine-vkd3d-kosmickrisp:', err)
+        self.assertNotIn('LIMEN_GRAPHICS_ROUTE_DISABLED', err)
 
     def test_process_gets_its_own_host_driver_lane(self):
         # Session desktop on KosmicKrisp; D3D11 on MoltenVK; OpenGL on Zink/KK.
