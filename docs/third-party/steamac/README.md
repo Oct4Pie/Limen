@@ -8,4 +8,6 @@ The copied upstream notice describes steamac's own distribution. Limen adopts
 selected driver patches and adapts its host descriptor-limit policy; those
 choices do not change Limen's architecture or package SteamOS. Apache-2.0
 applies to the launcher-policy adaptation; modified Mesa and virglrenderer
-files retain MIT. Original author lines and file notices are preserved.
+files retain MIT. MoltenVK/SPIRV-Cross patches 0039–0048 retain Apache-2.0;
+`tools/tests/moltenvk_tb_read_nosb.comp` is a modified steamac test shader and
+says so in its header. Original author lines and file notices are preserved.
