@@ -193,3 +193,13 @@ checks. gfxstream is a later transport experiment, not another Vulkan driver.
 Per-game selection must combine observed capabilities with verified gameplay,
 stable frame times and state-safe comparisons.
 
+
+## Acknowledgements
+
+[fxgl/steamac](https://github.com/fxgl/steamac), by FX GAMES FZ LLC and the
+recorded patch authors, contributed the sparse-residency, large query-pool
+and diagnostic work adapted for Limen's KosmicKrisp/Venus lane, and the
+kernel-based host file-descriptor limit policy. We retain the original
+patch authors and credit the pinned source in every adopted patch. steamac
+is distributed under Apache-2.0; its Mesa and virglrenderer changes retain
+their MIT file licences.

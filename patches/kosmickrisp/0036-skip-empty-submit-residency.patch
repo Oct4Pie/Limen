@@ -7,18 +7,17 @@ Leave residency updates pending until the next command-buffer submission;
 re-recorded command buffers still commit their newly allocated resources.
 Do not change assisted submission or semaphore/fence ordering.
 
+
 diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
 --- a/src/kosmickrisp/vulkan/kk_queue.c
 +++ b/src/kosmickrisp/vulkan/kk_queue.c
-@@ -192,7 +192,10 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+@@ -197,7 +197,8 @@
     /* Ensure any changes to residency are propagated before we submit any
      * work. All resources should have been allocated before submission.
      * Otherwise, users are playing with fire. */
 -   kk_device_make_resources_resident(dev);
-+   /* Fence-only submissions do not access resources. The next submission
-+    * with command buffers will propagate any pending residency changes. */
-+   if (submit->command_buffer_count)
++   if (submit->command_buffer_count || vk_queue_submit_has_bind(submit))
 +      kk_device_make_resources_resident(dev);
  
-    for (uint32_t i = 0; i < submit->command_buffer_count; ++i) {
-       struct kk_cmd_buffer *cmd_buffer =
+    /* Mapping updates go on the Metal queue after the waits; signals below
+     * follow them, command buffers barrier against them

@@ -158,7 +158,7 @@ new file mode 100644
 index 00000000..bbeb1b19
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_shader_gpl.h
-@@ -0,0 +1,540 @@
+@@ -0,0 +1,539 @@
 +#include "util/u_atomic.h"
 +
 +struct kk_gpl_body {
@@ -462,8 +462,7 @@ index 00000000..bbeb1b19
 +   if (KK_DEBUG(NIR))
 +      nir_print_shader(b.shader, stderr);
 +   NIR_PASS(_, b.shader, kk_nir_lower_descriptors, &body->robustness,
-+      info->set_layout_count, info->set_layouts,
-+      kk_make_feature_key(&dev->vk.enabled_features) & KK_FEAT_SPARSE_TEXEL_BUFFERS);
++      info->set_layout_count, info->set_layouts);
 +   struct kk_shader *shader = vk_shader_zalloc(&dev->vk, &kk_shader_ops, stage,
 +      &dev->vk.alloc, sizeof(*shader));
 +   if (!shader)

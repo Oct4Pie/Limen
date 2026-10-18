@@ -7,8 +7,9 @@ stutter improvement is claimed. Only LIMEN_KK_GPL=1 exposes KHR_pipeline_library
 / EXT_graphics_pipeline_library. Fast linking and independent interpolation
 decoration remain false. Local only.
 
+
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 85e281d6..f605311c 100644
+index b6ff8ecf..235bf1d1 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -40,6 +40,13 @@ kk_get_vk_version()
@@ -32,7 +33,7 @@ index 85e281d6..f605311c 100644
 +      .EXT_graphics_pipeline_library = kk_gpl_enabled(),
 +      .KHR_pipeline_library = kk_gpl_enabled(),
        .EXT_image_2d_view_of_3d = true,
-       .EXT_image_view_min_lod = KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
+       .EXT_image_view_min_lod = true,
        .EXT_load_store_op_none = true,
 @@ -227,6 +236,7 @@ kk_get_device_features(
     struct vk_features *features)
@@ -42,7 +43,7 @@ index 85e281d6..f605311c 100644
        /* Vulkan 1.0 */
        .alphaToOne = true,
        .depthBiasClamp = true,
-@@ -809,8 +819,8 @@ kk_get_device_properties(
+@@ -817,8 +827,8 @@ kk_get_device_properties(
        .minImportedHostPointerAlignment = os_page_size,
  
        /* VK_EXT_graphics_pipeline_library */
@@ -54,10 +55,10 @@ index 85e281d6..f605311c 100644
        /* VK_KHR_line_rasterization */
        .lineSubPixelPrecisionBits = 8,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 88e090a6..b3f54b79 100644
+index b33e3f60..c63cb2ea 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -2745,6 +2745,7 @@ static const struct vk_shader_ops kk_shader_ops = {
+@@ -2752,6 +2752,7 @@ static const struct vk_shader_ops kk_shader_ops = {
  };
  
  const struct vk_device_shader_ops kk_device_shader_ops = {

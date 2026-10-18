@@ -1361,18 +1361,45 @@ impl VirglRenderer {
 /// processes with a soft limit of 256 descriptors, and each worker holds one
 /// per exported blob and shared-memory buffer of a busy guest app.
 fn raise_open_file_limit() {
-    // macOS rejects a soft limit above OPEN_MAX even when the hard limit is
-    // unlimited.
-    const MACOS_OPEN_MAX: libc::rlim_t = 10_240;
+    // From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
+    // host/launcher/Sources/steamac-vm/VM.swift, Apache-2.0.
+    // OPEN_MAX is a compatibility constant, not the kernel's process ceiling.
+    let mut per_process: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&per_process);
+    // SAFETY: Both output pointers refer to correctly sized writable objects.
+    if unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut per_process).cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+        || per_process <= 0
+    {
+        eprintln!(
+            "cannot query renderer open-file ceiling: {}",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
     // SAFETY: `limit` is a valid, writable rlimit for this call.
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        eprintln!(
+            "cannot query renderer open-file limit: {}",
+            std::io::Error::last_os_error()
+        );
         return;
     }
-    let wanted = limit.rlim_max.min(MACOS_OPEN_MAX);
+    let Ok(kernel_limit) = libc::rlim_t::try_from(per_process) else {
+        return;
+    };
+    let wanted = limit.rlim_max.min(kernel_limit);
     if limit.rlim_cur >= wanted {
         return;
     }
@@ -1381,6 +1408,11 @@ fn raise_open_file_limit() {
     // SAFETY: `limit` is a valid rlimit no higher than the current hard limit.
     if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) } == 0 {
         eprintln!("raised open-file limit for renderer workers from {previous} to {wanted}");
+    } else {
+        eprintln!(
+            "cannot raise renderer open-file limit to {wanted}: {}",
+            std::io::Error::last_os_error()
+        );
     }
 }
 
@@ -1649,7 +1681,78 @@ pub(super) fn host_smoke() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::fd::AsRawFd;
+
     use super::*;
+
+    #[test]
+    fn renderer_file_limit_uses_kernel_ceiling() {
+        const CHILD: &str = "LIMEN_TEST_RENDERER_FILE_LIMIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "virgl::tests::renderer_file_limit_uses_kernel_ceiling",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        // Only this subprocess changes its limits; parallel tests and the VMM
+        // running the player's game keep their inherited limits.
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: The pointer addresses a writable rlimit.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) },
+            0
+        );
+        limit.rlim_cur = 256.min(limit.rlim_max);
+        assert_eq!(
+            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) },
+            0
+        );
+        raise_open_file_limit();
+        // SAFETY: The pointer addresses a writable rlimit.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) },
+            0
+        );
+        let mut kernel_limit: libc::c_int = 0;
+        let mut size = std::mem::size_of_val(&kernel_limit);
+        // SAFETY: Both outputs have the sizes supplied to sysctlbyname.
+        assert_eq!(
+            unsafe {
+                libc::sysctlbyname(
+                    c"kern.maxfilesperproc".as_ptr(),
+                    (&raw mut kernel_limit).cast(),
+                    &raw mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            limit.rlim_cur,
+            limit
+                .rlim_max
+                .min(libc::rlim_t::try_from(kernel_limit).unwrap())
+        );
+        if limit.rlim_cur > 10_241 {
+            let file = std::fs::File::open("/dev/null").unwrap();
+            // SAFETY: Duplicate this live fd at an index beyond the old cap.
+            let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 10_240) };
+            assert!(fd >= 10_240, "{}", std::io::Error::last_os_error());
+            // SAFETY: This fd belongs to the subprocess and is closed once.
+            assert_eq!(unsafe { libc::close(fd) }, 0);
+        }
+    }
 
     #[test]
     fn destroyed_context_can_reuse_ids_after_unsignalled_fences() {

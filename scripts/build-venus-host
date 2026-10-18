@@ -52,6 +52,8 @@ null_pipeline_patch="$project_dir/patches/virglrenderer/0026-reject-null-pipelin
 null_pipeline_patch_sha256=30e9fc9cb70dc3a32bc0aaccd8ea2977373b97898c42c6b6c21df305eb876ec5
 cache_patch="$project_dir/patches/virglrenderer/0027-persistent-pipeline-cache.patch"
 cache_patch_sha256=c1b9c9ac9146fe0cf560b208dce68467394aa46ad68dae0292635928568cd77f
+steamac_query_patch="$project_dir/patches/virglrenderer/0028-steamac-query-pool-errors.patch"
+steamac_query_patch_sha256=edb5effe8f5f5a6be23b9761982a0b45c1c7ac4d621823bb13926b712743d91f
 cache_header="$project_dir/tools/limen_pipeline_cache.h"
 cache_header_sha256=5abacf94e69e3c82fe37435680477dd1fbb2050dab1cf9ee78cac67452f905ff
 lane_patch="$project_dir/patches/virglrenderer/0022-per-context-vulkan-lane.patch"
@@ -161,6 +163,10 @@ mkdir -p "$project_dir/build/upstream" "$project_dir/build/tools"
 if test ! -d "$source_dir/.git"; then
     git clone https://github.com/utmapp/virglrenderer "$source_dir"
     git -C "$source_dir" checkout "$revision"
+fi
+test "$(shasum -a 256 "$steamac_query_patch" | awk '{print $1}')" = "$steamac_query_patch_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$steamac_query_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$steamac_query_patch"
 fi
 actual_revision=$(git -C "$source_dir" rev-parse HEAD)
 test "$actual_revision" = "$revision" || {
@@ -333,6 +339,8 @@ git -C "$source_dir" apply --check "$cache_patch"
 git -C "$source_dir" apply "$cache_patch"
 cp "$cache_header" "$source_dir/src/venus/limen_pipeline_cache.h"
 git -C "$source_dir" diff --check
+git -C "$source_dir" apply --check "$steamac_query_patch"
+git -C "$source_dir" apply "$steamac_query_patch"
 export LDFLAGS="-L$epoxy_dir/lib -L$angle_dir/lib -Wl,-rpath,$epoxy_dir/lib -Wl,-rpath,$angle_dir/lib"
 
 scanout_patch_actual=$(shasum -a 256 "$scanout_patch" | awk '{print $1}')
@@ -349,6 +357,7 @@ dependency_inputs=$(
         printf '%s\n' "$nullable_rtv_patch_sha256"
         printf '%s\n' "$device_loss_patch_sha256" "$device_loss_header_sha256"
         printf '%s\n' "$context_health_patch_sha256"
+        shasum -a 256 "$steamac_query_patch"
         shasum -a 256 "$pipeline_patch"
         shasum -a 256 "$pipeline_activity_patch"
         shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header"
@@ -393,6 +402,8 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
     shasum -a 256 "$pipeline_activity_patch"
     shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header"
     shasum -a 256 "$lane_patch" "$bgra_patch"
+    shasum -a 256 "$steamac_query_patch"
+    printf 'steamac_origin=fxgl/steamac@6ef3992d869e41291bb2841bef2e71ae318d2a02\n'
     printf 'host_memory_upstream_head=99697d77c56bbf2fedbdb974e7cbc0a4f88a941c\n'
     shasum -a 256 "$host_memory_patch" "$host_memory_cleanup_patch"
     shasum -a 256 "$linear_caps_patch"
