@@ -123,6 +123,16 @@ for word in $boot_cmdline; do
                 export VKD3D_SHADER_MODEL="$model"
                 notice_shader_model=$model
             fi ;;
+        limen.d3d12_feature_level=*)
+            level=${word#*=}
+            case "$level" in
+                12_0|12_1) ;;
+                *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=feature-level-$level:actual=none:reason=invalid-settings-feature-level" ;;
+            esac
+            if test -z "${VKD3D_FEATURE_LEVEL:-}"; then
+                export VKD3D_FEATURE_LEVEL="$level"
+                notice_feature_level=$level
+            fi ;;
     esac
 done
 # A compatibility option must never be invisible in a bug report or an A/B.
@@ -130,6 +140,8 @@ test -z "${notice_reported_gpu:-}" || \
     route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=reported-gpu:value=$notice_reported_gpu"
 test -z "${notice_shader_model:-}" || \
     route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=d3d12-shader-model:value=$notice_shader_model"
+test -z "${notice_feature_level:-}" || \
+    route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=d3d12-claimed-feature-level:value=$notice_feature_level"
 if test -r "$live_routes"; then
     while IFS='=' read -r key value; do
         case "$key" in

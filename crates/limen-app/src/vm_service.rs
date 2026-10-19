@@ -923,7 +923,27 @@ fn append_compatibility_options(
     ) {
         command_line.push_str(" limen.d3d12_shader_model=6_6");
     }
+    // VKD3D-Proton's feature-level override sets the caps a level requires
+    // whatever the driver reports: 12_1 claims rasterizer ordered views and
+    // conservative rasterization tier 1, neither of which KosmicKrisp has.
+    // This is a spoof for a game that checks the level, not a capability.
+    if let Some(GraphicsOptionValue::Choice(level)) =
+        option_values.get("d3d12-claimed-feature-level")
+        && claimed_feature_level(level).is_some()
+    {
+        write!(command_line, " limen.d3d12_feature_level={level}")?;
+    }
     Ok(())
+}
+
+/// The `VKD3D_FEATURE_LEVEL` words this option is allowed to produce. Anything
+/// else, including `actual`, leaves the variable unset.
+fn claimed_feature_level(choice: &str) -> Option<&'static str> {
+    match choice {
+        "12_0" => Some("12_0"),
+        "12_1" => Some("12_1"),
+        _ => None,
+    }
 }
 
 fn append_api_profiles(
@@ -1265,11 +1285,41 @@ mod tests {
             command_line,
             " limen.reported_gpu=1002:73bf limen.d3d12_shader_model=6_6"
         );
+        // A claimed level is a separate opt-in; the real level adds nothing.
+        option_values.insert(
+            "d3d12-claimed-feature-level".to_owned(),
+            GraphicsOptionValue::Choice("actual".to_owned()),
+        );
+        command_line.clear();
+        append_compatibility_options(&mut command_line, &option_values).unwrap();
+        assert_eq!(
+            command_line,
+            " limen.reported_gpu=1002:73bf limen.d3d12_shader_model=6_6"
+        );
+
+        option_values.insert(
+            "d3d12-claimed-feature-level".to_owned(),
+            GraphicsOptionValue::Choice("12_1".to_owned()),
+        );
+        command_line.clear();
+        append_compatibility_options(&mut command_line, &option_values).unwrap();
+        assert_eq!(
+            command_line,
+            concat!(
+                " limen.reported_gpu=1002:73bf",
+                " limen.d3d12_shader_model=6_6",
+                " limen.d3d12_feature_level=12_1",
+            )
+        );
+
         // Each identity is catalogue vocabulary, never free text from a UI.
         assert_eq!(reported_gpu_ids("nvidia-rtx-3070"), Some("10de:2484"));
         assert_eq!(reported_gpu_ids("intel-arc-a770"), Some("8086:56a0"));
         assert_eq!(reported_gpu_ids("actual"), None);
         assert_eq!(reported_gpu_ids("rm -rf"), None);
+        assert_eq!(claimed_feature_level("12_0"), Some("12_0"));
+        assert_eq!(claimed_feature_level("actual"), None);
+        assert_eq!(claimed_feature_level("12_2"), None);
     }
 
     #[test]

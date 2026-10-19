@@ -2575,6 +2575,7 @@ mod tests {
                 .map(|option| option.id.as_str())
                 .collect::<Vec<_>>(),
             vec![
+                "d3d12-claimed-feature-level",
                 "d3d12-feature-level-12",
                 "d3d12-shader-model-66",
                 "drawable-count",
@@ -2583,26 +2584,38 @@ mod tests {
             ]
         );
         assert!(options.iter().all(|option| option.supported));
-        assert_eq!(options[0].values, ["Off", "On"]);
+        // A claimed level is a spoof, so it defaults to the honest answer.
+        assert_eq!(options[0].values, ["actual", "12_0", "12_1"]);
         assert_eq!(options[0].selected_index, 0);
-        assert_eq!(options[2].values, ["2", "3"]);
-        assert_eq!(options[2].selected_index, 1);
+        assert_eq!(options[1].values, ["Off", "On"]);
+        assert_eq!(options[1].selected_index, 0);
+        assert_eq!(options[3].values, ["2", "3"]);
+        assert_eq!(options[3].selected_index, 1);
         // A named choice renders its catalogue vocabulary, defaulting to the
         // real adapter rather than any substituted identity.
         assert_eq!(
-            options[4].values,
+            options[5].values,
             ["actual", "amd-rx-6800", "nvidia-rtx-3070", "intel-arc-a770"]
         );
-        assert_eq!(options[4].selected_index, 0);
+        assert_eq!(options[5].selected_index, 0);
         model.select_graphics_option("drawable-count", 0).unwrap();
         model.select_graphics_option("graphics-debug", 1).unwrap();
         model.select_graphics_option("reported-gpu", 1).unwrap();
+        model
+            .select_graphics_option("d3d12-claimed-feature-level", 2)
+            .unwrap();
         let selected = model.graphics_option_settings().unwrap();
-        assert_eq!(selected[2].selected_index, 0);
-        assert_eq!(selected[3].selected_index, 1);
+        assert_eq!(selected[0].selected_index, 2);
+        assert_eq!(selected[3].selected_index, 0);
         assert_eq!(selected[4].selected_index, 1);
+        assert_eq!(selected[5].selected_index, 1);
         assert!(model.select_graphics_option("missing", 0).is_err());
         assert!(model.select_graphics_option("reported-gpu", 9).is_err());
+        assert!(
+            model
+                .select_graphics_option("d3d12-claimed-feature-level", 3)
+                .is_err()
+        );
     }
 
     #[test]
