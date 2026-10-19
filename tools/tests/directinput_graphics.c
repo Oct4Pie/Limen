@@ -102,6 +102,16 @@ int main(int argc, char **argv)
     IUnknown *producer;
     if (d12) {
         CHECK(D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&device12));
+        const D3D_FEATURE_LEVEL requested[] = {
+            D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0,
+            D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+        };
+        D3D12_FEATURE_DATA_FEATURE_LEVELS levels = {
+            sizeof(requested) / sizeof(requested[0]), requested, 0,
+        };
+        CHECK(ID3D12Device_CheckFeatureSupport(device12, D3D12_FEATURE_FEATURE_LEVELS,
+            &levels, sizeof(levels)));
+        printf("FEATURE_LEVEL:max=%04x\n", (unsigned)levels.MaxSupportedFeatureLevel);
         D3D12_COMMAND_QUEUE_DESC q = {.Type=D3D12_COMMAND_LIST_TYPE_DIRECT};
         CHECK(ID3D12Device_CreateCommandQueue(device12, &q, &IID_ID3D12CommandQueue, (void **)&queue));
         CHECK(ID3D12Device_CreateCommandAllocator(device12, D3D12_COMMAND_LIST_TYPE_DIRECT,
