@@ -3,10 +3,10 @@
 
 Protocol wire layouts: wlr layer-shell/foreign-toplevel-management v1 and
 wayland-protocols 1.47 ext-foreign-toplevel-list, image-capture-source and
-image-copy-capture v1. Snapshot thumbnails belong to ext handles. Because
-wlr management has no ext identifier, only a unique title/app-id pair can
-associate a thumbnail; ambiguous cards retain their exact activation handle
-and deliberately show a placeholder. No output screenshots are used.
+image-copy-capture v1. The capture-lane identity protocol associates each
+session/serial management ID with its exact ext identifier. Titles are labels,
+never capture keys. Missing identity shows a placeholder. No output screenshots
+are used; shipping compositor selection is unchanged.
 """
 import array
 import ctypes as C
@@ -85,6 +85,7 @@ class Overview(bridge.Bridge):
     def __init__(self):
         self.globals = {}
         self.ext = {}
+        self.capture_ids = {}
         self.captures = {}
         self.frames = {}
         self.buffers = {}
@@ -98,6 +99,7 @@ class Overview(bridge.Bridge):
         self.total_bytes = 0
         super().__init__()
         required = ('wl_compositor', 'wl_shm', 'zwlr_layer_shell_v1',
+                    'limen_toplevel_capture_manager_v1',
                     'ext_foreign_toplevel_list_v1',
                     'ext_foreign_toplevel_image_capture_source_manager_v1',
                     'ext_image_copy_capture_manager_v1')
@@ -157,12 +159,19 @@ class Overview(bridge.Bridge):
             name, = struct.unpack_from('=I', data)
             interface, offset = read_string(data, 4)
             if interface in ('wl_compositor', 'wl_shm', 'zwlr_layer_shell_v1',
+                             'limen_toplevel_capture_manager_v1',
                              'ext_foreign_toplevel_list_v1',
                              'ext_foreign_toplevel_image_capture_source_manager_v1',
                              'ext_image_copy_capture_manager_v1'):
                 handle = self.alloc(interface)
                 self.globals[interface] = handle
                 self.send(2, 0, uint(name) + string(interface) + uint(1) + uint(handle))
+        elif kind == 'limen_toplevel_capture_manager_v1' and opcode == 0:
+            handle, = struct.unpack_from('=I', data)
+            identifier = read_string(data, 4)[0]
+            if handle in self.windows:
+                self.capture_ids[self.windows[handle]['id']] = identifier
+                self.dirty = True
         elif kind == 'wl_seat' and opcode == 0:
             caps, = struct.unpack('=I', data)
             for bit, method, name in [(1, 0, 'pointer'), (2, 1, 'keyboard')]:
@@ -184,6 +193,8 @@ class Overview(bridge.Bridge):
                 self.send(obj, 0)
             elif opcode in (2, 3):
                 self.ext[obj]['title' if opcode == 2 else 'app_id'] = read_string(data)[0]
+            elif opcode == 4:
+                self.ext[obj]['identifier'] = read_string(data)[0]
             self.dirty = True
         elif kind == 'capture-session' and obj in self.captures:
             cap = self.captures[obj]
@@ -274,7 +285,13 @@ class Overview(bridge.Bridge):
                         break
                 else:
                     self.running = False
+        if kind == 'toplevel' and obj in self.windows and opcode == 6:
+            self.capture_ids.pop(self.windows[obj]['id'], None)
         result = super().dispatch(obj, opcode, data)
+        if kind == 'toplevel' and obj in self.windows and opcode == 5:
+            manager = self.globals.get('limen_toplevel_capture_manager_v1')
+            if manager is not None:
+                self.send(manager, 0, uint(obj))
         if kind == 'toplevel':
             self.dirty = True
         return result
@@ -312,10 +329,12 @@ class Overview(bridge.Bridge):
             self.running = False
 
     def thumbnail(self, window):
-        pair = (window['title'], window['app_id'])
-        if sum((w['title'], w['app_id']) == pair for w in self.windows.values()) != 1:
+        if not any(w['id'] == window['id'] for w in self.windows.values()):
             return None
-        matches = [h for h, w in self.ext.items() if (w['title'], w['app_id']) == pair]
+        identifier = self.capture_ids.get(window['id'])
+        if not identifier:
+            return None
+        matches = [h for h, w in self.ext.items() if w.get('identifier') == identifier]
         if len(matches) != 1:
             return None
         return next((cap for cap in self.captures.values() if cap['handle'] == matches[0] and cap.get('ready')), None)
