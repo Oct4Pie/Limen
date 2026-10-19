@@ -36,7 +36,8 @@ static Instance instance(VkInstance h) {
 static Device device(VkDevice h) {
     Device result = {0};
     pthread_mutex_lock(&lock);
-    for (unsigned i = 0; i < 64; i++) if (devices[i].handle == h) result = devices[i];
+    for (unsigned i = 0; i < 64; i++)
+        if (devices[i].handle && key(devices[i].handle) == key(h)) result = devices[i];
     pthread_mutex_unlock(&lock);
     if (!result.handle) abort();
     return result;
@@ -195,7 +196,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_view(VkDevice h,const VkImageViewCr
     Device d=device(h);
     fprintf(stderr,"DESKTOP_IMAGE_TRACE pid=%d view_attempt_image=0x%" PRIx64 " view_type=%d format=%d base_layer=%u layers=%u usage_inherited=1\n",getpid(),(uint64_t)i->image,i->viewType,i->format,i->subresourceRange.baseArrayLayer,i->subresourceRange.layerCount);
     VkResult r=((PFN_vkCreateImageView)d.gdpa(h,"vkCreateImageView"))(h,i,a,out);
-    fprintf(stderr,"DESKTOP_IMAGE_TRACE pid=%d view_result=%d image=0x%" PRIx64 "\n",getpid(),r,(uint64_t)i->image);
+    fprintf(stderr,"DESKTOP_IMAGE_TRACE pid=%d view_result=%d image=0x%" PRIx64 " view=0x%" PRIx64 " format=%d\n",getpid(),r,(uint64_t)i->image,r==VK_SUCCESS?(uint64_t)*out:0,i->format);
     return r;
 }
 static VKAPI_ATTR VkResult VKAPI_CALL bind_image(VkDevice h,VkImage image,VkDeviceMemory memory,VkDeviceSize offset) {
@@ -207,6 +208,26 @@ static VKAPI_ATTR VkResult VKAPI_CALL bind_images(VkDevice h,uint32_t n,const Vk
     for(uint32_t i=0;i<n;i++) fprintf(stderr,"DESKTOP_IMAGE_TRACE pid=%d bind_image=0x%" PRIx64 " memory=0x%" PRIx64 " offset=%" PRIu64 " result=%d\n",getpid(),(uint64_t)infos[i].image,(uint64_t)infos[i].memory,infos[i].memoryOffset,r);
     return r;
 }
+static VKAPI_ATTR VkResult VKAPI_CALL create_swapchain(VkDevice h,
+        const VkSwapchainCreateInfoKHR *info, const VkAllocationCallbacks *a,
+        VkSwapchainKHR *out) {
+    Device d = device(h);
+    VkResult r = ((PFN_vkCreateSwapchainKHR)d.gdpa(h, "vkCreateSwapchainKHR"))(h, info, a, out);
+    fprintf(stderr, "DESKTOP_SWAPCHAIN_TRACE pid=%d format=%d colorspace=%d extent=%ux%u flags=0x%x result=%d\n",
+        getpid(), info->imageFormat, info->imageColorSpace,
+        info->imageExtent.width, info->imageExtent.height, info->flags, r);
+    return r;
+}
+static VKAPI_ATTR void VKAPI_CALL begin_rendering(VkCommandBuffer h, const VkRenderingInfo *info) {
+    Device d = device((VkDevice)h);
+    PFN_vkCmdBeginRendering next = (void *)d.gdpa(d.handle, "vkCmdBeginRendering");
+    if (!next) next = (void *)d.gdpa(d.handle, "vkCmdBeginRenderingKHR");
+    for (uint32_t i = 0; i < info->colorAttachmentCount; i++)
+        fprintf(stderr, "DESKTOP_RENDER_TRACE pid=%d view=0x%" PRIx64 " extent=%ux%u\n",
+            getpid(), (uint64_t)info->pColorAttachments[i].imageView,
+            info->renderArea.extent.width, info->renderArea.extent.height);
+    next(h, info);
+}
 static PFN_vkVoidFunction own(const char *name) {
 #define ENTRY(n,f) if(!strcmp(name,n)) return (PFN_vkVoidFunction)f
     ENTRY("vkGetInstanceProcAddr",vkGetInstanceProcAddr); ENTRY("vkGetDeviceProcAddr",vkGetDeviceProcAddr);
@@ -214,6 +235,8 @@ static PFN_vkVoidFunction own(const char *name) {
     ENTRY("vkCreateDevice",create_device); ENTRY("vkDestroyDevice",destroy_device);
     ENTRY("vkCreateImage",create_image); ENTRY("vkAllocateMemory",allocate_memory);
     ENTRY("vkCreateImageView",create_view);
+    ENTRY("vkCreateSwapchainKHR",create_swapchain);
+    ENTRY("vkCmdBeginRendering",begin_rendering); ENTRY("vkCmdBeginRenderingKHR",begin_rendering);
     ENTRY("vkGetPhysicalDeviceImageFormatProperties2",image_format2); ENTRY("vkGetPhysicalDeviceImageFormatProperties2KHR",image_format2);
     ENTRY("vkGetPhysicalDeviceFormatProperties2",format_properties2); ENTRY("vkGetPhysicalDeviceFormatProperties2KHR",format_properties2);
     ENTRY("vkBindImageMemory",bind_image); ENTRY("vkBindImageMemory2",bind_images); ENTRY("vkBindImageMemory2KHR",bind_images);
