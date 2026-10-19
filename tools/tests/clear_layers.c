@@ -99,6 +99,17 @@ int main(int argc,char **argv) {
         .preTransform=caps.currentTransform,.compositeAlpha=(caps.supportedCompositeAlpha&VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)?VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR:VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
         .presentMode=VK_PRESENT_MODE_FIFO_KHR,.clipped=VK_TRUE};
     VkSwapchainKHR swap=VK_NULL_HANDLE; VkDeviceMemory owned_memory=VK_NULL_HANDLE;
+    /* Native WSI diagnostics only; the app's drawable option controls its own
+     * Metal presenter, not this independent Vulkan swapchain. */
+    const char *count=getenv("LIMEN_CLEAR_IMAGE_COUNT");
+    if(count && !offscreen) {
+        unsigned requested=atoi(count);
+        if(requested<caps.minImageCount || (caps.maxImageCount && requested>caps.maxImageCount)) {
+            fprintf(stderr,"image count %u outside surface range %u..%u\n",requested,caps.minImageCount,caps.maxImageCount);
+            return 2;
+        }
+        sc.minImageCount=requested;
+    }
     VkImage *images;
     if(offscreen) {
         n=1; images=calloc(n,sizeof(*images));
@@ -135,7 +146,7 @@ int main(int argc,char **argv) {
         VkBufferCreateInfo bc={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=bytes,.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT,.sharingMode=VK_SHARING_MODE_EXCLUSIVE};
         C(vkCreateBuffer(d,&bc,NULL,&buffer)); VkMemoryRequirements req; vkGetBufferMemoryRequirements(d,buffer,&req); memory=alloc_mem(d,p,req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT); C(vkBindBufferMemory(d,buffer,memory,0));
     }
-    printf("READY width=%u height=%u format=%u readback=%u rowPixels=%u offscreen=%u\n",w,h,fmt.format,readback,w+pad,offscreen);
+    printf("READY width=%u height=%u format=%u readback=%u rowPixels=%u offscreen=%u images=%u\n",w,h,fmt.format,readback,w+pad,offscreen,n);
     for(unsigned f=0;f<frames;f++) {
 #ifdef __APPLE__
         NSEvent *ev; while((ev=[NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES])) [NSApp sendEvent:ev];
@@ -143,6 +154,7 @@ int main(int argc,char **argv) {
         while(XPending(display)) {XEvent ev; XNextEvent(display,&ev);}
 #endif
         uint32_t index=0; if(!offscreen) C(vkAcquireNextImageKHR(d,swap,UINT64_MAX,acquired,VK_NULL_HANDLE,&index));
+        if(getenv("LIMEN_CLEAR_TRACE")) printf("FRAME %u acquired %u\n",f,index);
         C(vkResetCommandBuffer(cmd,0)); VkCommandBufferBeginInfo bi={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; C(vkBeginCommandBuffer(cmd,&bi));
         VkClearValue color={.color={{0.05f,0.12f,0.15f,1}}};
         VkRenderPassBeginInfo begin={.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,.renderPass=rp,.framebuffer=fb[index],.renderArea={{0,0},{w,h}},.clearValueCount=1,.pClearValues=&color};
@@ -167,6 +179,7 @@ int main(int argc,char **argv) {
         VkPresentInfoKHR pi={.sType=VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,.waitSemaphoreCount=1,.pWaitSemaphores=&done,.swapchainCount=1,.pSwapchains=&swap,.pImageIndices=&index};
         if(!offscreen) C(vkQueuePresentKHR(queue,&pi));
         C(vkQueueWaitIdle(queue));
+        if(getenv("LIMEN_CLEAR_TRACE")) printf("FRAME %u idle\n",f);
     }
     if(readback) {
         unsigned char *data; C(vkMapMemory(d,memory,0,VK_WHOLE_SIZE,0,(void**)&data));
@@ -182,6 +195,7 @@ int main(int argc,char **argv) {
         if(bad) return 3;
     }
     C(vkDeviceWaitIdle(d));
+    if(getenv("LIMEN_CLEAR_TRACE")) puts("TEARDOWN");
     if(readback) { vkDestroyBuffer(d,buffer,NULL); vkFreeMemory(d,memory,NULL); }
     vkDestroySemaphore(d,acquired,NULL); vkDestroySemaphore(d,done,NULL);
     vkDestroyCommandPool(d,pool,NULL);
