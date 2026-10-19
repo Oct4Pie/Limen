@@ -70,13 +70,19 @@ class SteamPolicyTests(unittest.TestCase):
     def test_environment_wrappers_cannot_select_a_translator(self):
         environment = dict(PROTON_USE_WINED3D='1', PROTON_DXVK_D3D8='0', WINEDLLOVERRIDES='d3d11=b',
                            LIMEN_API_D3D11_PROFILE='dxmt', VN_LIMEN_HOST_LANE='moltenvk',
-                           LD_PRELOAD='bad.so', DXVK_CONFIG_FILE='/bad.conf',
+                           LD_PRELOAD='bad.so', NPT_BACKEND='metal', NPT_D3D11_LIBRARY_PATH='/bad.so',
+                           VKD3D_SHADER_CACHE_PATH='/shared', DXVK_STATE_CACHE_PATH='/shared',
                            PROTON_LOG='1', DXVK_HUD='fps', PROTON_NO_FSYNC='1',
                            STEAM_COMPAT_CONFIG='wined3d,nod3d11,nofsync')
-        result = policy.sanitize(environment)
+        tuning = dict(DXVK_CONFIG='dxgi.customVendorId = 1002', DXVK_CONFIG_FILE='/game/dxvk.conf',
+                      VKD3D_CONFIG='dxr', VKD3D_FEATURE_LEVEL='12_0', VN_DEBUG='init', NPT_DEBUG='profile')
+        result = policy.sanitize(environment | tuning)
         notices = result.pop('LIMEN_GRAPHICS_ROUTE_NOTICES')
         self.assertIn('requested=external-environment:actual=saved-route-policy', notices)
-        self.assertEqual(result, dict(PROTON_LOG='1', DXVK_HUD='fps', PROTON_NO_FSYNC='1', STEAM_COMPAT_CONFIG='nofsync'))
+        self.assertIn('LIMEN_GRAPHICS_USER_TUNING:variable=DXVK_CONFIG\n', notices)
+        self.assertNotIn('USER_TUNING:variable=PROTON_LOG', notices)
+        self.assertEqual(result, dict(PROTON_LOG='1', DXVK_HUD='fps', PROTON_NO_FSYNC='1',
+                                      STEAM_COMPAT_CONFIG='nofsync', **tuning))
 
     def test_native_runtime_tools_are_not_reconfigured_as_windows_games(self):
         with tempfile.TemporaryDirectory() as directory:

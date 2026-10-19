@@ -205,7 +205,13 @@ def enforce(root):
 
 
 def sanitize(environment):
-    """Remove translator/loader switches; report names, never arbitrary values."""
+    """Remove translator/loader switches; report names, never arbitrary values.
+
+    Only variables that choose which translator, loader, driver, Venus lane or
+    shader cache a title uses are removed. Translator tuning such as
+    DXVK_CONFIG, VKD3D_CONFIG or DXVK_HUD is the player's choice; it passes
+    through and its name is logged so comparisons can account for it.
+    """
     exact = {'WINEDLLOVERRIDES', 'WINEDLLPATH', 'WINE', 'WINESERVER', 'WINELOADER',
              'PROTON_USE_WINED3D', 'PROTON_USE_WINED3D11', 'PROTON_NO_D3D10',
              'PROTON_NO_D3D11', 'PROTON_USE_ARM64', 'PROTON_USE_WOW64',
@@ -213,20 +219,25 @@ def sanitize(environment):
              'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LIBGL_DRIVERS_PATH', 'GALLIUM_DRIVER',
              'MESA_LOADER_DRIVER_OVERRIDE', 'LIBGL_ALWAYS_SOFTWARE',
              'LIMEN_GAME_API', 'LIMEN_PROCESS_APIS', 'LIMEN_GRAPHICS_PROFILE',
-             'LIMEN_DESKTOP_PROFILE', 'LIMEN_GAME_GRAPHICS_PROFILE'}
+             'LIMEN_DESKTOP_PROFILE', 'LIMEN_GAME_GRAPHICS_PROFILE', 'NPT_BACKEND',
+             # Shader caches stay separate per backend; Limen owns their paths.
+             'DXVK_SHADER_CACHE', 'DXVK_SHADER_CACHE_PATH', 'DXVK_STATE_CACHE_PATH',
+             'VKD3D_SHADER_CACHE_PATH'}
     exact.add('LIMEN_STEAM_TOOL_ROOT')
-    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_', 'LIMEN_D3D')
-    harmless = {'DXVK_HUD', 'DXVK_LOG_LEVEL', 'DXVK_LOG_PATH', 'VKD3D_DEBUG', 'VKD3D_SHADER_DEBUG'}
+    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'VN_LIMEN_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_', 'LIMEN_D3D')
+    tuning = ('DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_')
     # A launcher must not spoof a previous route's notices in the Proton log.
     environment.pop('LIMEN_GRAPHICS_ROUTE_NOTICES', None)
     diagnostics = runpy.run_path(str(Path(__file__).with_name('limen-game-diagnostics')))
     removed = []
     for key in list(environment):
-        if key not in harmless and (key in exact or key.startswith(prefixes)):
+        if key in exact or key.startswith(prefixes) or (key.startswith(tuning) and key.endswith('_LIBRARY_PATH')):
             del environment[key]
             removed.append(key)
     for key in sorted(removed):
         diagnostics['route_notice'](f'LIMEN_GRAPHICS_ROUTE_OVERRIDDEN:variable={key}:requested=external-environment:actual=saved-route-policy:reason=translator-environment-stripped', env=environment)
+    for key in sorted(key for key in environment if key.startswith(tuning)):
+        diagnostics['route_notice'](f'LIMEN_GRAPHICS_USER_TUNING:variable={key}', env=environment)
     # Steam's own title defaults can also request WineD3D. Limen routes win.
     config = environment.get('STEAM_COMPAT_CONFIG', '').split(',')
     stripped = {'wined3d', 'wined3d11', 'dxvkd3d8', 'nod3d10', 'nod3d11'}
