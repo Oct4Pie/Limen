@@ -271,9 +271,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Proton's winegstreamer decodes game videos through GStreamer, so a title
-# with an intro movie stops at its first cutscene without these. libav carries
-# the H.264/H.265 decoders; libavcodec itself is already in the base layer.
+# System GStreamer software codecs. Pinned Proton uses its own 1.22 plugins
+# and Steam's FFmpeg 58; these Debian 1.26 plugins cannot fix its missing
+# h264_mp4toannexb filter.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgstreamer1.0-0=1.26.2-2 \
     libgstreamer-plugins-base1.0-0=1.26.2-1+deb13u1 \
