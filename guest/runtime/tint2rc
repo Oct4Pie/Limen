@@ -2,15 +2,15 @@
 # bottom work-area strut. No launcher/taskbar is duplicated on the Mac host.
 rounded = 0
 border_width = 0
-background_color = #171b24 100
-border_color = #000000 0
+background_color = #172234 100
+border_color = #405875 100
 
 rounded = 6
 border_width = 0
-background_color = #30394a 100
+background_color = #223148 100
 border_color = #000000 0
 
-panel_items = CFSEEP
+panel_items = CFSE
 panel_size = 100% 30
 panel_margin = 0 0
 panel_padding = 8 3 6
@@ -30,42 +30,25 @@ systray_background_id = 0
 systray_sort = ascending
 systray_icon_size = 18
 
-# One quiet status group on the right. The guest has virtual Ethernet, not a
-# Wi-Fi radio; the Mac retains its own battery and backlight controls.
+# One labelled target opens the complete controls, rather than three adjacent
+# icons opening the same panel. Scrolling still adjusts guest volume.
 execp = new
-execp_command = /usr/local/bin/limen-status network
-execp_interval = 5
+execp_command = /usr/local/bin/limen-status controls
+execp_interval = 2
 execp_has_icon = 1
 execp_icon_w = 16
 execp_icon_h = 16
 execp_font = DejaVu Sans 10
-execp_font_color = #d7dce5 100
+execp_font_color = #edf3fb 100
 execp_padding = 8 0 4
-execp_lclick_command = /usr/local/bin/limen-quick-settings
-
-execp = new
-execp_command = /usr/local/bin/limen-status volume
-execp_interval = 5
-execp_has_icon = 1
-execp_icon_w = 16
-execp_icon_h = 16
-execp_font = DejaVu Sans 10
-execp_font_color = #d7dce5 100
-execp_padding = 8 0 4
+execp_background_id = 2
 execp_lclick_command = /usr/local/bin/limen-quick-settings
 execp_uwheel_command = /usr/local/bin/limen-status volume-up
 execp_dwheel_command = /usr/local/bin/limen-status volume-down
 
-button = new
-button_icon = /usr/share/icons/Papirus/24x24/apps/preferences-system.svg
-button_max_icon_size = 18
-button_tooltip = Quick settings · sound, brightness, network and power
-button_padding = 11 0 0
-button_lclick_command = /usr/local/bin/limen-quick-settings
-
 time1_format = %a  %b %d     %H:%M
 time1_font = DejaVu Sans 10
-clock_font_color = #d7dce5 100
+clock_font_color = #edf3fb 100
 clock_padding = 10 0
 clock_background_id = 0
 clock_tooltip = %A, %B %d

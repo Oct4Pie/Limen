@@ -66,10 +66,9 @@ class DesktopSetupTests(unittest.TestCase):
                       "tooltip_font = DejaVu Sans 20", "clock_padding = 20 0",
                       "systray_icon_size = 36", "panel_padding = 16 6 12",
                       "execp_font = DejaVu Sans 20", "execp_padding = 16 0 8",
-                      "execp_icon_w = 32", "execp_icon_h = 32",
-                      "button_max_icon_size = 36", "button_padding = 22 0 0"):
+                      "execp_icon_w = 32", "execp_icon_h = 32"):
             self.assertIn(value, panel)
-        self.assertIn("panel_items = CFSEEP", panel)
+        self.assertIn("panel_items = CFSE", panel)
         self.assertIn("panel_dock = 0", panel)
         self.assertIn("panel_position = top center horizontal", panel)
         self.assertEqual(SETUP.scaled_status_panel(template, 2), panel)
@@ -81,7 +80,6 @@ class DesktopSetupTests(unittest.TestCase):
         self.assertIn("panel_size = 100% 44", compact)
         self.assertIn("time1_format = %a %H:%M", compact)
         self.assertIn("execp_icon_w = 28", compact)
-        self.assertIn("button_max_icon_size = 28", compact)
         self.assertIn("execp_font = DejaVu Sans 18", compact)
         self.assertIn("panel_size = 100% 60",
                       SETUP.status_panel_for_mode(template, 2, "3024x1898"))

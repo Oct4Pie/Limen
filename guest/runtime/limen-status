@@ -52,6 +52,14 @@ def change_volume(change: str) -> None:
         run("/usr/local/bin/limen-volume", change)
 
 
+def controls() -> None:
+    state = mixer()
+    value = (f"{state.stdout.strip()}%" if state.returncode == 0
+             and state.stdout.strip().isdigit() else "Audio off")
+    print("/usr/share/icons/Papirus/24x24/apps/preferences-system.svg")
+    print(f"Settings · {value}")
+
+
 def main() -> None:
     actions = {
         "network": network,
@@ -59,6 +67,7 @@ def main() -> None:
         "volume-up": lambda: change_volume("up"),
         "volume-down": lambda: change_volume("down"),
         "volume-mute": lambda: change_volume("mute"),
+        "controls": controls,
     }
     if len(sys.argv) != 2 or sys.argv[1] not in actions:
         raise SystemExit("usage: limen-status " + "|".join(actions))

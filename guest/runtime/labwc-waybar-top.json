@@ -7,32 +7,19 @@
   "modules-left": ["custom/menu", "wlr/taskbar"],
   "wlr/taskbar": { "icon-size": 14 },
   "modules-center": ["clock"],
-  "modules-right": ["image#network", "image#volume", "image#settings"],
+  "modules-right": ["custom/controls"],
   "custom/menu": {
     "format": "Apps",
     "on-click": "/usr/local/bin/limen-apps"
   },
-  "image#network": {
-    "exec": "/usr/local/bin/limen-status network | head -1",
-    "size": 16,
-    "interval": 3,
-    "on-click": "/usr/local/bin/limen-quick-settings",
-    "tooltip": false
-  },
-  "image#volume": {
-    "exec": "/usr/local/bin/limen-status volume | head -1",
-    "size": 16,
+  "custom/controls": {
+    "exec": "/usr/local/bin/limen-status controls | tail -1",
+    "format": "{}",
     "interval": 2,
     "on-click": "/usr/local/bin/limen-quick-settings",
     "on-scroll-up": "/usr/local/bin/limen-status volume-up",
     "on-scroll-down": "/usr/local/bin/limen-status volume-down",
-    "tooltip": false
+    "tooltip-format": "Guest settings · sound, brightness, network and power"
   },
-  "clock": { "format": "{:%a %d %b  ·  %H:%M}" },
-  "image#settings": {
-    "path": "/usr/share/icons/Papirus/24x24/apps/preferences-system.svg",
-    "size": 16,
-    "on-click": "/usr/local/bin/limen-quick-settings",
-    "tooltip": false
-  }
+  "clock": { "format": "{:%a %d %b  ·  %H:%M}" }
 }
