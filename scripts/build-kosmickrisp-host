@@ -65,6 +65,8 @@ patch68="$project_dir/patches/kosmickrisp/0068-steamac-pre-render-unroll.patch"
 patch68_sha256=315b55aec4e3ff49eadc810055d296c075b5a1e852ed1d742a6ea669a88c86b5
 patch69="$project_dir/patches/kosmickrisp/0069-experimental-sparse-strict.patch"
 patch69_sha256=8521735aa8d16919d62eec1e7c4c5eae4b85c9aa39e1e75032577b81fd97dcd8
+patch70="$project_dir/patches/kosmickrisp/0070-metal-wsi-drain-threaded-submission.patch"
+patch70_sha256=2c711ca58bb0f2d7df33bf5cda7ce6459c0a34a927f66b265fe7967424588ff9
 metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
 metal_cache_header_sha256=06fc497904412dde5142a4947aeef6dc19214808fc0a39f649a492d4a134832c
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
@@ -251,7 +253,9 @@ src/poly/tessellator.h
 src/vulkan/runtime/vk_device.c
 src/vulkan/runtime/vk_pipeline.c
 src/vulkan/runtime/vk_queue.c
-src/vulkan/runtime/vk_shader.h'
+src/vulkan/runtime/vk_queue.h
+src/vulkan/runtime/vk_shader.h
+src/vulkan/wsi/wsi_common_metal.c'
 toolchain_dir="$project_dir/build/toolchains/kosmickrisp-test"
 llvm_prefix=/opt/homebrew/opt/llvm
 spirv_tools_prefix=/opt/homebrew/opt/spirv-tools
@@ -414,6 +418,9 @@ git -C "$build_source_dir" apply "$patch67"
 test "$(shasum -a 256 "$patch69" | awk '{print $1}')" = "$patch69_sha256" || exit 1
 git -C "$build_source_dir" apply --check "$patch69"
 git -C "$build_source_dir" apply "$patch69"
+test "$(shasum -a 256 "$patch70" | awk '{print $1}')" = "$patch70_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$patch70"
+git -C "$build_source_dir" apply "$patch70"
 if test "$pre_render_unroll" = 1; then
     test "$(shasum -a 256 "$patch68" | awk '{print $1}')" = "$patch68_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$patch68"
@@ -594,6 +601,7 @@ codesign --verify --strict "$final_driver"
         printf 'pre_render_unroll_patch_sha256=%s\n' "$patch68_sha256"
     fi
     printf 'sparse_strict_guard_sha256=%s\n' "$patch69_sha256"
+    printf 'metal_wsi_submit_handoff_patch_sha256=%s\n' "$patch70_sha256"
     printf 'sparse_strict_policy=experimental-only-MESA_KK_EXPERIMENTAL-sparse_non_resident_strict\n'
     printf 'sparse_depth_guard_sha256=%s\n' "$patch67_sha256"
     printf 'steamac_origin=fxgl/steamac@6ef3992d869e41291bb2841bef2e71ae318d2a02\n'
