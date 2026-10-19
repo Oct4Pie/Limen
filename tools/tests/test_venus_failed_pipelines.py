@@ -24,29 +24,77 @@ class FailedPipelineTests(unittest.TestCase):
             path = directory / "src/venus/vkr_command_buffer.c"
             path.parent.mkdir(parents=True)
             path.write_bytes(subprocess.check_output(["git", "-C", str(checkout), "show", "a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e:src/venus/vkr_command_buffer.c"]))
+            queue_path = path.with_name('vkr_queue.c')
+            queue_path.write_bytes(subprocess.check_output(["git", "-C", str(checkout), "show", "a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e:src/venus/vkr_queue.c"]))
+            subprocess.run(["git", "apply", "--include=src/venus/vkr_queue.c", str(ROOT / "patches/virglrenderer/0019-worker-local-device-loss-diagnostic.patch")], cwd=directory, check=True)
             subprocess.run(["git", "apply", str(ROOT / "patches/virglrenderer/0026-reject-null-pipeline-bind.patch")], cwd=directory, check=True)
-            body = function(path.read_text(), "vkr_dispatch_vkCmdBindPipeline")
+            subprocess.run(["git", "apply", "--include=src/venus/vkr_command_buffer.c", "--include=src/venus/vkr_queue.c", str(ROOT / "patches/virglrenderer/0029-contain-failed-pipeline-device.patch")], cwd=directory, check=True)
+            text = path.read_text()
+            macro = text[text.index("#define VKR_CMD_CALL"):text.index("static void")]
+            bodies = "\n".join(function(text, name) for name in (
+                "vkr_dispatch_vkCmdBindPipeline", "vkr_dispatch_vkCmdDraw", "vkr_dispatch_vkEndCommandBuffer"))
+            bodies += function(queue_path.read_text(), 'vkr_pipeline_failure_result')
             code = r'''
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#define UNUSED __attribute__((unused))
+#define TRACE_FUNC() ((void)0)
 #define VK_NULL_HANDLE 0
+#define VK_ERROR_DEVICE_LOST (-4)
+#define VK_SUCCESS 0
+#define VK_COMMAND_GENERATE_REPLY_BIT_EXT 1
+typedef int VkResult;
 #define vkr_log(...) fprintf(stderr, __VA_ARGS__)
 struct vkr_context { unsigned ctx_id; };
-struct vkr_cs_decoder { int fatal; };
+struct vkr_cs_decoder { unsigned command_flags; };
 struct vn_dispatch_context { struct vkr_context *data; struct vkr_cs_decoder *decoder; };
-struct vn_command_vkCmdBindPipeline { uintptr_t pipeline; int pipelineBindPoint; };
-static int called;
-static void vkr_cs_decoder_set_fatal(struct vkr_cs_decoder *dec) { dec->fatal = 1; }
-#define VKR_CMD_CALL(cmd, args, ...) do { assert((args)->pipeline); called++; } while (0)
-''' + body + r'''
+struct vn_device_proc_table {
+ void (*CmdBindPipeline)(uintptr_t,int,uintptr_t);
+ void (*CmdDraw)(uintptr_t,unsigned,unsigned,unsigned,unsigned);
+ int (*EndCommandBuffer)(uintptr_t);
+};
+struct vkr_device { struct vn_device_proc_table proc_table; atomic_bool pipeline_failed; };
+struct vkr_command_buffer { struct vkr_device *device; };
+struct vkr_pipeline { struct { struct { uintptr_t pipeline; } handle; } base; };
+struct vn_command_vkCmdBindPipeline { uintptr_t commandBuffer,pipeline; int pipelineBindPoint; };
+struct vn_command_vkCmdDraw { uintptr_t commandBuffer; unsigned vertexCount,instanceCount,firstVertex,firstInstance; };
+struct vn_command_vkEndCommandBuffer { uintptr_t commandBuffer; int ret; };
+static struct vkr_command_buffer *vkr_command_buffer_from_handle(uintptr_t h) { return (void *)h; }
+static struct vkr_pipeline *vkr_pipeline_from_handle(uintptr_t h) { return (void *)h; }
+#define vn_replace_vkCmdBindPipeline_args_handle(args) ((void)args)
+#define vn_replace_vkCmdDraw_args_handle(args) ((void)args)
+#define vn_replace_vkEndCommandBuffer_args_handle(args) ((void)args)
+static int binds,draws,ends;
+static void bind(uintptr_t c,int b,uintptr_t p) { (void)c;(void)b;assert(p);binds++; }
+static void draw(uintptr_t c,unsigned a,unsigned b,unsigned d,unsigned e) { (void)c;(void)a;(void)b;(void)d;(void)e;draws++; }
+static int end(uintptr_t c) { (void)c;ends++;return 0; }
+''' + macro + bodies + r'''
 int main(void) {
- struct vkr_context ctx={17}; struct vkr_cs_decoder dec={0};
- struct vn_dispatch_context dispatch={&ctx,&dec};
- struct vn_command_vkCmdBindPipeline args={0,0};
- vkr_dispatch_vkCmdBindPipeline(&dispatch,&args); assert(dec.fatal && !called);
- dec.fatal=0; args.pipeline=123;
- vkr_dispatch_vkCmdBindPipeline(&dispatch,&args); assert(!dec.fatal && called==1);
+ struct vkr_context ctx={17}; struct vkr_cs_decoder dec={0}; struct vn_dispatch_context dispatch={&ctx,&dec};
+ struct vkr_device bad={{bind,draw,end},false},good={{bind,draw,end},false};
+ struct vkr_command_buffer cb={&bad},other={&good};
+ struct vn_command_vkCmdBindPipeline args={(uintptr_t)&cb,0,0};
+ struct vn_command_vkCmdDraw d={(uintptr_t)&cb,3,1,0,0};
+ struct vn_command_vkEndCommandBuffer e={(uintptr_t)&cb,0};
+ vkr_dispatch_vkCmdBindPipeline(&dispatch,&args);
+ vkr_dispatch_vkCmdDraw(&dispatch,&d);vkr_dispatch_vkEndCommandBuffer(&dispatch,&e);
+ assert(atomic_load(&bad.pipeline_failed) && !binds && !draws && !ends && e.ret==-4);
+ struct vkr_pipeline valid={{{123}}},failed={{{0}}};
+ args.pipeline=(uintptr_t)&valid;vkr_dispatch_vkCmdBindPipeline(&dispatch,&args);assert(!binds);
+ args.commandBuffer=(uintptr_t)&other;d.commandBuffer=(uintptr_t)&other;e.commandBuffer=(uintptr_t)&other;
+ vkr_dispatch_vkCmdBindPipeline(&dispatch,&args);vkr_dispatch_vkCmdDraw(&dispatch,&d);vkr_dispatch_vkEndCommandBuffer(&dispatch,&e);
+ assert(!atomic_load(&good.pipeline_failed) && binds==1 && draws==1 && ends==1 && !e.ret);
+ args.pipeline=(uintptr_t)&failed;vkr_dispatch_vkCmdBindPipeline(&dispatch,&args);
+ assert(atomic_load(&good.pipeline_failed) && binds==1);
+ int result=99;
+ assert(vkr_pipeline_failure_result(&dispatch,&bad,&result) && result==VK_SUCCESS);
+ dec.command_flags=VK_COMMAND_GENERATE_REPLY_BIT_EXT;
+ assert(vkr_pipeline_failure_result(&dispatch,&bad,&result) && result==VK_ERROR_DEVICE_LOST);
+ atomic_store(&good.pipeline_failed,false);result=99;
+ assert(!vkr_pipeline_failure_result(&dispatch,&good,&result) && result==99);
  return 0;
 }
 '''
@@ -67,6 +115,7 @@ int main(void) {
                 path.write_bytes(subprocess.check_output(["git", "-C", str(checkout), "show", "a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e:src/venus/" + file]))
             for patch in ["0021-pipeline-creation-errors.patch", "0025-pipeline-activity-and-failed-objects.patch"]:
                 subprocess.run(["git", "apply", str(ROOT / "patches/virglrenderer" / patch)], cwd=directory, check=True)
+            subprocess.run(["git", "apply", "--include=src/venus/vkr_cs.h", str(ROOT / "patches/virglrenderer/0029-contain-failed-pipeline-device.patch")], cwd=directory, check=True)
             tree = ast.parse((directory / "src/venus/vkr_device_object.py").read_text())
             template = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "PIPELINE_OBJECT_ADD_ARRAY_TEMPL" for t in node.targets))
             helper = template.format(create_func_name="pipeline", vkr_type="pipeline", vk_type="VkPipeline", create_objs="pPipelines")
@@ -119,7 +168,9 @@ int main(void) {
  assert(!vkr_cs_decoder_lookup_object(&dec,0,19));assert(!fatal);
  create(&ctx,true,0);
  assert(!vkr_cs_decoder_lookup_object(&dec,21295,19));assert(fatal);assert(ctx.table.entry.data);
- fatal=false;dec.command_type=67;
+ fatal=false;dec.command_type=93;
+ assert(vkr_cs_decoder_lookup_object(&dec,21295,19)==ctx.table.entry.data);assert(!fatal);
+ dec.command_type=67;
  assert(!vkr_cs_decoder_lookup_object(&dec,21295,18));assert(fatal);assert(ctx.table.entry.data);
  fatal=false;
  assert(!vkr_cs_decoder_lookup_object(&dec,21295,19));assert(!fatal);assert(!ctx.table.entry.data);assert(removed==1);

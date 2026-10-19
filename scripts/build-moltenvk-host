@@ -428,6 +428,9 @@ for local_patch in "$effective_topology_patch" "$geometry_adjacency_patch" "$mes
     git -C "$source_dir" apply "$local_patch"
 done
 mesh_no_fragment_applied=1
+# Validate the canonical schema before an explicitly hashed candidate changes
+# code generation and supplies its own incompatible cache UUID.
+rg -Fq 'NSSwapHostIntToBig(0x4c4d0003)' "$source_dir/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm"
 if test -n "$post_patch"; then
     git -C "$source_dir" apply --check "$post_patch"
     git -C "$source_dir" apply "$post_patch"
@@ -443,7 +446,6 @@ rg -q 'builtin_block_type_is_required = is_mesh_shader() || msl_options.for_mesh
 rg -q '_limen_per_vertex' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
 rg -q 'atomic_fetch_max_explicit' "$source_dir/External/SPIRV-Cross/spirv_msl.cpp"
 rg -Fq 'MVKAddCmd(DrawIndirectByteCount' "$source_dir/MoltenVK/MoltenVK/Vulkan/vulkan.mm"
-rg -Fq 'NSSwapHostIntToBig(0x4c4d0003)' "$source_dir/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm"
 rg -Fq 'zero_missing_vertex_attributes = true' "$source_dir/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm"
 "$project_dir/scripts/check-moltenvk-geometry-patch" "$source_dir"
 (
