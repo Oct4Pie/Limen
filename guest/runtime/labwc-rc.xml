@@ -24,6 +24,13 @@
     <keybind key="W-w"><action name="ShowMenu" menu="client-list-combined-menu" atCursor="no" /></keybind>
     <keybind key="A-F4"><action name="Close" /></keybind>
   </keyboard>
+  <!-- Give the client windows a server titlebar. Matching is on WM_CLASS for
+       XWayland and is deliberately exact: "steam_app_*" windows are games,
+       which must stay undecorated. -->
+  <windowRules>
+    <windowRule identifier="steam" serverDecoration="yes" />
+    <windowRule identifier="steamwebhelper" serverDecoration="yes" />
+  </windowRules>
   <mouse>
     <default />
     <context name="Frame">
