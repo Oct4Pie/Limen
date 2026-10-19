@@ -874,14 +874,25 @@ fn window_response_report(body: &ResponseBody) -> limen_protocol::WindowReport {
     }
 }
 
-// App-private stdin carries only window commands. Forward over the negotiated
+// The app uses a private socket, independent of disk-lease stdin. Developer
+// harnesses can still use stdin. Forward over the negotiated
 // virtio-console agent channel; never turn these requests into input events.
 fn window_command_ingress() -> Option<Receiver<limen_protocol::WindowRequest>> {
     std::env::var_os("LIMEN_HOST_WINDOW_CONTROL")?;
     let (tx, rx) = mpsc::sync_channel(8);
     thread::spawn(move || {
-        let input = io::stdin();
-        let mut input = input.lock();
+        let mut input: Box<dyn io::BufRead> =
+            if let Some(path) = std::env::var_os("LIMEN_HOST_WINDOW_CONTROL_SOCKET") {
+                match std::os::unix::net::UnixStream::connect(path) {
+                    Ok(stream) => Box::new(io::BufReader::new(stream)),
+                    Err(error) => {
+                        eprintln!("Guest window control socket connection failed: {error}");
+                        return;
+                    }
+                }
+            } else {
+                Box::new(io::BufReader::new(io::stdin()))
+            };
         loop {
             let mut line = Vec::new();
             // Bound even malformed callers before allocating a whole line.

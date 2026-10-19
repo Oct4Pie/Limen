@@ -735,8 +735,10 @@ impl VmController {
         command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .stdin(Stdio::piped())
+            .stdin(Stdio::null())
             .env("LIMEN_HOST_WINDOW_CONTROL", "1");
+        let window_commands = crate::vm_process::WindowCommandPipe::configure(&mut command)
+            .map_err(|error| self.fail(FailureStage::Vm, &error))?;
         if let Some(session) = disk_session.as_mut()
             && let Err(error) = session.activate_mutable()
         {
@@ -833,6 +835,7 @@ impl VmController {
             }
         };
         let mut process = VmmProcess::new(child, disk_session);
+        process.set_window_commands(window_commands);
         self.clean_guest_poweroff = false;
         self.program_renderer_failure = None;
         self.shader_activity = crate::shader_activity::ShaderActivity::default();
