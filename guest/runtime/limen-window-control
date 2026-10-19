@@ -185,6 +185,13 @@ class Bridge:
         self.epoch = uuid.uuid4().hex
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(0.8)
+        try:
+            self.connect()
+        except Exception:
+            self.sock.close()
+            raise
+
+    def connect(self):
         runtime = Path(os.environ['XDG_RUNTIME_DIR'])
         self.sock.connect(str(runtime / os.environ['WAYLAND_DISPLAY']))
         self.objects = {1: 'display', 2: 'registry'}
@@ -370,15 +377,39 @@ class Bridge:
         return {'windows': list(self.windows.values())[:128], 'message': 'Request sent'}
 
 
+class WindowService:
+    """Keep the host endpoint alive across compositor stalls/disconnects.
+
+    A timed-out read may have consumed part of a Wayland message. Discard the
+    entire connection, its window IDs and termination approvals; never replay
+    a possibly delivered action. The next request starts a fresh epoch.
+    """
+    def __init__(self):
+        self.bridge = None
+
+    def request(self, request):
+        try:
+            if self.bridge is None:
+                self.bridge = Bridge()
+            return self.bridge.request(request)
+        except OSError as error:
+            if self.bridge is not None:
+                self.bridge.sock.close()
+                self.bridge = None
+            message = (f'Guest window control lost its compositor connection: {error}. '
+                       'Refresh to reconnect; the last action may already have been sent.')
+            print(message, file=sys.stderr, flush=True)
+            return {'windows': [], 'message': message, 'error': True}
+
+
 def main():
     os.umask(0o077)
     endpoint = Path(os.environ['XDG_RUNTIME_DIR']) / 'limen-windows.sock'
     endpoint.unlink(missing_ok=True)
-    bridge = Bridge()
+    service = WindowService()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         server.bind(str(endpoint))
         server.listen(4)
-        # A compositor failure exits the helper. Never reconnect and reuse IDs.
         while True:
             with server.accept()[0] as client:
                 client.settimeout(1)
@@ -386,10 +417,19 @@ def main():
                     data = client.makefile('rb').readline(4097)
                     if len(data) > 4096:
                         raise ValueError('Window request is too large')
-                    response = bridge.request(json.loads(data))
+                    request = json.loads(data)
+                    if not isinstance(request, dict):
+                        raise ValueError('Window request must be an object')
+                    response = service.request(request)
                 except (ValueError, KeyError, ProcessLookupError, PermissionError, subprocess.SubprocessError) as error:
                     response = {'windows': [], 'message': str(error), 'error': True}
-                client.sendall(json.dumps(response, ensure_ascii=False).encode() + b'\n')
+                except OSError as error:
+                    print(f'Window control client read failed: {error}', file=sys.stderr, flush=True)
+                    continue
+                try:
+                    client.sendall(json.dumps(response, ensure_ascii=False).encode() + b'\n')
+                except OSError as error:
+                    print(f'Window control client reply failed: {error}', file=sys.stderr, flush=True)
 
 
 if __name__ == '__main__':

@@ -32,6 +32,7 @@ class Compositor:
         self.metadata_enabled = metadata
         self.metadata = {}
         self.metadata_manager = None
+        self.stall_next_sync = False
         self.thread = threading.Thread(target=self.run)
         self.thread.start()
 
@@ -84,6 +85,14 @@ class Compositor:
                     self.event(obj, 0, struct.pack('=III', handle, pid, xid))
                 elif obj == 1 and opcode == 0:
                     callback, = struct.unpack('=I', body)
+                    if self.stall_next_sync:
+                        # A timeout after a partial header cannot be recovered
+                        # by just catching the exception and reading again.
+                        self.client.sendall(struct.pack('=I', callback))
+                        time.sleep(1)
+                        self.client.sendall(struct.pack('=II', 12 << 16, 1))
+                        self.stall_next_sync = False
+                        continue
                     self.event(callback, 0, struct.pack('=I', 1))
                     self.event(1, 1, struct.pack('=I', callback))
                 elif obj in self.alive:
@@ -140,6 +149,80 @@ class WindowControlTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unqualified capture lane'):
                 self.bridge.request({'action': 'overview'})
             spawn.assert_not_called()
+
+    def test_partial_wayland_timeout_reports_error_and_reconnects_with_new_ids(self):
+        service = CONTROL.WindowService()
+        service.bridge = self.bridge
+        old = service.request({'action': 'list'})['windows'][0]['id']
+        self.compositor.stall_next_sync = True
+        with patch('sys.stderr') as log:
+            response = service.request({'action': 'activate', 'id': old})
+        self.assertTrue(response['error'])
+        self.assertIn('Refresh to reconnect', response['message'])
+        self.assertIsNone(service.bridge)
+        self.assertTrue(log.write.called)
+        # A replacement compositor deliberately reuses every protocol handle.
+        with tempfile.TemporaryDirectory() as directory:
+            replacement = Compositor(directory)
+            try:
+                with patch.dict(os.environ, XDG_RUNTIME_DIR=directory, WAYLAND_DISPLAY='wayland-test'):
+                    new = service.request({'action': 'list'})['windows'][0]['id']
+                self.assertNotEqual(old, new)
+                with self.assertRaisesRegex(ValueError, 'has closed'):
+                    service.request({'action': 'activate', 'id': old})
+                service.request({'action': 'show-desktop'})
+                self.assertEqual(replacement.minimized, replacement.alive)
+                self.assertEqual(service.bridge.closing, {})
+            finally:
+                if service.bridge is not None:
+                    service.bridge.sock.close()
+                replacement.close()
+
+    def test_missing_compositor_does_not_disable_future_requests(self):
+        service = CONTROL.WindowService()
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, XDG_RUNTIME_DIR=directory, WAYLAND_DISPLAY='missing'), \
+             patch('sys.stderr'):
+            self.assertTrue(service.request({'action': 'list'})['error'])
+        service.bridge = self.bridge
+        self.assertEqual(len(service.request({'action': 'list'})['windows']), 2)
+
+    def test_server_survives_a_client_read_timeout_and_disconnected_reply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            compositor = Compositor(directory)
+            env = {**os.environ, 'XDG_RUNTIME_DIR': directory, 'WAYLAND_DISPLAY': 'wayland-test'}
+            child = subprocess.Popen([sys.executable, LOADER.path], env=env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                endpoint = str(Path(directory) / 'limen-windows.sock')
+                deadline = time.monotonic() + 5
+                while not Path(endpoint).exists():
+                    self.assertIsNone(child.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.01)
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.connect(endpoint)
+                    client.sendall(b'{')
+                    # The helper must close this incomplete request on timeout.
+                    client.settimeout(3)
+                    self.assertEqual(client.recv(1), b'')
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.connect(endpoint)
+                    client.sendall(b'{"action":"list"}\n')
+                    client.shutdown(socket.SHUT_RDWR)
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(3)
+                    client.connect(endpoint)
+                    client.sendall(b'{"action":"list"}\n')
+                    import json
+                    self.assertEqual(len(json.loads(client.makefile('rb').readline())['windows']), 2)
+                self.assertIsNone(child.poll())
+            finally:
+                child.terminate()
+                _, log = child.communicate(timeout=5)
+                compositor.close()
+            self.assertIn(b'client read failed', log)
+            self.assertIn(b'client reply failed', log)
 
     def test_closed_and_previous_session_handles_are_rejected(self):
         windows = self.bridge.request({'action': 'list'})['windows']
