@@ -38,22 +38,81 @@ def read_string(data, offset=0):
 
 def x11_pid(title, app_id):
     """Only an exact, unique title/class match can offer termination."""
-    listing = subprocess.run(['wmctrl', '-lp', '-x'], capture_output=True,
-                             text=True, timeout=0.5, check=True).stdout
-    matches = []
-    for line in listing.splitlines():
-        fields = line.split(None, 5)
-        if len(fields) != 6:
-            continue
-        xid, _, pid, klass, _, name = fields
-        if name == title and app_id and (klass.endswith('.' + app_id) or klass.startswith(app_id + '.')):
-            matches.append(xid)
+    matches = [xid for xid, name, classes in x11_windows()
+               if name == title and app_id and app_id in classes]
     if len(matches) != 1:
         return None
-    xid = matches[0]
+    xid = f'0x{matches[0]:08x}'
     # Ask XRes for the connection's peer PID. _NET_WM_PID can be a different
     # process in pressure-vessel's PID namespace; never use that property.
     return process_identity(xres_pid(int(xid, 16)), xid=xid)
+
+
+def x11_windows():
+    """Read EWMH titles and ICCCM class pairs directly, without wmctrl.
+
+    Xlib expands format-32 properties to native unsigned longs on LP64.
+    Never use _NET_WM_PID as identity; only XRes supplies the guest PID.
+    This runs inside the existing timeout-isolated resolver subprocess.
+    """
+    x11 = C.CDLL('libX11.so.6')
+    display_type, xid_type = C.c_void_p, C.c_ulong
+    x11.XOpenDisplay.argtypes = [C.c_char_p]
+    x11.XOpenDisplay.restype = display_type
+    x11.XCloseDisplay.argtypes = [display_type]
+    x11.XDefaultRootWindow.argtypes = [display_type]
+    x11.XDefaultRootWindow.restype = xid_type
+    x11.XInternAtom.argtypes = [display_type, C.c_char_p, C.c_int]
+    x11.XInternAtom.restype = xid_type
+    x11.XFree.argtypes = [C.c_void_p]
+    x11.XGetWindowProperty.argtypes = [display_type, xid_type, xid_type,
+        C.c_long, C.c_long, C.c_int, xid_type, C.POINTER(xid_type),
+        C.POINTER(C.c_int), C.POINTER(C.c_ulong), C.POINTER(C.c_ulong),
+        C.POINTER(C.c_void_p)]
+    display = x11.XOpenDisplay(None)
+    if not display:
+        return []
+
+    def prop(window, name, kind, bits):
+        atom = x11.XInternAtom(display, name, 0)
+        expected = x11.XInternAtom(display, kind, 0)
+        actual, fmt = xid_type(), C.c_int()
+        count, remaining, data = C.c_ulong(), C.c_ulong(), C.c_void_p()
+        try:
+            status = x11.XGetWindowProperty(display, window, atom, 0, 16384,
+                0, expected, C.byref(actual), C.byref(fmt), C.byref(count),
+                C.byref(remaining), C.byref(data))
+            if status or actual.value != expected or fmt.value != bits or remaining.value:
+                return None
+            if not count.value:
+                return [] if bits == 32 else b''
+            if not data.value:
+                return None
+            if bits == 32:
+                return list(C.cast(data, C.POINTER(xid_type))[:count.value])
+            return C.string_at(data, count.value)
+        finally:
+            if data.value:
+                x11.XFree(data)
+
+    try:
+        windows = prop(x11.XDefaultRootWindow(display), b'_NET_CLIENT_LIST', b'WINDOW', 32)
+        result = []
+        for xid in windows or []:
+            name = prop(xid, b'_NET_WM_NAME', b'UTF8_STRING', 8)
+            if name is None:
+                name = prop(xid, b'WM_NAME', b'STRING', 8)
+            classes = prop(xid, b'WM_CLASS', b'STRING', 8)
+            if name is None or classes is None:
+                continue
+            pair = classes.rstrip(b'\0').split(b'\0')
+            if len(pair) != 2:
+                continue
+            result.append((xid, name.rstrip(b'\0').decode(errors='replace'),
+                           tuple(value.decode(errors='replace') for value in pair)))
+        return result
+    finally:
+        x11.XCloseDisplay(display)
 
 
 def process_identity(pid, **source):

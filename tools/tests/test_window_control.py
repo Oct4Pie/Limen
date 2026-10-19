@@ -196,15 +196,24 @@ class WindowControlTests(unittest.TestCase):
                 closed.assert_called_once_with(91)
 
     def test_x11_class_matching_preserves_dots_in_wine_names(self):
-        listing = '0x05200001 0 7 warframe.x64.exe.Warframe.x64.exe limen Warframe\n'
+        listing = [(0x05200001, 'Warframe', ('warframe.x64.exe', 'Warframe.x64.exe'))]
         fields = ['S'] + ['0'] * 18 + ['123']
-        with patch.object(CONTROL.subprocess, 'run', return_value=CONTROL.subprocess.CompletedProcess([], 0, listing)), \
+        with patch.object(CONTROL, 'x11_windows', return_value=listing), \
              patch.object(CONTROL, 'xres_pid', return_value=42) as xres, \
              patch.object(CONTROL.Path, 'stat', return_value=type('Stat', (), {'st_uid': os.getuid()})()), \
              patch.object(CONTROL.Path, 'read_text', return_value='42 (game) ' + ' '.join(fields)):
             result = CONTROL.x11_pid('Warframe', 'Warframe.x64.exe')
         self.assertEqual(result, {'pid': 42, 'start': '123', 'xid': '0x05200001'})
         xres.assert_called_once_with(0x05200001)
+
+    def test_x11_lookup_refuses_duplicates_and_partial_class_matches(self):
+        one = (0x100001, 'Game', ('game', 'Game'))
+        for listing in ([one, (0x200001, 'Game', ('game', 'Game'))],
+                        [(0x100001, 'Game', ('other', 'prefix.Game'))]):
+            with patch.object(CONTROL, 'x11_windows', return_value=listing), \
+                 patch.object(CONTROL, 'xres_pid') as xres:
+                self.assertIsNone(CONTROL.x11_pid('Game', 'Game'))
+                xres.assert_not_called()
 
 
 class WindowControlMetadataTests(unittest.TestCase):
