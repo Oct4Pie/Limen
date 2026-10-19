@@ -5,8 +5,11 @@ import os
 from pathlib import Path
 import socket
 import struct
+import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -18,7 +21,7 @@ LOADER.exec_module(CONTROL)
 
 class Compositor:
     """Two identically titled windows. The first deliberately ignores close."""
-    def __init__(self, directory):
+    def __init__(self, directory, metadata=False):
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(str(Path(directory) / 'wayland-test'))
         self.server.listen(1)
@@ -26,6 +29,9 @@ class Compositor:
         self.alive = {0xff000001, 0xff000002}
         self.active = 0xff000001
         self.minimized = set()
+        self.metadata_enabled = metadata
+        self.metadata = {}
+        self.metadata_manager = None
         self.thread = threading.Thread(target=self.run)
         self.thread.start()
 
@@ -58,9 +64,13 @@ class Compositor:
                     registry, = struct.unpack('=I', body)
                     for name, interface, version in [(10, 'zwlr_foreign_toplevel_manager_v1', 3), (11, 'wl_seat', 8)]:
                         self.event(registry, 0, struct.pack('=I', name) + self.string(interface) + struct.pack('=I', version))
+                    if self.metadata_enabled:
+                        self.event(registry, 0, struct.pack('=I', 12) + self.string('limen_toplevel_process_manager_v1') + struct.pack('=I', 1))
                 elif obj == 2 and opcode == 0:
                     name, = struct.unpack_from('=I', body)
                     handle, = struct.unpack_from('=I', body, len(body) - 4)
+                    if name == 12:
+                        self.metadata_manager = handle
                     if name == 10:
                         for window in sorted(self.alive):
                             self.event(handle, 0, struct.pack('=I', window))
@@ -68,6 +78,10 @@ class Compositor:
                             self.event(window, 1, self.string('game.exe'))
                             self.event(window, 4, struct.pack('=II', 4, 2) if window == self.active else struct.pack('=I', 0))
                             self.event(window, 5)
+                elif obj == self.metadata_manager and opcode == 0:
+                    handle, = struct.unpack('=I', body)
+                    pid, xid = self.metadata.get(handle, (0, 0))
+                    self.event(obj, 0, struct.pack('=III', handle, pid, xid))
                 elif obj == 1 and opcode == 0:
                     callback, = struct.unpack('=I', body)
                     self.event(callback, 0, struct.pack('=I', 1))
@@ -97,7 +111,7 @@ class Compositor:
 class WindowControlTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
-        self.compositor = Compositor(self.directory.name)
+        self.compositor = Compositor(self.directory.name, getattr(self, 'metadata_enabled', False))
         with patch.dict(os.environ, XDG_RUNTIME_DIR=self.directory.name, WAYLAND_DISPLAY='wayland-test'):
             self.bridge = CONTROL.Bridge()
 
@@ -184,6 +198,189 @@ class WindowControlTests(unittest.TestCase):
             result = CONTROL.x11_pid('Warframe', 'Warframe.x64.exe')
         self.assertEqual(result, {'pid': 42, 'start': '123', 'xid': '0x05200001'})
         xres.assert_called_once_with(0x05200001)
+
+
+class WindowControlMetadataTests(unittest.TestCase):
+    metadata_enabled = True
+    setUp = WindowControlTests.setUp
+    tearDown = WindowControlTests.tearDown
+
+    def ignored_window(self):
+        return self.bridge.request({'action': 'list'})['windows'][0]
+
+    def expire(self):
+        started, target = self.bridge.closing[0xff000001]
+        self.bridge.closing[0xff000001] = (started - 6, target)
+
+    def test_native_wayland_duplicate_titles_use_socket_peer_and_pidfd(self):
+        window = self.ignored_window()
+        self.compositor.metadata[0xff000001] = (42, 0)
+        fields = ['S'] + ['0'] * 18 + ['123']
+        with patch.object(CONTROL.Path, 'stat', return_value=type('Stat', (), {'st_uid': os.getuid()})()), \
+             patch.object(CONTROL.Path, 'read_text', return_value='42 (native) ' + ' '.join(fields)), \
+             patch.object(CONTROL, 'resolve_pid') as legacy, \
+             patch.object(CONTROL.os, 'pidfd_open', return_value=91, create=True) as opened, \
+             patch.object(CONTROL.signal, 'pidfd_send_signal', create=True) as sent, \
+             patch.object(CONTROL.os, 'close'):
+            self.bridge.request({'action': 'close', 'id': window['id']})
+            self.expire()
+            self.assertTrue(self.bridge.request({'action': 'list'})['windows'][0]['can_terminate'])
+            self.bridge.request({'action': 'terminate', 'id': window['id']})
+            opened.assert_called_once_with(42)
+            sent.assert_called_once_with(91, CONTROL.signal.SIGKILL)
+            legacy.assert_not_called()
+
+    def test_ambiguous_x11_uses_exact_compositor_xid(self):
+        window = self.ignored_window()
+        self.compositor.metadata[0xff000001] = (0, 0x100001)
+        self.compositor.metadata[0xff000002] = (0, 0x200001)
+        target = {'pid': 42, 'start': '123', 'xid': 0x100001}
+        with patch.object(CONTROL, 'resolve_xid', return_value=target) as exact, \
+             patch.object(CONTROL, 'resolve_pid') as legacy:
+            self.bridge.request({'action': 'close', 'id': window['id']})
+            exact.assert_called_once_with(0x100001)
+            legacy.assert_not_called()
+            self.assertEqual(self.bridge.closing[0xff000001][1], target)
+
+    def test_missing_or_unsafe_metadata_refuses_without_title_fallback(self):
+        window = self.ignored_window()
+        for metadata in [(0, 0), (1, 0), (42, 9), (os.getpid(), 0)]:
+            self.compositor.metadata[0xff000001] = metadata
+            self.bridge.closing.clear()
+            with patch.object(CONTROL, 'resolve_pid') as legacy, \
+                 patch.object(CONTROL.os, 'pidfd_open', create=True) as opened:
+                self.bridge.request({'action': 'close', 'id': window['id']})
+                self.expire()
+                self.assertFalse(self.bridge.request({'action': 'list'})['windows'][0]['can_terminate'])
+                with self.assertRaisesRegex(ValueError, 'safe process ID'):
+                    self.bridge.request({'action': 'terminate', 'id': window['id']})
+                legacy.assert_not_called()
+                opened.assert_not_called()
+
+    def test_native_changed_pid_and_disappearing_peer_refuse(self):
+        window = self.ignored_window()
+        target = {'pid': 42, 'start': '123', 'source': 'wayland-peer'}
+        self.compositor.metadata[0xff000001] = (42, 0)
+        with patch.object(CONTROL, 'process_identity', return_value=target):
+            self.bridge.request({'action': 'close', 'id': window['id']})
+        self.expire()
+        for metadata in [(43, 0), (0, 0)]:
+            self.compositor.metadata[0xff000001] = metadata
+            with patch.object(CONTROL, 'process_identity', return_value={**target, 'pid': 43}), \
+                 patch.object(CONTROL.os, 'pidfd_open', create=True) as opened:
+                with self.assertRaisesRegex(ValueError, 'process changed'):
+                    self.bridge.request({'action': 'terminate', 'id': window['id']})
+                opened.assert_not_called()
+
+    def test_native_other_user_refuses(self):
+        self.compositor.metadata[0xff000001] = (42, 0)
+        with patch.object(CONTROL.Path, 'stat', return_value=type('Stat', (), {'st_uid': os.getuid() + 1})()):
+            self.assertIsNone(self.bridge.process_target(0xff000001))
+
+    def test_exact_xres_timeout_refuses(self):
+        with patch.object(CONTROL.subprocess, 'run', side_effect=CONTROL.subprocess.TimeoutExpired('XRes', 1)):
+            self.assertIsNone(CONTROL.resolve_xid(0x100001))
+
+    def test_exact_x11_unresolved_and_changed_processes_never_signal(self):
+        window = self.ignored_window()
+        self.compositor.metadata[0xff000001] = (0, 0x100001)
+        target = {'pid': 42, 'start': '123', 'xid': 0x100001}
+        with patch.object(CONTROL, 'resolve_xid', return_value=target):
+            self.bridge.request({'action': 'close', 'id': window['id']})
+        self.expire()
+        for result in [None, {**target, 'pid': 43}, {**target, 'start': '456'}]:
+            with patch.object(CONTROL, 'resolve_xid', return_value=result), \
+                 patch.object(CONTROL.os, 'pidfd_open', create=True) as opened:
+                with self.assertRaisesRegex(ValueError, 'process changed'):
+                    self.bridge.request({'action': 'terminate', 'id': window['id']})
+                opened.assert_not_called()
+        self.bridge.closing.clear()
+        with patch.object(CONTROL, 'resolve_xid', return_value=None):
+            self.bridge.request({'action': 'close', 'id': window['id']})
+        self.assertFalse(self.bridge.request({'action': 'list'})['windows'][0]['can_terminate'])
+
+
+@unittest.skipUnless(sys.platform == 'linux' and os.environ.get('LIMEN_TEST_LABWC'),
+                     'opt-in Linux container smoke; never connects to a user desktop')
+class LabwcMetadataIntegrationTests(unittest.TestCase):
+    def test_real_compositor_associates_duplicate_native_windows_with_their_peers(self):
+        with tempfile.TemporaryDirectory(prefix='limen-window-test-') as directory:
+            env = {**os.environ, 'XDG_RUNTIME_DIR': directory,
+                   'XDG_CONFIG_HOME': directory, 'XDG_CACHE_HOME': directory,
+                   'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman',
+                   'WLR_HEADLESS_OUTPUTS': '1', 'WAYLAND_DISPLAY': 'wayland-0'}
+            config = Path(directory) / 'config'
+            config.mkdir()
+            (config / 'rc.xml').write_text('<labwc_config/>')
+            children = []
+            bridge = None
+            with open(Path(directory) / 'compositor.log', 'w+') as log:
+                try:
+                    compositor = subprocess.Popen([env['LIMEN_TEST_LABWC'], '-C', str(config)],
+                                                  env=env, stdout=log, stderr=log)
+                    children.append(compositor)
+                    deadline = time.monotonic() + 10
+                    while not (Path(directory) / 'wayland-0').exists():
+                        if compositor.poll() is not None or time.monotonic() > deadline:
+                            log.seek(0)
+                            self.fail(log.read())
+                        time.sleep(0.05)
+                    globals_seen = {}
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as registry:
+                        registry.settimeout(1)
+                        registry.connect(str(Path(directory) / 'wayland-0'))
+                        registry.sendall(struct.pack('=III', 1, (12 << 16) | 1, 2))
+                        registry.sendall(struct.pack('=III', 1, 12 << 16, 3))
+
+                        def exact(count):
+                            data = b''
+                            while len(data) < count:
+                                chunk = registry.recv(count - len(data))
+                                if not chunk:
+                                    raise EOFError('Compositor closed registry connection')
+                                data += chunk
+                            return data
+
+                        while True:
+                            obj, word = struct.unpack('=II', exact(8))
+                            body = exact((word >> 16) - 8)
+                            if obj == 3:
+                                break
+                            if obj == 2 and word & 65535 == 0:
+                                interface, offset = CONTROL.read_string(body, 4)
+                                globals_seen[interface] = struct.unpack_from('=I', body, offset)[0]
+                    self.assertEqual(globals_seen.get('limen_toplevel_process_manager_v1'), 1)
+                    capture = 'ext_foreign_toplevel_image_capture_source_manager_v1'
+                    if os.environ.get('LIMEN_TEST_CAPTURE') == '1':
+                        self.assertEqual(globals_seen.get(capture), 1)
+                    print('Compositor registry:', {key: version for key, version in globals_seen.items()
+                                                  if 'toplevel' in key or 'capture' in key}, flush=True)
+                    for _ in range(2):
+                        children.append(subprocess.Popen(
+                            ['foot', '--app-id=limen.test', '--title=Same title', 'sleep', '30'],
+                            env=env, stdout=log, stderr=log))
+                    with patch.dict(os.environ, env):
+                        bridge = CONTROL.Bridge()
+                    deadline = time.monotonic() + 10
+                    while len(bridge.request({'action': 'list'})['windows']) < 2:
+                        if time.monotonic() > deadline:
+                            log.seek(0)
+                            self.fail(log.read())
+                        time.sleep(0.05)
+                    self.assertIsNotNone(bridge.process_manager)
+                    targets = [bridge.process_target(handle) for handle in bridge.windows]
+                    self.assertTrue(all(target is not None for target in targets), targets)
+                    self.assertEqual({target['pid'] for target in targets},
+                                     {child.pid for child in children[1:]})
+                    self.assertEqual({target['source'] for target in targets}, {'wayland-peer'})
+                    print('Real labwc duplicate-title native peer mapping:', targets, flush=True)
+                finally:
+                    if bridge is not None:
+                        bridge.sock.close()
+                    for child in reversed(children):
+                        if child.poll() is None:
+                            child.terminate()
+                        child.wait(timeout=5)
 
 
 if __name__ == '__main__':

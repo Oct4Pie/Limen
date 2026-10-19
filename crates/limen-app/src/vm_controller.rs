@@ -1426,6 +1426,34 @@ mod tests {
             .unwrap();
         assert!(controller.guest_windows().is_some());
     }
+
+    #[test]
+    fn force_quit_accepts_compositor_resolved_windows_and_refuses_unknown_processes() {
+        // The host receives capability/handle identity, never a PID. Native
+        // peers and duplicate-title X11 handles follow the same confirmation
+        // gate; a helper refusal must not be overridden by host inference.
+        for app_id in ["native.app", "duplicate.exe"] {
+            let mut controller = super::VmController::new();
+            controller.window_close = Some((
+                "session:1".into(),
+                std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(6))
+                    .unwrap(),
+            ));
+            for (can_terminate, expected) in [(true, Some("session:1")), (false, None)] {
+                let report = format!(
+                    "LIMEN_WINDOW_REPORT:{{\"windows\":[{{\"id\":\"session:1\",\"title\":\"Same title\",\"app_id\":\"{app_id}\",\"active\":true,\"can_terminate\":{can_terminate}}}],\"message\":\"\"}}"
+                );
+                controller
+                    .apply_log_lines(vec![crate::vm_output::VmLogLine {
+                        stream: crate::vm_output::VmLogStream::StandardError,
+                        line: report,
+                    }])
+                    .unwrap();
+                assert_eq!(controller.window_terminate_available(), expected);
+            }
+        }
+    }
     use super::*;
 
     #[test]

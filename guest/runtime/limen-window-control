@@ -3,7 +3,8 @@
 
 Keep one Wayland connection: IDs name handles for this bridge's lifetime, not
 titles or app IDs. The root control agent only relays JSON to this unprivileged
-socket. Force quit is deliberately unavailable without a unique X11 PID match.
+socket. Process metadata comes from the compositor when available. Old
+compositors retain the unique X11/XRes mapping; uncertain identities refuse.
 Wire layout follows wlr-protocols' MIT-licensed unstable/v1 specification.
 """
 import ctypes as C
@@ -52,14 +53,18 @@ def x11_pid(title, app_id):
     xid = matches[0]
     # Ask XRes for the connection's peer PID. _NET_WM_PID can be a different
     # process in pressure-vessel's PID namespace; never use that property.
-    pid = xres_pid(int(xid, 16))
-    if pid <= 1:
+    return process_identity(xres_pid(int(xid, 16)), xid=xid)
+
+
+def process_identity(pid, **source):
+    """Guest PID namespace only; never signal root, ourselves or another user."""
+    if pid <= 1 or pid == os.getpid():
         return None
     proc = Path(f'/proc/{pid}')
     if proc.stat().st_uid != os.getuid():
         return None
     start = proc.joinpath('stat').read_text().rsplit(')', 1)[1].split()[19]
-    return {'pid': pid, 'start': start, 'xid': xid}
+    return {'pid': pid, 'start': start, **source}
 
 
 def xres_pid(xid):
@@ -106,6 +111,16 @@ def resolve_pid(title, app_id):
         return None
 
 
+def resolve_xid(xid):
+    """Exact compositor XID, isolated from a stalled Xlib connection."""
+    try:
+        result = subprocess.run([sys.executable, __file__, '--resolve-xid', str(xid)],
+                                capture_output=True, text=True, timeout=1, check=True)
+        return json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 class Bridge:
     def __init__(self):
         self.epoch = uuid.uuid4().hex
@@ -118,6 +133,8 @@ class Bridge:
         self.window_serial = 0
         self.windows = {}
         self.closing = {}
+        self.process_manager = None
+        self.process_metadata = {}
         self.manager = self.seat = None
         self.send(1, 1, uint(2))  # wl_display.get_registry
         self.roundtrip()
@@ -158,13 +175,20 @@ class Bridge:
             name, = struct.unpack_from('=I', data)
             interface, offset = read_string(data, 4)
             version, = struct.unpack_from('=I', data, offset)
-            if interface in ('zwlr_foreign_toplevel_manager_v1', 'wl_seat'):
+            if interface in ('zwlr_foreign_toplevel_manager_v1', 'wl_seat',
+                             'limen_toplevel_process_manager_v1'):
                 handle = self.alloc(interface)
                 self.send(2, 0, uint(name) + string(interface) + uint(min(version, 3) if interface.startswith('zwlr') else 1) + uint(handle))
                 if interface == 'wl_seat':
                     self.seat = handle
-                else:
+                elif interface == 'zwlr_foreign_toplevel_manager_v1':
                     self.manager = handle
+                else:
+                    self.process_manager = handle
+        elif kind == 'limen_toplevel_process_manager_v1' and opcode == 0:
+            handle, pid, xid = struct.unpack('=III', data)
+            if handle in self.windows:
+                self.process_metadata[handle] = (pid, xid)
         elif kind == 'zwlr_foreign_toplevel_manager_v1' and opcode == 0:
             handle, = struct.unpack('=I', data)
             self.objects[handle] = 'toplevel'
@@ -181,6 +205,7 @@ class Bridge:
             elif opcode == 6:
                 self.windows.pop(obj)
                 self.closing.pop(obj, None)
+                self.process_metadata.pop(obj, None)
                 self.send(obj, 7)  # destroy closed handle
         return obj, kind
 
@@ -195,6 +220,23 @@ class Bridge:
         raise TimeoutError('Compositor did not answer within one second')
 
     def process_target(self, handle):
+        if self.process_manager is not None:
+            # Query on the same connection with the exact foreign object.
+            # A missing/zero answer must never fall back to a title match.
+            self.process_metadata.pop(handle, None)
+            self.send(self.process_manager, 0, uint(handle))
+            self.roundtrip()
+            pid, xid = self.process_metadata.get(handle, (0, 0))
+            if handle not in self.windows:
+                return None
+            try:
+                if pid > 1 and xid == 0:
+                    return process_identity(pid, source='wayland-peer')
+                if xid and pid == 0:
+                    return resolve_xid(xid)
+            except (OSError, ValueError):
+                pass
+            return None
         window = self.windows[handle]
         # Titles/classes are only a bridge to XRes; ambiguous foreign handles
         # must never turn one selected window into a different process's kill.
@@ -227,6 +269,8 @@ class Bridge:
             elif action == 'close':
                 window = self.windows[handle]
                 target = self.process_target(handle)
+                if handle not in self.windows:
+                    return {'windows': list(self.windows.values())[:128], 'message': 'Guest window closed.'}
                 self.closing.setdefault(handle, (time.monotonic(), target))
                 self.send(handle, 5)  # compositor close; WM_DELETE_WINDOW for X11
             elif action == 'terminate':
@@ -278,5 +322,8 @@ def main():
 if __name__ == '__main__':
     if len(sys.argv) == 4 and sys.argv[1] == '--resolve-pid':
         print(json.dumps(x11_pid(sys.argv[2], sys.argv[3])))
+    elif len(sys.argv) == 3 and sys.argv[1] == '--resolve-xid':
+        xid = int(sys.argv[2])
+        print(json.dumps(process_identity(xres_pid(xid), xid=xid)))
     else:
         main()
