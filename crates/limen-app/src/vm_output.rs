@@ -310,9 +310,10 @@ fn pump_log_stream(
 }
 
 fn log_line_byte_limit(pending: &[u8]) -> usize {
-    const CAPABILITIES_PREFIX: &[u8] = b"LIMEN_CAPABILITIES_REPORT:";
-    if pending.starts_with(CAPABILITIES_PREFIX)
-        || (pending.len() < CAPABILITIES_PREFIX.len() && CAPABILITIES_PREFIX.starts_with(pending))
+    const REPORT_PREFIXES: [&[u8]; 2] = [b"LIMEN_CAPABILITIES_REPORT:", b"LIMEN_WINDOW_REPORT:"];
+    if REPORT_PREFIXES
+        .iter()
+        .any(|prefix| pending.starts_with(prefix) || prefix.starts_with(pending))
     {
         MAX_CAPABILITY_REPORT_BYTES
     } else {
@@ -347,6 +348,7 @@ fn is_control_log_line(line: &str) -> bool {
         || line.starts_with("LIMEN_CONSOLE_")
         || line.starts_with("LIMEN_STEAM_LIBRARY_REPORT:")
         || line.starts_with("LIMEN_CAPABILITIES_REPORT:")
+        || line.starts_with("LIMEN_WINDOW_REPORT:")
         || line.starts_with("direct guest backend unavailable:")
         || line.starts_with(limen_core::GRAPHICS_FAILURE_PREFIX)
         || line.starts_with(limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX)
@@ -476,6 +478,23 @@ mod tests {
             line.line.starts_with("LIMEN_CAPABILITIES_REPORT:")
                 && line.line.len() > MAX_LOG_LINE_BYTES
         }));
+    }
+
+    #[test]
+    fn window_report_survives_large_titles_and_diagnostic_queue_noise() {
+        let payload = "x".repeat(MAX_LOG_LINE_BYTES + 1);
+        let source = format!(
+            "{}LIMEN_WINDOW_REPORT:{payload}\n",
+            "renderer noise\n".repeat(2000)
+        );
+        let mut ingress = VmOutputIngress::new(Cursor::new(Vec::<u8>::new()), Cursor::new(source));
+        let lines = ingress.drain_after_process_exit();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.line.starts_with("LIMEN_WINDOW_REPORT:")
+                    && line.line.len() > MAX_LOG_LINE_BYTES)
+        );
     }
 
     #[test]

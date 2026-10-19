@@ -12,6 +12,34 @@ use thiserror::Error;
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 
+/// Session-scoped compositor handles, never caller-supplied process IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestWindow {
+    pub id: String,
+    pub title: String,
+    pub app_id: String,
+    pub active: bool,
+    pub can_terminate: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum WindowRequest {
+    List,
+    Activate { id: String },
+    Close { id: String },
+    Terminate { id: String },
+    ShowDesktop,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowReport {
+    pub windows: Vec<GuestWindow>,
+    pub message: String,
+    #[serde(default)]
+    pub error: bool,
+}
+
 const MAGIC: [u8; 4] = *b"ASTR";
 const HEADER_BYTES: usize = 12;
 const MAX_FRAME_BYTES: usize = HEADER_BYTES + MAX_PAYLOAD_BYTES;
@@ -33,6 +61,9 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "kebab-case")]
 pub enum RequestCommand {
+    WindowControl {
+        request: WindowRequest,
+    },
     Hello {
         host_version: String,
         minimum_protocol: u16,
@@ -58,6 +89,7 @@ pub enum RequestCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentFeature {
+    WindowControl,
     SteamLibrary,
     ClipboardText,
     DisplayReport,
@@ -80,6 +112,9 @@ pub enum ResponseBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "kebab-case")]
 pub enum ResponsePayload {
+    WindowControl {
+        report: WindowReport,
+    },
     Hello {
         agent_version: String,
         protocol_version: u16,

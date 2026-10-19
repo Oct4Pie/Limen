@@ -16,6 +16,35 @@ use std::{
 
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024;
 
+#[cfg(target_os = "linux")]
+fn window_control(
+    request: &limen_protocol::WindowRequest,
+) -> Result<limen_protocol::WindowReport, String> {
+    use std::os::unix::net::UnixStream;
+    let run = || -> Result<limen_protocol::WindowReport> {
+        let mut stream = UnixStream::connect("/run/user/1000/limen-windows.sock")?;
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(std::time::Duration::from_secs(1)))?;
+        let mut bytes = serde_json::to_vec(request)?;
+        anyhow::ensure!(bytes.len() <= 4096, "window request too large");
+        bytes.push(b'\n');
+        stream.write_all(&bytes)?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        let mut bytes = Vec::new();
+        stream.take(512 * 1024 + 1).read_to_end(&mut bytes)?;
+        anyhow::ensure!(bytes.len() <= 512 * 1024, "window report too large");
+        Ok(serde_json::from_slice(&bytes)?)
+    };
+    run().map_err(|error| format!("Guest window control unavailable: {error:#}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn window_control(
+    _: &limen_protocol::WindowRequest,
+) -> Result<limen_protocol::WindowReport, String> {
+    Err("Window control requires the Linux desktop".into())
+}
+
 fn read_display_report(path: &Path, pacing: &Path) -> Option<Box<limen_core::GuestDisplayReport>> {
     let file = std::fs::File::open(path).ok()?;
     if file.metadata().ok()?.modified().ok()?.elapsed().ok()? > std::time::Duration::from_secs(2) {
@@ -387,6 +416,7 @@ impl AgentSession {
                         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
                         protocol_version: PROTOCOL_VERSION,
                         features: vec![
+                            AgentFeature::WindowControl,
                             AgentFeature::SteamLibrary,
                             AgentFeature::ClipboardText,
                             AgentFeature::DisplayReport,
@@ -394,6 +424,15 @@ impl AgentSession {
                     })
                 }
             }
+            RequestCommand::WindowControl { .. } if !self.handshake_complete => error(
+                "handshake-required",
+                "send hello before managing windows".into(),
+                false,
+            ),
+            RequestCommand::WindowControl { request } => match window_control(request) {
+                Ok(report) => success(ResponsePayload::WindowControl { report }),
+                Err(message) => error("window-control-unavailable", message, true),
+            },
             RequestCommand::GetCapabilities if !self.handshake_complete => error(
                 "handshake-required",
                 "send hello before requesting guest capabilities".to_owned(),

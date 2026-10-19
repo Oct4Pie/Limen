@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     ffi::{c_char, c_void},
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     ptr,
     sync::{
         Arc, Mutex,
@@ -830,6 +830,10 @@ struct DirectControl {
     supports_steam_library: bool,
     supports_clipboard: bool,
     supports_display_report: bool,
+    window_commands: Option<Receiver<limen_protocol::WindowRequest>>,
+    supports_window_control: bool,
+    window_pending: bool,
+    window_last_poll: Instant,
     display_report_pending: bool,
     display_report_last_poll: Instant,
     display_report: Option<limen_core::GuestDisplayReport>,
@@ -851,6 +855,56 @@ enum ClipboardPending {
     Set { id: u64, text: String },
 }
 
+fn window_response_report(body: &ResponseBody) -> limen_protocol::WindowReport {
+    match body {
+        ResponseBody::Success {
+            payload: ResponsePayload::WindowControl { report },
+        } => report.clone(),
+        ResponseBody::Error { error } => limen_protocol::WindowReport {
+            message: error.message.clone(),
+            error: true,
+            ..Default::default()
+        },
+        ResponseBody::Success { .. } => limen_protocol::WindowReport {
+            message: "Unexpected guest window response".into(),
+            error: true,
+            ..Default::default()
+        },
+    }
+}
+
+// App-private stdin carries only window commands. Forward over the negotiated
+// virtio-console agent channel; never turn these requests into input events.
+fn window_command_ingress() -> Option<Receiver<limen_protocol::WindowRequest>> {
+    std::env::var_os("LIMEN_HOST_WINDOW_CONTROL")?;
+    let (tx, rx) = mpsc::sync_channel(8);
+    thread::spawn(move || {
+        let input = io::stdin();
+        let mut input = input.lock();
+        loop {
+            let mut line = Vec::new();
+            // Bound even malformed callers before allocating a whole line.
+            for byte in input.by_ref().bytes().take(4097) {
+                let Ok(byte) = byte else { return };
+                if byte == b'\n' {
+                    break;
+                }
+                line.push(byte);
+            }
+            if line.is_empty() || line.len() > 4096 {
+                return;
+            }
+            let Ok(request) = serde_json::from_slice(&line) else {
+                return;
+            };
+            if tx.send(request).is_err() {
+                return;
+            }
+        }
+    });
+    Some(rx)
+}
+
 impl DirectControl {
     fn new(mode: ControlMode, clipboard_mode: ClipboardSharing) -> Option<Self> {
         (mode != ControlMode::Disabled).then_some(Self {
@@ -861,6 +915,10 @@ impl DirectControl {
             supports_steam_library: false,
             supports_clipboard: false,
             supports_display_report: false,
+            window_commands: window_command_ingress(),
+            supports_window_control: false,
+            window_pending: false,
+            window_last_poll: Instant::now(),
             display_report_pending: false,
             display_report_last_poll: Instant::now(),
             display_report: None,
@@ -934,6 +992,30 @@ impl DirectControl {
         }
         self.poll_clipboard(console, memory)?;
         if self.stage == ControlStage::Complete
+            && self.supports_window_control
+            && self.window_commands.is_some()
+            && !self.window_pending
+        {
+            let command = self
+                .window_commands
+                .as_ref()
+                .and_then(|rx| rx.try_recv().ok());
+            if command.is_some() || self.window_last_poll.elapsed() >= Duration::from_secs(1) {
+                queue_message(
+                    console,
+                    memory,
+                    &Message::Request(Request {
+                        id: u64::MAX - 1,
+                        command: RequestCommand::WindowControl {
+                            request: command.unwrap_or(limen_protocol::WindowRequest::List),
+                        },
+                    }),
+                )?;
+                self.window_pending = true;
+                self.window_last_poll = Instant::now();
+            }
+        }
+        if self.stage == ControlStage::Complete
             && self.supports_display_report
             && !self.display_report_pending
             && self.display_report_last_poll.elapsed() >= Duration::from_millis(500)
@@ -958,6 +1040,12 @@ impl DirectControl {
         memory: &mut impl GuestAddressSpace,
         response: &Response,
     ) -> Result<()> {
+        if self.window_pending && response.id == u64::MAX - 1 {
+            self.window_pending = false;
+            let report = window_response_report(&response.body);
+            eprintln!("LIMEN_WINDOW_REPORT:{}", serde_json::to_string(&report)?);
+            return Ok(());
+        }
         if self.display_report_pending && response.id == u64::MAX {
             self.display_report_pending = false;
             if let ResponseBody::Success {
@@ -1051,6 +1139,7 @@ impl DirectControl {
         features: &[AgentFeature],
     ) -> Result<()> {
         self.supports_display_report = features.contains(&AgentFeature::DisplayReport);
+        self.supports_window_control = features.contains(&AgentFeature::WindowControl);
         if !self.supports_display_report {
             eprintln!(
                 "LIMEN_DISPLAY_REPORT_UNAVAILABLE:guest agent has no display telemetry; refresh and app fps cannot be confirmed"

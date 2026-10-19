@@ -1,0 +1,282 @@
+#!/usr/bin/python3
+"""Desktop-owned wlr-foreign-toplevel-management-v1 bridge.
+
+Keep one Wayland connection: IDs name handles for this bridge's lifetime, not
+titles or app IDs. The root control agent only relays JSON to this unprivileged
+socket. Force quit is deliberately unavailable without a unique X11 PID match.
+Wire layout follows wlr-protocols' MIT-licensed unstable/v1 specification.
+"""
+import ctypes as C
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+import uuid
+
+
+def uint(value):
+    return struct.pack('=I', value)
+
+
+def string(value):
+    data = value.encode() + b'\0'
+    return uint(len(data)) + data + b'\0' * (-len(data) % 4)
+
+
+def read_string(data, offset=0):
+    size, = struct.unpack_from('=I', data, offset)
+    if size < 1 or offset + 4 + size > len(data):
+        raise ValueError('Invalid Wayland string')
+    return data[offset + 4:offset + 3 + size].decode(errors='replace'), offset + 4 + (size + 3) // 4 * 4
+
+
+def x11_pid(title, app_id):
+    """Only an exact, unique title/class match can offer termination."""
+    listing = subprocess.run(['wmctrl', '-lp', '-x'], capture_output=True,
+                             text=True, timeout=0.5, check=True).stdout
+    matches = []
+    for line in listing.splitlines():
+        fields = line.split(None, 5)
+        if len(fields) != 6:
+            continue
+        xid, _, pid, klass, _, name = fields
+        if name == title and app_id and (klass.endswith('.' + app_id) or klass.startswith(app_id + '.')):
+            matches.append(xid)
+    if len(matches) != 1:
+        return None
+    xid = matches[0]
+    # Ask XRes for the connection's peer PID. _NET_WM_PID can be a different
+    # process in pressure-vessel's PID namespace; never use that property.
+    pid = xres_pid(int(xid, 16))
+    if pid <= 1:
+        return None
+    proc = Path(f'/proc/{pid}')
+    if proc.stat().st_uid != os.getuid():
+        return None
+    start = proc.joinpath('stat').read_text().rsplit(')', 1)[1].split()[19]
+    return {'pid': pid, 'start': start, 'xid': xid}
+
+
+def xres_pid(xid):
+    class Spec(C.Structure):
+        _fields_ = [('client', C.c_ulong), ('mask', C.c_uint)]
+
+    class Value(C.Structure):
+        _fields_ = [('spec', Spec), ('length', C.c_long), ('value', C.c_void_p)]
+
+    x11 = C.CDLL('libX11.so.6')
+    xres = C.CDLL('libXRes.so.1')
+    x11.XOpenDisplay.argtypes = [C.c_char_p]
+    x11.XOpenDisplay.restype = C.c_void_p
+    x11.XCloseDisplay.argtypes = [C.c_void_p]
+    xres.XResQueryClientIds.argtypes = [C.c_void_p, C.c_long, C.POINTER(Spec), C.POINTER(C.c_long), C.POINTER(C.POINTER(Value))]
+    xres.XResGetClientPid.argtypes = [C.POINTER(Value)]
+    xres.XResGetClientPid.restype = C.c_int
+    xres.XResClientIdsDestroy.argtypes = [C.c_long, C.POINTER(Value)]
+    display = x11.XOpenDisplay(None)
+    if not display:
+        return -1
+    count = C.c_long()
+    values = C.POINTER(Value)()
+    try:
+        if xres.XResQueryClientIds(display, 1, C.byref(Spec(xid, 2)), C.byref(count), C.byref(values)) != 0:
+            return -1
+        try:
+            pids = {xres.XResGetClientPid(C.byref(values[i])) for i in range(count.value)}
+            return pids.pop() if len(pids) == 1 else -1
+        finally:
+            xres.XResClientIdsDestroy(count, values)
+    finally:
+        x11.XCloseDisplay(display)
+
+
+def resolve_pid(title, app_id):
+    # Xlib is synchronous. Isolate it so a hung XWayland never holds the
+    # compositor bridge or the agent's shutdown channel hostage.
+    try:
+        result = subprocess.run([sys.executable, __file__, '--resolve-pid', title, app_id],
+                                capture_output=True, text=True, timeout=1, check=True)
+        return json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+class Bridge:
+    def __init__(self):
+        self.epoch = uuid.uuid4().hex
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(0.8)
+        runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+        self.sock.connect(str(runtime / os.environ['WAYLAND_DISPLAY']))
+        self.objects = {1: 'display', 2: 'registry'}
+        self.next_id = 3
+        self.window_serial = 0
+        self.windows = {}
+        self.closing = {}
+        self.manager = self.seat = None
+        self.send(1, 1, uint(2))  # wl_display.get_registry
+        self.roundtrip()
+        self.roundtrip()
+        if self.manager is None or self.seat is None:
+            raise OSError('Compositor does not provide toplevel management and seat')
+
+    def alloc(self, kind):
+        value = self.next_id
+        self.next_id += 1
+        self.objects[value] = kind
+        return value
+
+    def send(self, obj, opcode, body=b''):
+        self.sock.sendall(uint(obj) + uint(((len(body) + 8) << 16) | opcode) + body)
+
+    def exact(self, count):
+        data = b''
+        while len(data) < count:
+            chunk = self.sock.recv(count - len(data))
+            if not chunk:
+                raise OSError('Compositor disconnected')
+            data += chunk
+        return data
+
+    def event(self):
+        obj, word = struct.unpack('=II', self.exact(8))
+        size, opcode = word >> 16, word & 65535
+        if size < 8 or size > 65536:
+            raise ValueError('Invalid Wayland event')
+        data = self.exact(size - 8)
+        kind = self.objects.get(obj)
+        if kind == 'display' and opcode == 0:
+            raise OSError('Compositor reported a protocol error')
+        if kind == 'display' and opcode == 1:
+            self.objects.pop(struct.unpack('=I', data)[0], None)
+        elif kind == 'registry' and opcode == 0:
+            name, = struct.unpack_from('=I', data)
+            interface, offset = read_string(data, 4)
+            version, = struct.unpack_from('=I', data, offset)
+            if interface in ('zwlr_foreign_toplevel_manager_v1', 'wl_seat'):
+                handle = self.alloc(interface)
+                self.send(2, 0, uint(name) + string(interface) + uint(min(version, 3) if interface.startswith('zwlr') else 1) + uint(handle))
+                if interface == 'wl_seat':
+                    self.seat = handle
+                else:
+                    self.manager = handle
+        elif kind == 'zwlr_foreign_toplevel_manager_v1' and opcode == 0:
+            handle, = struct.unpack('=I', data)
+            self.objects[handle] = 'toplevel'
+            self.window_serial += 1
+            self.windows[handle] = {'id': f'{self.epoch}:{self.window_serial}', 'title': '', 'app_id': '', 'active': False, 'can_terminate': False}
+        elif kind == 'toplevel' and obj in self.windows:
+            window = self.windows[obj]
+            if opcode in (0, 1):
+                window['title' if opcode == 0 else 'app_id'] = read_string(data)[0][:256]
+            elif opcode == 4:
+                length, = struct.unpack_from('=I', data)
+                states = struct.unpack(f'={length // 4}I', data[4:4 + length])
+                window['active'] = 2 in states
+            elif opcode == 6:
+                self.windows.pop(obj)
+                self.closing.pop(obj, None)
+                self.send(obj, 7)  # destroy closed handle
+        return obj, kind
+
+    def roundtrip(self):
+        callback = self.alloc('callback')
+        self.send(1, 0, uint(callback))
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            obj, kind = self.event()
+            if obj == callback and kind == 'callback':
+                return
+        raise TimeoutError('Compositor did not answer within one second')
+
+    def process_target(self, handle):
+        window = self.windows[handle]
+        # Titles/classes are only a bridge to XRes; ambiguous foreign handles
+        # must never turn one selected window into a different process's kill.
+        matches = [w for w in self.windows.values()
+                   if (w['title'], w['app_id']) == (window['title'], window['app_id'])]
+        if len(matches) != 1:
+            return None
+        return resolve_pid(window['title'], window['app_id'])
+
+    def request(self, request):
+        self.roundtrip()
+        action = request['action']
+        if action == 'list':
+            result = []
+            for handle, window in list(self.windows.items())[:128]:
+                item = dict(window)
+                item['can_terminate'] = handle in self.closing and self.closing[handle][1] is not None
+                result.append(item)
+            return {'windows': result, 'message': ''}
+        if action == 'show-desktop':
+            for handle in self.windows:
+                self.send(handle, 2)  # set_minimized
+        else:
+            handle = next((h for h, w in self.windows.items() if w['id'] == request.get('id')), None)
+            if handle is None:
+                raise ValueError('That window has closed; refresh the window list')
+            if action == 'activate':
+                self.send(handle, 3)  # unset_minimized
+                self.send(handle, 4, uint(self.seat))
+            elif action == 'close':
+                window = self.windows[handle]
+                target = self.process_target(handle)
+                self.closing.setdefault(handle, (time.monotonic(), target))
+                self.send(handle, 5)  # compositor close; WM_DELETE_WINDOW for X11
+            elif action == 'terminate':
+                started, target = self.closing.get(handle, (0, None))
+                if target is None or time.monotonic() - started < 5:
+                    raise ValueError('Request Close first and wait five seconds; this window may not expose a safe process ID')
+                window = self.windows[handle]
+                if self.process_target(handle) != target:
+                    raise ValueError('Window process changed; refusing to signal it')
+                # pidfd pins the process across the identity check and signal.
+                try:
+                    fd = os.pidfd_open(target['pid'])
+                    try:
+                        if Path(f"/proc/{target['pid']}/stat").read_text().rsplit(')', 1)[1].split()[19] != target['start']:
+                            raise ValueError('Process ID was reused')
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    finally:
+                        os.close(fd)
+                except OSError as error:
+                    raise ValueError(f'Could not terminate the process: {error}') from error
+            else:
+                raise ValueError('Unknown window action')
+        self.roundtrip()
+        return {'windows': list(self.windows.values())[:128], 'message': 'Request sent'}
+
+
+def main():
+    os.umask(0o077)
+    endpoint = Path(os.environ['XDG_RUNTIME_DIR']) / 'limen-windows.sock'
+    endpoint.unlink(missing_ok=True)
+    bridge = Bridge()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(endpoint))
+        server.listen(4)
+        # A compositor failure exits the helper. Never reconnect and reuse IDs.
+        while True:
+            with server.accept()[0] as client:
+                client.settimeout(1)
+                try:
+                    data = client.makefile('rb').readline(4097)
+                    if len(data) > 4096:
+                        raise ValueError('Window request is too large')
+                    response = bridge.request(json.loads(data))
+                except (ValueError, KeyError, ProcessLookupError, PermissionError, subprocess.SubprocessError) as error:
+                    response = {'windows': [], 'message': str(error), 'error': True}
+                client.sendall(json.dumps(response, ensure_ascii=False).encode() + b'\n')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 4 and sys.argv[1] == '--resolve-pid':
+        print(json.dumps(x11_pid(sys.argv[2], sys.argv[3])))
+    else:
+        main()

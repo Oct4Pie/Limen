@@ -209,7 +209,7 @@ define_class!(
         fn key_down(&self, event: &NSEvent) {
             if command_escape(event.keyCode(), event.modifierFlags()) {
                 trace_capture_release("command-escape-key-down");
-                self.release_pointer();
+                self.release_guest_focus();
                 return;
             }
             let Some(code) = mac_key_to_linux(event.keyCode()) else { return; };
@@ -249,7 +249,7 @@ define_class!(
             // A system key equivalent can consume keyDown but leave keyUp.
             if command_escape(event.keyCode(), event.modifierFlags()) {
                 trace_capture_release("command-escape-key-up");
-                self.release_pointer();
+                self.release_guest_focus();
                 return;
             }
             if !self.ivars().command_shortcuts.borrow_mut().key_up(event.keyCode()) {
@@ -370,7 +370,7 @@ impl PresentationView {
             // Use the same ordered cleanup as Control–Option, never merely
             // change the capture flag and leave keys/buttons held in evdev.
             trace_capture_release("command-escape-session-state");
-            self.release_pointer();
+            self.release_guest_focus();
         }
     }
     fn focus(&self) {
@@ -398,6 +398,14 @@ impl PresentationView {
             eprintln!("Home pointer capture changed: captured=true");
         }
         self.send_focus(true, true);
+    }
+    fn release_guest_focus(&self) {
+        self.release_pointer();
+        self.ivars().focused.set(false);
+        self.send_focus(false, false);
+        if let Some(window) = self.window() {
+            let _ = window.makeFirstResponder(None);
+        }
     }
     fn release_pointer(&self) {
         // Release in the old mode before routing subsequent input to another
@@ -1132,10 +1140,15 @@ impl HomePresentationHost {
 
     pub(crate) fn toggle_pointer_capture(&self) {
         if self.view.ivars().pointer_captured.get() {
-            self.view.release_pointer();
+            self.view.release_guest_focus();
         } else {
             self.view.capture_pointer();
         }
+        self.update_cursor_geometry();
+    }
+
+    pub(crate) fn release_guest_input(&self) {
+        self.view.release_guest_focus();
         self.update_cursor_geometry();
     }
 

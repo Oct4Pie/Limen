@@ -52,6 +52,10 @@ pub struct VmController {
     capabilities: Option<RuntimeCapabilities>,
     steam_library: Option<SteamLibraryReport>,
     display_report: Option<limen_core::GuestDisplayReport>,
+    windows: Option<limen_protocol::WindowReport>,
+    window_report_at: Option<Instant>,
+    window_close: Option<(String, Instant)>,
+    window_notice: Option<String>,
     revision: u64,
     session_logs_root: Option<PathBuf>,
     session_log: Option<crate::session_log::SessionLog>,
@@ -68,6 +72,60 @@ pub struct VmController {
 }
 
 impl VmController {
+    #[must_use]
+    pub fn guest_windows(&self) -> Option<&limen_protocol::WindowReport> {
+        self.window_report_at
+            .filter(|at| at.elapsed() < Duration::from_secs(5))?;
+        self.windows.as_ref().filter(|report| !report.error)
+    }
+
+    #[must_use]
+    pub fn window_notice(&self) -> Option<&str> {
+        self.window_notice.as_deref()
+    }
+
+    #[must_use]
+    pub fn window_terminate_available(&self) -> Option<&str> {
+        let (id, started) = self.window_close.as_ref()?;
+        (started.elapsed() >= Duration::from_secs(5)
+            && self
+                .guest_windows()?
+                .windows
+                .iter()
+                .any(|w| w.id == *id && w.can_terminate))
+        .then_some(id.as_str())
+    }
+
+    /// Send a compositor request over the owned VMM's control pipe.
+    ///
+    /// # Errors
+    /// Returns an error if the guest has no fresh window report or transport.
+    pub fn request_window(&mut self, request: &limen_protocol::WindowRequest) -> Result<()> {
+        anyhow::ensure!(
+            self.guest_windows().is_some(),
+            "Guest window control unavailable"
+        );
+        if let limen_protocol::WindowRequest::Terminate { id } = request {
+            anyhow::ensure!(
+                self.window_terminate_available() == Some(id.as_str()),
+                "Close must time out before termination is offered"
+            );
+        }
+        self.process
+            .as_mut()
+            .context("VM is not running")?
+            .window_request(request)?;
+        if let limen_protocol::WindowRequest::Close { id } = request
+            && self
+                .window_close
+                .as_ref()
+                .is_none_or(|(pending, _)| pending != id)
+        {
+            self.window_close = Some((id.clone(), Instant::now()));
+            self.window_notice = Some("Asked the app to close. Waiting up to five seconds…".into());
+        }
+        Ok(())
+    }
     #[must_use]
     pub fn developer_access_error(&self) -> Option<&str> {
         self.developer_access_error.as_deref()
@@ -674,7 +732,11 @@ impl VmController {
                 log.summary(&format!("{}\nStarting VMM", self.session_selection))?;
             }
         }
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(Stdio::piped())
+            .env("LIMEN_HOST_WINDOW_CONTROL", "1");
         if let Some(session) = disk_session.as_mut()
             && let Err(error) = session.activate_mutable()
         {
@@ -777,6 +839,10 @@ impl VmController {
         self.last_shader_notice = None;
         self.disk_space = None;
         self.developer_access_error = None;
+        self.windows = None;
+        self.window_report_at = None;
+        self.window_close = None;
+        self.window_notice = None;
         let output_error = process
             .start_output_capture(self.session_log.clone())
             .and_then(|()| {
@@ -806,6 +872,21 @@ impl VmController {
     /// Returns an error if process observation itself fails.
     pub fn poll(&mut self) -> Result<VmProcessObservation> {
         self.drain_logs()?;
+        if let Some((id, started)) = &self.window_close {
+            if self
+                .guest_windows()
+                .is_some_and(|r| !r.windows.iter().any(|w| w.id == *id))
+            {
+                self.window_close = None;
+                self.window_notice = Some("Guest window closed.".into());
+            } else if started.elapsed() >= Duration::from_secs(5) {
+                self.window_notice = Some(if self.window_terminate_available().is_some() {
+                    "The app hasn't closed. Open Close Window again to terminate its process. Unsaved progress may be lost."
+                } else {
+                    "The app hasn't closed. Use Windows to switch away. Its process cannot be safely identified for termination."
+                }.into());
+            }
+        }
         self.update_shader_notice_at(Instant::now());
         self.update_stop_timeout_at(Instant::now());
         let Some(process) = self.process.as_mut() else {
@@ -1133,6 +1214,17 @@ impl VmController {
                 })?;
                 visible_change = true;
             }
+            if line.stream == VmLogStream::StandardError
+                && let Some(source) = line.line.strip_prefix("LIMEN_WINDOW_REPORT:")
+                && let Ok(report) = serde_json::from_str::<limen_protocol::WindowReport>(source)
+            {
+                if report.error {
+                    self.window_notice = Some(report.message.clone());
+                }
+                self.windows = Some(report);
+                self.window_report_at = Some(Instant::now());
+                visible_change = true;
+            }
             if let Some(source) = line.line.strip_prefix("LIMEN_DISPLAY_REPORT:")
                 && let Ok(report) =
                     serde_json::from_str::<Option<limen_core::GuestDisplayReport>>(source)
@@ -1286,6 +1378,54 @@ impl VmController {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn termination_requires_fresh_report_same_handle_and_elapsed_close() {
+        use limen_protocol::{GuestWindow, WindowReport};
+        let mut controller = super::VmController::new();
+        controller.windows = Some(WindowReport {
+            windows: vec![GuestWindow {
+                id: "session:1".into(),
+                title: "Game".into(),
+                app_id: "game.exe".into(),
+                active: true,
+                can_terminate: true,
+            }],
+            ..Default::default()
+        });
+        controller.window_report_at = Some(std::time::Instant::now());
+        assert!(controller.window_terminate_available().is_none());
+        controller.window_close = Some(("session:1".into(), std::time::Instant::now()));
+        assert!(controller.window_terminate_available().is_none());
+        controller.window_close.as_mut().unwrap().1 -= std::time::Duration::from_secs(6);
+        assert_eq!(controller.window_terminate_available(), Some("session:1"));
+        controller.window_close.as_mut().unwrap().0 = "previous-session:1".into();
+        assert!(controller.window_terminate_available().is_none());
+        controller.window_close.as_mut().unwrap().0 = "session:1".into();
+        controller.window_report_at =
+            std::time::Instant::now().checked_sub(std::time::Duration::from_secs(6));
+        assert!(controller.guest_windows().is_none());
+        assert!(controller.window_terminate_available().is_none());
+    }
+
+    #[test]
+    fn guest_stdout_cannot_spoof_window_control_reports() {
+        let mut controller = super::VmController::new();
+        let line = "LIMEN_WINDOW_REPORT:{\"windows\":[],\"message\":\"\"}";
+        controller
+            .apply_log_lines(vec![crate::vm_output::VmLogLine {
+                stream: crate::vm_output::VmLogStream::StandardOutput,
+                line: line.into(),
+            }])
+            .unwrap();
+        assert!(controller.guest_windows().is_none());
+        controller
+            .apply_log_lines(vec![crate::vm_output::VmLogLine {
+                stream: crate::vm_output::VmLogStream::StandardError,
+                line: line.into(),
+            }])
+            .unwrap();
+        assert!(controller.guest_windows().is_some());
+    }
     use super::*;
 
     #[test]

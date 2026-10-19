@@ -496,7 +496,7 @@ define_class!(
             let item = match item_identifier.to_string().as_str() {
                 HOME_TOOLBAR_INPUT => Some(self.make_home_toolbar_item(
                     item_identifier, "Mouse Capture", "computermouse",
-                    "Click inside Limen to capture the mouse. Control-Option releases it.", sel!(togglePointerCapture:),
+                    "Cmd+Esc releases guest input. Mouse Capture also releases it without a guest response.", sel!(togglePointerCapture:),
                 )),
                 HOME_TOOLBAR_START => Some(self.make_home_toolbar_item(
                     item_identifier,
@@ -523,21 +523,21 @@ define_class!(
                     item_identifier,
                     "Home",
                     "house",
-                    "Show the Linux desktop (Super-D)",
+                    "Minimize guest windows through the compositor; older runtimes use Super-D",
                     sel!(guestShowDesktop:),
                 )),
                 HOME_TOOLBAR_WINDOWS => Some(self.make_home_toolbar_item(
                     item_identifier,
                     "Windows",
                     "rectangle.stack",
-                    "List open Linux windows (Super-W)",
+                    "Choose a guest window, even when the focused app ignores input",
                     sel!(guestWindowList:),
                 )),
                 HOME_TOOLBAR_CLOSE_WINDOW => Some(self.make_home_toolbar_item(
                     item_identifier,
                     "Close Window",
                     "xmark.rectangle",
-                    "Close the focused Linux window (Alt-F4)",
+                    "Ask the focused guest window to close; offer process termination after five seconds",
                     sel!(guestCloseWindow:),
                 )),
                 HOME_TOOLBAR_POWER => Some(self.make_home_toolbar_item(
@@ -621,17 +621,47 @@ define_class!(
 
         #[unsafe(method(guestShowDesktop:))]
         fn guest_show_desktop(&self, _sender: &AnyObject) {
-            self.send_guest_chord(&[KEY_LEFTMETA, KEY_D]);
+            if self.ivars().controller.borrow().guest_windows().is_some() {
+                self.send_window_request(&limen_protocol::WindowRequest::ShowDesktop);
+            } else {
+                self.send_guest_chord(&[KEY_LEFTMETA, KEY_D]);
+                self.refresh("Guest window control unavailable; sent Super-D as a fallback. Cmd+Esc releases guest input.");
+            }
         }
 
         #[unsafe(method(guestWindowList:))]
         fn guest_window_list(&self, _sender: &AnyObject) {
-            self.send_guest_chord(&[KEY_LEFTMETA, KEY_W]);
+            self.show_guest_window_picker();
         }
 
         #[unsafe(method(guestCloseWindow:))]
         fn guest_close_window(&self, _sender: &AnyObject) {
-            self.send_guest_chord(&[KEY_LEFTALT, KEY_F4]);
+            let terminate = self.ivars().controller.borrow().window_terminate_available().map(str::to_owned);
+            if let Some(id) = terminate {
+                let title = self.ivars().controller.borrow().guest_windows()
+                    .and_then(|r| r.windows.iter().find(|w| w.id == id))
+                    .map_or_else(|| "Guest app".to_owned(), |w| w.title.clone());
+                let alert = objc2_app_kit::NSAlert::new(self.mtm());
+                alert.setMessageText(&NSString::from_str(&format!("{title} hasn't closed")));
+                alert.setInformativeText(&NSString::from_str("Terminate its process? Unsaved progress may be lost. Other windows belonging to this process will close too."));
+                alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+                alert.addButtonWithTitle(&NSString::from_str("Terminate Process"));
+                if alert.runModal() == 1001 {
+                    self.send_window_request(&limen_protocol::WindowRequest::Terminate { id });
+                }
+                return;
+            }
+            let report = self.ivars().controller.borrow().guest_windows().cloned();
+            if let Some(report) = report {
+                if let Some(window) = report.windows.iter().find(|w| w.active) {
+                    self.send_window_request(&limen_protocol::WindowRequest::Close { id: window.id.clone() });
+                } else {
+                    self.refresh("No focused guest window. Use Windows to choose one.");
+                }
+            } else {
+                self.send_guest_chord(&[KEY_LEFTALT, KEY_F4]);
+                self.refresh("Guest window control unavailable; sent Alt-F4 as a fallback. If the app stays open, use Windows or shut down Limen.");
+            }
         }
 
         #[unsafe(method(togglePerformanceOverlay:))]
@@ -645,6 +675,14 @@ define_class!(
         #[unsafe(method(togglePointerCapture:))]
         fn toggle_pointer_capture(&self, _sender: &AnyObject) {
             if let Some(home)=self.ivars().home_views.get() { home.presentation.toggle_pointer_capture(); }
+        }
+
+        #[unsafe(method(releaseGuestInput:))]
+        fn release_guest_input(&self, _sender: &AnyObject) {
+            if let Some(home) = self.ivars().home_views.get() {
+                home.presentation.release_guest_input();
+            }
+            self.refresh("Guest input released. Use Windows to switch apps; click inside the desktop to resume input.");
         }
 
         #[unsafe(method(toggleHomeFullscreen:))]
@@ -1968,6 +2006,9 @@ impl AppDelegate {
                 if let Some(notice) = controller.disk_space_notice() {
                     return Ok(notice);
                 }
+                if let Some(notice) = controller.window_notice() {
+                    return Ok(notice.to_owned());
+                }
                 if let Some(error) = controller.developer_access_error() {
                     return Ok(error.to_owned());
                 }
@@ -2099,6 +2140,62 @@ impl AppDelegate {
         }
     }
 
+    fn send_window_request(&self, request: &limen_protocol::WindowRequest) {
+        if let Some(home) = self.ivars().home_views.get() {
+            home.presentation.release_guest_input();
+        }
+        let result = self.ivars().controller.borrow_mut().request_window(request);
+        match result {
+            Ok(()) => self.refresh("Guest window request sent. Cmd+Esc releases guest input."),
+            Err(error) => self.refresh(&format!("Guest window request failed: {error:#}")),
+        }
+    }
+
+    fn show_guest_window_picker(&self) {
+        let report = self.ivars().controller.borrow().guest_windows().cloned();
+        let Some(report) = report else {
+            self.send_guest_chord(&[KEY_LEFTMETA, KEY_W]);
+            self.refresh("Guest window control unavailable; sent Super-W as a fallback. Cmd+Esc releases guest input.");
+            return;
+        };
+        if let Some(home) = self.ivars().home_views.get() {
+            home.presentation.release_guest_input();
+        }
+        if report.windows.is_empty() {
+            self.refresh("No open guest windows.");
+            return;
+        }
+        let alert = objc2_app_kit::NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str("Guest Windows"));
+        alert.setInformativeText(&NSString::from_str(
+            "Choose a window to activate through the compositor. Cmd+Esc releases guest input.",
+        ));
+        let picker = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(self.mtm()),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(420.0, 30.0)),
+            false,
+        );
+        for (index, window) in report.windows.iter().enumerate() {
+            picker.addItemWithTitle(&NSString::from_str(&format!(
+                "{}: {} — {}",
+                index + 1,
+                window.title,
+                window.app_id
+            )));
+        }
+        alert.setAccessoryView(Some(&picker));
+        alert.addButtonWithTitle(&NSString::from_str("Activate"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        if alert.runModal() == 1000
+            && let Ok(index) = usize::try_from(picker.indexOfSelectedItem())
+            && let Some(window) = report.windows.get(index)
+        {
+            self.send_window_request(&limen_protocol::WindowRequest::Activate {
+                id: window.id.clone(),
+            });
+        }
+    }
+
     fn home_toolbar_identifiers() -> Retained<NSArray<NSToolbarItemIdentifier>> {
         let desktop = NSString::from_str(HOME_TOOLBAR_DESKTOP);
         let windows = NSString::from_str(HOME_TOOLBAR_WINDOWS);
@@ -2200,6 +2297,16 @@ impl AppDelegate {
         );
         unsafe { fullscreen.setTarget(Some(self)) };
         view_menu.addItem(&fullscreen);
+        let release = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Release Guest Input (Cmd+Esc)"),
+                Some(sel!(releaseGuestInput:)),
+                &NSString::from_str("\u{1b}"),
+            )
+        };
+        unsafe { release.setTarget(Some(self)) };
+        view_menu.addItem(&release);
         let overlay = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -4098,6 +4205,21 @@ impl AppDelegate {
                     HOME_TOOLBAR_CLOSE_WINDOW,
                 ] {
                     Self::set_home_toolbar_item_enabled(&views.toolbar, guest_item, owns_process);
+                }
+                for item in &views.toolbar.items() {
+                    if item.itemIdentifier().to_string() == HOME_TOOLBAR_CLOSE_WINDOW {
+                        let force = self
+                            .ivars()
+                            .controller
+                            .borrow()
+                            .window_terminate_available()
+                            .is_some();
+                        item.setLabel(&NSString::from_str(if force {
+                            "Force Quit…"
+                        } else {
+                            "Close Window"
+                        }));
+                    }
                 }
             }
             Err(error) => views

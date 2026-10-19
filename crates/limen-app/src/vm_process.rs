@@ -36,6 +36,19 @@ pub(crate) struct VmmProcess {
 }
 
 impl VmmProcess {
+    pub(crate) fn window_request(&mut self, request: &limen_protocol::WindowRequest) -> Result<()> {
+        use std::io::Write;
+        let input = self
+            .child
+            .stdin
+            .as_mut()
+            .context("Guest window control pipe is unavailable")?;
+        let mut bytes = serde_json::to_vec(request)?;
+        anyhow::ensure!(bytes.len() <= 4096, "Window request exceeds limit");
+        bytes.push(b'\n');
+        input.write_all(&bytes)?;
+        Ok(())
+    }
     pub(crate) fn new(child: Child, disk_session: Option<DiskSession>) -> Self {
         Self {
             child,

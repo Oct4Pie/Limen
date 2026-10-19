@@ -5,6 +5,7 @@ unset LD_DEBUG
 
 log_dir="${XDG_CACHE_HOME:-$HOME/.cache}/limen/log"
 mkdir -p "$log_dir"
+/usr/local/bin/limen-window-control > "$log_dir/window-control.log" 2>&1 &
 /usr/local/bin/limen-memory-notices > "$log_dir/memory-notices.log" 2>&1 &
 # The desktop icon layer spans the whole output under the bars, so keep its
 # icons clear of the top bar and dock. pcmanfm-qt writes its stock 12px

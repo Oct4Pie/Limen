@@ -81,6 +81,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxi6=2:1.8.2-1 \
     libxcomposite1=1:0.4.6-1 \
     libxinerama1=2:1.1.4-3+b4 \
+    libxres1=2:1.2.1-1+b2 \
     wget=1.25.0-2 \
     wmctrl=1.07+git20240228.1105759-1 \
     xclip=0.13-4+b2 \

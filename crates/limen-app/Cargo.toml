@@ -15,6 +15,7 @@ rustix = { workspace = true, features = ["process"] }
 limen-core = { path = "../limen-core" }
 limen-disk-lease = { path = "../limen-disk-lease" }
 limen-xpc = { path = "../limen-xpc" }
+limen-protocol = { path = "../limen-protocol" }
 tempfile.workspace = true
 # Runtime refresh verifies runtime archives and payloads; use the pinned library's
 # runtime-detected ARM SHA implementation, with its software fallback.

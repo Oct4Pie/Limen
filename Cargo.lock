@@ -415,6 +415,7 @@ dependencies = [
  "block2",
  "limen-core",
  "limen-disk-lease",
+ "limen-protocol",
  "limen-xpc",
  "objc2",
  "objc2-app-kit",

@@ -740,6 +740,7 @@ write_runtime_manifest() {
         /usr/local/bin/limen-status \
         /usr/local/bin/limen-quick-settings \
         /usr/local/bin/limen-apps \
+        /usr/local/bin/limen-window-control \
         /etc/xdg/pcmanfm-qt/limen/settings.conf \
         /usr/local/bin/limen-shutdown \
         /usr/local/bin/limen-display-dimmer \
@@ -870,6 +871,8 @@ install -m 0755 "$project_dir/guest/runtime/limen-quick-settings" \
     "$stage/usr/local/bin/limen-quick-settings"
 install -m 0755 "$project_dir/guest/runtime/limen-apps" \
     "$stage/usr/local/bin/limen-apps"
+install -m 0755 "$project_dir/guest/runtime/limen-window-control" \
+    "$stage/usr/local/bin/limen-window-control"
 install -m 0755 "$project_dir/guest/runtime/limen-shutdown" \
     "$stage/usr/local/bin/limen-shutdown"
 install -m 0755 "$project_dir/guest/runtime/limen-display-dimmer" \
@@ -1263,6 +1266,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/limen-status" \
         "$project_dir/guest/runtime/limen-quick-settings" \
         "$project_dir/guest/runtime/limen-apps" \
+        "$project_dir/guest/runtime/limen-window-control" \
         "$project_dir/guest/runtime/limen-settings.desktop" \
         "$project_dir/guest/runtime/limen-shutdown" \
         "$project_dir/guest/runtime/limen-display-dimmer" \
