@@ -270,6 +270,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+# Proton's winegstreamer decodes game videos through GStreamer, so a title
+# with an intro movie stops at its first cutscene without these. libav carries
+# the H.264/H.265 decoders; libavcodec itself is already in the base layer.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgstreamer1.0-0=1.26.2-2 \
+    libgstreamer-plugins-base1.0-0=1.26.2-1+deb13u1 \
+    gstreamer1.0-plugins-base=1.26.2-1+deb13u1 \
+    gstreamer1.0-plugins-good=1.26.2-1+deb13u2 \
+    gstreamer1.0-plugins-bad=1.26.2-3+deb13u3 \
+    gstreamer1.0-libav=1.26.2-1+deb13u1 \
+    gstreamer1.0-pipewire=1.4.2-1 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
 # Runtime refresh copies /opt/limen but never Debian's /usr, so ship the
 # browser self-contained there. The builder points /usr/bin/chromium and the
 # x-www-browser alternative at /usr/local/bin/limen-browser.
