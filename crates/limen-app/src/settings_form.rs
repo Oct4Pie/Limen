@@ -81,7 +81,7 @@ impl SettingsForm {
 
     pub fn group(&self, rows: u32) -> Retained<NSView> {
         let height = f64::from(rows) * ROW_HEIGHT;
-        let bottom = self.top.get() - height;
+        let bottom = self.reserve(height);
         let card = NSBox::initWithFrame(
             NSBox::alloc(self.mtm),
             NSRect::new(
@@ -196,7 +196,7 @@ impl SettingsForm {
     }
 
     pub fn note(&self, text: &str, height: f64) -> Retained<NSTextField> {
-        let bottom = self.top.get() - height;
+        let bottom = self.reserve(height);
         let label = self.text(
             &self.document,
             text,
@@ -209,6 +209,24 @@ impl SettingsForm {
         );
         self.top.set(bottom - 16.0);
         label
+    }
+
+    /// Return the bottom edge for `height` more content, growing the
+    /// document first so a pane's initial height is only a minimum.
+    fn reserve(&self, height: f64) -> f64 {
+        let shortfall = MARGIN - (self.top.get() - height);
+        if shortfall > 0.0 {
+            let mut size = self.document.frame().size;
+            size.height += shortfall;
+            self.document.setFrameSize(size);
+            for view in &self.document.subviews() {
+                let mut origin = view.frame().origin;
+                origin.y += shortfall;
+                view.setFrameOrigin(origin);
+            }
+            self.top.set(self.top.get() + shortfall);
+        }
+        self.top.get() - height
     }
 
     fn text(
