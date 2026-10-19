@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/ensure-pinned-container-image"
+sdk=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
+output="$project_dir/build/runtime/directinput-graphics"
+ensure_pinned_container_image "$sdk"
+mkdir -p "$output"
+docker run --rm --platform linux/arm64 --cpus 2 --memory 1g \
+    -e SOURCE_DATE_EPOCH=1788504814 -v "$project_dir/tools/tests:/source:ro" -v "$output:/out" \
+    "$sdk" x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror -static \
+    -o /out/directinput-graphics.exe /source/directinput_graphics.c \
+    -ldinput8 -ldinput -ld3d11 -ld3d12 -ldxgi -ldxguid -luser32 -lole32 -luuid
+{
+    printf 'sdk=%s\nsource_date_epoch=1788504814\nabi=x86_64-pe\n' "$sdk"
+    shasum -a 256 "$project_dir/tools/tests/directinput_graphics.c" "$project_dir/scripts/build-directinput-graphics"
+} > "$output/build.lock"
+(cd "$output" && shasum -a 256 directinput-graphics.exe > artifacts.sha256)
+file "$output/directinput-graphics.exe"
