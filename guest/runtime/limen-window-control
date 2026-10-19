@@ -166,6 +166,10 @@ class Bridge:
         if size < 8 or size > 65536:
             raise ValueError('Invalid Wayland event')
         data = self.exact(size - 8)
+        return self.dispatch(obj, opcode, data)
+
+    def dispatch(self, obj, opcode, data):
+        """Decode one event; opt-in shell clients can extend this connection."""
         kind = self.objects.get(obj)
         if kind == 'display' and opcode == 0:
             raise OSError('Compositor reported a protocol error')
@@ -259,6 +263,16 @@ class Bridge:
         if action == 'show-desktop':
             for handle in self.windows:
                 self.send(handle, 2)  # set_minimized
+        elif action == 'overview':
+            # Fixed, explicitly installed lab path. No shell or caller path.
+            root = Path('/opt/limen/labwc-capture-unqualified')
+            client = root / 'bin/limen-overview'
+            if not client.is_file():
+                raise ValueError('Window overview requires the unqualified capture lane')
+            log = Path(os.environ['XDG_RUNTIME_DIR']) / 'limen-overview.log'
+            with log.open('a') as stream:
+                subprocess.Popen([str(client)], stdin=subprocess.DEVNULL,
+                                 stdout=stream, stderr=stream, start_new_session=True)
         else:
             handle = next((h for h, w in self.windows.items() if w['id'] == request.get('id')), None)
             if handle is None:

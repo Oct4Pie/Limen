@@ -631,7 +631,11 @@ define_class!(
 
         #[unsafe(method(guestWindowList:))]
         fn guest_window_list(&self, _sender: &AnyObject) {
-            self.show_guest_window_picker();
+            if std::env::var("LIMEN_UNQUALIFIED_OVERVIEW").as_deref() == Ok("1") {
+                self.send_window_request(&limen_protocol::WindowRequest::Overview);
+            } else {
+                self.show_guest_window_picker();
+            }
         }
 
         #[unsafe(method(guestCloseWindow:))]

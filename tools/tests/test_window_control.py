@@ -134,6 +134,13 @@ class WindowControlTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'five seconds'):
             self.bridge.request({'action': 'terminate', 'id': windows[0]['id']})
 
+    def test_overview_requires_explicitly_installed_capture_lane(self):
+        with patch.object(CONTROL.Path, 'is_file', return_value=False), \
+                patch.object(CONTROL.subprocess, 'Popen') as spawn:
+            with self.assertRaisesRegex(ValueError, 'unqualified capture lane'):
+                self.bridge.request({'action': 'overview'})
+            spawn.assert_not_called()
+
     def test_closed_and_previous_session_handles_are_rejected(self):
         windows = self.bridge.request({'action': 'list'})['windows']
         with patch.object(CONTROL, 'resolve_pid', return_value=None):

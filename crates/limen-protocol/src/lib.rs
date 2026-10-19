@@ -26,10 +26,18 @@ pub struct GuestWindow {
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum WindowRequest {
     List,
-    Activate { id: String },
-    Close { id: String },
-    Terminate { id: String },
+    Activate {
+        id: String,
+    },
+    Close {
+        id: String,
+    },
+    Terminate {
+        id: String,
+    },
     ShowDesktop,
+    /// Opt-in guest shell client; unavailable on the shipping compositor.
+    Overview,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +76,9 @@ pub enum RequestCommand {
         host_version: String,
         minimum_protocol: u16,
         maximum_protocol: u16,
+        /// Only return newer feature names when this host can decode them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        requested_features: Vec<AgentFeature>,
     },
     GetCapabilities,
     GetSteamLibrary,
@@ -90,6 +101,7 @@ pub enum RequestCommand {
 #[serde(rename_all = "kebab-case")]
 pub enum AgentFeature {
     WindowControl,
+    WindowOverview,
     SteamLibrary,
     ClipboardText,
     DisplayReport,
@@ -332,6 +344,40 @@ mod tests {
     use super::*;
     use limen_core::SteamLibraryReport;
     use std::io::Cursor;
+
+    #[test]
+    fn overview_uses_window_control_without_input_events() {
+        let request = Message::Request(Request {
+            id: 42,
+            command: RequestCommand::WindowControl {
+                request: WindowRequest::Overview,
+            },
+        });
+        let encoded = encode_message(&request).unwrap();
+        let decoded = read_message(&mut Cursor::new(encoded)).unwrap();
+        assert_eq!(decoded, Some(request));
+    }
+
+    #[test]
+    fn legacy_hello_requests_no_new_feature_names() {
+        let hello: RequestCommand = serde_json::from_str(
+            r#"{"name":"hello","host_version":"0.1.66","minimum_protocol":2,"maximum_protocol":2}"#,
+        )
+        .unwrap();
+        let RequestCommand::Hello {
+            requested_features, ..
+        } = &hello
+        else {
+            panic!("expected hello");
+        };
+        assert!(requested_features.is_empty());
+        assert!(
+            serde_json::to_value(hello)
+                .unwrap()
+                .get("requested_features")
+                .is_none()
+        );
+    }
 
     fn ping() -> Message {
         Message::Request(Request {

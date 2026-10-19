@@ -832,6 +832,7 @@ struct DirectControl {
     supports_display_report: bool,
     window_commands: Option<Receiver<limen_protocol::WindowRequest>>,
     supports_window_control: bool,
+    supports_window_overview: bool,
     window_pending: bool,
     window_last_poll: Instant,
     display_report_pending: bool,
@@ -917,6 +918,7 @@ impl DirectControl {
             supports_display_report: false,
             window_commands: window_command_ingress(),
             supports_window_control: false,
+            supports_window_overview: false,
             window_pending: false,
             window_last_poll: Instant::now(),
             display_report_pending: false,
@@ -974,6 +976,7 @@ impl DirectControl {
                     host_version: env!("CARGO_PKG_VERSION").to_owned(),
                     minimum_protocol: PROTOCOL_VERSION,
                     maximum_protocol: PROTOCOL_VERSION,
+                    requested_features: vec![AgentFeature::WindowOverview],
                 },
             });
             queue_message(console, memory, &hello)?;
@@ -1000,6 +1003,19 @@ impl DirectControl {
                 .window_commands
                 .as_ref()
                 .and_then(|rx| rx.try_recv().ok());
+            let command = if command == Some(limen_protocol::WindowRequest::Overview)
+                && !self.supports_window_overview
+            {
+                let report = limen_protocol::WindowReport {
+                    message: "Guest agent has no window overview support".into(),
+                    error: true,
+                    ..Default::default()
+                };
+                eprintln!("LIMEN_WINDOW_REPORT:{}", serde_json::to_string(&report)?);
+                None
+            } else {
+                command
+            };
             if command.is_some() || self.window_last_poll.elapsed() >= Duration::from_secs(1) {
                 queue_message(
                     console,
@@ -1140,6 +1156,7 @@ impl DirectControl {
     ) -> Result<()> {
         self.supports_display_report = features.contains(&AgentFeature::DisplayReport);
         self.supports_window_control = features.contains(&AgentFeature::WindowControl);
+        self.supports_window_overview = features.contains(&AgentFeature::WindowOverview);
         if !self.supports_display_report {
             eprintln!(
                 "LIMEN_DISPLAY_REPORT_UNAVAILABLE:guest agent has no display telemetry; refresh and app fps cannot be confirmed"

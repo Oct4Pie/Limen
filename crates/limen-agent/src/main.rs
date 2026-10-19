@@ -399,6 +399,7 @@ impl AgentSession {
                 host_version: _,
                 minimum_protocol,
                 maximum_protocol,
+                requested_features,
             } => {
                 if minimum_protocol > maximum_protocol
                     || !(*minimum_protocol..=*maximum_protocol).contains(&PROTOCOL_VERSION)
@@ -412,15 +413,19 @@ impl AgentSession {
                     )
                 } else {
                     self.handshake_complete = true;
+                    let mut features = vec![
+                        AgentFeature::WindowControl,
+                        AgentFeature::SteamLibrary,
+                        AgentFeature::ClipboardText,
+                        AgentFeature::DisplayReport,
+                    ];
+                    if requested_features.contains(&AgentFeature::WindowOverview) {
+                        features.push(AgentFeature::WindowOverview);
+                    }
                     success(ResponsePayload::Hello {
                         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
                         protocol_version: PROTOCOL_VERSION,
-                        features: vec![
-                            AgentFeature::WindowControl,
-                            AgentFeature::SteamLibrary,
-                            AgentFeature::ClipboardText,
-                            AgentFeature::DisplayReport,
-                        ],
+                        features,
                     })
                 }
             }
@@ -826,6 +831,7 @@ mod tests {
             host_version: "test-host".to_owned(),
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
+            requested_features: vec![],
         };
         let response = session.handle(&request(1, hello), &mut source, &mut libraries);
         assert!(matches!(response.body, ResponseBody::Success { .. }));
@@ -842,6 +848,43 @@ mod tests {
     }
 
     #[test]
+    fn overview_feature_is_never_sent_to_an_unaware_host() {
+        for wants_overview in [false, true] {
+            let mut session = AgentSession::default();
+            let mut source = FakeSource { calls: 0 };
+            let mut libraries = FakeLibrarySource::default();
+            let response = session.handle(
+                &request(
+                    1,
+                    RequestCommand::Hello {
+                        host_version: "test-host".into(),
+                        minimum_protocol: PROTOCOL_VERSION,
+                        maximum_protocol: PROTOCOL_VERSION,
+                        requested_features: if wants_overview {
+                            vec![AgentFeature::WindowOverview]
+                        } else {
+                            vec![]
+                        },
+                    },
+                ),
+                &mut source,
+                &mut libraries,
+            );
+            let ResponseBody::Success {
+                payload: ResponsePayload::Hello { features, .. },
+            } = response.body
+            else {
+                panic!("expected a hello response");
+            };
+            assert!(features.contains(&AgentFeature::WindowControl));
+            assert_eq!(
+                features.contains(&AgentFeature::WindowOverview),
+                wants_overview
+            );
+        }
+    }
+
+    #[test]
     fn rejects_incompatible_protocol_ranges() {
         let mut session = AgentSession::default();
         let mut source = FakeSource { calls: 0 };
@@ -853,6 +896,7 @@ mod tests {
                     host_version: "future".to_owned(),
                     minimum_protocol: PROTOCOL_VERSION + 1,
                     maximum_protocol: PROTOCOL_VERSION + 3,
+                    requested_features: vec![],
                 },
             ),
             &mut source,
@@ -899,6 +943,7 @@ mod tests {
             host_version: "test-host".to_owned(),
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
+            requested_features: vec![],
         };
         session.handle(&request(2, hello), &mut source, &mut libraries);
         let response = session.handle(
@@ -925,6 +970,7 @@ mod tests {
                     host_version: "test-host".to_owned(),
                     minimum_protocol: PROTOCOL_VERSION,
                     maximum_protocol: PROTOCOL_VERSION,
+                    requested_features: vec![],
                 },
             ),
             request(2, RequestCommand::GetCapabilities),

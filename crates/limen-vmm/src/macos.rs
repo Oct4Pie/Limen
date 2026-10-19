@@ -209,6 +209,7 @@ fn run_control_session(
             host_version: env!("CARGO_PKG_VERSION").to_owned(),
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
+            requested_features: vec![],
         },
     });
     write_message(&mut writer, &hello).context("could not send hello")?;
