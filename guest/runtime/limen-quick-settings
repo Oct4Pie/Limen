@@ -39,7 +39,6 @@ class QuickSettings(Gtk.Window):
         visual = screen.get_rgba_visual()
         if visual is not None:
             self.set_visual(visual)
-            self.set_app_paintable(True)
         monitor = screen.get_primary_monitor()
         self.bounds = screen.get_monitor_geometry(monitor if monitor >= 0 else 0)
         self.compact = self.bounds.height <= 500
