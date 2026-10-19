@@ -87,6 +87,7 @@ REQUIRED_PATHS = (
     "/usr/bin/amixer",
     "/usr/bin/aplay",
     "/usr/bin/pipewire",
+    "/usr/bin/pw-cli",
     "/usr/bin/pipewire-pulse",
     "/usr/bin/wireplumber",
     "/usr/bin/wpctl",

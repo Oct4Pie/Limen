@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """Own the desktop's sound daemons without systemd user units.
 
-Failure never ends the desktop. Readiness requires the real virtio sink and a
-PulseAudio connection, not just live daemon PIDs or a dummy output. Logs stay
+Failure never ends the desktop. With virtio-snd, readiness requires its real
+sink. Without it, an explicit silent sink keeps Pulse clients usable. Logs stay
 in the account's normal desktop log directory; lifecycle markers reach PID 1.
 """
 from __future__ import annotations
@@ -31,6 +31,50 @@ def query(*args: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+def pipewire_environment(
+    runtime: Path, *, device: Path = Path("/dev/snd/pcmC0D0p"),
+    base_config: Path = Path("/usr/share/pipewire/pipewire.conf"),
+    sink_config: Path = Path("/etc/pipewire/pipewire.conf.d/90-limen.conf"),
+) -> tuple[dict[str, str], str]:
+    env = dict(os.environ)
+    if device.exists():
+        return env, "limen-output"
+
+    # Audio-off omits virtio-snd. Don't instantiate the mandatory ALSA adapter:
+    # it makes PipeWire exit, and the pinned Steam client recursively reconnects
+    # to the absent Pulse server. This is an explicit silent mode, never a
+    # fallback after a real device/server failure.
+    config = runtime / "limen-pipewire-silent"
+    config.mkdir(mode=0o700, exist_ok=True)
+    base = base_config.read_text()
+    sink = sink_config.read_text()
+    sink = sink.replace("api.alsa.pcm.sink", "support.null-audio-sink")
+    sink = sink.replace("limen-output", "limen-silent").replace('"Limen Audio"', '"Limen Audio Disabled"')
+    (config / "pipewire.conf").write_text(base)
+    dropins = config / "pipewire.conf.d"
+    dropins.mkdir(mode=0o700, exist_ok=True)
+    (dropins / "90-limen.conf").write_text(sink)
+    # Restrict only the daemon's search; Pulse and WirePlumber retain their
+    # normal configurations. No user config or installed runtime is modified.
+    env["PIPEWIRE_CONFIG_DIR"] = str(config)
+    return env, "limen-silent"
+
+
+def wait_pipewire_core(child: subprocess.Popen, stopping) -> None:
+    deadline = time.monotonic() + 10
+    while not stopping():
+        if child.poll() is not None:
+            raise RuntimeError(f"pipewire:exit={child.returncode}")
+        try:
+            if query("/usr/bin/pw-cli", "info", "0"):
+                return
+        except subprocess.TimeoutExpired:
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError("pipewire-core-unavailable")
+        time.sleep(0.05)
+
+
 def serve(runtime: Path) -> None:
     logs = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "limen/log"
     logs.mkdir(parents=True, exist_ok=True)
@@ -45,10 +89,16 @@ def serve(runtime: Path) -> None:
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, stop)
     try:
+        pipewire_env, sink_name = pipewire_environment(runtime)
         for name in ("pipewire", "wireplumber", "pipewire-pulse"):
             handle = (logs / f"{name}.log").open("w")
             handles.append(handle)
-            children.append(subprocess.Popen([f"/usr/bin/{name}"], stdout=handle, stderr=handle))
+            children.append(subprocess.Popen([f"/usr/bin/{name}"], stdout=handle, stderr=handle,
+                                             env=pipewire_env if name == "pipewire" else dict(os.environ)))
+            if name == "pipewire":
+                wait_pipewire_core(children[-1], lambda: stopping)
+            if stopping:
+                return
         deadline = time.monotonic() + 10
         ready = False
         while not stopping:
@@ -57,14 +107,15 @@ def serve(runtime: Path) -> None:
                     raise RuntimeError(f"{name}:exit={child.returncode}")
             if not ready:
                 try:
-                    ready = (query("/usr/bin/pactl", "get-default-sink") == "limen-output"
-                             and 'node.name = "limen-output"' in query(
+                    ready = (query("/usr/bin/pactl", "get-default-sink") == sink_name
+                             and f'node.name = "{sink_name}"' in query(
                                  "/usr/bin/wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"))
                 except subprocess.TimeoutExpired:
                     pass
                 if ready:
-                    (runtime / "limen-audio.ready").write_text("ready\n")
-                    print("LIMEN_AUDIO_SERVER_READY:pipewire,pulse,wireplumber:limen-output", flush=True)
+                    (runtime / "limen-audio.ready").write_text(
+                        "silent\n" if sink_name == "limen-silent" else "ready\n")
+                    print(f"LIMEN_AUDIO_SERVER_READY:pipewire,pulse,wireplumber:{sink_name}", flush=True)
                 elif time.monotonic() >= deadline:
                     raise RuntimeError("sink-or-pulse-unavailable")
             time.sleep(0.2)
