@@ -705,6 +705,10 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
         command_line.push_str(LAUNCHER_LOG_DIR);
     }
     append_api_profiles(&mut command_line, &catalogue, preferences, &host_lane)?;
+    append_compatibility_options(
+        &mut command_line,
+        &resolve_graphics_preferences(&catalogue, preferences, None)?.option_values,
+    )?;
     if zink_desktop {
         anyhow::ensure!(
             test_bundle_desktop_backend()?.is_none_or(|desktop| desktop == "labwc"),
@@ -887,6 +891,39 @@ pub(crate) fn api_profiles<'a>(
             (name, stack)
         })
         .collect()
+}
+
+// A game's adapter check can reject an Apple GPU outright. DXVK already
+// substitutes a PC identity for D3D9; these ids cover DXGI, so D3D11 and
+// D3D12 titles see the same. The guest logs whichever identity it applied.
+fn reported_gpu_ids(choice: &str) -> Option<&'static str> {
+    match choice {
+        "amd-rx-6800" => Some("1002:73bf"),
+        "nvidia-rtx-3070" => Some("10de:2484"),
+        "intel-arc-a770" => Some("8086:56a0"),
+        _ => None,
+    }
+}
+
+fn append_compatibility_options(
+    command_line: &mut String,
+    option_values: &std::collections::BTreeMap<String, GraphicsOptionValue>,
+) -> Result<()> {
+    if let Some(GraphicsOptionValue::Choice(choice)) = option_values.get("reported-gpu")
+        && let Some(ids) = reported_gpu_ids(choice)
+    {
+        write!(command_line, " limen.reported_gpu={ids}")?;
+    }
+    // Metal has no 64-bit atomics, so VKD3D-Proton settles on shader model
+    // 6.5. Reporting 6.6 lets a game past a version check; a shader that
+    // really uses those atomics still fails, which is why this is opt-in.
+    if matches!(
+        option_values.get("d3d12-shader-model-66"),
+        Some(GraphicsOptionValue::Boolean(true))
+    ) {
+        command_line.push_str(" limen.d3d12_shader_model=6_6");
+    }
+    Ok(())
 }
 
 fn append_api_profiles(
@@ -1198,6 +1235,41 @@ mod tests {
         append_api_profiles(&mut command_line, &catalogue, &preferences, "moltenvk").unwrap();
         assert!(command_line.contains("limen.api_profile_d3d11=dxvk-moltenvk"));
         assert!(!command_line.contains("limen.api_profile_opengl="));
+    }
+
+    #[test]
+    fn compatibility_options_reach_the_guest_only_when_chosen() {
+        let mut option_values = std::collections::BTreeMap::new();
+        let mut command_line = String::new();
+        append_compatibility_options(&mut command_line, &option_values).unwrap();
+        assert!(command_line.is_empty());
+
+        // The real adapter is the default and must add nothing to a launch.
+        option_values.insert(
+            "reported-gpu".to_owned(),
+            GraphicsOptionValue::Choice("actual".to_owned()),
+        );
+        append_compatibility_options(&mut command_line, &option_values).unwrap();
+        assert!(command_line.is_empty());
+
+        option_values.insert(
+            "reported-gpu".to_owned(),
+            GraphicsOptionValue::Choice("amd-rx-6800".to_owned()),
+        );
+        option_values.insert(
+            "d3d12-shader-model-66".to_owned(),
+            GraphicsOptionValue::Boolean(true),
+        );
+        append_compatibility_options(&mut command_line, &option_values).unwrap();
+        assert_eq!(
+            command_line,
+            " limen.reported_gpu=1002:73bf limen.d3d12_shader_model=6_6"
+        );
+        // Each identity is catalogue vocabulary, never free text from a UI.
+        assert_eq!(reported_gpu_ids("nvidia-rtx-3070"), Some("10de:2484"));
+        assert_eq!(reported_gpu_ids("intel-arc-a770"), Some("8086:56a0"));
+        assert_eq!(reported_gpu_ids("actual"), None);
+        assert_eq!(reported_gpu_ids("rm -rf"), None);
     }
 
     #[test]
@@ -2050,6 +2122,7 @@ mod tests {
             .graphics
             .option_values
             .remove("d3d12-feature-level-12");
+
         assert_eq!(
             plan.environment
                 .get(&OsString::from("RENDER_SERVER_EXEC_PATH")),

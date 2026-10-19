@@ -246,18 +246,32 @@ pub enum GraphicsOption {
         #[serde(default = "restart_required")]
         restart_required: bool,
     },
+    /// A named set of values. The identifiers are catalogue vocabulary, never
+    /// free text a UI could turn into arbitrary environment variables.
+    Choice {
+        label: String,
+        description: String,
+        values: Vec<String>,
+        default: String,
+        #[serde(default = "restart_required")]
+        restart_required: bool,
+    },
 }
 
 impl GraphicsOption {
     fn label(&self) -> &str {
         match self {
-            Self::Integer { label, .. } | Self::Boolean { label, .. } => label,
+            Self::Integer { label, .. }
+            | Self::Boolean { label, .. }
+            | Self::Choice { label, .. } => label,
         }
     }
 
     fn description(&self) -> &str {
         match self {
-            Self::Integer { description, .. } | Self::Boolean { description, .. } => description,
+            Self::Integer { description, .. }
+            | Self::Boolean { description, .. }
+            | Self::Choice { description, .. } => description,
         }
     }
 }

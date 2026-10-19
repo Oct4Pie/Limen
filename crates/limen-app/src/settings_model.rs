@@ -1602,14 +1602,17 @@ fn api_key(api: limen_core::GraphicsApiFamily) -> &'static str {
 
 fn option_label(option: &GraphicsOption) -> &str {
     match option {
-        GraphicsOption::Integer { label, .. } | GraphicsOption::Boolean { label, .. } => label,
+        GraphicsOption::Integer { label, .. }
+        | GraphicsOption::Boolean { label, .. }
+        | GraphicsOption::Choice { label, .. } => label,
     }
 }
 
 fn option_description(option: &GraphicsOption) -> &str {
     match option {
         GraphicsOption::Integer { description, .. }
-        | GraphicsOption::Boolean { description, .. } => description,
+        | GraphicsOption::Boolean { description, .. }
+        | GraphicsOption::Choice { description, .. } => description,
     }
 }
 
@@ -1620,6 +1623,9 @@ fn option_restart_required(option: &GraphicsOption) -> bool {
         }
         | GraphicsOption::Boolean {
             restart_required, ..
+        }
+        | GraphicsOption::Choice {
+            restart_required, ..
         } => *restart_required,
     }
 }
@@ -1628,6 +1634,7 @@ fn option_values(option: &GraphicsOption) -> Vec<String> {
     match option {
         GraphicsOption::Integer { values, .. } => values.iter().map(ToString::to_string).collect(),
         GraphicsOption::Boolean { .. } => vec!["Off".to_owned(), "On".to_owned()],
+        GraphicsOption::Choice { values, .. } => values.clone(),
     }
 }
 
@@ -1640,6 +1647,12 @@ fn default_option_index(option: &GraphicsOption) -> usize {
             .position(|value| value == default)
             .unwrap_or(0),
         GraphicsOption::Boolean { default, .. } => usize::from(*default),
+        GraphicsOption::Choice {
+            values, default, ..
+        } => values
+            .iter()
+            .position(|value| value == default)
+            .unwrap_or(0),
     }
 }
 
@@ -1650,6 +1663,9 @@ fn option_value_index(option: &GraphicsOption, value: &GraphicsOptionValue) -> O
         }
         (GraphicsOption::Boolean { .. }, GraphicsOptionValue::Boolean(value)) => {
             Some(usize::from(*value))
+        }
+        (GraphicsOption::Choice { values, .. }, GraphicsOptionValue::Choice(value)) => {
+            values.iter().position(|candidate| candidate == value)
         }
         _ => None,
     }
@@ -1665,6 +1681,9 @@ fn option_value_at(option: &GraphicsOption, index: usize) -> Option<GraphicsOpti
             1 => Some(GraphicsOptionValue::Boolean(true)),
             _ => None,
         },
+        GraphicsOption::Choice { values, .. } => {
+            values.get(index).cloned().map(GraphicsOptionValue::Choice)
+        }
     }
 }
 
@@ -2555,20 +2574,35 @@ mod tests {
                 .iter()
                 .map(|option| option.id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["d3d12-feature-level-12", "drawable-count", "graphics-debug"]
+            vec![
+                "d3d12-feature-level-12",
+                "d3d12-shader-model-66",
+                "drawable-count",
+                "graphics-debug",
+                "reported-gpu",
+            ]
         );
         assert!(options.iter().all(|option| option.supported));
         assert_eq!(options[0].values, ["Off", "On"]);
         assert_eq!(options[0].selected_index, 0);
-        assert_eq!(options[1].values, ["2", "3"]);
-        assert_eq!(options[1].selected_index, 1);
+        assert_eq!(options[2].values, ["2", "3"]);
+        assert_eq!(options[2].selected_index, 1);
+        // A named choice renders its catalogue vocabulary, defaulting to the
+        // real adapter rather than any substituted identity.
+        assert_eq!(
+            options[4].values,
+            ["actual", "amd-rx-6800", "nvidia-rtx-3070", "intel-arc-a770"]
+        );
+        assert_eq!(options[4].selected_index, 0);
         model.select_graphics_option("drawable-count", 0).unwrap();
         model.select_graphics_option("graphics-debug", 1).unwrap();
+        model.select_graphics_option("reported-gpu", 1).unwrap();
         let selected = model.graphics_option_settings().unwrap();
-        assert_eq!(selected[0].selected_index, 0);
-        assert_eq!(selected[1].selected_index, 0);
-        assert_eq!(selected[2].selected_index, 1);
+        assert_eq!(selected[2].selected_index, 0);
+        assert_eq!(selected[3].selected_index, 1);
+        assert_eq!(selected[4].selected_index, 1);
         assert!(model.select_graphics_option("missing", 0).is_err());
+        assert!(model.select_graphics_option("reported-gpu", 9).is_err());
     }
 
     #[test]

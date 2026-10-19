@@ -10,6 +10,14 @@ proton=/opt/limen/proton
 launcher_dir=${LIMEN_STEAM_TOOL_ROOT:-/usr/local/bin}
 profile_env=/usr/local/lib/limen/graphics-profile-env
 test -z "${LIMEN_STEAM_TOOL_ROOT:-}" || profile_env="$LIMEN_STEAM_TOOL_ROOT/graphics-profile-env"
+route_notice() {
+    notice_helper="$launcher_dir/limen-game-diagnostics"
+    if test -f "$notice_helper"; then
+        python3 -I "$notice_helper" route-notice "$*"
+    else
+        printf '%s\n' "$*" >&2
+    fi
+}
 route_rejected() {
     notice_helper="$launcher_dir/limen-game-diagnostics"
     if test -f "$notice_helper"; then
@@ -93,8 +101,35 @@ for word in $boot_cmdline; do
     case "$word" in
         limen.vulkan_lane=*) export LIMEN_VULKAN_LANE="${LIMEN_VULKAN_LANE:-${word#*=}}" ;;
         limen.vulkan_lane_qualified=*) export LIMEN_VULKAN_LANE_QUALIFIED="${LIMEN_VULKAN_LANE_QUALIFIED:-${word#*=}}" ;;
+        # Settings compatibility options. A value the player set in launch
+        # options wins, so these only fill in what is unset.
+        limen.reported_gpu=*)
+            ids=${word#*=}
+            case "$ids" in
+                [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+                *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=reported-gpu-$ids:actual=none:reason=invalid-settings-gpu-identity" ;;
+            esac
+            if test -z "${DXVK_CONFIG:-}"; then
+                export DXVK_CONFIG="dxgi.customVendorId = ${ids%:*}; dxgi.customDeviceId = ${ids#*:}"
+                notice_reported_gpu=$ids
+            fi ;;
+        limen.d3d12_shader_model=*)
+            model=${word#*=}
+            case "$model" in
+                6_6) ;;
+                *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=shader-model-$model:actual=none:reason=invalid-settings-shader-model" ;;
+            esac
+            if test -z "${VKD3D_SHADER_MODEL:-}"; then
+                export VKD3D_SHADER_MODEL="$model"
+                notice_shader_model=$model
+            fi ;;
     esac
 done
+# A compatibility option must never be invisible in a bug report or an A/B.
+test -z "${notice_reported_gpu:-}" || \
+    route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=reported-gpu:value=$notice_reported_gpu"
+test -z "${notice_shader_model:-}" || \
+    route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=d3d12-shader-model:value=$notice_shader_model"
 if test -r "$live_routes"; then
     while IFS='=' read -r key value; do
         case "$key" in

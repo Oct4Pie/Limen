@@ -709,6 +709,7 @@ impl TitleSelectionPreferences {
 pub enum GraphicsOptionValue {
     Boolean(bool),
     Integer(u32),
+    Choice(String),
 }
 
 /// The effective named stack and settings after global and title preferences
@@ -914,6 +915,9 @@ fn default_value(option: &crate::GraphicsOption) -> GraphicsOptionValue {
     match option {
         crate::GraphicsOption::Integer { default, .. } => GraphicsOptionValue::Integer(*default),
         crate::GraphicsOption::Boolean { default, .. } => GraphicsOptionValue::Boolean(*default),
+        crate::GraphicsOption::Choice { default, .. } => {
+            GraphicsOptionValue::Choice(default.clone())
+        }
     }
 }
 
@@ -940,6 +944,8 @@ fn merge_option_values(
                 GraphicsOptionValue::Integer(value),
             ) if values.contains(value) => {}
             (crate::GraphicsOption::Boolean { .. }, GraphicsOptionValue::Boolean(_)) => {}
+            (crate::GraphicsOption::Choice { values, .. }, GraphicsOptionValue::Choice(value))
+                if values.contains(value) => {}
             _ => return Err(PreferencesError::InvalidOptionValue(name.clone())),
         }
         target.insert(name.clone(), value.clone());
@@ -972,6 +978,8 @@ fn merge_policy_option_values(
                 GraphicsOptionValue::Integer(value),
             ) if values.contains(value) => {}
             (crate::GraphicsOption::Boolean { .. }, GraphicsOptionValue::Boolean(_)) => {}
+            (crate::GraphicsOption::Choice { values, .. }, GraphicsOptionValue::Choice(value))
+                if values.contains(value) => {}
             _ => return Err(PreferencesError::InvalidOptionValue(name.clone())),
         }
         target.insert(name.clone(), value.clone());

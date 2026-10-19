@@ -154,6 +154,17 @@ def load_graphics_catalogue(path: Path) -> GraphicsCatalogue:
             if not isinstance(default, bool):
                 raise _fail(f"boolean option {name} needs a boolean default")
             option_values = ()
+        elif kind == "choice":
+            values = raw.get("values")
+            if (
+                not isinstance(default, str)
+                or not isinstance(values, list)
+                or not values
+                or any(not isinstance(value, str) or not value for value in values)
+                or default not in values
+            ):
+                raise _fail(f"choice option {name} needs an allowed named default")
+            option_values = tuple(values)
         else:
             raise _fail(f"option {name} has unsupported kind {kind!r}")
         options[name] = GraphicsOption(
