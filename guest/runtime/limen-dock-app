@@ -172,9 +172,15 @@ def menu(app_id: str) -> str:
         return "\n".join(lines) + "\n"
 
     if len(open_windows) > 1:
+        # Two windows of one application often carry the same title, and two
+        # identical menu entries tell the player nothing. Number the
+        # repeats.
+        seen: dict[str, int] = {}
         for window in open_windows:
-            item(str(window.get("title", "")),
-                 f'Exec("{HELPER} activate {window["id"]}")')
+            title = str(window.get("title", ""))
+            seen[title] = seen.get(title, 0) + 1
+            label = title if seen[title] == 1 else f"{title} ({seen[title]})"
+            item(label, f'Exec("{HELPER} activate {window["id"]}")')
         lines.append("  separator")
     if entry is not None:
         item("New window" if open_windows else "Open",

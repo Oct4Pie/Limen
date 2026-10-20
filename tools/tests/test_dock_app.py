@@ -119,6 +119,17 @@ class MenuTests(unittest.TestCase):
         self.assertNotIn("Forged", menu)
         self.assertIn("Real", menu)
 
+    def test_repeated_titles_are_numbered_so_two_entries_differ(self):
+        DOCK.request = FakeBridge([
+            window(IDS[0], "Limen Terminal", "LimenTerminal", True),
+            window(IDS[1], "Limen Terminal", "LimenTerminal"),
+            window(IDS[2], "Limen Terminal", "LimenTerminal"),
+        ])
+        menu = DOCK.menu("LimenTerminal")
+        self.assertIn('value = "Limen Terminal";', menu)
+        self.assertIn('value = "Limen Terminal (2)";', menu)
+        self.assertIn('value = "Limen Terminal (3)";', menu)
+
     def test_only_the_named_application_appears(self):
         DOCK.request = FakeBridge([
             window(IDS[0], "Mine", app_id="foot"),
