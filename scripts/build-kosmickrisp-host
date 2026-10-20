@@ -158,6 +158,17 @@ if test "$linear_attachments" = 1 && test "$output_dir" = "$project_dir/build/ru
     echo 'linear attachment candidate requires an explicit isolated output directory' >&2
     exit 2
 fi
+# Two upstream mip-tail fixes merged after this pin, carried verbatim as a
+# candidate lead for the reported banding on steeply angled surfaces. Opt-in
+# and isolated: adopting them or moving the pin is a separate decision.
+mip_tail=${LIMEN_KOSMICKRISP_MIP_TAIL:-0}
+case "$mip_tail" in 0|1) ;; *) echo 'LIMEN_KOSMICKRISP_MIP_TAIL must be 0 or 1' >&2; exit 2 ;; esac
+patch71="$project_dir/patches/kosmickrisp/0071-upstream-mip-tail-fixes-rebased.patch"
+patch71_sha256=fc950a725f480db0bfd2ec585b8a649201ce961657f98c7431fefa974a57fb58
+if test "$mip_tail" = 1 && test "$output_dir" = "$project_dir/build/runtime/kosmickrisp"; then
+    echo 'mip-tail candidate requires an explicit isolated output directory' >&2
+    exit 2
+fi
 expected_changed_files='docs/drivers/kosmickrisp.rst
 docs/drivers/kosmickrisp/workarounds.rst
 docs/features.txt
@@ -440,6 +451,17 @@ if test "$linear_attachments" = 1; then
         src/kosmickrisp/vulkan/kk_descriptor_types.h \
         src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c | LC_ALL=C sort -u)
 fi
+if test "$mip_tail" = 1; then
+    # Applied after the local series, so a conflict names the local patch that
+    # moved the same lines rather than failing inside upstream's own diff.
+    test "$(shasum -a 256 "$patch71" | awk '{print $1}')" = "$patch71_sha256" || exit 1
+    git -C "$build_source_dir" apply --check "$patch71"
+    git -C "$build_source_dir" apply "$patch71"
+    # No addition to expected_changed_files: the rebased patch touches only
+    # mtl_texture.{h,m}, stubs/mtl_texture.c and kk_image_layout.c, which the
+    # local series already changes. The audit tests set equality, so naming a
+    # file the patch does not touch fails the build.
+fi
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(
     {
@@ -578,6 +600,12 @@ codesign --verify --strict "$final_driver"
         printf 'kosmickrisp_linear_attachments_patch_sha256=%s\n' "$patch37_sha256"
         printf 'kosmickrisp_linear_attachments_upstream_commit=7047961ada881301fc35a3a2c605b79a73dce23b\n'
         printf 'kosmickrisp_linear_input_read_patch_sha256=%s\n' "$patch38_sha256"
+    fi
+    printf 'kosmickrisp_mip_tail=%s\n' "$mip_tail"
+    if test "$mip_tail" = 1; then
+        printf 'kosmickrisp_mip_tail_patch=0071-upstream-mip-tail-fixes-rebased.patch\n'
+        printf 'kosmickrisp_mip_tail_patch_sha256=%s\n' "$patch71_sha256"
+        printf 'kosmickrisp_mip_tail_upstream_commits=1b75efe0014c0d71163a01589bafb510460e7049,335d5698dca1d1b9d11ef18cf5f523cc0f7f58fb\n'
     fi
     printf 'steamac_patch_50_sha256=%s\n' "$patch50_sha256"
     printf 'steamac_patch_51_sha256=%s\n' "$patch51_sha256"
