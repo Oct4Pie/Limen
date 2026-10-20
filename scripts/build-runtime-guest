@@ -1009,7 +1009,8 @@ install -m 0644 "$project_dir"/guest/runtime/limen-dock-pins/*.desktop \
     "$stage/opt/limen/sfwbar/limen/applications/"
 # A window no icon or desktop entry names (a Wine program's .exe) gets a
 # generic program icon instead of sfwbar's own "missing" placeholder.
-install -D -m 0644 "$stage/usr/share/icons/Papirus/64x64/apps/application-default-icon.svg" \
+install -d "$stage/opt/limen/sfwbar/limen/sfwbar/icons/misc"
+install -m 0644 "$stage/usr/share/icons/Papirus/64x64/apps/application-default-icon.svg" \
     "$stage/opt/limen/sfwbar/limen/sfwbar/icons/misc/missing.svg"
 install -m 0755 "$project_dir/guest/runtime/limen-dock" \
     "$stage/usr/local/bin/limen-dock"
