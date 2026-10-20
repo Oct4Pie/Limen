@@ -58,6 +58,25 @@ class GameDiagnosticsTests(unittest.TestCase):
                             self.assertEqual(result['PROTON_LOG'], '+fex')
         self.assertEqual(D['environment']({'PROTON_LOG': '1', 'PROTON_LOG_DIR': '/explicit'})['PROTON_LOG_DIR'], '/explicit')
 
+    def test_fex_fault_logging_is_silenced_unless_this_launch_asks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'proton-fex-config.json'
+            stale = '{"Config": {"SilentLog": "0"}, "ThunksDB": {}}'
+            for log, diagnostic, silent in (('0', '0', True), ('-fex', '0', True), ('0', '1', True),
+                                            ('1', '0', False), ('+fex', '1', False)):
+                with self.subTest(log=log, diagnostic=diagnostic):
+                    config.write_text(stale)
+                    env = dict(STEAM_COMPAT_DATA_PATH=directory, PROTON_LOG=log,
+                               LIMEN_CRASH_DIAGNOSTICS=diagnostic)
+                    result = D['environment'](env, Path('/MacLogs'))
+                    self.assertEqual(result.get('FEX_SILENTLOG') == '1', silent)
+                    saved = D['json'].loads(config.read_text())
+                    self.assertEqual(saved['Config']['SilentLog'], '1' if silent else '0')
+                    self.assertEqual(saved['ThunksDB'], {})
+            config.write_text('not json')
+            D['environment'](dict(STEAM_COMPAT_DATA_PATH=directory), Path('/MacLogs'))
+            self.assertEqual(config.read_text(), 'not json')
+
     def test_pipe_drains_after_cap_without_limiting_the_child(self):
         with tempfile.TemporaryDirectory() as directory:
             log = D['CappedLog'](Path(directory) / 'log', limit=4096)

@@ -5,6 +5,7 @@ No game file-size limit is imposed. A boot-owned tmpfs bounds minidump writes;
 only debugger processes get RLIMIT_FSIZE and a deadline.
 """
 import fcntl
+import json
 import os
 from pathlib import Path
 import resource
@@ -76,6 +77,14 @@ def environment(env, share=SHARE):
         # A caller's explicit directory remains useful for isolated fixtures.
         # With Minimal logs, an explicit PROTON_LOG still reaches the Mac.
         result['PROTON_LOG_DIR'] = env.get('PROTON_LOG_DIR') or str(share / 'proton')
+    # Proton enables FEX's per-fault messages for PROTON_LOG=1/+fex/+all and
+    # writes that choice into the prefix only while logging, so an older
+    # verbose run leaves a prefix logging every handled fault. Unless this
+    # launch asks for FEX logs, silence them; the environment wins over JSON.
+    requested = result.get('PROTON_LOG', env.get('PROTON_LOG', '0'))
+    if requested in ('', '0') or '-fex' in requested:
+        result['FEX_SILENTLOG'] = '1'
+        quiet_fex_config(env)
     mode = 'b' if diagnostic else 'd'
     overrides = []
     for entry in env.get('WINEDLLOVERRIDES', '').split(';'):
@@ -85,6 +94,24 @@ def environment(env, share=SHARE):
             overrides.append(','.join(names) + '=' + value)
     result['WINEDLLOVERRIDES'] = ';'.join(overrides + ['winedbg.exe=' + mode])
     return result
+
+
+def quiet_fex_config(env):
+    """Reset a stale per-prefix FEX log choice; never fail a launch for it."""
+    data = env.get('STEAM_COMPAT_DATA_PATH')
+    if not data:
+        return
+    path = Path(data) / 'proton-fex-config.json'
+    try:
+        config = json.loads(path.read_text())
+        if config.get('Config', {}).get('SilentLog') in (None, '1'):
+            return
+        config['Config']['SilentLog'] = '1'
+        temporary = path.with_name(path.name + '.limen')
+        temporary.write_text(json.dumps(config, indent=2) + '\n')
+        os.replace(temporary, path)
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
 
 
 class CappedLog:

@@ -301,7 +301,17 @@ case "$program" in
         # An explicit PROTON_LOG=+fex enables per-fault diagnostics. Ordinary
         # recovery logging must not turn those on or overwrite that choice.
         case "${PROTON_LOG:-0}" in
-            0|'') export PROTON_LOG=-fex ;;
+            0|'')
+                export PROTON_LOG=-fex
+                # Without diagnostics, keep only Wine's err: channel (where
+                # loader-lock timeouts appear); Proton's log mode would add
+                # +debugstr, +loaddll and DXVK info, which games can emit
+                # every frame. Proton keeps a WINEDEBUG that is already set.
+                if test "${LIMEN_CRASH_DIAGNOSTICS:-0}" != 1; then
+                    export WINEDEBUG="${WINEDEBUG:-fixme-all}"
+                    export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-warn}"
+                fi
+                ;;
         esac
         export PROTON_LOG_DIR="${PROTON_LOG_DIR:-$XDG_CACHE_HOME/limen/game-recovery-$$}"
         mkdir -p "$PROTON_LOG_DIR"
