@@ -484,6 +484,46 @@ enum Entry {
     Symlink(PathBuf),
 }
 
+/// An inode's numeric owner, which `Entry` deliberately leaves out: a file
+/// whose bytes and mode are unchanged must not be rewritten just to correct
+/// its ownership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Owner {
+    uid: u32,
+    gid: u32,
+}
+
+/// The seed's owner for one path. A seed inspected before owners were
+/// recorded has none, and root is then what a packaged runtime file is.
+fn new_owner(owners: &BTreeMap<String, Owner>, name: &str) -> Owner {
+    owners
+        .get(name)
+        .copied()
+        .unwrap_or(Owner { uid: 0, gid: 0 })
+}
+
+/// One image's runtime contents: what each path is, and who owns it.
+#[derive(Debug, Default, Clone)]
+struct Inspection {
+    entries: BTreeMap<String, Entry>,
+    owners: BTreeMap<String, Owner>,
+}
+
+fn owner_of(stat: &str) -> Result<Owner> {
+    let field = |name: &str| -> Result<u32> {
+        Ok(stat
+            .split(name)
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .with_context(|| format!("missing runtime {name} field"))?
+            .parse()?)
+    };
+    Ok(Owner {
+        uid: field("User:")?,
+        gid: field("Group:")?,
+    })
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateIntent {
@@ -498,6 +538,12 @@ struct UpdateIntent {
     zero_metadata: Vec<crate::metadata_undo::ZeroRange>,
     original: BTreeMap<String, Entry>,
     replacement: BTreeMap<String, Entry>,
+    // Absent in an intent saved before ownership was repaired; an empty map
+    // then disables the ownership pass instead of claiming root for everything.
+    #[serde(default)]
+    original_owners: BTreeMap<String, Owner>,
+    #[serde(default)]
+    replacement_owners: BTreeMap<String, Owner>,
 }
 
 fn quote(path: &Path) -> Result<String> {
@@ -634,8 +680,8 @@ fn inspect_ancestors(
     disk: &Path,
     tree: &Path,
     control: &SetupControl,
-) -> Result<BTreeMap<String, Entry>> {
-    let mut output = BTreeMap::new();
+) -> Result<Inspection> {
+    let mut output = Inspection::default();
     // Inspect all scaffolding ancestors before resolving owned roots. Never
     // traverse an image symlink, including one outside the ownership policy.
     let ancestors: std::collections::BTreeSet<_> = ROOTS
@@ -655,7 +701,9 @@ fn inspect_ancestors(
             if !stat.contains("Type: directory") {
                 bail!("migration ancestor isn't a directory: {}", path.display());
             }
-            output.insert(path.to_string_lossy().into_owned(), Entry::Directory);
+            let name = path.to_string_lossy().into_owned();
+            output.owners.insert(name.clone(), owner_of(&stat)?);
+            output.entries.insert(name, Entry::Directory);
         }
     }
     Ok(output)
@@ -667,13 +715,13 @@ fn inspect(
     disk: &Path,
     tree: &Path,
     control: &SetupControl,
-) -> Result<BTreeMap<String, Entry>> {
+) -> Result<Inspection> {
     fs::create_dir_all(tree)?;
     let mut output = inspect_ancestors(tools, disk, tree, control)?;
     let mut payload_bytes = 0_u64;
     let mut pending: Vec<String> = ROOTS.iter().map(|s| (*s).into()).collect();
     while !pending.is_empty() {
-        control.advance(output.len() as u64);
+        control.advance(output.entries.len() as u64);
         let requests = pending
             .iter()
             .map(|p| Ok(format!("stat {}", quote(Path::new(p))?)))
@@ -734,11 +782,13 @@ fn inspect(
                     .and_then(|s| s.split_whitespace().next())
                     .context("missing runtime mode")?;
                 files.push((name.clone(), u32::from_str_radix(mode, 8)?));
+                output.owners.insert(name.clone(), owner_of(&stat)?);
                 continue;
             } else {
                 bail!("unsupported runtime inode {name}");
             };
-            output.insert(name.clone(), entry);
+            output.owners.insert(name.clone(), owner_of(&stat)?);
+            output.entries.insert(name.clone(), entry);
         }
         let requests = files
             .iter()
@@ -752,7 +802,7 @@ fn inspect(
             .collect::<Result<Vec<_>>>()?;
         inspect_batch(tools, disk, &requests, tree, control)?;
         for (name, mode) in files {
-            output.insert(
+            output.entries.insert(
                 name.clone(),
                 Entry::File {
                     sha256: digest(&payload(tree, &name), control)?,
@@ -802,16 +852,67 @@ fn owned(name: &str) -> bool {
         })
 }
 
+/// Ownership sits outside the content comparison, so a disk sealed by an
+/// earlier builder keeps the Mac user's UID on every path whose bytes and mode
+/// still match. Correct those in place: rewriting their contents to change an
+/// owner would turn a small update into a whole-disk write. Paths this update
+/// created are included, because debugfs's `mkdir` and `symlink` make their
+/// inodes root-owned whatever the seed says, so comparing them against the
+/// replaced inode's owner would be meaningless. `set_inode_field` does not
+/// follow a symlink, so a link's own inode is repaired without touching its
+/// target. Scaffolding outside the ownership policy is left alone, as
+/// everywhere else here. A seed inspected before owners were recorded has
+/// none, which disables the pass rather than claiming root for everything.
+///
+/// Returns the paths repaired without being rewritten.
+fn repair_owners(
+    commands: &mut String,
+    old: &BTreeMap<String, Entry>,
+    new: &BTreeMap<String, Entry>,
+    old_owners: &BTreeMap<String, Owner>,
+    new_owners: &BTreeMap<String, Owner>,
+    changed: &[String],
+) -> Result<Vec<String>> {
+    let mut repaired = Vec::new();
+    if new_owners.is_empty() {
+        return Ok(repaired);
+    }
+    let written: std::collections::HashSet<&String> = changed.iter().collect();
+    for name in new.keys() {
+        if !owned(name) {
+            continue;
+        }
+        let created = written.contains(name) || !old.contains_key(name);
+        let want = new_owner(new_owners, name);
+        if !created && old_owners.get(name) == Some(&want) {
+            continue;
+        }
+        let guest = quote(Path::new(name))?;
+        writeln!(
+            commands,
+            "set_inode_field {guest} uid {}\nset_inode_field {guest} gid {}",
+            want.uid, want.gid
+        )?;
+        if !created {
+            repaired.push(name.clone());
+        }
+    }
+    Ok(repaired)
+}
+
+#[allow(clippy::too_many_lines)] // One ordered command stream: removals, directories, contents, owners.
 fn apply(
     tools: &MigrationTools,
     disk: &Path,
     source: &Path,
-    old: &BTreeMap<String, Entry>,
-    new: &BTreeMap<String, Entry>,
+    old: &Inspection,
+    new: &Inspection,
     control: &SetupControl,
 ) -> Result<Vec<String>> {
     let mut commands = String::new();
     let mut changed = Vec::new();
+    let (old_owners, new_owners) = (&old.owners, &new.owners);
+    let (old, new) = (&old.entries, &new.entries);
     // A runtime file can become a symlink or the reverse between releases;
     // the write below removes the old inode first. Directory changes would
     // need a recursive removal, so they still stop for inspection.
@@ -890,11 +991,16 @@ fn apply(
         }
         match entry {
             Entry::File { mode, .. } => {
+                // `write` creates the inode as the extracting user would,
+                // so mode and owner are both set from the seed explicitly.
+                let owner = new_owner(new_owners, name);
                 writeln!(
                     commands,
-                    "write {} {guest}\nset_inode_field {guest} mode 0{:o}\nset_inode_field {guest} uid 0\nset_inode_field {guest} gid 0",
+                    "write {} {guest}\nset_inode_field {guest} mode 0{:o}\nset_inode_field {guest} uid {}\nset_inode_field {guest} gid {}",
                     quote(&payload(source, name))?,
-                    0o100_000 | mode
+                    0o100_000 | mode,
+                    owner.uid,
+                    owner.gid
                 )?;
             }
             Entry::Symlink(target) => {
@@ -903,6 +1009,14 @@ fn apply(
             Entry::Directory => unreachable!(),
         }
     }
+    changed.extend(repair_owners(
+        &mut commands,
+        old,
+        new,
+        old_owners,
+        new_owners,
+        &changed,
+    )?);
     apply_commands(tools, disk, source, &commands, control)?;
     // debugfs can report individual failures with exit zero. In-image
     // comparison below checks every file, link and deletion, not exit alone.
@@ -1223,15 +1337,17 @@ fn update_runtime5(
         control.phase("Inspect new runtime files", 0, false);
         let replacement = inspect(tools, &seed, &stage.join("new"), control)?;
         control.checkpoint("replacement payload extracted")?;
-        if !replacement.contains_key("/usr/sbin/limen-runtime-init")
-            || !replacement.contains_key("/opt/limen/zink")
+        if !replacement
+            .entries
+            .contains_key("/usr/sbin/limen-runtime-init")
+            || !replacement.entries.contains_key("/opt/limen/zink")
         {
             bail!("Runtime-5 seed lacks required runtime update content");
         }
         // Fail unsafe paths/type transitions before publishing intent or writing.
         control.phase("Inspect existing runtime files", 0, false);
         let old = inspect(tools, &original, &stage.join("old"), control)?;
-        validate_types(&old, &replacement)?;
+        validate_types(&old.entries, &replacement.entries)?;
         control.checkpoint("existing runtime inspected")?;
         crate::storage_retention::clear_inspection(&stage.join("old"))?;
         crate::storage_retention::clear_seed(&stage.join("seed"))?;
@@ -1256,7 +1372,8 @@ fn update_runtime5(
         control.checkpoint("runtime block writes staged")?;
         control.phase("Verify staged runtime files", 0, false);
         let verified = inspect(tools, &overlay, &stage.join("verified"), control)?;
-        verify_replacement(&replacement, &verified)?;
+        verify_replacement(&replacement.entries, &verified.entries)?;
+        verify_owners(&replacement.owners, &verified.owners)?;
         crate::storage_retention::clear_inspection(&stage.join("verified"))?;
         control.checkpoint("staged block payload verified")?;
         control.phase("Save changes for interruption recovery", 0, false);
@@ -1284,8 +1401,10 @@ fn update_runtime5(
             metadata_sha256,
             writes_sha256,
             zero_metadata: Vec::new(),
-            original: old,
-            replacement,
+            original: old.entries,
+            replacement: replacement.entries,
+            original_owners: old.owners,
+            replacement_owners: replacement.owners,
         };
         crate::machine_storage::ensure_update_backup(
             disks,
@@ -1351,6 +1470,33 @@ fn verify_replacement(
             .any(|name| owned(name) && !replacement.contains_key(name))
     {
         bail!("installed runtime files differ from the saved update payload");
+    }
+    Ok(())
+}
+
+/// Every owned path must end up with the seed's owner. Scaffolding outside
+/// the ownership policy belongs to the player's disk and isn't compared.
+fn verify_owners(
+    replacement: &BTreeMap<String, Owner>,
+    verified: &BTreeMap<String, Owner>,
+) -> Result<()> {
+    if replacement.is_empty() {
+        return Ok(());
+    }
+    if let Some((name, owner)) = replacement
+        .iter()
+        .filter(|(name, _)| owned(name))
+        .find(|(name, owner)| verified.get(*name) != Some(*owner))
+    {
+        bail!(
+            "installed runtime ownership differs at {name}: expected {}:{}, found {}",
+            owner.uid,
+            owner.gid,
+            verified.get(name).map_or_else(
+                || "nothing".to_owned(),
+                |have| format!("{}:{}", have.uid, have.gid)
+            )
+        );
     }
     Ok(())
 }
@@ -1445,8 +1591,14 @@ fn complete_update(
             tools,
             disk,
             &stage.join("new"),
-            &intent.original,
-            &intent.replacement,
+            &Inspection {
+                entries: intent.original.clone(),
+                owners: intent.original_owners.clone(),
+            },
+            &Inspection {
+                entries: intent.replacement.clone(),
+                owners: intent.replacement_owners.clone(),
+            },
             control,
         )?;
     }
@@ -1457,16 +1609,8 @@ fn complete_update(
     control.checkpoint("updated filesystem checked")?;
     control.phase("Verify installed runtime files", 0, false);
     let verified = inspect(tools, disk, &stage.join("verified"), control)?;
-    if intent
-        .replacement
-        .iter()
-        .any(|(name, entry)| verified.get(name) != Some(entry))
-        || verified
-            .keys()
-            .any(|name| owned(name) && !intent.replacement.contains_key(name))
-    {
-        bail!("installed runtime files differ from the saved update payload");
-    }
+    verify_replacement(&intent.replacement, &verified.entries)?;
+    verify_owners(&intent.replacement_owners, &verified.owners)?;
     lease.validate()?;
     control.checkpoint("installed payload verified")?;
     control.phase("Record installed runtime", 1, false);
@@ -1699,7 +1843,129 @@ mod tests {
             );
         }
     }
+    fn inode_of(tools: &MigrationTools, disk: &Path, path: &str) -> u64 {
+        let output = Command::new(&tools.debugfs)
+            .args(["-R", &format!("stat {path}")])
+            .arg(disk)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .split("Inode:")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
     #[test]
+    fn refresh_repairs_ownership_without_rewriting_unchanged_files() {
+        let bin = Path::new("/opt/homebrew/opt/e2fsprogs/sbin");
+        if !bin.join("mke2fs").exists() {
+            return;
+        }
+        let work = tempfile::tempdir().unwrap();
+        let disk = work.path().join("fixture.ext4");
+        fs::File::create(&disk)
+            .unwrap()
+            .set_len(16 * 1024 * 1024)
+            .unwrap();
+        assert!(
+            Command::new(bin.join("mke2fs"))
+                .args(["-q", "-t", "ext4", "-F"])
+                .arg(&disk)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let tools = MigrationTools {
+            debugfs: bin.join("debugfs"),
+            e2fsck: bin.join("e2fsck"),
+        };
+        let control = SetupControl::default();
+        let content = work.path().join("content");
+        fs::write(&content, b"payload").unwrap();
+        // A disk sealed by an older builder: the Mac user owns the runtime
+        // payload, and a path outside the ownership policy shares that owner.
+        let owned_file = "/opt/limen/zink";
+        let kept = "/home/limen/keep";
+        write_batch(
+            &tools,
+            &disk,
+            work.path(),
+            &format!(
+                "mkdir /opt\nmkdir /opt/limen\nwrite {content} {owned_file}\nmkdir /home\nwrite {content} {kept}\n\
+                 set_inode_field {owned_file} uid 501\nset_inode_field {owned_file} gid 20\n\
+                 set_inode_field /opt/limen uid 501\nset_inode_field {kept} uid 501\n",
+                content = content.display()
+            ),
+            &control,
+        )
+        .unwrap();
+
+        let stale = inspect(&tools, &disk, &work.path().join("old"), &control).unwrap();
+        assert_eq!(stale.owners[owned_file], Owner { uid: 501, gid: 20 });
+        let inode_before = inode_of(&tools, &disk, owned_file);
+
+        // The seed has the same bytes and mode, and the correct owner.
+        let mut seed = stale.clone();
+        for name in [owned_file, "/opt/limen", kept] {
+            seed.owners
+                .insert(name.to_owned(), Owner { uid: 0, gid: 0 });
+        }
+        let changed = apply(
+            &tools,
+            &disk,
+            &work.path().join("old"),
+            &stale,
+            &seed,
+            &control,
+        )
+        .unwrap();
+
+        assert!(changed.contains(&owned_file.to_owned()));
+        let repaired = inspect(&tools, &disk, &work.path().join("new"), &control).unwrap();
+        assert_eq!(repaired.owners[owned_file], Owner { uid: 0, gid: 0 });
+        assert_eq!(repaired.owners["/opt/limen"], Owner { uid: 0, gid: 0 });
+        // Unchanged content keeps its inode: ownership alone must never cause
+        // a remove-and-rewrite.
+        assert_eq!(inode_of(&tools, &disk, owned_file), inode_before);
+        assert_eq!(repaired.entries[owned_file], stale.entries[owned_file]);
+        // A path the ownership policy doesn't own is never rechowned.
+        assert!(!changed.contains(&kept.to_owned()));
+        let output = Command::new(&tools.debugfs)
+            .args(["-R", &format!("stat {kept}")])
+            .arg(&disk)
+            .output()
+            .unwrap();
+        assert_eq!(
+            owner_of(&String::from_utf8_lossy(&output.stdout)).unwrap(),
+            Owner { uid: 501, gid: 0 }
+        );
+        // A seed inspected before owners were recorded disables the pass.
+        let blind = Inspection {
+            entries: seed.entries.clone(),
+            owners: BTreeMap::new(),
+        };
+        assert!(
+            apply(
+                &tools,
+                &disk,
+                &work.path().join("old"),
+                &repaired,
+                &blind,
+                &control
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(verify_owners(&seed.owners, &repaired.owners).is_ok());
+        assert!(verify_owners(&stale.owners, &repaired.owners).is_err());
+        assert!(verify_owners(&BTreeMap::new(), &repaired.owners).is_ok());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One fixture covers drops, case renames and type swaps.
     fn refresh_removes_dropped_inodes_and_case_rename_without_host_collisions() {
         let bin = Path::new("/opt/homebrew/opt/e2fsprogs/sbin");
         if !bin.join("mke2fs").exists() {
@@ -1748,10 +2014,13 @@ mod tests {
         )
         .unwrap();
         let old = inspect(&tools, &disk, &old_tree, &control).unwrap();
-        assert!(old.contains_key("/opt/limen/DriverStore/old"));
-        assert!(old.contains_key("/opt/limen/driverstore/current"));
+        assert!(old.entries.contains_key("/opt/limen/DriverStore/old"));
+        assert!(old.entries.contains_key("/opt/limen/driverstore/current"));
         let mut new = old.clone();
-        new.retain(|name, _| !name.contains("DriverStore") && !name.ends_with("dropped-link"));
+        new.entries
+            .retain(|name, _| !name.contains("DriverStore") && !name.ends_with("dropped-link"));
+        new.owners
+            .retain(|name, _| !name.contains("DriverStore") && !name.ends_with("dropped-link"));
         // A true case-only rename also creates a destination that didn't
         // exist in the original image (and a new file payload).
         let renamed = "/opt/limen/driverstore/Renamed";
@@ -1769,27 +2038,27 @@ mod tests {
         )
         .unwrap();
         let old = inspect(&tools, &disk, &work.path().join("before"), &control).unwrap();
-        let renamed_entry = old[renamed].clone();
+        let renamed_entry = old.entries[renamed].clone();
         fs::copy(
             payload(&work.path().join("before"), renamed),
             payload(&old_tree, target),
         )
         .unwrap();
-        new.insert(target.into(), renamed_entry);
+        new.entries.insert(target.into(), renamed_entry);
         // Releases swap runtime files and symlinks in both directions.
-        new.insert(
+        new.entries.insert(
             "/opt/limen/to-link".into(),
             Entry::Symlink("/opt/limen/driverstore/current".into()),
         );
-        new.insert(
+        new.entries.insert(
             "/opt/limen/to-file".into(),
-            old["/opt/limen/driverstore/current"].clone(),
+            old.entries["/opt/limen/driverstore/current"].clone(),
         );
         fs::write(payload(&old_tree, "/opt/limen/to-file"), b"payload").unwrap();
         let changed = apply(&tools, &disk, &old_tree, &old, &new, &control).unwrap();
         assert!(changed.contains(&"/opt/limen/DriverStore".to_owned()));
         let verified = inspect(&tools, &disk, &work.path().join("verified"), &control).unwrap();
-        assert_eq!(new, verified);
+        assert_eq!(new.entries, verified.entries);
         let output = Command::new(&tools.debugfs)
             .args(["-R", "stat /home/limen/keep"])
             .arg(&disk)
