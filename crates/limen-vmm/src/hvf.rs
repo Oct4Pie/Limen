@@ -835,6 +835,10 @@ struct DirectControl {
     supports_window_overview: bool,
     window_pending: bool,
     window_last_poll: Instant,
+    /// Unchanged polled lists are re-sent only as a heartbeat, inside the
+    /// app's 5 s freshness window; each one is a full JSON line.
+    window_command_pending: bool,
+    window_last_report: Option<(String, Instant)>,
     display_report_pending: bool,
     display_report_last_poll: Instant,
     display_report: Option<limen_core::GuestDisplayReport>,
@@ -932,6 +936,8 @@ impl DirectControl {
             supports_window_overview: false,
             window_pending: false,
             window_last_poll: Instant::now(),
+            window_command_pending: false,
+            window_last_report: None,
             display_report_pending: false,
             display_report_last_poll: Instant::now(),
             display_report: None,
@@ -1027,7 +1033,8 @@ impl DirectControl {
             } else {
                 command
             };
-            if command.is_some() || self.window_last_poll.elapsed() >= Duration::from_secs(1) {
+            let commanded = command.is_some();
+            if commanded || self.window_last_poll.elapsed() >= Duration::from_secs(1) {
                 queue_message(
                     console,
                     memory,
@@ -1038,6 +1045,7 @@ impl DirectControl {
                         },
                     }),
                 )?;
+                self.window_command_pending = commanded;
                 self.window_pending = true;
                 self.window_last_poll = Instant::now();
             }
@@ -1069,8 +1077,16 @@ impl DirectControl {
     ) -> Result<()> {
         if self.window_pending && response.id == u64::MAX - 1 {
             self.window_pending = false;
-            let report = window_response_report(&response.body);
-            eprintln!("LIMEN_WINDOW_REPORT:{}", serde_json::to_string(&report)?);
+            let report = serde_json::to_string(&window_response_report(&response.body))?;
+            let repeat = self
+                .window_last_report
+                .as_ref()
+                .is_some_and(|(last, at)| *last == report && at.elapsed() < Duration::from_secs(4));
+            if self.window_command_pending || !repeat {
+                eprintln!("LIMEN_WINDOW_REPORT:{report}");
+                self.window_last_report = Some((report, Instant::now()));
+            }
+            self.window_command_pending = false;
             return Ok(());
         }
         if self.display_report_pending && response.id == u64::MAX {
