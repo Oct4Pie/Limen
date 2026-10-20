@@ -147,13 +147,31 @@ def quote(value: str) -> str:
     return '"' + clean.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def labelled(windows: list[dict]) -> list[tuple[dict, str]]:
+    """Each window with a menu label. Two windows of one application often
+    carry the same title, and two identical entries tell the player nothing,
+    so repeats are numbered. The activation list and the Hide/Close submenus
+    use the same labels, so one window reads the same way everywhere."""
+    seen: dict[str, int] = {}
+    pairs = []
+    for window in windows:
+        title = str(window.get("title", ""))
+        seen[title] = seen.get(title, 0) + 1
+        pairs.append((window, title if seen[title] == 1 else f"{title} ({seen[title]})"))
+    return pairs
+
+
 def menu(app_id: str) -> str:
     """Print the dock's right-click menu for one application, as sfwbar config.
 
-    The clicked window's own actions stay native (`Minimize`, `Close`): sfwbar
-    hands the menu the window the player clicked, which no identifier of ours
-    could name as reliably. Everything that spans the application goes through
-    this helper.
+    With one window the clicked window's own actions stay native (`Minimize`,
+    `Close`): sfwbar hands the menu the window the player clicked, which no
+    identifier of ours could name as reliably. A grouped launcher has no such
+    window - sfwbar resolves a group's actions through whichever source is
+    active - so each window gets its own entry under a Hide and a Close
+    submenu, addressed by the bridge's window id, with the whole-application
+    action at the bottom of each. Everything that spans the application goes
+    through this helper.
     """
     open_windows = windows_for(app_id) if app_id else []
     entry = desktop_entry(app_id) if app_id else None
@@ -172,14 +190,7 @@ def menu(app_id: str) -> str:
         return "\n".join(lines) + "\n"
 
     if len(open_windows) > 1:
-        # Two windows of one application often carry the same title, and two
-        # identical menu entries tell the player nothing. Number the
-        # repeats.
-        seen: dict[str, int] = {}
-        for window in open_windows:
-            title = str(window.get("title", ""))
-            seen[title] = seen.get(title, 0) + 1
-            label = title if seen[title] == 1 else f"{title} ({seen[title]})"
+        for window, label in labelled(open_windows):
             item(label, f'Exec("{HELPER} activate {window["id"]}")')
         lines.append("  separator")
     if entry is not None:
@@ -189,8 +200,22 @@ def menu(app_id: str) -> str:
         if entry is not None:
             lines.append("  separator")
         if len(open_windows) > 1:
-            item("Hide all", f'Exec("{HELPER} hide {app_id}")')
-            item("Quit", f'Exec("{HELPER} quit {app_id}")')
+            for label, command, group_label, group_command in (
+                ("Hide", "hide-window", "All windows", "hide"),
+                ("Close", "close-window", "Quit", "quit"),
+            ):
+                lines.append(f"  submenu({quote(label)}) {{")
+                for window, window_label in labelled(open_windows):
+                    lines.append(
+                        f"    item {{ value = {quote(window_label)}; "
+                        f'action = Exec("{HELPER} {command} {window["id"]}"); }}'
+                    )
+                lines.append("    separator")
+                lines.append(
+                    f"    item {{ value = {quote(group_label)}; "
+                    f'action = Exec("{HELPER} {group_command} {app_id}"); }}'
+                )
+                lines.append("  }")
         else:
             item("Hide", "Minimize()")
             item("Close", "Close()")
@@ -212,11 +237,15 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     command, target = argv[1], argv[2]
-    if command == "activate":
+    # One window of a group, named by the bridge's own id rather than by
+    # whichever source sfwbar happens to consider active.
+    per_window = {"activate": "activate", "hide-window": "minimize",
+                  "close-window": "close"}
+    if command in per_window:
         if not SAFE_WINDOW_ID.match(target):
             print("limen-dock-app: malformed window id", file=sys.stderr)
             return 2
-        return 0 if not request("activate", id=target).get("error") else 1
+        return 0 if not request(per_window[command], id=target).get("error") else 1
     if not SAFE_APPID.match(target):
         if command == "menu":
             sys.stdout.write(menu(""))

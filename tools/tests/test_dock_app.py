@@ -65,10 +65,36 @@ class MenuTests(unittest.TestCase):
         self.assertIn(f'value = "First window"; action = Exec("{DOCK.HELPER} activate {IDS[0]}")', menu)
         self.assertLess(menu.index("Second window"), menu.index("First window"))
         self.assertIn(f'value = "New window"; action = Exec("{DOCK.HELPER} new foot")', menu)
-        self.assertIn(f'value = "Hide all"; action = Exec("{DOCK.HELPER} hide foot")', menu)
+        # The whole-application actions sit at the foot of their own submenu.
+        self.assertIn(f'value = "All windows"; action = Exec("{DOCK.HELPER} hide foot")', menu)
         self.assertIn(f'value = "Quit"; action = Exec("{DOCK.HELPER} quit foot")', menu)
         self.assertTrue(menu.startswith('menu("limen-app") {'))
         self.assertTrue(menu.rstrip().endswith("}"))
+
+    def test_a_grouped_window_can_be_hidden_or_closed_on_its_own(self):
+        """0.1.71 acceptance gap: a two-window group had no per-window actions."""
+        DOCK.request = FakeBridge([
+            window(IDS[0], "First window"),
+            window(IDS[1], "Second window", active=True),
+        ])
+        menu = DOCK.menu("foot")
+        self.assertIn('submenu("Hide") {', menu)
+        self.assertIn('submenu("Close") {', menu)
+        for identifier in (IDS[0], IDS[1]):
+            self.assertIn(f'action = Exec("{DOCK.HELPER} hide-window {identifier}")', menu)
+            self.assertIn(f'action = Exec("{DOCK.HELPER} close-window {identifier}")', menu)
+        # Each window reads the same in the activation list and both submenus.
+        for label in ('"First window"', '"Second window"'):
+            self.assertEqual(menu.count(f"value = {label};"), 3)
+        # Every submenu is closed, and the menu stays balanced.
+        self.assertEqual(menu.count("{"), menu.count("}"))
+
+    def test_repeated_titles_are_numbered_inside_the_submenus_too(self):
+        DOCK.request = FakeBridge([window(IDS[0], "Terminal"), window(IDS[1], "Terminal")])
+        menu = DOCK.menu("foot")
+        self.assertEqual(menu.count('value = "Terminal (2)";'), 3)
+        self.assertIn(f'value = "Terminal (2)"; action = Exec("{DOCK.HELPER} hide-window {IDS[1]}")',
+                      menu)
 
     def test_one_window_uses_native_actions_for_that_window(self):
         DOCK.request = FakeBridge([window(IDS[0], "Only window", active=True)])
@@ -257,6 +283,17 @@ class CommandTests(unittest.TestCase):
     def test_a_refused_window_action_is_reported(self):
         DOCK.request = FakeBridge([window(IDS[0], "a")], error=True)
         self.assertEqual(DOCK.main(["limen-dock-app", "quit", "foot"]), 1)
+
+    def test_per_window_actions_name_one_window_through_the_bridge(self):
+        bridge = FakeBridge([window(IDS[0], "First"), window(IDS[1], "Second")])
+        DOCK.request = bridge
+        self.assertEqual(DOCK.main(["limen-dock-app", "hide-window", IDS[1]]), 0)
+        self.assertEqual(DOCK.main(["limen-dock-app", "close-window", IDS[0]]), 0)
+        self.assertEqual(bridge.calls, [("minimize", {"id": IDS[1]}),
+                                        ("close", {"id": IDS[0]})])
+        for command in ("hide-window", "close-window"):
+            for forged in ("foot", "../etc", "0" * 31 + "1:x", IDS[0] + " extra"):
+                self.assertEqual(DOCK.main(["limen-dock-app", command, forged]), 2)
 
     def test_activate_only_accepts_a_bridge_window_id(self):
         bridge = FakeBridge([])
