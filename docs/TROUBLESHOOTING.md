@@ -1,0 +1,288 @@
+# Troubleshooting and known issues
+
+Limen is a pre-release. Everything below is a real, current problem that a
+tester can hit; most have no fix yet. When something goes wrong that isn't
+listed here, please report it (see [Reporting a problem](#reporting-a-problem)).
+
+
+## Games
+
+### A game crashes with "device lost" after the GPU stalls
+
+Some games submit GPU work that runs long enough for macOS to stop it (a Metal
+command-queue timeout). The graphics driver then reports the device as lost
+and the game crashes or exits. Examples:
+
+- Outskirts (a Godot game) on its Vulkan renderer: one of its lighting shaders
+  stalls the GPU and the game loses its graphics worker. Its D3D12 and OpenGL
+  renderers get further.
+
+There is no general workaround. If a game offers another renderer (for
+example a Vulkan/D3D12/OpenGL choice in its launcher or settings), try it.
+Lowering graphics settings can sometimes shorten the GPU work enough. Please
+report these crashes with a diagnostics log; they are being investigated.
+
+### "GPU not supported" or "Direct3D 12 feature level 12_1 required"
+
+Limen honestly reports Direct3D 12 **feature level 11_1** on KosmicKrisp.
+Games that require 12_0 or 12_1 refuse to start, often with a message that
+your GPU is not supported.
+
+You can make VKD3D-Proton claim a higher level. This is a **spoof**: it tells
+the game the GPU can do things it cannot. Features the GPU lacks are silently
+dropped (conservative rasterization) or make pipeline creation fail (rasterizer
+ordered views), so a game may render wrongly or crash later. Try it per game,
+using Steam's launch options:
+
+1. In Steam, right-click the game → **Properties** → **General**.
+2. In **Launch Options**, enter:
+
+   ```text
+   VKD3D_FEATURE_LEVEL=12_1 %command%
+   ```
+
+   or `12_0` if the game only needs that.
+3. Launch the game. Remove the line again if it doesn't help.
+
+Settings also has **Claim a D3D12 feature level (experimental)** and
+**D3D12 shader model 6.6 (experimental)**, but those apply to **every** game
+in the session, not one title. Prefer launch options, which also win over the
+Settings value. Some D3D12 games also need `VKD3D_SHADER_MODEL=6_6`, for
+example:
+
+```text
+VKD3D_FEATURE_LEVEL=12_1 VKD3D_SHADER_MODEL=6_6 %command%
+```
+
+A shader that really uses 64-bit atomics still fails; Metal doesn't support
+them. Feature level 12_2 (raytracing, mesh shaders) is not offered.
+
+### A game refuses to start on an "unknown" or Apple GPU
+
+Some games check the GPU vendor. Settings → Graphics → **Report a different
+GPU** can present a common PC adapter (AMD RX 6800, NVIDIA RTX 3070 or Intel
+Arc A770). This also applies to every game in the session. Turn it back to
+the actual GPU when you're done.
+
+### The first launch is very slow, or the game stutters at first
+
+Shaders are compiled the first time a game uses them, on both the guest and
+the Mac side. A first launch can take minutes before the menu appears (one
+D3D12 game took about 20 minutes to compile almost 4,000 pipelines and
+ignored input meanwhile), and new areas stutter while their shaders compile.
+Later launches reuse the caches and are much faster. Let the first launch
+finish rather than force-quitting it.
+
+### A game is much slower than it should be
+
+Check the game's Steam **Launch Options** (Properties → **General**) for
+leftover debugging variables such as `PROTON_LOG=1`, `VKD3D_DEBUG=…`,
+`DXVK_LOG_LEVEL=…`, `WINEDEBUG=…` or `+fex`. They log on every frame or
+every call and can make a game several times slower; Limen respects them
+because they were set on purpose. Remove them, and use the game's
+diagnostics mode ([Reporting a problem](#reporting-a-problem)) when you
+need logs. Also check that Settings → Advanced → **Game logs** is Minimal.
+
+### Steam's "Processing Vulkan shaders" step doesn't appear (or stalls)
+
+Valve distributes precompiled shader caches per GPU driver. There are none for
+the Venus/KosmicKrisp driver Limen uses, so Steam usually has nothing to
+download and the pre-launch "Processing Vulkan shaders" step may not appear.
+Steam still collects shader caches while you play and replays them in the
+background, so stutter usually drops after a play or two. On an earlier build
+this step was seen stuck at 1%; if it stalls, press **Skip**.
+
+### Game intro videos don't play
+
+Some games' intro or cut-scene videos use codecs the guest doesn't have. The
+RE4 demo, for example, stops at its intro movie. Skip the video if the game
+allows it.
+
+### Horizontal bands on angled surfaces (Warframe)
+
+Warframe shows evenly spaced horizontal bands over large, steeply angled
+surfaces that move when the camera turns. It happens with both D3D11 and
+D3D12, so the fault is in the graphics driver layer.
+
+### Keyboard stops working in a D3D12 game, or the first key presses are lost
+
+Warframe on D3D12 has lost keyboard input; D3D11 works. Separately, the first
+pair of key presses after a program starts can go missing. Neither is
+understood yet. Click into the game window and try again; for Warframe, use
+the D3D11 renderer for now.
+
+### Games with anti-cheat
+
+Online games protected by anti-cheat (Easy Anti-Cheat, BattlEye and others)
+are not expected to work. A game's Linux/Proton support covers x86-64 Linux,
+not ARM64 Proton under FEX in a virtual machine. Don't use Limen for protected
+online play; you risk being flagged.
+
+### Some routes are greyed out
+
+A route that can't run a given API is shown as **Unavailable** with a reason.
+For example, MoltenVK can't run D3D8, D3D9 or D3D10, and Neptune/DXMT has no
+D3D10. Routes also show as unavailable until the desktop has started once,
+because Limen checks what the guest can actually do first.
+
+### Fullscreen games pause for about a second at a time
+
+Some X11 games in fullscreen (GTA IV was the test case) freeze for about one
+second at intervals. Windowed mode (often Alt+Enter) is smoother but not
+fully fixed.
+
+### Rockstar's launcher fails on Neptune/DXMT
+
+GTA IV's Rockstar launcher doesn't start on the Neptune/DXMT route. Use the
+default DXVK route.
+
+### Windows installers and redistributables
+
+.NET, Visual C++ and DirectX redistributables mostly install, but some
+installers and dependency packages still fail. PhysX refuses to install on
+ARM64. Report installers that fail with their logs.
+
+### Java games
+
+Java games under FEX are currently too slow to play.
+
+## Desktop
+
+### Alt-Tab (Option-Tab) leaves the window switcher open
+
+After Option-Tab the switcher can stay open as if Option were still held.
+Press **Space** (or any other key) to release it. This has been explained for
+scripted input; whether a physical key press does it too hasn't been
+confirmed, so please report it if you see it.
+
+### The dock's Quit leaves a window running
+
+Quitting an app from the dock closes the windows the dock lists, but a window
+that never registered with the compositor (seen with a second xterm) survives.
+Close it from inside the window.
+
+### The browser is slow
+
+Chromium in the guest draws roughly five times slower than a browser on macOS,
+WebGPU finds no GPU, and video is decoded on the CPU. It's fine for reading
+and downloads, not for heavy web apps.
+
+### Steam's own window renders in software
+
+The Steam client draws its interface on the CPU. GPU rendering for it showed a
+black window and is off. Steam can feel slow; games aren't affected by this.
+
+### Steam downloads use a lot of CPU
+
+Downloading games inside the guest costs noticeable CPU and can drop network
+frames. Let large downloads finish before playing.
+
+### No sound
+
+Sound goes through the guest's PipeWire to your Mac. Check Settings → General
+→ **Sound** is On (it applies at the next VM start) and the game's own audio
+settings. A rare mid-session silence was fixed by restarting the VM. Please
+report sound problems with the game and route.
+
+### My game controller doesn't work
+
+Mac game controllers are not yet forwarded into the guest. Use keyboard and
+mouse for now.
+
+### Copy and paste doesn't work
+
+The text clipboard is **off** by default. Turn it on in Settings → General →
+**Text clipboard**. Only plain text is shared. Paste with Cmd+V or
+Ctrl+Shift+V in the guest; copy again after changing the setting.
+
+## Storage
+
+### "Your Mac is out of space — free space to continue"
+
+When your Mac's disk fills up, Limen pauses the VM instead of losing data.
+Free some space on the Mac, then press **Resume** (Limen also resumes by
+itself once a little space is free). Limen warns when free space drops below
+20 GiB.
+
+### The Linux disk is full
+
+The Linux disk starts at 32 GB. Grow it in Settings → General → **Linux disk
+size**; the new size applies at the next VM start. The disk file is sparse:
+it only takes the space Linux actually uses, and growing it needs only 1 GiB
+free on the Mac. It can't be shrunk.
+
+### Limen offers to check or recover the disk
+
+After a forced stop (power loss, a crash, or **Force Stop**) the Linux disk
+needs recovery before Play: Home offers **Check Disk** (inspect it) and
+**Recover** (save the filesystem metadata and repair it in place). The same
+tools are in the Limen menu → **Disk Recovery…**. Avoid forced stops; shut
+down from the guest or quit Limen normally (Cmd+Q asks Linux to shut down
+cleanly).
+
+### Updates take a long time on a big disk
+
+Updating Limen refreshes the existing disk in place, keeping your files and
+games. On large disks this can take several minutes, and the progress display
+isn't fully polished yet. Don't quit Limen during an update.
+
+## App and installation
+
+### macOS says the app can't be checked or is damaged
+
+Pre-release bundles are not notarized by Apple yet. If macOS refuses to open
+Limen, Control-click (right-click) the app in Finder and choose **Open**, or
+allow it in System Settings → Privacy & Security.
+
+### Steam lists x86-64 Proton versions that don't work
+
+Limen doesn't include the x86-64 Linux runtime that Valve's x86-64 Proton
+builds need. Choose **Limen Proton 11** or a Proton entry marked `(ARM64)` in
+a game's Compatibility settings. Limen shows a notice if an unsupported tool
+is used ([Note 0007](decisions/0007-x86-proton-tool-notice.md)).
+
+## Reporting a problem
+
+Normal play keeps game logging minimal, because verbose Wine, DXVK and
+VKD3D-Proton logs can noticeably slow a game. When you want to report a
+problem, run just that game in **diagnostics mode** while you reproduce it:
+
+- **Steam games:** right-click the game → **Properties** → **Compatibility**,
+  tick "Force the use of a specific Steam Play compatibility tool" and choose
+  **Limen Proton 11 (diagnostics)** instead of the normal **Limen Proton 11
+  (per-API routes)**. Reproduce the problem, then switch back to the normal one.
+- **`.exe` and `.msi` files:** right-click the program and choose **Open
+  With** → **Run with Limen Proton (diagnostics)**.
+- **Steam game icons on the desktop** start the game through Steam, so they
+  follow the tool chosen in the game's Compatibility properties.
+- If neither entry is there after an update, quit and reopen Steam once. As a
+  last resort, Settings → Advanced → **Game logs** → Verbose logs every game
+  until you set it back.
+
+The logs land on your Mac, in:
+
+```text
+~/Library/Application Support/Limen/machines/default/game-logs/
+```
+
+In Finder use **Go → Go to Folder…** and paste that path. The `proton`
+folder has Proton/Wine logs; `launcher` has Limen's launcher records; crash
+records are kept even with minimal logging. Limen's own session logs are in
+`~/Library/Application Support/Limen/Logs/`.
+
+**Check the logs before attaching them.** They can contain your macOS user
+name, folder names, and Steam account or persona names. Search for and
+replace anything you don't want to share.
+
+Then open an issue at <https://github.com/example/limen/issues> with:
+
+1. The Limen build you're running: the app or download name (for example
+   `Limen-Prerelease-…-rc72`) and the version from Finder → Get Info on the app.
+2. Your Mac model, chip, memory and macOS version.
+3. The game (and Steam store name or AppID) and how you launched it.
+4. The graphics route for its API (Settings → Graphics), and any Settings or
+   launch options you changed.
+5. What you expected, what happened, and how far the game got.
+6. The diagnostics logs (zipped), and a screenshot if something looked wrong.
+
+One problem per issue makes them much easier to track.

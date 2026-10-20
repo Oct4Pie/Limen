@@ -2,6 +2,8 @@
 
 ## Read the right plan
 
+- `docs/USER_GUIDE.md`, `docs/TROUBLESHOOTING.md` and `docs/STATUS.md` are
+  the tester-facing docs; update them when user-visible behavior changes.
 - Read the relevant runtime document before changing its builder or launcher.
   Keep these documents consistent when behavior or status changes.
 - Do not extend an obsolete runtime when the accepted plans have already

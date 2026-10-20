@@ -1,0 +1,432 @@
+# Limen user guide
+
+This guide is for people testing the Limen pre-release: installing it,
+playing games, and understanding its settings. Limen is experimental; please
+read [Troubleshooting](TROUBLESHOOTING.md) for known problems and how to
+report new ones.
+
+- [Install and first launch](#install-and-first-launch)
+- [The Linux desktop](#the-linux-desktop)
+- [Playing games with Steam](#playing-games-with-steam)
+- [Running a Windows program without Steam](#running-a-windows-program-without-steam)
+- [Shared folders and clipboard](#shared-folders-and-clipboard)
+- [Display, full screen and Retina](#display-full-screen-and-retina)
+- [Keyboard and mouse](#keyboard-and-mouse)
+- [Shutting down safely](#shutting-down-safely)
+- [Updating Limen](#updating-limen)
+- [Disk space](#disk-space)
+- [Where Limen keeps its data](#where-limen-keeps-its-data)
+- [Uninstalling](#uninstalling)
+- [Graphics routes explained](#graphics-routes-explained)
+- [Settings explained](#settings-explained)
+
+## What you need
+
+- A Mac with Apple silicon (M-series). Intel Macs are not supported, and Limen
+  does not use Rosetta.
+- macOS 26 or newer.
+- Free disk space. Limen's Linux disk starts at 32 GB, which fits Steam and a
+  small game; raise its size in Settings before installing bigger games. On
+  the Mac it only uses the space actually written. Updates need extra working
+  space, so keep plenty free.
+- Enough memory for both macOS and Linux. Limen keeps at least 4 GiB (or a
+  quarter of your RAM) for macOS.
+
+Testing so far has been on a recent high-end Mac. Smaller Macs should work
+but are less tested; reports from them are especially welcome.
+
+## Install and first launch
+
+1. Copy **Limen.app** to your Applications folder.
+2. Open it. Pre-release builds are not notarized by Apple yet; if macOS
+   refuses to open the app, Control-click it in Finder and choose **Open**,
+   or allow it in System Settings → Privacy & Security.
+3. The welcome screen says that a one-time setup creates your Linux
+   environment. Start it.
+
+The first launch prepares the **runtime**: a sealed, versioned package with
+the Linux kernel and a ready-made Debian disk image. Depending on the build,
+the runtime is either included in the app or downloaded (downloads resume if
+interrupted). Limen then verifies it, installs it, and creates your personal
+Linux disk. The progress lines read "Checking the Limen environment…",
+"Verifying Limen Runtime…", "Installing Limen Runtime…" and "Creating your
+private environment…". You can cancel and resume later.
+
+When setup finishes, the Linux desktop starts in the Limen window.
+
+On first launch Limen also chooses how much of your Mac the Linux machine
+gets. It sets the number of CPU cores from your Mac's cores (leaving 2 for
+macOS, at most 8) and the memory to about half of your RAM, between 8 and 16
+GiB (but never more than the limit that keeps memory for macOS). You can
+change both in [Settings](#general). Once saved, Limen never changes your
+settings by itself, even after an update.
+
+## The Linux desktop
+
+The desktop is a Debian arm64 Linux system running the labwc window manager.
+Windows from older X11 programs (including Wine and most games) work through
+Xwayland.
+
+- **Top bar**: an **Apps** menu on the left, a list of open windows, a clock,
+  and a controls item for sound, brightness, network and power.
+- **Dock** (bottom): pinned **Steam**, **Browser**, **Files** and
+  **Terminal**. Click to open or switch to an app. Right-click for **Open** /
+  **New window**, **Hide** and **Close** per window, and, with several
+  windows, **All windows** and **Quit**. A small line under an icon shows the
+  app is running.
+- **Desktop**: shows the contents of `~/Desktop`, which starts empty. Files
+  and shortcuts you put there appear as icons.
+- **Files**: the pcmanfm-qt file manager. Your Mac shares appear under
+  `~/Mac/Shared`.
+- **Terminal**: Limen Terminal (xterm). There is no administrator (`sudo`)
+  access in the guest.
+- **Browser**: Chromium. It works for ordinary browsing and downloads but is
+  noticeably slower than a browser on macOS.
+
+The Limen window's toolbar on the Mac side has **Home** (minimise all guest
+windows), **Windows** (pick a guest window, even if the focused app ignores
+input), **Close Window** (ask the focused window to close; after five seconds
+Limen offers to end the program), **Mouse Capture**, **Full Screen** and
+**Power**.
+
+## Playing games with Steam
+
+1. Click **Steam** in the dock and sign in. Steam's own window is drawn on the
+   CPU, so it can feel a little slow; games are not affected.
+2. Install a Windows game as usual.
+3. Press **Play**.
+
+Limen sets up Steam so that every installed game runs with **Limen Proton 11
+(per-API routes)**, Limen's ARM64 build of Proton. Windows game code is x86 or
+x64; FEX translates it inside Linux. Steam also lists Valve's own x86-64
+Proton versions; those don't work in Limen. If you change a game's tool, use
+Limen Proton 11 or an entry marked `(ARM64)` (Steam → game → **Properties** →
+**Compatibility**).
+
+What to expect:
+
+- **First launches are slow.** Shaders are compiled the first time; a game
+  can take minutes to reach its menu and stutter in new areas. Later launches
+  reuse the caches.
+- **Steam's "Processing Vulkan shaders" step usually doesn't appear.** Valve
+  has no precompiled caches for Limen's graphics driver. Steam still gathers
+  and replays caches in the background, so stutter drops after a play or two.
+- **Launch options work.** Steam's **Launch Options** box is the per-game way
+  to set compatibility variables, for example `VKD3D_FEATURE_LEVEL=12_1
+  %command%` (see [Troubleshooting](TROUBLESHOOTING.md#gpu-not-supported-or-direct3d-12-feature-level-12_1-required)).
+  Variables that would switch a game's translator or driver are removed and
+  logged; choose routes in Settings instead.
+- **Anti-cheat games** are not expected to work. Don't use Limen for protected
+  online play.
+- Mac game controllers are not forwarded yet; use keyboard and mouse.
+
+### Diagnostics mode for one game
+
+Game logging is minimal by default, because verbose logs can slow a game
+noticeably. To capture logs for a problem, open the game's **Properties** →
+**Compatibility**, choose **Limen Proton 11 (diagnostics)** instead of the
+normal Limen Proton 11 (per-API routes), reproduce the problem, then switch
+back. Only that game is affected, and Limen keeps your choice when Steam
+restarts. The diagnostics run uses the same graphics routes and shader caches
+as a normal one; it adds verbose Wine, DXVK and VKD3D logs and crash
+watching. If the entry is missing, quit and reopen Steam once after updating
+Limen, since Steam reads its tool list at startup. The logs appear on your Mac in the game-logs folder (see [Where Limen
+keeps its data](#where-limen-keeps-its-data)). [Reporting a
+problem](TROUBLESHOOTING.md#reporting-a-problem) says what to send.
+
+## Running a Windows program without Steam
+
+Double-click a Windows `.exe` or `.msi` file in Files or on the desktop. It
+opens with **Run with Limen Proton**. Download installers with the browser
+(they land in `~/Downloads`) or copy them in through a shared folder.
+
+- Each folder of programs gets its own Wine prefix (its own simulated
+  Windows), so an installer and the game it installs share one. A program
+  inside a Steam game's folder uses that game's prefix.
+- Limen detects which graphics APIs the program uses and applies the route
+  you chose for each API in Settings.
+- If the program fails, a terminal stays open with the error and log path.
+
+To capture logs for one program, right-click it and choose **Open With** →
+**Run with Limen Proton (diagnostics)**. A double-click still runs it
+normally.
+
+## Shared folders and clipboard
+
+**Shared folders** let Linux and its games use Mac folders directly; the files
+stay on your Mac. In Settings → **Sharing**, choose **Add Folder…**. Each
+folder appears in Linux at `/mnt/mac/Shared/<name>` (also
+`~/Mac/Shared/<name>`). You can share up to 8 folders and make any of them
+**Read only**, which stops Linux and games from changing it. Changes take
+effect in a running Linux within about a second.
+
+**Clipboard**: only plain text is shared (up to 64 KiB), and it is **off** by
+default. In Settings → General → **Text clipboard**, choose **Mac → Linux**,
+**Linux → Mac** or **Both directions**. This applies immediately; copy the
+text again after changing it. In Linux, paste with Cmd+V (sent as Ctrl+V) or
+Ctrl+Shift+V. In Limen Terminal, Ctrl+Shift+C copies and Ctrl+C still
+interrupts a program.
+
+## Display, full screen and Retina
+
+- **Resizing**: with **Window resizing** set to **Follow window size** (the
+  default), drag the Limen window's edge and the Linux desktop changes to
+  match after you let go. **Keep fixed guest resolution** keeps the
+  **Resolution** you chose and scales the picture instead.
+- **Full screen**: View → **Toggle Full Screen** (Ctrl+Cmd+F) or the **Full
+  Screen** toolbar button. The Mac menu bar, Dock and toolbar hide
+  automatically. **Start in** can open Limen in full screen.
+- **Retina**: **Interface scale** → **Retina (2×)** draws text and controls
+  at double density, so they look sharp but each pixel of the Linux desktop is
+  smaller. **Standard (1×)** is the default.
+- **Refresh rate**: Advanced → **Display refresh** (30, 60 or 120 Hz) changes
+  the Linux display mode and the Mac presenter while running. It doesn't
+  change your Mac display's own mode.
+- One Linux display is shown in one window; multiple displays aren't
+  supported.
+
+Resolution, interface scale and **Start in** apply the next time Limen starts
+the VM.
+
+## Keyboard and mouse
+
+Click inside the Linux desktop to send the mouse and keyboard to Linux.
+
+| Shortcut | What it does |
+| --- | --- |
+| Cmd+Esc | Release the mouse and keyboard back to macOS (also View → Release Guest Input) |
+| Control+Option | Also releases a captured pointer |
+| Ctrl+Cmd+F | Toggle full screen |
+| Cmd+, | Open Settings |
+| Cmd+L | Open the Library |
+| Cmd+Shift+P | Show the performance overlay |
+| Cmd+Q | Quit Limen; Linux is asked to shut down cleanly first |
+
+Switching to another Mac app also releases input.
+
+**How Mac keys map in Linux**: Command becomes Ctrl, Option becomes Alt, and
+Control stays Control, so Cmd+C and Cmd+V work like Ctrl+C and Ctrl+V. No Mac
+key sends the Linux Super (Windows) key; use the toolbar's Home and Windows
+buttons instead. Shortcuts that Limen's menus use (Cmd+, Cmd+L, Cmd+Q) stay
+with the Mac app.
+
+Inside Linux:
+
+| Shortcut | What it does |
+| --- | --- |
+| Option+Tab, Option+Shift+Tab | Switch windows (Cmd+Tab stays with macOS) |
+| Option+F4 | Close the window |
+| Option+drag | Move a window |
+| Option+right-drag | Resize a window |
+
+If the window switcher stays open after Option+Tab, press Space.
+
+## Shutting down safely
+
+Shut down Linux before you power off or log out of the Mac:
+
+- Press **Cmd+Q**, use the **Power** toolbar button, or close the Limen window.
+  Limen asks Linux to shut down and shows "Shutting Down…".
+- Or, inside Linux, open the top bar's controls (guest settings) and choose
+  **Power off…** → **Shut down**.
+
+If Linux doesn't stop within 30 seconds, Limen offers **Force Stop** or
+keeping waiting. Prefer waiting: Force Stop interrupts disk writes, and the
+disk then needs **Check Disk** / **Recover** (also in the Limen menu → **Disk
+Recovery…**) before you can play again.
+
+## Updating Limen
+
+Replace Limen.app with the new version and open it. If the new version has a
+newer runtime, Limen shows "Updating your environment" and refreshes your
+existing Linux disk **in place**: it replaces only Limen's own system files
+and keeps your home folder, Steam, installed games, Wine prefixes and saves.
+The disk is checked before and after, and an interrupted update can be
+resumed or undone. Large disks can take several minutes; don't quit during
+the update.
+
+Settings → General → **Keep a backup before updates** (off by default) makes
+one space-saving copy of the disk before each update, deleted after a clean
+boot and shutdown.
+
+## Disk space
+
+- The Linux disk starts at **32 GB**. To make room for more games, choose a
+  larger **Linux disk size** in Settings → General. It applies the next time
+  the VM starts, while the disk is not in use.
+- The disk file is **sparse**: it only uses the space Linux has actually
+  written, not its maximum size. Growing it needs only 1 GiB free on the Mac.
+  Space freed inside Linux is returned to the Mac over time.
+- The disk can **only grow**; it can't be shrunk.
+- If your Mac runs out of space, Limen pauses Linux with "Your Mac is out of
+  space — free space to continue". Free space and press **Resume**. Limen
+  warns when the Mac has less than 20 GiB free.
+
+## Where Limen keeps its data
+
+Everything lives in `~/Library/Application Support/Limen` (open it from
+Finder with **Go → Go to Folder…**):
+
+| Path | Contents |
+| --- | --- |
+| `preferences.toml` | Your Settings |
+| `games/` | Per-game settings |
+| `runtime/` | Installed runtime packages |
+| `machines/default/` | Your Linux disk image (`machine.json` names the file), the optional update backup, and the files below |
+| `machines/default/game-logs/` | Game and launcher logs, crash records (`proton/`, `launcher/`, `cores/`) |
+| `machines/default/dependency-downloads/` | Windows redistributables downloaded for your games |
+| `Logs/` | Limen's own session logs |
+| `DeveloperAccess/` | Developer SSH key and console socket, if enabled |
+
+Downloads in progress are in `~/Library/Caches/Limen`.
+
+## Uninstalling
+
+Uninstalling deletes your Linux disk, including installed games and saves.
+Copy anything you want to keep to a shared Mac folder first.
+
+1. Shut down Linux and quit Limen.
+2. Delete **Limen.app**.
+3. Delete `~/Library/Application Support/Limen` and `~/Library/Caches/Limen`.
+
+## Graphics routes explained
+
+A Windows game talks to a graphics API: Direct3D 8–12, OpenGL or Vulkan. To
+reach your Mac's GPU, its calls pass through four layers:
+
+1. **API translator** (in Linux): turns the game's API into one Linux can
+   forward. DXVK turns Direct3D 8–11 into Vulkan; VKD3D-Proton and Wine vkd3d
+   turn Direct3D 12 into Vulkan; WineD3D turns Direct3D into OpenGL; Zink
+   turns OpenGL into Vulkan. Neptune/DXMT instead forwards Direct3D 10/11
+   itself.
+2. **Transport**: carries the commands out of the virtual machine. Venus
+   carries Vulkan; VirGL carries OpenGL (older, kept for comparison); Neptune
+   carries Direct3D for DXMT.
+3. **Host driver** (on the Mac): runs the commands on Metal. **KosmicKrisp**
+   is Mesa's Vulkan driver for Metal; **MoltenVK** is another Vulkan-on-Metal
+   driver; **DXMT** runs Direct3D on Metal; **ANGLE** and Apple's OpenGL
+   serve the VirGL paths.
+4. **Presentation**: the finished picture is shown in the Limen window.
+
+A **route** is one combination of these, named like `DXVK / Venus /
+KosmicKrisp`. Each Direct3D version, OpenGL and Vulkan has its own route, so
+one desktop can run different games through different routes at once. A route
+you choose is never silently swapped for another; if it can't run, the
+program fails and says why.
+
+### Pre-release defaults
+
+A fresh install starts with these routes. **All of them are experimental.**
+
+| API | Default route |
+| --- | --- |
+| Direct3D 8, 9, 10, 11 | DXVK / Venus / KosmicKrisp |
+| Direct3D 12 | VKD3D-Proton / Venus / KosmicKrisp |
+| OpenGL | WineD3D / pinned Zink / KosmicKrisp |
+| Vulkan | Venus / MoltenVK |
+| Linux desktop (compositor) | Zink / Venus / KosmicKrisp |
+
+You can change the route for each API in Settings → Graphics.
+
+### The routes
+
+| Route | APIs | Status | In plain words |
+| --- | --- | --- | --- |
+| DXVK / Venus / KosmicKrisp | D3D8–11 | Experimental | The default for older Direct3D; the most-tested game path |
+| DXVK / Venus / MoltenVK | D3D11 | Experimental | Same translator on MoltenVK; MoltenVK can't run D3D8, D3D9 or D3D10 |
+| VKD3D-Proton / Venus / KosmicKrisp | D3D12 | Experimental | The default for Direct3D 12; feature level 11_1 |
+| VKD3D-Proton / Venus / MoltenVK | D3D12 | Experimental | Direct3D 12 on MoltenVK |
+| Wine vkd3d FL 11_x / Venus / KosmicKrisp or MoltenVK | D3D12 | Experimental | Wine's own, simpler Direct3D 12 translator |
+| Neptune / DXMT | D3D11 | Experimental | Direct3D 11 straight to Metal through DXMT, no Vulkan in between |
+| WineD3D / pinned Zink / KosmicKrisp | OpenGL, D3D8–11 | Experimental | The default for OpenGL games |
+| WineD3D / VirGL / Apple OpenGL | OpenGL, D3D8–11 | Experimental | Older OpenGL path on Apple's OpenGL; needs the matching desktop |
+| Venus / MoltenVK, Venus / KosmicKrisp | Vulkan | Experimental | Native Vulkan games; MoltenVK is the default |
+| WineD3D / VirGL / ANGLE | OpenGL, D3D8–11 | Diagnostic | Legacy OpenGL 2.1 path, for comparison |
+| LLVMpipe and Lavapipe routes | various | Diagnostic | Draw on the CPU; very slow, only to tell a driver bug from a game bug |
+
+Routes through **gfxstream** are listed but unavailable: they are a developer
+experiment. Some routes also show as unavailable with a reason, for example
+until the desktop has run once and Limen has checked what the guest supports.
+
+**Experimental** means the route runs real games but isn't qualified: expect
+bugs, and compare with another route when something looks wrong.
+**Diagnostic** means the route exists to find where a problem is, not to play
+on. No route is marked stable yet.
+
+## Settings explained
+
+Open Settings with **Cmd+,** (Limen menu → **Settings…**). Changes save
+automatically; the message at the bottom says when they take effect. Most
+hardware and display settings apply at the **next VM start** (shut down Linux
+and start it again). Graphics routes apply to programs you open next.
+
+### General
+
+| Setting | What it does | When to change it |
+| --- | --- | --- |
+| **CPU cores** | CPU cores given to Linux. The limit keeps 2 cores for macOS. Next VM start. | Lower it if macOS feels sluggish while playing; raise it for CPU-heavy games. |
+| **Memory (MiB)** | Memory given to Linux. The limit keeps max(4 GiB, 25% of RAM) for macOS. Next VM start. | Raise it for games that run out of memory; lower it if macOS starts swapping. |
+| **Internet access** | Network for Linux (NAT through your Mac). On by default. Next VM start. | Turn off for offline testing. Developer SSH needs it on. |
+| **Sound** | Audio output from Linux to your Mac. On by default. Next VM start. | Turn off to rule out audio problems. |
+| **Keyboard and mouse** | Virtual keyboard, mouse and gamepad devices. Must stay On; the desktop needs them. | Don't. |
+| **Text clipboard** | Shares copied text: Off (default), Mac → Linux, Linux → Mac or Both directions. Applies immediately. | Turn on to paste between Mac and Linux. |
+| **Linux disk size** | Maximum size of the Linux disk: 32 GB to 1 TB. It only grows, at the next VM start, and uses only the space actually written. | When games need more room. You can't shrink it later. |
+| **Keep a backup before updates** | Keeps one copy of the disk before each update, deleted after a clean boot and shutdown. Off by default. | Turn on if you want an extra safety net for updates and have room. |
+| **Storage** | **Delete Backup** and **Delete Old Copies…** remove update backups and old disk copies. | To free Mac space after a successful update. |
+
+### Display
+
+| Setting | What it does | When to change it |
+| --- | --- | --- |
+| **Resolution** | Linux desktop size: 1280 × 720 (default), 1920 × 1080 or 2560 × 1440. Next VM start. | Pick a larger size for a large display, especially with fixed resolution. |
+| **Interface scale** | Standard (1×, default) or Retina (2×). Next VM start. | Retina for sharper text; Standard for more screen space and speed. |
+| **Start in** | Windowed (default) or Full Screen. Next VM start. | If you always play full screen. |
+| **Window resizing** | Follow window size (default) or Keep fixed guest resolution. Next VM start. | Fixed if a game misbehaves when the desktop size changes. |
+
+### Graphics
+
+The route pickers are **Direct3D 11**, **Vulkan**, **OpenGL**, **Direct3D
+12**, **Direct3D 8**, **Direct3D 9** and **Direct3D 10**. Each lists every
+route with its status; routes that can't run that API are disabled with a
+reason. Changes apply to programs you open next; programs already running
+keep their route. See [Graphics routes explained](#graphics-routes-explained).
+
+**Guest desktop** chooses how the Linux desktop itself is drawn:
+Zink / Venus / KosmicKrisp (the default), VirGL / Apple OpenGL, or VirGL /
+ANGLE (legacy). Changing it needs a VM restart and resets API routes that
+don't work with the new desktop.
+
+The options below the pickers need a VM restart. They apply to **every game
+in the session**, not to one title. To change something for a single game,
+use its Steam **Launch Options** instead, for example `VKD3D_FEATURE_LEVEL=12_1
+%command%`; launch options win over these settings. Each active option is
+written to the game log.
+
+| Setting | What it does | When to change it |
+| --- | --- | --- |
+| **Frame buffering** | 3 (default) or 2 frames queued for display. | 2 can lower input latency, at some risk of stutter. |
+| **Debug logs** | Extra Vulkan loader, DXVK and VirGL logging. Off by default. | Only when asked for graphics logs; it slows things down. |
+| **D3D12 feature level 12_0 (experimental)** | Turns on stricter sparse-memory behaviour in KosmicKrisp so Direct3D 12 can honestly report feature level 12_0. One conformance test still fails. | For a D3D12 game that needs 12_0; try this before claiming a level. |
+| **Report a different GPU** | Makes Direct3D games see an AMD RX 6800, NVIDIA RTX 3070 or Intel Arc A770 instead of the actual GPU. | For games that refuse to start on an unknown or Apple GPU. |
+| **D3D12 shader model 6.6 (experimental)** | Reports shader model 6.6 although Metal lacks the 64-bit atomics it includes. | For D3D12 games that refuse to start without 6.6. Shaders that really use 64-bit atomics still fail. |
+| **Claim a D3D12 feature level (experimental)** | Claims 12_0 or 12_1 regardless of what the GPU can do. Effects the GPU can't do are dropped silently or fail. | Last resort for a game that refuses to start; per game, prefer launch options. |
+
+### Sharing
+
+**Shared folders** lists the Mac folders Linux can see, with **Access**
+(Read and write, or Read only) for the selected folder, and **Add Folder…** /
+**Remove**. See [Shared folders and clipboard](#shared-folders-and-clipboard).
+
+### Advanced
+
+| Setting | What it does | When to change it |
+| --- | --- | --- |
+| **Translation cache** | FEX's cache of translated x86 code: Disabled (default) or a temporary 256 MiB cache that is cleared at shutdown. Next VM start. | Leave disabled unless you are comparing performance. |
+| **Display refresh** | 30, 60 (default) or 120 Hz for the Linux display and Mac presenter. Applies while running. | 120 Hz on a ProMotion display; 30 Hz to save power. |
+| **Game logs** | **Minimal** (default) keeps only crash records; **Verbose** logs Proton, Wine, DXVK and VKD3D-Proton for every program. Next VM start. | Prefer diagnostics mode for one game. Use Verbose only when you can't, and switch back: it can slow games noticeably. |
+| **Allow SSH from this Mac (developer)** | Lets you `ssh` into Linux from this Mac only (127.0.0.1, port 38722), with a key Limen creates. Off by default. Next VM start. Needs Internet access on. | Developers and detailed bug hunting. **Connect with SSH → Copy command** gives the exact command. |
+| **Recovery console (developer)** | A private text console into Linux through a socket on your Mac. Off by default. Next VM start. | When the desktop doesn't start and a developer asks for it. |
+
+The Settings note under **Game logs** may mention a Linux log path; logs
+actually land on the Mac in `machines/default/game-logs/` (see [Where Limen
+keeps its data](#where-limen-keeps-its-data)).
