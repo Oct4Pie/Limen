@@ -48,6 +48,14 @@ const ROOTS: &[&str] = &[
     "/usr/lib/aarch64-linux-gnu/libwrap.so.0.7.6",
     "/usr/lib/aarch64-linux-gnu/libwtmpdb.so.0",
     "/usr/lib/aarch64-linux-gnu/libwtmpdb.so.0.73.0",
+    // `/usr/lib/openssh` above carries ssh-sk-helper, whose FIDO libraries
+    // are new since older disks were sealed; without them refresh installs a
+    // helper that cannot load. Limen authenticates with its own ed25519 key,
+    // so only hardware-key authentication depends on these.
+    "/usr/lib/aarch64-linux-gnu/libfido2.so.1",
+    "/usr/lib/aarch64-linux-gnu/libfido2.so.1.15.0",
+    "/usr/lib/aarch64-linux-gnu/libcbor.so.0.10",
+    "/usr/lib/aarch64-linux-gnu/libcbor.so.0.10.2",
     "/usr/share/fex-emu",
     "/usr/lib/aarch64-linux-gnu/fex-emu",
     "/usr/share/wine",
@@ -265,6 +273,10 @@ const ROOTS: &[&str] = &[
     "/usr/lib/aarch64-linux-gnu/libgstplay-1.0.so.0.2602.0",
     "/usr/lib/aarch64-linux-gnu/libgstplayer-1.0.so.0",
     "/usr/lib/aarch64-linux-gnu/libgstplayer-1.0.so.0.2602.0",
+    // The openh264 plugin in the gstreamer-1.0 directory above links this,
+    // and it is newer than disks sealed before the codec work.
+    "/usr/lib/aarch64-linux-gnu/libopenh264.so.8",
+    "/usr/lib/aarch64-linux-gnu/libopenh264.so.2.6.0",
     "/usr/lib/aarch64-linux-gnu/libgstreamer-1.0.so.0",
     "/usr/lib/aarch64-linux-gnu/libgstreamer-1.0.so.0.2602.0",
     "/usr/lib/aarch64-linux-gnu/libgstriff-1.0.so.0",
