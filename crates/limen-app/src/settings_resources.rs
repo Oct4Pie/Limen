@@ -57,6 +57,22 @@ impl HostResources {
         let reserved = 4096.max(self.memory_mib.div_ceil(4));
         u32::try_from(self.memory_mib.saturating_sub(reserved)).unwrap_or(u32::MAX)
     }
+
+    /// First-launch vCPUs: the limit above, capped at 8. Apple's core tiers
+    /// differ by generation (M5 Pro/Max have no efficiency tier), so count
+    /// all cores rather than one performance level.
+    pub fn default_cpus(self) -> u8 {
+        u8::try_from(self.max_cpus().min(8)).expect("at most 8")
+    }
+
+    /// First-launch memory: half of physical RAM in whole GiB, kept within
+    /// 8-16 GiB and never above the limit above.
+    pub fn default_memory_mib(self) -> u32 {
+        let half = u32::try_from(self.memory_mib / 2 / 1024 * 1024).unwrap_or(u32::MAX);
+        half.clamp(8192, 16_384)
+            .min(self.max_memory_mib())
+            .max(1024)
+    }
 }
 
 /// Include any valid saved value exactly, even a nonstandard memory size.
@@ -101,6 +117,25 @@ mod tests {
             assert_eq!(host.max_cpus(), max_cpus);
             assert_eq!(host.max_memory_mib(), max_memory);
             assert!(u64::from(max_memory) <= memory_mib);
+        }
+    }
+
+    #[test]
+    fn first_launch_defaults_scale_with_the_mac_within_its_limits() {
+        for (cores, memory_mib, cpus, memory) in [
+            (8, 8192, 6, 4096),
+            (8, 16_384, 6, 8192),
+            (8, 24_576, 6, 12_288),
+            (12, 36_864, 8, 16_384),
+            (18, 131_072, 8, 16_384),
+        ] {
+            let host = HostResources { cores, memory_mib };
+            assert_eq!(
+                (host.default_cpus(), host.default_memory_mib()),
+                (cpus, memory)
+            );
+            assert!(u32::from(host.default_cpus()) <= host.max_cpus());
+            assert!(host.default_memory_mib() <= host.max_memory_mib());
         }
     }
 }

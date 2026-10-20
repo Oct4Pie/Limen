@@ -122,9 +122,9 @@ pub struct VmPreferences {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_folders: Vec<SharedFolder>,
     /// Turn on Proton's game logging (Wine exceptions and DLL loads, DXVK,
-    /// VKD3D and FEX) for programs started inside Linux. On by default while
-    /// games are being qualified; logs cost little next to a failed run that
-    /// left no trace.
+    /// VKD3D and FEX) for every program started inside Linux. Off by default:
+    /// verbose logs can slow a game noticeably. One game can be run with
+    /// diagnostics instead when reproducing a problem.
     #[serde(default)]
     pub game_logs: GameLogs,
     /// Size of the Linux disk in GiB. Limen only grows it, while the VM is
@@ -133,8 +133,9 @@ pub struct VmPreferences {
     pub disk_gib: u32,
 }
 
-/// Disks are created at 32 GiB; a fresh preference asks for room for games.
-pub const DEFAULT_DISK_GIB: u32 = 128;
+/// Disks are created at 32 GiB and a fresh preference keeps that size;
+/// players grow it in Settings when their library needs the room.
+pub const DEFAULT_DISK_GIB: u32 = 32;
 /// The smallest disk: the size every runtime image is built at.
 pub const MIN_DISK_GIB: u32 = 32;
 const MAX_DISK_GIB: u32 = 4096;
@@ -149,9 +150,9 @@ const fn default_disk_gib() -> u32 {
 pub enum GameLogs {
     /// `PROTON_LOG=-fex`: Wine exceptions, DLL loads and debug strings, plus
     /// DXVK and VKD3D logs; FEX's expensive per-fault debug output stays off.
-    #[default]
     Verbose,
     /// Skip verbose Wine/translator logs; bounded native crash records remain.
+    #[default]
     Minimal,
 }
 
@@ -168,7 +169,7 @@ impl Default for VmPreferences {
             clipboard: ClipboardSharing::Off,
             fex_cache_policy: FexCachePolicy::Disabled,
             shared_folders: Vec::new(),
-            game_logs: GameLogs::Verbose,
+            game_logs: GameLogs::Minimal,
             disk_gib: DEFAULT_DISK_GIB,
         }
     }
@@ -1351,7 +1352,7 @@ mod tests {
         let mut app = AppPreferences::default();
         let source = toml::to_string_pretty(&app)
             .unwrap()
-            .replace("disk_gib = 128\n", "");
+            .replace(&format!("disk_gib = {DEFAULT_DISK_GIB}\n"), "");
         assert!(!source.contains("disk_gib"));
         assert_eq!(
             AppPreferences::from_toml(&source).unwrap().vm.disk_gib,

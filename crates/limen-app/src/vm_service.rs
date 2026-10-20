@@ -1717,23 +1717,25 @@ mod tests {
         assert!(request.command_line.contains("limen.cache_key=sha256-"));
         assert!(request.command_line.contains("limen.control=1"));
         assert!(request.command_line.contains(" QT_FONT_DPI=96"));
-        assert!(request.command_line.contains(" PROTON_LOG=-fex"));
-        let mut quiet = preferences_with_legacy_desktop();
-        assert!(request.command_line.contains(" LIMEN_CRASH_DIAGNOSTICS=1"));
-        quiet.vm.game_logs = limen_core::GameLogs::Minimal;
-        let quiet_request = build_direct_boot_request(&quiet, stack, artifacts_for_quiet).unwrap();
-        assert!(!quiet_request.command_line.contains(" PROTON_LOG="));
+        // Minimal logs are the default; the Mac log sink is still exposed.
+        assert!(!request.command_line.contains(" PROTON_LOG="));
+        assert!(!request.command_line.contains(" LIMEN_CRASH_DIAGNOSTICS=1"));
         assert!(
-            quiet_request
+            request
                 .command_line
                 .contains(" PROTON_LOG_DIR=/mnt/mac/Shared/LimenLogs/proton")
         );
+        let mut verbose = preferences_with_legacy_desktop();
+        verbose.vm.game_logs = limen_core::GameLogs::Verbose;
+        let verbose_request =
+            build_direct_boot_request(&verbose, stack, artifacts_for_quiet).unwrap();
+        assert!(verbose_request.command_line.contains(" PROTON_LOG=-fex"));
         assert!(
-            !quiet_request
+            verbose_request
                 .command_line
-                .contains("LIMEN_CRASH_DIAGNOSTICS")
+                .contains(" LIMEN_CRASH_DIAGNOSTICS=1")
         );
-        let crash_logs = quiet_request
+        let crash_logs = request
             .shared_folders
             .iter()
             .find(|folder| folder.name == limen_core::GAME_LOGS_SHARE)
@@ -1759,7 +1761,7 @@ mod tests {
                 .iter()
                 .any(|a| a.to_string_lossy().starts_with("LimenLogs="))
         );
-        let dependencies = quiet_request
+        let dependencies = request
             .shared_folders
             .iter()
             .find(|folder| folder.name == limen_core::DEPENDENCIES_SHARE)

@@ -436,16 +436,8 @@ impl SettingsModel {
             None
         };
         let (mut preferences, invalid_resources) = load_resource_preferences(&store)?;
-        if !store.app_preferences_path().exists() && prerelease.is_some() {
-            preferences.graphics.desktop = limen_core::DesktopProfile::ZinkVenusKosmickrisp;
-            preferences.graphics.api_stacks.insert(
-                limen_core::GraphicsApiFamily::D3d11,
-                "dxvk-kosmickrisp".into(),
-            );
-            preferences.graphics.api_stacks.insert(
-                limen_core::GraphicsApiFamily::OpenGl,
-                "wined3d-zink-kosmickrisp".into(),
-            );
+        if !store.app_preferences_path().exists() {
+            preferences = fresh_preferences(host, prerelease.as_ref())?;
             store.save_app(&preferences)?;
         }
         resolve_graphics_preferences(&catalogue, &preferences, None)?;
@@ -1556,6 +1548,64 @@ impl SettingsModel {
     }
 }
 
+/// The routes a fresh install starts with: every API on the `KosmicKrisp`
+/// host driver except native Vulkan, which stays on `MoltenVK`. The
+/// pre-release library was played on these; all remain experimental.
+const FRESH_API_STACKS: [(limen_core::GraphicsApiFamily, &str); 7] = [
+    (limen_core::GraphicsApiFamily::D3d8, "dxvk-kosmickrisp"),
+    (limen_core::GraphicsApiFamily::D3d9, "dxvk-kosmickrisp"),
+    (limen_core::GraphicsApiFamily::D3d10, "dxvk-kosmickrisp"),
+    (limen_core::GraphicsApiFamily::D3d11, "dxvk-kosmickrisp"),
+    (
+        limen_core::GraphicsApiFamily::D3d12,
+        "vkd3d-proton-kosmickrisp",
+    ),
+    (
+        limen_core::GraphicsApiFamily::OpenGl,
+        "wined3d-zink-kosmickrisp",
+    ),
+    (limen_core::GraphicsApiFamily::Vulkan, "venus-moltenvk"),
+];
+
+/// Saved once on first launch, so later Limen defaults or a RAM upgrade
+/// never silently change an existing machine. A policy that restricts API
+/// stacks seeds exactly its own list instead.
+fn fresh_preferences(
+    host: HostResources,
+    prerelease: Option<&serde_json::Value>,
+) -> Result<AppPreferences> {
+    let mut preferences = AppPreferences::default();
+    preferences.vm.cpus = host.default_cpus();
+    preferences.vm.memory_mib = host.default_memory_mib();
+    preferences.graphics.desktop = limen_core::DesktopProfile::ZinkVenusKosmickrisp;
+    let restricted = prerelease
+        .and_then(|policy| policy["api_stacks"].as_object())
+        .map(|stacks| {
+            stacks
+                .iter()
+                .map(|(api, id)| {
+                    Ok((
+                        serde_json::from_value(serde_json::Value::String(api.clone()))?,
+                        id.as_str()
+                            .context("policy API stack must be a string")?
+                            .to_owned(),
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    preferences.graphics.api_stacks = restricted.map_or_else(
+        || {
+            FRESH_API_STACKS
+                .iter()
+                .map(|(api, id)| (*api, (*id).to_owned()))
+                .collect()
+        },
+        |stacks| stacks.into_iter().collect(),
+    );
+    Ok(preferences)
+}
+
 /// Recover only invalid CPU/memory fields. All other schema validation stays
 /// strict; the original file remains untouched until the player fixes both.
 fn load_resource_preferences(
@@ -1748,9 +1798,12 @@ mod tests {
         let model = resource_model(root.path());
         assert_eq!(
             (model.preferences.vm.cpus, model.preferences.vm.memory_mib),
-            (4, 8192)
+            (8, 16_384)
         );
-        assert!(!root.path().join("preferences.toml").exists());
+        assert_eq!(
+            resource_model(root.path()).preferences(),
+            model.preferences()
+        );
         for (cpus, memory_mib) in [(2, 4096), (4, 8192), (8, 16_384)] {
             let mut preferences = AppPreferences::default();
             preferences.vm.cpus = cpus;
@@ -1873,16 +1926,35 @@ mod tests {
 
     #[test]
     fn resource_defaults_are_not_clamped_on_a_small_host() {
+        let small = HostResources {
+            cores: 4,
+            memory_mib: 8192,
+        };
+        let open = |root: &Path| {
+            SettingsModel::open_with_host(
+                root.to_owned(),
+                &default_catalogue_path().unwrap(),
+                small,
+            )
+            .unwrap()
+        };
+        let fresh = tempdir().unwrap();
+        let model = open(fresh.path());
+        assert_eq!(
+            (model.preferences.vm.cpus, model.preferences.vm.memory_mib),
+            (2, 4096)
+        );
+        model.save().unwrap();
+        // A file saved on a bigger Mac keeps its values for the player to fix.
         let root = tempdir().unwrap();
-        let model = SettingsModel::open_with_host(
-            root.path().to_owned(),
-            &default_catalogue_path().unwrap(),
-            HostResources {
-                cores: 4,
-                memory_mib: 8192,
-            },
-        )
-        .unwrap();
+        let mut preferences = AppPreferences::default();
+        preferences.vm.cpus = 4;
+        preferences.vm.memory_mib = 8192;
+        PreferencesStore::new(root.path().to_owned())
+            .unwrap()
+            .save_app(&preferences)
+            .unwrap();
+        let model = open(root.path());
         assert_eq!(
             (model.preferences.vm.cpus, model.preferences.vm.memory_mib),
             (4, 8192)
@@ -1892,9 +1964,49 @@ mod tests {
         assert!(model.save().is_err());
     }
 
+    #[test]
+    fn first_launch_seeds_routes_desktop_and_light_logging_once() {
+        let root = tempdir().unwrap();
+        let model = resource_model(root.path());
+        let graphics = &model.preferences().graphics;
+        assert_eq!(
+            graphics.desktop,
+            limen_core::DesktopProfile::ZinkVenusKosmickrisp
+        );
+        for (api, id) in FRESH_API_STACKS {
+            assert_eq!(graphics.stack_for_api(api), Some(id));
+        }
+        assert_eq!(
+            model.preferences().vm.game_logs,
+            limen_core::GameLogs::Minimal
+        );
+        assert_eq!(
+            model.preferences().vm.disk_gib,
+            limen_core::DEFAULT_DISK_GIB
+        );
+        model.save().unwrap();
+        // The seed is written once; a later different host doesn't rewrite it.
+        let reopened = SettingsModel::open_with_host(
+            root.path().to_owned(),
+            &default_catalogue_path().unwrap(),
+            HostResources {
+                cores: 8,
+                memory_mib: 16_384,
+            },
+        )
+        .unwrap();
+        assert_eq!(reopened.preferences(), model.preferences());
+    }
+
+    /// An existing machine whose saved preferences made no choices yet;
+    /// a first launch is covered by `first_launch_seeds_*` instead.
     fn model() -> (SettingsModel, PathBuf) {
         let directory = tempdir().unwrap();
         let root = directory.keep();
+        PreferencesStore::new(root.clone())
+            .unwrap()
+            .save_app(&AppPreferences::default())
+            .unwrap();
         let model = SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
         (model, root)
     }
@@ -1936,6 +2048,10 @@ mod tests {
         model.preferences.display.width = 2560;
         model.preferences.display.height = 1440;
         model.preferences.display.retina_scale = limen_core::RetinaScale::Retina;
+        // ...and the then-fixed 4-core/8 GiB VM with verbose game logs.
+        model.preferences.vm.cpus = 4;
+        model.preferences.vm.memory_mib = 8192;
+        model.preferences.vm.game_logs = limen_core::GameLogs::Verbose;
         model.save().unwrap();
         let before = model.preferences.clone();
         assert!(
@@ -2076,6 +2192,7 @@ mod tests {
     #[test]
     fn save_rejects_desktop_transport_conflicts_before_persistence() {
         let (mut model, root) = model();
+        let saved = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
         model.select_desktop_profile(2).unwrap();
         model.preferences.graphics.api_stacks.insert(
             limen_core::GraphicsApiFamily::D3d11,
@@ -2085,7 +2202,10 @@ mod tests {
             model.save().is_err(),
             "CGL desktop saved with an ANGLE VirGL stack"
         );
-        assert!(!root.join("preferences.toml").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("preferences.toml")).unwrap(),
+            saved
+        );
         model.preferences.graphics.api_stacks.insert(
             limen_core::GraphicsApiFamily::D3d11,
             "wined3d-gl".to_owned(),
@@ -2095,7 +2215,10 @@ mod tests {
             model.save().is_err(),
             "Zink desktop saved with VirGL API stack"
         );
-        assert!(!root.join("preferences.toml").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("preferences.toml")).unwrap(),
+            saved
+        );
     }
 
     #[test]
