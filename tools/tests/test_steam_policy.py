@@ -104,6 +104,22 @@ class SteamPolicyTests(unittest.TestCase):
             self.assertEqual(policy.find(policy.find(tree, '0')[1], 'priority')[1], '75')
             self.assertEqual(policy.find(policy.find(tree, '2938050')[1], 'priority')[1], '250')
 
+    def test_a_games_diagnostics_choice_survives_and_is_undone_for_tools(self):
+        text = '"InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" {' \
+            '"0" { "name" "'+policy.DIAGNOSTICS_TOOL+'" } ' \
+            '"2231770" { "name" "'+policy.DIAGNOSTICS_TOOL+'" "config" "" "priority" "250" } ' \
+            '"4185400" { "name" "'+policy.DIAGNOSTICS_TOOL+'" } } } } } }'
+        updated = policy.enforce_text(text, {'2231770', '2738000'}, policy.NATIVE_TOOLS)
+        tree = policy.parse(updated)
+        for key in policy.PATH:
+            tree = policy.find(tree, key)[1]
+        name = lambda appid: policy.find(policy.find(tree, appid)[1], 'name')[1]
+        self.assertEqual(name('2231770'), policy.DIAGNOSTICS_TOOL)
+        self.assertEqual(name('2738000'), policy.TOOL)
+        self.assertEqual(name('0'), policy.TOOL)  # never a session-wide default
+        self.assertIsNone(policy.find(tree, '4185400'))
+        self.assertEqual(policy.enforce_text(updated, {'2231770', '2738000'}, policy.NATIVE_TOOLS), updated)
+
 
 if __name__ == '__main__':
     unittest.main()

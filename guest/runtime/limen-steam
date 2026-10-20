@@ -35,6 +35,8 @@ steam_seed=/opt/limen/steam-client
 steam_seed_client="$steam_seed/client"
 proton_source=/opt/limen/steam-compat
 proton_target="$steam_root/compatibilitytools.d/limen-proton-11.0-2c"
+proton_diagnostics_source=/opt/limen/steam-compat-diagnostics
+proton_diagnostics_target="$steam_root/compatibilitytools.d/limen-proton-11.0-2c-diagnostics"
 fex_source=/opt/limen/fex-steam
 fex_target="$steam_root/compatibilitytools.d/limen-fex-2609"
 
@@ -129,6 +131,14 @@ if test -e "$proton_target" && test ! -L "$proton_target"; then
     exit 1
 fi
 ln -sfn "$proton_source" "$proton_target"
+# Older images have no diagnostics tool; never leave a dangling choice.
+if test -d "$proton_diagnostics_source"; then
+    if test -e "$proton_diagnostics_target" && test ! -L "$proton_diagnostics_target"; then
+        echo "Limen will not replace a user-managed Proton directory: $proton_diagnostics_target" >&2
+        exit 1
+    fi
+    ln -sfn "$proton_diagnostics_source" "$proton_diagnostics_target"
+fi
 if test -e "$fex_target" && test ! -L "$fex_target"; then
     echo "Limen will not replace a user-managed FEX directory: $fex_target" >&2
     exit 1

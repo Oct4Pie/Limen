@@ -76,6 +76,8 @@ const ROOTS: &[&str] = &[
     "/etc/xdg/pcmanfm-qt/limen",
     "/etc/xdg/tint2/limen.tint2rc",
     "/etc/xdg/openbox/limen-menu.xml",
+    // Open With > diagnostics for .exe files; Debian's other entries stay.
+    "/usr/share/applications/limen-exe-diagnostics.desktop",
     "/etc/asound.conf",
     // The desktop audio server must reach existing machines on seed refresh,
     // too. Debian's package database is user-owned; copy only this audio

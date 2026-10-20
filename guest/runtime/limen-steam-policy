@@ -15,6 +15,9 @@ import sys
 import tempfile
 
 TOOL = "limen-proton-11.0-2c"
+# The same runtime with one game's diagnostics on. A player picks it in a
+# game's Compatibility properties; the policy keeps that choice.
+DIAGNOSTICS_TOOL = TOOL + "-diagnostics"
 # These are native compatibility/runtime packages, not games. Their files can
 # be absent during an update, so manifest discovery alone isn't sufficient.
 NATIVE_TOOLS = {'1070560', '1391110', '1628350', '4183110', '4185400',
@@ -108,10 +111,14 @@ def enforce_text(text, appids, excluded=()):
     for key, value, *_ in current:
         if key in excluded and isinstance(value, list):
             name = find(value, 'name')
-            if name and name[1] == TOOL:
+            if name and name[1] in (TOOL, DIAGNOSTICS_TOOL):
                 continue  # Undo our earlier mapping, never another user's tool.
         if key in desired:
             desired.remove(key)
+            name = find(value, 'name') if isinstance(value, list) else None
+            if key != '0' and name and name[1] == DIAGNOSTICS_TOOL:
+                mapping.append((key, value))
+                continue
             # Preserve unknown per-tool metadata, replacing policy fields only.
             if not isinstance(value, list):
                 raise ValueError("Steam app mapping is not an object")

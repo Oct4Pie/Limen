@@ -763,6 +763,9 @@ write_runtime_manifest() {
         /opt/limen/steam-compat/proton \
         /opt/limen/steam-compat/toolmanifest.vdf \
         /opt/limen/steam-compat/compatibilitytool.vdf \
+        /opt/limen/steam-compat-diagnostics/proton \
+        /opt/limen/steam-compat-diagnostics/toolmanifest.vdf \
+        /opt/limen/steam-compat-diagnostics/compatibilitytool.vdf \
         /opt/limen/steam-compat/limen-steam-policy \
         /opt/limen/steam-compat/limen-title-routes \
         /opt/limen/steam-compat/limen-shader-cache \
@@ -958,6 +961,9 @@ Path(sys.argv[2]).write_text(json.dumps(manifest, indent=2) + "\n")
 PY
 install -m 0755 "$project_dir/guest/runtime/steam-compat/proton" "$stage/opt/limen/steam-compat/proton"
 install -m 0644 "$project_dir/guest/runtime/steam-compat/toolmanifest.vdf" "$project_dir/guest/runtime/steam-compat/compatibilitytool.vdf" "$stage/opt/limen/steam-compat/"
+install -d -m 0755 "$stage/opt/limen/steam-compat-diagnostics"
+install -m 0755 "$project_dir/guest/runtime/steam-compat-diagnostics/proton" "$stage/opt/limen/steam-compat-diagnostics/proton"
+install -m 0644 "$project_dir/guest/runtime/steam-compat-diagnostics/toolmanifest.vdf" "$project_dir/guest/runtime/steam-compat-diagnostics/compatibilitytool.vdf" "$stage/opt/limen/steam-compat-diagnostics/"
 install -m 0755 "$project_dir/guest/runtime/proton-loader-watch" \
     "$stage/usr/local/bin/proton-loader-watch"
 install -m 0755 "$project_dir/guest/runtime/limen-desktop-session" \
@@ -1024,6 +1030,8 @@ install -m 0755 "$project_dir/guest/runtime/limen-grow-root" \
     "$stage/usr/local/bin/limen-grow-root"
 install -m 0644 "$project_dir/guest/runtime/limen-exe.desktop" \
     "$stage/usr/share/applications/limen-exe.desktop"
+install -m 0644 "$project_dir/guest/runtime/limen-exe-diagnostics.desktop" \
+    "$stage/usr/share/applications/limen-exe-diagnostics.desktop"
 install -m 0644 "$project_dir/guest/runtime/limen-terminal.desktop" \
     "$stage/usr/share/applications/limen-terminal.desktop"
 install -m 0644 "$project_dir/guest/runtime/limen-settings.desktop" \
@@ -1266,6 +1274,10 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/steam-compat/proton" \
         "$project_dir/guest/runtime/steam-compat/toolmanifest.vdf" \
         "$project_dir/guest/runtime/steam-compat/compatibilitytool.vdf" \
+        "$project_dir/guest/runtime/steam-compat-diagnostics/proton" \
+        "$project_dir/guest/runtime/steam-compat-diagnostics/toolmanifest.vdf" \
+        "$project_dir/guest/runtime/steam-compat-diagnostics/compatibilitytool.vdf" \
+        "$project_dir/guest/runtime/limen-exe-diagnostics.desktop" \
         "$project_dir/guest/runtime/limen-open-exe" \
         "$project_dir/guest/runtime/limen-core-dump" \
         "$project_dir/guest/runtime/limen-pe-apis" \
