@@ -112,6 +112,8 @@ wine_system_info_patch="$project_dir/patches/proton/0007-upstream-wine-arm64-nat
 wine_system_info_patch_sha256=$(shasum -a 256 "$wine_system_info_patch" | awk '{print $1}')
 wine_routes_patch="$project_dir/patches/proton/0010-wine-per-process-d3d-routes.patch"
 wine_routes_patch_sha256=$(shasum -a 256 "$wine_routes_patch" | awk '{print $1}')
+wine_output_mode_patch="$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch"
+wine_output_mode_patch_sha256=$(shasum -a 256 "$wine_output_mode_patch" | awk '{print $1}')
 
 for command in curl docker git gmake patch rsync file shasum tar; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -181,6 +183,9 @@ if test "$profile" = fex-2610-candidate && git -C "$source_dir/FEX" apply --reve
 fi
 if test "$profile" = fex-2610-candidate && git -C "$source_dir/FEX" apply --reverse --check "$fex_cache_patch" 2>/dev/null; then
     git -C "$source_dir/FEX" apply --reverse "$fex_cache_patch"
+fi
+if git -C "$source_dir/wine" apply --reverse --check "$wine_output_mode_patch" 2>/dev/null; then
+    git -C "$source_dir/wine" apply --reverse "$wine_output_mode_patch"
 fi
 if git -C "$source_dir/wine" apply --reverse --check "$wine_routes_patch" 2>/dev/null; then
     git -C "$source_dir/wine" apply --reverse "$wine_routes_patch"
@@ -261,6 +266,7 @@ runtime_lock_matches() {
         grep -Fqx "wine_msi_amd64_host_patch_sha256=$wine_msi_patch_sha256" "$lock" &&
         grep -Fqx "wine_arm64_system_info_patch_sha256=$wine_system_info_patch_sha256" "$lock" &&
         grep -Fqx "wine_per_process_routes_patch_sha256=$wine_routes_patch_sha256" "$lock" &&
+        grep -Fqx "wine_follow_unscaled_output_patch_sha256=$wine_output_mode_patch_sha256" "$lock" &&
         grep -Fqx "dxvk_query_feature_patch_sha256=$dxvk_query_patch_sha256" "$lock" &&
         grep -Fqx "dxvk_cache_lifetime_patch_sha256=$dxvk_cache_patch_sha256" "$lock" &&
         grep -Fqx 'dxvk_shared_clear_abis=arm64ec,i386' "$lock"
@@ -290,7 +296,11 @@ wine_vao_patch_applied=0
 wine_msi_patch_applied=0
 wine_system_info_patch_applied=0
 wine_routes_patch_applied=0
+wine_output_mode_patch_applied=0
 cleanup() {
+    if test "$wine_output_mode_patch_applied" = 1; then
+        git -C "$source_dir/wine" apply --reverse "$wine_output_mode_patch" || true
+    fi
     if test "$wine_routes_patch_applied" = 1; then
         git -C "$source_dir/wine" apply --reverse "$wine_routes_patch" || true
     fi
@@ -348,6 +358,9 @@ if test "$fex_only" = 0; then
     git -C "$source_dir/wine" apply --check "$wine_routes_patch"
     git -C "$source_dir/wine" apply "$wine_routes_patch"
     wine_routes_patch_applied=1
+    git -C "$source_dir/wine" apply --check "$wine_output_mode_patch"
+    git -C "$source_dir/wine" apply "$wine_output_mode_patch"
+    wine_output_mode_patch_applied=1
 fi
 {
     printf 'project_dir=%s\n' "$project_dir"
@@ -463,6 +476,10 @@ if test "$fex_only" = 1; then
     }
     grep -Fqx "wine_arm64_system_info_patch_sha256=$wine_system_info_patch_sha256" "$output_dir/build.lock" || {
         printf '%s\n' 'FEX-only refresh requires the upstream system-info fix from a full Proton build first' >&2
+        exit 1
+    }
+    grep -Fqx "wine_follow_unscaled_output_patch_sha256=$wine_output_mode_patch_sha256" "$output_dir/build.lock" || {
+        printf '%s\n' 'FEX-only refresh requires the Wine output-mode fix from a full Proton build first' >&2
         exit 1
     }
     grep -Fqx "proton_revision=$revision" "$output_dir/build.lock" || {
@@ -696,6 +713,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'wine_msi_amd64_host_patch_sha256=%s\n' "$wine_msi_patch_sha256"
     printf 'wine_arm64_system_info_patch_sha256=%s\n' "$wine_system_info_patch_sha256"
     printf 'wine_per_process_routes_patch_sha256=%s\n' "$wine_routes_patch_sha256"
+    printf 'wine_follow_unscaled_output_patch_sha256=%s\n' "$wine_output_mode_patch_sha256"
     printf 'dxvk_query_feature_patch_sha256=%s\n' "$dxvk_query_patch_sha256"
     printf 'dxvk_cache_lifetime_patch_sha256=%s\n' "$dxvk_cache_patch_sha256"
     printf 'dxvk_shared_clear_abis=arm64ec,i386\n'
