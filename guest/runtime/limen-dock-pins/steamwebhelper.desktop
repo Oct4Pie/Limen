@@ -4,4 +4,4 @@ Name=Steam
 Exec=env -u GTK_THEME /usr/local/bin/limen-steam
 Icon=steam
 NoDisplay=true
-StartupWMClass=steam
+StartupWMClass=steamwebhelper

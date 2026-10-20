@@ -227,7 +227,7 @@ RUN apt-get update \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 COPY sfwbar-auto-size-shrink.patch sfwbar-taskbar-group-actions.patch \
-    sfwbar-windowinfo-source-type.patch /build/
+    sfwbar-windowinfo-source-type.patch sfwbar-steam-game-icons.patch /build/
 RUN mkdir -p /build /out/opt/limen/sfwbar/share/doc/limen-build \
     && curl -fL --retry 2 https://github.com/LBCrion/sfwbar/archive/a3594e55f47eda59b45cd01c49dd413e7fb40c50.tar.gz \
         -o /build/sfwbar-a3594e55f47e.tar.gz \
@@ -239,6 +239,7 @@ RUN mkdir -p /build /out/opt/limen/sfwbar/share/doc/limen-build \
     && patch --fuzz=0 -p1 < /build/sfwbar-auto-size-shrink.patch \
     && patch --fuzz=0 -p1 < /build/sfwbar-taskbar-group-actions.patch \
     && patch --fuzz=0 -p1 < /build/sfwbar-windowinfo-source-type.patch \
+    && patch --fuzz=0 -p1 < /build/sfwbar-steam-game-icons.patch \
     && meson setup build --prefix=/opt/limen/sfwbar --buildtype=release \
         -Dalsa=disabled -Dbluez=disabled -Ddbus=disabled -Diwd=disabled -Dnm=disabled \
         -Dncenter=disabled -Didle=disabled -Didleinhibit=disabled -Dnetwork=disabled \
@@ -250,13 +251,14 @@ RUN mkdir -p /build /out/opt/limen/sfwbar/share/doc/limen-build \
         /out/opt/limen/sfwbar/lib/aarch64-linux-gnu/sfwbar/*.so \
     && cp /build/sfwbar-a3594e55f47e.tar.gz /build/sfwbar-auto-size-shrink.patch \
         /build/sfwbar-taskbar-group-actions.patch \
-        /build/sfwbar-windowinfo-source-type.patch LICENSE \
+        /build/sfwbar-windowinfo-source-type.patch \
+        /build/sfwbar-steam-game-icons.patch LICENSE \
         /out/opt/limen/sfwbar/share/doc/limen-build/ \
     && dpkg-query -W > /out/opt/limen/sfwbar/share/doc/limen-build/builder-packages.lock \
     && cd /out/opt/limen/sfwbar/share/doc/limen-build \
     && sha256sum sfwbar-a3594e55f47e.tar.gz sfwbar-auto-size-shrink.patch \
         sfwbar-taskbar-group-actions.patch sfwbar-windowinfo-source-type.patch \
-        > source.sha256
+        sfwbar-steam-game-icons.patch > source.sha256
 
 FROM desktop-base AS user
 COPY --from=sfwbar-build /out/opt/limen/sfwbar /opt/limen/sfwbar
