@@ -4,7 +4,7 @@ Version=1.0
 Name=Run with Limen Proton (diagnostics)
 GenericName=Windows Program
 Comment=Run a Windows program with verbose logs on the Mac for a bug report
-Exec=env LIMEN_CRASH_DIAGNOSTICS=1 limen-open-exe %f
+Exec=env LIMEN_CRASH_DIAGNOSTICS=1 PROTON_LOG=-fex LIMEN_GAME_LOG_DIR=/mnt/mac/Shared/LimenLogs/launcher limen-open-exe %f
 Icon=application-x-executable
 Terminal=false
 NoDisplay=true
