@@ -1582,7 +1582,7 @@ mod tests {
                 .last_shader_notice
                 .as_ref()
                 .unwrap()
-                .contains("Compiling shaders…")
+                .contains("Preparing graphics…")
         );
         assert_eq!(controller.revision(), before + 1);
         controller.update_shader_notice_at(now + Duration::from_secs(4));

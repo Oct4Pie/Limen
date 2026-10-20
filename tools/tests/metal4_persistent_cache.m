@@ -20,6 +20,7 @@ int main(int argc, char **argv)
       libraryDesc.options = [[[MTLCompileOptions alloc] init] autorelease];
       libraryDesc.options.languageVersion = MTLLanguageVersion3_2;
       id<MTLLibrary> library = [compiler newLibraryWithDescriptor:libraryDesc error:&error];
+      limen_metal4_tag_library(library, libraryDesc.source, libraryDesc.options);
       assert(library);
       MTL4LibraryFunctionDescriptor *function = [[[MTL4LibraryFunctionDescriptor alloc] init] autorelease];
       function.library = library; function.name = @"cache_test";
@@ -69,6 +70,7 @@ int main(int argc, char **argv)
          assert(warm);
          libraryDesc.source = @"#include <metal_stdlib>\nusing namespace metal; kernel void cache_miss_fixture(device uint *out [[buffer(0)]],uint tid [[thread_position_in_grid]]) {out[tid]=tid*7+23;}";
          id<MTLLibrary> changed = [compiler newLibraryWithDescriptor:libraryDesc error:&error];
+         limen_metal4_tag_library(changed, libraryDesc.source, libraryDesc.options);
          assert(changed);
          function.library = changed; function.name = @"cache_miss_fixture";
          desc.computeFunctionDescriptor = function;

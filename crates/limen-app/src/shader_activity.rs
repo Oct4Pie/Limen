@@ -184,19 +184,19 @@ impl ShaderActivity {
                 {
                     continue;
                 }
-                let pending: u64 = state
+                let active: u64 = state
                     .active
                     .values()
                     .map(|(_, count)| u64::from(*count))
                     .sum();
                 let idle = now.saturating_duration_since(state.last_progress.unwrap_or(started));
                 let stalled = if idle >= NO_PROGRESS {
-                    format!(" · {} s without a completed pipeline", idle.as_secs())
+                    format!(" · {} s without a completed request", idle.as_secs())
                 } else {
                     String::new()
                 };
                 return Some(format!(
-                    "Compiling shaders… {} completed, {pending} pending · {label}{stalled}",
+                    "Preparing graphics… {} pipeline requests completed, {active} active · {label}{stalled}",
                     state.completed
                 ));
             }
@@ -246,7 +246,7 @@ mod tests {
         activity.hide_card(shown);
         assert!(activity.card_notice(shown).is_none());
         // The subtitle keeps reporting progress for the hidden burst.
-        assert!(activity.notice(shown).unwrap().contains("2 pending"));
+        assert!(activity.notice(shown).unwrap().contains("2 active"));
         activity.pipeline(event(21, 2, true), shown + Duration::from_secs(1));
         assert!(
             activity
@@ -278,7 +278,7 @@ mod tests {
             activity
                 .notice(now + Duration::from_millis(3100))
                 .unwrap()
-                .contains("8 completed")
+                .contains("8 pipeline requests completed")
         );
         assert!(activity.notice(now + Duration::from_secs(6)).is_none());
     }
@@ -295,7 +295,7 @@ mod tests {
             activity
                 .notice(now + Duration::from_secs(3))
                 .unwrap()
-                .contains("4 pending")
+                .contains("4 active")
         );
         activity.pipeline(event(21, 1, false), now);
         activity.pipeline(event(21, 1, false), now);
@@ -303,7 +303,7 @@ mod tests {
             activity
                 .notice(now + Duration::from_secs(3))
                 .unwrap()
-                .contains("2 completed, 2 pending")
+                .contains("2 pipeline requests completed, 2 active")
         );
         activity.pipeline(event(21, 2, false), now);
         assert_eq!(activity.contexts[&21].host_ns, 246);
@@ -334,7 +334,7 @@ mod tests {
             activity
                 .notice(now + Duration::from_secs(40))
                 .unwrap()
-                .contains("without a completed pipeline")
+                .contains("without a completed request")
         );
         activity.lost(21);
         assert!(activity.notice(now + Duration::from_secs(40)).is_none());

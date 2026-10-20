@@ -19,6 +19,7 @@ static void *create_pipelines(void *opaque)
          [cache begin];
          NSError *libraryError = nil;
          id<MTLLibrary> library = [thread->work->compiler newLibraryWithDescriptor:thread->work->libraryDesc error:&libraryError];
+         limen_metal4_tag_library(library, thread->work->libraryDesc.source, thread->work->libraryDesc.options);
          [cache end:NO];
          assert(library);
          MTL4LibraryFunctionDescriptor *fn = [[[MTL4LibraryFunctionDescriptor alloc] init] autorelease];
@@ -55,6 +56,13 @@ int main(int argc,char **argv)
       libDesc.options.languageVersion = MTLLanguageVersion3_2;
       work.libraryDesc = libDesc;
       work.library = [work.compiler newLibraryWithDescriptor:libDesc error:&error]; assert(work.library);
+      /* Simulate the earlier 384 misses and elapsed minute, then drive the
+       * actual threshold crossing with parallel creates, without a sleep.
+       */
+      if (!strcmp(argv[2], "cold")) {
+         cache->misses = 384;
+         cache->lastCheckpoint = 0;
+      }
       pthread_t threads[4]; struct thread_work thread_work[4];
       for(unsigned i=0;i<4;i++) { thread_work[i]=(struct thread_work){&work,i}; assert(!pthread_create(&threads[i],NULL,create_pipelines,&thread_work[i])); }
       for(unsigned i=0;i<4;i++) assert(!pthread_join(threads[i],NULL));

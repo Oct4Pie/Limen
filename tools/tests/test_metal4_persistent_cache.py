@@ -12,6 +12,31 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'native Apple Metal 4 control')
 class Metal4CacheTests(unittest.TestCase):
+    def test_binary_singleflight_retains_thousands_and_retries_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'singleflight'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools'),
+                            str(ROOT / 'tools/tests/metal4_cache_singleflight.m'), '-framework',
+                            'Metal', '-framework', 'Foundation', '-pthread', '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True,
+                                    env=dict(os.environ, LIMEN_KK_CACHE_TIMING='1'),
+                                    text=True, check=True, timeout=30)
+            self.assertIn('unique=2048:requests=34816:compiles=2048:retry=1', result.stdout)
+            self.assertIn('LIMEN_METAL_CACHE_TIMING:kind=binary:', result.stderr)
+            self.assertIn(':reuse=memory:probes=0:', result.stderr)
+
+    def test_indexed_lookup_retains_more_than_sixteen_segments(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'scaling'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools'),
+                            str(ROOT / 'tools/tests/metal4_cache_scaling.m'), '-framework',
+                            'Metal', '-framework', 'Foundation', '-pthread', '-o', str(binary)], check=True)
+            for phase in ('cold', 'warm'):
+                result = subprocess.run([str(binary), str(Path(temporary) / 'cache'), phase],
+                    env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True, text=True, check=True, timeout=90)
+                self.assertIn('segments=40:values=640', result.stdout)
+                self.assertEqual(result.stderr.count(f'kind=compute:archive-hit={int(phase == "warm")}'), 40)
+
     def test_binary_interpolation_body_and_linked_pipeline_persist(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / 'interpolation-air'
