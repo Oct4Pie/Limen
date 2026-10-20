@@ -108,9 +108,11 @@ What to expect:
 - **First launches are slow.** Shaders are compiled the first time; a game
   can take minutes to reach its menu and stutter in new areas. Later launches
   reuse the caches.
-- **Steam's "Processing Vulkan shaders" step usually doesn't appear.** Valve
-  has no precompiled caches for Limen's graphics driver. Steam still gathers
-  and replays caches in the background, so stutter drops after a play or two.
+- **Skip Steam's "Processing Vulkan shaders" step.** Each shader takes far
+  longer to compile on a Mac than on a Linux PC, so replaying a large
+  downloaded cache can take days. Press **Skip**; games compile what they
+  need as you play, and stutter drops after a play or two
+  ([details](TROUBLESHOOTING.md#steams-processing-vulkan-shaders-is-extremely-slow-or-stuck-at-0)).
 - **Launch options work.** Steam's **Launch Options** box is the per-game way
   to set compatibility variables, for example `VKD3D_FEATURE_LEVEL=12_1
   %command%` (see [Troubleshooting](TROUBLESHOOTING.md#gpu-not-supported-or-direct3d-12-feature-level-12_1-required)).

@@ -83,14 +83,24 @@ because they were set on purpose. Remove them, and use the game's
 diagnostics mode ([Reporting a problem](#reporting-a-problem)) when you
 need logs. Also check that Settings → Advanced → **Game logs** is Minimal.
 
-### Steam's "Processing Vulkan shaders" step doesn't appear (or stalls)
+### Steam's "Processing Vulkan shaders" is extremely slow or stuck at 0%
 
-Valve distributes precompiled shader caches per GPU driver. There are none for
-the Venus/KosmicKrisp driver Limen uses, so Steam usually has nothing to
-download and the pre-launch "Processing Vulkan shaders" step may not appear.
-Steam still collects shader caches while you play and replays them in the
-background, so stutter usually drops after a play or two. On an earlier build
-this step was seen stuck at 1%; if it stalls, press **Skip**.
+Press **Skip**. The game then compiles only the shaders it actually uses,
+while you play. If Steam keeps restarting the job, turn off Steam →
+**Settings** → **Downloads** → **Allow background processing of Vulkan
+shaders**; that also stops the small replay of your own cache described
+below, so later launches stutter a little more.
+
+Why it is so slow on Limen: for some games (Dota 2, for example) Steam
+downloads a community shader cache with millions of entries and replays all of
+them. On a Linux PC each pipeline compiles in a few milliseconds, many at
+once, often from a precompiled download, so this takes minutes.
+
+Steam also keeps a cache of the shaders *you* used while playing and replays
+that in the background, which is small and does help later launches. From
+this pre-release on, Limen replays only that cache, on all of the Linux
+machine's CPUs, and ignores Valve's downloaded one, so this step should
+finish quickly or not appear.
 
 ### Game intro videos don't play
 
