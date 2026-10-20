@@ -10,6 +10,7 @@ import sys
 
 import gi
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
@@ -46,7 +47,9 @@ class AppGrid(Gtk.Window):
             #limen-apps entry { background: #253247; color: #fff;
                                  border: 1px solid #405775; border-radius: 12px;
                                  padding: 10px 16px; font-size: 15px; }
-            #limen-apps .app-tile { background: transparent; border: 0;
+            #limen-apps flowboxchild { padding: 0; background: transparent; }
+            #limen-apps .app-tile { background: transparent; background-image: none;
+                                    border: 0; box-shadow: none;
                                     border-radius: 14px; padding: 12px; }
             #limen-apps .app-tile:hover, #limen-apps .app-tile:focus {
                 background: #2b405a; }
@@ -57,7 +60,8 @@ class AppGrid(Gtk.Window):
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
-        Gtk.IconTheme.get_default().set_custom_theme("Papirus")
+        # The screen's default icon theme can't take a custom theme name.
+        Gtk.Settings.get_default().set_property("gtk-icon-theme-name", "Papirus")
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
         outer.set_border_width(32)
         self.add(outer)
@@ -92,6 +96,9 @@ class AppGrid(Gtk.Window):
         self.flow.set_max_children_per_line(7)
         self.flow.set_min_children_per_line(3)
         self.flow.set_halign(Gtk.Align.CENTER)
+        # A FlowBox in a viewport otherwise stretches its rows to the full
+        # height, so a single row of tiles became full-height buttons.
+        self.flow.set_valign(Gtk.Align.START)
         scroll.add(self.flow)
         self.refresh()
         self.fullscreen()
