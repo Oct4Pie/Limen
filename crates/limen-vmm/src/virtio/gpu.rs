@@ -192,6 +192,14 @@ fn graphics_trace_enabled() -> bool {
     *TRACE.get_or_init(|| std::env::var_os("LIMEN_GRAPHICS_TRACE").is_some())
 }
 
+/// Per-frame presentation lines cost a pipe write each, hundreds a second,
+/// on the GPU command path. Log the first frames, all of them only when
+/// `LIMEN_GRAPHICS_TRACE` is set.
+fn frame_detail_logged(presented: u64) -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    presented <= 2 || *TRACE.get_or_init(|| std::env::var_os("LIMEN_GRAPHICS_TRACE").is_some())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PresentationRectangle {
     pub(crate) x: u32,
@@ -2574,9 +2582,11 @@ impl GpuDevice {
             byte_len: byte_len.expect("validated scanout byte range"),
             source,
         });
-        eprintln!(
-            "virtio-gpu selected blob scanout: resource={resource_id}, format={format}, {width}x{height}, stride={stride}"
-        );
+        if frame_detail_logged(self.flush_count) {
+            eprintln!(
+                "virtio-gpu selected blob scanout: resource={resource_id}, format={format}, {width}x{height}, stride={stride}"
+            );
+        }
         RESP_OK_NODATA
     }
 
@@ -2745,24 +2755,28 @@ impl GpuDevice {
         match presentation {
             Ok(receipt) => {
                 if let Some(read) = source_read {
-                    eprintln!(
-                        "virtio-gpu blob source read queued: resource={}, generation={}",
-                        read.resource_id, read.generation
-                    );
+                    if frame_detail_logged(self.flush_count) {
+                        eprintln!(
+                            "virtio-gpu blob source read queued: resource={}, generation={}",
+                            read.resource_id, read.generation
+                        );
+                    }
                     *deferred_renderer_work = Some(DeferredRendererWork::Presenter(read));
                 }
                 self.flush_count = self.flush_count.saturating_add(1);
                 self.note_presentation();
-                eprintln!(
-                    "virtio-gpu presented blob frame {}: enqueue_us={}, sink_clock_us={}, checksum={}",
-                    receipt.frame_number,
-                    started.elapsed().as_micros(),
-                    receipt.enqueued_after.as_micros(),
-                    self.last_frame_checksum.map_or_else(
-                        || "native-metal".to_owned(),
-                        |value| format!("{value:#018x}")
-                    ),
-                );
+                if frame_detail_logged(receipt.frame_number) {
+                    eprintln!(
+                        "virtio-gpu presented blob frame {}: enqueue_us={}, sink_clock_us={}, checksum={}",
+                        receipt.frame_number,
+                        started.elapsed().as_micros(),
+                        receipt.enqueued_after.as_micros(),
+                        self.last_frame_checksum.map_or_else(
+                            || "native-metal".to_owned(),
+                            |value| format!("{value:#018x}")
+                        ),
+                    );
+                }
                 RESP_OK_NODATA
             }
             Err(error) => {
@@ -3018,12 +3032,15 @@ impl GpuDevice {
                     .try_into()
                     .context("presenter response length exceeds u32")?;
                 self.complete_chain(CONTROL_QUEUE, pending.head, written, memory)?;
-                eprintln!(
-                    "virtio-gpu blob source released: resource={}, generation={}, source_read_us={}, success={success}",
-                    pending.read.resource_id,
-                    pending.read.generation,
-                    pending.read.started.elapsed().as_micros()
-                );
+                // A failed read is always worth a line.
+                if !success || frame_detail_logged(self.flush_count) {
+                    eprintln!(
+                        "virtio-gpu blob source released: resource={}, generation={}, source_read_us={}, success={success}",
+                        pending.read.resource_id,
+                        pending.read.generation,
+                        pending.read.started.elapsed().as_micros()
+                    );
+                }
             }
         }
         Ok(())
@@ -3966,6 +3983,7 @@ impl GpuDevice {
             .graphics
             .as_ref()
             .is_some_and(|graphics| graphics.resources.contains_key(&resource_id))
+            && frame_detail_logged(self.flush_count)
         {
             eprintln!("virtio-gpu received blob flush: resource={resource_id}");
         }

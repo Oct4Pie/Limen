@@ -13,6 +13,16 @@ const PART_BYTES: u64 = 2 * 1024 * 1024;
 const PARTS: usize = 4;
 const SESSIONS: usize = 10;
 const MARKER_BYTES: u64 = 512 * 1024;
+/// Status lines the app parses at a high rate (every pipeline, every
+/// second). `output.log` keeps them; the marker summary would otherwise be
+/// rewritten for each one once it is full.
+const STATUS_MARKERS: [&str; 5] = [
+    "LIMEN_PIPELINE_EVENT:",
+    "LIMEN_METAL_CACHE:",
+    "LIMEN_GPL:",
+    "LIMEN_WINDOW_REPORT:",
+    "LIMEN_DISPLAY_REPORT:",
+];
 
 #[derive(Debug, Clone)]
 pub(crate) struct SessionLog {
@@ -30,6 +40,7 @@ struct Writer {
     marker_head: Vec<u8>,
     marker_tail: std::collections::VecDeque<Vec<u8>>,
     marker_head_sealed: bool,
+    marker_rewrites: u64,
 }
 
 /// Omit whole lines containing credential fields. Arbitrary user text isn't
@@ -87,6 +98,7 @@ impl SessionLog {
                 marker_head: Vec::new(),
                 marker_tail: std::collections::VecDeque::new(),
                 marker_head_sealed: false,
+                marker_rewrites: 0,
             })),
         })
     }
@@ -249,18 +261,20 @@ fn persist_marker(w: &mut Writer, text: &[u8]) -> std::io::Result<()> {
         w.marker_tail.push_back(text.to_vec());
     }
     w.marker_bytes += text.len() as u64;
-    let mut trimmed = false;
-    while w.marker_bytes > MARKER_BYTES {
-        if let Some(old) = w.marker_tail.pop_front() {
+    if w.marker_bytes > MARKER_BYTES {
+        // Trim a quarter at once: one rewrite per 128 KiB of markers, not one
+        // per line on the thread that drains the VMM's output pipe.
+        while w.marker_bytes > MARKER_BYTES * 3 / 4 {
+            let Some(old) = w.marker_tail.pop_front() else {
+                break;
+            };
             w.marker_bytes -= old.len() as u64;
         }
-        trimmed = true;
-    }
-    if trimmed {
         let mut retained = w.marker_head.clone();
         for line in &w.marker_tail {
             retained.extend_from_slice(line);
         }
+        w.marker_rewrites += 1;
         w.markers.set_len(0)?;
         w.markers.seek(SeekFrom::Start(0))?;
         w.markers.write_all(&retained)
@@ -271,7 +285,7 @@ fn persist_marker(w: &mut Writer, text: &[u8]) -> std::io::Result<()> {
 
 fn is_marker(line: &str) -> bool {
     let line = line.trim_start();
-    (line.starts_with("LIMEN_") && !line.starts_with("LIMEN_DISPLAY_REPORT:"))
+    (line.starts_with("LIMEN_") && !STATUS_MARKERS.iter().any(|status| line.starts_with(status)))
         || limen_core::GuestSessionFailure::from_log_line(line).is_some()
 }
 fn private_file(path: &Path) -> std::io::Result<File> {
@@ -332,6 +346,29 @@ mod tests {
         assert!(markers.contains("LIMEN_MEMORY_READY"));
         assert!(markers.contains("late failure"));
         assert!(fs::metadata(log.path.join("markers.log")).unwrap().len() <= MARKER_BYTES);
+    }
+    #[test]
+    fn a_full_marker_log_is_rewritten_rarely_and_skips_status_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let log = SessionLog::create(root.path()).unwrap();
+        let line = format!("LIMEN_TEST:{}", "x".repeat(1000));
+        for _ in 0..2000 {
+            log.line("stderr", &line).unwrap();
+        }
+        // ~2 MB of markers through a 512 KiB cap: a handful of rewrites.
+        let rewrites = log.writer.lock().unwrap().marker_rewrites;
+        assert!((1..=16).contains(&rewrites), "{rewrites} rewrites");
+        for status in STATUS_MARKERS {
+            log.line("stderr", &format!("{status}{{}}")).unwrap();
+        }
+        let markers = fs::read_to_string(log.path.join("markers.log")).unwrap();
+        assert!(
+            STATUS_MARKERS
+                .iter()
+                .all(|status| !markers.contains(status))
+        );
+        let output = fs::read_to_string(log.path.join("output.log")).unwrap();
+        assert!(STATUS_MARKERS.iter().all(|status| output.contains(status)));
     }
     #[test]
     fn capability_refresh_replaces_the_previous_json_report() {
