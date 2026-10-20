@@ -1674,6 +1674,17 @@ mod tests {
         "usr/lib/aarch64-linux-gnu/libswresample.so.5.3.100",
         "usr/lib/aarch64-linux-gnu/liborc-0.4.so.0.41.0",
     ];
+    // A seed can contain factory Steam state. It must never replace the
+    // player's library, credentials, game files, prefixes or local saves.
+    const PLAYER_FILES: &[&str] = &[
+        "home/limen/.local/share/Steam/config/loginusers.vdf",
+        "home/limen/.local/share/Steam/steamapps/libraryfolders.vdf",
+        "home/limen/.local/share/Steam/steamapps/appmanifest_230410.acf",
+        "home/limen/.local/share/Steam/steamapps/common/Warframe/game.dat",
+        "home/limen/.local/share/Steam/steamapps/compatdata/230410/pfx/user.reg",
+        "home/limen/.local/share/Steam/userdata/123/230410/remote/save.dat",
+        "var/lib/limen/steam/steamapps/appmanifest_570.acf",
+    ];
     #[test]
     #[allow(clippy::too_many_lines)] // Complete interruption scenario, with fresh filesystems per checkpoint.
     fn every_update_checkpoint_resumes_in_place_and_preserves_user_data() {
@@ -1707,6 +1718,11 @@ mod tests {
                 fs::write(tree.join("opt/limen/zink/driver"), version).unwrap();
                 fs::write(tree.join("usr/sbin/limen-runtime-init"), version).unwrap();
                 fs::write(tree.join("home/save"), b"user game save").unwrap();
+                for name in PLAYER_FILES {
+                    let file = tree.join(name);
+                    fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    fs::write(file, version).unwrap();
+                }
                 // Refresh must add the missing codecs, not merely verify the
                 // /opt payload it already knows about. Keep unrelated system
                 // and package state different in the seed to catch overreach.
@@ -1807,6 +1823,16 @@ mod tests {
             )
             .unwrap();
             assert_eq!(out[0].trim(), "user game save");
+            let commands: Vec<_> = PLAYER_FILES
+                .iter()
+                .map(|name| format!("cat /{name}"))
+                .collect();
+            let out =
+                inspect_batch(&tools, &disk, &commands, &tree, &SetupControl::default()).unwrap();
+            assert_eq!(out.len(), PLAYER_FILES.len());
+            for (name, bytes) in PLAYER_FILES.iter().zip(&out) {
+                assert_eq!(bytes.trim(), "old", "player state replaced: {name}");
+            }
             let out = inspect_batch(
                 &tools,
                 &disk,

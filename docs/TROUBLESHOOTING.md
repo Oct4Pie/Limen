@@ -112,7 +112,9 @@ allows it.
 
 Warframe shows evenly spaced horizontal bands over large, steeply angled
 surfaces that move when the camera turns. It happens with both D3D11 and
-D3D12, so the fault is in the graphics driver layer.
+D3D12, which points toward their shared graphics path but doesn't identify
+the faulty layer. Basic derivative/mip probes pass; the same game scene still
+needs comparing on KosmicKrisp and MoltenVK.
 
 ### Keyboard stops working in a D3D12 game, or the first key presses are lost
 
