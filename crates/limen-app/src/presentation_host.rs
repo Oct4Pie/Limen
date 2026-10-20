@@ -55,6 +55,20 @@ fn command_escape(mac_code: u16, flags: NSEventModifierFlags) -> bool {
     mac_code == 53 && flags.contains(NSEventModifierFlags::Command)
 }
 
+/// Every key and modifier the guest receives passes `send_key`, so one
+/// variable traces the decision here and the evdev write in the VMM, which
+/// reads the same name. Off by default; the hot path checks it once.
+fn trace_input_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("LIMEN_INPUT_TRACE").is_some())
+}
+
+fn trace_input(message: &str) {
+    if trace_input_enabled() {
+        eprintln!("input trace: {message}");
+    }
+}
+
 fn trace_capture_release(source: &str) {
     if std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some() {
         eprintln!("Home capture release requested: source={source}");
@@ -268,7 +282,19 @@ define_class!(
                 return;
             }
             if let Some((code,mask)) = mac_modifier_to_linux(event.keyCode()) {
-                self.send_key(code, i8::from(flags.contains(mask)));
+                let value = i8::from(flags.contains(mask));
+                trace_input(&format!(
+                    "flagsChanged keyCode={} flags={:#x} -> code={code} value={value}",
+                    event.keyCode(),
+                    flags.bits()
+                ));
+                self.send_key(code, value);
+            } else {
+                trace_input(&format!(
+                    "flagsChanged keyCode={} flags={:#x} -> no linux modifier",
+                    event.keyCode(),
+                    flags.bits()
+                ));
             }
         }
         #[unsafe(method(mouseDown:))]
@@ -463,6 +489,15 @@ impl PresentationView {
         } else {
             self.ivars().held_keys.borrow_mut().insert(code);
         }
+        if trace_input_enabled() {
+            // The held set is what decides a later reconciliation, so trace it
+            // rather than only the event: a modifier still listed here after a
+            // chord is a modifier the guest still believes is down.
+            trace_input(&format!(
+                "send code={code} value={value} held={:?}",
+                self.ivars().held_keys.borrow()
+            ));
+        }
         self.send(InputEvent::Key { code, value });
     }
     fn forward_key(&self, event: &NSEvent) {
@@ -471,6 +506,14 @@ impl PresentationView {
             // Reconcile before the letter, retaining physical left/right keys
             // when AppKit did deliver them.
             let changes = modifier_changes(event.modifierFlags(), &self.ivars().held_keys.borrow());
+            if trace_input_enabled() {
+                trace_input(&format!(
+                    "key {:?} keyCode={} flags={:#x} reconcile={changes:?}",
+                    event.r#type(),
+                    event.keyCode(),
+                    event.modifierFlags().bits()
+                ));
+            }
             for (modifier, value) in changes {
                 self.send_key(modifier, value);
             }
@@ -2347,6 +2390,35 @@ mod keyboard_tests {
             modifier_changes(NSEventModifierFlags::empty(), &held),
             [(42, 0), (54, 0), (100, 0)]
         );
+    }
+
+    #[test]
+    fn a_chord_without_flags_changed_holds_its_modifier_until_the_next_key() {
+        let mut held = BTreeSet::new();
+        // keyDown(Tab, flags=Option): press the modifier, then the key.
+        let press = modifier_changes(NSEventModifierFlags::Option, &held);
+        assert_eq!(press, [(56, 1)]);
+        for (code, _) in &press {
+            held.insert(*code);
+        }
+        held.insert(mac_key_to_linux(48).unwrap()); // Tab
+        // keyUp(Tab, flags=Option): the flag is still set, so nothing is
+        // reconciled and only Tab goes up.
+        assert!(modifier_changes(NSEventModifierFlags::Option, &held).is_empty());
+        held.remove(&mac_key_to_linux(48).unwrap());
+        assert!(
+            held.contains(&56),
+            "the chord leaves Option held in the guest"
+        );
+        // Any later unmodified key releases it, which is exactly the
+        // "unmodified Space settles it" observation from that replay.
+        assert_eq!(
+            modifier_changes(NSEventModifierFlags::empty(), &held),
+            [(56, 0)]
+        );
+        // A physical chord is different: flagsChanged delivers the release
+        // directly, through mac_modifier_to_linux rather than reconciliation.
+        assert_eq!(mac_modifier_to_linux(58).map(|(code, _)| code), Some(56));
     }
 
     #[test]
