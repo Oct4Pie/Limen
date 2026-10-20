@@ -346,6 +346,10 @@ class Bridge:
             if action == 'activate':
                 self.send(handle, 3)  # unset_minimized
                 self.send(handle, 4, uint(self.seat))
+            elif action == 'minimize':
+                # One named window, unlike 'show-desktop'. The dock hides a
+                # whole application by asking for each of its windows.
+                self.send(handle, 2)  # set_minimized
             elif action == 'close':
                 window = self.windows[handle]
                 target = self.process_target(handle)

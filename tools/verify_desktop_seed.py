@@ -29,6 +29,7 @@ ASSETS = {
     "labwc-waybar-top.json": "/etc/xdg/waybar/limen-top.json",
     "limen-dock": "/usr/local/bin/limen-dock",
     "limen-dock.config": "/opt/limen/sfwbar/limen/limen-dock.config",
+    "limen-dock-app": "/usr/local/bin/limen-dock-app",
     "labwc-waybar.css": "/etc/xdg/waybar/limen.css",
     "pcmanfm-qt-settings.conf": "/etc/xdg/pcmanfm-qt/limen/settings.conf",
     "limen-display-follow": "/usr/local/bin/limen-display-follow",

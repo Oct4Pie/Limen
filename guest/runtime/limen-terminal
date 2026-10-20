@@ -15,9 +15,16 @@ case "$scale" in 1|2) ;; *) scale=1 ;; esac
 # CLIPBOARD so it reaches the Mac.
 # Resources match the application class, which -class sets to
 # LimenTerminal; XTerm* lines would never apply and Ctrl-V typed ^V.
+# Instance and class are deliberately the same string. A compositor turns
+# WM_CLASS into one app_id and the two halves disagree: labwc 0.9.8, which
+# ships, uses the instance, while labwc took the class in commit d564394
+# (2026-06-10), so the opt-in 0.20.x capture compositor uses that. With
+# "limen-terminal" as the instance the dock's "LimenTerminal" pin matched on
+# one compositor and launched a duplicate on the other. One string matches on
+# both, and also matches this app's desktop entry and its StartupWMClass.
 exec /usr/bin/xterm \
     -class LimenTerminal \
-    -name limen-terminal \
+    -name LimenTerminal \
     -geometry 88x24 \
     -title "Limen Terminal" \
     -fa "DejaVu Sans Mono" \

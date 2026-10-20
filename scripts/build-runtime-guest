@@ -741,6 +741,7 @@ write_runtime_manifest() {
         /usr/local/bin/limen-quick-settings \
         /usr/local/bin/limen-apps \
         /usr/local/bin/limen-window-control \
+        /usr/local/bin/limen-dock-app \
         /etc/xdg/pcmanfm-qt/limen/settings.conf \
         /usr/local/bin/limen-shutdown \
         /usr/local/bin/limen-display-dimmer \
@@ -959,6 +960,8 @@ install -m 0644 "$project_dir"/guest/runtime/limen-dock-pins/*.desktop \
     "$stage/opt/limen/sfwbar/limen/applications/"
 install -m 0755 "$project_dir/guest/runtime/limen-dock" \
     "$stage/usr/local/bin/limen-dock"
+install -m 0755 "$project_dir/guest/runtime/limen-dock-app" \
+    "$stage/usr/local/bin/limen-dock-app"
 install -m 0644 "$project_dir/guest/runtime/labwc-waybar.css" \
     "$stage/etc/xdg/waybar/limen.css"
 
@@ -1260,6 +1263,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/labwc-waybar-top.json" \
         "$project_dir/guest/runtime/limen-dock" \
         "$project_dir/guest/runtime/limen-dock.config" \
+        "$project_dir/guest/runtime/limen-dock-app" \
         "$project_dir"/guest/runtime/limen-dock-pins/*.desktop \
         "$project_dir/guest/runtime/labwc-waybar.css" \
         "$project_dir/guest/runtime/limen-desktop-setup" \

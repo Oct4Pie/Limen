@@ -17,6 +17,95 @@ def tree_from(body: str) -> ET.ElementTree:
     return ET.ElementTree(ET.fromstring(body))
 
 
+class WindowRuleTests(unittest.TestCase):
+    """The audited X11 rule set, and the shape check_guest_display relies on."""
+
+    def rules(self):
+        config = ET.parse(ROOT / "guest/runtime/labwc-rc.xml")
+        return config.findall("windowRules/windowRule")
+
+    def test_only_steam_s_own_windows_are_given_a_titlebar(self):
+        self.assertEqual(
+            [(rule.get("identifier"), rule.get("serverDecoration"))
+             for rule in self.rules()],
+            [("steam", "yes"), ("steamwebhelper", "yes")],
+        )
+
+    def test_no_rule_can_reach_a_game_window(self):
+        for rule in self.rules():
+            identifier = rule.get("identifier") or ""
+            self.assertNotIn("*", identifier)
+            self.assertFalse(identifier.startswith("steam_app"))
+
+    def test_the_rules_block_stays_injectable(self):
+        # tools/check_guest_display.py adds its own frame-event rule by
+        # replacing this closing tag.
+        self.assertIn("</windowRules>",
+                      (ROOT / "guest/runtime/labwc-rc.xml").read_text())
+
+
+class DockTests(unittest.TestCase):
+    """The dock's pins, its generated menu wiring and its running indicator."""
+
+    def config(self) -> str:
+        return (ROOT / "guest/runtime/limen-dock.config").read_text()
+
+    def pins(self) -> list[str]:
+        line = next(line for line in self.config().splitlines()
+                    if line.strip().startswith("pins ="))
+        return [part.strip().strip('";') for part in line.split("=", 1)[1].split(",")]
+
+    def test_every_pin_has_a_launcher_named_after_it(self):
+        # sfwbar matches a pin against the compositor's app_id and launches it
+        # through "<app_id>.desktop", so the two names cannot drift apart.
+        pin_dir = ROOT / "guest/runtime/limen-dock-pins"
+        for pin in self.pins():
+            self.assertTrue((pin_dir / f"{pin}.desktop").is_file(), pin)
+
+    def test_the_terminal_declares_one_wm_class_for_both_halves(self):
+        # labwc 0.9.8 turns the WM_CLASS instance into the app_id and labwc
+        # after commit d564394 (2026-06-10) takes the class, so a client whose
+        # two strings differ matches the pin on only one of them.
+        terminal = (ROOT / "guest/runtime/limen-terminal").read_text()
+        self.assertIn("-class LimenTerminal", terminal)
+        self.assertIn("-name LimenTerminal", terminal)
+        self.assertIn("LimenTerminal", self.pins())
+        desktop = (ROOT / "guest/runtime/limen-terminal.desktop").read_text()
+        self.assertIn("StartupWMClass=LimenTerminal", desktop)
+
+    def test_right_click_builds_the_application_menu_for_the_clicked_app(self):
+        config = self.config()
+        self.assertIn("action[RightClick] = AppMenu();", config)
+        self.assertIn('MenuClear("limen-app");', config)
+        self.assertIn('Config(ExecRead("/usr/local/bin/limen-dock-app menu "', config)
+        self.assertIn('Menu("limen-app");', config)
+
+    def test_an_application_id_reaches_the_helper_only_as_a_plain_word(self):
+        # ExecRead splits with shell quoting without running a shell; the
+        # pattern keeps a window from adding an argument of its own.
+        self.assertEqual(
+            self.config().count(
+                'Extract(WindowInfo("appid"), "^([A-Za-z0-9][A-Za-z0-9._+-]*)$")'),
+            2)
+
+    def test_left_and_middle_click_focus_or_launch_rather_than_duplicate(self):
+        config = self.config()
+        self.assertIn("action[LeftClick] = ToggleFocus();", config)
+        self.assertIn("action[MiddleClick] = Exec(", config)
+        self.assertIn("/usr/local/bin/limen-dock-app new ", config)
+
+    def test_running_applications_are_marked_apart_from_pins(self):
+        config = self.config()
+        self.assertIn("button#taskbar_popup.running {", config)
+        self.assertIn("button#taskbar_popup.running.focused {", config)
+
+    def test_the_dock_stays_a_thin_bar(self):
+        config = self.config()
+        self.assertIn('edge = "bottom";', config)
+        self.assertIn("min-width: 32px; min-height: 32px;", config)
+        self.assertIn("grid#layout { padding: 1px 8px;", config)
+
+
 class DesktopSetupTests(unittest.TestCase):
     def test_labwc_binds_forward_and_reverse_window_switching(self):
         config = ET.parse(ROOT / "guest/runtime/labwc-rc.xml")
@@ -31,6 +120,9 @@ class DesktopSetupTests(unittest.TestCase):
         self.assertEqual(actions["W-d"], "ToggleShowDesktop")
         self.assertEqual(actions["W-w"], "ShowMenu")
         self.assertEqual(actions["A-F4"], "Close")
+        # Minimise from the keyboard; Alt-Tab is the restore path because
+        # labwc unminimises a view when it focuses it.
+        self.assertEqual(actions["W-h"], "Iconify")
 
     def test_openbox_gets_window_bar_keys_once_without_replacing_user_binds(self):
         tree = tree_from(

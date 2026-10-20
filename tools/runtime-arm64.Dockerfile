@@ -226,7 +226,7 @@ RUN apt-get update \
         libgtk-3-dev libgtk-layer-shell-dev libjson-c-dev libwayland-dev wayland-protocols \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
-COPY sfwbar-auto-size-shrink.patch /build/
+COPY sfwbar-auto-size-shrink.patch sfwbar-taskbar-group-actions.patch /build/
 RUN mkdir -p /build /out/opt/limen/sfwbar/share/doc/limen-build \
     && curl -fL --retry 2 https://github.com/LBCrion/sfwbar/archive/a3594e55f47eda59b45cd01c49dd413e7fb40c50.tar.gz \
         -o /build/sfwbar-a3594e55f47e.tar.gz \
@@ -236,6 +236,7 @@ RUN mkdir -p /build /out/opt/limen/sfwbar/share/doc/limen-build \
     && tar -xf /build/sfwbar-a3594e55f47e.tar.gz -C /build \
     && cd /build/sfwbar-a3594e55f47eda59b45cd01c49dd413e7fb40c50 \
     && patch --fuzz=0 -p1 < /build/sfwbar-auto-size-shrink.patch \
+    && patch --fuzz=0 -p1 < /build/sfwbar-taskbar-group-actions.patch \
     && meson setup build --prefix=/opt/limen/sfwbar --buildtype=release \
         -Dalsa=disabled -Dbluez=disabled -Ddbus=disabled -Diwd=disabled -Dnm=disabled \
         -Dncenter=disabled -Didle=disabled -Didleinhibit=disabled -Dnetwork=disabled \
@@ -245,11 +246,13 @@ RUN mkdir -p /build /out/opt/limen/sfwbar/share/doc/limen-build \
     && rm -rf /out/opt/limen/sfwbar/share/man \
     && strip --strip-unneeded /out/opt/limen/sfwbar/bin/sfwbar \
         /out/opt/limen/sfwbar/lib/aarch64-linux-gnu/sfwbar/*.so \
-    && cp /build/sfwbar-a3594e55f47e.tar.gz /build/sfwbar-auto-size-shrink.patch LICENSE \
+    && cp /build/sfwbar-a3594e55f47e.tar.gz /build/sfwbar-auto-size-shrink.patch \
+        /build/sfwbar-taskbar-group-actions.patch LICENSE \
         /out/opt/limen/sfwbar/share/doc/limen-build/ \
     && dpkg-query -W > /out/opt/limen/sfwbar/share/doc/limen-build/builder-packages.lock \
     && cd /out/opt/limen/sfwbar/share/doc/limen-build \
-    && sha256sum sfwbar-a3594e55f47e.tar.gz sfwbar-auto-size-shrink.patch > source.sha256
+    && sha256sum sfwbar-a3594e55f47e.tar.gz sfwbar-auto-size-shrink.patch \
+        sfwbar-taskbar-group-actions.patch > source.sha256
 
 FROM desktop-base AS user
 COPY --from=sfwbar-build /out/opt/limen/sfwbar /opt/limen/sfwbar
