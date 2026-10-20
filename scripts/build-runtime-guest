@@ -134,10 +134,12 @@ for command in docker tar shasum; do
         exit 1
     }
 done
-test -x "$e2fs_prefix/sbin/mke2fs" || {
-    printf '%s\n' 'Homebrew e2fsprogs is required' >&2
-    exit 1
-}
+for tool in mke2fs debugfs dumpe2fs e2fsck; do
+    test -x "$e2fs_prefix/sbin/$tool" || {
+        printf '%s\n' "Homebrew e2fsprogs is required: $tool" >&2
+        exit 1
+    }
+done
 
 if test "$runtime_variant" = fex-2610-candidate; then
     "$project_dir/scripts/build-proton-guest"
@@ -259,6 +261,9 @@ stage=$(mktemp -d "/tmp/limen-runtime-root-$runtime_variant.XXXXXX")
 arm_tar=$(mktemp /tmp/limen-runtime-arm64.XXXXXX)
 arm_dev_tar=$(mktemp /tmp/limen-runtime-arm64-dev.XXXXXX)
 x86_tar=$(mktemp /tmp/limen-runtime-x86.XXXXXX)
+arm_meta=$(mktemp /tmp/limen-runtime-arm64-meta.XXXXXX)
+arm_dev_meta=$(mktemp /tmp/limen-runtime-arm64-dev-meta.XXXXXX)
+x86_meta=$(mktemp /tmp/limen-runtime-x86-meta.XXXXXX)
 disk_temporary=$(mktemp "$guest_dir/runtime-root.ext4.XXXXXX")
 dev_disk_temporary=$(mktemp "$guest_dir/runtime-dev.ext4.XXXXXX")
 arm_container=
@@ -270,6 +275,7 @@ cleanup() {
     test -z "$dev_container" || docker rm -f "$dev_container" >/dev/null 2>&1 || true
     rm -rf "$stage"
     rm -f "$arm_tar" "$arm_dev_tar" "$x86_tar" "$disk_temporary" "$dev_disk_temporary"
+    rm -f "$arm_meta" "$arm_dev_meta" "$x86_meta"
 }
 trap cleanup EXIT HUP INT TERM
 
@@ -354,6 +360,27 @@ install_steam_client() {
     )
 }
 
+apply_container_metadata() {
+    # Everything in a Linux root filesystem is root-owned unless an archive
+    # says otherwise, and the Mac-side `install`/`cp -a` steps appear in no
+    # archive at all, so default every inode to root first and let the
+    # recorded archive metadata restore the few non-root owners and the
+    # setuid/setgid bits, including the guest account's home, which the ARM64
+    # archive already owns as uid 1000. `set_guest_user_ownership` still runs
+    # after this as the account check and the home's final word.
+    disk=$1
+    shift
+    python3 "$project_dir/tools/ext4_image_metadata.py" apply \
+        --image "$disk" --metadata "$@" \
+        --debugfs "$e2fs_prefix/sbin/debugfs" \
+        --dumpe2fs "$e2fs_prefix/sbin/dumpe2fs" \
+        --default-owner 0:0 --report "$disk.metadata.json"
+    python3 "$project_dir/tools/ext4_image_metadata.py" verify \
+        --image "$disk" --metadata "$@" \
+        --debugfs "$e2fs_prefix/sbin/debugfs" \
+        --report "$disk.metadata-verify.json"
+}
+
 set_guest_user_ownership() {
     # docker export/import crosses the macOS host filesystem. Numeric owners
     # from that extraction are host UIDs (for example 501), not guest account
@@ -385,6 +412,18 @@ dev_container=$(docker create --platform linux/arm64 "$arm_dev_image" /bin/true)
 docker export --output "$arm_dev_tar" "$dev_container"
 docker rm "$dev_container" >/dev/null
 dev_container=
+
+# `tar -xf` as an unprivileged macOS user cannot keep UID 0, a non-login GID
+# such as `shadow`, or any setuid/setgid bit, and `mke2fs -d` then copies the
+# staging tree's host metadata into the image. Record what each archive
+# intended now, and write it back into the sealed filesystem below, where
+# these numeric IDs have their guest meaning.
+python3 "$project_dir/tools/ext4_image_metadata.py" collect \
+    --tar "$arm_tar" --out "$arm_meta"
+python3 "$project_dir/tools/ext4_image_metadata.py" collect \
+    --tar "$x86_tar" --out "$x86_meta" --prefix /opt/limen/x86-rootfs
+python3 "$project_dir/tools/ext4_image_metadata.py" collect \
+    --tar "$arm_dev_tar" --out "$arm_dev_meta"
 
 tar -xf "$arm_tar" -C "$stage"
 install -d "$stage/opt/limen/x86-rootfs"
@@ -1054,6 +1093,7 @@ write_runtime_manifest
 "$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L limen-runtime \
     -U 6d7a3033-b97a-49d6-b59b-270f86be6d67 \
     -d "$stage" "$disk_temporary" "$user_disk_blocks"
+apply_container_metadata "$disk_temporary" "$arm_meta" "$x86_meta"
 set_guest_user_ownership "$disk_temporary"
 python3 "$project_dir/tools/ext4_image.py" "$disk_temporary" --e2fsck "$e2fs_prefix/sbin/e2fsck" --log "$disk_temporary.fsck.log"
 mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
@@ -1119,6 +1159,7 @@ install -m 0755 "$project_dir/build/runtime/device-smoke/input-smoke" \
 "$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L limen-runtime-dev \
     -U 6d7a3033-b97a-49d6-b59b-270f86be6d68 \
     -d "$stage" "$dev_disk_temporary" "$disk_blocks"
+apply_container_metadata "$dev_disk_temporary" "$arm_meta" "$x86_meta" "$arm_dev_meta"
 set_guest_user_ownership "$dev_disk_temporary"
 python3 "$project_dir/tools/ext4_image.py" "$dev_disk_temporary" --e2fsck "$e2fs_prefix/sbin/e2fsck" --log "$dev_disk_temporary.fsck.log"
 mv "$dev_disk_temporary" "$guest_dir/runtime-dev.ext4"
