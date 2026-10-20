@@ -37,9 +37,11 @@ ed04c8113c6538f3e1264042da8cb4afd100369b enables supportsIncrementalPresent
 from advertised presence alone and current ANGLE main keeps that logic.
 
 
-Not yet built or tested: this patch is not wired into
-tools/runtime-arm64.Dockerfile or scripts/build-runtime-guest, and no guest
-has run with it.
+Written against the guest pin this bundle ships,
+build/upstream/mesa-guest-stable-20261009 at 7b5c29eef7a7 (26.2.4), where it
+applies at --fuzz=0 and the virtio Vulkan driver compiles clean. Not yet
+wired into tools/runtime-arm64.Dockerfile or scripts/build-venus-guest, and
+no guest has run with it.
 
 ---
 --- a/src/virtio/vulkan/vn_device.c
@@ -68,10 +70,10 @@ has run with it.
 -      }
 -
        if (app_exts->ANDROID_native_buffer) {
-          /* see vn_QueueSignalReleaseImageANDROID */
-          if (!app_exts->KHR_external_fence_fd) {
-@@ -340,6 +321,74 @@
-          VK_EXT_EXTERNAL_MEMORY_ACQUIRE_UNMODIFIED_EXTENSION_NAME;
+          block_exts[block_count++] = VK_ANDROID_NATIVE_BUFFER_EXTENSION_NAME;
+       }
+@@ -337,6 +318,74 @@
+       block_exts[block_count++] = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
     }
  
 +   /* The WSI extensions below are implemented in the guest, so they must
