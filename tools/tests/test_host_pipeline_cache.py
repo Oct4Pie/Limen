@@ -16,5 +16,6 @@ class HostPipelineCacheTests(unittest.TestCase):
             result = subprocess.run([str(binary), str(Path(temporary) / 'cache')],
                                     capture_output=True, text=True, check=True)
             self.assertIn('HOST_CACHE_STORAGE_PASS', result.stdout)
+            self.assertIn('HOST_CACHE_LARGE_PASS', result.stdout)
             self.assertIn('incompatible-or-invalid-header', result.stderr)
             self.assertIn('store-skipped', result.stderr)

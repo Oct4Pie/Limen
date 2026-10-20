@@ -14,9 +14,35 @@
 #include <sys/file.h>
 #pragma pop_macro("LIST_ENTRY")
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
-#define LIMEN_PIPELINE_CACHE_LIMIT (64u * 1024u * 1024u)
+/* Shared by all titles on this driver/device. Warframe alone exceeds 64 MiB.
+ * Keep the same bound on import/export, and don't snapshot large blobs at
+ * every small batch of pipeline calls while a game is loading.
+ */
+#define LIMEN_PIPELINE_CACHE_LIMIT (1024u * 1024u * 1024u)
+#define LIMEN_PIPELINE_CACHE_CHECKPOINT_NS (60ull * 1000 * 1000 * 1000)
+
+static inline uint64_t
+limen_cache_clock(void)
+{
+   struct timespec now;
+   if (clock_gettime(CLOCK_MONOTONIC, &now))
+      return 0;
+   return (uint64_t)now.tv_sec * 1000000000ull + now.tv_nsec;
+}
+
+/* Caller holds the cache write lock. Final/device-cache destruction still
+ * forces a store, regardless of this periodic-checkpoint policy.
+ */
+static inline bool
+limen_cache_checkpoint_due(struct vkr_device *dev)
+{
+   uint64_t now = limen_cache_clock();
+   return now && now >= dev->limen_cache_checkpoint_ns &&
+          now - dev->limen_cache_checkpoint_ns >= LIMEN_PIPELINE_CACHE_CHECKPOINT_NS;
+}
 
 static inline void
 limen_cache_mkdirs(char *path)
@@ -83,6 +109,7 @@ static inline void
 limen_cache_init(struct vkr_device *dev)
 {
    pthread_rwlock_init(&dev->limen_cache_lock, NULL);
+   dev->limen_cache_checkpoint_ns = limen_cache_clock();
    const char *root = getenv("LIMEN_VKR_CACHE_DIR");
    char directory[PATH_MAX];
    if (root && !strcmp(root, "0")) {
@@ -143,6 +170,7 @@ limen_cache_store(struct vkr_device *dev)
 {
    if (!dev->limen_cache || !dev->limen_cache_dirty)
       return;
+   dev->limen_cache_checkpoint_ns = limen_cache_clock();
    char lock_path[PATH_MAX], temporary[PATH_MAX];
    if (snprintf(lock_path, sizeof(lock_path), "%s.lock", dev->limen_cache_path) >= (int)sizeof(lock_path) ||
        snprintf(temporary, sizeof(temporary), "%s.XXXXXX", dev->limen_cache_path) >= (int)sizeof(temporary))

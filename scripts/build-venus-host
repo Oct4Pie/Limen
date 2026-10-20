@@ -57,7 +57,9 @@ steamac_query_patch_sha256=edb5effe8f5f5a6be23b9761982a0b45c1c7ac4d621823bb13926
 pipeline_containment_patch="$project_dir/patches/virglrenderer/0029-contain-failed-pipeline-device.patch"
 pipeline_containment_patch_sha256=cbb4150a4030292173827e7e4c49090d57f3194d10b53b01680d34352b626d38
 cache_header="$project_dir/tools/limen_pipeline_cache.h"
-cache_header_sha256=5abacf94e69e3c82fe37435680477dd1fbb2050dab1cf9ee78cac67452f905ff
+cache_header_sha256=fa581424b9bf4c791a54f8cd8554dd76b2eba3efac1df169a467eb85642221a7
+cache_checkpoint_patch="$project_dir/patches/virglrenderer/0030-bound-large-cache-checkpoint-frequency.patch"
+cache_checkpoint_patch_sha256=31c040db3ce24b0a67e285fd226c525e58671b30f47be1a141225a1c1a0c71d6
 lane_patch="$project_dir/patches/virglrenderer/0022-per-context-vulkan-lane.patch"
 lane_patch_sha256=7ac36b42d5b276f825cc1034082c7dda980039fb824e82a65343350f81dbac89
 bgra_patch="$project_dir/patches/virglrenderer/0023-neptune-bgra-present-exports.patch"
@@ -165,6 +167,10 @@ mkdir -p "$project_dir/build/upstream" "$project_dir/build/tools"
 if test ! -d "$source_dir/.git"; then
     git clone https://github.com/utmapp/virglrenderer "$source_dir"
     git -C "$source_dir" checkout "$revision"
+fi
+test "$(shasum -a 256 "$cache_checkpoint_patch" | awk '{print $1}')" = "$cache_checkpoint_patch_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$cache_checkpoint_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$cache_checkpoint_patch"
 fi
 test "$(shasum -a 256 "$steamac_query_patch" | awk '{print $1}')" = "$steamac_query_patch_sha256" || exit 1
 test "$(shasum -a 256 "$pipeline_containment_patch" | awk '{print $1}')" = "$pipeline_containment_patch_sha256" || exit 1
@@ -349,6 +355,8 @@ git -C "$source_dir" apply --check "$steamac_query_patch"
 git -C "$source_dir" apply "$steamac_query_patch"
 git -C "$source_dir" apply --check "$pipeline_containment_patch"
 git -C "$source_dir" apply "$pipeline_containment_patch"
+git -C "$source_dir" apply --check "$cache_checkpoint_patch"
+git -C "$source_dir" apply "$cache_checkpoint_patch"
 export LDFLAGS="-L$epoxy_dir/lib -L$angle_dir/lib -Wl,-rpath,$epoxy_dir/lib -Wl,-rpath,$angle_dir/lib"
 
 scanout_patch_actual=$(shasum -a 256 "$scanout_patch" | awk '{print $1}')
@@ -369,7 +377,7 @@ dependency_inputs=$(
         shasum -a 256 "$pipeline_containment_patch"
         shasum -a 256 "$pipeline_patch"
         shasum -a 256 "$pipeline_activity_patch"
-        shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header"
+        shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch"
         printf '%s\n' "$lane_patch_sha256" "$bgra_patch_sha256"
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256" "$linear_caps_patch_sha256" "$exact_pitch_patch_sha256"
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
@@ -409,7 +417,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
     shasum -a 256 "$context_health_patch"
     shasum -a 256 "$pipeline_patch"
     shasum -a 256 "$pipeline_activity_patch"
-    shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header"
+    shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch"
     shasum -a 256 "$lane_patch" "$bgra_patch"
     shasum -a 256 "$steamac_query_patch"
     shasum -a 256 "$pipeline_containment_patch"

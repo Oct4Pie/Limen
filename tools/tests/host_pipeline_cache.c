@@ -37,6 +37,7 @@ struct vkr_device {
  pthread_rwlock_t limen_cache_lock;
  VkPipelineCache limen_cache;
  unsigned limen_cache_dirty;
+ uint64_t limen_cache_checkpoint_ns;
  char limen_cache_path[PATH_MAX];
  struct {
  VkResult (*CreatePipelineCache)(VkDevice, const VkPipelineCacheCreateInfo *, void *, VkPipelineCache *);
@@ -49,6 +50,7 @@ struct vkr_device {
 #include "limen_pipeline_cache.h"
 static struct vkr_physical_device physical;
 static bool fail_export, oversize;
+static size_t export_size = sizeof(struct blob), imported_size;
 static void props(VkPhysicalDevice unused, VkPhysicalDeviceProperties2 *p) {
  (void)unused; p->properties=physical.properties;
  VkPhysicalDeviceDriverProperties *driver=p->pNext;
@@ -59,7 +61,13 @@ static VkResult create(VkDevice d, const VkPipelineCacheCreateInfo *i, void *a, 
  *out=calloc(1,sizeof(**out)); assert(*out);
  (*out)->header[0]=32; (*out)->header[1]=1; (*out)->header[2]=11; (*out)->header[3]=22;
  memcpy((*out)->uuid,physical.properties.pipelineCacheUUID,16);
- if(i->initialDataSize) { assert(i->initialDataSize==sizeof(**out)); memcpy(*out,i->pInitialData,sizeof(**out)); }
+ if(i->initialDataSize) {
+  assert(i->initialDataSize>=sizeof(**out));
+  imported_size=i->initialDataSize;
+  if(i->initialDataSize>sizeof(**out))
+   assert(((const unsigned char *)i->pInitialData)[i->initialDataSize-1]==0x5a);
+  memcpy(*out,i->pInitialData,sizeof(**out));
+ }
  return VK_SUCCESS;
 }
 static void destroy(VkDevice d,VkPipelineCache c,void *a) { (void)d; (void)a; free(c); }
@@ -68,8 +76,9 @@ static VkResult merge(VkDevice d,VkPipelineCache c,unsigned count,const VkPipeli
 }
 static VkResult data(VkDevice d,VkPipelineCache c,size_t *size,void *dst) {
  (void)d; if(fail_export) return -1;
- if(!dst) { *size=oversize ? LIMEN_PIPELINE_CACHE_LIMIT+1 : sizeof(*c); return VK_SUCCESS; }
- assert(*size>=sizeof(*c)); memcpy(dst,c,sizeof(*c)); *size=sizeof(*c); return VK_SUCCESS;
+ if(!dst) { *size=oversize ? LIMEN_PIPELINE_CACHE_LIMIT+1 : export_size; return VK_SUCCESS; }
+ assert(*size>=export_size); memset(dst,0x5a,export_size);
+ memcpy(dst,c,sizeof(*c)); *size=export_size; return VK_SUCCESS;
 }
 static struct vkr_device device(void) {
  struct vkr_device d={0}; d.physical_device=&physical;
@@ -100,5 +109,24 @@ int main(int argc,char **argv) {
  e.limen_cache_dirty=f.limen_cache_dirty=g.limen_cache_dirty=h.limen_cache_dirty=0;
  limen_cache_finish(&a,true); limen_cache_finish(&b,true); limen_cache_finish(&c,true);
  limen_cache_finish(&e,true); limen_cache_finish(&f,true); limen_cache_finish(&g,true); limen_cache_finish(&h,true);
+ /* A real blob above the old 64 MiB cutoff must survive both save and load.
+  * Throttling periodic checkpoints must not suppress the final flush.
+  */
+ char large_root[PATH_MAX];
+ assert(snprintf(large_root,sizeof(large_root),"%s/large",argv[1])<(int)sizeof(large_root));
+ setenv("LIMEN_VKR_CACHE_DIR",large_root,1);
+ struct vkr_device large=device(); limen_cache_init(&large);
+ assert(!limen_cache_checkpoint_due(&large));
+ large.limen_cache_checkpoint_ns=limen_cache_clock()-LIMEN_PIPELINE_CACHE_CHECKPOINT_NS;
+ assert(limen_cache_checkpoint_due(&large));
+ export_size=65u*1024u*1024u;
+ large.limen_cache->bits=8; large.limen_cache_dirty=1;
+ limen_cache_finish(&large,true);
+ imported_size=0;
+ struct vkr_device reloaded=device(); limen_cache_init(&reloaded);
+ assert(imported_size==export_size && reloaded.limen_cache->bits==8);
+ assert(!limen_cache_checkpoint_due(&reloaded));
+ limen_cache_finish(&reloaded,true);
  puts("HOST_CACHE_STORAGE_PASS:cross-worker-merge,reload,export-failure,limit,UUID,truncation");
+ puts("HOST_CACHE_LARGE_PASS:65MiB-save-reload,checkpoint-throttle,final-flush");
 }

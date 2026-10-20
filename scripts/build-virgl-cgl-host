@@ -72,11 +72,12 @@ fi
 for record in \
     '0025-pipeline-activity-and-failed-objects.patch|LIMEN_PIPELINE_EVENT' \
     '0026-reject-null-pipeline-bind.patch|LIMEN_VKR_INVALID_PIPELINE' \
-    '0027-persistent-pipeline-cache.patch|limen_cache_init'; do
+    '0027-persistent-pipeline-cache.patch|limen_cache_init' \
+    '0030-bound-large-cache-checkpoint-frequency.patch|limen_cache_checkpoint_due'; do
     prerequisite=${record%%|*}
     marker=${record#*|}
     case "$prerequisite" in
-        0025-*) check_file=src/venus/vkr_pipeline.c ;;
+        0025-*|0030-*) check_file=src/venus/vkr_pipeline.c ;;
         0026-*) check_file=src/venus/vkr_command_buffer.c ;;
         *) check_file=src/venus/vkr_device.c ;;
     esac
