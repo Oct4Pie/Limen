@@ -16,6 +16,7 @@ diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
      {
          if (!read_source_mode( source->key, ENUM_CURRENT_SETTINGS, &virtual ) || is_detached_mode( &virtual ))
              virtual = physical;
+-
 +        else if (read_source_mode( source->key, WINE_ENUM_PHYSICAL_SETTINGS, &dummy ) &&
 +                 virtual.dmPelsWidth == dummy.dmPelsWidth &&
 +                 virtual.dmPelsHeight == dummy.dmPelsHeight &&
@@ -24,6 +25,6 @@ diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
 +        {
 +            virtual = physical;
 +        }
- 
++
          if ((virtual_modes = get_virtual_modes( current, &physical, host_modes, host_modes_count, &virtual_count )))
          {
