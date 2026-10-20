@@ -25,12 +25,19 @@ The macOS app and the Linux runtime package are built separately:
 - `scripts/build-macos-app` builds the ARM64-only app bundle and can embed a
   runtime package.
 - `scripts/build-user-test-app` builds an isolated user test bundle.
+- `tools/stage_github_runtime.py` stages hash-pinned GitHub runtime assets below
+  the per-asset size limit; `scripts/build-dmg` packages a signed thin app.
 
 Exact commands, environment variables and safety rules are in
 [Runtime packaging](APP_RUNTIME_PACKAGING.md#building-and-testing). Builders
 refuse to overwrite an existing output. Build bundles from the main checkout,
 not from a worktree or a copied `.cache`, because absolute paths are baked
 into the caches.
+
+For a small downloadable installer, see
+[GitHub runtime releases](APP_RUNTIME_PACKAGING.md#github-runtime-releases-and-a-small-dmg).
+The manual GitHub workflow requires a prepared dedicated ARM64 runner; repository
+hosting and end-to-end public download acceptance have not run yet.
 
 The Proton runtime and its graphics components are described in
 [Proton runtime](PROTON_RUNTIME.md), [Native Venus host backend](VENUS_HOST.md),

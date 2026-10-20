@@ -1,0 +1,26 @@
+#!/bin/sh
+# Package an already audited/signed thin app; never modify its sealed contents.
+set -eu
+project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+test "$#" = 2 || { echo 'usage: scripts/build-dmg /absolute/Limen.app /absolute/Limen.dmg' >&2; exit 2; }
+app=$1
+output=$2
+case "$app:$output" in /*:/*) ;; *) echo 'app and DMG paths must be absolute' >&2; exit 2 ;; esac
+test -d "$app/Contents" || { echo 'missing app bundle' >&2; exit 2; }
+test ! -e "$output" || { echo 'refusing to overwrite DMG' >&2; exit 2; }
+test ! -e "$app/Contents/Resources/runtime-package.tar.zst" || {
+    echo 'DMG must use a thin app; rebuild with LIMEN_EMBED_RUNTIME_PACKAGE=0' >&2; exit 2;
+}
+python3 "$project_dir/tools/runtime_requirement.py" \
+    --record "$app/Contents/Resources/config/runtime-requirement.json" \
+    --version "$(tr -d '[:space:]' < "$project_dir/config/runtime-version")" --release >/dev/null
+python3 "$project_dir/tools/runtime_release_gate.py" bundle "$app" >/dev/null
+codesign --verify --deep --strict "$app"
+mkdir -p "$(dirname -- "$output")"
+stage=$(mktemp -d "$(dirname -- "$output")/.limen-dmg.XXXXXX")
+trap 'rm -rf "$stage"' EXIT HUP INT TERM
+ditto "$app" "$stage/Limen.app"
+ln -s /Applications "$stage/Applications"
+hdiutil create -srcfolder "$stage" -volname Limen -format UDZO -ov "$output"
+hdiutil verify "$output"
+echo "Built $output"

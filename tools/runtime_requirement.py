@@ -12,6 +12,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import tarfile
 from urllib.parse import urlsplit
 
@@ -43,7 +44,7 @@ def validate_url(url: str, release: bool) -> None:
 
 
 def validate_record(record: dict, version: str, release: bool) -> dict:
-    if not isinstance(record, dict) or set(record) != FIELDS:
+    if not isinstance(record, dict) or set(record) - {"package_parts"} != FIELDS:
         raise ValueError("runtime requirement must contain exactly the format/version/URL/hash/size fields")
     if type(record["format_version"]) is not int or record["format_version"] != 1:
         raise ValueError("unsupported runtime requirement format")
@@ -58,6 +59,20 @@ def validate_record(record: dict, version: str, release: bool) -> dict:
     if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("runtime package SHA-256 must be 64 lowercase hexadecimal characters")
     validate_url(record["package_url"], release)
+    if "package_parts" in record:
+        parts = record["package_parts"]
+        if not isinstance(parts, list) or not 1 <= len(parts) <= 128:
+            raise ValueError("runtime requires between 1 and 128 download parts")
+        for part in parts:
+            if not isinstance(part, dict) or set(part) != {"url", "sha256", "size"}:
+                raise ValueError("invalid runtime download part fields")
+            validate_url(part["url"], release)
+            if type(part["size"]) is not int or part["size"] <= 0:
+                raise ValueError("invalid runtime download part size")
+            if not isinstance(part["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", part["sha256"]):
+                raise ValueError("invalid runtime download part SHA-256")
+        if sum(part["size"] for part in parts) != size:
+            raise ValueError("runtime download parts do not match package size")
     return record
 
 

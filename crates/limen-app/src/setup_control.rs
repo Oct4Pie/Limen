@@ -346,7 +346,22 @@ impl SetupControl {
         download: Option<(&Path, u64)>,
         ignore_stderr: fn(&str) -> bool,
     ) -> Result<Output> {
-        self.run_monitored(command, download, ignore_stderr, None)
+        self.run_monitored(
+            command,
+            download.map(|(path, total)| (path, total, 0)),
+            ignore_stderr,
+            None,
+        )
+    }
+
+    pub(crate) fn run_download_part(
+        &self,
+        command: &mut Command,
+        path: &Path,
+        completed: u64,
+        total: u64,
+    ) -> Result<Output> {
+        self.run_monitored(command, Some((path, total, completed)), |_| false, None)
     }
 
     pub(crate) fn run_tracking_file(
@@ -361,7 +376,7 @@ impl SetupControl {
     fn run_monitored(
         &self,
         command: &mut Command,
-        download: Option<(&Path, u64)>,
+        download: Option<(&Path, u64, u64)>,
         ignore_stderr: fn(&str) -> bool,
         file_progress: Option<(&Path, u64)>,
     ) -> Result<Output> {
@@ -393,8 +408,9 @@ impl SetupControl {
                         .min(total),
                 );
             }
-            if let Some((path, total)) = download {
-                let received = fs::metadata(path).map_or(0, |metadata| metadata.len());
+            if let Some((path, total, completed)) = download {
+                let received = completed
+                    .saturating_add(fs::metadata(path).map_or(0, |metadata| metadata.len()));
                 self.set_progress(SetupProgress::Downloading {
                     received: received.min(total),
                     total,

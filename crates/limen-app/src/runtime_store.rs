@@ -35,6 +35,15 @@ pub struct RuntimeRequirement {
     pub package_url: String,
     pub package_sha256: String,
     pub package_size: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub package_parts: Vec<RuntimePart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimePart {
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
 impl RuntimeRequirement {
@@ -82,6 +91,7 @@ impl RuntimeRequirement {
                     }
                 }
                 requirement.package_url = url;
+                requirement.package_parts.clear();
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -100,6 +110,26 @@ impl RuntimeRequirement {
         validate_sha256(&self.package_sha256)?;
         if self.package_size == 0 {
             bail!("runtime package size must be non-zero");
+        }
+        if !self.package_parts.is_empty() {
+            let mut total = 0_u64;
+            if self.package_parts.len() > 128 {
+                bail!("runtime has too many download parts");
+            }
+            for part in &self.package_parts {
+                validate_sha256(&part.sha256)?;
+                if part.size == 0
+                    || !(part.url.starts_with("https://") || part.url.starts_with("file://"))
+                {
+                    bail!("invalid runtime download part");
+                }
+                total = total
+                    .checked_add(part.size)
+                    .context("runtime part sizes overflow")?;
+            }
+            if total != self.package_size {
+                bail!("runtime part sizes do not match package size");
+            }
         }
         if !(self.package_url.starts_with("https://") || self.package_url.starts_with("file://")) {
             bail!("runtime package URL must use https:// or file://");
@@ -487,11 +517,18 @@ impl RuntimeStore {
         if !self.cache.try_exists()? {
             return Ok(());
         }
-        let current = format!(
+        let mut current = BTreeSet::from([format!(
             "LimenRuntime-{}-{}.tar.zst",
             self.requirement.runtime_version,
             &self.requirement.package_sha256[..16]
-        );
+        )]);
+        current.extend(self.requirement.package_parts.iter().map(|part| {
+            format!(
+                "LimenRuntimePart-{}-{}.tar.zst",
+                self.requirement.runtime_version,
+                &part.sha256[..16]
+            )
+        }));
         let installed = self.installed()?.is_some();
         for entry in fs::read_dir(&self.cache)? {
             let entry = entry?;
@@ -502,6 +539,7 @@ impl RuntimeStore {
             let base = name.strip_suffix(".partial").unwrap_or(name);
             let recognized = base
                 .strip_prefix("LimenRuntime-")
+                .or_else(|| base.strip_prefix("LimenRuntimePart-"))
                 .and_then(|s| s.strip_suffix(".tar.zst"))
                 .and_then(|s| s.rsplit_once('-'))
                 .is_some_and(|(v, h)| {
@@ -509,7 +547,8 @@ impl RuntimeStore {
                         && h.len() == 16
                         && h.bytes().all(|b| b.is_ascii_hexdigit())
                 });
-            if recognized && entry.file_type()?.is_file() && (base != current || installed) {
+            if recognized && entry.file_type()?.is_file() && (!current.contains(base) || installed)
+            {
                 crate::storage_retention::remove(&entry.path())?;
             }
         }
@@ -652,9 +691,87 @@ impl RuntimeStore {
     }
 
     fn download_partial(&self, partial: &Path, control: &SetupControl) -> Result<()> {
+        if !self.requirement.package_parts.is_empty() {
+            return self.download_parts(partial, control);
+        }
         self.download_partial_with(partial, control, |command| {
             control.run(command, Some((partial, self.requirement.package_size)))
         })
+    }
+
+    fn download_parts(&self, partial: &Path, control: &SetupControl) -> Result<()> {
+        let mut completed = 0_u64;
+        for part in &self.requirement.package_parts {
+            let end = completed + part.size;
+            if fs::metadata(partial)?.len() >= end {
+                completed = end;
+                continue;
+            }
+            // A crash while appending leaves an incomplete part. Keep complete
+            // parts and resume the separate, verified chunk instead.
+            File::options()
+                .write(true)
+                .open(partial)?
+                .set_len(completed)?;
+            let requirement = RuntimeRequirement {
+                format_version: RUNTIME_FORMAT_VERSION,
+                runtime_version: self.requirement.runtime_version.clone(),
+                package_url: part.url.clone(),
+                package_sha256: part.sha256.clone(),
+                package_size: part.size,
+                package_parts: Vec::new(),
+            };
+            let store = Self {
+                requirement,
+                root: self.root.clone(),
+                cache: self.cache.clone(),
+            };
+            let chunk = self.cache.join(format!(
+                "LimenRuntimePart-{}-{}.tar.zst.partial",
+                store.required_version(),
+                &part.sha256[..16]
+            ));
+            store.prepare_partial_download(&chunk, control)?;
+            if verify_package_with_control(&chunk, &store.requirement, control).is_err() {
+                store.download_partial_with(&chunk, control, |command| {
+                    control.run_download_part(
+                        command,
+                        &chunk,
+                        completed,
+                        self.requirement.package_size,
+                    )
+                })?;
+            }
+            if let Err(error) = verify_package_with_control(&chunk, &store.requirement, control) {
+                control.check_cancelled()?;
+                fs::remove_file(&chunk)?;
+                return Err(error).context("runtime download part failed verification");
+            }
+            require_available_bytes(
+                &self.cache,
+                part.size.saturating_add(DOWNLOAD_MARGIN_BYTES),
+                "assemble the Limen Runtime download",
+            )?;
+            let mut source = File::open(&chunk)?;
+            let mut destination = File::options().append(true).open(partial)?;
+            let mut buffer = vec![0_u8; 1024 * 1024];
+            loop {
+                control.check_cancelled()?;
+                let count = source.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                std::io::Write::write_all(&mut destination, &buffer[..count])?;
+                control.set_progress(SetupProgress::Downloading {
+                    received: destination.metadata()?.len(),
+                    total: self.requirement.package_size,
+                });
+            }
+            destination.sync_all()?;
+            fs::remove_file(chunk)?;
+            completed = end;
+        }
+        Ok(())
     }
 
     fn download_partial_with(
@@ -1185,6 +1302,7 @@ mod tests {
             package_url: format!("file://{}", package.display()),
             package_sha256: sha256_file(&package).unwrap(),
             package_size: fs::metadata(&package).unwrap().len(),
+            package_parts: Vec::new(),
         };
         (package, requirement)
     }
@@ -1480,8 +1598,76 @@ mod tests {
             package_url: "http://example.invalid/runtime".to_owned(),
             package_sha256: "0".repeat(64),
             package_size: 1,
+            package_parts: Vec::new(),
         };
         assert!(requirement.validate().is_err());
+    }
+
+    #[test]
+    fn single_part_download_keeps_chunk_and_assembly_paths_distinct() {
+        let directory = tempdir().unwrap();
+        let (_package, mut requirement) = package_fixture(directory.path(), "one-part");
+        requirement.package_parts.push(RuntimePart {
+            url: requirement.package_url.clone(),
+            size: requirement.package_size,
+            sha256: requirement.package_sha256.clone(),
+        });
+        let store = RuntimeStore::new(
+            &directory.path().join("support"),
+            &directory.path().join("cache"),
+            requirement,
+        )
+        .unwrap();
+        assert_eq!(store.ensure_installed().unwrap().version(), "one-part");
+        assert!(store.cache.read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    fn multipart_download_resumes_assembly_and_verifies_each_part() {
+        let directory = tempdir().unwrap();
+        let (package, mut requirement) = package_fixture(directory.path(), "multipart");
+        let bytes = fs::read(&package).unwrap();
+        let split = bytes.len() / 2;
+        for (index, data) in [&bytes[..split], &bytes[split..]].into_iter().enumerate() {
+            let path = directory.path().join(format!("part{index}"));
+            fs::write(&path, data).unwrap();
+            requirement.package_parts.push(RuntimePart {
+                url: format!("file://{}", path.display()),
+                size: data.len() as u64,
+                sha256: sha256_file(&path).unwrap(),
+            });
+        }
+        // Only the individual release assets exist at the server.
+        fs::remove_file(package).unwrap();
+        let store = RuntimeStore::new(
+            &directory.path().join("support"),
+            &directory.path().join("cache"),
+            requirement.clone(),
+        )
+        .unwrap();
+        fs::create_dir_all(&store.cache).unwrap();
+        let resumable_chunk = store.cache.join(format!(
+            "LimenRuntimePart-multipart-{}.tar.zst.partial",
+            &requirement.package_parts[1].sha256[..16]
+        ));
+        fs::write(&resumable_chunk, &bytes[split..split + 3]).unwrap();
+        store.prune_downloads().unwrap();
+        assert!(resumable_chunk.exists());
+        let partial = store.cache.join(format!(
+            "LimenRuntime-multipart-{}.tar.zst.partial",
+            &requirement.package_sha256[..16]
+        ));
+        // Complete first part plus interrupted append of the second.
+        fs::write(&partial, &bytes[..split + 3]).unwrap();
+        let second = directory.path().join("part1");
+        let original = fs::read(&second).unwrap();
+        fs::write(&second, vec![0; original.len()]).unwrap();
+        assert!(store.ensure_installed().is_err());
+        assert_eq!(fs::read(&partial).unwrap(), bytes[..split]);
+        assert!(!store.installed_path().exists());
+        fs::write(second, original).unwrap();
+        assert_eq!(store.ensure_installed().unwrap().version(), "multipart");
+        assert!(store.cache.read_dir().unwrap().next().is_none());
     }
 
     #[test]
