@@ -152,7 +152,9 @@ def execute(env, command):
 
 def replay(program, args):
     # Steam may queue several titles. Serialize replay jobs across processes;
-    # each job still uses two compiler threads. Keep the lock across exec.
+    # each job then compiles on every guest CPU. The work is Metal compilation
+    # on the Mac, one pipeline per replay thread at a time, so two threads left
+    # the Mac's other cores idle. Keep the lock across exec.
     base = root(os.environ)
     base.mkdir(parents=True, exist_ok=True)
     replay_lock = (base / '.replay.lock').open('a')
@@ -169,12 +171,21 @@ def replay(program, args):
         if not args[index].startswith('--num-threads='):
             bounded.append(args[index])
         index += 1
-    bounded += ['--num-threads', '2']
+    # Valve's downloaded swarm database can hold millions of pipelines built
+    # from other drivers' players (Dota 2: 2.3 million, days of Metal compiles).
+    # Replay only what this player's own runs recorded (steamapp_*.foz).
+    downloaded = [arg for arg in bounded if Path(arg).name == 'steam_pipeline_cache.foz']
+    bounded = [arg for arg in bounded if arg not in downloaded]
+    if downloaded and not any(arg.endswith('.foz') for arg in bounded):
+        print(f'LIMEN_SHADER_REPLAY:skipped=downloaded-swarm-only:databases={len(downloaded)}',
+              file=sys.stderr, flush=True)
+        sys.exit(0)
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
+    threads = max(1, cpus)
+    bounded += ['--num-threads', str(threads)]
+    # Low priority keeps the desktop and a running game ahead of replay.
     os.nice(10)
-    if hasattr(os, 'sched_getaffinity'):
-        cpus = sorted(os.sched_getaffinity(0))[:2]
-        os.sched_setaffinity(0, cpus)
-    print('LIMEN_SHADER_REPLAY:jobs=1:threads=2:nice=10:affinity=at-most-2-guest-CPUs:host-Metal-workers-not-CPU-quota', file=sys.stderr, flush=True)
+    print(f'LIMEN_SHADER_REPLAY:jobs=1:threads={threads}:nice=10:guest-CPUs={cpus}', file=sys.stderr, flush=True)
     os.execv(program, [program, *bounded])
 
 

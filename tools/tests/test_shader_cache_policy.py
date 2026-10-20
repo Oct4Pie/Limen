@@ -117,9 +117,31 @@ class ShaderCacheTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 value = json.loads(result.stdout)
                 self.assertEqual(value['ipc'], 'IPC!')
-                self.assertEqual(value['args'], ['--control-fd', str(read_fd), '--num-threads', '2'])
+                threads = str(len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count())
+                self.assertEqual(value['args'], ['--control-fd', str(read_fd), '--num-threads', threads])
+                self.assertIn('LIMEN_SHADER_REPLAY:jobs=1:threads=' + threads, result.stderr)
             finally:
                 os.close(read_fd); os.close(write_fd)
+
+    def test_replay_drops_valve_downloads_and_keeps_the_players_own(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.env(home)
+            env.update(CACHE['environment'](env, '42', '/x', True))
+            program = Path(home) / 'replayer'
+            program.write_text('#!'+sys.executable+'\nimport sys,json\nprint(json.dumps(sys.argv[1:]))\n')
+            program.chmod(0o755)
+            cache = home + '/steamapps/shadercache/42/fozpipelinesv6/'
+            own = cache + 'steamapprun_pipeline_cache.1/steamapp_pipeline_cache.foz'
+            downloaded = cache + 'steam_pipeline_cache.foz'
+            run = lambda *databases: subprocess.run(
+                [sys.executable, '-I', str(HELPER), 'replay', str(program), *databases, '--master-process'],
+                env=env, capture_output=True, text=True)
+            mixed = run(downloaded, own)
+            self.assertEqual(mixed.returncode, 0, mixed.stderr)
+            self.assertEqual(json.loads(mixed.stdout)[:2], [own, '--master-process'])
+            only = run(downloaded)
+            self.assertEqual((only.returncode, only.stdout), (0, ''))
+            self.assertIn('skipped=downloaded-swarm-only:databases=1', only.stderr)
 
 
 if __name__ == '__main__':
