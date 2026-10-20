@@ -3042,7 +3042,7 @@ impl AppDelegate {
                 &group,
                 2,
                 "Game logs",
-                "In Linux: ~/build/limen/proton-logs · next start",
+                "Every game · on the Mac in machines/default/game-logs · next start",
                 &SettingsModel::game_log_labels(),
             ),
             sel!(selectGameLogs:),
