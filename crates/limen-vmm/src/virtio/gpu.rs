@@ -195,6 +195,7 @@ fn graphics_trace_enabled() -> bool {
 /// Per-frame presentation lines cost a pipe write each, hundreds a second,
 /// on the GPU command path. Log the first frames, all of them only when
 /// `LIMEN_GRAPHICS_TRACE` is set.
+#[cfg(all(target_os = "macos", feature = "venus"))]
 fn frame_detail_logged(presented: u64) -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     presented <= 2 || *TRACE.get_or_init(|| std::env::var_os("LIMEN_GRAPHICS_TRACE").is_some())

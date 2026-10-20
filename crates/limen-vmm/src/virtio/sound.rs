@@ -6,6 +6,12 @@ use std::time::{Duration, Instant};
 use super::audio_queue::CoreAudioSink;
 use super::{Descriptor, DescriptorChain, GuestAddressSpace, MmioAction, MmioTransport};
 
+/// Read once: these checks run for every PCM control and buffer.
+fn audio_trace_enabled() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("LIMEN_AUDIO_TRACE").is_some())
+}
+
 const DEVICE_ID: u32 = 25;
 const CONTROL_QUEUE: u16 = 0;
 const EVENT_QUEUE: u16 = 1;
@@ -215,7 +221,7 @@ impl SoundDevice {
                 self.process_tx(memory)?;
                 self.service_pending_work(memory)?;
             }
-            if std::env::var_os("LIMEN_AUDIO_TRACE").is_some() {
+            if audio_trace_enabled() {
                 eprintln!(
                     "LIMEN_AUDIO_CONTROL request={request:02x?} before={before:?} after={:?} response={response:02x?}",
                     self.state
@@ -337,7 +343,7 @@ impl SoundDevice {
                     self.queued_bytes,
                     u64::try_from(request.len() - 4)?,
                 ));
-                if std::env::var_os("LIMEN_AUDIO_TRACE").is_some() {
+                if audio_trace_enabled() {
                     eprintln!(
                         "LIMEN_AUDIO_ENQUEUE head={} bytes={} target={} consumed={}",
                         chain.head,
@@ -401,7 +407,7 @@ impl SoundDevice {
                 .transport
                 .queue_mut(TX_QUEUE)?
                 .add_used(memory, head, 8)?;
-            if std::env::var_os("LIMEN_AUDIO_TRACE").is_some() {
+            if audio_trace_enabled() {
                 eprintln!(
                     "LIMEN_AUDIO_COMPLETE head={head} target={end} consumed={completed} notify={notify} pending={}",
                     self.pending_pcm.len()

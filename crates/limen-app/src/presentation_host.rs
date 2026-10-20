@@ -58,6 +58,18 @@ fn command_escape(mac_code: u16, flags: NSEventModifierFlags) -> bool {
 /// Every key and modifier the guest receives passes `send_key`, so one
 /// variable traces the decision here and the evdev write in the VMM, which
 /// reads the same name. Off by default; the hot path checks it once.
+/// Read each trace switch once; these run per frame or per capture event.
+fn trace_enabled(name: &'static str) -> bool {
+    static PRESENTATION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static TIMING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let cell = match name {
+        "LIMEN_PRESENTATION_TRACE" => &PRESENTATION,
+        "LIMEN_PRESENTED_TIMING_TRACE" => &TIMING,
+        _ => unreachable!("unknown presentation trace switch"),
+    };
+    *cell.get_or_init(|| std::env::var_os(name).is_some())
+}
+
 fn trace_input_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("LIMEN_INPUT_TRACE").is_some())
@@ -70,7 +82,7 @@ fn trace_input(message: &str) {
 }
 
 fn trace_capture_release(source: &str) {
-    if std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some() {
+    if trace_enabled("LIMEN_PRESENTATION_TRACE") {
         eprintln!("Home capture release requested: source={source}");
     }
 }
@@ -420,7 +432,7 @@ impl PresentationView {
         NSCursor::hide();
         self.ivars().show_host_cursor_after_release.set(false);
         self.ivars().pointer_captured.set(true);
-        if std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some() {
+        if trace_enabled("LIMEN_PRESENTATION_TRACE") {
             eprintln!("Home pointer capture changed: captured=true");
         }
         self.send_focus(true, true);
@@ -439,7 +451,7 @@ impl PresentationView {
         self.release_held_input();
         self.ivars().show_host_cursor_after_release.set(true);
         if self.ivars().pointer_captured.replace(false) {
-            if std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some() {
+            if trace_enabled("LIMEN_PRESENTATION_TRACE") {
                 eprintln!("Home pointer capture changed: captured=false");
             }
             NSCursor::unhide();
@@ -1209,7 +1221,7 @@ impl HomePresentationHost {
         if self.host_visible.replace(visible) != visible
             && let Some(session) = self.session.borrow().as_ref()
         {
-            if std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some() {
+            if trace_enabled("LIMEN_PRESENTATION_TRACE") {
                 eprintln!("Home visibility changed: visible={visible}");
             }
             session
@@ -1486,7 +1498,7 @@ impl HomePresentationHost {
                 bail!("presentation broker returned unknown slot {}", frame.slot);
             };
             let size = (frame.frame.source_width, frame.frame.source_height);
-            let trace = std::env::var_os("LIMEN_PRESENTATION_TRACE").is_some();
+            let trace = trace_enabled("LIMEN_PRESENTATION_TRACE");
             if trace {
                 // The slot owns this retained surface for the entire frame lifetime.
                 let surface_id = unsafe { IOSurfaceGetID(slot.surface.as_ptr()) };
@@ -1602,7 +1614,7 @@ impl HomePresentationHost {
             unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&block)) };
             let metal_drawable: &ProtocolObject<dyn MTLDrawable> =
                 ProtocolObject::from_ref(&*drawable);
-            if std::env::var_os("LIMEN_PRESENTED_TIMING_TRACE").is_some() {
+            if trace_enabled("LIMEN_PRESENTED_TIMING_TRACE") {
                 let presented = RcBlock::new(
                     move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
                         let drawable = unsafe { drawable.as_ref() };

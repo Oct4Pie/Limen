@@ -1137,7 +1137,7 @@ impl FrameSink for MetalWindowSink {
             hot_x: frame.hot_x,
             hot_y: frame.hot_y,
         };
-        if std::env::var_os("LIMEN_INPUT_TRACE").is_some() {
+        if *TRACE_INPUT.get_or_init(|| std::env::var_os("LIMEN_INPUT_TRACE").is_some()) {
             eprintln!(
                 "LIMEN_INPUT_CURSOR:x={}:y={}:hot_x={}:hot_y={}",
                 frame.x, frame.y, frame.hot_x, frame.hot_y
@@ -1149,7 +1149,7 @@ impl FrameSink for MetalWindowSink {
 
     fn move_cursor(&mut self, position: CursorPosition) -> Result<()> {
         self.cursor_position = position;
-        if std::env::var_os("LIMEN_INPUT_TRACE").is_some() {
+        if *TRACE_INPUT.get_or_init(|| std::env::var_os("LIMEN_INPUT_TRACE").is_some()) {
             eprintln!(
                 "LIMEN_INPUT_CURSOR:x={}:y={}:hot_x={}:hot_y={}",
                 position.x, position.y, position.hot_x, position.hot_y
