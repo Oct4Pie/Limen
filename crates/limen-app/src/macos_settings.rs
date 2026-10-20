@@ -3053,7 +3053,10 @@ impl AppDelegate {
                 &developer_group,
                 0,
                 "Allow SSH from this Mac (developer)",
-                "127.0.0.1:2222 · keys only · next start",
+                &format!(
+                    "127.0.0.1:{} · keys only · next start",
+                    limen_app::developer_access::SSH_PORT
+                ),
                 &SettingsModel::enabled_labels(),
             ),
             sel!(selectDeveloperSsh:),

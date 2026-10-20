@@ -7,7 +7,11 @@ use std::{
     process::Command,
 };
 
-pub const SSH_PORT: u16 = 2222;
+/// Deliberately away from 22 and the conventional 2222/22xx SSH-alternate
+/// ports, so a Limen session never shares a known-hosts entry with another
+/// local VM, and below macOS's ephemeral range (49152) so an outbound socket
+/// cannot take it first.
+pub const SSH_PORT: u16 = 38722;
 
 #[must_use]
 pub fn directory(root: &Path) -> PathBuf {

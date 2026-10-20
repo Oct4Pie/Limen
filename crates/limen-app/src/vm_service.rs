@@ -157,8 +157,12 @@ fn prepare_direct_boot(
     launch_steam: bool,
 ) -> Result<PreparedDirectBoot> {
     if preferences.vm.developer_ssh {
-        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, crate::developer_access::SSH_PORT))
-            .context("SSH port 127.0.0.1:2222 is busy; close the other listener or turn Allow SSH Off before starting Linux")?;
+        let port = crate::developer_access::SSH_PORT;
+        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).with_context(|| {
+            format!(
+                "SSH port 127.0.0.1:{port} is busy; close the other listener or turn Allow SSH Off before starting Linux"
+            )
+        })?;
     }
     let disk = disks.prepare_default_disk_from_archive(&runtime.guest_seed(), runtime.version())?;
     let disk_path = match &disk {
@@ -726,7 +730,11 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
         command_line.push_str(" limen.launch_steam=1");
     }
     if preferences.vm.developer_ssh {
-        command_line.push_str(" limen.ssh_port=2222");
+        write!(
+            command_line,
+            " limen.ssh_port={}",
+            crate::developer_access::SSH_PORT
+        )?;
     }
     if preferences.vm.developer_console {
         command_line.push_str(" limen.developer_console=1");
@@ -1775,13 +1783,14 @@ mod tests {
             !off.iter()
                 .any(|arg| arg == "--ssh-port" || arg == "--console-socket")
         );
-        request.ssh_port = Some(2222);
+        request.ssh_port = Some(crate::developer_access::SSH_PORT);
         request.console_socket = Some(directory.path().join("console.sock"));
         let arguments = direct_vmm_arguments(&request);
+        let port = crate::developer_access::SSH_PORT.to_string();
         assert!(
             arguments
                 .windows(2)
-                .any(|pair| pair[0] == "--ssh-port" && pair[1] == "2222")
+                .any(|pair| pair[0] == "--ssh-port" && pair[1] == port.as_str())
         );
         assert!(
             arguments
@@ -1824,8 +1833,11 @@ mod tests {
             artifacts.clone(),
         )
         .unwrap();
-        assert_eq!(request.ssh_port, Some(2222));
-        assert!(request.command_line.contains("limen.ssh_port=2222"));
+        assert_eq!(request.ssh_port, Some(crate::developer_access::SSH_PORT));
+        assert!(request.command_line.contains(&format!(
+            "limen.ssh_port={}",
+            crate::developer_access::SSH_PORT
+        )));
         assert!(request.command_line.contains("limen.developer_console=1"));
         preferences.vm.networking = false;
         assert!(
