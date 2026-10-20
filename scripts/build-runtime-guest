@@ -974,6 +974,10 @@ install -m 0755 "$project_dir/guest/runtime/limen-desktop-smoke" \
     "$stage/usr/local/bin/limen-desktop-smoke"
 install -m 0755 "$project_dir/guest/runtime/limen-steam" \
     "$stage/usr/local/bin/limen-steam"
+# Steam writes its desktop and menu shortcuts as `Exec=steam steam://...`.
+# Debian's launcher isn't installed, so give that name to ours; it forwards
+# URIs to the running client or starts it with them.
+ln -sfn limen-steam "$stage/usr/local/bin/steam"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-autostart" \
     "$stage/usr/local/bin/limen-steam-autostart"
 install -m 0755 "$project_dir/guest/runtime/limen-terminal" \
