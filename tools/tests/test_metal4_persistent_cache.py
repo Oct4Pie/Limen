@@ -12,6 +12,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'native Apple Metal 4 control')
 class Metal4CacheTests(unittest.TestCase):
+    def test_exact_source_libraries_reuse_and_coalesce_without_global_compile_lock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'source-libraries'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools'),
+                            str(ROOT / 'tools/tests/metal4_source_libraries.m'), '-framework',
+                            'Metal', '-framework', 'Foundation', '-pthread', '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=15)
+            self.assertIn('METAL4_LIBRARY_PASS:threads=16:unique=64:requests=2048:calls=64:retry=1:options-isolated=1:identity-unchanged=1:checkpoint-hit=1:', result.stdout)
+
     def test_idle_checkpoint_does_not_run_on_request_and_final_release_joins(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / 'idle'

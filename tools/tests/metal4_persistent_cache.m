@@ -19,9 +19,39 @@ int main(int argc, char **argv)
       libraryDesc.source = @"#include <metal_stdlib>\nusing namespace metal; kernel void cache_test(device uint *out [[buffer(0)]],uint tid [[thread_position_in_grid]]) {out[tid]=tid*7+19;} vertex float4 cache_vs(uint id [[vertex_id]]) {float2 p[3]={float2(-1,-1),float2(3,-1),float2(-1,3)};return float4(p[id],0,1);} fragment float4 cache_fs(){return float4(0.25,0.5,0.75,1);}";
       libraryDesc.options = [[[MTLCompileOptions alloc] init] autorelease];
       libraryDesc.options.languageVersion = MTLLanguageVersion3_2;
-      id<MTLLibrary> library = [compiler newLibraryWithDescriptor:libraryDesc error:&error];
-      limen_metal4_tag_library(library, libraryDesc.source, libraryDesc.options);
+      id<MTLLibrary> library = limen_metal4_library(compiler, libraryDesc.source,
+         libraryDesc.options.languageVersion, libraryDesc.options.mathMode,
+         libraryDesc.options.mathFloatingPointFunctions, &error);
       assert(library);
+      id<MTLLibrary> repeated = limen_metal4_library(compiler, libraryDesc.source,
+         libraryDesc.options.languageVersion, libraryDesc.options.mathMode,
+         libraryDesc.options.mathFloatingPointFunctions, &error);
+      assert(repeated == library && cache->sourceCalls == 1 && cache->sourceHits == 1);
+      [repeated release];
+      if (getenv("LIMEN_TEST_LIBRARY_BENCH")) {
+         const unsigned iterations = 1000;
+         double started = limen_metal4_clock();
+         for (unsigned i = 0; i < iterations; i++) {
+            id cached = limen_metal4_library(compiler, libraryDesc.source,
+               libraryDesc.options.languageVersion, libraryDesc.options.mathMode,
+               libraryDesc.options.mathFloatingPointFunctions, &error);
+            assert(cached); [cached release];
+         }
+         double cachedMeanMs = (limen_metal4_clock()-started)*1000/iterations;
+         started = limen_metal4_clock();
+         for (unsigned i = 0; i < iterations; i++) {
+            MTLCompileOptions *opts = [[[MTLCompileOptions alloc] init] autorelease];
+            opts.languageVersion = libraryDesc.options.languageVersion;
+            opts.mathMode = libraryDesc.options.mathMode;
+            opts.mathFloatingPointFunctions = libraryDesc.options.mathFloatingPointFunctions;
+            MTL4LibraryDescriptor *desc = [[[MTL4LibraryDescriptor alloc] init] autorelease];
+            desc.source = libraryDesc.source; desc.options = opts;
+            id raw = [compiler newLibraryWithDescriptor:desc error:&error];
+            assert(raw); limen_metal4_tag_library(raw, desc.source, opts); [raw release];
+         }
+         printf("METAL4_SOURCE_BENCH:iterations=1000:cached-mean-ms=%.6f:prior-path-mean-ms=%.6f\n",
+            cachedMeanMs, (limen_metal4_clock()-started)*1000/iterations);
+      }
       MTL4LibraryFunctionDescriptor *function = [[[MTL4LibraryFunctionDescriptor alloc] init] autorelease];
       function.library = library; function.name = @"cache_test";
       MTL4ComputePipelineDescriptor *desc = [[[MTL4ComputePipelineDescriptor alloc] init] autorelease];
@@ -69,8 +99,9 @@ int main(int argc, char **argv)
       if (argc == 4 && strcmp(argv[3], "miss") == 0) {
          assert(warm);
          libraryDesc.source = @"#include <metal_stdlib>\nusing namespace metal; kernel void cache_miss_fixture(device uint *out [[buffer(0)]],uint tid [[thread_position_in_grid]]) {out[tid]=tid*7+23;}";
-         id<MTLLibrary> changed = [compiler newLibraryWithDescriptor:libraryDesc error:&error];
-         limen_metal4_tag_library(changed, libraryDesc.source, libraryDesc.options);
+         id<MTLLibrary> changed = limen_metal4_library(compiler, libraryDesc.source,
+            libraryDesc.options.languageVersion, libraryDesc.options.mathMode,
+            libraryDesc.options.mathFloatingPointFunctions, &error);
          assert(changed);
          function.library = changed; function.name = @"cache_miss_fixture";
          desc.computeFunctionDescriptor = function;

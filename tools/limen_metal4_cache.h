@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
- * Local KK bridge helper. Source libraries are still requested from Metal;
- * archive hits below prove PSO binary reuse, not zero compiler-service work.
+ * Local KK bridge helper. Exact source libraries can be reused in memory;
+ * archive hits alone do not prove zero source compiler-service work.
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -77,17 +77,22 @@ static inline NSString *limen_metal4_source_key(NSString *identity)
    return [NSString stringWithUTF8String:key];
 }
 
+static inline NSString *limen_metal4_library_key(NSString *source, MTLLanguageVersion version,
+                                                MTLMathMode math, MTLMathFloatingPointFunctions fp)
+{
+   NSString *identity = [NSString stringWithFormat:@"%@:%lu:%lu:%lu:%@",
+      NSProcessInfo.processInfo.operatingSystemVersionString,
+      (unsigned long)version, (unsigned long)math, (unsigned long)fp, source];
+   return limen_metal4_source_key(identity);
+}
+
 static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *source,
                                            MTLCompileOptions *options)
 {
-   if (!library)
-      return;
-   NSString *identity = [NSString stringWithFormat:@"%@:%lu:%lu:%lu:%@",
-      NSProcessInfo.processInfo.operatingSystemVersionString,
-      (unsigned long)options.languageVersion, (unsigned long)options.mathMode,
-      (unsigned long)options.mathFloatingPointFunctions, source];
+   if (!library) return;
    objc_setAssociatedObject(library, &limen_metal4_library_source_key,
-      limen_metal4_source_key(identity), OBJC_ASSOCIATION_COPY_NONATOMIC);
+      limen_metal4_library_key(source, options.languageVersion, options.mathMode,
+         options.mathFloatingPointFunctions), OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 
 @interface LimenMetal4Cache : NSObject {
@@ -120,6 +125,10 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    BOOL checkpointWorkerRunning, finalizing, backgroundSave;
    double lastRequest, idleSeconds;
    double syncMilliseconds;
+   NSCache *sourceLibraries;
+   NSMutableSet *pendingLibraries;
+   uint64_t sourceRequests, sourceHits, sourceCalls, sourceCoalesced;
+   uint64_t sourceTotalNs, sourceHitNs, sourceMetalNs;
 }
 - (id)initWithDevice:(id<MTLDevice>)dev descriptor:(MTL4CompilerDescriptor *)desc;
 - (void)begin;
@@ -214,6 +223,8 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    }
    archives = [[[loaded reverseObjectEnumerator] allObjects] copy];
    binaryFunctions = [[NSCache alloc] init];
+   sourceLibraries = [[NSCache alloc] init];
+   pendingLibraries = [[NSMutableSet alloc] init];
    archiveBodyKeys = [[NSMutableDictionary alloc] init];
    pendingBodyKeys = [[NSMutableSet alloc] init];
    archivePipelineKeys = [[NSMutableDictionary alloc] init];
@@ -552,6 +563,16 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
       syncMilliseconds,
       (limen_metal4_clock() - started) * 1000,
       error ? ":error=" : "", error ? error.localizedDescription.UTF8String : "");
+   uint64_t requests = __atomic_load_n(&sourceRequests, __ATOMIC_RELAXED);
+   if (requests)
+      fprintf(stderr, "LIMEN_METAL_SOURCE_CACHE:requests=%llu:memory-hits=%llu:metal-calls=%llu:coalesced=%llu:request-ms=%.3f:memory-ms=%.3f:metal-ms=%.3f\n",
+         (unsigned long long)requests,
+         (unsigned long long)__atomic_load_n(&sourceHits, __ATOMIC_RELAXED),
+         (unsigned long long)__atomic_load_n(&sourceCalls, __ATOMIC_RELAXED),
+         (unsigned long long)__atomic_load_n(&sourceCoalesced, __ATOMIC_RELAXED),
+         __atomic_load_n(&sourceTotalNs, __ATOMIC_RELAXED)/1e6,
+         __atomic_load_n(&sourceHitNs, __ATOMIC_RELAXED)/1e6,
+         __atomic_load_n(&sourceMetalNs, __ATOMIC_RELAXED)/1e6);
    [gate lock];
    lastCheckpoint = limen_metal4_clock() - ((misses || retryStages || pendingUses.count) ? 59 : 0);
    [gate unlock];
@@ -564,6 +585,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    [archivePipelineKeys release]; [pendingPipelineKeys release]; [bodyIndex release];
    [pipelineIndex release]; [unindexedPipelines release]; [pendingFunctions release];
    [pendingUses release];
+   [sourceLibraries release]; [pendingLibraries release];
    [super dealloc];
 }
 @end
@@ -575,7 +597,7 @@ static inline LimenMetal4Cache *limen_metal4_cache(id<MTL4Compiler> compiler)
 }
 
 struct limen_metal4_operation {
-   double start, entered, lookup;
+   double start, entered, lookup, prepared;
    NSUInteger probes;
    BOOL gated;
 };
@@ -599,10 +621,90 @@ static inline void limen_metal4_end(LimenMetal4Cache *cache, BOOL miss,
    double ended = limen_metal4_clock();
    uint64_t thread = 0;
    pthread_threadid_np(NULL, &thread);
-   fprintf(stderr, "LIMEN_METAL_CACHE_TIMING:kind=%s:worker=%u:thread=%llu:reuse=%s:probes=%zu:gate-ms=%.6f:lookup-ms=%.6f:create-ms=%.6f:checkpoint-ms=%.6f:total-ms=%.6f\n",
+   fprintf(stderr, "LIMEN_METAL_CACHE_TIMING:kind=%s:worker=%u:thread=%llu:reuse=%s:probes=%zu:prepare-ms=%.6f:gate-ms=%.6f:lookup-ms=%.6f:create-ms=%.6f:checkpoint-ms=%.6f:total-ms=%.6f\n",
       kind, (unsigned)getpid(), (unsigned long long)thread, reuse, (size_t)op.probes,
-      (op.entered-op.start)*1000, ((op.lookup ?: finished)-op.entered)*1000,
+      op.prepared ? (op.prepared-op.start)*1000 : 0,
+      (op.entered-(op.prepared ?: op.start))*1000, ((op.lookup ?: finished)-op.entered)*1000,
       op.lookup ? (finished-op.lookup)*1000 : 0, (ended-finished)*1000, (ended-op.start)*1000);
+}
+
+static inline void limen_metal4_source_finished(LimenMetal4Cache *cache, double started, BOOL hit)
+{
+   if (!cache) return;
+   uint64_t ns = (uint64_t)((limen_metal4_clock()-started)*1e9);
+   __atomic_fetch_add(&cache->sourceTotalNs, ns, __ATOMIC_RELAXED);
+   if (hit) __atomic_fetch_add(&cache->sourceHitNs, ns, __ATOMIC_RELAXED);
+}
+
+/* This entry point constructs only the bridge's three supported options.
+ * Its identity is exactly the existing archive source key, calculated once.
+ */
+static inline id<MTLLibrary>
+limen_metal4_library(id<MTL4Compiler> compiler, NSString *source, MTLLanguageVersion version,
+                    MTLMathMode math, MTLMathFloatingPointFunctions fp, NSError **error)
+{
+   LimenMetal4Cache *cache = limen_metal4_cache(compiler);
+   double requestStarted = limen_metal4_clock();
+   double started = cache && cache->timing ? requestStarted : 0;
+   NSString *key = limen_metal4_library_key(source, version, math, fp);
+   double prepared = started ? limen_metal4_clock() : 0;
+   BOOL keyed = cache && cache->sourceLibraries && key;
+   if (cache) __atomic_fetch_add(&cache->sourceRequests, 1, __ATOMIC_RELAXED);
+   if (keyed) {
+      id<MTLLibrary> cached = [[cache->sourceLibraries objectForKey:key] retain];
+      if (cached) {
+         __atomic_fetch_add(&cache->sourceHits, 1, __ATOMIC_RELAXED);
+         struct limen_metal4_operation fast = {.start=started, .entered=prepared, .prepared=prepared};
+         if (cache->requestLogging)
+            fprintf(stderr, "LIMEN_METAL_CACHE:source-library:reuse=memory:key=%s\n", key.UTF8String);
+         limen_metal4_end(cache, NO, "source", "memory", fast);
+         limen_metal4_source_finished(cache, requestStarted, YES);
+         return cached;
+      }
+   }
+   struct limen_metal4_operation op = limen_metal4_begin(cache);
+   if (started) { op.start = started; op.prepared = prepared; }
+   if (keyed) {
+      [cache->gate lock];
+      if ([cache->pendingLibraries containsObject:key])
+         __atomic_fetch_add(&cache->sourceCoalesced, 1, __ATOMIC_RELAXED);
+      while ([cache->pendingLibraries containsObject:key]) [cache->gate wait];
+      id<MTLLibrary> cached = [[cache->sourceLibraries objectForKey:key] retain];
+      if (cached) {
+         [cache->gate unlock];
+         __atomic_fetch_add(&cache->sourceHits, 1, __ATOMIC_RELAXED);
+         limen_metal4_end(cache, NO, "source", "memory", op);
+         limen_metal4_source_finished(cache, requestStarted, YES);
+         return cached;
+      }
+      [cache->pendingLibraries addObject:key];
+      [cache->gate unlock];
+   }
+   MTLCompileOptions *options = [[[MTLCompileOptions alloc] init] autorelease];
+   options.languageVersion = version;
+   options.mathMode = math;
+   options.mathFloatingPointFunctions = fp;
+   MTL4LibraryDescriptor *desc = [[[MTL4LibraryDescriptor alloc] init] autorelease];
+   desc.source = source; desc.options = options;
+   if (op.start) op.lookup = limen_metal4_clock();
+   if (cache) __atomic_fetch_add(&cache->sourceCalls, 1, __ATOMIC_RELAXED);
+   double metalStarted = limen_metal4_clock();
+   id<MTLLibrary> library = [compiler newLibraryWithDescriptor:desc error:error];
+   if (cache) __atomic_fetch_add(&cache->sourceMetalNs,
+      (uint64_t)((limen_metal4_clock()-metalStarted)*1e9), __ATOMIC_RELAXED);
+   if (library)
+      objc_setAssociatedObject(library, &limen_metal4_library_source_key, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+   if (keyed) {
+      [cache->gate lock];
+      if (library) [cache->sourceLibraries setObject:library forKey:key];
+      [cache->pendingLibraries removeObject:key];
+      [cache->gate broadcast]; [cache->gate unlock];
+   }
+   if (cache && cache->requestLogging)
+      fprintf(stderr, "LIMEN_METAL_CACHE:source-library:reuse=request:key=%s:success=%d\n", key.UTF8String, library != nil);
+   limen_metal4_end(cache, NO, "source", "request", op);
+   limen_metal4_source_finished(cache, requestStarted, NO);
+   return library;
 }
 
 /* This is a candidate-archive selector, not a pipeline identity. Metal still
