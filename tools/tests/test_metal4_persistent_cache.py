@@ -24,6 +24,8 @@ class Metal4CacheTests(unittest.TestCase):
             self.assertIn('unique=2048:requests=34816:compiles=2048:retry=1', result.stdout)
             self.assertIn('METAL4_CHECKPOINT_LOCK_PASS:periodic-deferred=1:serializer-preserved=1:final-attempt=1', result.stdout)
             self.assertIn('METAL4_BUDGET_PASS:segments=300:count-cap=0:hit-lru=1:byte-budget=1', result.stdout)
+            self.assertIn('METAL4_DIRTY_RETRY_PASS:serialize-no=2:fsync-failure=1:rename-failure=1:fresh-worker-publish=1:serializer-calls=1:bytes-and-selectors=1', result.stdout)
+            self.assertIn('METAL4_METADATA_RETRY_PASS:recency=1:foreign-stage-budget-safe=1', result.stdout)
             self.assertIn('LIMEN_METAL_CACHE_TIMING:kind=binary:', result.stderr)
             self.assertIn(':reuse=memory:probes=0:', result.stderr)
             self.assertNotIn('LIMEN_METAL_CACHE:kind=', result.stderr)

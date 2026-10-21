@@ -116,6 +116,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    BOOL requestLogging;
    uint64_t diskBudget;
    NSMutableDictionary *pendingUses;
+   BOOL retryStages;
 }
 - (id)initWithDevice:(id<MTLDevice>)dev descriptor:(MTL4CompilerDescriptor *)desc;
 - (void)begin;
@@ -123,6 +124,10 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
 - (void)flush;
 - (void)reindex;
 - (void)touchPath:(NSString *)path;
+- (BOOL)syncPath:(NSString *)path;
+- (BOOL)publishPath:(NSString *)stage to:(NSString *)path error:(NSError **)error;
+- (NSArray *)publishStages;
+- (BOOL)recordUsePath:(NSString *)path date:(NSDate *)date;
 @end
 
 @implementation LimenMetal4Cache
@@ -174,6 +179,14 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
       return self;
    }
    NSMutableArray *loaded = [NSMutableArray array];
+   int recoveryLock = open([directory stringByAppendingPathComponent:@".lock"].fileSystemRepresentation,
+      O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC, 0600);
+   if (recoveryLock >= 0 && !flock(recoveryLock, LOCK_EX|LOCK_NB))
+      [self publishStages];
+   else
+      for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:NULL])
+         if ([name hasSuffix:@".metalarc.stage"]) retryStages = YES;
+   if (recoveryLock >= 0) close(recoveryLock);
    uint64_t loadedBytes = 0;
    NSArray *names = limen_metal4_archive_names(directory);
    for (NSString *name in names) {
@@ -242,6 +255,46 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    pendingUses[path] = [NSDate date];
    [gate unlock];
 }
+- (BOOL)syncPath:(NSString *)path
+{
+   int fd = open(path.fileSystemRepresentation, O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+   BOOL success = fd >= 0 && fsync(fd) == 0;
+   if (fd >= 0) close(fd);
+   return success;
+}
+- (BOOL)recordUsePath:(NSString *)path date:(NSDate *)date
+{
+   NSFileManager *fm = [NSFileManager defaultManager];
+   NSString *used = [path stringByAppendingString:@".used"];
+   if (![fm fileExistsAtPath:used] && ![[NSData data] writeToFile:used atomically:YES]) return NO;
+   return [fm setAttributes:@{NSFileModificationDate:date} ofItemAtPath:used error:NULL];
+}
+- (BOOL)publishPath:(NSString *)stage to:(NSString *)path error:(NSError **)error
+{
+   return [[NSFileManager defaultManager] moveItemAtPath:stage toPath:path error:error];
+}
+- (NSArray *)publishStages
+{
+   NSFileManager *fm = [NSFileManager defaultManager];
+   NSMutableArray *published = [NSMutableArray array];
+   retryStages = NO;
+   for (NSString *name in [fm contentsOfDirectoryAtPath:directory error:NULL]) {
+      if (![name hasSuffix:@".metalarc.stage"]) continue;
+      NSString *stage = [directory stringByAppendingPathComponent:name];
+      NSDictionary *attrs = [fm attributesOfItemAtPath:stage error:NULL];
+      if (![attrs[NSFileType] isEqual:NSFileTypeRegular]) continue;
+      NSString *path = [stage stringByDeletingPathExtension];
+      NSError *error = nil;
+      if ([self syncPath:stage] && [self publishPath:stage to:path error:&error])
+         [published addObject:path];
+      else {
+         retryStages = YES;
+         fprintf(stderr, "LIMEN_METAL_CACHE:stage-retained:path=%s%s%s\n", stage.UTF8String,
+            error ? ":error=" : "", error ? error.localizedDescription.UTF8String : "");
+      }
+   }
+   return published;
+}
 - (void)reindex
 {
    [bodyIndex release]; bodyIndex = [[NSMutableDictionary alloc] init];
@@ -274,7 +327,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    [gate lock];
    if (miss) misses++;
    active--;
-   if (serializer && (misses >= 512 || pendingUses.count) &&
+   if (serializer && (misses >= 512 || pendingUses.count || retryStages) &&
        limen_metal4_clock() - lastCheckpoint >= 60) checkpoint = YES;
    if (!active && checkpoint) {
       flushing = YES;
@@ -295,7 +348,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    if (!directory || !serializer)
       return;
    [gate lock];
-   BOOL work = misses || pendingUses.count;
+   BOOL work = misses || pendingUses.count || retryStages;
    [gate unlock];
    if (!work) return;
    double started = limen_metal4_clock();
@@ -316,8 +369,6 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
       }
       close(lock); return;
    }
-   NSString *temporary = [directory stringByAppendingPathComponent:
-      [NSString stringWithFormat:@".%@.tmp", NSUUID.UUID.UUIDString]];
    NSError *error = nil;
    NSFileManager *fm = [NSFileManager defaultManager];
    [gate lock];
@@ -326,59 +377,84 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    [gate unlock];
    for (NSString *path in uses) {
       if (![fm fileExistsAtPath:path]) continue;
-      NSString *used = [path stringByAppendingString:@".used"];
-      if (![fm fileExistsAtPath:used]) [[NSData data] writeToFile:used atomically:YES];
-      [fm setAttributes:@{NSFileModificationDate:uses[path]} ofItemAtPath:used error:NULL];
+      if (![self recordUsePath:path date:uses[path]]) {
+         [gate lock];
+         if (!pendingUses[path] || [pendingUses[path] compare:uses[path]] == NSOrderedAscending)
+            pendingUses[path] = uses[path];
+         [gate unlock];
+         fprintf(stderr, "LIMEN_METAL_CACHE:recency-deferred:path=%s\n", path.UTF8String);
+      }
    }
-   BOOL captured = misses != 0;
+   uint64_t capturedMisses = misses;
+   BOOL captured = capturedMisses != 0;
    NSString *savedPath = nil;
-   BOOL saved = captured && [serializer serializeAsArchiveAndFlushToURL:[NSURL fileURLWithPath:temporary] error:&error];
    NSSet *bodyKeys = [[pendingBodyKeys copy] autorelease];
    NSSet *pipelineKeys = [[pendingPipelineKeys copy] autorelease];
    BOOL unindexed = pendingUnindexedPipelines;
-   if (saved) {
-      [pendingBodyKeys removeAllObjects];
-      [pendingPipelineKeys removeAllObjects];
-      pendingUnindexedPipelines = NO;
-   }
-   uint64_t bytes = [[fm attributesOfItemAtPath:temporary error:NULL][NSFileSize] unsignedLongLongValue];
-   if (saved && bytes && bytes <= diskBudget) {
-      int fd = open(temporary.fileSystemRepresentation, O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
-      saved = fd >= 0 && fsync(fd) == 0;
-      if (fd >= 0) close(fd);
+   uint64_t bytes = 0;
+   if (captured) {
       NSString *final = [directory stringByAppendingPathComponent:
          [NSString stringWithFormat:@"%020llu-%@.metalarc", (unsigned long long)(NSDate.date.timeIntervalSince1970*1000000), NSUUID.UUID.UUIDString]];
-      saved = saved && [fm moveItemAtPath:temporary toPath:final error:&error];
-      if (saved) {
+      NSString *stage = [final stringByAppendingString:@".stage"];
+      NSString *bodyPath = [final stringByAppendingString:@".body-keys.json"];
+      NSString *pipelinePath = [final stringByAppendingString:@".pipeline-keys.json"];
+      NSData *index = [NSJSONSerialization dataWithJSONObject:
+         [[bodyKeys allObjects] sortedArrayUsingSelector:@selector(compare:)] options:0 error:NULL];
+      NSData *pipelineData = [NSJSONSerialization dataWithJSONObject:
+         [[pipelineKeys allObjects] sortedArrayUsingSelector:@selector(compare:)] options:0 error:NULL];
+      /* Persist selectors before draining Metal's serializer. A staged binary
+       * can then survive an I/O failure and be published by the next worker.
+       */
+      BOOL indexed = [index writeToFile:bodyPath options:NSDataWritingAtomic error:&error] && [self syncPath:bodyPath];
+      if (!unindexed)
+         indexed = indexed && [pipelineData writeToFile:pipelinePath options:NSDataWritingAtomic error:&error] && [self syncPath:pipelinePath];
+      BOOL serialized = indexed && [serializer serializeAsArchiveAndFlushToURL:[NSURL fileURLWithPath:stage] error:&error];
+      bytes = [[fm attributesOfItemAtPath:stage error:NULL][NSFileSize] unsignedLongLongValue];
+      if (serialized && bytes) {
          savedPath = final;
-         NSData *index = [NSJSONSerialization dataWithJSONObject:
-            [[bodyKeys allObjects] sortedArrayUsingSelector:@selector(compare:)] options:0 error:NULL];
-         BOOL indexed = [index writeToFile:[final stringByAppendingString:@".body-keys.json"]
-                                  options:NSDataWritingAtomic error:NULL];
-         fprintf(stderr, "LIMEN_METAL_CACHE:body-index:saved=%d:keys=%zu\n", indexed, (size_t)bodyKeys.count);
-         NSData *pipelineIndexData = [NSJSONSerialization dataWithJSONObject:
-            [[pipelineKeys allObjects] sortedArrayUsingSelector:@selector(compare:)] options:0 error:NULL];
-         if (!unindexed)
-            [pipelineIndexData writeToFile:[final stringByAppendingString:@".pipeline-keys.json"] options:NSDataWritingAtomic error:NULL];
-         id<MTL4Archive> archive = [device newArchiveWithURL:[NSURL fileURLWithPath:final] error:&error];
-         if (archive) {
-            objc_setAssociatedObject(archive, &limen_metal4_archive_path_key, final, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            archiveBodyKeys[[NSValue valueWithNonretainedObject:archive]] = bodyKeys;
-            if (!unindexed)
-               archivePipelineKeys[[NSValue valueWithNonretainedObject:archive]] = pipelineKeys;
-            for (NSString *key in bodyKeys) {
-               id function = [binaryFunctions objectForKey:key];
-               if (function)
-                  objc_setAssociatedObject(function, &limen_metal4_archive_path_key, final, OBJC_ASSOCIATION_COPY);
-            }
-            NSMutableArray *next = [NSMutableArray arrayWithArray:archives ?: @[]];
-            [next addObject:archive];
-            [archive release];
-            [archives release]; archives = [next copy];
-         }
+         retryStages = YES;
+         misses = 0;
+         [pendingBodyKeys removeAllObjects];
+         [pendingPipelineKeys removeAllObjects];
+         pendingUnindexedPipelines = NO;
+      } else {
+         /* NO is not a completed capture. Keep dirty state for another
+          * attempt; any partial artifact is diagnostic, never indexed.
+          */
+         if ([fm fileExistsAtPath:stage])
+            [fm moveItemAtPath:stage toPath:[stage stringByAppendingString:@"failed"] error:NULL];
+         [fm removeItemAtPath:bodyPath error:NULL];
+         [fm removeItemAtPath:pipelinePath error:NULL];
+         fprintf(stderr, "LIMEN_METAL_CACHE:capture-deferred:misses=%llu\n", (unsigned long long)misses);
       }
-   } else saved = NO;
-   [fm removeItemAtPath:temporary error:NULL];
+   }
+   NSArray *published = [self publishStages];
+   for (NSString *final in published) {
+      id<MTL4Archive> archive = [device newArchiveWithURL:[NSURL fileURLWithPath:final] error:&error];
+      if (archive) {
+         objc_setAssociatedObject(archive, &limen_metal4_archive_path_key, final, OBJC_ASSOCIATION_COPY_NONATOMIC);
+         NSSet *publishedBodyKeys = nil;
+         for (unsigned kind = 0; kind < 2; kind++) {
+            NSData *data = [NSData dataWithContentsOfFile:[final stringByAppendingString:kind ? @".pipeline-keys.json" : @".body-keys.json"]];
+            id keys = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+            if (![keys isKindOfClass:[NSArray class]]) continue;
+            NSMutableSet *valid = [NSMutableSet set];
+            for (id key in keys)
+               if ([key isKindOfClass:[NSString class]] && [key length] == 64) [valid addObject:key];
+            (kind ? archivePipelineKeys : archiveBodyKeys)[[NSValue valueWithNonretainedObject:archive]] = valid;
+            if (!kind) publishedBodyKeys = valid;
+         }
+         for (NSString *key in publishedBodyKeys) {
+            id function = [binaryFunctions objectForKey:key];
+            if (function)
+               objc_setAssociatedObject(function, &limen_metal4_archive_path_key, final, OBJC_ASSOCIATION_COPY);
+         }
+         NSMutableArray *next = [NSMutableArray arrayWithArray:archives ?: @[]];
+         [next addObject:archive];
+         [archive release];
+         [archives release]; archives = [next copy];
+      }
+   }
    /* Segments avoid overwriting another worker's binaries. Eviction bounds
     * storage across upgrades; Metal validates archive/device compatibility.
     */
@@ -405,14 +481,16 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    }
    [archives release]; archives = [retained copy];
    [self reindex];
-   saved = saved && [fm fileExistsAtPath:savedPath];
-   fprintf(stderr, "LIMEN_METAL_CACHE:store:saved=%d:bytes=%llu:retained=%llu:misses=%llu:captured=%d:uses=%zu:duration-ms=%.3f%s%s\n",
-      saved, (unsigned long long)bytes, (unsigned long long)total, (unsigned long long)misses,
-      captured, (size_t)uses.count,
+   BOOL saved = savedPath && [fm fileExistsAtPath:savedPath];
+   fprintf(stderr, "LIMEN_METAL_CACHE:store:saved=%d:bytes=%llu:retained=%llu:misses=%llu:dirty=%llu:captured=%d:published=%zu:staged-pending=%d:uses=%zu:duration-ms=%.3f%s%s\n",
+      saved, (unsigned long long)bytes, (unsigned long long)total,
+      (unsigned long long)capturedMisses, (unsigned long long)misses,
+      captured, (size_t)published.count, retryStages, (size_t)uses.count,
       (limen_metal4_clock() - started) * 1000,
       error ? ":error=" : "", error ? error.localizedDescription.UTF8String : "");
-   misses = 0;
-   lastCheckpoint = limen_metal4_clock();
+   [gate lock];
+   lastCheckpoint = limen_metal4_clock() - ((misses || retryStages || pendingUses.count) ? 59 : 0);
+   [gate unlock];
    close(lock);
 }
 - (void)dealloc
