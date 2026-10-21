@@ -3,7 +3,7 @@
 //! A `VmmProcess` is retained until the child has actually been observed or
 //! reaped. Its disk session and output ingress cannot disappear independently.
 
-use crate::vm_output::{EvidenceReader, VmLogLine, VmOutputIngress};
+use crate::vm_output::{EvidenceReader, VmOutputBatch, VmOutputIngress};
 use anyhow::{Context, Result, bail};
 use limen_disk_lease::DiskSession;
 use std::process::{Child, ExitStatus};
@@ -273,17 +273,17 @@ impl VmmProcess {
         self.termination_fault = Some(fault);
     }
 
-    pub(crate) fn drain_output(&self) -> Vec<VmLogLine> {
+    pub(crate) fn drain_output(&self) -> VmOutputBatch {
         self.output
             .as_ref()
-            .map(VmOutputIngress::drain_bounded)
+            .map(VmOutputIngress::drain_batch_bounded)
             .unwrap_or_default()
     }
 
-    pub(crate) fn drain_output_after_exit(&mut self) -> Vec<VmLogLine> {
+    pub(crate) fn drain_output_after_exit(&mut self) -> VmOutputBatch {
         self.output
             .as_mut()
-            .map(VmOutputIngress::drain_after_process_exit)
+            .map(VmOutputIngress::drain_batch_after_process_exit)
             .unwrap_or_default()
     }
 

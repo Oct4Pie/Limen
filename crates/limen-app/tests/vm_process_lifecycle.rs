@@ -2,6 +2,8 @@
 
 #[path = "../src/session_log.rs"]
 mod session_log;
+#[path = "../src/shader_activity.rs"]
+mod shader_activity;
 #[path = "../src/storage_capacity.rs"]
 mod storage_capacity;
 #[path = "../src/storage_retention.rs"]
@@ -82,6 +84,7 @@ fn final_output_drain_preserves_control_report_after_child_exit() {
 
     assert!(
         lines
+            .lines
             .iter()
             .any(|line| line.line == "LIMEN_CAPABILITIES_REPORT:{}")
     );

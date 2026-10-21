@@ -906,7 +906,7 @@ impl VmController {
             .as_mut()
             .context("observed VMM process ownership disappeared before final output drain")?
             .drain_output_after_exit();
-        self.apply_log_lines(final_lines)?;
+        self.apply_output_batch(final_lines)?;
         let had_recorded_failure =
             matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. });
         let process = self
@@ -1035,7 +1035,7 @@ impl VmController {
             .as_mut()
             .context("force-stopped VMM process ownership disappeared before final output drain")?
             .drain_output_after_exit();
-        self.apply_log_lines(final_lines)?;
+        self.apply_output_batch(final_lines)?;
         let process = self
             .process
             .take()
@@ -1128,7 +1128,15 @@ impl VmController {
             .as_ref()
             .map(VmmProcess::drain_output)
             .unwrap_or_default();
-        self.apply_log_lines(lines)
+        self.apply_output_batch(lines)
+    }
+
+    fn apply_output_batch(&mut self, batch: crate::vm_output::VmOutputBatch) -> Result<()> {
+        self.apply_log_lines(batch.lines)?;
+        if let Some(activity) = batch.activity {
+            self.shader_activity.apply_ingress_snapshot(activity);
+        }
+        Ok(())
     }
 
     fn observe_host_context_event(&mut self, line: &VmLogLine) -> bool {
@@ -1630,6 +1638,29 @@ mod tests {
                 .notice(Instant::now() + Duration::from_secs(3))
                 .is_some()
         );
+    }
+    #[test]
+    fn coalesced_output_applies_latest_context_lifetime_after_reliable_errors() {
+        let source = concat!(
+            "LIMEN_RENDERER_ACTIVITY:{\"context\":21,\"kind\":\"created\",\"name\":\"old.exe\"}\n",
+            "LIMEN_PIPELINE_EVENT:{\"context\":21,\"worker\":42,\"operation\":1,\"count\":2,\"begin\":true,\"host_ns\":0,\"result\":0}\n",
+            "LIMEN_GRAPHICS_CONTEXT_LOST:{\"context\":21,\"message\":\"worker died\"}\n",
+            "LIMEN_RENDERER_ACTIVITY:{\"context\":21,\"kind\":\"created\",\"name\":\"new.exe\"}\n",
+            "LIMEN_PIPELINE_EVENT:{\"context\":21,\"worker\":43,\"operation\":1,\"count\":3,\"begin\":true,\"host_ns\":0,\"result\":0}\n"
+        );
+        let mut ingress =
+            crate::vm_output::VmOutputIngress::new(std::io::empty(), std::io::Cursor::new(source));
+        let batch = ingress.drain_batch_after_process_exit();
+        let mut controller = VmController::new();
+        controller.apply_output_batch(batch).unwrap();
+        assert!(controller.program_renderer_failure.is_none());
+        assert_eq!(controller.shader_activity.pipeline_totals(), (3, 0, 0));
+        let notice = controller
+            .shader_activity
+            .notice(Instant::now() + Duration::from_secs(3))
+            .unwrap();
+        assert!(notice.contains("new.exe"));
+        assert!(!notice.contains("old.exe"));
     }
     use crate::vm_process::TerminationFault;
     use limen_disk_lease::{DiskReuseState, disk_reuse_state, inspect_disk};

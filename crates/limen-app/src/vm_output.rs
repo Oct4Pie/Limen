@@ -1,13 +1,13 @@
 //! Bounded ingestion of one VMM child's stdout/stderr streams.
 //!
-//! Diagnostic noise may be dropped under pressure. Lifecycle and structured
-//! report lines are never intentionally dropped: their pump blocks until the
-//! controller makes room.
+//! Background pumps account every pipeline event before coalescing snapshots.
+//! Diagnostic noise is bounded; reliable lifecycle reports never wait for the
+//! UI to drain that queue.
 
 use std::{
     io::{Read, Write},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     },
@@ -86,10 +86,95 @@ pub struct VmLogLine {
     pub line: String,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct VmOutputBatch {
+    pub(crate) lines: Vec<VmLogLine>,
+    pub(crate) activity: Option<crate::shader_activity::ShaderActivity>,
+}
+
+impl VmOutputBatch {
+    fn append(&mut self, other: Self) {
+        self.lines.extend(other.lines);
+        if other.activity.is_some() {
+            self.activity = other.activity;
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ReliableOutput {
+    lines: Vec<VmLogLine>,
+    activity: crate::shader_activity::ShaderActivity,
+    activity_dirty: bool,
+    closed: bool,
+}
+
+#[derive(Clone)]
+struct OutputSender {
+    noise: SyncSender<VmLogLine>,
+    reliable: Arc<Mutex<ReliableOutput>>,
+    dropped: Arc<AtomicUsize>,
+}
+
+impl OutputSender {
+    fn send(&self, line: VmLogLine) -> bool {
+        let mut state = self
+            .reliable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.closed {
+            return false;
+        }
+        let mut activity_only = false;
+        if line.stream == VmLogStream::StandardError {
+            let now = Instant::now();
+            if let Some(event) = limen_core::PipelineEvent::from_log_line(&line.line) {
+                state.activity.pipeline(event, now);
+                state.activity_dirty = true;
+                // A failed end remains in the reliable diagnostic tail too.
+                activity_only = event.begin || event.result == 0;
+            } else if let Some(event) = limen_core::RendererActivity::from_log_line(&line.line) {
+                activity_only = !matches!(
+                    event.kind,
+                    limen_core::RendererActivityKind::Created
+                        | limen_core::RendererActivityKind::Destroyed
+                );
+                state.activity.renderer(event, now);
+                state.activity_dirty = true;
+            } else if let Some(failure) =
+                limen_core::GraphicsContextFailure::from_log_line(&line.line)
+            {
+                state.activity.lost(failure.context);
+                state.activity_dirty = true;
+            }
+        }
+        if activity_only {
+            return true;
+        }
+        if is_control_log_line(&line.line)
+            || line.line.starts_with("VMM log capture failed:")
+            || line.line.starts_with("Session log write failed:")
+        {
+            state.lines.push(line);
+            return true;
+        }
+        drop(state);
+        match self.noise.try_send(line) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+            Err(TrySendError::Disconnected(_)) => false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct VmOutputIngress {
     receiver: Receiver<VmLogLine>,
     dropped_lines: Arc<AtomicUsize>,
+    reliable: Arc<Mutex<ReliableOutput>>,
     workers: Vec<thread::JoinHandle<()>>,
 }
 
@@ -109,29 +194,30 @@ impl VmOutputIngress {
     ) -> Self {
         let (sender, receiver) = sync_channel(MAX_PENDING_LOG_LINES);
         let dropped_lines = Arc::new(AtomicUsize::new(0));
+        let reliable = Arc::new(Mutex::new(ReliableOutput::default()));
+        let sender = OutputSender {
+            noise: sender,
+            reliable: Arc::clone(&reliable),
+            dropped: Arc::clone(&dropped_lines),
+        };
         let stdout_worker = pump_log_stream(
             stdout,
             VmLogStream::StandardOutput,
             sender.clone(),
-            Arc::clone(&dropped_lines),
             log.clone(),
         );
-        let stderr_worker = pump_log_stream(
-            stderr,
-            VmLogStream::StandardError,
-            sender,
-            Arc::clone(&dropped_lines),
-            log,
-        );
+        let stderr_worker = pump_log_stream(stderr, VmLogStream::StandardError, sender, log);
         Self {
             receiver,
             dropped_lines,
+            reliable,
             workers: vec![stdout_worker, stderr_worker],
         }
     }
 
-    pub(crate) fn drain_bounded(&self) -> Vec<VmLogLine> {
-        let mut lines = Vec::with_capacity(MAX_LOG_LINES_PER_DRAIN + 1);
+    pub(crate) fn drain_batch_bounded(&self) -> VmOutputBatch {
+        let mut batch = self.take_reliable();
+        let lines = &mut batch.lines;
         let dropped = self.dropped_lines.swap(0, Ordering::Relaxed);
         if dropped != 0 {
             lines.push(VmLogLine {
@@ -145,37 +231,58 @@ impl VmOutputIngress {
             };
             lines.push(line);
         }
-        lines
+        batch
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_bounded(&self) -> Vec<VmLogLine> {
+        self.drain_batch_bounded().lines
+    }
+
+    fn take_reliable(&self) -> VmOutputBatch {
+        let mut state = self
+            .reliable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        VmOutputBatch {
+            lines: std::mem::take(&mut state.lines),
+            activity: std::mem::take(&mut state.activity_dirty).then(|| state.activity.clone()),
+        }
     }
 
     /// Drain final output after the owning child has been reaped.
     ///
-    /// Draining while pumps finish prevents a control/report sender from being
-    /// stranded behind a full diagnostic queue. The wait is bounded because a
-    /// descendant process could retain a copied stdout/stderr descriptor.
-    pub(crate) fn drain_after_process_exit(&mut self) -> Vec<VmLogLine> {
+    /// Collect reliable reports and the final activity snapshot as pumps finish.
+    /// The wait is bounded because a descendant could retain a copied pipe.
+    pub(crate) fn drain_batch_after_process_exit(&mut self) -> VmOutputBatch {
         let deadline = Instant::now() + POST_EXIT_DRAIN_TIMEOUT;
-        let mut lines = Vec::new();
+        let mut batch = VmOutputBatch::default();
         loop {
-            lines.extend(self.drain_available());
+            batch.append(self.drain_available());
             if self.pumps_finished() {
                 self.join_finished_pumps();
-                lines.extend(self.drain_available());
-                return lines;
+                batch.append(self.drain_available());
+                return batch;
             }
             if Instant::now() >= deadline {
-                lines.push(VmLogLine {
+                batch.lines.push(VmLogLine {
                     stream: VmLogStream::StandardError,
                     line: "[VMM log pumps did not finish after child exit]".to_owned(),
                 });
-                return lines;
+                return batch;
             }
             thread::sleep(Duration::from_millis(1));
         }
     }
 
-    fn drain_available(&self) -> Vec<VmLogLine> {
-        let mut lines = Vec::new();
+    #[cfg(test)]
+    pub(crate) fn drain_after_process_exit(&mut self) -> Vec<VmLogLine> {
+        self.drain_batch_after_process_exit().lines
+    }
+
+    fn drain_available(&self) -> VmOutputBatch {
+        let mut batch = self.take_reliable();
+        let lines = &mut batch.lines;
         let dropped = self.dropped_lines.swap(0, Ordering::Relaxed);
         if dropped != 0 {
             lines.push(VmLogLine {
@@ -186,7 +293,7 @@ impl VmOutputIngress {
         while let Ok(line) = self.receiver.try_recv() {
             lines.push(line);
         }
-        lines
+        batch
     }
 
     fn pumps_finished(&self) -> bool {
@@ -203,6 +310,10 @@ impl VmOutputIngress {
 
 impl Drop for VmOutputIngress {
     fn drop(&mut self) {
+        self.reliable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .closed = true;
         for worker in self.workers.drain(..) {
             if worker.is_finished() {
                 let _ = worker.join();
@@ -217,8 +328,7 @@ impl Drop for VmOutputIngress {
 fn pump_log_stream(
     mut stream: impl Read + Send + 'static,
     log_stream: VmLogStream,
-    sender: SyncSender<VmLogLine>,
-    dropped_lines: Arc<AtomicUsize>,
+    sender: OutputSender,
     log: Option<crate::session_log::SessionLog>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
@@ -262,14 +372,10 @@ fn pump_log_stream(
                         });
                         log = None;
                     }
-                    if !send_log_line(
-                        &sender,
-                        &dropped_lines,
-                        VmLogLine {
-                            stream: log_stream,
-                            line,
-                        },
-                    ) {
+                    if !sender.send(VmLogLine {
+                        stream: log_stream,
+                        line,
+                    }) {
                         return;
                     }
                     pending.clear();
@@ -295,16 +401,12 @@ fn pump_log_stream(
                     &String::from_utf8_lossy(&pending),
                 );
             }
-            let _ = send_log_line(
-                &sender,
-                &dropped_lines,
-                VmLogLine {
-                    stream: log_stream,
-                    line: String::from_utf8_lossy(&pending)
-                        .trim_end_matches('\r')
-                        .to_owned(),
-                },
-            );
+            let _ = sender.send(VmLogLine {
+                stream: log_stream,
+                line: String::from_utf8_lossy(&pending)
+                    .trim_end_matches('\r')
+                    .to_owned(),
+            });
         }
     })
 }
@@ -318,24 +420,6 @@ fn log_line_byte_limit(pending: &[u8]) -> usize {
         MAX_CAPABILITY_REPORT_BYTES
     } else {
         MAX_LOG_LINE_BYTES
-    }
-}
-
-fn send_log_line(
-    sender: &SyncSender<VmLogLine>,
-    dropped_lines: &AtomicUsize,
-    line: VmLogLine,
-) -> bool {
-    if is_control_log_line(&line.line) {
-        return sender.send(line).is_ok();
-    }
-    match sender.try_send(line) {
-        Ok(()) => true,
-        Err(TrySendError::Full(_)) => {
-            dropped_lines.fetch_add(1, Ordering::Relaxed);
-            true
-        }
-        Err(TrySendError::Disconnected(_)) => false,
     }
 }
 
@@ -358,6 +442,80 @@ fn is_control_log_line(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stalled_ui_does_not_block_pipeline_writer_or_lose_accounting_and_errors() {
+        use std::io::Write as _;
+        use std::sync::mpsc::channel;
+        let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut ingress = VmOutputIngress::new(std::io::empty(), reader);
+        let (written, done) = channel();
+        let (resume, continued) = channel();
+        let failure =
+            "LIMEN_GRAPHICS_SESSION_FAILED:{\"stage\":\"renderer\",\"message\":\"worker died\"}";
+        let producer = thread::spawn(move || {
+            let mut source = "renderer noise\n".repeat(1000);
+            for operation in 1..=6000 {
+                for begin in [true, false] {
+                    let event = limen_core::PipelineEvent {
+                        context: 7,
+                        worker: 42,
+                        operation,
+                        count: 2,
+                        begin,
+                        host_ns: if begin { 0 } else { 11 },
+                        result: if !begin && operation == 17 { -1 } else { 0 },
+                    };
+                    writeln!(
+                        source,
+                        "{}{}",
+                        limen_core::PIPELINE_EVENT_PREFIX,
+                        serde_json::to_string(&event).unwrap()
+                    )
+                    .unwrap();
+                }
+            }
+            source.push_str("LIMEN_PIPELINE_EVENT:{\"context\":7,\"worker\":42,\"operation\":7000,\"count\":5,\"begin\":true,\"host_ns\":0,\"result\":0}\n");
+            writeln!(source, "{failure}").unwrap();
+            writer.write_all(source.as_bytes()).unwrap();
+            written.send(()).unwrap();
+            continued.recv().unwrap();
+            writer.write_all(b"LIMEN_PIPELINE_EVENT:{\"context\":7,\"worker\":42,\"operation\":7000,\"count\":5,\"begin\":false,\"host_ns\":77,\"result\":0}\n").unwrap();
+        });
+        // No UI drain: more than a pipe and the old 256-line queue must pass.
+        done.recv_timeout(Duration::from_secs(5))
+            .expect("writer blocked on stalled UI");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let accounted = {
+                let state = ingress.reliable.lock().unwrap();
+                state.activity.pipeline_totals() == (5, 12000, 66000)
+                    && state.lines.iter().any(|line| line.line == failure)
+            };
+            if accounted {
+                break;
+            }
+            assert!(Instant::now() < deadline, "pump did not account the burst");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let batch = ingress.drain_batch_bounded();
+        assert!(batch.lines.iter().any(|line| line.line == failure));
+        assert!(
+            batch
+                .lines
+                .iter()
+                .any(|line| line.line.contains("\"result\":-1"))
+        );
+        assert!(batch.lines.len() <= MAX_LOG_LINES_PER_DRAIN + 3);
+        let mut activity = batch.activity.unwrap();
+        assert_eq!(activity.pipeline_totals(), (5, 12000, 66000));
+        resume.send(()).unwrap();
+        producer.join().unwrap();
+        let final_batch = ingress.drain_batch_after_process_exit();
+        activity.apply_ingress_snapshot(final_batch.activity.unwrap());
+        assert_eq!(activity.pipeline_totals(), (0, 12005, 66077));
+        assert!(ingress.pumps_finished());
+    }
+
     #[test]
     fn persistence_precedes_dropping_diagnostic_queue_noise() {
         let root = tempfile::tempdir().unwrap();

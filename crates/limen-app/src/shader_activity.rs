@@ -8,8 +8,9 @@ use std::{
 const NOTICE_DELAY: Duration = Duration::from_secs(2);
 const NO_PROGRESS: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct ContextActivity {
+    created: Option<Instant>,
     name: String,
     worker: u32,
     active: BTreeMap<u64, (Instant, u32)>,
@@ -41,12 +42,45 @@ impl ContextActivity {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct ShaderActivity {
     contexts: BTreeMap<u32, ContextActivity>,
 }
 
 impl ShaderActivity {
+    /// The pumps own compile accounting; merge only UI-owned visibility and
+    /// application-frame observations into their latest coherent snapshot.
+    pub(crate) fn apply_ingress_snapshot(&mut self, mut snapshot: Self) {
+        for (context, incoming) in &mut snapshot.contexts {
+            if let Some(previous) = self.contexts.get(context)
+                && previous.created == incoming.created
+                && previous.worker == incoming.worker
+            {
+                incoming.last_frame = incoming.last_frame.max(previous.last_frame);
+                incoming.last_progress = incoming.last_progress.max(incoming.last_frame);
+                incoming.hidden_burst = previous.hidden_burst;
+                incoming.hidden_wait = previous.hidden_wait;
+            }
+        }
+        *self = snapshot;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pipeline_totals(&self) -> (u64, u64, u64) {
+        self.contexts.values().fold((0, 0, 0), |totals, state| {
+            let active = state
+                .active
+                .values()
+                .map(|(_, n)| u64::from(*n))
+                .sum::<u64>();
+            (
+                totals.0 + active,
+                totals.1 + state.completed,
+                totals.2 + state.host_ns,
+            )
+        })
+    }
+
     pub(crate) fn pipeline(&mut self, event: PipelineEvent, now: Instant) {
         let state = self.contexts.entry(event.context).or_default();
         if state.worker != event.worker {
@@ -98,6 +132,7 @@ impl ShaderActivity {
                 event.context,
                 ContextActivity {
                     name,
+                    created: Some(now),
                     ..ContextActivity::default()
                 },
             );
@@ -224,6 +259,45 @@ impl ShaderActivity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn coalesced_snapshots_keep_event_times_and_ui_state_until_context_reuse() {
+        let now = Instant::now();
+        let mut source = ShaderActivity::default();
+        let created = RendererActivity {
+            context: 21,
+            kind: RendererActivityKind::Created,
+            name: "game.exe".into(),
+            ring: 0,
+            fence: 0,
+            command: 0,
+        };
+        source.renderer(created.clone(), now);
+        source.pipeline(event(21, 1, true), now);
+        let mut ui = ShaderActivity::default();
+        ui.apply_ingress_snapshot(source.clone());
+        ui.hide_card(now + Duration::from_secs(3));
+        ui.app_frame("game.exe", now + Duration::from_secs(3));
+        ui.apply_ingress_snapshot(source.clone());
+        assert!(ui.notice(now + Duration::from_secs(4)).is_none());
+        assert!(ui.notice(now + Duration::from_secs(6)).is_some());
+        assert!(ui.card_notice(now + Duration::from_secs(6)).is_none());
+        assert_eq!(ui.contexts[&21].burst_started, Some(now));
+        source.pipeline(event(21, 1, false), now + Duration::from_secs(7));
+        ui.apply_ingress_snapshot(source.clone());
+        assert_eq!(ui.pipeline_totals(), (0, 2, 123));
+        assert_eq!(
+            ui.contexts[&21].last_progress,
+            Some(now + Duration::from_secs(7))
+        );
+        // Same context ID and worker PID still form a new lifetime on Created.
+        source.renderer(created, now + Duration::from_secs(10));
+        source.pipeline(event(21, 2, true), now + Duration::from_secs(10));
+        ui.apply_ingress_snapshot(source);
+        assert_eq!(ui.pipeline_totals(), (2, 0, 0));
+        assert!(ui.card_notice(now + Duration::from_secs(13)).is_some());
+        assert!(ui.contexts[&21].last_frame.is_none());
+    }
+
     fn event(context: u32, operation: u64, begin: bool) -> PipelineEvent {
         PipelineEvent {
             context,
