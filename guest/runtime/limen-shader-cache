@@ -266,6 +266,11 @@ def replay(program, args):
     # Low priority keeps the desktop and a running game ahead of replay.
     os.nice(10)
     print(f'LIMEN_SHADER_REPLAY:jobs=1:threads={threads}:nice=10:guest-CPUs={cpus}', file=sys.stderr, flush=True)
+    # A manual prelaunch replay inherits Steam's wrapper hook. Entering it
+    # again after acquiring .replay.lock deadlocks on our inherited lock FD.
+    for key in ('FOSSILIZE_REPLAY_WRAPPER', 'FOSSILIZE_REPLAY_WRAPPER_ORIGINAL_APP',
+                'STEAM_FOSSILIZE_REPLAY_WRAP'):
+        os.environ.pop(key, None)
     os.execv(program, [program, *bounded])
 
 
@@ -311,6 +316,9 @@ def precompile(appid, env):
         return
     policy = Path(env.get('LIMEN_STEAM_TOOL_ROOT', str(Path(__file__).parent))) / 'limen-steam-policy'
     child_env = dict(env, LIMEN_SHADER_PRECOMPILE='off', LIMEN_SHADER_REPLAY_SCOPE=mode)
+    for key in ('FOSSILIZE_REPLAY_WRAPPER', 'FOSSILIZE_REPLAY_WRAPPER_ORIGINAL_APP',
+                'STEAM_FOSSILIZE_REPLAY_WRAP'):
+        child_env.pop(key, None)
     subprocess.run([sys.executable, '-I', str(policy), 'replay', appid,
                     str(replayer), *map(str, databases)], env=child_env, check=True)
     print('LIMEN_SHADER_PRECOMPILE:complete:coverage=available-only', file=sys.stderr, flush=True)

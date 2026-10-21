@@ -146,17 +146,21 @@ class ShaderCacheTests(unittest.TestCase):
             env = self.env(home)
             env.update(CACHE['environment'](env, '42', '/x', True))
             program = Path(home) / 'replayer'
-            program.write_text('#!'+sys.executable+'\nimport os,sys,json\nprint(json.dumps(dict(args=sys.argv[1:],ipc=os.read(int(os.environ["IPC"]),4).decode())))\n')
+            program.write_text('#!'+sys.executable+'\nimport os,sys,json\nprint(json.dumps(dict(args=sys.argv[1:],ipc=os.read(int(os.environ["IPC"]),4).decode(),wrappers={k:v for k,v in os.environ.items() if k.startswith(("FOSSILIZE_REPLAY_WRAP", "STEAM_FOSSILIZE_REPLAY_WRAP"))})))\n')
             program.chmod(0o755)
             read_fd, write_fd = os.pipe()
             try:
                 os.write(write_fd, b'IPC!')
                 env['IPC'] = str(read_fd)
+                env.update(FOSSILIZE_REPLAY_WRAPPER='/must-not-reenter',
+                           FOSSILIZE_REPLAY_WRAPPER_ORIGINAL_APP='/original',
+                           STEAM_FOSSILIZE_REPLAY_WRAP='1')
                 command = [sys.executable, '-I', str(HELPER), 'execute', sys.executable, '-I', str(HELPER), 'replay', str(program), '--num-threads', '18', '--num-threads=9', '--control-fd', str(read_fd)]
                 result = subprocess.run(command, env=env, pass_fds=(read_fd,), capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 value = json.loads(result.stdout)
                 self.assertEqual(value['ipc'], 'IPC!')
+                self.assertEqual(value['wrappers'], {})
                 threads = str(len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count())
                 self.assertEqual(value['args'], ['--control-fd', str(read_fd), '--num-threads', threads])
                 self.assertIn('LIMEN_SHADER_REPLAY:jobs=1:threads=' + threads, result.stderr)
@@ -211,17 +215,21 @@ class ShaderCacheTests(unittest.TestCase):
                 'import os,sys,json\nfrom pathlib import Path\n'
                 'Path(os.environ["RESULT"]).write_text(json.dumps(dict(args=sys.argv[1:],'
                 'scope=os.environ["LIMEN_SHADER_REPLAY_SCOPE"],'
-                'nested=os.environ["LIMEN_SHADER_PRECOMPILE"])))\n'
+                'nested=os.environ["LIMEN_SHADER_PRECOMPILE"],'
+                'wrappers={k:v for k,v in os.environ.items() if k.startswith(("FOSSILIZE_REPLAY_WRAP", "STEAM_FOSSILIZE_REPLAY_WRAP"))})))\n'
                 'sys.exit(int(os.environ.get("FAIL", "0")))\n')
             env = self.env(home) | dict(
                 STEAM_COMPAT_CLIENT_INSTALL_PATH=str(client),
                 STEAM_COMPAT_INSTALL_PATH=str(install), LIMEN_STEAM_TOOL_ROOT=str(tool),
-                LIMEN_SHADER_PRECOMPILE='available', RESULT=str(result))
+                LIMEN_SHADER_PRECOMPILE='available', RESULT=str(result),
+                FOSSILIZE_REPLAY_WRAPPER='/must-not-reenter',
+                FOSSILIZE_REPLAY_WRAPPER_ORIGINAL_APP='/original', STEAM_FOSSILIZE_REPLAY_WRAP='1')
             with contextlib.redirect_stderr(io.StringIO()):
                 CACHE['precompile']('42', env)
                 call = json.loads(result.read_text())
                 self.assertEqual(call['args'], ['replay', '42', str(replayer), str(downloaded), str(own)])
                 self.assertEqual((call['scope'], call['nested']), ('available', 'off'))
+                self.assertEqual(call['wrappers'], {})
                 env['LIMEN_SHADER_PRECOMPILE'] = 'recorded'
                 CACHE['precompile']('42', env)
                 self.assertEqual(json.loads(result.read_text())['args'][3:], [str(own)])
