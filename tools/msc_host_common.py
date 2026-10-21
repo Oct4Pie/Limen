@@ -1,5 +1,6 @@
 """Checks shared by the isolated native MSC qualification runners."""
 from pathlib import Path
+import hashlib
 import re
 
 
@@ -30,9 +31,19 @@ def verify_loaded_libraries(stderr, driver, converter, mode):
         loaded[name] = [str(p) for p in found]
         required = name != 'converter' or mode == 'msc'
         target = expected[name].resolve()
-        if required and target not in found:
+        def accepted(actual):
+            if actual == target:
+                return True
+            # The pinned loader installs both its unversioned filename and its
+            # versioned install name. Accept that alias only in the same staged
+            # directory and only when the bytes match the pinned target.
+            return (name == 'loader' and actual.parent == target.parent and
+                    actual.is_file() and target.is_file() and
+                    hashlib.sha256(actual.read_bytes()).digest() ==
+                    hashlib.sha256(target.read_bytes()).digest())
+        if required and not any(accepted(p) for p in found):
             errors.append(f'{name}: expected dyld image missing: {target}')
         for actual in found:
-            if actual != target:
+            if not accepted(actual):
                 errors.append(f'{name}: unexpected dyld image: {actual}')
     return {'verified': not errors, 'loaded': loaded, 'errors': errors}
