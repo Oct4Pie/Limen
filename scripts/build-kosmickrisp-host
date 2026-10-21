@@ -15,7 +15,7 @@ msc_graphics_patch_sha256=ede4a70ac4ff431303ac4f7e414e9098b23506e27069a3aad68fa5
 msc_descriptor_patch="$project_dir/patches/kosmickrisp/0079-msc-descriptor-semantics.patch"
 msc_descriptor_patch_sha256=5cad006465c6342ca9636b75d0b810eb4c2c4ca64fef6e1ba182305bbdf27506
 msc_cache_patch="$project_dir/patches/kosmickrisp/0080-msc-persistent-cache.patch"
-msc_cache_patch_sha256=4add34859c7206aa74c4f09243d170058f83f3bc43424b3fdc1f5a55aa840f6a
+msc_cache_patch_sha256=c79677b317fedafb1e223d19e16c10803affe044342c78d58ad511df9c620a63
 msc_graphics_io_patch="$project_dir/patches/kosmickrisp/0081-msc-active-graphics-io.patch"
 msc_graphics_io_patch_sha256=84e5ce8b182e7e40ab638122bb72e1a0ff4732d22edb34aa5540020040c7c954
 if test -n "$msc_sdk"; then
@@ -532,7 +532,9 @@ if test -n "$msc_sdk"; then
         src/kosmickrisp/vulkan/kk_descriptor_set.h \
         src/kosmickrisp/vulkan/kk_cmd_dispatch.c \
         src/kosmickrisp/vulkan/kk_msc.h src/kosmickrisp/vulkan/kk_msc.m \
-        src/kosmickrisp/vulkan/kk_msc_cache.h | LC_ALL=C sort -u)
+        src/kosmickrisp/vulkan/kk_msc_cache.h \
+        src/util/disk_cache.c src/util/disk_cache.h \
+        src/util/disk_cache_os.c src/util/disk_cache_os.h | LC_ALL=C sort -u)
 fi
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(

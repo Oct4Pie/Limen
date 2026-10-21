@@ -1,7 +1,52 @@
+Separate bounded DXIL and AIR/reflection records; preserve the existing
+Metal pipeline descriptor archive identity and whole-pipeline fallback
+policy. The opt-in multifile disk-cache bound leaves existing Mesa
+callers unchanged.
 
+--- a/src/kosmickrisp/bridge/mtl_compiler.h
++++ b/src/kosmickrisp/bridge/mtl_compiler.h
+@@ -26,6 +26,8 @@
+    uint32_t callbacks, void **tables);
+ void mtl_set_gpl_table(mtl_argument_table *table, void *function_table,
+                        uint32_t binding);
++
++void mtl_library_set_binary_identity(mtl_library *library, const char *identity);
+ 
+ /* Library */
+ mtl_library *
+--- a/src/kosmickrisp/bridge/mtl_compiler.m
++++ b/src/kosmickrisp/bridge/mtl_compiler.m
+@@ -34,6 +34,17 @@
+       }
+ 
+       return compiler;
++   }
++}
++
++void
++mtl_library_set_binary_identity(mtl_library *library, const char *identity)
++{
++   if (!library || !identity) return;
++   @autoreleasepool {
++      NSString *key = [NSString stringWithFormat:@"msc-air-v1:%s", identity];
++      objc_setAssociatedObject((id)library, &limen_metal4_library_source_key,
++         key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+ }
+ 
+--- a/src/kosmickrisp/vulkan/kk_msc.h
++++ b/src/kosmickrisp/vulkan/kk_msc.h
+@@ -14,6 +14,7 @@
+ struct kk_graphics_state;
+ struct kk_buffer_view;
+ struct kk_msc_device {
++   void *cache;
+    struct kk_bo *heap;
+    struct kk_bo *null_table;
+    struct util_vma_heap slots;
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m
-@@ -115,6 +115,309 @@
+@@ -115,6 +115,317 @@
     return msc_hash;
  }
  
@@ -72,7 +117,12 @@
 +   }
 +   CC_SHA256(b.data, (CC_LONG)b.size, identity);
 +   blob_finish(&b);
-+   if (!disabled) disk = disk_cache_create("kosmickrisp-msc", msc_key_string(identity).UTF8String, 0);
++   if (!disabled)
++      disk = disk_cache_create_limited("kosmickrisp-msc",
++         msc_key_string(identity).UTF8String, 0,
++         KK_MSC_CACHE_HEADER + 16 * KK_MSC_CACHE_MAX_RESOURCES + KK_MSC_CACHE_MAX_PAYLOAD);
++   if (!disabled && !disk && debug_get_bool_option("LIMEN_KK_CACHE_LOG", false))
++      fprintf(stderr, "LIMEN_KK_MSC_CACHE persistence=unavailable bounded-multifile-required\n");
 +   records = disabled ? nil : [NSCache new];
 +   records.totalCostLimit = 64 * 1024 * 1024;
 +   gate = [NSCondition new];
@@ -138,7 +188,7 @@
 +
 +static bool
 +msc_cache_key(KKMSCCache *cache, const struct vk_shader_compile_info *info,
-+              bool graphics, uint8_t key[32])
++              const struct vk_graphics_pipeline_state *state, uint8_t key[32])
 +{
 +   if (!cache) return false;
 +   struct blob b;
@@ -148,7 +198,8 @@
 +   blob_write_uint32(&b, info->flags);
 +   blob_write_uint64(&b, info->rt_flags);
 +   blob_write_uint32(&b, info->next_stage_mask);
-+   blob_write_uint32(&b, graphics);
++   blob_write_uint32(&b, state != NULL);
++   blob_write_uint32(&b, state && state->ms && state->ms->sample_shading_enable);
 +   blob_write_uint32(&b, info->set_layout_count);
 +   for (unsigned i = 0; i < info->set_layout_count; i++) {
 +      blob_write_uint32(&b, info->set_layouts[i] != NULL);
@@ -229,6 +280,8 @@
 +   default: return "invalid cached rejection";
 +   }
 +}
++
++extern const struct vk_shader_ops kk_shader_ops;
 +
 +static bool
 +msc_finish_stage(struct kk_device *dev, struct vk_shader_compile_info *info,
@@ -311,7 +364,7 @@
  VkResult
  kk_msc_device_init(struct kk_device *dev)
  {
-@@ -132,6 +435,7 @@
+@@ -132,6 +443,7 @@
     simple_mtx_init(&msc->lock, mtx_plain);
     util_vma_heap_init(&msc->slots, 1, MSC_SLOTS - 1);
     dev->msc = msc;
@@ -319,7 +372,7 @@
     return VK_SUCCESS;
  }
  
-@@ -139,6 +443,7 @@
+@@ -139,6 +451,7 @@
  kk_msc_device_finish(struct kk_device *dev)
  {
     if (!dev->msc) return;
@@ -327,7 +380,15 @@
     kk_destroy_bo(dev, dev->msc->heap);
     kk_destroy_bo(dev, dev->msc->null_table);
     util_vma_heap_finish(&dev->msc->slots);
-@@ -465,11 +770,12 @@
+@@ -448,7 +761,6 @@
+    fprintf(stderr, "LIMEN_KK_MSC dxil=%s\n", message);
+ }
+ 
+-extern const struct vk_shader_ops kk_shader_ops;
+ 
+ static bool
+ msc_lower_num_workgroups(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -502,11 +814,12 @@
     return true;
  }
  
@@ -343,7 +404,7 @@
  {
     *reason = msc_load_reason;
     if (!dev->msc) return false;
-@@ -497,7 +803,6 @@
+@@ -534,7 +847,6 @@
     IRMetalLibBinary *binary = NULL;
     IRShaderReflection *reflection = NULL;
     IRRootSignature *root = NULL;
@@ -351,7 +412,7 @@
     struct blob dxil;
     blob_init(&dxil);
     struct kk_msc_shader abi = {.dynamic_count = dynamic_count};
-@@ -505,7 +810,23 @@
+@@ -542,7 +854,23 @@
     dxil_get_nir_compiler_options(&opts, SHADER_MODEL_6_6, 16 | 32 | 64, 16 | 32 | 64);
     nir->options = &opts;
     *reason = "physical buffer address or Vulkan memory model";
@@ -376,7 +437,7 @@
     struct dxil_spirv_runtime_conf conf = {0};
     conf.runtime_data_cbv.register_space = 31;
     conf.push_constant_cbv.register_space = 30;
-@@ -558,6 +879,15 @@
+@@ -597,6 +925,15 @@
     struct dxil_logger logger = {.log = msc_log};
     *reason = "NIR to DXIL failed";
     if (!nir_to_dxil(nir, &options, &logger, &dxil)) goto done;
@@ -392,7 +453,7 @@
     compiler = p_IRCompilerCreate();
     *reason = "IRCompilerCreate failed";
     if (!compiler) goto done;
-@@ -612,7 +942,13 @@
+@@ -651,7 +988,13 @@
     IRError *error = NULL;
     converted = p_IRCompilerAllocCompileAndLink(compiler, NULL, input, &error);
     if (error) {
@@ -407,7 +468,7 @@
        p_IRErrorDestroy(error);
     }
     *reason = "MSC conversion failed";
-@@ -664,42 +1000,28 @@
+@@ -703,42 +1046,28 @@
     binary = p_IRMetalLibBinaryCreate();
     *reason = "no AIR library";
     if (!binary || !p_IRObjectGetMetalLibBinary(converted, stage, binary)) goto done;
@@ -472,7 +533,7 @@
     }
  done:
     if (reflection) p_IRShaderReflectionDestroy(reflection);
-@@ -711,6 +1033,59 @@
+@@ -750,6 +1079,59 @@
     blob_finish(&dxil);
     ralloc_free(nir);
     return ok;
@@ -494,7 +555,7 @@
 +      }
 +      KKMSCCache *cache = dev->msc->cache;
 +      uint8_t key[32];
-+      bool keyed = msc_cache_key(cache, info, state != NULL, key);
++      bool keyed = msc_cache_key(cache, info, state, key);
 +      if (keyed) [cache begin:key];
 +      bool ok = false;
 +      uint32_t rejection = 0;
@@ -532,16 +593,6 @@
  }
  
  static MTLVertexFormat
---- a/src/kosmickrisp/vulkan/kk_msc.h
-+++ b/src/kosmickrisp/vulkan/kk_msc.h
-@@ -14,6 +14,7 @@
- struct kk_graphics_state;
- struct kk_buffer_view;
- struct kk_msc_device {
-+   void *cache;
-    struct kk_bo *heap;
-    struct kk_bo *null_table;
-    struct util_vma_heap slots;
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_msc_cache.h
 @@ -0,0 +1,201 @@
@@ -746,34 +797,200 @@
 +   return p;
 +}
 +#endif
---- a/src/kosmickrisp/bridge/mtl_compiler.h
-+++ b/src/kosmickrisp/bridge/mtl_compiler.h
-@@ -26,6 +26,8 @@
-    uint32_t callbacks, void **tables);
- void mtl_set_gpl_table(mtl_argument_table *table, void *function_table,
-                        uint32_t binding);
-+
-+void mtl_library_set_binary_identity(mtl_library *library, const char *identity);
- 
- /* Library */
- mtl_library *
---- a/src/kosmickrisp/bridge/mtl_compiler.m
-+++ b/src/kosmickrisp/bridge/mtl_compiler.m
-@@ -34,6 +34,17 @@
-       }
- 
-       return compiler;
-+   }
-+}
-+
-+void
-+mtl_library_set_binary_identity(mtl_library *library, const char *identity)
-+{
-+   if (!library || !identity) return;
-+   @autoreleasepool {
-+      NSString *key = [NSString stringWithFormat:@"msc-air-v1:%s", identity];
-+      objc_setAssociatedObject((id)library, &limen_metal4_library_source_key,
-+         key, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    }
+--- a/src/util/disk_cache.c
++++ b/src/util/disk_cache.c
+@@ -214,14 +214,20 @@
+    return NULL;
  }
  
+-struct disk_cache *
+-disk_cache_create(const char *gpu_name, const char *driver_id,
+-                  uint64_t driver_flags)
++static struct disk_cache *
++disk_cache_create_impl(const char *gpu_name, const char *driver_id,
++                       uint64_t driver_flags, size_t max_entry_size)
+ {
+    enum disk_cache_type cache_type;
+    struct disk_cache *cache;
+    uint64_t max_size = 0;
+    const char *max_size_str;
++
++   if (max_entry_size &&
++       (debug_get_bool_option("MESA_DISK_CACHE_SINGLE_FILE", false) ||
++        debug_get_bool_option("MESA_DISK_CACHE_DATABASE", false) ||
++        debug_get_bool_option("MESA_DISK_CACHE_COMBINE_RW_WITH_RO_FOZ", false)))
++      return NULL;
+ 
+    if (debug_get_bool_option("MESA_DISK_CACHE_SINGLE_FILE", false)) {
+       cache_type = DISK_CACHE_SINGLE_FILE;
+@@ -290,6 +296,11 @@
+                                   cache_type, max_size);
+    if (!cache)
+       return NULL;
++   if (max_entry_size && cache->path_init_failed) {
++      disk_cache_destroy(cache);
++      return NULL;
++   }
++   cache->max_entry_size = max_entry_size;
+ 
+    /* If MESA_DISK_CACHE_SINGLE_FILE is unset and MESA_DISK_CACHE_COMBINE_RW_WITH_RO_FOZ
+     * is set, then enable additional Fossilize RO caches together with the RW
+@@ -310,6 +321,23 @@
+    }
+ 
+    return cache;
++}
++
++struct disk_cache *
++disk_cache_create(const char *gpu_name, const char *driver_id,
++                  uint64_t driver_flags)
++{
++   return disk_cache_create_impl(gpu_name, driver_id, driver_flags, 0);
++}
++
++struct disk_cache *
++disk_cache_create_limited(const char *gpu_name, const char *driver_id,
++                          uint64_t driver_flags, size_t max_entry_size)
++{
++   if (!max_entry_size || max_entry_size > UINT32_MAX ||
++       max_entry_size > SIZE_MAX / 2)
++      return NULL;
++   return disk_cache_create_impl(gpu_name, driver_id, driver_flags, max_entry_size);
+ }
+ 
+ struct disk_cache *
+@@ -565,7 +593,8 @@
+                const void *data, size_t size,
+                struct cache_item_metadata *cache_item_metadata)
+ {
+-   if (!util_queue_is_initialized(&cache->cache_queue))
++   if (!util_queue_is_initialized(&cache->cache_queue) ||
++       (cache->max_entry_size && (size > cache->max_entry_size || cache_item_metadata)))
+       return;
+ 
+    struct disk_cache_put_job *dc_job =
+@@ -583,7 +612,8 @@
+                       void *data, size_t size,
+                       struct cache_item_metadata *cache_item_metadata)
+ {
+-   if (!util_queue_is_initialized(&cache->cache_queue)) {
++   if (!util_queue_is_initialized(&cache->cache_queue) ||
++       (cache->max_entry_size && (size > cache->max_entry_size || cache_item_metadata))) {
+       free(data);
+       return;
+    }
+@@ -605,6 +635,10 @@
+ 
+    if (size)
+       *size = 0;
++
++   if (cache->max_entry_size &&
++       (cache->type != DISK_CACHE_MULTI_FILE || cache->foz_ro_cache || cache->blob_get_cb))
++      return NULL;
+ 
+    if (cache->foz_ro_cache)
+       buf = disk_cache_load_item_foz(cache->foz_ro_cache, key, size);
+@@ -697,6 +731,8 @@
+ disk_cache_set_callbacks(struct disk_cache *cache, disk_cache_put_cb put,
+                          disk_cache_get_cb get)
+ {
++   if (cache->max_entry_size)
++      return;
+    cache->blob_put_cb = put;
+    cache->blob_get_cb = get;
+    disk_cache_init_queue(cache);
+--- a/src/util/disk_cache.h
++++ b/src/util/disk_cache.h
+@@ -166,6 +166,10 @@
+                   uint64_t driver_flags);
+ 
+ struct disk_cache *
++disk_cache_create_limited(const char *gpu_name, const char *driver_id,
++                          uint64_t driver_flags, size_t max_entry_size);
++
++struct disk_cache *
+ disk_cache_create_custom(const char *gpu_name, const char *driver_id,
+                          uint64_t driver_flags, const char *cache_dir_name,
+                          uint32_t max_size);
+@@ -280,6 +284,13 @@
+ }
+ 
+ static inline struct disk_cache *
++disk_cache_create_limited(const char *gpu_name, const char *driver_id,
++                          uint64_t driver_flags, size_t max_entry_size)
++{
++   return NULL;
++}
++
++static inline struct disk_cache *
+ disk_cache_create_custom(const char *gpu_name, const char *driver_id,
+                          uint64_t driver_flags, const char *cache_dir_name,
+                          uint32_t max_size)
+--- a/src/util/disk_cache_os.c
++++ b/src/util/disk_cache_os.c
+@@ -563,12 +563,16 @@
+ 
+    /* Check for extremely unlikely hash collisions */
+    if (memcmp(cache->driver_keys_blob, keys_blob, header_size) != 0) {
+-      assert(!"Mesa cache keys mismatch!");
++      if (!cache->max_entry_size)
++         assert(!"Mesa cache keys mismatch!");
+       goto fail;
+    }
+ 
+    uint32_t md_type = blob_read_uint32(&ci_blob_reader);
+    if (ci_blob_reader.overrun)
++      goto fail;
++
++   if (cache->max_entry_size && md_type != CACHE_ITEM_TYPE_UNKNOWN)
+       goto fail;
+ 
+    if (md_type == CACHE_ITEM_TYPE_GLSL) {
+@@ -602,6 +606,9 @@
+    if (cf_data->crc32 != util_hash_crc32(data, cache_data_size))
+       goto fail;
+ 
++   if (cache->max_entry_size && cf_data->uncompressed_size > cache->max_entry_size)
++      goto fail;
++
+    /* Uncompress the cache data */
+    uncompressed_data = malloc(cf_data->uncompressed_size);
+    if (!uncompressed_data)
+@@ -634,13 +641,26 @@
+ {
+    uint8_t *data = NULL;
+ 
+-   int fd = open(filename, O_RDONLY | O_CLOEXEC);
++   int flags = O_RDONLY | O_CLOEXEC;
++   if (cache->max_entry_size)
++      flags |= O_NOFOLLOW | O_NONBLOCK;
++   int fd = open(filename, flags);
+    if (fd == -1)
+       goto fail;
+ 
+    struct stat sb;
+    if (fstat(fd, &sb) == -1)
+       goto fail;
++
++   if (cache->max_entry_size) {
++      size_t max_file_size = util_compress_max_compressed_len(cache->max_entry_size);
++      size_t overhead = cache->driver_keys_blob_size + 3 + sizeof(uint32_t) +
++                        sizeof(struct cache_entry_file_data);
++      if (max_file_size < cache->max_entry_size || max_file_size > SIZE_MAX - overhead ||
++          !S_ISREG(sb.st_mode) || sb.st_size <= 0 ||
++          (uint64_t)sb.st_size > max_file_size + overhead)
++         goto fail;
++   }
+ 
+    data = malloc(sb.st_size);
+    if (data == NULL)
+--- a/src/util/disk_cache_os.h
++++ b/src/util/disk_cache_os.h
+@@ -86,6 +86,7 @@
+ 
+    /* Maximum size of all cached objects (in bytes). */
+    uint64_t max_size;
++   size_t max_entry_size;
+ 
+    /* Driver cache keys. */
+    uint8_t *driver_keys_blob;
