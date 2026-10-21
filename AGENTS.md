@@ -2,6 +2,8 @@
 
 ## Read the right plan
 
+- An unchecked item is incomplete in its stated scope; an unchecked live
+  acceptance test does not mean the source implementation is absent.
 - `docs/USER_GUIDE.md`, `docs/TROUBLESHOOTING.md` and `docs/STATUS.md` are
   the tester-facing docs; update them when user-visible behavior changes.
 - Read the relevant runtime document before changing its builder or launcher.
@@ -54,12 +56,14 @@ state so you don't duplicate or contradict work already underway:
 
 ## Current limits and implementation rules
 
-- `scripts/run-proton-game` selects a graphics stack with `--backend`
-  (`--list-backends` shows presets and their status) or with
-  `--api-path`/`--transport`/`--host-target`. It defaults to DXVK/MoltenVK.
-  The launcher and the macOS app both read `config/graphics-catalogue.toml`,
-  but the app still starts one session-wide stack per VM. It does not yet
-  route graphics per app.
+- `scripts/run-proton-game` is the developer single-workload launcher. It
+  selects a stack with `--backend` (`--list-backends` lists presets) or with
+  `--api-path`/`--transport`/`--host-target`; its omitted-choice behavior comes
+  from `config/graphics-catalogue.toml`. Do not infer the app's fresh-install
+  defaults or desktop/Steam workflow from that developer entry point. The app
+  stores a desktop profile and per-API preferences; process routing keeps a
+  coherent graphics DLL family. Old single-stack helper APIs and historical
+  smoke runs are not the current product workflow.
 - Neptune/DXMT means the native AArch64 Proton runtime with ARM64EC Neptune PE
   components and an AArch64 `nptunix.so` (`--backend dxmt`). Do not extend it,
   compare against it as if it were the current path, or fall back to it.
