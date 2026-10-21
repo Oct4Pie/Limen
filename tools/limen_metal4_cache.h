@@ -117,11 +117,16 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    uint64_t diskBudget;
    NSMutableDictionary *pendingUses;
    BOOL retryStages;
+   BOOL checkpointWorkerRunning, finalizing, backgroundSave;
+   double lastRequest, idleSeconds;
+   double syncMilliseconds;
 }
 - (id)initWithDevice:(id<MTLDevice>)dev descriptor:(MTL4CompilerDescriptor *)desc;
 - (void)begin;
 - (void)end:(BOOL)miss;
 - (void)flush;
+- (void)flushStorage;
+- (void)checkpointWorker:(id)unused;
 - (void)reindex;
 - (void)touchPath:(NSString *)path;
 - (BOOL)syncPath:(NSString *)path;
@@ -138,6 +143,8 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    device = [dev retain];
    gate = [[NSCondition alloc] init];
    lastCheckpoint = limen_metal4_clock();
+   lastRequest = lastCheckpoint;
+   idleSeconds = 5;
    const char *trace = getenv("LIMEN_KK_CACHE_TIMING");
    timing = trace && strcmp(trace, "0");
    const char *requests = getenv("LIMEN_KK_CACHE_LOG");
@@ -257,9 +264,11 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
 }
 - (BOOL)syncPath:(NSString *)path
 {
+   double started = limen_metal4_clock();
    int fd = open(path.fileSystemRepresentation, O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
    BOOL success = fd >= 0 && fsync(fd) == 0;
    if (fd >= 0) close(fd);
+   syncMilliseconds += (limen_metal4_clock()-started)*1000;
    return success;
 }
 - (BOOL)recordUsePath:(NSString *)path date:(NSDate *)date
@@ -317,9 +326,11 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
 - (void)begin
 {
    [gate lock];
-   while (checkpoint || flushing)
+   while (flushing || finalizing)
       [gate wait];
    active++;
+   lastRequest = limen_metal4_clock();
+   [gate broadcast];
    [gate unlock];
 }
 - (void)end:(BOOL)miss
@@ -327,24 +338,66 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    [gate lock];
    if (miss) misses++;
    active--;
-   if (serializer && (misses >= 512 || pendingUses.count || retryStages) &&
-       limen_metal4_clock() - lastCheckpoint >= 60) checkpoint = YES;
-   if (!active && checkpoint) {
-      flushing = YES;
-      [gate unlock];
-      [self flush];
-      [gate lock];
-      checkpoint = NO;
-      flushing = NO;
-      [gate broadcast];
+   lastRequest = limen_metal4_clock();
+   if (!finalizing && !checkpointWorkerRunning && serializer &&
+       (misses >= 512 || pendingUses.count || retryStages) &&
+       lastRequest - lastCheckpoint >= 60) {
+      checkpoint = checkpointWorkerRunning = YES;
+      [NSThread detachNewThreadSelector:@selector(checkpointWorker:) toTarget:self withObject:nil];
    }
+   [gate broadcast];
    [gate unlock];
+}
+- (void)checkpointWorker:(id)unused
+{
+   (void)unused;
+   @autoreleasepool {
+      [NSThread currentThread].name = @"Limen Metal cache checkpoint";
+      [NSThread currentThread].qualityOfService = NSQualityOfServiceUtility;
+      [gate lock];
+      for (;;) {
+         while (checkpoint && !finalizing) {
+            double now = limen_metal4_clock();
+            double remaining = MAX(idleSeconds-(now-lastRequest), 60-(now-lastCheckpoint));
+            if (!active && remaining <= 0) break;
+            if (active) [gate wait];
+            else [gate waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:remaining]];
+         }
+         BOOL save = checkpoint && !finalizing;
+         if (save) flushing = backgroundSave = YES;
+         [gate unlock];
+         if (save) [self flushStorage];
+         [gate lock];
+         flushing = backgroundSave = NO;
+         if (!save || finalizing || !(misses || retryStages || pendingUses.count)) break;
+         [gate broadcast];
+      }
+      checkpoint = checkpointWorkerRunning = NO;
+      [gate broadcast];
+      [gate unlock];
+   }
 }
 - (void)flush
 {
-   /* Final compiler release, or a checkpoint after active calls drain.
-    * New calls are blocked only during the checkpoint, never per compile.
+   /* Final release cancels the idle wait, joins a running save and then drains
+    * anything still dirty. The serializer is never used with active creates.
     */
+   [gate lock];
+   while (finalizing) [gate wait];
+   finalizing = YES;
+   checkpoint = NO;
+   [gate broadcast];
+   while (checkpointWorkerRunning || flushing || active) [gate wait];
+   flushing = YES;
+   [gate unlock];
+   [self flushStorage];
+   [gate lock];
+   flushing = finalizing = NO;
+   [gate broadcast];
+   [gate unlock];
+}
+- (void)flushStorage
+{
    if (!directory || !serializer)
       return;
    [gate lock];
@@ -357,9 +410,9 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    int lock = open(lockPath.fileSystemRepresentation, O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC, 0600);
    if (lock < 0)
       return;
-   if (flock(lock, LOCK_EX | (flushing ? LOCK_NB : 0))) {
+   if (flock(lock, LOCK_EX | (backgroundSave ? LOCK_NB : 0))) {
       int failure = errno;
-      if (flushing && (failure == EWOULDBLOCK || failure == EAGAIN)) {
+      if (backgroundSave && (failure == EWOULDBLOCK || failure == EAGAIN)) {
          /* Keep the serializer's binaries and retry after a second rather
           * than hold the entire compiler behind another worker's disk I/O.
           */
@@ -371,6 +424,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    }
    NSError *error = nil;
    NSFileManager *fm = [NSFileManager defaultManager];
+   syncMilliseconds = 0;
    [gate lock];
    NSDictionary *uses = [[pendingUses copy] autorelease];
    [pendingUses removeAllObjects];
@@ -385,6 +439,8 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
          fprintf(stderr, "LIMEN_METAL_CACHE:recency-deferred:path=%s\n", path.UTF8String);
       }
    }
+   double recencyEnded = limen_metal4_clock();
+   double indexMilliseconds = 0, serializeMilliseconds = 0;
    uint64_t capturedMisses = misses;
    BOOL captured = capturedMisses != 0;
    NSString *savedPath = nil;
@@ -408,7 +464,10 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
       BOOL indexed = [index writeToFile:bodyPath options:NSDataWritingAtomic error:&error] && [self syncPath:bodyPath];
       if (!unindexed)
          indexed = indexed && [pipelineData writeToFile:pipelinePath options:NSDataWritingAtomic error:&error] && [self syncPath:pipelinePath];
+      double serializationStarted = limen_metal4_clock();
+      indexMilliseconds = (serializationStarted-recencyEnded)*1000;
       BOOL serialized = indexed && [serializer serializeAsArchiveAndFlushToURL:[NSURL fileURLWithPath:stage] error:&error];
+      serializeMilliseconds = (limen_metal4_clock()-serializationStarted)*1000;
       bytes = [[fm attributesOfItemAtPath:stage error:NULL][NSFileSize] unsignedLongLongValue];
       if (serialized && bytes) {
          savedPath = final;
@@ -428,6 +487,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
          fprintf(stderr, "LIMEN_METAL_CACHE:capture-deferred:misses=%llu\n", (unsigned long long)misses);
       }
    }
+   double publicationStarted = limen_metal4_clock();
    NSArray *published = [self publishStages];
    for (NSString *final in published) {
       id<MTL4Archive> archive = [device newArchiveWithURL:[NSURL fileURLWithPath:final] error:&error];
@@ -458,6 +518,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    /* Segments avoid overwriting another worker's binaries. Eviction bounds
     * storage across upgrades; Metal validates archive/device compatibility.
     */
+   double pruningStarted = limen_metal4_clock();
    NSArray *names = limen_metal4_archive_names(directory);
    uint64_t total = 0;
    for (NSString *name in names) {
@@ -482,10 +543,13 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    [archives release]; archives = [retained copy];
    [self reindex];
    BOOL saved = savedPath && [fm fileExistsAtPath:savedPath];
-   fprintf(stderr, "LIMEN_METAL_CACHE:store:saved=%d:bytes=%llu:retained=%llu:misses=%llu:dirty=%llu:captured=%d:published=%zu:staged-pending=%d:uses=%zu:duration-ms=%.3f%s%s\n",
+   fprintf(stderr, "LIMEN_METAL_CACHE:store:saved=%d:bytes=%llu:retained=%llu:misses=%llu:dirty=%llu:captured=%d:published=%zu:staged-pending=%d:uses=%zu:background=%d:index-ms=%.3f:serialize-ms=%.3f:publish-ms=%.3f:prune-ms=%.3f:sync-ms=%.3f:duration-ms=%.3f%s%s\n",
       saved, (unsigned long long)bytes, (unsigned long long)total,
       (unsigned long long)capturedMisses, (unsigned long long)misses,
       captured, (size_t)published.count, retryStages, (size_t)uses.count,
+      backgroundSave, indexMilliseconds, serializeMilliseconds,
+      (pruningStarted-publicationStarted)*1000, (limen_metal4_clock()-pruningStarted)*1000,
+      syncMilliseconds,
       (limen_metal4_clock() - started) * 1000,
       error ? ":error=" : "", error ? error.localizedDescription.UTF8String : "");
    [gate lock];

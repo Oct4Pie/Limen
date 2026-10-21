@@ -12,6 +12,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'native Apple Metal 4 control')
 class Metal4CacheTests(unittest.TestCase):
+    def test_idle_checkpoint_does_not_run_on_request_and_final_release_joins(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'idle'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools'),
+                            str(ROOT / 'tools/tests/metal4_cache_idle.m'), '-framework',
+                            'Metal', '-framework', 'Foundation', '-pthread', '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=15)
+            self.assertIn('METAL4_IDLE_PASS:request-never-saves=1:active-create-exclusion=1:debounce=1:final-joins=1:final-cancels-idle=1', result.stdout)
+
     def test_binary_singleflight_retains_thousands_and_retries_failure(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / 'singleflight'

@@ -62,10 +62,16 @@ int main(int argc,char **argv)
       if (!strcmp(argv[2], "cold")) {
          cache->misses = 384;
          cache->lastCheckpoint = 0;
+         cache->idleSeconds = 0.01;
       }
       pthread_t threads[4]; struct thread_work thread_work[4];
       for(unsigned i=0;i<4;i++) { thread_work[i]=(struct thread_work){&work,i}; assert(!pthread_create(&threads[i],NULL,create_pipelines,&thread_work[i])); }
       for(unsigned i=0;i<4;i++) assert(!pthread_join(threads[i],NULL));
+      [cache->gate lock];
+      NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+      while (cache->checkpointWorkerRunning)
+         assert([cache->gate waitUntilDate:deadline]);
+      [cache->gate unlock];
       assert(cache->active==0 && !cache->flushing && !cache->checkpoint);
       assert(cache->archives.count>0 && cache->misses<128);
       if(!strcmp(argv[2],"warm")) assert(cache->misses==0);
