@@ -532,7 +532,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
 +   b->cursor = nir_before_instr(&intr->instr);
 +   nir_def *size = nir_get_ssbo_size(b, 32, intr->src[index_src].ssa);
 +   nir_def *valid = nir_iand(b, nir_uge_imm(b, size, bytes),
-+      nir_ule(b, intr->src[offset_src].ssa, nir_iadd_imm(b, size, -(int)bytes)));
++      nir_uge(b, nir_iadd_imm(b, size, -(int)bytes), intr->src[offset_src].ssa));
 +   nir_def *zero = has_dest ? nir_imm_zero(b, intr->def.num_components, intr->def.bit_size) : NULL;
 +   nir_push_if(b, valid);
 +   nir_intrinsic_instr *access = nir_instr_as_intrinsic(nir_instr_clone(b->shader, &intr->instr));
