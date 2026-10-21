@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "msc_test_features.h"
 
 #define CHECK(call) do { VkResult r = (call); if (r != VK_SUCCESS) { \
    fprintf(stderr, "%s failed: %d\n", #call, r); exit(1); } } while (0)
@@ -38,6 +39,7 @@ int main(int argc, char **argv)
       VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                                           .pNext = &f11};
       vkGetPhysicalDeviceFeatures2(physical, &features);
+      limen_msc_test_features(&features, &f11, &f12, &f13);
       float priority = 1;
       VkDeviceQueueCreateInfo queue_info = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
          .queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &priority};

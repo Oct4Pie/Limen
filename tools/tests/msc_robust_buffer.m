@@ -39,7 +39,18 @@ int main(int argc, char **argv)
       VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                                           .pNext = &f11};
       vkGetPhysicalDeviceFeatures2(physical, &features);
-      if (!robust.robustBufferAccess2 || !robust.nullDescriptor) return 1;
+      if (!robust.robustBufferAccess2 || !robust.nullDescriptor ||
+          !features.features.robustBufferAccess || !f12.scalarBlockLayout ||
+          !f12.descriptorBindingPartiallyBound || !f12.descriptorBindingVariableDescriptorCount) return 2;
+      features.features = (VkPhysicalDeviceFeatures){.robustBufferAccess = VK_TRUE};
+      robust = (VkPhysicalDeviceRobustness2FeaturesEXT){
+         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+         .robustBufferAccess2 = VK_TRUE, .nullDescriptor = VK_TRUE};
+      f12 = (VkPhysicalDeviceVulkan12Features){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+         .pNext = &robust, .scalarBlockLayout = VK_TRUE, .descriptorBindingPartiallyBound = VK_TRUE,
+         .descriptorBindingVariableDescriptorCount = VK_TRUE};
+      features.pNext = &f12;
+      fprintf(stderr, "feature_profile=minimal; robustBufferAccess=1 robustBufferAccess2=1 nullDescriptor=1 scalarBlockLayout=1 descriptorBindingPartiallyBound=1 descriptorBindingVariableDescriptorCount=1; all_other_features=0\n");
       const char *extension = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
       float priority = 1;
       VkDeviceQueueCreateInfo queue_info = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -103,7 +114,8 @@ int main(int argc, char **argv)
                expected[64 + i] = i < 4 ? 42 + i : 133;
             VkDescriptorSetLayout layouts[3];
             VkDescriptorSetLayoutBinding binding = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
-            VkDescriptorBindingFlags flags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+            VkDescriptorBindingFlags flags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
+               VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT;
             VkDescriptorSetLayoutBindingFlagsCreateInfo binding_flags = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
                .bindingCount = 1, .pBindingFlags = &flags};
             for (unsigned s = 0; s < 3; s++) {
@@ -130,8 +142,12 @@ int main(int argc, char **argv)
                .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &pool_size};
             VkDescriptorPool pool;
             CHECK(vkCreateDescriptorPool(device, &pool_info, NULL, &pool));
+            uint32_t allocated_descriptors = 4;
+            VkDescriptorSetVariableDescriptorCountAllocateInfo variable = {
+               .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO,
+               .descriptorSetCount = 1, .pDescriptorCounts = &allocated_descriptors};
             VkDescriptorSetAllocateInfo set_info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-               .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &layouts[2]};
+               .pNext = &variable, .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &layouts[2]};
             VkDescriptorSet set;
             CHECK(vkAllocateDescriptorSets(device, &set_info, &set));
             VkDescriptorBufferInfo addresses[4] = {{buffer,0,4096},{buffer,0,4096},{buffer,0,4096},{length ? buffer : VK_NULL_HANDLE,length ? 256 : 0,length ? length : VK_WHOLE_SIZE}};

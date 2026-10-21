@@ -48,7 +48,7 @@ write_file(const char *path, const void *data, size_t size)
 int
 main(int argc, char **argv)
 {
-   CHECK(argc == 2);
+   CHECK(argc == 2 || (argc == 4 && !strcmp(argv[2], "--race")));
    CHECK(setenv("MESA_SHADER_CACHE_DIR", argv[1], 1) == 0);
    CHECK(setenv("MESA_SHADER_CACHE_DISABLE", "false", 1) == 0);
    CHECK(setenv("MESA_DISK_CACHE_SINGLE_FILE", "false", 1) == 0);
@@ -57,6 +57,38 @@ main(int argc, char **argv)
    CHECK(setenv("MESA_DISK_CACHE_COMBINE_RW_WITH_RO_FOZ", "false", 1) == 0);
    struct disk_cache *cache = disk_cache_create_limited("msc-outer-test", "make_check_uncompressed", 0, 1024);
    CHECK(cache != NULL && cache->max_entry_size == 1024);
+   if (argc == 4) {
+      cache_key race_key;
+      const char race_identity[] = "barrier-started-writers";
+      disk_cache_compute_key(cache, race_identity, sizeof(race_identity), race_key);
+      if (!strcmp(argv[3], "verify")) {
+         size_t race_size = 0;
+         unsigned char *observed = disk_cache_get(cache, race_key, &race_size);
+         CHECK(observed && race_size == 1024 && observed[0] >= 'A' && observed[0] <= 'H');
+         for (size_t i = 1; i < race_size; i++) CHECK(observed[i] == observed[0]);
+         char *race_path = disk_cache_get_cache_filename(cache, race_key);
+         struct stat race_stat;
+         CHECK(race_path && lstat(race_path, &race_stat) == 0 &&
+               S_ISREG(race_stat.st_mode) && race_stat.st_nlink == 1 &&
+               race_stat.st_size > 0 && race_stat.st_size <= 2048);
+         printf("MSC_CACHE_OUTER_CONTENTION_OK writers=8 bytes=1024 winner=%c\n", observed[0]);
+         free(race_path);
+         free(observed);
+      } else {
+         char *end;
+         unsigned long id = strtoul(argv[3], &end, 10);
+         CHECK(*argv[3] && !*end && id < 8);
+         unsigned char race_payload[1024];
+         memset(race_payload, 'A' + id, sizeof(race_payload));
+         printf("READY %lu\n", id);
+         CHECK(fflush(stdout) == 0 && getchar() == 'g');
+         disk_cache_put(cache, race_key, race_payload, sizeof(race_payload), NULL);
+         disk_cache_wait_for_idle(cache);
+         printf("MSC_CACHE_OUTER_WRITER_OK id=%lu\n", id);
+      }
+      disk_cache_destroy(cache);
+      return 0;
+   }
    cache_key key;
    const unsigned char payload[] = "bounded cache payload";
    disk_cache_compute_key(cache, payload, sizeof(payload), key);
@@ -107,6 +139,33 @@ main(int argc, char **argv)
    data = disk_cache_get(cache, key, &size);
    CHECK(data && size == sizeof(payload) && !memcmp(data, payload, size));
    free(data);
+   cache_key other;
+   memcpy(other, key, sizeof(other));
+   other[sizeof(other) - 1] ^= 1;
+   char *other_path = disk_cache_get_cache_filename(cache, other), *temporary;
+   CHECK(other_path && asprintf(&temporary, "%s.tmp", other_path) > 0);
+   const char sentinel[] = "writer-target-must-stay-unchanged";
+   write_file(target, sentinel, sizeof(sentinel));
+   for (unsigned attack = 0; attack < 3; attack++) {
+      CHECK((attack == 0 ? symlink(target, temporary) :
+             attack == 1 ? link(target, temporary) : mkfifo(temporary, 0600)) == 0);
+      disk_cache_put(cache, other, payload, sizeof(payload), NULL);
+      disk_cache_wait_for_idle(cache);
+      miss(cache, other);
+      char observed[sizeof(sentinel)];
+      fd = open(target, O_RDONLY);
+      CHECK(fd >= 0 && read(fd, observed, sizeof(observed)) == sizeof(observed) && close(fd) == 0);
+      CHECK(!memcmp(observed, sentinel, sizeof(sentinel)));
+      CHECK(stat(target, &st) == 0 && st.st_size == sizeof(sentinel));
+      CHECK(unlink(temporary) == 0);
+   }
+   write_file(temporary, oversized, sizeof(oversized));
+   disk_cache_put(cache, other, payload, sizeof(payload), NULL);
+   disk_cache_wait_for_idle(cache);
+   data = disk_cache_get(cache, other, &size);
+   CHECK(data && size == sizeof(payload) && !memcmp(data, payload, size));
+   CHECK(stat(other_path, &st) == 0 && st.st_size < sizeof(oversized));
+   free(data); free(temporary); free(other_path);
    disk_cache_destroy(cache);
    const char *backends[] = {"MESA_DISK_CACHE_SINGLE_FILE", "MESA_DISK_CACHE_DATABASE", "MESA_DISK_CACHE_COMBINE_RW_WITH_RO_FOZ"};
    for (unsigned i = 0; i < sizeof(backends) / sizeof(backends[0]); i++) {

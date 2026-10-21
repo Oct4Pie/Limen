@@ -1,7 +1,20 @@
 """Checks shared by the isolated native MSC qualification runners."""
 from pathlib import Path
+from collections import Counter
 import hashlib
 import re
+
+
+def verify_compiler_selection(stderr):
+    """Accept explicit monolithic or MSC GPL completion, never silent fallback."""
+    paths = dict(Counter(re.findall(r'LIMEN_KK_SHADER_COMPILER path=(\S+)', stderr)))
+    gpl = len(re.findall(r'^LIMEN_KK_MSC linked-stages=2 dxil-converts=0 source-compiles=0$', stderr, re.M))
+    native_bodies = len(re.findall(r'LIMEN_GPL:body-source-request=1:', stderr))
+    native_links = len(re.findall(r'LIMEN_GPL:linked-bodies=2:', stderr))
+    verified = bool((paths.get('msc') or gpl) and not paths.get('failed') and
+                    not paths.get('msl') and not native_bodies and not native_links)
+    return {'verified':verified, 'paths':paths, 'msc_gpl_links':gpl,
+            'msl_gpl_body_requests':native_bodies, 'msl_gpl_links':native_links}
 
 
 def verify_loaded_libraries(stderr, driver, converter, mode):

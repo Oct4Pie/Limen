@@ -46,7 +46,7 @@ callers unchanged.
     struct util_vma_heap slots;
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m
-@@ -115,6 +115,317 @@
+@@ -117,6 +117,320 @@
     return msc_hash;
  }
  
@@ -140,7 +140,7 @@ callers unchanged.
 +- (NSData *)read:(const uint8_t *)key
 +{
 +   NSData *k = [NSData dataWithBytes:key length:32];
-+   NSData *data = [records objectForKey:k];
++   NSData *data = [[[records objectForKey:k] retain] autorelease];
 +   if (data) return data;
 +   if (!disk) return nil;
 +   size_t size = 0;
@@ -199,7 +199,10 @@ callers unchanged.
 +   blob_write_uint64(&b, info->rt_flags);
 +   blob_write_uint32(&b, info->next_stage_mask);
 +   blob_write_uint32(&b, state != NULL);
-+   blob_write_uint32(&b, state && state->ms && state->ms->sample_shading_enable);
++   blob_write_uint32(&b, info->stage == MESA_SHADER_FRAGMENT &&
++                         state && state->ms && state->ms->sample_shading_enable);
++   blob_write_uint32(&b, info->stage == MESA_SHADER_FRAGMENT && state && state->ms ?
++                         state->ms->rasterization_samples : 0);
 +   blob_write_uint32(&b, info->set_layout_count);
 +   for (unsigned i = 0; i < info->set_layout_count; i++) {
 +      blob_write_uint32(&b, info->set_layouts[i] != NULL);
@@ -364,7 +367,7 @@ callers unchanged.
  VkResult
  kk_msc_device_init(struct kk_device *dev)
  {
-@@ -132,6 +443,7 @@
+@@ -134,6 +448,7 @@
     simple_mtx_init(&msc->lock, mtx_plain);
     util_vma_heap_init(&msc->slots, 1, MSC_SLOTS - 1);
     dev->msc = msc;
@@ -372,7 +375,7 @@ callers unchanged.
     return VK_SUCCESS;
  }
  
-@@ -139,6 +451,7 @@
+@@ -141,6 +456,7 @@
  kk_msc_device_finish(struct kk_device *dev)
  {
     if (!dev->msc) return;
@@ -380,7 +383,7 @@ callers unchanged.
     kk_destroy_bo(dev, dev->msc->heap);
     kk_destroy_bo(dev, dev->msc->null_table);
     util_vma_heap_finish(&dev->msc->slots);
-@@ -448,7 +761,6 @@
+@@ -451,7 +767,6 @@
     fprintf(stderr, "LIMEN_KK_MSC dxil=%s\n", message);
  }
  
@@ -388,7 +391,7 @@ callers unchanged.
  
  static bool
  msc_lower_num_workgroups(nir_builder *b, nir_intrinsic_instr *intr, void *data)
-@@ -502,11 +814,12 @@
+@@ -585,11 +900,12 @@
     return true;
  }
  
@@ -400,11 +403,18 @@ callers unchanged.
                  const VkAllocationCallbacks *alloc,
 -                struct vk_shader **out, const char **reason)
 +                struct vk_shader **out, const char **reason,
-+                const uint8_t key[32], uint32_t *rejection)
++                const uint8_t key[32], uint32_t *rejection, bool skip_cached_dxil)
  {
     *reason = msc_load_reason;
     if (!dev->msc) return false;
-@@ -534,7 +847,6 @@
+@@ -612,13 +928,12 @@
+    if (dynamic_count > KK_MAX_DYNAMIC_BUFFERS || (dynamic_count && info->set_layout_count > 29)) return false;
+    nir_shader *nir = nir_shader_clone(NULL, info->nir);
+    if (!nir) { *reason = "NIR clone allocation"; return false; }
+-   bool ok = false;
++   bool ok = false, from_cached_dxil = false;
+    IRCompiler *compiler = NULL;
+    IRObject *input = NULL, *converted = NULL;
     IRMetalLibBinary *binary = NULL;
     IRShaderReflection *reflection = NULL;
     IRRootSignature *root = NULL;
@@ -412,7 +422,7 @@ callers unchanged.
     struct blob dxil;
     blob_init(&dxil);
     struct kk_msc_shader abi = {.dynamic_count = dynamic_count};
-@@ -542,7 +854,23 @@
+@@ -626,7 +941,24 @@
     dxil_get_nir_compiler_options(&opts, SHADER_MODEL_6_6, 16 | 32 | 64, 16 | 32 | 64);
     nir->options = &opts;
     *reason = "physical buffer address or Vulkan memory model";
@@ -426,18 +436,19 @@ callers unchanged.
 +   if (key) {
 +      msc_cache_kind_key(key, KK_MSC_CACHE_DXIL, dxil_key);
 +      struct kk_msc_cache_record record;
-+      if (msc_cache_read(cache, dxil_key, info->stage, &record) &&
++      if (!skip_cached_dxil && msc_cache_read(cache, dxil_key, info->stage, &record) &&
 +          record.kind == KK_MSC_CACHE_DXIL) {
 +         blob_write_bytes(&dxil, record.payload, record.payload_size);
 +         if (dxil.out_of_memory) goto done;
 +         msc_cache_log("dxil", "hit", dxil_key);
++         from_cached_dxil = true;
 +         goto dxil_ready;
 +      }
 +   }
     struct dxil_spirv_runtime_conf conf = {0};
     conf.runtime_data_cbv.register_space = 31;
     conf.push_constant_cbv.register_space = 30;
-@@ -597,6 +925,15 @@
+@@ -681,6 +1013,15 @@
     struct dxil_logger logger = {.log = msc_log};
     *reason = "NIR to DXIL failed";
     if (!nir_to_dxil(nir, &options, &logger, &dxil)) goto done;
@@ -453,7 +464,7 @@ callers unchanged.
     compiler = p_IRCompilerCreate();
     *reason = "IRCompilerCreate failed";
     if (!compiler) goto done;
-@@ -651,7 +988,13 @@
+@@ -735,7 +1076,13 @@
     IRError *error = NULL;
     converted = p_IRCompilerAllocCompileAndLink(compiler, NULL, input, &error);
     if (error) {
@@ -468,7 +479,7 @@ callers unchanged.
        p_IRErrorDestroy(error);
     }
     *reason = "MSC conversion failed";
-@@ -703,42 +1046,28 @@
+@@ -787,42 +1134,28 @@
     binary = p_IRMetalLibBinaryCreate();
     *reason = "no AIR library";
     if (!binary || !p_IRObjectGetMetalLibBinary(converted, stage, binary)) goto done;
@@ -533,9 +544,20 @@ callers unchanged.
     }
  done:
     if (reflection) p_IRShaderReflectionDestroy(reflection);
-@@ -750,6 +1079,59 @@
+@@ -833,7 +1166,72 @@
+    if (root) p_IRRootSignatureDestroy(root);
     blob_finish(&dxil);
     ralloc_free(nir);
++   if (!ok && from_cached_dxil) {
++      /* A stale or malformed cached payload cannot establish unsupported
++       * source. Retry once under the wrapper's existing single-flight gate;
++       * skip the DXIL read even if an unremovable disk file remains. */
++      [cache remove:dxil_key];
++      msc_cache_log("dxil", "rejected", dxil_key);
++      *rejection = 0;
++      return msc_compile_stage_uncached(dev, info, state, alloc, out, reason,
++                                        key, rejection, true);
++   }
     return ok;
 +}
 +
@@ -553,6 +575,8 @@ callers unchanged.
 +         *reason = "embedded immutable sampler ABI not qualified";
 +         return false;
 +      }
++      if (!kk_msc_preflight_resources(dev, info, reason)) return false;
++      if (!kk_msc_preflight_sample_shading(dev, info, state, reason)) return false;
 +      KKMSCCache *cache = dev->msc->cache;
 +      uint8_t key[32];
 +      bool keyed = msc_cache_key(cache, info, state, key);
@@ -578,7 +602,7 @@ callers unchanged.
 +         msc_cache_log("air", "miss", key);
 +      }
 +      ok = msc_compile_stage_uncached(dev, info, state, alloc, out, reason,
-+                                      keyed ? key : NULL, &rejection);
++                                      keyed ? key : NULL, &rejection, false);
 +      if (!ok && keyed && rejection) {
 +         struct kk_msc_cache_record record = {
 +            .kind = KK_MSC_CACHE_NEGATIVE, .stage = info->stage, .rejection = rejection,
@@ -901,18 +925,21 @@ callers unchanged.
     disk_cache_init_queue(cache);
 --- a/src/util/disk_cache.h
 +++ b/src/util/disk_cache.h
-@@ -166,6 +166,10 @@
+@@ -165,6 +165,13 @@
+ disk_cache_create(const char *gpu_name, const char *timestamp,
                    uint64_t driver_flags);
  
- struct disk_cache *
++/* Bounded multifile records without metadata; unsupported backends return NULL.
++ * The limit applies before file and decompression allocations. Zero is invalid.
++ */
++struct disk_cache *
 +disk_cache_create_limited(const char *gpu_name, const char *driver_id,
 +                          uint64_t driver_flags, size_t max_entry_size);
 +
-+struct disk_cache *
+ struct disk_cache *
  disk_cache_create_custom(const char *gpu_name, const char *driver_id,
                           uint64_t driver_flags, const char *cache_dir_name,
-                          uint32_t max_size);
-@@ -280,6 +284,13 @@
+@@ -280,6 +287,13 @@
  }
  
  static inline struct disk_cache *
@@ -984,6 +1011,57 @@ callers unchanged.
  
     data = malloc(sb.st_size);
     if (data == NULL)
+@@ -784,7 +804,10 @@
+    if (asprintf(&filename_tmp, "%s.tmp", filename) == -1)
+       goto done;
+ 
+-   fd = open(filename_tmp, O_WRONLY | O_CLOEXEC | O_CREAT, 0644);
++   int write_flags = O_WRONLY | O_CLOEXEC | O_CREAT;
++   if (dc_job->cache->max_entry_size)
++      write_flags |= O_NOFOLLOW | O_NONBLOCK;
++   fd = open(filename_tmp, write_flags, 0644);
+ 
+    /* Make the two-character subdirectory within the cache as needed. */
+    if (fd == -1) {
+@@ -793,8 +816,14 @@
+ 
+       make_cache_file_directory(dc_job->cache, dc_job->key);
+ 
+-      fd = open(filename_tmp, O_WRONLY | O_CLOEXEC | O_CREAT, 0644);
++      fd = open(filename_tmp, write_flags, 0644);
+       if (fd == -1)
++         goto done;
++   }
++
++   if (dc_job->cache->max_entry_size) {
++      struct stat temporary;
++      if (fstat(fd, &temporary) || !S_ISREG(temporary.st_mode) || temporary.st_nlink != 1)
+          goto done;
+    }
+ 
+@@ -823,7 +852,10 @@
+     * didn't exist and now. In this case, we don't do anything more,
+     * (to ensure the size accounting of the cache doesn't get off).
+     */
+-   fd_final = open(filename, O_RDONLY | O_CLOEXEC);
++   int read_flags = O_RDONLY | O_CLOEXEC;
++   if (dc_job->cache->max_entry_size)
++      read_flags |= O_NOFOLLOW | O_NONBLOCK;
++   fd_final = open(filename, read_flags);
+    if (fd_final != -1) {
+       unlink(filename_tmp);
+       goto done;
+@@ -842,6 +874,10 @@
+     * rename them atomically to the destination filename, and also
+     * perform an atomic increment of the total cache size.
+     */
++   if (dc_job->cache->max_entry_size && ftruncate(fd, 0) == -1) {
++      unlink(filename_tmp);
++      goto done;
++   }
+    int ret = write_all(fd, cache_blob.data, cache_blob.size);
+    if (ret == -1) {
+       unlink(filename_tmp);
 --- a/src/util/disk_cache_os.h
 +++ b/src/util/disk_cache_os.h
 @@ -86,6 +86,7 @@

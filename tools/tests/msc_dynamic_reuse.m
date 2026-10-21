@@ -39,6 +39,13 @@ int main(int argc, char **argv)
       VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                                           .pNext = &f11};
       vkGetPhysicalDeviceFeatures2(physical, &features);
+      if (!features.features.shaderStorageBufferArrayDynamicIndexing ||
+          !f12.runtimeDescriptorArray || !f12.bufferDeviceAddress) return 2;
+      features.features = (VkPhysicalDeviceFeatures){.shaderStorageBufferArrayDynamicIndexing = VK_TRUE};
+      f12 = (VkPhysicalDeviceVulkan12Features){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+         .runtimeDescriptorArray = VK_TRUE, .bufferDeviceAddress = VK_TRUE};
+      features.pNext = &f12;
+      fprintf(stderr, "feature_profile=minimal; shaderStorageBufferArrayDynamicIndexing=1 runtimeDescriptorArray=1 bufferDeviceAddress=1; all_other_features=0\n");
       float priority = 1;
       VkDeviceQueueCreateInfo queue_info = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
          .queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &priority};

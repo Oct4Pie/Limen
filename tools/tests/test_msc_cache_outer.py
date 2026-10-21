@@ -8,9 +8,55 @@ import argparse
 import json
 import os
 from pathlib import Path
+import selectors
 import shlex
 import subprocess
 import tempfile
+import time
+
+
+def check_contention(exe, cache_dir, env):
+    """Release eight ready processes onto one cache key, then read the winner."""
+    children, lines = [], []
+    try:
+        with selectors.DefaultSelector() as selector:
+            for writer in range(8):
+                child = subprocess.Popen([str(exe), cache_dir, "--race", str(writer)],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True, env=env)
+                children.append(child)
+                selector.register(child.stdout, selectors.EVENT_READ, writer)
+            deadline = time.monotonic() + 15
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("cache writers did not all reach the start barrier")
+                for key, _ in selector.select(remaining):
+                    line = key.fileobj.readline()
+                    if line != f"READY {key.data}\n":
+                        raise RuntimeError(f"unexpected writer readiness: {line!r}")
+                    lines.append(line)
+                    selector.unregister(key.fileobj)
+        for child in children:
+            child.stdin.write("g\n")
+            child.stdin.flush()
+            child.stdin.close()
+            child.stdin = None
+        for writer, child in enumerate(children):
+            stdout, stderr = child.communicate(timeout=30)
+            lines.extend([stdout, stderr])
+            if child.returncode or stdout != f"MSC_CACHE_OUTER_WRITER_OK id={writer}\n":
+                raise RuntimeError(f"cache writer {writer} failed: {child.returncode}\n{stdout}{stderr}")
+        result = subprocess.run([str(exe), cache_dir, "--race", "verify"], env=env,
+                                text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=30, check=True)
+        lines.append(result.stdout)
+        return "".join(lines)
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.communicate()
 
 
 def main():
@@ -39,6 +85,12 @@ def main():
         (output / "result.txt").write_text(result.stdout)
         print(result.stdout, end="")
         result.check_returncode()
+    with tempfile.TemporaryDirectory(prefix="contention-", dir=output) as cache_dir:
+        contention = check_contention(exe, cache_dir, env)
+        (output / "contention.txt").write_text(contention)
+        with (output / "result.txt").open("a") as f:
+            f.write(contention)
+        print(contention, end="")
 
 
 if __name__ == "__main__":

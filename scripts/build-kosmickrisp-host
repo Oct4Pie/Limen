@@ -13,11 +13,11 @@ msc_patch_sha256=25f9dd707a98caf55f2338ae0266d282be2d5ef2404ad1eb1fd2224cd8f73d2
 msc_graphics_patch="$project_dir/patches/kosmickrisp/0078-msc-graphics-pipelines.patch"
 msc_graphics_patch_sha256=ede4a70ac4ff431303ac4f7e414e9098b23506e27069a3aad68fa58943638871
 msc_descriptor_patch="$project_dir/patches/kosmickrisp/0079-msc-descriptor-semantics.patch"
-msc_descriptor_patch_sha256=ab4856655877cc9edca42cc6c673a0af6b140cae4263afdbdf17cd3433ae3a53
+msc_descriptor_patch_sha256=1a32393e3656ce7b22d71496bdd59a790b14f4de7eab60da8841253a4bc83466
 msc_cache_patch="$project_dir/patches/kosmickrisp/0080-msc-persistent-cache.patch"
-msc_cache_patch_sha256=c79677b317fedafb1e223d19e16c10803affe044342c78d58ad511df9c620a63
+msc_cache_patch_sha256=ce793e683740f288e18fe0895e4dfb3ecf784c97580f9a9f95cf641f5406ebf5
 msc_graphics_io_patch="$project_dir/patches/kosmickrisp/0081-msc-active-graphics-io.patch"
-msc_graphics_io_patch_sha256=84e5ce8b182e7e40ab638122bb72e1a0ff4732d22edb34aa5540020040c7c954
+msc_graphics_io_patch_sha256=0c0fdd72c8683f1cacd6bcab3b9e19956b3fdcdcc408b986219dafdf3285384b
 if test -n "$msc_sdk"; then
     case "$source_dir" in "$project_dir"/build/results/msc-backend-*/source) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/source' >&2; exit 2;; esac
     case "$output_dir" in "$project_dir"/build/results/msc-backend-*/driver) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/driver' >&2; exit 2;; esac
