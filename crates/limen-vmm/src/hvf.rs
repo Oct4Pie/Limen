@@ -96,6 +96,16 @@ const GPU_PENDING_WORK_WAKE_MAX: Duration = Duration::from_millis(2);
 // host->guest socket polling while the GPU coordinator is waking frequently.
 const NETWORK_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const MAX_PRESENTATION_STALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+// The coordinator manually services Cocoa/Metal instead of entering NSApplication's
+// run loop. Drain temporary Objective-C objects at each graphics service boundary;
+// owned Retained objects in the presenter and GPU device survive this scope.
+fn host_graphics_scope<R>(
+    work: impl for<'pool> FnOnce(objc2::rc::AutoreleasePool<'pool>) -> R,
+) -> R {
+    objc2::rc::autoreleasepool(work)
+}
+
 const SIGTERM: i32 = 15;
 const SIGNAL_ERROR: usize = usize::MAX;
 
@@ -1719,7 +1729,7 @@ fn run_vcpus(
                     eprintln!("host requested controlled guest shutdown");
                 }
                 if let Some(gpu) = gpu.as_mut() {
-                    gpu.service_pending_work(memory)?;
+                    host_graphics_scope(|_| gpu.service_pending_work(memory))?;
                     #[cfg(feature = "venus")]
                     for (index, address) in presenter_writers.iter_mut().enumerate() {
                         if address.is_some_and(|(address, _)| !gpu.presenter_write_blocked(address))
@@ -1774,7 +1784,7 @@ fn run_vcpus(
                 };
                 if let Some(gpu) = gpu.as_mut() {
                     if display && shutdown.should_pump_presentation() {
-                        match gpu.pump_host_events(&mut host_input) {
+                        match host_graphics_scope(|_| gpu.pump_host_events(&mut host_input)) {
                             Ok(HostPresentationEvent::Continue) => {}
                             Ok(
                                 HostPresentationEvent::Resize { .. }
@@ -2014,19 +2024,21 @@ fn run_vcpus(
                                     write_value,
                                 },
                         } => {
-                            let result = handle_mmio_access(
-                                &exception,
-                                write_value,
-                                memory,
-                                block,
-                                console,
-                                gpu,
-                                inputs,
-                                network,
-                                sound,
-                                shares,
-                                serial,
-                            )?;
+                            let result = host_graphics_scope(|_| {
+                                handle_mmio_access(
+                                    &exception,
+                                    write_value,
+                                    memory,
+                                    block,
+                                    console,
+                                    gpu,
+                                    inputs,
+                                    network,
+                                    sound,
+                                    shares,
+                                    serial,
+                                )
+                            })?;
                             let register = mmio_target_register(exception.syndrome)?;
                             command_senders[index]
                                 .send(CpuCommand::Resume {
@@ -3536,6 +3548,30 @@ fn check(operation: &str, result: i32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn graphics_service_scope_drains_temporary_objects_and_preserves_owned_objects() {
+        use objc2::{
+            rc::{Retained, Weak},
+            runtime::NSObject,
+        };
+
+        let (temporary, owned, owned_weak) = super::host_graphics_scope(|pool| {
+            let temporary = NSObject::new();
+            let weak = Weak::new(&*temporary);
+            // SAFETY: This is the innermost pool; the borrowed object never
+            // escapes it. Only its zeroing weak reference crosses the scope.
+            let _ = unsafe { Retained::autorelease(temporary, pool) };
+            assert!(weak.load().is_some());
+            let owned = NSObject::new();
+            let owned_weak = Weak::new(&*owned);
+            (weak, owned, owned_weak)
+        });
+        assert!(temporary.load().is_none());
+        assert!(owned_weak.load().is_some());
+        drop(owned);
+        assert!(owned_weak.load().is_none());
+    }
+
     #[cfg(feature = "venus")]
     #[test]
     fn protected_blob_store_faults_include_hvf_translation_and_isv_zero() {
