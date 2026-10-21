@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <pthread.h>
 #include <limits.h>
+#include <stdatomic.h>
 #define VK_NULL_HANDLE NULL
 #define VK_UUID_SIZE 16
 #define VK_SUCCESS 0
@@ -36,8 +37,9 @@ struct vkr_device {
  struct vkr_physical_device *physical_device;
  pthread_rwlock_t limen_cache_lock;
  VkPipelineCache limen_cache;
- unsigned limen_cache_dirty;
- uint64_t limen_cache_checkpoint_ns;
+ atomic_uint limen_cache_dirty;
+ atomic_uint_fast64_t limen_cache_checkpoint_ns;
+ struct limen_cache_worker *limen_cache_worker;
  char limen_cache_path[PATH_MAX];
  struct {
  VkResult (*CreatePipelineCache)(VkDevice, const VkPipelineCacheCreateInfo *, void *, VkPipelineCache *);
@@ -49,8 +51,11 @@ struct vkr_device {
 #define vkr_log(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
 #include "limen_pipeline_cache.h"
 static struct vkr_physical_device physical;
-static bool fail_export, oversize;
+static bool fail_export, oversize, reject_import;
 static size_t export_size = sizeof(struct blob), imported_size;
+static pthread_mutex_t export_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t export_cond = PTHREAD_COND_INITIALIZER;
+static bool block_export, export_waiting;
 static void props(VkPhysicalDevice unused, VkPhysicalDeviceProperties2 *p) {
  (void)unused; p->properties=physical.properties;
  VkPhysicalDeviceDriverProperties *driver=p->pNext;
@@ -58,6 +63,7 @@ static void props(VkPhysicalDevice unused, VkPhysicalDeviceProperties2 *p) {
 }
 static VkResult create(VkDevice d, const VkPipelineCacheCreateInfo *i, void *a, VkPipelineCache *out) {
  (void)d; (void)a;
+ if(reject_import && i->initialDataSize) return -1;
  *out=calloc(1,sizeof(**out)); assert(*out);
  (*out)->header[0]=32; (*out)->header[1]=1; (*out)->header[2]=11; (*out)->header[3]=22;
  memcpy((*out)->uuid,physical.properties.pipelineCacheUUID,16);
@@ -75,8 +81,14 @@ static VkResult merge(VkDevice d,VkPipelineCache c,unsigned count,const VkPipeli
  (void)d; for(unsigned i=0;i<count;i++) c->bits|=src[i]->bits; return VK_SUCCESS;
 }
 static VkResult data(VkDevice d,VkPipelineCache c,size_t *size,void *dst) {
+ pthread_mutex_lock(&export_mutex);
+ while(block_export) {
+  export_waiting=true; pthread_cond_broadcast(&export_cond);
+  pthread_cond_wait(&export_cond,&export_mutex);
+ }
+ pthread_mutex_unlock(&export_mutex);
  (void)d; if(fail_export) return -1;
- if(!dst) { *size=oversize ? LIMEN_PIPELINE_CACHE_LIMIT+1 : export_size; return VK_SUCCESS; }
+ if(!dst) { *size=oversize ? SIZE_MAX : export_size; return VK_SUCCESS; }
  assert(*size>=export_size); memset(dst,0x5a,export_size);
  memcpy(dst,c,sizeof(*c)); *size=export_size; return VK_SUCCESS;
 }
@@ -127,6 +139,52 @@ int main(int argc,char **argv) {
  assert(imported_size==export_size && reloaded.limen_cache->bits==8);
  assert(!limen_cache_checkpoint_due(&reloaded));
  limen_cache_finish(&reloaded,true);
+ /* No fixed import ceiling: a sparse >1 GiB generation is mapped, validated,
+  * and passed to the driver without allocating/reading a full-size copy.
+  */
+ struct vkr_device huge=device(); limen_cache_init(&huge);
+ file=fopen(huge.limen_cache_path,"wb"); assert(file);
+ assert(fwrite(huge.limen_cache,1,sizeof(struct blob),file)==sizeof(struct blob));
+ off_t huge_size=(off_t)1024*1024*1024+4096;
+ assert(!fseeko(file,huge_size-1,SEEK_SET)); assert(fputc(0x5a,file)!=EOF);
+ assert(!fclose(file));
+ imported_size=0;
+ struct vkr_device huge_loaded=device(); limen_cache_init(&huge_loaded);
+ assert(imported_size==(size_t)huge_size);
+ limen_cache_finish(&huge_loaded,true); limen_cache_finish(&huge,true);
+ /* Block the actual production persistence worker inside driver export.
+  * The caller still returns, other compiles can hold the live read lock,
+  * and subsequent dirty increments survive the completed snapshot.
+  */
+ char async_root[PATH_MAX];
+ assert(snprintf(async_root,sizeof(async_root),"%s/async",argv[1])<(int)sizeof(async_root));
+ setenv("LIMEN_VKR_CACHE_DIR",async_root,1); export_size=sizeof(struct blob);
+ struct vkr_device async=device(); limen_cache_init(&async);
+ async.limen_cache->bits=16; async.limen_cache_dirty=512;
+ async.limen_cache_checkpoint_ns=limen_cache_clock()-LIMEN_PIPELINE_CACHE_CHECKPOINT_NS;
+ block_export=true; limen_cache_schedule(&async,VK_NULL_HANDLE);
+ pthread_mutex_lock(&export_mutex);
+ while(!export_waiting) pthread_cond_wait(&export_cond,&export_mutex);
+ pthread_mutex_unlock(&export_mutex);
+ assert(!pthread_rwlock_tryrdlock(&async.limen_cache_lock));
+ pthread_rwlock_unlock(&async.limen_cache_lock);
+ async.limen_cache->bits|=32; atomic_fetch_add(&async.limen_cache_dirty,1);
+ limen_cache_schedule(&async,VK_NULL_HANDLE);
+ pthread_mutex_lock(&export_mutex); block_export=false;
+ pthread_cond_broadcast(&export_cond); pthread_mutex_unlock(&export_mutex);
+ pthread_join(async.limen_cache_worker->thread,NULL);
+ async.limen_cache_worker->joinable=false;
+ assert(async.limen_cache_dirty==1);
+ limen_cache_finish(&async,true);
+ struct vkr_device async_reload=device(); limen_cache_init(&async_reload);
+ assert(async_reload.limen_cache->bits==48); limen_cache_finish(&async_reload,true);
+ reject_import=true;
+ struct vkr_device rejected=device(); limen_cache_init(&rejected);
+ assert(rejected.limen_cache && rejected.limen_cache->bits==0);
+ reject_import=false; limen_cache_finish(&rejected,true);
  puts("HOST_CACHE_STORAGE_PASS:cross-worker-merge,reload,export-failure,limit,UUID,truncation");
  puts("HOST_CACHE_LARGE_PASS:65MiB-save-reload,checkpoint-throttle,final-flush");
+ puts("HOST_CACHE_ASYNC_PASS:nonblocking-reply,live-cache-readable,new-dirty-retained,final-flush");
+ puts("HOST_CACHE_UNCAPPED_IMPORT_PASS:sparse-over-1GiB");
+ puts("HOST_CACHE_REJECTED_GENERATION_PASS:fresh-cache-stays-enabled");
 }
