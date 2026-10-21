@@ -581,6 +581,8 @@ pub(crate) struct GpuDevice {
     #[cfg(all(target_os = "macos", feature = "venus"))]
     blocked_control_chains: VecDeque<BlockedControlChain>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
+    last_control_stall_trace: Option<Instant>,
+    #[cfg(all(target_os = "macos", feature = "venus"))]
     context_resources: BTreeMap<u32, BTreeSet<u32>>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     blob_scanout: Option<BlobScanout>,
@@ -772,6 +774,7 @@ struct BlockedControlChain {
 #[derive(Default, Clone)]
 struct CommandDependencies {
     resources: BTreeSet<u32>,
+    all_resources_of: Option<u32>,
     contexts: BTreeSet<u32>,
     timeline: Option<(u32, u8)>,
     read_only: bool,
@@ -779,9 +782,17 @@ struct CommandDependencies {
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
 impl CommandDependencies {
-    fn conflicts(&self, other: &Self) -> bool {
+    fn resources_in<'a>(&'a self, contexts: &'a BTreeMap<u32, BTreeSet<u32>>) -> &'a BTreeSet<u32> {
+        self.all_resources_of
+            .and_then(|id| contexts.get(&id))
+            .unwrap_or(&self.resources)
+    }
+
+    fn conflicts(&self, other: &Self, contexts: &BTreeMap<u32, BTreeSet<u32>>) -> bool {
         let has_writer = !self.read_only || !other.read_only;
-        let shares_resource = !self.resources.is_disjoint(&other.resources);
+        let shares_resource = !self
+            .resources_in(contexts)
+            .is_disjoint(other.resources_in(contexts));
         (has_writer && shares_resource)
             || !self.contexts.is_disjoint(&other.contexts)
             || (self.timeline.is_some() && self.timeline == other.timeline)
@@ -861,6 +872,8 @@ impl GpuDevice {
             blob_scanout_generation: 0,
             #[cfg(all(target_os = "macos", feature = "venus"))]
             blocked_control_chains: VecDeque::new(),
+            #[cfg(all(target_os = "macos", feature = "venus"))]
+            last_control_stall_trace: None,
             #[cfg(all(target_os = "macos", feature = "venus"))]
             context_resources: BTreeMap::new(),
             #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -1311,12 +1324,6 @@ impl GpuDevice {
 
         let started = Instant::now();
         for _ in 0..MAX_QUEUE_CHAINS_PER_SERVICE {
-            #[cfg(all(target_os = "macos", feature = "venus"))]
-            if queue_index == CONTROL_QUEUE
-                && self.pending_renderer_completions.len() >= MAX_QUEUE_CHAINS_PER_SERVICE
-            {
-                return Ok(());
-            }
             if started.elapsed() >= QUEUE_SERVICE_BUDGET {
                 return Ok(());
             }
@@ -1332,6 +1339,13 @@ impl GpuDevice {
             let chain = if retrying {
                 held
             } else {
+                #[cfg(all(target_os = "macos", feature = "venus"))]
+                if queue_index == CONTROL_QUEUE
+                    && self.blocked_control_chains.len() >= usize::from(CONTROL_QUEUE_SIZE)
+                {
+                    self.trace_control_stall("held-capacity", None);
+                    return Ok(());
+                }
                 self.transport
                     .queue_mut(queue_index)?
                     .pop_available(memory)?
@@ -1339,6 +1353,7 @@ impl GpuDevice {
             let Some(chain) = chain else {
                 #[cfg(all(target_os = "macos", feature = "venus"))]
                 if queue_index == CONTROL_QUEUE && !self.blocked_control_chains.is_empty() {
+                    self.trace_control_stall("held-wait", None);
                     return Ok(());
                 }
                 self.queue_service_pending[usize::from(queue_index)] = false;
@@ -1439,10 +1454,22 @@ impl GpuDevice {
             && (self.control_command_blocked(&request)
                 || (check_predecessors
                     && self.blocked_control_chains.iter().any(|held| {
-                        self.command_dependencies(&held.request)
-                            .conflicts(&self.command_dependencies(&request))
+                        self.command_dependencies(&held.request).conflicts(
+                            &self.command_dependencies(&request),
+                            &self.context_resources,
+                        )
                     })))
         {
+            self.trace_control_stall(
+                if self.renderer_response_capacity_blocked(&request) {
+                    "renderer-capacity"
+                } else if self.control_command_blocked(&request) {
+                    "dependency"
+                } else {
+                    "held-predecessor"
+                },
+                Some(&request),
+            );
             return Ok(ChainCompletion::Blocked);
         }
         #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -1559,6 +1586,9 @@ impl GpuDevice {
             // Failed commands only return an error; they cannot mutate backing.
             return false;
         }
+        if self.renderer_response_capacity_blocked(request) {
+            return true;
+        }
         let dependencies = self.command_dependencies(request);
         let writes_resource = !dependencies.read_only;
         if self
@@ -1568,9 +1598,13 @@ impl GpuDevice {
             .any(|pending| {
                 (pending.read.producer != 0
                     && (dependencies.contexts.contains(&pending.read.producer)
-                        || dependencies.resources.contains(&pending.read.resource_id)))
+                        || dependencies
+                            .resources_in(&self.context_resources)
+                            .contains(&pending.read.resource_id)))
                     || (writes_resource
-                        && dependencies.resources.contains(&pending.read.resource_id))
+                        && dependencies
+                            .resources_in(&self.context_resources)
+                            .contains(&pending.read.resource_id))
                     || (dependencies.timeline.is_some()
                         && dependencies.timeline == fence_timeline(pending.header))
             })
@@ -1583,7 +1617,10 @@ impl GpuDevice {
         // the next service pass; don't let that address be rebound first.
         if writes_resource
             && self.cancelled_source_reads.iter().any(|read| {
-                read.mapping.is_some() && dependencies.resources.contains(&read.resource_id)
+                read.mapping.is_some()
+                    && dependencies
+                        .resources_in(&self.context_resources)
+                        .contains(&read.resource_id)
             })
         {
             return true;
@@ -1592,7 +1629,7 @@ impl GpuDevice {
             || !self
                 .pending_renderer_completions
                 .iter()
-                .any(|p| dependencies.conflicts(&p.dependencies))
+                .any(|p| dependencies.conflicts(&p.dependencies, &self.context_resources))
         {
             return false;
         }
@@ -1606,6 +1643,96 @@ impl GpuDevice {
             );
         }
         true
+    }
+
+    /// Reserve renderer-response capacity without stopping commands that can
+    /// supply shared ring memory or create an independent context. Holding the
+    /// entire control queue here can prevent the pending submissions retiring.
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn renderer_response_capacity_blocked(&self, request: &[u8]) -> bool {
+        if self.graphics_failed
+            || self.pending_renderer_completions.len() < MAX_QUEUE_CHAINS_PER_SERVICE
+        {
+            return false;
+        }
+        let Ok((command, header)) = parse_header(request) else {
+            return false;
+        };
+        if requires_renderer_fence(command) && header.flags & FLAG_FENCE != 0 {
+            return true;
+        }
+        if command != CMD_RESOURCE_FLUSH {
+            return false;
+        }
+        let resource = get_u32(request, 40).unwrap_or(0);
+        self.graphics.as_ref().is_some_and(|graphics| {
+            (graphics.classic_resources.contains_key(&resource)
+                && self
+                    .scanout
+                    .is_some_and(|scanout| scanout.resource_id == resource)
+                && self
+                    .classic_render_context
+                    .is_some_and(|context| graphics.contexts.contains(&context)))
+                || self.blob_scanout.as_ref().is_some_and(|scanout| {
+                    scanout.resource_id == resource
+                        && matches!(scanout.source, BlobScanoutSource::Gfxstream)
+                })
+        })
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn trace_control_stall(&mut self, reason: &str, request: Option<&[u8]>) {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*TRACE.get_or_init(|| {
+            std::env::var_os("LIMEN_FENCE_TRACE").is_some()
+                || std::env::var_os("LIMEN_GRAPHICS_TRACE").is_some()
+        }) {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .last_control_stall_trace
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.last_control_stall_trace = Some(now);
+        let describe = |bytes: &[u8]| {
+            parse_header(bytes).ok().map(|(command, header)| {
+                let dependencies = self.command_dependencies(bytes);
+                let resource_set = dependencies.resources_in(&self.context_resources);
+                let resources: Vec<_> = resource_set.iter().take(8).collect();
+                format!(
+                    "cmd={command:#x}/ctx={}/fence={}/resources_first={resources:?}/resource_count={}",
+                    header.context_id, header.fence_id, resource_set.len()
+                )
+            })
+        };
+        let held: Vec<_> = self
+            .blocked_control_chains
+            .iter()
+            .take(8)
+            .filter_map(|held| describe(&held.request))
+            .collect();
+        let pending: Vec<_> = self
+            .pending_renderer_completions
+            .iter()
+            .take(8)
+            .map(|pending| {
+                (
+                    pending.command,
+                    pending.header.context_id,
+                    pending.timeline(),
+                    pending.header.fence_id,
+                )
+            })
+            .collect();
+        eprintln!(
+            "LIMEN_GPU_CONTROL_STALL:reason={reason} request={:?} pending_count={} held_count={} pending_first={pending:?} held_first={held:?}",
+            request.and_then(describe),
+            self.pending_renderer_completions.len(),
+            self.blocked_control_chains.len()
+        );
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -1624,7 +1751,7 @@ impl GpuDevice {
                         .all(|earlier| {
                             !self
                                 .command_dependencies(&earlier.request)
-                                .conflicts(&access)
+                                .conflicts(&access, &self.context_resources)
                         }))
                 .then_some(index)
             })?;
@@ -1682,10 +1809,11 @@ impl GpuDevice {
         }
         // Opaque translator streams cannot be decoded safely by the device.
         // Treat a submit/destroy as touching every resource visible to that context.
-        if matches!(command, CMD_SUBMIT_3D | CMD_CTX_DESTROY)
-            && let Some(resources) = self.context_resources.get(&header.context_id)
-        {
-            access.resources.extend(resources);
+        if matches!(command, CMD_SUBMIT_3D | CMD_CTX_DESTROY) {
+            access.all_resources_of = self
+                .context_resources
+                .contains_key(&header.context_id)
+                .then_some(header.context_id);
         }
         access
     }
@@ -2464,9 +2592,15 @@ impl GpuDevice {
                     mapping: None,
                 },
             );
-        eprintln!(
-            "virtio-gpu created blob {resource_id}: memory={blob_memory}, bytes={size}, backing_entries={entry_count}"
-        );
+        if self
+            .graphics
+            .as_ref()
+            .is_some_and(|graphics| graphics.trace_classic_resources)
+        {
+            eprintln!(
+                "virtio-gpu created blob {resource_id}: memory={blob_memory}, bytes={size}, backing_entries={entry_count}"
+            );
+        }
         RESP_OK_NODATA
     }
 
@@ -3661,10 +3795,12 @@ impl GpuDevice {
             rectangle,
         });
         self.blob_scanout = None;
-        eprintln!(
-            "virtio-gpu selected classic 3D scanout: resource={resource_id}, {}x{}+{},{}",
-            rectangle.width, rectangle.height, rectangle.x, rectangle.y
-        );
+        if graphics.trace_classic_resources || generation <= 2 {
+            eprintln!(
+                "virtio-gpu selected classic 3D scanout: resource={resource_id}, {}x{}+{},{}",
+                rectangle.width, rectangle.height, rectangle.x, rectangle.y
+            );
+        }
         Some(RESP_OK_NODATA)
     }
     fn set_scanout(&mut self, request: &[u8]) -> u32 {
@@ -4767,6 +4903,31 @@ mod tests {
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     #[test]
+    fn submit_dependencies_borrow_large_context_resource_sets() {
+        let mut gpu = GpuDevice::new();
+        pending_presenter(&mut gpu);
+        gpu.context_resources.insert(8, (1..=50_000).collect());
+        for command in [CMD_SUBMIT_3D, CMD_CTX_DESTROY] {
+            let mut submit = request(command, 32);
+            put_u32(&mut submit, 16, 8);
+            let deps = gpu.command_dependencies(&submit);
+            assert_eq!(deps.all_resources_of, Some(8));
+            assert!(deps.resources.is_empty());
+            // The dependency references the existing set, even with 50k
+            // resources. Building it never allocates or walks that set.
+            assert!(std::ptr::eq(
+                deps.resources_in(&gpu.context_resources),
+                std::ptr::from_ref(&gpu.context_resources[&8])
+            ));
+            assert!(gpu.control_command_blocked(&submit));
+            gpu.context_resources.get_mut(&8).unwrap().remove(&11);
+            assert!(!gpu.control_command_blocked(&submit));
+            gpu.context_resources.get_mut(&8).unwrap().insert(11);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
     fn read_only_scanout_commands_can_share_a_pending_source() {
         let mut gpu = GpuDevice::new();
         pending_presenter(&mut gpu);
@@ -5136,6 +5297,7 @@ mod tests {
             context_lost: false,
             dependencies: CommandDependencies {
                 resources: BTreeSet::from([11]),
+                all_resources_of: None,
                 contexts: BTreeSet::from([context_id]),
                 timeline: fence_timeline(header),
                 read_only: false,
@@ -5289,26 +5451,136 @@ mod tests {
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     #[test]
-    fn pending_response_capacity_stops_consuming_control_descriptors() {
+    fn pending_response_capacity_allows_independent_control_progress() {
         let mut gpu = GpuDevice::new();
         let mut memory = TestMemory::new();
+        let descriptor_address = MEMORY_BASE + 0x3000;
+        let driver_address = MEMORY_BASE + 0x4000;
+        let device_address = MEMORY_BASE + 0x5000;
+        let queue = gpu.transport.queue_mut(CONTROL_QUEUE).unwrap();
+        queue.set_size(u32::from(CONTROL_QUEUE_SIZE)).unwrap();
+        queue
+            .set_descriptor_low(u32::try_from(descriptor_address).unwrap())
+            .unwrap();
+        queue
+            .set_driver_low(u32::try_from(driver_address).unwrap())
+            .unwrap();
+        queue
+            .set_device_low(u32::try_from(device_address).unwrap())
+            .unwrap();
+        queue.set_ready(1).unwrap();
         for fence in 0..MAX_QUEUE_CHAINS_PER_SERVICE {
             gpu.pending_renderer_completions
                 .push_back(pending(7, 1, fence as u64));
         }
-        gpu.blocked_control_chains.push_back(BlockedControlChain {
-            request: vec![],
-            chain: DescriptorChain {
-                head: 9,
-                descriptors: vec![],
-            },
-        });
+        let mut submit = request(CMD_SUBMIT_3D, 32);
+        put_u32(&mut submit, 4, FLAG_FENCE | FLAG_INFO_RING_INDEX);
+        put_u32(&mut submit, 16, 7);
+        submit[20] = 1;
+        gpu.blocked_control_chains
+            .push_back(held_request(1, submit));
+        for (index, command) in [
+            CMD_CTX_CREATE,
+            CMD_RESOURCE_CREATE_BLOB,
+            CMD_RESOURCE_MAP_BLOB,
+            CMD_GET_DISPLAY_INFO,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut bytes = request(command, 96);
+            put_u32(&mut bytes, 16, 8);
+            put_u32(&mut bytes, 24, 99);
+            let head = u16::try_from(index + 2).unwrap();
+            memory.write(MEMORY_BASE, &bytes).unwrap();
+            gpu.blocked_control_chains.push_back(BlockedControlChain {
+                request: bytes,
+                chain: DescriptorChain {
+                    head,
+                    descriptors: vec![
+                        Descriptor {
+                            address: MEMORY_BASE,
+                            length: 96,
+                            writable: false,
+                        },
+                        Descriptor {
+                            address: MEMORY_BASE + 0x1000,
+                            length: 512,
+                            writable: true,
+                        },
+                    ],
+                },
+            });
+            // No live renderer is needed: even setup/map errors must receive
+            // their response instead of waiting behind unrelated GPU work.
+            gpu.service_queue(CONTROL_QUEUE, &mut memory).unwrap();
+            let mut used_index = [0; 2];
+            memory.read(device_address + 2, &mut used_index).unwrap();
+            assert_eq!(
+                u16::from_le_bytes(used_index),
+                u16::try_from(index + 1).unwrap()
+            );
+            assert_eq!(gpu.blocked_control_chains.len(), 1);
+            if command == CMD_GET_DISPLAY_INFO {
+                let mut response = [0; 4];
+                memory.read(MEMORY_BASE + 0x1000, &mut response).unwrap();
+                assert_eq!(u32::from_le_bytes(response), RESP_OK_DISPLAY_INFO);
+            }
+        }
+        // Also drain a freshly published query, rather than only held work.
+        let mut descriptors = [0; 32];
+        descriptors[0..8].copy_from_slice(&MEMORY_BASE.to_le_bytes());
+        put_u32(&mut descriptors, 8, 96);
+        descriptors[12..14].copy_from_slice(&1_u16.to_le_bytes());
+        descriptors[14..16].copy_from_slice(&31_u16.to_le_bytes());
+        descriptors[16..24].copy_from_slice(&(MEMORY_BASE + 0x1000).to_le_bytes());
+        put_u32(&mut descriptors, 24, 512);
+        descriptors[28..30].copy_from_slice(&2_u16.to_le_bytes());
+        memory
+            .write(descriptor_address + 30 * 16, &descriptors)
+            .unwrap();
+        memory
+            .write(driver_address + 4, &30_u16.to_le_bytes())
+            .unwrap();
+        memory
+            .write(driver_address + 2, &1_u16.to_le_bytes())
+            .unwrap();
         gpu.service_queue(CONTROL_QUEUE, &mut memory).unwrap();
+        let mut used_index = [0; 2];
+        memory.read(device_address + 2, &mut used_index).unwrap();
+        assert_eq!(u16::from_le_bytes(used_index), 5);
         assert_eq!(
             gpu.pending_renderer_completions.len(),
             MAX_QUEUE_CHAINS_PER_SERVICE
         );
-        assert_eq!(gpu.blocked_control_chains.front().unwrap().chain.head, 9);
+        // Releasing one renderer slot makes the 65th submit eligible again.
+        gpu.pending_renderer_completions.pop_front();
+        assert_eq!(gpu.take_ready_control_chain().unwrap().head, 1);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn full_held_queue_stops_consuming_without_losing_requests() {
+        let mut gpu = GpuDevice::new();
+        gpu.pending_renderer_completions
+            .push_back(pending(7, 1, 90));
+        let mut destroy = request(CMD_CTX_DESTROY, 32);
+        put_u32(&mut destroy, 16, 7);
+        for head in 0..CONTROL_QUEUE_SIZE {
+            gpu.blocked_control_chains
+                .push_back(held_request(head, destroy.clone()));
+        }
+        gpu.service_queue(CONTROL_QUEUE, &mut TestMemory::new())
+            .unwrap();
+        assert_eq!(
+            gpu.blocked_control_chains.len(),
+            usize::from(CONTROL_QUEUE_SIZE)
+        );
+        assert_eq!(gpu.pending_renderer_completions.len(), 1);
+        assert!(gpu.queue_service_pending[usize::from(CONTROL_QUEUE)]);
+        // The descriptor limit must not stop already-held eligible work.
+        gpu.pending_renderer_completions.clear();
+        assert_eq!(gpu.take_ready_control_chain().unwrap().head, 0);
     }
 
     const MEMORY_BASE: u64 = 0x1000;
