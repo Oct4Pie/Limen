@@ -10,6 +10,8 @@ mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
 msc_sdk=${LIMEN_KOSMICKRISP_MSC_SDK:-}
 msc_patch="$project_dir/patches/kosmickrisp/0075-msc-compute-prototype.patch"
 msc_patch_sha256=25f9dd707a98caf55f2338ae0266d282be2d5ef2404ad1eb1fd2224cd8f73d28
+msc_graphics_patch="$project_dir/patches/kosmickrisp/0078-msc-graphics-pipelines.patch"
+msc_graphics_patch_sha256=ede4a70ac4ff431303ac4f7e414e9098b23506e27069a3aad68fa58943638871
 if test -n "$msc_sdk"; then
     case "$source_dir" in "$project_dir"/build/results/msc-backend-*/source) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/source' >&2; exit 2;; esac
     case "$output_dir" in "$project_dir"/build/results/msc-backend-*/driver) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/driver' >&2; exit 2;; esac
@@ -502,9 +504,16 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_patch" | awk '{print $1}')" = "$msc_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_patch"
     git -C "$build_source_dir" apply "$msc_patch"
+    test "$(shasum -a 256 "$msc_graphics_patch" | awk '{print $1}')" = "$msc_graphics_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_graphics_patch"
+    git -C "$build_source_dir" apply "$msc_graphics_patch"
+    msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h src/compiler/spirv/spirv_to_nir.c \
         src/microsoft/compiler/dxil_internal.h \
+        src/microsoft/compiler/dxil_signature.c \
+        src/microsoft/spirv_to_dxil/dxil_spirv_nir.h \
+        src/microsoft/spirv_to_dxil/dxil_spirv_nir_lower_bindless.c \
         src/kosmickrisp/vulkan/kk_descriptor_set.h \
         src/kosmickrisp/vulkan/kk_cmd_dispatch.c \
         src/kosmickrisp/vulkan/kk_msc.h src/kosmickrisp/vulkan/kk_msc.m | LC_ALL=C sort -u)
@@ -544,7 +553,7 @@ mkdir -p "$output_dir"
 set --
 if test -n "$msc_sdk"; then
     set -- -Dspirv-to-dxil=true "-Dobjc_args=-I$msc_sdk/include" \
-        "-Dc_args=-DLIMEN_KK_MSC_PATCH_SHA256=$msc_patch_sha256"
+        "-Dc_args=-DLIMEN_KK_MSC_PATCH_SHA256=$msc_compiler_sha256"
 fi
 meson setup "$build_dir" "$build_source_dir" \
     --buildtype="$build_type" -Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
@@ -692,9 +701,11 @@ codesign --verify --strict "$final_driver"
     printf 'retired_patch_set=0014,0016,0033\n'
     if test -n "$msc_sdk"; then
         printf 'msc_prototype_patch_sha256=%s\n' "$msc_patch_sha256"
+        printf 'msc_graphics_patch_sha256=%s\n' "$msc_graphics_patch_sha256"
+        printf 'msc_compiler_patches_sha256=%s\n' "$msc_compiler_sha256"
         printf 'msc_sdk_header_sha256=%s\n' "$(shasum -a 256 "$msc_sdk/include/metal_irconverter/metal_irconverter.h" | awk '{print $1}')"
         printf 'msc_dylib_policy=caller-supplied-absolute-path-not-bundled\n'
-        printf 'msc_status=compute-prototype-host-output-unqualified\n'
+        printf 'msc_status=experimental-graphics-host-qualification-in-progress\n'
     fi
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
