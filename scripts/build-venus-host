@@ -60,6 +60,10 @@ cache_header="$project_dir/tools/limen_pipeline_cache.h"
 cache_header_sha256=2c7bfe5f8056030f27dfa1821345febbb2afcb2b1877549dfeef9c4cc12fde40
 cache_checkpoint_patch="$project_dir/patches/virglrenderer/0030-bound-large-cache-checkpoint-frequency.patch"
 cache_checkpoint_patch_sha256=31c040db3ce24b0a67e285fd226c525e58671b30f47be1a141225a1c1a0c71d6
+feedback_index_patch="$project_dir/patches/virglrenderer/0031-neptune-index-feedback-host-objects.patch"
+feedback_index_patch_sha256=180f82196658332d0d78c86b8e080257aa5b65d03580a61efcd847a895e2b533
+query_version_patch="$project_dir/patches/virglrenderer/0032-upstream-query-end-versions.patch"
+query_version_patch_sha256=1eeebe885c6b7e82ca8fa9ba82434421f67d7a6ecbadca0f746b63aeb2a0bf34
 parallel_cache_patch="$project_dir/patches/virglrenderer/0033-parallel-pipeline-cache-snapshots.patch"
 parallel_cache_patch_sha256=627af82e6bbb39793b7f1c9eed51f65b57d23fd4122ff2df87de22cd35d455d7
 lane_patch="$project_dir/patches/virglrenderer/0022-per-context-vulkan-lane.patch"
@@ -173,6 +177,14 @@ fi
 test "$(shasum -a 256 "$parallel_cache_patch" | awk '{print $1}')" = "$parallel_cache_patch_sha256" || exit 1
 if git -C "$source_dir" apply --reverse --check "$parallel_cache_patch" 2>/dev/null; then
     git -C "$source_dir" apply --reverse "$parallel_cache_patch"
+fi
+test "$(shasum -a 256 "$query_version_patch" | awk '{print $1}')" = "$query_version_patch_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$query_version_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$query_version_patch"
+fi
+test "$(shasum -a 256 "$feedback_index_patch" | awk '{print $1}')" = "$feedback_index_patch_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$feedback_index_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$feedback_index_patch"
 fi
 test "$(shasum -a 256 "$cache_checkpoint_patch" | awk '{print $1}')" = "$cache_checkpoint_patch_sha256" || exit 1
 if git -C "$source_dir" apply --reverse --check "$cache_checkpoint_patch" 2>/dev/null; then
@@ -363,6 +375,10 @@ git -C "$source_dir" apply --check "$pipeline_containment_patch"
 git -C "$source_dir" apply "$pipeline_containment_patch"
 git -C "$source_dir" apply --check "$cache_checkpoint_patch"
 git -C "$source_dir" apply "$cache_checkpoint_patch"
+git -C "$source_dir" apply --check "$feedback_index_patch"
+git -C "$source_dir" apply "$feedback_index_patch"
+git -C "$source_dir" apply --check "$query_version_patch"
+git -C "$source_dir" apply "$query_version_patch"
 git -C "$source_dir" apply --check "$parallel_cache_patch"
 git -C "$source_dir" apply "$parallel_cache_patch"
 export LDFLAGS="-L$epoxy_dir/lib -L$angle_dir/lib -Wl,-rpath,$epoxy_dir/lib -Wl,-rpath,$angle_dir/lib"
@@ -385,7 +401,7 @@ dependency_inputs=$(
         shasum -a 256 "$pipeline_containment_patch"
         shasum -a 256 "$pipeline_patch"
         shasum -a 256 "$pipeline_activity_patch"
-        shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$parallel_cache_patch"
+        shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch"
         printf '%s\n' "$lane_patch_sha256" "$bgra_patch_sha256"
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256" "$linear_caps_patch_sha256" "$exact_pitch_patch_sha256"
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
@@ -425,7 +441,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
     shasum -a 256 "$context_health_patch"
     shasum -a 256 "$pipeline_patch"
     shasum -a 256 "$pipeline_activity_patch"
-    shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$parallel_cache_patch"
+    shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch"
     shasum -a 256 "$lane_patch" "$bgra_patch"
     shasum -a 256 "$steamac_query_patch"
     shasum -a 256 "$pipeline_containment_patch"
