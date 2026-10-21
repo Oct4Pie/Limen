@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -18,6 +19,45 @@ CACHE = runpy.run_path(str(HELPER))
 
 
 class ShaderCacheTests(unittest.TestCase):
+    def test_replay_recovers_only_zero_filled_record_tail_without_editing_source(self):
+        magic = b'\x81FOSSILIZEDB\0\0\0\x06'
+        record = b'0' * 39 + b'1' + struct.pack('<IIII', 2, 1, 0, 2) + b'{}'
+        valid = magic + record
+        with tempfile.TemporaryDirectory() as home:
+            source = Path(home) / 'steamapprun_recorded.foz'
+            env = self.env(home)
+            env['LIMEN_SHADER_CACHE_ROOT'] = str(Path(home) / 'namespace')
+            for suffix, recover in [(b'', False), (b'\0' * 1502, True),
+                                    (b'\0' * 56 + b'bad' + b'\0' * 56, False)]:
+                original = valid + suffix
+                source.write_bytes(original)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    selected = CACHE['replay_cache_input'](str(source), env)
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(selected != str(source), recover)
+                if recover:
+                    self.assertEqual(Path(selected).read_bytes(), valid)
+
+    def test_replay_keeps_valid_payload_that_ends_in_zeros(self):
+        magic = b'\x81FOSSILIZEDB\0\0\0\x06'
+        record = b'0' * 40 + struct.pack('<IIII', 128, 1, 0, 128) + b'\0' * 128
+        with tempfile.TemporaryDirectory() as home:
+            source = Path(home) / 'steamapprun_recorded.foz'
+            source.write_bytes(magic + record)
+            self.assertEqual(CACHE['replay_cache_input'](str(source), self.env(home)), str(source))
+
+    def test_explicit_byte_budget_has_no_512m_namespace_cliff(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.env(home)
+            env['LIMEN_SHADER_CACHE_BUDGET_MB'] = '32768'
+            game = CACHE['environment'](env, '230410', '/game.exe', False)
+            self.assertEqual(game['MESA_SHADER_CACHE_MAX_SIZE'], '32768M')
+            self.assertEqual(CACHE['cache_budget'](env), 32 * 1024**3)
+            self.assertEqual(CACHE['cache_budget']({}), 16 * 1024**3)
+            for value in ('0', '-1', '2G', 'invalid'):
+                with self.assertRaises(ValueError):
+                    CACHE['cache_budget']({'LIMEN_SHADER_CACHE_BUDGET_MB': value})
+
     def env(self, home, lane='kosmickrisp'):
         return dict(HOME=str(home), LIMEN_VULKAN_LANE=lane,
                     VN_LIMEN_HOST_LANE=lane, LIMEN_GRAPHICS_PROFILE='composed',
@@ -123,7 +163,7 @@ class ShaderCacheTests(unittest.TestCase):
             finally:
                 os.close(read_fd); os.close(write_fd)
 
-    def test_replay_drops_valve_downloads_and_keeps_the_players_own(self):
+    def test_replay_keeps_downloads_by_default_and_recorded_scope_is_explicit(self):
         with tempfile.TemporaryDirectory() as home:
             env = self.env(home)
             env.update(CACHE['environment'](env, '42', '/x', True))
@@ -138,10 +178,72 @@ class ShaderCacheTests(unittest.TestCase):
                 env=env, capture_output=True, text=True)
             mixed = run(downloaded, own)
             self.assertEqual(mixed.returncode, 0, mixed.stderr)
+            self.assertEqual(json.loads(mixed.stdout)[:3], [downloaded, own, '--master-process'])
+            only = run(downloaded)
+            self.assertEqual(only.returncode, 0, only.stderr)
+            self.assertEqual(json.loads(only.stdout)[:2], [downloaded, '--master-process'])
+            env['LIMEN_SHADER_REPLAY_SCOPE'] = 'recorded'
+            mixed = run(downloaded, own)
             self.assertEqual(json.loads(mixed.stdout)[:2], [own, '--master-process'])
             only = run(downloaded)
             self.assertEqual((only.returncode, only.stdout), (0, ''))
-            self.assertIn('skipped=downloaded-swarm-only:databases=1', only.stderr)
+            self.assertIn('skipped=no-recorded-databases', only.stderr)
+            env['LIMEN_SHADER_REPLAY_SCOPE'] = 'unknown'
+            self.assertNotEqual(run(downloaded).returncode, 0)
+
+    def test_precompile_uses_title_library_and_stops_on_replay_failure(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            client = root / 'Steam'
+            replayer = client / 'steamrtarm64/fossilize_replay'
+            replayer.parent.mkdir(parents=True)
+            replayer.write_text('#!/bin/sh\nexit 0\n'); replayer.chmod(0o755)
+            install = root / 'external/steamapps/common/Game'
+            install.mkdir(parents=True)
+            cache = install.parent.parent / 'shadercache/42/fozpipelinesv6'
+            cache.mkdir(parents=True)
+            own = cache / 'steamapprun_test.foz'; own.write_bytes(b'x' * 72)
+            downloaded = cache / 'steam_pipeline_cache.foz'; downloaded.write_bytes(b'x' * 72)
+            (cache / 'unrelated.foz').write_bytes(b'x' * 72)
+            tool = root / 'tool'; tool.mkdir()
+            result = root / 'called.json'
+            (tool / 'limen-steam-policy').write_text(
+                'import os,sys,json\nfrom pathlib import Path\n'
+                'Path(os.environ["RESULT"]).write_text(json.dumps(dict(args=sys.argv[1:],'
+                'scope=os.environ["LIMEN_SHADER_REPLAY_SCOPE"],'
+                'nested=os.environ["LIMEN_SHADER_PRECOMPILE"])))\n'
+                'sys.exit(int(os.environ.get("FAIL", "0")))\n')
+            env = self.env(home) | dict(
+                STEAM_COMPAT_CLIENT_INSTALL_PATH=str(client),
+                STEAM_COMPAT_INSTALL_PATH=str(install), LIMEN_STEAM_TOOL_ROOT=str(tool),
+                LIMEN_SHADER_PRECOMPILE='available', RESULT=str(result))
+            with contextlib.redirect_stderr(io.StringIO()):
+                CACHE['precompile']('42', env)
+                call = json.loads(result.read_text())
+                self.assertEqual(call['args'], ['replay', '42', str(replayer), str(downloaded), str(own)])
+                self.assertEqual((call['scope'], call['nested']), ('available', 'off'))
+                env['LIMEN_SHADER_PRECOMPILE'] = 'recorded'
+                CACHE['precompile']('42', env)
+                self.assertEqual(json.loads(result.read_text())['args'][3:], [str(own)])
+                env['FAIL'] = '7'
+                with self.assertRaises(subprocess.CalledProcessError):
+                    CACHE['precompile']('42', env)
+                env['LIMEN_SHADER_PRECOMPILE'] = 'off'
+                result.unlink()
+                CACHE['precompile']('42', env)
+                self.assertFalse(result.exists())
+
+    def test_precompile_reports_missing_downloads_without_claiming_coverage(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            replayer = root / 'steamrtarm64/fossilize_replay'
+            replayer.parent.mkdir(); replayer.touch(); replayer.chmod(0o755)
+            env = self.env(home) | dict(STEAM_COMPAT_CLIENT_INSTALL_PATH=home,
+                                       LIMEN_SHADER_PRECOMPILE='available')
+            with contextlib.redirect_stderr(io.StringIO()) as log:
+                CACHE['precompile']('42', env)
+            self.assertIn('databases=0:downloaded=0', log.getvalue())
+            self.assertIn('no-available-databases:first-use-compilation-remains', log.getvalue())
 
 
 if __name__ == '__main__':

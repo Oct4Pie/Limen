@@ -241,6 +241,14 @@ cache_exec() {
 if test "$shader_replay" = 1; then
     cache_exec python3 -I "$cache_helper" replay "$program" "$@"
 fi
+if test -n "$steam_verb" && test -n "${LIMEN_SHADER_CACHE_ROOT:-}"; then
+    # An explicit per-game launch option waits for available recorded/downloaded
+    # pipelines before Wine starts. The replay uses the same saved route/lease.
+    case "${LIMEN_SHADER_PRECOMPILE:-off}" in
+        off) ;;
+        *) python3 -I "$cache_helper" precompile "$steam_title_id" || exit 2 ;;
+    esac
+fi
 # A crashing game otherwise starts winedbg. Under FEX its crash handler can
 # crash too and leave the game's dead fullscreen window over the desktop, so
 # let the process exit; the launcher still reports its failure and log.

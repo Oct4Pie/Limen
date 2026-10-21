@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
 """Shared game/replay cache policy. Never put saves or prefixes under this root.
 
-The 4 GiB high-water cleanup runs between launches and skips leased namespaces;
-it is not a filesystem quota on a running driver. Mesa additionally caps its
-own cache to 512 MiB. Driver UUIDs/formats own binary compatibility, so changing
+The configurable 16 GiB high-water cleanup runs between launches and skips
+leased namespaces; it is not a filesystem quota on a running driver. Mesa uses
+the same configured byte budget. Driver UUIDs/formats own compatibility, so changing
 an app's install path, worker PID or bundle location doesn't invalidate data.
 """
 import fcntl
@@ -14,10 +14,20 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import struct
+import subprocess
 import sys
+import tempfile
 
 APIS = ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')
-BUDGET = 4 * 1024**3
+BUDGET = 16 * 1024**3
+
+
+def cache_budget(env):
+    value = env.get('LIMEN_SHADER_CACHE_BUDGET_MB', str(BUDGET // 1024**2))
+    if not re.fullmatch(r'[1-9][0-9]*', value):
+        raise ValueError('LIMEN_SHADER_CACHE_BUDGET_MB must be a positive integer')
+    return int(value) * 1024**2
 
 
 def root(env):
@@ -93,7 +103,8 @@ def environment(env, appid, program, replay):
     for name in ('mesa', 'dxvk', 'vkd3d'):
         (directory / name).mkdir(exist_ok=True)
     return dict(LIMEN_SHADER_CACHE_ROOT=str(directory),
-                MESA_SHADER_CACHE_DIR=str(directory / 'mesa'), MESA_SHADER_CACHE_MAX_SIZE='512M',
+                MESA_SHADER_CACHE_DIR=str(directory / 'mesa'),
+                MESA_SHADER_CACHE_MAX_SIZE=str(cache_budget(env) // 1024**2) + 'M',
                 DXVK_SHADER_CACHE_PATH=str(directory / 'dxvk'), DXVK_STATE_CACHE_PATH=str(directory / 'dxvk'),
                 VKD3D_SHADER_CACHE_PATH=str(directory / 'vkd3d'))
 
@@ -141,13 +152,80 @@ def execute(env, command):
         lease = (directory / '.lease').open('a')
         fcntl.flock(lease, fcntl.LOCK_SH)
         os.utime(directory)
-        total = prune(base)
-        if total > BUDGET:
-            print(f'LIMEN_SHADER_CACHE_BUDGET:active-bytes={total}:high-water={BUDGET}:cleanup-deferred', file=sys.stderr)
+        budget = cache_budget(env)
+        total = prune(base, budget)
+        if total > budget:
+            print(f'LIMEN_SHADER_CACHE_BUDGET:active-bytes={total}:high-water={budget}:cleanup-deferred', file=sys.stderr)
     # Keep the lease until the launched process and its children exit. exec
     # preserves Steam's control/shared-memory descriptors and signal semantics.
     os.set_inheritable(lease.fileno(), True)
     os.execvpe(command[0], command, env)
+
+
+def replay_cache_input(argument, env):
+    """Recover a zero-filled record tail into the leased cache, never the input.
+
+    Ordinary files read only their final header's worth of bytes. A fully zero
+    suffix at a valid v6 entry boundary can follow interrupted capture writes;
+    indexing that fake record otherwise makes Fossilize abort the whole replay.
+    """
+    if not argument.endswith('.foz') or not Path(argument).name.startswith('steamapp'):
+        return argument
+    try:
+        source = open(argument, 'rb')
+    except OSError:
+        return argument
+    with source:
+        size = os.fstat(source.fileno()).st_size
+        if size < 72:
+            return argument
+        source.seek(size - 56)
+        if any(source.read(56)):
+            return argument
+        source.seek(0)
+        if source.read(16) != b'\x81FOSSILIZEDB\0\0\0\x06':
+            return argument
+        offset = 16
+        while offset + 56 <= size:
+            source.seek(offset)
+            header = source.read(56)
+            if not any(header):
+                if any(any(chunk) for chunk in iter(lambda: source.read(65536), b'')):
+                    return argument
+                namespace = env.get('LIMEN_SHADER_CACHE_ROOT')
+                if not namespace:
+                    return argument
+                directory = Path(namespace) / 'foz-recovery'
+                directory.mkdir(parents=True, exist_ok=True)
+                name = hashlib.sha256(os.fsencode(os.path.abspath(argument))).hexdigest() + '.foz'
+                destination = directory / name
+                temporary = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+                        temporary = output.name
+                        source.seek(0)
+                        remaining = offset
+                        while remaining:
+                            chunk = source.read(min(remaining, 1024**2))
+                            if not chunk:
+                                raise ValueError('recorded-cache-changed-during-recovery')
+                            output.write(chunk)
+                            remaining -= len(chunk)
+                        output.flush()
+                        os.fsync(output.fileno())
+                    os.replace(temporary, destination)
+                finally:
+                    if temporary and os.path.exists(temporary):
+                        os.unlink(temporary)
+                print(f'LIMEN_SHADER_REPLAY:recovered-zero-tail:valid-bytes={offset}:discarded-bytes={size-offset}', file=sys.stderr, flush=True)
+                return str(destination)
+            if any(byte not in b'0123456789abcdefABCDEF' for byte in header[:40]):
+                return argument
+            stored, format_, _, _ = struct.unpack_from('<IIII', header, 40)
+            if format_ not in (1, 2):
+                return argument
+            offset += 56 + stored
+    return argument
 
 
 def replay(program, args):
@@ -171,15 +249,17 @@ def replay(program, args):
         if not args[index].startswith('--num-threads='):
             bounded.append(args[index])
         index += 1
-    # Valve's downloaded swarm database can hold millions of pipelines built
-    # from other drivers' players (Dota 2: 2.3 million, days of Metal compiles).
-    # Replay only what this player's own runs recorded (steamapp_*.foz).
-    downloaded = [arg for arg in bounded if Path(arg).name == 'steam_pipeline_cache.foz']
-    bounded = [arg for arg in bounded if arg not in downloaded]
-    if downloaded and not any(arg.endswith('.foz') for arg in bounded):
-        print(f'LIMEN_SHADER_REPLAY:skipped=downloaded-swarm-only:databases={len(downloaded)}',
-              file=sys.stderr, flush=True)
-        sys.exit(0)
+    # Steam owns downloading and choosing compatible databases. Don't silently
+    # drop its community cache: that leaves unseen areas compiling at draw time.
+    scope = os.environ.get('LIMEN_SHADER_REPLAY_SCOPE', 'available')
+    if scope not in ('available', 'recorded'):
+        raise ValueError('LIMEN_SHADER_REPLAY_SCOPE must be available or recorded')
+    if scope == 'recorded':
+        bounded = [arg for arg in bounded if Path(arg).name != 'steam_pipeline_cache.foz']
+        if not any(arg.endswith('.foz') for arg in bounded):
+            print('LIMEN_SHADER_REPLAY:skipped=no-recorded-databases', file=sys.stderr, flush=True)
+            sys.exit(0)
+    bounded = [replay_cache_input(arg, os.environ) for arg in bounded]
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
     threads = max(1, cpus)
     bounded += ['--num-threads', str(threads)]
@@ -187,6 +267,53 @@ def replay(program, args):
     os.nice(10)
     print(f'LIMEN_SHADER_REPLAY:jobs=1:threads={threads}:nice=10:guest-CPUs={cpus}', file=sys.stderr, flush=True)
     os.execv(program, [program, *bounded])
+
+
+def precompile(appid, env):
+    """Opt-in launch barrier using Steam's installed replayer and route policy.
+
+    Steam remains responsible for downloads. Never claim a missing database is
+    complete coverage, or let a failed warm-up silently start the game.
+    """
+    mode = env.get('LIMEN_SHADER_PRECOMPILE', 'off')
+    if mode == 'off':
+        return
+    if mode not in ('available', 'recorded'):
+        raise ValueError('LIMEN_SHADER_PRECOMPILE must be off, available or recorded')
+    if not re.fullmatch('[1-9][0-9]*', appid):
+        raise ValueError('precompile requires a Steam game ID')
+    client = env.get('STEAM_COMPAT_CLIENT_INSTALL_PATH')
+    if not client:
+        raise ValueError('precompile requires the Steam client path')
+    client = Path(client)
+    replayer = client / 'steamrtarm64/fossilize_replay'
+    if not replayer.is_file() or not os.access(replayer, os.X_OK):
+        raise ValueError('native Steam shader replayer is unavailable')
+    cache = env.get('STEAM_COMPAT_SHADER_PATH')
+    if cache:
+        cache = Path(cache)
+    else:
+        install = Path(env.get('STEAM_COMPAT_INSTALL_PATH', ''))
+        if install.parent.name == 'common' and install.parent.parent.name == 'steamapps':
+            cache = install.parent.parent / 'shadercache' / appid
+        else:
+            cache = client / 'steamapps/shadercache' / appid
+    databases = sorted(p for p in cache.rglob('*.foz')
+                       if p.is_file() and p.stat().st_size > 16
+                       and (p.name.startswith('steamapp') or
+                            (mode == 'available' and p.name == 'steam_pipeline_cache.foz')))
+    downloaded = sum(p.name == 'steam_pipeline_cache.foz' for p in databases)
+    print(f'LIMEN_SHADER_PRECOMPILE:appid={appid}:scope={mode}:databases={len(databases)}:downloaded={downloaded}:coverage=available-only',
+          file=sys.stderr, flush=True)
+    if not databases:
+        print('LIMEN_SHADER_PRECOMPILE:no-available-databases:first-use-compilation-remains',
+              file=sys.stderr, flush=True)
+        return
+    policy = Path(env.get('LIMEN_STEAM_TOOL_ROOT', str(Path(__file__).parent))) / 'limen-steam-policy'
+    child_env = dict(env, LIMEN_SHADER_PRECOMPILE='off', LIMEN_SHADER_REPLAY_SCOPE=mode)
+    subprocess.run([sys.executable, '-I', str(policy), 'replay', appid,
+                    str(replayer), *map(str, databases)], env=child_env, check=True)
+    print('LIMEN_SHADER_PRECOMPILE:complete:coverage=available-only', file=sys.stderr, flush=True)
 
 
 if __name__ == '__main__':
@@ -200,8 +327,10 @@ if __name__ == '__main__':
             replay(sys.argv[2], sys.argv[3:])
         elif sys.argv[1] == 'execute':
             execute(dict(os.environ), sys.argv[2:])
+        elif sys.argv[1] == 'precompile':
+            precompile(sys.argv[2], dict(os.environ))
         else:
             raise ValueError('unknown-operation')
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f'LIMEN_SHADER_CACHE_REJECTED:{error}', file=sys.stderr)
         raise SystemExit(2)
