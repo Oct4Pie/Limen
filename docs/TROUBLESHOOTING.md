@@ -85,22 +85,38 @@ need logs. Also check that Settings → Advanced → **Game logs** is Minimal.
 
 ### Steam's "Processing Vulkan shaders" is extremely slow or stuck at 0%
 
-Press **Skip**. The game then compiles only the shaders it actually uses,
-while you play. If Steam keeps restarting the job, turn off Steam →
-**Settings** → **Downloads** → **Allow background processing of Vulkan
-shaders**; that also stops the small replay of your own cache described
-below, so later launches stutter a little more.
+Let processing finish when its size is practical. **Skip** starts the game
+sooner but can move compilation into rendering, causing long pauses in new
+areas. Steam owns shader downloads; some titles or compatibility buckets have
+no downloaded database. A completed replay covers only its available input.
 
-Why it is so slow on Limen: for some games (Dota 2, for example) Steam
-downloads a community shader cache with millions of entries and replays all of
-them. On a Linux PC each pipeline compiles in a few milliseconds, many at
-once, often from a precompiled download, so this takes minutes.
+For Warframe specifically, Steam's app metadata sets
+`disable_shader_precaching=1` and `disableshaderreporting=1`. That explains its
+missing community download even though Steam recognizes the general pipeline
+bucket. Clearing the cache or repairing driver discovery doesn't supply that
+corpus; Limen can replay recordings already available.
 
-Steam also keeps a cache of the shaders *you* used while playing and replays
-that in the background, which is small and does help later launches. From
-this pre-release on, Limen replays only that cache, on all of the Linux
-machine's CPUs, and ignores Valve's downloaded one, so this step should
-finish quickly or not appear.
+Older Limen builds compiled too few pipelines concurrently and discarded
+Steam's downloaded databases. Updated runtime source keeps those inputs,
+preserves Steam's replay/control descriptors and uses all guest CPUs. The
+previous blanket advice to skip processing isn't appropriate for a game
+whose first-use compilation makes it unplayable.
+
+The updated runtime also supports a per-game launch barrier. Add
+`LIMEN_SHADER_PRECOMPILE=available %command%` in Steam's Launch Options to
+wait for both recorded and downloaded databases before Wine starts, or use
+`recorded` to limit this explicit warm-up to your own captures. Steam still
+decides what to download; this option doesn't request an unavailable depot
+or promise every game variant is covered. Errors stop launch rather than
+silently entering the game cold.
+
+Large community caches containing millions of pipelines can still take
+hours. Per-pipeline source compilation is expensive on the MSL path, and
+a game may introduce variants absent from the downloads.
+
+Eviction uses recent hits; driver UUID and shader identity checks still apply.
+The separate `ephemeral-bounded` diagnostic policy intentionally uses a small
+boot-local cache and must not be used for persistent-cache comparisons.
 
 ### Game intro videos don't play
 
@@ -129,6 +145,33 @@ Online games protected by anti-cheat (Easy Anti-Cheat, BattlEye and others)
 are not expected to work. A game's Linux/Proton support covers x86-64 Linux,
 not ARM64 Proton under FEX in a virtual machine. Don't use Limen for protected
 online play; you risk being flagged.
+
+### Route selection and Library limitations
+
+The current Library's **Ready** label means a route is selectable, not that a
+game has been tested on it. Its title summary can show the representative
+Direct3D 11 choice even when the game uses another API. Saved title overrides
+apply only to APIs that the selected route supports; other APIs retain their
+global choices. Neither a picker nor a summary proves what the game loaded.
+
+Several consistency fixes are still open:
+
+- Changing the Direct3D 11 route can clear session rendering options used by
+  other APIs. Recheck D3D12 shader-model/feature-level and other options after
+  changing it. Switching the guest desktop can also reset more routes than the
+  UI wording suggests.
+- An unavailable saved Library route may be absent from its picker, and one
+  invalid title setting can prevent the whole Library and its Revert action
+  from loading. Preserve the error and report it; deleting game files is not
+  a repair for a title-policy error.
+- Older migrated settings and programs that choose their renderer dynamically
+  can disagree with the requested route. A route publication error can also
+  leave global and title settings at different revisions.
+
+Use the title, app/runtime build, requested API route and diagnostics together
+when reporting a mismatch. Steam's Play flow and the native Library's Play
+flow also differ: the native Library currently requires stopping an existing
+desktop session before it can start a title.
 
 ### Some routes are greyed out
 

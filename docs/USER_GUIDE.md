@@ -92,7 +92,8 @@ Limen offers to end the program), **Mouse Capture**, **Full Screen** and
 ## Playing games with Steam
 
 1. Click **Steam** in the dock and sign in. Steam's own window is drawn on the
-   CPU, so it can feel a little slow; games are not affected.
+   CPU, so it can feel a little slow. Game rendering uses the selected graphics
+   route; Steam's CPU use can still compete with other work.
 2. Install a Windows game as usual.
 3. Press **Play**.
 
@@ -107,17 +108,28 @@ What to expect:
 
 - **First launches are slow.** Shaders are compiled the first time; a game
   can take minutes to reach its menu and stutter in new areas. Later launches
-  reuse the caches.
-- **Skip Steam's "Processing Vulkan shaders" step.** Each shader takes far
-  longer to compile on a Mac than on a Linux PC, so replaying a large
-  downloaded cache can take days. Press **Skip**; games compile what they
-  need as you play, and stutter drops after a play or two
+  can reuse compatible entries that remain cached. Current retention and
+  persistence limits can cause recompilation; a second launch is not guaranteed
+  to be warm.
+- **Let Steam finish "Processing Vulkan shaders" when practical.** This
+  compiles available pipelines before play instead of stopping rendering in
+  new areas. Large downloaded caches can still take hours; **Skip** trades
+  that wait for possible gameplay stutter. Updated runtime builds retain
+  Steam's downloaded databases and replay on all guest CPUs
   ([details](TROUBLESHOOTING.md#steams-processing-vulkan-shaders-is-extremely-slow-or-stuck-at-0)).
 - **Launch options work.** Steam's **Launch Options** box is the per-game way
   to set compatibility variables, for example `VKD3D_FEATURE_LEVEL=12_1
   %command%` (see [Troubleshooting](TROUBLESHOOTING.md#gpu-not-supported-or-direct3d-12-feature-level-12_1-required)).
   Variables that would switch a game's translator or driver are removed and
   logged; choose routes in Settings instead.
+- **Wait for shader precompilation before launch (updated runtime).** Set
+  `LIMEN_SHADER_PRECOMPILE=available %command%` in a game's Launch Options.
+  Limen waits for its available recorded and Steam-downloaded pipelines before
+  starting the game, using that game's selected Vulkan route and persistent
+  cache. `recorded` instead of `available` uses only your own recordings;
+  removing the option returns launch timing to Steam. Steam owns downloads: if
+  it has supplied no database, Limen reports that, and unseen areas can still
+  compile during play. Replay failures stop the launch.
 - **Anti-cheat games** are not expected to work. Don't use Limen for protected
   online play.
 - Mac game controllers are not forwarded yet; use keyboard and mouse.
@@ -159,8 +171,11 @@ normally.
 stay on your Mac. In Settings → **Sharing**, choose **Add Folder…**. Each
 folder appears in Linux at `/mnt/mac/Shared/<name>` (also
 `~/Mac/Shared/<name>`). You can share up to 8 folders and make any of them
-**Read only**, which stops Linux and games from changing it. Changes take
-effect in a running Linux within about a second.
+**Read only**, which stops Linux and games from changing it. Policy changes
+reach a running Linux within about a second. **Remove** hides the share from
+new path lookups, but files already open in Linux can remain accessible until
+closed. Shut down Linux before removing a share when you need all existing
+access to end. A same-folder change to Read only stops subsequent writes.
 
 **Clipboard**: only plain text is shared (up to 64 KiB), and it is **off** by
 default. In Settings → General → **Text clipboard**, choose **Mac → Linux**,
@@ -178,9 +193,10 @@ interrupts a program.
 - **Full screen**: View → **Toggle Full Screen** (Ctrl+Cmd+F) or the **Full
   Screen** toolbar button. The Mac menu bar, Dock and toolbar hide
   automatically. **Start in** can open Limen in full screen.
-- **Retina**: **Interface scale** → **Retina (2×)** draws text and controls
-  at double density, so they look sharp but each pixel of the Linux desktop is
-  smaller. **Standard (1×)** is the default.
+- **Retina**: **Interface scale** → **Retina (2×)** enables a higher-density
+  display and desktop interface scaling. It is intended to sharpen the
+  interface, not simply make all controls half-sized. A game's own resolution
+  and scaling can differ. **Standard (1×)** is the default.
 - **Refresh rate**: Advanced → **Display refresh** (30, 60 or 120 Hz) changes
   the Linux display mode and the Mac presenter while running. It doesn't
   change your Mac display's own mode.
@@ -243,13 +259,17 @@ Replace Limen.app with the new version and open it. If the new version has a
 newer runtime, Limen shows "Updating your environment" and refreshes your
 existing Linux disk **in place**: it replaces only Limen's own system files
 and keeps your home folder, Steam, installed games, Wine prefixes and saves.
-The disk is checked before and after, and an interrupted update can be
-resumed or undone. Large disks can take several minutes; don't quit during
-the update.
+The disk is checked before and after. An interrupted update is recorded so
+setup can restore the touched system blocks and apply the saved update again,
+provided its recovery data and disk identity remain valid. This is automatic
+interrupted-update recovery, not a general Undo action for a completed update.
+Large disks can take several minutes; don't quit during the update.
 
 Settings → General → **Keep a backup before updates** (off by default) makes
-one space-saving copy of the disk before each update, deleted after a clean
-boot and shutdown.
+one space-saving pre-update disk copy. An existing valid backup is reused
+until a successful boot and verified clean shutdown make it eligible for
+deletion. This optional copy is separate from the interrupted-update journal;
+there is currently no normal Restore Backup action in the app.
 
 ## Disk space
 
@@ -312,13 +332,15 @@ reach your Mac's GPU, its calls pass through four layers:
 
 A **route** is one combination of these, named like `DXVK / Venus /
 KosmicKrisp`. Each Direct3D version, OpenGL and Vulkan has its own route, so
-one desktop can run different games through different routes at once. A route
-you choose is never silently swapped for another; if it can't run, the
-program fails and says why.
+one desktop can run different games through different routes at once. These
+are requested preferences; a process must use compatible graphics components.
+Current legacy-policy, dynamic-loading and Library display gaps can make a
+requested or displayed route differ from the effective process route. Read
+[the current limitations](TROUBLESHOOTING.md#route-selection-and-library-limitations)
+when diagnosing a mismatch.
 
 ### Pre-release defaults
 
-A fresh install starts with these routes. **All of them are experimental.**
 
 | API | Default route |
 | --- | --- |
@@ -350,8 +372,10 @@ Routes through **gfxstream** are listed but unavailable: they are a developer
 experiment. Some routes also show as unavailable with a reason, for example
 until the desktop has run once and Limen has checked what the guest supports.
 
-**Experimental** means the route runs real games but isn't qualified: expect
-bugs, and compare with another route when something looks wrong.
+**Experimental** means the route is available for testing and is not qualified.
+It does not establish that a particular game has run, and some paths can fail
+before graphics initialization. **Ready** in the current Library means the
+configuration passed its eligibility checks, not that gameplay was verified.
 **Diagnostic** means the route exists to find where a problem is, not to play
 on. No route is marked stable yet.
 
@@ -370,10 +394,10 @@ and start it again). Graphics routes apply to programs you open next.
 | **Memory (MiB)** | Memory given to Linux. The limit keeps max(4 GiB, 25% of RAM) for macOS. Next VM start. | Raise it for games that run out of memory; lower it if macOS starts swapping. |
 | **Internet access** | Network for Linux (NAT through your Mac). On by default. Next VM start. | Turn off for offline testing. Developer SSH needs it on. |
 | **Sound** | Audio output from Linux to your Mac. On by default. Next VM start. | Turn off to rule out audio problems. |
-| **Keyboard and mouse** | Virtual keyboard, mouse and gamepad devices. Must stay On; the desktop needs them. | Don't. |
+| **Keyboard and mouse** | Enables the guest input devices required by the desktop. The currently exposed minimal gamepad does not forward a Mac controller. | Keep On; physical controller forwarding is not implemented. |
 | **Text clipboard** | Shares copied text: Off (default), Mac → Linux, Linux → Mac or Both directions. Applies immediately. | Turn on to paste between Mac and Linux. |
 | **Linux disk size** | Maximum size of the Linux disk: 32 GB to 1 TB. It only grows, at the next VM start, and uses only the space actually written. | When games need more room. You can't shrink it later. |
-| **Keep a backup before updates** | Keeps one copy of the disk before each update, deleted after a clean boot and shutdown. Off by default. | Turn on if you want an extra safety net for updates and have room. |
+| **Keep a backup before updates** | Keeps one pre-update disk copy until an observed boot and verified clean shutdown; an existing valid backup is reused. Off by default. | An additional retained copy, separate from automatic interrupted-update recovery; no normal Restore Backup action is provided yet. |
 | **Storage** | **Delete Backup** and **Delete Old Copies…** remove update backups and old disk copies. | To free Mac space after a successful update. |
 
 ### Display
@@ -381,7 +405,7 @@ and start it again). Graphics routes apply to programs you open next.
 | Setting | What it does | When to change it |
 | --- | --- | --- |
 | **Resolution** | Linux desktop size: 1280 × 720 (default), 1920 × 1080 or 2560 × 1440. Next VM start. | Pick a larger size for a large display, especially with fixed resolution. |
-| **Interface scale** | Standard (1×, default) or Retina (2×). Next VM start. | Retina for sharper text; Standard for more screen space and speed. |
+| **Interface scale** | Standard (1×, default) or Retina (2×), including desktop scaling. Next VM start. | Retina for a denser interface; game resolution and performance depend on the selected game/display settings. |
 | **Start in** | Windowed (default) or Full Screen. Next VM start. | If you always play full screen. |
 | **Window resizing** | Follow window size (default) or Keep fixed guest resolution. Next VM start. | Fixed if a game misbehaves when the desktop size changes. |
 
