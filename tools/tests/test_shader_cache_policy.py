@@ -107,6 +107,56 @@ class ShaderCacheTests(unittest.TestCase):
                 env = dict(HOME=home, LIMEN_GRAPHICS_PROFILE=profile)
                 self.assertEqual(CACHE['environment'](env, '42', '/x', False), {})
 
+    def test_steam_probe_preserves_discovery_cache_and_does_not_record_a_game_route(self):
+        with tempfile.TemporaryDirectory() as home, contextlib.redirect_stderr(io.StringIO()) as log:
+            directory = str(Path(home) / 'Steam/shader_cache_temp_dir_d3d11_64')
+            env = self.env(home) | dict(LIMEN_STEAM_DRIVER_PROBE='1', MESA_SHADER_CACHE_DIR=directory)
+            self.assertEqual(CACHE['environment'](env, '', '/Steam/bin/d3ddriverquery64.exe', False), {})
+            self.assertEqual(env['MESA_SHADER_CACHE_DIR'], directory)
+            self.assertFalse(CACHE['root'](env).exists())
+            self.assertIn('preserve-discovery-directory', log.getvalue())
+
+    def test_real_launcher_distinguishes_steam_probe_from_game_and_skips_probe_precompile(self):
+        with tempfile.TemporaryDirectory() as home:
+            tool = Path(home) / 'tool'; tool.mkdir()
+            for name in ('limen-shader-cache', 'limen-game-diagnostics'):
+                (tool / name).write_text((ROOT / 'guest/runtime' / name).read_text())
+            (tool / 'limen-title-routes').write_text('')
+            (tool / 'graphics-profile-env').write_text('export VN_LIMEN_HOST_LANE=kosmickrisp\necho PROFILE_NOTICE\n')
+            cmdline = Path(home) / 'cmdline'
+            cmdline.write_text('limen.vulkan_lane=kosmickrisp limen.api_profile_d3d11=dxvk-kosmickrisp')
+            source = (ROOT / 'guest/runtime/proton-run').read_text()
+            source = source[:source.index('# A crashing game')]
+            source = source.replace('/proc/cmdline', str(cmdline)).replace(
+                '/mnt/mac/Shared/LimenSettings/graphics-routes.env', str(Path(home) / 'no-live-routes'))
+            source += '\npython3 - <<\'PY\'\nimport os,json\nprint(json.dumps({k:os.environ.get(k) for k in ["MESA_SHADER_CACHE_DIR", "LIMEN_STEAM_DRIVER_PROBE", "LIMEN_SHADER_CACHE_ROOT", "SteamAppId", "SteamGameId", "PROTON_LOG", "LIMEN_CRASH_DIAGNOSTICS"]}))\nPY\n'
+            launcher = tool / 'proton-run'; launcher.write_text(source)
+            discovery = str(Path(home) / 'Steam/shader_cache_temp_dir_d3d11_64')
+            for name, probe in [('d3ddriverquery64.exe', True), ('game.exe', False)]:
+                program = Path(home) / name; program.touch()
+                env = self.env(home) | dict(
+                    PATH=os.environ['PATH'], LIMEN_STEAM_TOOL_ROOT=str(tool),
+                    MESA_SHADER_CACHE_DIR=discovery, LIMEN_STEAM_DRIVER_PROBE='1',
+                    PROTON_LOG='1', LIMEN_CRASH_DIAGNOSTICS='1',
+                    LIMEN_SHADER_PRECOMPILE='available' if probe else 'off')
+                result = subprocess.run(['sh', str(launcher), '--steam', 'run', str(program)],
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                value = json.loads(result.stdout.splitlines()[-1])
+                self.assertEqual(value['LIMEN_STEAM_DRIVER_PROBE'], '1' if probe else None)
+                self.assertEqual(value['SteamAppId'], None if probe else '480')
+                self.assertEqual(value['SteamGameId'], None if probe else '480')
+                if probe:
+                    self.assertNotIn('PROFILE_NOTICE', result.stdout)
+                    self.assertIn('PROFILE_NOTICE', result.stderr)
+                    self.assertEqual(value['PROTON_LOG'], '0')
+                    self.assertEqual(value['LIMEN_CRASH_DIAGNOSTICS'], '0')
+                    self.assertEqual(value['MESA_SHADER_CACHE_DIR'], discovery)
+                    self.assertIsNone(value['LIMEN_SHADER_CACHE_ROOT'])
+                else:
+                    self.assertNotEqual(value['MESA_SHADER_CACHE_DIR'], discovery)
+                    self.assertIsNotNone(value['LIMEN_SHADER_CACHE_ROOT'])
+
     def test_steam_restores_trusted_boot_cache_policy_after_sanitization(self):
         policy = runpy.run_path(str(ROOT / 'guest/runtime/limen-steam-policy'))
         for mode in ('disabled', 'ephemeral-bounded'):

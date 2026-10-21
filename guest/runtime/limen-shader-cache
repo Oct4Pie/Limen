@@ -73,6 +73,9 @@ def replay_apis(env, appid):
 
 
 def environment(env, appid, program, replay):
+    if env.get('LIMEN_STEAM_DRIVER_PROBE') == '1':
+        print('LIMEN_SHADER_CACHE:Steam-driver-probe:preserve-discovery-directory', file=sys.stderr)
+        return {}
     lane = env.get('VN_LIMEN_HOST_LANE', '')
     if env.get('VK_DRIVER_FILES', '').endswith('/lvp_icd.json'):
         lane = 'lavapipe'

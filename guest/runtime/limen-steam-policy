@@ -230,7 +230,7 @@ def sanitize(environment):
              # Shader caches stay separate per backend; Limen owns their paths.
              'DXVK_SHADER_CACHE', 'DXVK_SHADER_CACHE_PATH', 'DXVK_STATE_CACHE_PATH',
              'VKD3D_SHADER_CACHE_PATH'}
-    exact.add('LIMEN_STEAM_TOOL_ROOT')
+    exact.update(('LIMEN_STEAM_TOOL_ROOT', 'LIMEN_STEAM_DRIVER_PROBE'))
     prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'VN_LIMEN_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_', 'LIMEN_D3D')
     tuning = ('DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_')
     # A launcher must not spoof a previous route's notices in the Proton log.

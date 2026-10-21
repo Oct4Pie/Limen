@@ -58,6 +58,23 @@ test -f "$program" || {
     exit 1
 }
 
+# Steam uses these small Windows programs to discover shader-cache buckets.
+# They aren't games: their caller-owned Mesa output must stay in Steam's
+# temporary discovery directory, and they must not run a game warm-up.
+steam_driver_probe=0
+unset LIMEN_STEAM_DRIVER_PROBE
+case "${program##*/}" in
+    d3ddriverquery.exe|d3ddriverquery32.exe|d3ddriverquery64.exe)
+        if test -n "$steam_verb"; then
+            steam_driver_probe=1
+            export LIMEN_STEAM_DRIVER_PROBE=1
+            # Steam parses this program's stdout. Proton logging captures that
+            # stream, so even optional game diagnostics must stay off here.
+            export LIMEN_CRASH_DIAGNOSTICS=0 PROTON_LOG=0 WINEDEBUG=-all
+        fi
+        ;;
+esac
+
 # The measurement harness runs as root and therefore retains its historical
 # location. A desktop or Steam launch arrives with HOME=/home/limen; do
 # not replace it, or prefixes, Steam discovery and shader caches become
@@ -79,8 +96,12 @@ if test -z "${STEAM_COMPAT_CLIENT_INSTALL_PATH:-}"; then
     fi
 fi
 steam_title_id=${STEAM_COMPAT_APP_ID:-${SteamAppId:-}}
-export SteamAppId="${SteamAppId:-480}"
-export SteamGameId="${SteamGameId:-$SteamAppId}"
+# A discovery job has no game ID. Inventing one registers a game shader
+# directory with Steam instead of keeping the probe in its discovery job.
+if test "$steam_driver_probe" = 0; then
+    export SteamAppId="${SteamAppId:-480}"
+    export SteamGameId="${SteamGameId:-$SteamAppId}"
+fi
 export PROTON_USE_ARM64=1
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json
 export WINEDLLOVERRIDES='d3d11=n;dxgi=n'
@@ -219,7 +240,11 @@ test -n "$profile" || route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=${LI
 export LIMEN_GRAPHICS_PROFILE="$profile"
 export LIMEN_VULKAN_LANE="${LIMEN_VULKAN_LANE:-}"
 export LIMEN_VULKAN_LANE_QUALIFIED="${LIMEN_VULKAN_LANE_QUALIFIED:-0}"
-. "$profile_env"
+if test "$steam_driver_probe" = 1; then
+    . "$profile_env" >&2
+else
+    . "$profile_env"
+fi
 # Steam Runtime owns /usr, so the tool carries the exact same pinned Venus
 # driver/manifest in its own read-only /opt payload. Preserve explicit CPU
 # ICD selections; unavailable routes fail rather than changing translators.
@@ -241,7 +266,7 @@ cache_exec() {
 if test "$shader_replay" = 1; then
     cache_exec python3 -I "$cache_helper" replay "$program" "$@"
 fi
-if test -n "$steam_verb" && test -n "${LIMEN_SHADER_CACHE_ROOT:-}"; then
+if test -n "$steam_verb" && test "$steam_driver_probe" = 0 && test -n "${LIMEN_SHADER_CACHE_ROOT:-}"; then
     # An explicit per-game launch option waits for available recorded/downloaded
     # pipelines before Wine starts. The replay uses the same saved route/lease.
     case "${LIMEN_SHADER_PRECOMPILE:-off}" in
@@ -275,7 +300,7 @@ mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CAC
 case "$(basename "$program" | tr '[:upper:]' '[:lower:]')" in
     iscriptevaluator.exe|steam.exe|wineboot.exe|*setup*.exe|*install*.exe) ;;
     *.exe)
-        if test "${LIMEN_DEPS_RELAUNCH:-0}" != 1 && test -x "$launcher_dir/limen-deps"; then
+        if test "$steam_driver_probe" = 0 && test "${LIMEN_DEPS_RELAUNCH:-0}" != 1 && test -x "$launcher_dir/limen-deps"; then
             if python3 -I "$launcher_dir/limen-deps" "$STEAM_COMPAT_DATA_PATH" \
                 --offer --program "$program" --appid "$SteamAppId"; then
                 :

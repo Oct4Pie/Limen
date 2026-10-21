@@ -164,7 +164,7 @@ def setup_steam_dir_drive(): pass
 from pathlib import Path
 root=Path(os.environ['FIXTURE_ROOT'])
 class Proton:
- def __init__(self,path):self.wineserver_bin='wineserver'
+ def __init__(self,path):self.wineserver_bin='wineserver';self.wine_bin='wine-probe'
  def arch_pe_dir(self,family,wow64):return str(root/family/('i386' if wow64 else 'aarch64'))
  def cleanup_legacy_dist(self):pass
  def do_steampipe_fixups(self):pass
@@ -183,6 +183,10 @@ class Session:
   self.env['WINEDLLOVERRIDES']+=';d3d9=n;d3d11=n;d3d10core=n;xaudio2_7=n,b'
  def run(self):
   (root/'effective').write_text(self.env['WINEDLLOVERRIDES'])
+  return 0
+ def run_proc(self,argv):
+  assert argv == ['wine-probe','/d3ddriverquery64.exe']
+  print('PROBE_RESPONSE')
   return 0
 def setup_game_dir_drive():pass
 def setup_steam_dir_drive():pass
@@ -214,6 +218,14 @@ def setup_steam_dir_drive():pass
                 self.assertNotIn('d3d10core=n', effective)
                 if mode == 'b':
                     self.assertNotIn('d3d9=n', effective)
+            probe = subprocess.run(['python3', str(adapter), 'run', '/d3ddriverquery64.exe'],
+                env=dict(os.environ, FIXTURE_ROOT=str(root), STEAM_COMPAT_DATA_PATH=str(root/'prefix'),
+                         WINEDLLOVERRIDES='d3d11=n', LIMEN_STEAM_DRIVER_PROBE='1'),
+                capture_output=True, text=True)
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+            self.assertEqual(probe.stdout, 'PROBE_RESPONSE\n')
+            self.assertIn('LIMEN_GRAPHICS_ROUTE_MODULE:', probe.stderr)
+            self.assertIn('LIMEN_STEAM_GAME_EXIT:', probe.stderr)
 
     @unittest.skipUnless(platform.machine() == 'aarch64' and
                         os.environ.get('LIMEN_DESKTOP_LAUNCHER_TESTS') == '1',

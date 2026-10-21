@@ -13,6 +13,8 @@ import sys
 import runpy
 
 diagnostics = runpy.run_path(os.path.join(os.path.dirname(__file__), 'limen-game-diagnostics'))
+driver_probe = os.environ.get('LIMEN_STEAM_DRIVER_PROBE') == '1'
+notice_output = sys.stderr if driver_probe else sys.stdout
 
 path = "/opt/limen/proton/proton"
 sys.path.insert(0, os.path.dirname(path))  # Valve ships its own filelock module.
@@ -98,7 +100,7 @@ for name, mode in selected.items():
         if os.path.islink(destination):
             os.unlink(destination)
         shutil.copyfile(source, destination)
-        print(f"LIMEN_GRAPHICS_ROUTE_MODULE:module={name}:namespace={namespace}:source={family}", flush=True)
+        print(f"LIMEN_GRAPHICS_ROUTE_MODULE:module={name}:namespace={namespace}:source={family}", file=notice_output, flush=True)
 preserved = []
 for entry in proton.g_session.env.get("WINEDLLOVERRIDES", "").split(";"):
     names, separator, mode = entry.partition("=")
@@ -111,7 +113,7 @@ if os.environ.get("LIMEN_COMPOSED_D3D11") == "dxmt" or os.environ.get("LIMEN_GRA
     installed = subprocess.run(["/bin/sh", "-ec",
                     '. "$1"; limen_install_dxmt_prefix', 'limen-dxmt-install', profile],
                     capture_output=True, text=True)
-    print(installed.stdout, end='', flush=True)
+    print(installed.stdout, end='', file=notice_output, flush=True)
     print(installed.stderr, end='', file=sys.stderr, flush=True)
     log = getattr(proton.g_session, 'log_file', None)
     if log:
@@ -125,7 +127,8 @@ if os.environ.get("LIMEN_COMPOSED_D3D11") == "dxmt" or os.environ.get("LIMEN_GRA
 if os.environ.get('LIMEN_D3D11_ROUTE'):
     profile = os.path.join(os.environ['LIMEN_STEAM_TOOL_ROOT'], 'graphics-profile-env') if os.environ.get('LIMEN_STEAM_TOOL_ROOT') else '/usr/local/lib/limen/graphics-profile-env'
     subprocess.run(['/bin/sh', '-ec', '. "$1"; limen_install_d3d_routes',
-                    'limen-route-install', profile], check=True)
+                    'limen-route-install', profile], check=True,
+                   stdout=sys.stderr if driver_probe else None)
 proton.g_session.env.update(diagnostics['environment'](proton.g_session.env))
 if os.environ.get('LIMEN_CRASH_DIAGNOSTICS') == '1':
     diagnostics['configure_prefix'](proton.g_proton.wine_bin, proton.g_session.env,
@@ -137,11 +140,19 @@ else:
     proton.setup_steam_dir_drive()
 watch = diagnostics['CrashWatch'](proton.g_session.env) if os.environ.get('LIMEN_CRASH_DIAGNOSTICS') == '1' else None
 try:
-    status = proton.g_session.run()
+    if driver_probe:
+        # This helper isn't a game. steam.exe creates another process without
+        # inheriting its stdout and can register a fallback game cache instead
+        # of Steam's discovery job. Keep the query attached to the caller.
+        status = proton.g_session.run_proc([proton.g_proton.wine_bin, *sys.argv[2:]])
+    else:
+        status = proton.g_session.run()
 finally:
     if watch:
         watch.close()
-print(f"LIMEN_STEAM_GAME_EXIT:appid={os.environ.get('SteamAppId', 'unknown')}:status={status}", flush=True)
+print(f"LIMEN_STEAM_GAME_EXIT:appid={os.environ.get('SteamAppId', 'unknown')}:status={status}", file=notice_output, flush=True)
+if driver_probe:
+    raise SystemExit(status)
 helpers = os.environ.get('LIMEN_STEAM_TOOL_ROOT', '/usr/local/bin')
 if os.path.isfile(os.path.join(helpers, 'limen-deps')):
     subprocess.run(['python3', '-I', os.path.join(helpers, 'limen-deps'),
