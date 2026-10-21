@@ -22,8 +22,11 @@ class Metal4CacheTests(unittest.TestCase):
                                     env=dict(os.environ, LIMEN_KK_CACHE_TIMING='1'),
                                     text=True, check=True, timeout=30)
             self.assertIn('unique=2048:requests=34816:compiles=2048:retry=1', result.stdout)
+            self.assertIn('METAL4_CHECKPOINT_LOCK_PASS:periodic-deferred=1:serializer-preserved=1:final-attempt=1', result.stdout)
+            self.assertIn('METAL4_BUDGET_PASS:segments=300:count-cap=0:hit-lru=1:byte-budget=1', result.stdout)
             self.assertIn('LIMEN_METAL_CACHE_TIMING:kind=binary:', result.stderr)
             self.assertIn(':reuse=memory:probes=0:', result.stderr)
+            self.assertNotIn('LIMEN_METAL_CACHE:kind=', result.stderr)
 
     def test_indexed_lookup_retains_more_than_sixteen_segments(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -33,7 +36,7 @@ class Metal4CacheTests(unittest.TestCase):
                             'Metal', '-framework', 'Foundation', '-pthread', '-o', str(binary)], check=True)
             for phase in ('cold', 'warm'):
                 result = subprocess.run([str(binary), str(Path(temporary) / 'cache'), phase],
-                    env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True, text=True, check=True, timeout=90)
+                    env=dict(os.environ, MTL_DEBUG_LAYER='1', LIMEN_KK_CACHE_LOG='1'), capture_output=True, text=True, check=True, timeout=90)
                 self.assertIn('segments=40:values=640', result.stdout)
                 self.assertEqual(result.stderr.count(f'kind=compute:archive-hit={int(phase == "warm")}'), 40)
 
@@ -48,14 +51,14 @@ class Metal4CacheTests(unittest.TestCase):
             for mode in ((), ('--linear',)):
                 for encoding in ((), ('--metal4',)):
                     result = subprocess.run([str(binary), *mode, *encoding],
-                        env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True,
+                        env=dict(os.environ, MTL_DEBUG_LAYER='1', LIMEN_KK_CACHE_LOG='1'), capture_output=True,
                         text=True, check=True, timeout=60)
                     self.assertRegex(result.stdout, r'\bsamples=1024 components=4096 max_error=0\s')
                     self.assertIn('link_source_requests=0 link_binary_requests=0', result.stdout)
                 cache = Path(temporary) / ('linear' if mode else 'perspective')
                 for phase in ('cold', 'warm'):
                     result = subprocess.run([str(binary), *mode, '--metal4', '--cache', str(cache)],
-                        env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True,
+                        env=dict(os.environ, MTL_DEBUG_LAYER='1', LIMEN_KK_CACHE_LOG='1'), capture_output=True,
                         text=True, check=True, timeout=60)
                     self.assertNotIn('binary-archive-exception=', result.stderr)
                     self.assertRegex(result.stdout, r'\bsamples=1024 components=4096 max_error=0\s')
@@ -65,7 +68,7 @@ class Metal4CacheTests(unittest.TestCase):
                         self.assertNotIn('compile-required=1', result.stderr)
                 changed = subprocess.run([str(binary), *mode, '--metal4', '--cache', str(cache),
                                           '--corrupt-result'],
-                    env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True, text=True, timeout=60)
+                    env=dict(os.environ, MTL_DEBUG_LAYER='1', LIMEN_KK_CACHE_LOG='1'), capture_output=True, text=True, timeout=60)
                 self.assertEqual(changed.returncode, 1)
                 self.assertNotIn('binary-archive-exception=', changed.stderr)
                 self.assertIn('GPU reference: failed', changed.stderr)
@@ -75,7 +78,7 @@ class Metal4CacheTests(unittest.TestCase):
                 self.assertIsNotNone(mismatch)
                 self.assertAlmostEqual(float(mismatch[1]), 0.1, places=5)
             bad = subprocess.run([str(binary), '--corrupt-result'],
-                env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True, text=True, timeout=60)
+                env=dict(os.environ, MTL_DEBUG_LAYER='1', LIMEN_KK_CACHE_LOG='1'), capture_output=True, text=True, timeout=60)
             self.assertEqual(bad.returncode, 1)
             self.assertIn('GPU reference: failed', bad.stderr)
 
@@ -87,7 +90,7 @@ class Metal4CacheTests(unittest.TestCase):
                             'Metal', '-framework', 'Foundation', '-pthread', '-o', str(binary)], check=True)
             for phase in ('cold','warm'):
                 result = subprocess.run(['nice','-n','10',str(binary),str(Path(temporary)/'cache'),phase],
-                    env=dict(os.environ, MTL_DEBUG_LAYER='1'),capture_output=True,text=True,check=True,timeout=60)
+                    env=dict(os.environ, MTL_DEBUG_LAYER='1', LIMEN_KK_CACHE_LOG='1'),capture_output=True,text=True,check=True,timeout=60)
                 self.assertIn('archive-before-release=1:values=32',result.stdout)
                 if phase=='cold': self.assertIn('LIMEN_METAL_CACHE:store:saved=1',result.stderr)
                 else: self.assertNotIn('pipeline-compile-required=1',result.stderr)
@@ -100,13 +103,13 @@ class Metal4CacheTests(unittest.TestCase):
                             'Metal', '-framework', 'Foundation', '-o', str(binary)], check=True)
             for phase in ('cold', 'warm'):
                 result = subprocess.run([str(binary), str(Path(temporary) / 'cache'), phase],
-                    env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True, text=True, check=True)
+                    env=dict(os.environ, MTL_DEBUG_LAYER='1', LIMEN_KK_CACHE_LOG='1'), capture_output=True, text=True, check=True)
                 self.assertIn('values=16:pixels=16', result.stdout)
                 for kind in ('compute', 'render'):
                     self.assertIn(f'kind={kind}:archive-hit={int(phase == "warm")}', result.stderr)
                 if phase == 'warm':
                     self.assertNotIn('pipeline-compile-required=1', result.stderr)
             miss = subprocess.run([str(binary), str(Path(temporary) / 'cache'), 'warm', 'miss'],
-                env=dict(os.environ, MTL_DEBUG_LAYER='1'), capture_output=True, text=True, check=True)
+                env=dict(os.environ, MTL_DEBUG_LAYER='1', LIMEN_KK_CACHE_LOG='1'), capture_output=True, text=True, check=True)
             self.assertIn('pipeline-compile-required=1:previously-seen=1', miss.stderr)
             self.assertIn('METAL4_REPEAT_MISS_PASS:new-function:verified-values=16', miss.stdout)

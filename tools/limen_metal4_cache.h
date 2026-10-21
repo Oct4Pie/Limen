@@ -11,10 +11,40 @@
 #include <unistd.h>
 #include <time.h>
 #include <pthread.h>
+#include <errno.h>
 
-static const uint64_t limen_metal4_segment_limit = 256ull * 1024 * 1024;
-static const uint64_t limen_metal4_disk_limit = 2ull * 1024 * 1024 * 1024;
-static const NSUInteger limen_metal4_segment_count = 256;
+static const uint64_t limen_metal4_default_budget = 4ull * 1024 * 1024 * 1024;
+
+static inline uint64_t limen_metal4_archive_bytes(NSString *path)
+{
+   uint64_t bytes = 0;
+   for (NSString *suffix in @[@"", @".body-keys.json", @".pipeline-keys.json", @".used"]) {
+      NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:
+         [path stringByAppendingString:suffix] error:NULL];
+      uint64_t size = [attrs[NSFileSize] unsignedLongLongValue];
+      if (size > UINT64_MAX - bytes) return UINT64_MAX;
+      bytes += size;
+   }
+   return bytes;
+}
+
+static inline NSArray *limen_metal4_archive_names(NSString *directory)
+{
+   NSFileManager *fm = [NSFileManager defaultManager];
+   NSMutableDictionary *dates = [NSMutableDictionary dictionary];
+   for (NSString *name in [fm contentsOfDirectoryAtPath:directory error:NULL]) {
+      if (![name hasSuffix:@".metalarc"]) continue;
+      NSString *path = [directory stringByAppendingPathComponent:name];
+      NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
+      if (![attrs[NSFileType] isEqual:NSFileTypeRegular]) continue;
+      NSDictionary *used = [fm attributesOfItemAtPath:[path stringByAppendingString:@".used"] error:NULL];
+      dates[name] = used[NSFileModificationDate] ?: attrs[NSFileModificationDate] ?: [NSDate distantPast];
+   }
+   return [[dates allKeys] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+      NSComparisonResult order = [dates[b] compare:dates[a]];
+      return order == NSOrderedSame ? [b compare:a] : order;
+   }];
+}
 
 static inline double limen_metal4_clock(void)
 {
@@ -37,10 +67,14 @@ static inline NSString *limen_metal4_source_key(NSString *identity)
       return nil;
    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
-   NSMutableString *key = [NSMutableString stringWithCapacity:64];
-   for (unsigned i = 0; i < sizeof(digest); i++)
-      [key appendFormat:@"%02x", digest[i]];
-   return key;
+   static const char digits[] = "0123456789abcdef";
+   char key[CC_SHA256_DIGEST_LENGTH * 2 + 1];
+   for (unsigned i = 0; i < sizeof(digest); i++) {
+      key[i*2] = digits[digest[i] >> 4];
+      key[i*2+1] = digits[digest[i] & 15];
+   }
+   key[sizeof(key)-1] = 0;
+   return [NSString stringWithUTF8String:key];
 }
 
 static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *source,
@@ -79,12 +113,16 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    double lastCheckpoint;
    BOOL pendingUnindexedPipelines;
    BOOL timing;
+   BOOL requestLogging;
+   uint64_t diskBudget;
+   NSMutableDictionary *pendingUses;
 }
 - (id)initWithDevice:(id<MTLDevice>)dev descriptor:(MTL4CompilerDescriptor *)desc;
 - (void)begin;
 - (void)end:(BOOL)miss;
 - (void)flush;
 - (void)reindex;
+- (void)touchPath:(NSString *)path;
 @end
 
 @implementation LimenMetal4Cache
@@ -97,6 +135,20 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    lastCheckpoint = limen_metal4_clock();
    const char *trace = getenv("LIMEN_KK_CACHE_TIMING");
    timing = trace && strcmp(trace, "0");
+   const char *requests = getenv("LIMEN_KK_CACHE_LOG");
+   requestLogging = requests && strcmp(requests, "0");
+   diskBudget = limen_metal4_default_budget;
+   const char *budget = getenv("LIMEN_KK_METAL_CACHE_MB");
+   if (budget) {
+      char *end = NULL;
+      errno = 0;
+      unsigned long long mib = strtoull(budget, &end, 10);
+      if (errno || !*budget || *budget == '-' || *end || !mib || mib > UINT64_MAX / (1024ull*1024)) {
+         fprintf(stderr, "LIMEN_METAL_CACHE:disabled:invalid-byte-budget\n");
+         return self;
+      }
+      diskBudget = mib * 1024ull * 1024;
+   }
    const char *override = getenv("LIMEN_KK_METAL_CACHE_DIR");
    if (override && !strcmp(override, "0"))
       return self;
@@ -123,15 +175,12 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    }
    NSMutableArray *loaded = [NSMutableArray array];
    uint64_t loadedBytes = 0;
-   NSArray *names = [[[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:NULL] sortedArrayUsingSelector:@selector(compare:)];
-   for (NSString *name in [names reverseObjectEnumerator]) {
-      if (![name hasSuffix:@".metalarc"])
-         continue;
+   NSArray *names = limen_metal4_archive_names(directory);
+   for (NSString *name in names) {
       NSString *path = [directory stringByAppendingPathComponent:name];
       NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
-      uint64_t size = [attrs[NSFileSize] unsignedLongLongValue];
-      if (![attrs[NSFileType] isEqual:NSFileTypeRegular] || size > limen_metal4_segment_limit ||
-          loaded.count >= limen_metal4_segment_count || size > limen_metal4_disk_limit - loadedBytes)
+      uint64_t size = limen_metal4_archive_bytes(path);
+      if (![attrs[NSFileType] isEqual:NSFileTypeRegular] || size > diskBudget - loadedBytes)
          continue;
       id<MTL4Archive> archive = [dev newArchiveWithURL:[NSURL fileURLWithPath:path] error:&error];
       if (archive) {
@@ -145,12 +194,12 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    }
    archives = [[[loaded reverseObjectEnumerator] allObjects] copy];
    binaryFunctions = [[NSCache alloc] init];
-   binaryFunctions.countLimit = 8192;
    archiveBodyKeys = [[NSMutableDictionary alloc] init];
    pendingBodyKeys = [[NSMutableSet alloc] init];
    archivePipelineKeys = [[NSMutableDictionary alloc] init];
    pendingPipelineKeys = [[NSMutableSet alloc] init];
    pendingFunctions = [[NSMutableSet alloc] init];
+   pendingUses = [[NSMutableDictionary alloc] init];
    /* Keyed callers never probe archives without an index. AGX throws for
     * some missing binary entries instead of returning an ordinary miss.
     * Old unindexed archives remain available for PSOs and unkeyed controls.
@@ -164,7 +213,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
       for (unsigned kind = 0; kind < 2; kind++) {
          NSString *indexPath = [path stringByAppendingString:kind ? @".pipeline-keys.json" : @".body-keys.json"];
          NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:indexPath error:NULL];
-         if ([attrs[NSFileSize] unsignedLongLongValue] > 16 * 1024 * 1024)
+         if ([attrs[NSFileSize] unsignedLongLongValue] > diskBudget)
             continue;
          NSData *data = [NSData dataWithContentsOfFile:indexPath];
          id keys = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
@@ -182,8 +231,16 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    config.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
    serializer = [dev newPipelineDataSetSerializerWithDescriptor:config];
    desc.pipelineDataSetSerializer = serializer;
-   fprintf(stderr, "LIMEN_METAL_CACHE:loaded=%zu:path=%s\n", (size_t)archives.count, directory.UTF8String);
+   fprintf(stderr, "LIMEN_METAL_CACHE:loaded=%zu:bytes=%llu:budget=%llu:path=%s\n",
+      (size_t)archives.count, (unsigned long long)loadedBytes, (unsigned long long)diskBudget, directory.UTF8String);
    return self;
+}
+- (void)touchPath:(NSString *)path
+{
+   if (!path) return;
+   [gate lock];
+   pendingUses[path] = [NSDate date];
+   [gate unlock];
 }
 - (void)reindex
 {
@@ -217,7 +274,8 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    [gate lock];
    if (miss) misses++;
    active--;
-   if (serializer && misses >= 512 && limen_metal4_clock() - lastCheckpoint >= 60) checkpoint = YES;
+   if (serializer && (misses >= 512 || pendingUses.count) &&
+       limen_metal4_clock() - lastCheckpoint >= 60) checkpoint = YES;
    if (!active && checkpoint) {
       flushing = YES;
       [gate unlock];
@@ -234,20 +292,47 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    /* Final compiler release, or a checkpoint after active calls drain.
     * New calls are blocked only during the checkpoint, never per compile.
     */
-   if (!directory || !serializer || !misses)
+   if (!directory || !serializer)
       return;
+   [gate lock];
+   BOOL work = misses || pendingUses.count;
+   [gate unlock];
+   if (!work) return;
    double started = limen_metal4_clock();
    lastCheckpoint = started;
    NSString *lockPath = [directory stringByAppendingPathComponent:@".lock"];
    int lock = open(lockPath.fileSystemRepresentation, O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC, 0600);
    if (lock < 0)
       return;
-   if (flock(lock, LOCK_EX)) { close(lock); return; }
+   if (flock(lock, LOCK_EX | (flushing ? LOCK_NB : 0))) {
+      int failure = errno;
+      if (flushing && (failure == EWOULDBLOCK || failure == EAGAIN)) {
+         /* Keep the serializer's binaries and retry after a second rather
+          * than hold the entire compiler behind another worker's disk I/O.
+          */
+         lastCheckpoint = started - 59;
+         fprintf(stderr, "LIMEN_METAL_CACHE:checkpoint-deferred:reason=another-worker:misses=%llu\n",
+            (unsigned long long)misses);
+      }
+      close(lock); return;
+   }
    NSString *temporary = [directory stringByAppendingPathComponent:
       [NSString stringWithFormat:@".%@.tmp", NSUUID.UUID.UUIDString]];
    NSError *error = nil;
    NSFileManager *fm = [NSFileManager defaultManager];
-   BOOL saved = [serializer serializeAsArchiveAndFlushToURL:[NSURL fileURLWithPath:temporary] error:&error];
+   [gate lock];
+   NSDictionary *uses = [[pendingUses copy] autorelease];
+   [pendingUses removeAllObjects];
+   [gate unlock];
+   for (NSString *path in uses) {
+      if (![fm fileExistsAtPath:path]) continue;
+      NSString *used = [path stringByAppendingString:@".used"];
+      if (![fm fileExistsAtPath:used]) [[NSData data] writeToFile:used atomically:YES];
+      [fm setAttributes:@{NSFileModificationDate:uses[path]} ofItemAtPath:used error:NULL];
+   }
+   BOOL captured = misses != 0;
+   NSString *savedPath = nil;
+   BOOL saved = captured && [serializer serializeAsArchiveAndFlushToURL:[NSURL fileURLWithPath:temporary] error:&error];
    NSSet *bodyKeys = [[pendingBodyKeys copy] autorelease];
    NSSet *pipelineKeys = [[pendingPipelineKeys copy] autorelease];
    BOOL unindexed = pendingUnindexedPipelines;
@@ -257,7 +342,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
       pendingUnindexedPipelines = NO;
    }
    uint64_t bytes = [[fm attributesOfItemAtPath:temporary error:NULL][NSFileSize] unsignedLongLongValue];
-   if (saved && bytes && bytes <= limen_metal4_segment_limit) {
+   if (saved && bytes && bytes <= diskBudget) {
       int fd = open(temporary.fileSystemRepresentation, O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
       saved = fd >= 0 && fsync(fd) == 0;
       if (fd >= 0) close(fd);
@@ -265,6 +350,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
          [NSString stringWithFormat:@"%020llu-%@.metalarc", (unsigned long long)(NSDate.date.timeIntervalSince1970*1000000), NSUUID.UUID.UUIDString]];
       saved = saved && [fm moveItemAtPath:temporary toPath:final error:&error];
       if (saved) {
+         savedPath = final;
          NSData *index = [NSJSONSerialization dataWithJSONObject:
             [[bodyKeys allObjects] sortedArrayUsingSelector:@selector(compare:)] options:0 error:NULL];
          BOOL indexed = [index writeToFile:[final stringByAppendingString:@".body-keys.json"]
@@ -280,14 +366,14 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
             archiveBodyKeys[[NSValue valueWithNonretainedObject:archive]] = bodyKeys;
             if (!unindexed)
                archivePipelineKeys[[NSValue valueWithNonretainedObject:archive]] = pipelineKeys;
+            for (NSString *key in bodyKeys) {
+               id function = [binaryFunctions objectForKey:key];
+               if (function)
+                  objc_setAssociatedObject(function, &limen_metal4_archive_path_key, final, OBJC_ASSOCIATION_COPY);
+            }
             NSMutableArray *next = [NSMutableArray arrayWithArray:archives ?: @[]];
             [next addObject:archive];
             [archive release];
-            while (next.count > limen_metal4_segment_count) {
-               [archiveBodyKeys removeObjectForKey:[NSValue valueWithNonretainedObject:next[0]]];
-               [archivePipelineKeys removeObjectForKey:[NSValue valueWithNonretainedObject:next[0]]];
-               [next removeObjectAtIndex:0];
-            }
             [archives release]; archives = [next copy];
          }
       }
@@ -296,17 +382,16 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    /* Segments avoid overwriting another worker's binaries. Eviction bounds
     * storage across upgrades; Metal validates archive/device compatibility.
     */
-   NSArray *names = [[fm contentsOfDirectoryAtPath:directory error:NULL] sortedArrayUsingSelector:@selector(compare:)];
+   NSArray *names = limen_metal4_archive_names(directory);
    uint64_t total = 0;
-   NSUInteger count = 0;
-   for (NSString *name in [names reverseObjectEnumerator]) {
-      if (![name hasSuffix:@".metalarc"]) continue;
+   for (NSString *name in names) {
       NSString *path = [directory stringByAppendingPathComponent:name];
-      uint64_t size = [[fm attributesOfItemAtPath:path error:NULL][NSFileSize] unsignedLongLongValue];
-      if (++count > limen_metal4_segment_count || total + size > limen_metal4_disk_limit) {
+      uint64_t size = limen_metal4_archive_bytes(path);
+      if (size > diskBudget - total) {
          [fm removeItemAtPath:path error:NULL];
          [fm removeItemAtPath:[path stringByAppendingString:@".body-keys.json"] error:NULL];
          [fm removeItemAtPath:[path stringByAppendingString:@".pipeline-keys.json"] error:NULL];
+         [fm removeItemAtPath:[path stringByAppendingString:@".used"] error:NULL];
       } else total += size;
    }
    NSMutableArray *retained = [NSMutableArray array];
@@ -320,8 +405,10 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    }
    [archives release]; archives = [retained copy];
    [self reindex];
-   fprintf(stderr, "LIMEN_METAL_CACHE:store:saved=%d:bytes=%llu:retained=%llu:misses=%llu:duration-ms=%.3f%s%s\n",
+   saved = saved && [fm fileExistsAtPath:savedPath];
+   fprintf(stderr, "LIMEN_METAL_CACHE:store:saved=%d:bytes=%llu:retained=%llu:misses=%llu:captured=%d:uses=%zu:duration-ms=%.3f%s%s\n",
       saved, (unsigned long long)bytes, (unsigned long long)total, (unsigned long long)misses,
+      captured, (size_t)uses.count,
       (limen_metal4_clock() - started) * 1000,
       error ? ":error=" : "", error ? error.localizedDescription.UTF8String : "");
    misses = 0;
@@ -334,6 +421,7 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    [binaryFunctions release]; [archiveBodyKeys release]; [pendingBodyKeys release];
    [archivePipelineKeys release]; [pendingPipelineKeys release]; [bodyIndex release];
    [pipelineIndex release]; [unindexedPipelines release]; [pendingFunctions release];
+   [pendingUses release];
    [super dealloc];
 }
 @end
@@ -347,6 +435,7 @@ static inline LimenMetal4Cache *limen_metal4_cache(id<MTL4Compiler> compiler)
 struct limen_metal4_operation {
    double start, entered, lookup;
    NSUInteger probes;
+   BOOL gated;
 };
 
 static inline struct limen_metal4_operation limen_metal4_begin(LimenMetal4Cache *cache)
@@ -354,6 +443,7 @@ static inline struct limen_metal4_operation limen_metal4_begin(LimenMetal4Cache 
    struct limen_metal4_operation op = {0};
    if (cache && cache->timing) op.start = limen_metal4_clock();
    [cache begin];
+   op.gated = YES;
    if (op.start) op.entered = limen_metal4_clock();
    return op;
 }
@@ -362,7 +452,7 @@ static inline void limen_metal4_end(LimenMetal4Cache *cache, BOOL miss,
    const char *kind, const char *reuse, struct limen_metal4_operation op)
 {
    double finished = op.start ? limen_metal4_clock() : 0;
-   [cache end:miss];
+   if (op.gated) [cache end:miss];
    if (!op.start) return;
    double ended = limen_metal4_clock();
    uint64_t thread = 0;
@@ -389,6 +479,7 @@ static inline NSArray *limen_metal4_candidates(LimenMetal4Cache *cache, NSString
 {
    if (!cache) return nil;
    if (!key) return cache->archives;
+   if (!cache->unindexedPipelines.count) return cache->pipelineIndex[key];
    return [(cache->pipelineIndex[key] ?: @[]) arrayByAddingObjectsFromArray:cache->unindexedPipelines ?: @[]];
 }
 
@@ -412,12 +503,15 @@ limen_metal4_compute(id<MTL4Compiler> compiler, MTL4ComputePipelineDescriptor *d
       op.probes++;
       id<MTLComputePipelineState> pipeline = [archive newComputePipelineStateWithDescriptor:desc error:NULL];
       if (pipeline) {
-         fprintf(stderr, "LIMEN_METAL_CACHE:kind=compute:archive-hit=1:pipeline-compile-required=0\n");
+         [cache touchPath:objc_getAssociatedObject(archive, &limen_metal4_archive_path_key)];
+         if (cache && cache->requestLogging)
+            fprintf(stderr, "LIMEN_METAL_CACHE:kind=compute:archive-hit=1:pipeline-compile-required=0\n");
          limen_metal4_end(cache, NO, "compute", "archive", op);
          return pipeline;
       }
    }
-   fprintf(stderr, "LIMEN_METAL_CACHE:kind=compute:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache && cache->archives.count > 0);
+   if (cache && cache->requestLogging)
+      fprintf(stderr, "LIMEN_METAL_CACHE:kind=compute:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache->archives.count > 0);
    if (op.start) op.lookup = limen_metal4_clock();
    id<MTLComputePipelineState> pipeline = [compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
    if (pipeline) limen_metal4_record_pipeline(cache, key);
@@ -452,12 +546,15 @@ limen_metal4_render_linked(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *de
          [archive newRenderPipelineStateWithDescriptor:desc dynamicLinkingDescriptor:link error:NULL] :
          [archive newRenderPipelineStateWithDescriptor:desc error:NULL];
       if (pipeline) {
-         fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=1:pipeline-compile-required=0\n");
+         [cache touchPath:objc_getAssociatedObject(archive, &limen_metal4_archive_path_key)];
+         if (cache && cache->requestLogging)
+            fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=1:pipeline-compile-required=0\n");
          limen_metal4_end(cache, NO, "render", "archive", op);
          return pipeline;
       }
    }
-   fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache && cache->archives.count > 0);
+   if (cache && cache->requestLogging)
+      fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache->archives.count > 0);
    if (op.start) op.lookup = limen_metal4_clock();
    id<MTLRenderPipelineState> pipeline = link ?
       [compiler newRenderPipelineStateWithDescriptor:desc dynamicLinkingDescriptor:link compilerTaskOptions:nil error:error] :
@@ -478,6 +575,18 @@ limen_metal4_binary_keyed(id<MTL4Compiler> compiler, MTL4BinaryFunctionDescripto
                         NSString *key, NSError **error)
 {
    LimenMetal4Cache *cache = limen_metal4_cache(compiler);
+   if (cache && key) {
+      struct limen_metal4_operation fast = {0};
+      if (cache->timing) fast.start = fast.entered = limen_metal4_clock();
+      id<MTL4BinaryFunction> cached = [[cache->binaryFunctions objectForKey:key] retain];
+      if (cached) {
+         [cache touchPath:objc_getAssociatedObject(cached, &limen_metal4_archive_path_key)];
+         if (cache->requestLogging)
+            fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:memory-hit=1:binary-compile-required=0\n");
+         limen_metal4_end(cache, NO, "binary", "memory", fast);
+         return cached;
+      }
+   }
    struct limen_metal4_operation op = limen_metal4_begin(cache);
    if (cache && key) {
       [cache->gate lock];
@@ -485,7 +594,9 @@ limen_metal4_binary_keyed(id<MTL4Compiler> compiler, MTL4BinaryFunctionDescripto
       id<MTL4BinaryFunction> cached = [[cache->binaryFunctions objectForKey:key] retain];
       if (cached) {
          [cache->gate unlock];
-         fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:memory-hit=1:binary-compile-required=0\n");
+         [cache touchPath:objc_getAssociatedObject(cached, &limen_metal4_archive_path_key)];
+         if (cache->requestLogging)
+            fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:memory-hit=1:binary-compile-required=0\n");
          limen_metal4_end(cache, NO, "binary", "memory", op);
          return cached;
       }
@@ -505,18 +616,23 @@ limen_metal4_binary_keyed(id<MTL4Compiler> compiler, MTL4BinaryFunctionDescripto
       if (function) {
          if (key) {
             objc_setAssociatedObject(function, &limen_metal4_binary_source_key, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            objc_setAssociatedObject(function, &limen_metal4_archive_path_key,
+               objc_getAssociatedObject(archive, &limen_metal4_archive_path_key), OBJC_ASSOCIATION_COPY);
             [cache->gate lock];
             [cache->binaryFunctions setObject:function forKey:key];
             [cache->pendingFunctions removeObject:key];
             [cache->gate broadcast]; [cache->gate unlock];
          }
-         fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:archive-hit=1:binary-compile-required=0\n");
+         [cache touchPath:objc_getAssociatedObject(archive, &limen_metal4_archive_path_key)];
+         if (cache && cache->requestLogging)
+            fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:archive-hit=1:binary-compile-required=0\n");
          limen_metal4_end(cache, NO, "binary", "archive", op);
          return function;
       }
    }
-   fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:archive-hit=0:binary-compile-required=1:previously-seen=%d\n",
-           cache && cache->archives.count > 0);
+   if (cache && cache->requestLogging)
+      fprintf(stderr, "LIMEN_METAL_CACHE:kind=binary-function:archive-hit=0:binary-compile-required=1:previously-seen=%d\n",
+              cache->archives.count > 0);
    if (op.start) op.lookup = limen_metal4_clock();
    id<MTL4BinaryFunction> function = [compiler newBinaryFunctionWithDescriptor:desc compilerTaskOptions:nil error:error];
    if (cache && key) {

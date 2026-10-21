@@ -68,7 +68,9 @@ patch69_sha256=8521735aa8d16919d62eec1e7c4c5eae4b85c9aa39e1e75032577b81fd97dcd8
 patch70="$project_dir/patches/kosmickrisp/0070-metal-wsi-drain-threaded-submission.patch"
 patch70_sha256=2c711ca58bb0f2d7df33bf5cda7ce6459c0a34a927f66b265fe7967424588ff9
 metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
-metal_cache_header_sha256=76961cb83498c0387a25754e41c5091d49a0092f3bad19205cb233fae3e2572d
+metal_cache_header_sha256=c406decbeac5d8f3cbcf102867c81f259ae20443464b6aac9d972f81253cd2d3
+patch72="$project_dir/patches/kosmickrisp/0072-opt-in-metal-source-request-logs.patch"
+patch72_sha256=7b92ecb725e9226e9eb52acc3ae0b570b12830b85dfd856d20611cdeb16e3d9e
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
 patch1_name=0001-mtlbuffer-import-export.patch
 patch1_sha256=f2b22ba36b446febee3dee317564202766d86ee3c51b295f7e7065d8171d76ff
@@ -432,6 +434,9 @@ git -C "$build_source_dir" apply "$patch69"
 test "$(shasum -a 256 "$patch70" | awk '{print $1}')" = "$patch70_sha256" || exit 1
 git -C "$build_source_dir" apply --check "$patch70"
 git -C "$build_source_dir" apply "$patch70"
+test "$(shasum -a 256 "$patch72" | awk '{print $1}')" = "$patch72_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$patch72"
+git -C "$build_source_dir" apply "$patch72"
 if test "$pre_render_unroll" = 1; then
     test "$(shasum -a 256 "$patch68" | awk '{print $1}')" = "$patch68_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$patch68"
@@ -630,6 +635,7 @@ codesign --verify --strict "$final_driver"
     fi
     printf 'sparse_strict_guard_sha256=%s\n' "$patch69_sha256"
     printf 'metal_wsi_submit_handoff_patch_sha256=%s\n' "$patch70_sha256"
+    printf 'metal_cache_request_logging_patch_sha256=%s\n' "$patch72_sha256"
     printf 'sparse_strict_policy=experimental-only-MESA_KK_EXPERIMENTAL-sparse_non_resident_strict\n'
     printf 'sparse_depth_guard_sha256=%s\n' "$patch67_sha256"
     printf 'steamac_origin=fxgl/steamac@6ef3992d869e41291bb2841bef2e71ae318d2a02\n'
