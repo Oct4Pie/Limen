@@ -1,0 +1,727 @@
+From: Limen local development
+Subject: [PATCH] kk: experimental MSC dynamic, inline, push and bounded descriptors
+
+Private experimental patch, not for publication.
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -45,6 +45,7 @@
+    struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
+ 
+    kk_cmd_release_dynamic_ds_state(cmd);
++   kk_msc_release_cmd(cmd);
+    kk_descriptor_state_fini(cmd, &cmd->state.gfx.descriptors);
+    kk_descriptor_state_fini(cmd, &cmd->state.cs.descriptors);
+ 
+@@ -103,6 +104,7 @@
+    vk_command_buffer_finish(&cmd->vk);
+    kk_cmd_release_resources(cmd);
+    util_dynarray_fini(&cmd->large_bos);
++   util_dynarray_fini(&cmd->msc_allocations);
+    util_dynarray_fini(&cmd->transient_allocations);
+    util_dynarray_fini(&cmd->post_render_writes);
+    util_dynarray_fini(&cmd->post_render_adds);
+@@ -156,6 +158,7 @@
+    }
+ 
+    cmd->large_bos = UTIL_DYNARRAY_INIT;
++   cmd->msc_allocations = UTIL_DYNARRAY_INIT;
+    cmd->transient_allocations = UTIL_DYNARRAY_INIT;
+ 
+    cmd->vk.dynamic_graphics_state.vi = &cmd->state.gfx._dynamic_vi;
+@@ -557,6 +560,9 @@
+       unsigned s = i + info->firstSet;
+       VK_FROM_HANDLE(kk_descriptor_set, set, info->pDescriptorSets[i]);
+ 
++      /* A saved push object is not proof that push state remains bound. */
++      desc->msc_push_active &= ~BITFIELD_BIT(s);
++      desc->msc_push_dirty &= ~BITFIELD_BIT(s);
+       if (desc->sets[s] != set) {
+          if (set != NULL) {
+             desc->root.sets[s] = set->addr;
+@@ -580,6 +586,9 @@
+                  j++) {
+                struct kk_buffer_address addr = set->dynamic_buffers[j];
+                addr.base_addr += info->pDynamicOffsets[next_dyn_offset + j];
++               desc->msc_dynamic_dirty |=
++                  desc->root.dynamic_buffers[dyn_buffer_start + j].base_addr != addr.base_addr ||
++                  desc->root.dynamic_buffers[dyn_buffer_start + j].size != addr.size;
+                desc->root.dynamic_buffers[dyn_buffer_start + j] = addr;
+             }
+             next_dyn_offset += set->layout->vk.dynamic_descriptor_count;
+@@ -632,9 +641,14 @@
+    }
+ 
+    /* Pushing descriptors replaces whatever sets are bound */
+-   desc->push[set]->layout = set_layout;
++   if (desc->push[set]->layout != set_layout) {
++      desc->push[set]->layout = set_layout;
++      kk_push_descriptor_set_init_msc(kk_cmd_buffer_device(cmd), desc->push[set]);
++   }
+    desc->sets[set] = NULL;
+    desc->push_dirty |= BITFIELD_BIT(set);
++   desc->msc_push_active |= BITFIELD_BIT(set);
++   desc->msc_push_dirty |= BITFIELD_BIT(set);
+ 
+    return desc->push[set];
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -81,6 +81,10 @@
+ 
+ struct kk_descriptor_state {
+    bool root_dirty;
++   uint32_t msc_push_active, msc_push_dirty;
++   bool msc_dynamic_dirty;
++   uint64_t msc_dynamic_table;
++   uint32_t msc_dynamic_count;
+    struct kk_root_descriptor_table root;
+ 
+    uint32_t set_sizes[KK_MAX_SETS];
+@@ -313,6 +317,7 @@
+ 
+    /* Owned large BOs */
+    struct util_dynarray large_bos;
++   struct util_dynarray msc_allocations;
+ 
+    /*
+     * MTL4 resources created while recording and referenced by encoded commands
+diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
+--- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
++++ b/src/kosmickrisp/vulkan/kk_descriptor_set.c
+@@ -384,20 +384,56 @@
+          break;
+       }
+    }
++}
++
++static struct kk_descriptor_set
++kk_push_msc_shadow(struct kk_push_descriptor_set *push_set)
++{
++   return (struct kk_descriptor_set){
++      .layout = push_set->layout,
++      .size = sizeof(push_set->data),
++      .mapped_ptr = push_set->data,
++      .msc_device = push_set->msc_device,
++      .msc_count = push_set->msc_count,
++      .msc_sampler_indices = push_set->msc_sampler_indices,
++      .msc_shadow = push_set,
++   };
+ }
+ 
+ void
++kk_push_descriptor_set_init_msc(struct kk_device *dev,
++                                struct kk_push_descriptor_set *push_set)
++{
++   push_set->msc_device = dev->msc ? dev : NULL;
++   push_set->msc_count = 0;
++   push_set->msc_table = 0;
++   memset(push_set->msc_resources, 0, sizeof(push_set->msc_resources));
++   memset(push_set->msc_samplers, 0, sizeof(push_set->msc_samplers));
++   memset(push_set->msc_aux, 0, sizeof(push_set->msc_aux));
++   memset(push_set->msc_sampler_indices, 0, sizeof(push_set->msc_sampler_indices));
++   if (!dev->msc) return;
++   const struct kk_descriptor_set_layout *layout = push_set->layout;
++   for (unsigned b = 0; b < layout->binding_count; b++)
++      push_set->msc_count += layout->binding[b].array_size;
++   assert(push_set->msc_count <= KK_MAX_PUSH_DESCRIPTORS);
++   struct kk_descriptor_set shadow = kk_push_msc_shadow(push_set);
++   for (unsigned b = 0; b < layout->binding_count; b++) {
++      const struct kk_descriptor_set_binding_layout *binding = &layout->binding[b];
++      if (!binding->immutable_samplers) continue;
++      const VkDescriptorImageInfo empty = {0};
++      for (unsigned j = 0; j < binding->array_size; j++)
++         write_sampled_image_view_desc(&shadow, &empty, b, j, binding->type);
++   }
++}
++
++void
+ kk_push_descriptor_set_update(struct kk_push_descriptor_set *push_set,
+                               uint32_t write_count,
+                               const VkWriteDescriptorSet *writes)
+ {
+    struct kk_descriptor_set_layout *layout = push_set->layout;
+    assert(layout->non_variable_descriptor_buffer_size < sizeof(push_set->data));
+-   struct kk_descriptor_set set = {
+-      .layout = push_set->layout,
+-      .size = sizeof(push_set->data),
+-      .mapped_ptr = push_set->data,
+-   };
++   struct kk_descriptor_set set = kk_push_msc_shadow(push_set);
+ 
+    for (uint32_t w = 0; w < write_count; w++) {
+       const VkWriteDescriptorSet *write = &writes[w];
+@@ -858,10 +894,7 @@
+    struct kk_descriptor_set_layout *layout,
+    const struct vk_descriptor_update_template *template, const void *data)
+ {
+-   struct kk_descriptor_set tmp_set = {
+-      .layout = layout,
+-      .size = sizeof(push_set->data),
+-      .mapped_ptr = push_set->data,
+-   };
++   assert(layout == push_set->layout);
++   struct kk_descriptor_set tmp_set = kk_push_msc_shadow(push_set);
+    kk_descriptor_set_write_template(&tmp_set, template, data);
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.h b/src/kosmickrisp/vulkan/kk_descriptor_set.h
+--- a/src/kosmickrisp/vulkan/kk_descriptor_set.h
++++ b/src/kosmickrisp/vulkan/kk_descriptor_set.h
+@@ -11,6 +11,7 @@
+ #include "kk_private.h"
+ 
+ #include "kk_descriptor_types.h"
++#include "kk_msc.h"
+ #include "kk_device.h"
+ 
+ #include "vk_descriptor_update_template.h"
+@@ -49,6 +50,7 @@
+    struct kk_bo *msc_table;
+    uint32_t msc_base, msc_count;
+    uint8_t *msc_sampler_indices;
++   struct kk_push_descriptor_set *msc_shadow;
+    uint64_t addr;
+    uint32_t size;
+ 
+@@ -70,8 +72,19 @@
+ struct kk_push_descriptor_set {
+    uint8_t data[KK_PUSH_DESCRIPTOR_SET_SIZE];
+    struct kk_descriptor_set_layout *layout;
++   /* CPU shadows preserve texel range/offset data absent from native entries. */
++   struct kk_device *msc_device;
++   uint32_t msc_count;
++   struct kk_msc_entry msc_resources[KK_MAX_PUSH_DESCRIPTORS];
++   struct kk_msc_entry msc_samplers[KK_MAX_PUSH_DESCRIPTORS];
++   uint32_t msc_aux[KK_MAX_PUSH_DESCRIPTORS];
++   uint8_t msc_sampler_indices[KK_MAX_PUSH_DESCRIPTORS];
++   uint64_t msc_table;
+ };
+ 
++void kk_push_descriptor_set_init_msc(struct kk_device *dev,
++                                   struct kk_push_descriptor_set *push_set);
++
+ void kk_push_descriptor_set_update(struct kk_push_descriptor_set *push_set,
+                                    uint32_t write_count,
+                                    const VkWriteDescriptorSet *writes);
+diff --git a/src/kosmickrisp/vulkan/kk_msc.h b/src/kosmickrisp/vulkan/kk_msc.h
+--- a/src/kosmickrisp/vulkan/kk_msc.h
++++ b/src/kosmickrisp/vulkan/kk_msc.h
+@@ -15,6 +15,7 @@
+ struct kk_buffer_view;
+ struct kk_msc_device {
+    struct kk_bo *heap;
++   struct kk_bo *null_table;
+    struct util_vma_heap slots;
+    simple_mtx_t lock;
+ };
+@@ -22,6 +23,7 @@
+ struct kk_msc_binding { uint32_t base; };
+ struct kk_msc_resource { uint32_t space, slot, offset, size; };
+ struct kk_msc_shader {
++   uint32_t dynamic_count;
+    uint32_t resource_count, top_size;
+    struct kk_msc_resource resources[128];
+    void *library;
+@@ -35,6 +37,7 @@
+ VkResult kk_msc_device_init(struct kk_device *dev);
+ void kk_msc_device_finish(struct kk_device *dev);
+ void kk_msc_enable_attribute_strides(void *descriptor);
++void kk_msc_release_cmd(struct kk_cmd_buffer *cmd);
+ VkResult kk_msc_set_init(struct kk_device *dev, struct kk_descriptor_set *set,
+                          uint32_t variable_count);
+ void kk_msc_set_finish(struct kk_device *dev, struct kk_descriptor_set *set);
+diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
+--- a/src/kosmickrisp/vulkan/kk_msc.m
++++ b/src/kosmickrisp/vulkan/kk_msc.m
+@@ -27,6 +27,7 @@
+ 
+ #define MSC_SLOTS (1024 * 1024)
+ #define MSC_SAMPLER_OFFSET (MSC_SLOTS * sizeof(struct kk_msc_entry))
++struct msc_allocation { uint32_t base, count; };
+ #define MSC_API(X) \
+  X(IRCompilerCreate) X(IRCompilerDestroy) X(IRCompilerSetMinimumGPUFamily) X(IRCompilerSetCompatibilityFlags) \
+  X(IRCompilerSetEntryPointName) X(IRObjectCreateFromDXIL) X(IRObjectDestroy) \
+@@ -124,6 +125,9 @@
+    if (!msc) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkResult result = kk_alloc_bo(dev, NULL, 2 * MSC_SAMPLER_OFFSET, 64, &msc->heap);
+    if (result != VK_SUCCESS) { free(msc); return result; }
++   result = kk_alloc_bo(dev, NULL, 8, 8, &msc->null_table);
++   if (result != VK_SUCCESS) { kk_destroy_bo(dev, msc->heap); free(msc); return result; }
++   memset(msc->null_table->cpu, 0, 8);
+    memset(msc->heap->cpu, 0, msc->heap->size_B);
+    simple_mtx_init(&msc->lock, mtx_plain);
+    util_vma_heap_init(&msc->slots, 1, MSC_SLOTS - 1);
+@@ -136,6 +140,7 @@
+ {
+    if (!dev->msc) return;
+    kk_destroy_bo(dev, dev->msc->heap);
++   kk_destroy_bo(dev, dev->msc->null_table);
+    util_vma_heap_finish(&dev->msc->slots);
+    simple_mtx_destroy(&dev->msc->lock);
+    free(dev->msc);
+@@ -147,6 +152,110 @@
+    ((MTL4ArgumentTableDescriptor *)descriptor).supportAttributeStrides = YES;
+ }
+ 
++void
++kk_msc_release_cmd(struct kk_cmd_buffer *cmd)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   if (!dev->msc) return;
++   simple_mtx_lock(&dev->msc->lock);
++   util_dynarray_foreach(&cmd->msc_allocations, struct msc_allocation, a)
++      util_vma_heap_free(&dev->msc->slots, a->base, a->count);
++   simple_mtx_unlock(&dev->msc->lock);
++   util_dynarray_clear(&cmd->msc_allocations);
++}
++
++static uint64_t
++msc_dynamic_table(struct kk_cmd_buffer *cmd, struct kk_shader *shader,
++                   struct kk_descriptor_state *desc)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   uint32_t count = shader->msc.dynamic_count;
++   if (!count) return dev->msc->null_table->gpu;
++   if (!desc->msc_dynamic_dirty && desc->msc_dynamic_table && desc->msc_dynamic_count == count)
++      return desc->msc_dynamic_table;
++   simple_mtx_lock(&dev->msc->lock);
++   uint32_t base = util_vma_heap_alloc(&dev->msc->slots, count, 1);
++   simple_mtx_unlock(&dev->msc->lock);
++   if (!base) { vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY); return 0; }
++   struct kk_ptr table = kk_pool_alloc(cmd, (count + 1) * 8, 8);
++   if (!table.gpu) {
++      simple_mtx_lock(&dev->msc->lock);
++      util_vma_heap_free(&dev->msc->slots, base, count);
++      simple_mtx_unlock(&dev->msc->lock);
++      return 0;
++   }
++   struct msc_allocation a = {base, count};
++   util_dynarray_append(&cmd->msc_allocations, a);
++   memset(table.cpu, 0, (count + 1) * 8);
++   struct kk_msc_entry *heap = dev->msc->heap->cpu;
++   for (unsigned i = 0; i < count; i++) {
++      heap[base + i] = (struct kk_msc_entry){
++         .address = desc->root.dynamic_buffers[i].base_addr,
++         .metadata = desc->root.dynamic_buffers[i].size,
++      };
++      ((uint32_t *)table.cpu)[i * 2] = base + i;
++   }
++   desc->msc_dynamic_count = count;
++   desc->msc_dynamic_table = table.gpu;
++   desc->msc_dynamic_dirty = false;
++   return table.gpu;
++}
++
++static bool
++msc_push_tables(struct kk_cmd_buffer *cmd, struct kk_descriptor_state *desc)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   u_foreach_bit(s, desc->msc_push_dirty & desc->msc_push_active) {
++      struct kk_push_descriptor_set *push = desc->push[s];
++      uint32_t count = push->msc_count;
++      if (!count) { push->msc_table = dev->msc->null_table->gpu; continue; }
++      simple_mtx_lock(&dev->msc->lock);
++      uint32_t base = util_vma_heap_alloc(&dev->msc->slots, count, 1);
++      simple_mtx_unlock(&dev->msc->lock);
++      if (!base) {
++         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         return false;
++      }
++      struct kk_ptr table = kk_pool_alloc(cmd, (count + 1) * 8, 8);
++      if (!table.gpu) {
++         simple_mtx_lock(&dev->msc->lock);
++         util_vma_heap_free(&dev->msc->slots, base, count);
++         simple_mtx_unlock(&dev->msc->lock);
++         return false;
++      }
++      struct msc_allocation allocation = {base, count};
++      util_dynarray_append(&cmd->msc_allocations, allocation);
++      struct kk_msc_entry *heap = dev->msc->heap->cpu;
++      struct kk_msc_entry *samplers = (void *)((char *)heap + MSC_SAMPLER_OFFSET);
++      memcpy(heap + base, push->msc_resources, count * sizeof(*heap));
++      memcpy(samplers + base, push->msc_samplers, count * sizeof(*samplers));
++      memset(table.cpu, 0, (count + 1) * 8);
++      for (unsigned i = 0; i < count; i++) {
++         ((uint32_t *)table.cpu)[i * 2] = base + i;
++         ((uint32_t *)table.cpu)[i * 2 + 1] =
++            push->msc_sampler_indices[i] ? base + i : push->msc_aux[i];
++      }
++      push->msc_table = table.gpu;
++   }
++   desc->msc_push_dirty = 0;
++   return true;
++}
++
++static void
++msc_set_counts(struct kk_shader *shader, struct kk_descriptor_state *desc, uint32_t *runtime)
++{
++   for (unsigned s = 0; s < 30; s++)
++      runtime[32 + s] = (desc->msc_push_active & BITFIELD_BIT(s)) ? desc->push[s]->msc_count :
++         desc->sets[s] ? desc->sets[s]->msc_count : 0;
++   if (shader->msc.dynamic_count) runtime[32 + 29] = shader->msc.dynamic_count;
++}
++
++static uint32_t
++msc_binding_count(const struct kk_descriptor_set_binding_layout *binding)
++{
++   return binding->type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK ? 1 : binding->array_size;
++}
++
+ VkResult
+ kk_msc_set_init(struct kk_device *dev, struct kk_descriptor_set *set,
+                 uint32_t variable_count)
+@@ -155,7 +264,7 @@
+    struct kk_descriptor_set_layout *layout = set->layout;
+    uint32_t count = 0;
+    for (unsigned b = 0; b < layout->binding_count; b++) {
+-      uint32_t n = layout->binding[b].array_size;
++      uint32_t n = msc_binding_count(&layout->binding[b]);
+       if (layout->binding[b].flags & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT)
+          n = variable_count;
+       if (n >= MSC_SLOTS || count > MSC_SLOTS - n) return VK_ERROR_OUT_OF_POOL_MEMORY;
+@@ -171,7 +280,7 @@
+    set->msc_base = base;
+    set->msc_sampler_indices = calloc(count, 1);
+    if (!set->msc_sampler_indices) { kk_msc_set_finish(dev, set); return VK_ERROR_OUT_OF_HOST_MEMORY; }
+-   VkResult result = kk_alloc_bo(dev, NULL, count * 8, 64, &set->msc_table);
++   VkResult result = kk_alloc_bo(dev, NULL, (count + 1) * 8, 64, &set->msc_table);
+    if (result != VK_SUCCESS) { kk_msc_set_finish(dev, set); return result; }
+    memset(set->msc_table->cpu, 0, set->msc_table->size_B);
+    for (unsigned i = 0; i < count; i++) {
+@@ -180,6 +289,9 @@
+    }
+    memset((char *)dev->msc->heap->cpu + base * 24, 0, count * 24);
+    memset((char *)dev->msc->heap->cpu + MSC_SAMPLER_OFFSET + base * 24, 0, count * 24);
++   for (unsigned b = 0; b < layout->binding_count; b++)
++      if (layout->binding[b].type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
++         kk_msc_write(set, b, 0, VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK);
+    return VK_SUCCESS;
+ }
+ 
+@@ -199,7 +311,7 @@
+ msc_index(struct kk_descriptor_set *set, uint32_t binding, uint32_t elem)
+ {
+    uint32_t n = elem;
+-   for (uint32_t b = 0; b < binding; b++) n += set->layout->binding[b].array_size;
++   for (uint32_t b = 0; b < binding; b++) n += msc_binding_count(&set->layout->binding[b]);
+    assert(n < set->msc_count);
+    return set->msc_base + n;
+ }
+@@ -209,14 +321,21 @@
+              VkDescriptorType type)
+ {
+    if (!set->msc_count) return;
++   /* Inline writes use a byte offset; the whole block has one MSC entry. */
++   if (type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) elem = 0;
+    uint32_t index = msc_index(set, binding, elem);
+    struct kk_device *dev = set->msc_device;
+-   struct kk_msc_entry *heap = dev->msc->heap->cpu;
+-   struct kk_msc_entry *samplers = (void *)((char *)heap + MSC_SAMPLER_OFFSET);
++   struct kk_msc_entry *heap = set->msc_shadow ? set->msc_shadow->msc_resources : dev->msc->heap->cpu;
++   struct kk_msc_entry *samplers = set->msc_shadow ? set->msc_shadow->msc_samplers :
++      (void *)((char *)heap + MSC_SAMPLER_OFFSET);
+    const struct kk_descriptor_set_binding_layout *b = &set->layout->binding[binding];
+    void *native = (char *)set->mapped_ptr + b->offset + elem * b->stride;
+    struct kk_msc_entry entry = {0}, sampler = {0};
+    switch (type) {
++   case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK:
++      entry.address = set->addr + b->offset;
++      entry.metadata = b->array_size;
++      break;
+    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
+       const struct kk_buffer_address *addr = native;
+@@ -249,8 +368,10 @@
+    samplers[index] = sampler;
+    uint32_t logical = index - set->msc_base;
+    set->msc_sampler_indices[logical] = type == VK_DESCRIPTOR_TYPE_SAMPLER || type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+-   ((uint32_t *)set->msc_table->cpu)[logical * 2 + 1] =
+-      (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) ? 0 : index;
++   uint32_t *aux = set->msc_shadow ? &set->msc_shadow->msc_aux[logical] :
++      &((uint32_t *)set->msc_table->cpu)[logical * 2 + 1];
++   *aux = (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
++           type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) ? 0 : index;
+ }
+ 
+ void
+@@ -259,7 +380,7 @@
+ {
+    if (!set->msc_count) return;
+    uint32_t index = msc_index(set, binding, elem);
+-   struct kk_msc_entry *heap = set->msc_device->msc->heap->cpu;
++   struct kk_msc_entry *heap = set->msc_shadow ? set->msc_shadow->msc_resources : set->msc_device->msc->heap->cpu;
+    heap[index] = (struct kk_msc_entry){0};
+    if (view && view->mtl_texel_buffer_handle) {
+       struct kk_buffer *buffer = container_of(view->vk.buffer, struct kk_buffer, vk);
+@@ -267,8 +388,11 @@
+       heap[index].texture = view->texel_buffer_gpu_id;
+       heap[index].metadata = (view->vk.range & UINT32_MAX) | BITFIELD64_BIT(63);
+    }
+-   ((uint32_t *)set->msc_table->cpu)[(index - set->msc_base) * 2 + 1] = view ? view->texel_offset : 0;
+-   set->msc_sampler_indices[index - set->msc_base] = 0;
++   uint32_t logical = index - set->msc_base;
++   uint32_t *aux = set->msc_shadow ? &set->msc_shadow->msc_aux[logical] :
++      &((uint32_t *)set->msc_table->cpu)[logical * 2 + 1];
++   *aux = view ? view->texel_offset : 0;
++   set->msc_sampler_indices[logical] = 0;
+ }
+ 
+ void
+@@ -276,6 +400,10 @@
+             struct kk_descriptor_set *src, uint32_t sb, uint32_t se)
+ {
+    if (!dst->msc_count || !src->msc_count) return;
++   /* Native copy already moved the bytes. Keep the destination block's own
++    * address; copying the source MSC entry would alias its storage. */
++   if (dst->layout->binding[db].type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
++      return;
+    uint32_t di = msc_index(dst, db, de), si = msc_index(src, sb, se);
+    struct kk_msc_entry *heap = dst->msc_device->msc->heap->cpu;
+    struct kk_msc_entry *samplers = (void *)((char *)heap + MSC_SAMPLER_OFFSET);
+@@ -289,6 +417,7 @@
+ struct msc_layout {
+    uint32_t count;
+    struct vk_descriptor_set_layout *const *sets;
++   uint8_t dynamic_base[30];
+    bool missing;
+ };
+ 
+@@ -301,8 +430,14 @@
+    if (r->binding >= set->binding_count || !set->binding[r->binding].array_size) {
+       l->missing = true; return;
+    }
++   r->descriptor_count = msc_binding_count(&set->binding[r->binding]);
+    uint32_t base = 0;
+-   for (uint32_t b = 0; b < r->binding; b++) base += set->binding[b].array_size;
++   for (uint32_t b = 0; b < r->binding; b++) base += msc_binding_count(&set->binding[b]);
++   if (set->binding[r->binding].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
++       set->binding[r->binding].type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
++      base = l->dynamic_base[r->descriptor_set] + set->binding[r->binding].dynamic_buffer_index;
++      r->descriptor_set = 29;
++   }
+    r->binding = base;
+ }
+ 
+@@ -341,14 +476,20 @@
+    if (!dev->msc) return false;
+    *reason = "reserved descriptor space collision";
+    if (info->set_layout_count > 30) return false;
++   uint32_t dynamic_count = 0;
++   uint8_t dynamic_base[30] = {0};
+    for (uint32_t s = 0; s < info->set_layout_count; s++) {
++      dynamic_base[s] = dynamic_count;
+       if (!info->set_layouts[s]) continue;
+       struct kk_descriptor_set_layout *set = vk_to_kk_descriptor_set_layout(info->set_layouts[s]);
+-      *reason = "dynamic, inline or push descriptor ABI not qualified";
+-      if (set->vk.dynamic_descriptor_count || (set->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR)) return false;
+-      for (uint32_t b = 0; b < set->binding_count; b++)
+-         if (set->binding[b].array_size && set->binding[b].type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) return false;
++      if (set->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) {
++         *reason = "push descriptor layout exceeds snapshot capacity";
++         if (set->descriptor_count > KK_MAX_PUSH_DESCRIPTORS) return false;
++      }
++      dynamic_count += set->vk.dynamic_descriptor_count;
+    }
++   *reason = "dynamic descriptor count or reserved table collision";
++   if (dynamic_count > KK_MAX_DYNAMIC_BUFFERS || (dynamic_count && info->set_layout_count > 29)) return false;
+    nir_shader *nir = nir_shader_clone(NULL, info->nir);
+    if (!nir) { *reason = "NIR clone allocation"; return false; }
+    bool ok = false;
+@@ -360,7 +501,7 @@
+    struct kk_shader *shader = NULL;
+    struct blob dxil;
+    blob_init(&dxil);
+-   struct kk_msc_shader abi = {0};
++   struct kk_msc_shader abi = {.dynamic_count = dynamic_count};
+    nir_shader_compiler_options opts;
+    dxil_get_nir_compiler_options(&opts, SHADER_MODEL_6_6, 16 | 32 | 64, 16 | 32 | 64);
+    nir->options = &opts;
+@@ -400,9 +541,11 @@
+       }
+    }
+    struct msc_layout layout = {.count = info->set_layout_count, .sets = info->set_layouts};
++   memcpy(layout.dynamic_base, dynamic_base, sizeof(dynamic_base));
+    struct dxil_spirv_nir_lower_bindless_options bindless = {
+       .lower_buffer_view_offset = true,
+-      .num_descriptor_sets = layout.count, .dynamic_buffer_binding = ~0u,
++      .robust_descriptor_indices = true,
++      .num_descriptor_sets = layout.count, .dynamic_buffer_binding = dynamic_count ? 29 : ~0u,
+       .remap_binding = msc_remap, .callback_context = &layout,
+    };
+    dxil_spirv_nir_lower_bindless(nir, &bindless);
+@@ -489,7 +632,8 @@
+       IRResourceLocation *r = &locations[i];
+       unsigned size = state ? 8 : 24;
+       if (r->sizeBytes != size || r->topLevelOffset % 8 || r->topLevelOffset > 4096 - size ||
+-          !((r->space == 0 && r->slot < (state ? 30 : info->set_layout_count)) || r->space == 30 || r->space == 31)) goto done;
++          !((r->space == 0 && (r->slot < (state ? 30 : info->set_layout_count) ||
++                               (r->slot == 29 && dynamic_count))) || r->space == 30 || r->space == 31)) goto done;
+       if (state && r->topLevelOffset != (r->space ? r->space : r->slot) * 8) goto done;
+       abi.resources[abi.resource_count++] = (struct kk_msc_resource){r->space, r->slot, r->topLevelOffset, size};
+       abi.top_size = MAX2(abi.top_size, r->topLevelOffset + size);
+@@ -734,10 +878,14 @@
+ {
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+    struct kk_descriptor_state *desc = &cmd->state.cs.descriptors;
++   if (!msc_push_tables(cmd, desc)) return;
++   uint64_t dynamic = msc_dynamic_table(cmd, shader, desc);
++   if (!dynamic) return;
+    struct kk_ptr top = kk_pool_alloc(cmd, MAX2(shader->msc.top_size, 8), 8);
+    struct kk_ptr push = kk_pool_upload(cmd, desc->root.push, sizeof(desc->root.push), 16);
+    uint32_t runtime[64] = {0};
+    memcpy(runtime + 4, desc->root.cs.base_group, sizeof(desc->root.cs.base_group));
++   msc_set_counts(shader, desc, runtime);
+    struct kk_ptr rt = kk_pool_upload(cmd, runtime, sizeof(runtime), 16);
+    if (!top.gpu || !push.gpu || !rt.gpu) return;
+    memset(top.cpu, 0, MAX2(shader->msc.top_size, 8));
+@@ -747,11 +895,18 @@
+       if (r->space == 30) { entry.address = push.gpu; entry.metadata = sizeof(desc->root.push); }
+       else if (r->space == 31 && r->slot == 1) { entry.address = groups; entry.metadata = 12; }
+       else if (r->space == 31) { entry.address = rt.gpu; entry.metadata = sizeof(runtime); }
++      else if (r->slot == 29 && shader->msc.dynamic_count) {
++         entry.address = dynamic; entry.metadata = (shader->msc.dynamic_count + 1) * 8;
++      }
++      else if (desc->msc_push_active & BITFIELD_BIT(r->slot)) {
++         entry.address = desc->push[r->slot]->msc_table;
++         entry.metadata = (desc->push[r->slot]->msc_count + 1) * 8;
++      }
+       else if (desc->sets[r->slot] && desc->sets[r->slot]->msc_table) {
+          struct kk_descriptor_set *set = desc->sets[r->slot];
+          entry.address = set->msc_table->gpu;
+-         entry.metadata = set->msc_count * 8;
+-      }
++         entry.metadata = (set->msc_count + 1) * 8;
++      } else { entry.address = dev->msc->null_table->gpu; entry.metadata = 8; }
+       memcpy((char *)top.cpu + r->offset, &entry, r->size);
+    }
+    mtl_set_address(cmd->argument_table, dev->msc->heap->gpu, 0);
+@@ -769,23 +924,31 @@
+    [(id<MTL4RenderCommandEncoder>)cmd->metal.render setBlendColorRed:blend[0]
+       green:blend[1] blue:blend[2] alpha:blend[3]];
+    struct kk_descriptor_state *desc = &cmd->state.gfx.descriptors;
++   if (!msc_push_tables(cmd, desc)) return;
++   uint64_t dynamic = msc_dynamic_table(cmd, shader, desc);
++   if (!dynamic) return;
+    struct kk_ptr top = kk_pool_alloc(cmd, 256, 8);
+    struct kk_ptr push = kk_pool_upload(cmd, desc->root.push, sizeof(desc->root.push), 16);
+-   struct dxil_spirv_vertex_runtime_data runtime = {
++   struct dxil_spirv_vertex_runtime_data vertex_runtime = {
+       .first_vertex = first_vertex, .base_instance = first_instance,
+       .is_indexed_draw = indexed, .draw_id = draw_id,
+       .viewport_width = cmd->vk.dynamic_graphics_state.vp.viewports[0].width,
+       .viewport_height = cmd->vk.dynamic_graphics_state.vp.viewports[0].height,
+    };
+-   struct kk_ptr rt = kk_pool_upload(cmd, &runtime, sizeof(runtime), 16);
++   uint32_t runtime[64] = {0};
++   memcpy(runtime, &vertex_runtime, sizeof(vertex_runtime));
++   msc_set_counts(shader, desc, runtime);
++   struct kk_ptr rt = kk_pool_upload(cmd, runtime, sizeof(runtime), 16);
+    uint16_t index_type = indexed ? (index_size == 2 ? 1 : 2) : 0;
+    struct kk_ptr draw_info = kk_pool_upload(cmd, &index_type, sizeof(index_type), 16);
+    if (!top.gpu || !push.gpu || !rt.gpu || !draw_info.gpu) return;
+    uint64_t *addresses = top.cpu;
+    memset(addresses, 0, 256);
+    for (unsigned s = 0; s < 30; s++)
+-      if (desc->sets[s] && desc->sets[s]->msc_table)
+-         addresses[s] = desc->sets[s]->msc_table->gpu;
++      addresses[s] = (desc->msc_push_active & BITFIELD_BIT(s)) ? desc->push[s]->msc_table :
++         desc->sets[s] && desc->sets[s]->msc_table ?
++         desc->sets[s]->msc_table->gpu : dev->msc->null_table->gpu;
++   if (shader->msc.dynamic_count) addresses[29] = dynamic;
+    addresses[30] = push.gpu;
+    addresses[31] = rt.gpu;
+    mtl_set_address(cmd->argument_table, dev->msc->heap->gpu, 0);
+diff --git a/src/microsoft/spirv_to_dxil/dxil_spirv_nir.h b/src/microsoft/spirv_to_dxil/dxil_spirv_nir.h
+--- a/src/microsoft/spirv_to_dxil/dxil_spirv_nir.h
++++ b/src/microsoft/spirv_to_dxil/dxil_spirv_nir.h
+@@ -52,10 +52,13 @@
+    /* If ~0, don't lower to bindless */
+    uint32_t descriptor_set;
+    uint32_t binding;
++   /* Logical binding extent, required by robust_descriptor_indices. */
++   uint32_t descriptor_count;
+    bool is_sampler;
+ };
+ struct dxil_spirv_nir_lower_bindless_options {
+    bool lower_buffer_view_offset;
++   bool robust_descriptor_indices;
+    uint32_t num_descriptor_sets;
+    uint32_t dynamic_buffer_binding;
+    void(*remap_binding)(struct dxil_spirv_binding_remapping *inout, void *context);
+diff --git a/src/microsoft/spirv_to_dxil/dxil_spirv_nir_lower_bindless.c b/src/microsoft/spirv_to_dxil/dxil_spirv_nir_lower_bindless.c
+--- a/src/microsoft/spirv_to_dxil/dxil_spirv_nir_lower_bindless.c
++++ b/src/microsoft/spirv_to_dxil/dxil_spirv_nir_lower_bindless.c
+@@ -60,6 +60,28 @@
+                         .align_mul = num_comps * 4,
+                         .align_offset = 0,
+                         .access = ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER);
++}
++
++static nir_def *
++checked_bindless_index(nir_builder *b, const struct dxil_spirv_binding_remapping *remap,
++                       nir_def *index, struct dxil_spirv_nir_lower_bindless_options *options)
++{
++   nir_def *absolute = nir_iadd_imm(b, index, remap->binding);
++   if (!options->robust_descriptor_indices) return absolute;
++   unsigned set = remap->descriptor_set;
++   unsigned offset = 128 + set * 4;
++   nir_def *resource = nir_vulkan_resource_index(b, 2, 32, nir_imm_int(b, 0),
++      .desc_set = 31, .binding = 0, .desc_type = nir_descriptor_type_uniform_buffer);
++   nir_def *desc = nir_load_vulkan_descriptor(b, 2, 32, resource,
++      .desc_type = nir_descriptor_type_uniform_buffer);
++   nir_def *count = nir_load_ubo(b, 1, 32, nir_channel(b, desc, 0), nir_imm_int(b, offset),
++      .align_mul = 4, .range_base = offset, .range = 4);
++   /* Test the binding-relative index before flattening: clamping only the
++    * flattened index would let an overrun read the next binding. The trailing
++    * zero entry is shared by all invalid indices, including variable counts. */
++   nir_def *valid = nir_iand(b, nir_ult_imm(b, index, remap->descriptor_count),
++                              nir_ult(b, absolute, count));
++   return nir_bcsel(b, valid, absolute, count);
+ }
+ 
+ static nir_def *
+@@ -79,10 +101,8 @@
+    if (remap.descriptor_set == ~0)
+       return NULL;
+ 
+-   nir_def *index_in_ubo =
+-      nir_iadd_imm(b,
+-                   nir_build_deref_offset(b, deref, type_size_align_1),
+-                   remap.binding);
++   nir_def *index_in_ubo = checked_bindless_index(b, &remap,
++      nir_build_deref_offset(b, deref, type_size_align_1), options);
+    nir_def *offset = nir_imul_imm(b, index_in_ubo, descriptor_size);
+    if (is_sampler_handle)
+       offset = nir_iadd_imm(b, offset, 4);
+@@ -106,7 +126,7 @@
+    options->remap_binding(&remap, options->callback_context);
+    b->cursor = nir_before_instr(&intr->instr);
+    nir_def *index = intr->src[0].ssa;
+-   nir_def *index_in_ubo = nir_iadd_imm(b, index, remap.binding);
++   nir_def *index_in_ubo = checked_bindless_index(b, &remap, index, options);
+    nir_def *res_idx =
+       load_vulkan_ssbo(b, remap.descriptor_set, nir_imul_imm(b, index_in_ubo, descriptor_size), 2);
+ 
+@@ -278,6 +298,20 @@
+    while (descriptor_sets) {
+       int index = u_bit_scan(&descriptor_sets);
+       add_bindless_data_var(nir, index);
++   }
++   if (options->robust_descriptor_indices) {
++      const struct glsl_struct_field field = {glsl_array_type(glsl_uint_type(), 64, 4), "runtime"};
++      const struct glsl_type *type = glsl_struct_type(&field, 1, "msc_runtime", false);
++      nir_variable *runtime = NULL;
++      nir_foreach_variable_with_modes(var, nir, nir_var_mem_ubo) {
++         if (var->data.descriptor_set == 31 && var->data.binding == 0) { runtime = var; break; }
++      }
++      if (!runtime) {
++         runtime = nir_variable_create(nir, nir_var_mem_ubo, type, "msc_runtime");
++         runtime->data.descriptor_set = 31;
++         runtime->data.binding = 0;
++         runtime->data.how_declared = nir_var_hidden;
++      } else runtime->type = type;
+    }
+    return true;
+ }

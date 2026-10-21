@@ -1,0 +1,38 @@
+From: Limen local development
+Subject: [PATCH] kk: Lower inactive graphics builtins before MSC conversion
+
+GLSL gl_PerVertex blocks retain declarations for PointSize and ClipDistance
+even when a shader writes only Position. Rejecting those unused declarations
+unnecessarily sends supported graphics pipelines to MSL. Remove variables
+without any dereference before checking the interstage ABI. Written outputs
+and read inputs stay live, so unsupported active builtins still reject the
+whole MSC pipeline.
+
+Use Dozen's existing runtime view-index lowering. This backend rejects
+multiview pipelines and already supplies view_index=0 in the runtime CBV.
+Leaving the generated ViewIndex intrinsic intact makes MSC reject input
+attachment shaders with unsupported dx.op.viewID even for a single view.
+
+No upstream MSC backend exists in the queried work; this is a local optional
+backend repair. Apply after 0078/0079 (independent of the 0080 cache wrapper).
+
+
+diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
+--- a/src/kosmickrisp/vulkan/kk_msc.m
++++ b/src/kosmickrisp/vulkan/kk_msc.m
+@@ -463,6 +463,7 @@ kk_msc_compile_stage(struct kk_device *dev, struct vk_shader_compile_info *info,
+    conf.push_constant_cbv.register_space = 30;
+    conf.first_vertex_and_base_instance_mode = state ? DXIL_SPIRV_SYSVAL_TYPE_NATIVE : DXIL_SPIRV_SYSVAL_TYPE_ZERO;
+    conf.workgroup_id_mode = DXIL_SPIRV_SYSVAL_TYPE_RUNTIME_DATA;
++   conf.lower_view_index = true;
+    conf.shader_model_max = SHADER_MODEL_6_6;
+    struct dxil_spirv_metadata metadata = {0};
+    dxil_spirv_nir_prep(nir);
+@@ -482,6 +483,7 @@ kk_msc_compile_stage(struct kk_device *dev, struct vk_shader_compile_info *info,
+    if (state) {
+       nir->info.limen_msc_graphics_io = true;
+       nir_variable_mode modes = info->stage == MESA_SHADER_VERTEX ? nir_var_shader_out : nir_var_shader_in;
++      NIR_PASS(_, nir, nir_remove_dead_variables, modes, NULL);
+       nir_foreach_variable_with_modes(var, nir, modes) {
+          if (!(var->data.location >= VARYING_SLOT_VAR0 && var->data.location <= VARYING_SLOT_VAR31) &&
+              var->data.location != VARYING_SLOT_POS && var->data.location != VARYING_SLOT_FACE &&
