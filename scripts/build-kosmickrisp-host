@@ -7,6 +7,14 @@ output_dir=${LIMEN_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickri
 loader_dir="$output_dir/loader"
 export LIMEN_VULKAN_LOADER_OUTPUT_DIR="$loader_dir"
 mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
+msc_sdk=${LIMEN_KOSMICKRISP_MSC_SDK:-}
+msc_patch="$project_dir/patches/kosmickrisp/0075-msc-compute-prototype.patch"
+msc_patch_sha256=25f9dd707a98caf55f2338ae0266d282be2d5ef2404ad1eb1fd2224cd8f73d28
+if test -n "$msc_sdk"; then
+    case "$source_dir" in "$project_dir"/build/results/msc-backend-*/source) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/source' >&2; exit 2;; esac
+    case "$output_dir" in "$project_dir"/build/results/msc-backend-*/driver) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/driver' >&2; exit 2;; esac
+    test -f "$msc_sdk/include/metal_irconverter/metal_irconverter.h"
+fi
 patch41="$project_dir/patches/kosmickrisp/0041-gpl-retained-state-opt-in.patch"
 patch41_sha256=112ab7e3ab01d4cb7f7a69f2e2ce29daff5fd2391c4aebf3f8cefd350362ea31
 patch42="$project_dir/patches/kosmickrisp/0042-gpl-cache-feedback-and-interpolation.patch"
@@ -305,7 +313,15 @@ checkout() {
     fi
 }
 
-"$project_dir/scripts/build-vulkan-loader-host"
+case "${LIMEN_KOSMICKRISP_REUSE_LOADER:-0}" in
+    0) "$project_dir/scripts/build-vulkan-loader-host" ;;
+    1)
+        grep -qx 'vulkan_loader_revision=5f157b62e333c63260d05d81bf66faa216ab0fb8' "$loader_dir/build.lock"
+        grep -qx 'vulkan_headers_revision=e3b1eec08173d6b825cd3ac88c885a63b621504a' "$loader_dir/build.lock"
+        (cd "$loader_dir" && shasum -a 256 -c artifacts.sha256)
+        ;;
+    *) echo 'LIMEN_KOSMICKRISP_REUSE_LOADER must be 0 or 1' >&2; exit 2 ;;
+esac
 case "${LIMEN_KOSMICKRISP_REUSE_TOOLCHAIN:-0}" in
     0) "$project_dir/scripts/build-kosmickrisp-toolchain" ;;
     1)
@@ -472,6 +488,17 @@ if test "$mip_tail" = 1; then
     # local series already changes. The audit tests set equality, so naming a
     # file the patch does not touch fails the build.
 fi
+if test -n "$msc_sdk"; then
+    test "$(shasum -a 256 "$msc_patch" | awk '{print $1}')" = "$msc_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_patch"
+    git -C "$build_source_dir" apply "$msc_patch"
+    expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+        src/compiler/shader_info.h src/compiler/spirv/spirv_to_nir.c \
+        src/microsoft/compiler/dxil_internal.h \
+        src/kosmickrisp/vulkan/kk_descriptor_set.h \
+        src/kosmickrisp/vulkan/kk_cmd_dispatch.c \
+        src/kosmickrisp/vulkan/kk_msc.h src/kosmickrisp/vulkan/kk_msc.m | LC_ALL=C sort -u)
+fi
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(
     {
@@ -504,10 +531,15 @@ if test -n "$missing"; then
 fi
 
 mkdir -p "$output_dir"
+set --
+if test -n "$msc_sdk"; then
+    set -- -Dspirv-to-dxil=true "-Dobjc_args=-I$msc_sdk/include" \
+        "-Dc_args=-DLIMEN_KK_MSC_PATCH_SHA256=$msc_patch_sha256"
+fi
 meson setup "$build_dir" "$build_source_dir" \
     --buildtype="$build_type" -Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
     -Dgallium-drivers= -Dopengl=false -Dzstd=disabled --prefer-static \
-    --prefix "$stage_dir"
+    --prefix "$stage_dir" "$@"
 meson compile -C "$build_dir" -j "$jobs"
 meson install -C "$build_dir"
 
@@ -646,6 +678,12 @@ codesign --verify --strict "$final_driver"
     printf 'sparse_depth_guard_sha256=%s\n' "$patch67_sha256"
     printf 'steamac_origin=fxgl/steamac@6ef3992d869e41291bb2841bef2e71ae318d2a02\n'
     printf 'retired_patch_set=0014,0016,0033\n'
+    if test -n "$msc_sdk"; then
+        printf 'msc_prototype_patch_sha256=%s\n' "$msc_patch_sha256"
+        printf 'msc_sdk_header_sha256=%s\n' "$(shasum -a 256 "$msc_sdk/include/metal_irconverter/metal_irconverter.h" | awk '{print $1}')"
+        printf 'msc_dylib_policy=caller-supplied-absolute-path-not-bundled\n'
+        printf 'msc_status=compute-prototype-host-output-unqualified\n'
+    fi
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
     printf 'vulkan_loader_revision=%s\n' 5f157b62e333c63260d05d81bf66faa216ab0fb8
     printf 'vulkan_headers_revision=%s\n' e3b1eec08173d6b825cd3ac88c885a63b621504a
