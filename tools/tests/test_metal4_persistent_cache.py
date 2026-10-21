@@ -18,8 +18,12 @@ class Metal4CacheTests(unittest.TestCase):
             subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'tools'),
                             str(ROOT / 'tools/tests/metal4_source_libraries.m'), '-framework',
                             'Metal', '-framework', 'Foundation', '-pthread', '-o', str(binary)], check=True)
-            result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=15)
+            result = subprocess.run([str(binary)], env=dict(os.environ, LIMEN_KK_CACHE_LOG='1'),
+                                    capture_output=True, text=True, check=True, timeout=15)
             self.assertIn('METAL4_LIBRARY_PASS:threads=16:unique=64:requests=2048:calls=64:retry=1:options-isolated=1:identity-unchanged=1:checkpoint-hit=1:', result.stdout)
+            self.assertRegex(result.stderr, r'LIMEN_METAL_SOURCE_REQUEST:phase=begin:worker=\d+:thread=\d+:key=[0-9a-f]{64}:source-bytes=')
+            self.assertIn(':success=0', result.stderr)
+            self.assertIn('LIMEN_METAL_SOURCE_REQUEST:phase=memory:', result.stderr)
 
     def test_idle_checkpoint_does_not_run_on_request_and_final_release_joins(self):
         with tempfile.TemporaryDirectory() as temporary:

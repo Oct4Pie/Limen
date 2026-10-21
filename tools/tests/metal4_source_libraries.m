@@ -52,6 +52,8 @@ int main(void)
       cache->gate = [[NSCondition alloc] init];
       cache->sourceLibraries = [[NSCache alloc] init];
       cache->pendingLibraries = [[NSMutableSet alloc] init];
+      const char *logging = getenv("LIMEN_KK_CACHE_LOG");
+      cache->requestLogging = logging && strcmp(logging, "0");
       objc_setAssociatedObject(compiler, &limen_metal4_cache_key, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
       compiler->failNext = YES;
       assert(!limen_metal4_library((id)compiler, @"retry", MTLLanguageVersion3_2,

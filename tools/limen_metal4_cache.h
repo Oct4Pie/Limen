@@ -636,6 +636,18 @@ static inline void limen_metal4_source_finished(LimenMetal4Cache *cache, double 
    if (hit) __atomic_fetch_add(&cache->sourceHitNs, ns, __ATOMIC_RELAXED);
 }
 
+static inline void limen_metal4_source_log(LimenMetal4Cache *cache, NSString *key,
+   NSString *source, const char *phase, double started, int success)
+{
+   if (!cache || !cache->requestLogging) return;
+   uint64_t thread = 0;
+   pthread_threadid_np(NULL, &thread);
+   fprintf(stderr, "LIMEN_METAL_SOURCE_REQUEST:phase=%s:worker=%u:thread=%llu:key=%s:source-bytes=%zu:elapsed-ms=%.6f:success=%d\n",
+      phase, (unsigned)getpid(), (unsigned long long)thread, key ? key.UTF8String : "none",
+      (size_t)[source lengthOfBytesUsingEncoding:NSUTF8StringEncoding],
+      (limen_metal4_clock()-started)*1000, success);
+}
+
 /* This entry point constructs only the bridge's three supported options.
  * Its identity is exactly the existing archive source key, calculated once.
  */
@@ -655,8 +667,7 @@ limen_metal4_library(id<MTL4Compiler> compiler, NSString *source, MTLLanguageVer
       if (cached) {
          __atomic_fetch_add(&cache->sourceHits, 1, __ATOMIC_RELAXED);
          struct limen_metal4_operation fast = {.start=started, .entered=prepared, .prepared=prepared};
-         if (cache->requestLogging)
-            fprintf(stderr, "LIMEN_METAL_CACHE:source-library:reuse=memory:key=%s\n", key.UTF8String);
+         limen_metal4_source_log(cache, key, source, "memory", requestStarted, 1);
          limen_metal4_end(cache, NO, "source", "memory", fast);
          limen_metal4_source_finished(cache, requestStarted, YES);
          return cached;
@@ -673,6 +684,7 @@ limen_metal4_library(id<MTL4Compiler> compiler, NSString *source, MTLLanguageVer
       if (cached) {
          [cache->gate unlock];
          __atomic_fetch_add(&cache->sourceHits, 1, __ATOMIC_RELAXED);
+         limen_metal4_source_log(cache, key, source, "memory", requestStarted, 1);
          limen_metal4_end(cache, NO, "source", "memory", op);
          limen_metal4_source_finished(cache, requestStarted, YES);
          return cached;
@@ -688,6 +700,7 @@ limen_metal4_library(id<MTL4Compiler> compiler, NSString *source, MTLLanguageVer
    desc.source = source; desc.options = options;
    if (op.start) op.lookup = limen_metal4_clock();
    if (cache) __atomic_fetch_add(&cache->sourceCalls, 1, __ATOMIC_RELAXED);
+   limen_metal4_source_log(cache, key, source, "begin", requestStarted, -1);
    double metalStarted = limen_metal4_clock();
    id<MTLLibrary> library = [compiler newLibraryWithDescriptor:desc error:error];
    if (cache) __atomic_fetch_add(&cache->sourceMetalNs,
@@ -700,8 +713,7 @@ limen_metal4_library(id<MTL4Compiler> compiler, NSString *source, MTLLanguageVer
       [cache->pendingLibraries removeObject:key];
       [cache->gate broadcast]; [cache->gate unlock];
    }
-   if (cache && cache->requestLogging)
-      fprintf(stderr, "LIMEN_METAL_CACHE:source-library:reuse=request:key=%s:success=%d\n", key.UTF8String, library != nil);
+   limen_metal4_source_log(cache, key, source, "end", metalStarted, library != nil);
    limen_metal4_end(cache, NO, "source", "request", op);
    limen_metal4_source_finished(cache, requestStarted, NO);
    return library;
