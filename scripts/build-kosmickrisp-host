@@ -58,6 +58,8 @@ msc_sparse_texel_patch="$project_dir/patches/kosmickrisp/0104-msc-sparse-texel-r
 msc_sparse_texel_patch_sha256=f2e6f48f8a1fe33bf1363e6ea5a8c663f0aa4efe68c331b8b959bfba657925d7
 msc_null_texel_patch="$project_dir/patches/kosmickrisp/0105-msc-null-texel-residency-policy.patch"
 msc_null_texel_patch_sha256=6b5bcbfde9bbeefa43a840206353705a7927d3847759ffad946b3e5bd4feea55
+msc_custom_border_patch="$project_dir/patches/kosmickrisp/0106-msc-live-custom-border.patch"
+msc_custom_border_patch_sha256=a0c149c45d83509fb33f758a2cbc4222c9962864fb92ea916d679f641da8bbf6
 msc_worker_fault_patch="$project_dir/patches/kosmickrisp/0120-msc-worker-fault-containment.patch"
 msc_worker_fault_patch_sha256=62a6ee8b89f0e0c7f3268183cf8378af2cba05138ad17f4a2c46875a59e1f821
 msc_worker_rejection_patch="$project_dir/patches/kosmickrisp/0121-msc-worker-validate-rejection.patch"
@@ -673,8 +675,11 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_bundle_patch" | awk '{print $1}')" = "$msc_bundle_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_bundle_patch"
     git -C "$build_source_dir" apply "$msc_bundle_patch"
+    test "$(shasum -a 256 "$msc_custom_border_patch" | awk '{print $1}')" = "$msc_custom_border_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_custom_border_patch"
+    git -C "$build_source_dir" apply "$msc_custom_border_patch"
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
-    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_bundle_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
@@ -697,6 +702,7 @@ if test -n "$msc_sdk"; then
         src/kosmickrisp/vulkan/kk_msc.h src/kosmickrisp/vulkan/kk_msc.m \
         src/kosmickrisp/vulkan/kk_msc_cache.h src/kosmickrisp/vulkan/kk_msc_vertex.h \
         src/kosmickrisp/vulkan/kk_msc_sparse.h \
+        src/kosmickrisp/vulkan/kk_msc_custom_minmax.h \
         src/kosmickrisp/vulkan/kk_msc_buffer_pointers.h \
         src/kosmickrisp/vulkan/kk_msc_address_runtime.h src/kosmickrisp/vulkan/kk_msc_address_nir.h \
         src/util/disk_cache.c src/util/disk_cache.h \
@@ -928,6 +934,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'msc_cube_gradient_order_patch_sha256=%s\n' "$msc_cube_gradient_patch_sha256"
         printf 'msc_sparse_texel_residency_patch_sha256=%s\n' "$msc_sparse_texel_patch_sha256"
         printf 'msc_null_texel_residency_policy_patch_sha256=%s\n' "$msc_null_texel_patch_sha256"
+        printf 'msc_live_custom_border_patch_sha256=%s\n' "$msc_custom_border_patch_sha256"
         printf 'msc_compiler_patches_sha256=%s\n' "$msc_compiler_sha256"
         printf 'msc_sdk_path=%s\n' "$msc_sdk"
         printf 'msc_sdk_manifest_sha256=%s\n' "$msc_sdk_manifest_sha256"
