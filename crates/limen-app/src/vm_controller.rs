@@ -832,16 +832,14 @@ impl VmController {
         drop(command);
         if let Err(restore_error) = restore {
             match spawned {
-                Ok(mut child) => {
-                    let kill_error = child.kill().err();
-                    let wait_error = child.wait().err();
-                    if let Some(session) = disk_session.take() {
-                        session.finish_uncertain();
-                    }
+                Ok(child) => {
+                    let mut process = VmmProcess::new(child, disk_session);
+                    process.set_window_commands(window_commands);
+                    self.adopt_started_process(process);
                     let error = anyhow::anyhow!(
-                        "could not restore the parent's presentation inheritance after VMM spawn: {restore_error}; child termination kill={kill_error:?} wait={wait_error:?}; the guest disk was quarantined"
+                        "could not restore the parent's presentation inheritance after VMM spawn: {restore_error}"
                     );
-                    return Err(self.fail(FailureStage::Vm, &error));
+                    return Err(self.fail_started_process(&error));
                 }
                 Err(spawn_error) => {
                     if let Some(session) = disk_session.take()
@@ -875,6 +873,11 @@ impl VmController {
         };
         let mut process = VmmProcess::new(child, disk_session);
         process.set_window_commands(window_commands);
+        self.initialize_started_process(process, plan)
+    }
+
+    fn adopt_started_process(&mut self, process: VmmProcess) {
+        self.process = Some(process);
         self.clean_guest_poweroff = false;
         self.program_renderer_failure = None;
         self.shader_activity = crate::shader_activity::ShaderActivity::default();
@@ -885,22 +888,51 @@ impl VmController {
         self.window_report_at = None;
         self.window_close = None;
         self.window_notice = None;
-        let output_error = process
-            .start_output_capture(self.session_log.clone())
-            .and_then(|()| {
-                process.publish_developer_access(|pid| {
-                    crate::developer_access::publish_running(plan, pid)
-                })
-            })
-            .err();
-        self.process = Some(process);
         self.capabilities = None;
         self.steam_library = None;
         self.display_report = None;
-        if let Some(error) = output_error {
-            return Err(self.fail(FailureStage::Vm, &error));
+    }
+
+    fn initialize_started_process(
+        &mut self,
+        process: VmmProcess,
+        plan: &VmLaunchPlan,
+    ) -> Result<()> {
+        self.adopt_started_process(process);
+        let process = self
+            .process
+            .as_mut()
+            .expect("just adopted the spawned child");
+        let error = process
+            .start_output_capture(self.session_log.clone())
+            .context("could not capture VMM output")
+            .and_then(|()| {
+                process
+                    .publish_developer_access(|pid| {
+                        crate::developer_access::publish_running(plan, pid)
+                    })
+                    .context("could not publish VMM developer access")
+            })
+            .err();
+        if let Some(error) = error {
+            return Err(self.fail_started_process(&error));
         }
         Ok(())
+    }
+
+    fn fail_started_process(&mut self, original: &anyhow::Error) -> anyhow::Error {
+        // Startup already owns a child and possibly a mutable disk. Use the
+        // ordinary nonblocking shutdown/poll path: retain both until reaped,
+        // keep the original failure, and never assume the disk is clean.
+        let error = match self.request_graceful_stop() {
+            Ok(()) => anyhow::anyhow!(
+                "{original:#}; requested shutdown of the started VMM; waiting for its exit"
+            ),
+            Err(stop_error) => anyhow::anyhow!(
+                "{original:#}; also could not request VMM shutdown: {stop_error:#}; the child remains owned; use Force Stop if it does not exit"
+            ),
+        };
+        self.fail(FailureStage::Vm, &error)
     }
 
     /// Observe whether the VMM is still alive without blocking the app thread.
@@ -1830,6 +1862,149 @@ mod tests {
                 observation @ VmProcessObservation::Exited(_) => return observation,
             }
         }
+    }
+
+    fn post_spawn_stub(
+        root: &Path,
+        capture_output: bool,
+        ignore_shutdown: bool,
+        disk_session: DiskSession,
+    ) -> VmmProcess {
+        let ready = root.join("stub-ready");
+        let mut command = std::process::Command::new("/usr/bin/python3");
+        command
+            .args([
+                "-c",
+                r"
+import pathlib, signal, sys
+
+def stop(*_):
+    print(sys.argv[3], file=sys.stderr, flush=True)
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN if sys.argv[2] == 'ignore' else stop)
+pathlib.Path(sys.argv[1]).touch()
+while True:
+    signal.pause()
+",
+            ])
+            .arg(&ready)
+            .arg(if ignore_shutdown { "ignore" } else { "stop" })
+            .arg(limen_core::CLEAN_GUEST_POWEROFF_MARKER)
+            .stdin(Stdio::null())
+            .stdout(if capture_output {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ready.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if !ready.exists() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("startup stub did not install its signal handler");
+        }
+        VmmProcess::new(child, Some(disk_session))
+    }
+
+    #[test]
+    fn post_spawn_failures_request_shutdown_and_reap_before_retry() {
+        for capture_output in [false, true] {
+            let root = tempdir().unwrap();
+            let disk = root.path().join("stub-disk");
+            std::fs::write(&disk, b"owned stub disk").unwrap();
+            let mut session = writable_session(&disk);
+            session.activate_mutable().unwrap();
+            let process = post_spawn_stub(root.path(), capture_output, false, session);
+            let mut plan = shell_plan("unused");
+            let blocked = root.path().join("blocked-developer-root");
+            std::fs::write(&blocked, b"not a directory").unwrap();
+            plan.environment
+                .insert("LIMEN_DEVELOPER_ROOT".into(), blocked.into_os_string());
+            let mut controller = booting_controller();
+            let error = controller
+                .initialize_started_process(process, &plan)
+                .unwrap_err();
+            let original = if capture_output {
+                "could not publish VMM developer access"
+            } else {
+                "VMM child output pipes were not captured"
+            };
+            assert!(error.to_string().contains(original));
+            assert!(controller.owns_process());
+            assert!(controller.stop_requested_at.is_some());
+            assert!(controller.ensure_stopped().is_err());
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while controller.owns_process() && Instant::now() < deadline {
+                controller.poll().unwrap();
+                thread::sleep(Duration::from_millis(5));
+            }
+            if controller.owns_process() {
+                controller.force_stop().unwrap();
+                panic!("startup failure did not stop its owned child");
+            }
+            assert!(matches!(
+                controller.lifecycle(),
+                VmLifecycleState::Failed { message, .. } if message.contains(original)
+            ));
+            assert_eq!(
+                disk_reuse_state(&disk).unwrap(),
+                if capture_output {
+                    DiskReuseState::Reusable // The captured clean-shutdown marker was observed.
+                } else {
+                    DiskReuseState::Quarantined // Exit zero alone cannot prove a failed startup clean.
+                }
+            );
+            controller.ensure_stopped().unwrap();
+            assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+        }
+    }
+
+    #[test]
+    fn post_spawn_shutdown_that_does_not_finish_keeps_child_and_failure_owned() {
+        let root = tempdir().unwrap();
+        let disk = root.path().join("stub-disk");
+        std::fs::write(&disk, b"owned stub disk").unwrap();
+        let mut session = writable_session(&disk);
+        session.activate_mutable().unwrap();
+        let process = post_spawn_stub(root.path(), true, true, session);
+        let mut plan = shell_plan("unused");
+        plan.environment.insert(
+            "LIMEN_DEVELOPER_ROOT".into(),
+            root.path().join("missing").into_os_string(),
+        );
+        let mut controller = booting_controller();
+        let error = controller
+            .initialize_started_process(process, &plan)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("could not publish VMM developer access")
+        );
+        assert!(matches!(
+            controller.poll().unwrap(),
+            VmProcessObservation::Running
+        ));
+        assert!(controller.owns_process());
+        assert!(controller.ensure_stopped().is_err());
+        assert!(DiskSession::acquire(&disk, DiskAccess::ReadOnly).is_err());
+        assert!(controller.force_stop_available());
+        assert!(matches!(
+            controller.lifecycle(),
+            VmLifecycleState::Failed { message, .. }
+                if message.contains("could not publish VMM developer access")
+        ));
+        controller.force_stop().unwrap();
+        assert!(!controller.owns_process());
+        assert_eq!(
+            disk_reuse_state(&disk).unwrap(),
+            DiskReuseState::Quarantined
+        );
     }
 
     #[test]
