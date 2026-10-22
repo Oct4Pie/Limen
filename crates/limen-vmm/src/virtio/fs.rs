@@ -31,6 +31,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, DirBuilder, File, OpenOptions},
     io,
+    os::fd::AsRawFd,
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -127,6 +128,7 @@ const S_IFREG: u32 = 0o100_000;
 const EPERM: i32 = 1;
 const ENOENT: i32 = 2;
 const EIO: i32 = 5;
+const ENXIO: i32 = 6;
 const EBADF: i32 = 9;
 const EEXIST: i32 = 17;
 const EXDEV: i32 = 18;
@@ -749,6 +751,43 @@ impl FuseServer {
         options
     }
 
+    /// Only regular files and directories can back guest file operations.
+    /// A path check avoids opening known devices; the descriptor check is the
+    /// authority if a host actor replaces the path before open. NONBLOCK prevents
+    /// a replacement FIFO from parking the coordinator while we check its type.
+    #[allow(unsafe_code)]
+    fn open_file(options: &mut OpenOptions, host: &Path) -> std::result::Result<File, i32> {
+        match fs::symlink_metadata(host) {
+            Ok(metadata)
+                if !metadata.is_file()
+                    && !metadata.is_dir()
+                    && !metadata.file_type().is_symlink() =>
+            {
+                return Err(ENXIO);
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(errno(&error)),
+            _ => {}
+        }
+        let file = options
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(host)
+            .map_err(|error| errno(&error))?;
+        let metadata = file.metadata().map_err(|error| errno(&error))?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(ENXIO);
+        }
+        // SAFETY: file owns a live descriptor. F_GETFL takes no third argument;
+        // F_SETFL receives the flags just read, with only O_NONBLOCK cleared.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0
+            || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) }
+                < 0
+        {
+            return Err(errno(&io::Error::last_os_error()));
+        }
+        Ok(file)
+    }
+
     fn require_writable(&self, relative: &Path) -> std::result::Result<(), i32> {
         let (share, _) = self.split(relative).map_err(|error| {
             // The synthetic root is read-only.
@@ -1000,18 +1039,13 @@ impl FuseServer {
                 self.writable_file_handle(handle)?.set_len(size)
             } else {
                 check_share_file_size(Self::share_name(&relative).ok_or(EPERM)?, size)?;
-                Self::open_options()
-                    .write(true)
-                    .open(&host)
-                    .and_then(|file| file.set_len(size))
+                Self::open_file(Self::open_options().write(true), &host)?.set_len(size)
             };
             result.map_err(|error| errno(&error))?;
         }
         if let Some(times) = times {
-            Self::open_options()
-                .read(true)
-                .open(&host)
-                .and_then(|file| file.set_times(times))
+            Self::open_file(Self::open_options().read(true), &host)?
+                .set_times(times)
                 .map_err(|error| errno(&error))?;
         }
         let metadata = fs::symlink_metadata(&host).map_err(|error| errno(&error))?;
@@ -1184,10 +1218,7 @@ impl FuseServer {
         let flags = body.u32()?;
         let relative = self.node_path(node)?.to_owned();
         let host = self.host_path(&relative)?;
-        let file = self
-            .options_for(&relative, flags)?
-            .open(&host)
-            .map_err(|error| errno(&error))?;
+        let file = Self::open_file(&mut self.options_for(&relative, flags)?, &host)?;
         if flags & LINUX_O_TRUNC != 0 {
             file.set_len(0).map_err(|error| errno(&error))?;
         }
@@ -1211,12 +1242,13 @@ impl FuseServer {
         if flags & LINUX_O_EXCL != 0 {
             options.create_new(true);
         } else {
-            options.create(true).truncate(flags & LINUX_O_TRUNC != 0);
+            options.create(true);
         }
-        let file = options
-            .mode(mode & !umask & 0o7777)
-            .open(&host)
-            .map_err(|error| errno(&error))?;
+        let file = Self::open_file(options.mode(mode & !umask & 0o7777), &host)?;
+        // Do not truncate until the opened descriptor has passed its type check.
+        if flags & LINUX_O_TRUNC != 0 {
+            file.set_len(0).map_err(|error| errno(&error))?;
+        }
         let handle = self.new_file_handle(file, &relative)?;
         let mut out = self.entry(relative, &host)?;
         out.extend_from_slice(&self.open_reply(handle, true));
@@ -1587,6 +1619,138 @@ mod tests {
             0,
         );
         (directory, server, share, root)
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn special_file_opens_return_promptly_without_changing_regular_file_behavior() {
+        let (_directory, mut server, share, root) = server(false);
+        let fifo = root.join("pipe");
+        assert!(
+            std::process::Command::new("/usr/bin/mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let _socket = std::os::unix::net::UnixListener::bind(root.join("socket")).unwrap();
+        let (completed, completion) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let create_body = |flags: u32, filename: &str| {
+                let mut body = Vec::new();
+                for value in [flags, 0o644, 0o022, 0] {
+                    body.extend_from_slice(&value.to_le_bytes());
+                }
+                body.extend_from_slice(&name(filename));
+                body
+            };
+            for filename in ["pipe", "socket"] {
+                let node = u64_at(
+                    &call(&mut server, LOOKUP, share, &name(filename)).unwrap(),
+                    0,
+                );
+                let handles = server.handles.len();
+                for flags in [
+                    0,
+                    LINUX_O_WRONLY,
+                    LINUX_O_RDWR,
+                    LINUX_O_RDWR | LINUX_O_TRUNC,
+                ] {
+                    assert_eq!(
+                        call(&mut server, OPEN, node, &flags.to_le_bytes()),
+                        Err(ENXIO)
+                    );
+                    assert_eq!(
+                        call(&mut server, CREATE, share, &create_body(flags, filename)),
+                        Err(ENXIO)
+                    );
+                }
+                for flag in [FATTR_SIZE, FATTR_MTIME] {
+                    let mut body = vec![0; 88];
+                    body[0..4].copy_from_slice(&flag.to_le_bytes());
+                    assert_eq!(call(&mut server, SETATTR, node, &body), Err(ENXIO));
+                }
+                assert_eq!(server.handles.len(), handles);
+            }
+
+            let (node, handle) = create(&mut server, share, "ordinary");
+            // SAFETY: the server owns this live regular-file descriptor.
+            let flags = unsafe {
+                libc::fcntl(
+                    server.file_handle(handle).unwrap().as_raw_fd(),
+                    libc::F_GETFL,
+                )
+            };
+            assert!(flags >= 0);
+            assert_eq!(flags & libc::O_NONBLOCK, 0);
+            let mut write = io_body(handle, 0, 4);
+            write.extend_from_slice(b"data");
+            call(&mut server, WRITE, node, &write).unwrap();
+            let opened = call(&mut server, OPEN, node, &0_u32.to_le_bytes()).unwrap();
+            assert_eq!(
+                call(&mut server, READ, node, &io_body(u64_at(&opened, 0), 0, 4)).unwrap(),
+                b"data",
+            );
+            std::os::unix::fs::symlink("ordinary", root.join("link")).unwrap();
+            let link = u64_at(&call(&mut server, LOOKUP, share, &name("link")).unwrap(), 0);
+            assert_eq!(call(&mut server, OPEN, link, &0_u32.to_le_bytes()), Err(40));
+            assert_eq!(
+                call(
+                    &mut server,
+                    CREATE,
+                    share,
+                    &create_body(LINUX_O_RDWR | LINUX_O_TRUNC, "link")
+                ),
+                Err(40)
+            );
+            assert_eq!(fs::read(root.join("ordinary")).unwrap(), b"data");
+
+            call(
+                &mut server,
+                CREATE,
+                share,
+                &create_body(LINUX_O_RDWR | LINUX_O_TRUNC, "ordinary"),
+            )
+            .unwrap();
+            assert_eq!(fs::metadata(root.join("ordinary")).unwrap().len(), 0);
+            fs::create_dir(root.join("directory")).unwrap();
+            let directory = u64_at(
+                &call(&mut server, LOOKUP, share, &name("directory")).unwrap(),
+                0,
+            );
+            assert_eq!(list(&mut server, directory), [".", ".."]);
+            let mut body = vec![0; 88];
+            body[0..4].copy_from_slice(&FATTR_MTIME.to_le_bytes());
+            call(&mut server, SETATTR, directory, &body).unwrap();
+            assert_eq!(
+                fs::metadata(root.join("directory"))
+                    .unwrap()
+                    .modified()
+                    .unwrap(),
+                UNIX_EPOCH
+            );
+            completed.send(()).unwrap();
+        });
+        let result = completion.recv_timeout(Duration::from_secs(2));
+        // A regression must fail without abandoning a thread stuck in FIFO open.
+        // Only on failure, open an owned peer and keep it alive until reaping.
+        let _rescue_peer = if matches!(result, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+            Some(
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo)
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        worker.join().unwrap();
+        assert!(
+            result.is_ok(),
+            "special-file request blocked with no FIFO peer"
+        );
     }
 
     #[test]
