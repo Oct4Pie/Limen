@@ -102,13 +102,16 @@ def main():
     for tag, strict, injection, threads, first_path, reason in cases:
         directory = output / tag
         directory.mkdir()
+        worker_directory = directory / "workers"
+        worker_directory.mkdir()
         teardown = tag == "teardown-timeout-strict"
         same_key = tag.startswith("bad-rejection-")
         phases = 1 if teardown else 3 if same_key else 2
         requested = "msl" if tag == "baseline-msl" else "msc"
         env = dict(base, **injection, LIMEN_KK_SHADER_COMPILER=requested,
                    LIMEN_KK_MSC_COMPARE=str(int(strict)),
-                   LIMEN_KK_MSC_DUMP_DIR=str(directory / "dumps"))
+                   LIMEN_KK_MSC_DUMP_DIR=str(directory / "dumps"),
+                   LIMEN_KK_MSC_WORKER_TEST_LOG_DIR=str(worker_directory))
         if same_key:
             env.update(MESA_SHADER_CACHE_DISABLE="false",
                        MESA_SHADER_CACHE_DIR=str(directory / "mesa"), LIMEN_KK_CACHE_LOG="1")
@@ -119,6 +122,9 @@ def main():
         elapsed = time.monotonic() - begin
         (directory / "stdout").write_text(proc.stdout)
         (directory / "stderr").write_text(proc.stderr)
+        worker_logs = sorted(worker_directory.glob("worker-*.stderr"))
+        proc.stderr += "\n" + "\n".join(path.read_text() for path in worker_logs)
+        (directory / "stderr-all").write_text(proc.stderr)
         libraries = verify_loaded_libraries(proc.stderr, driver, converter, requested)
         require(libraries["verified"], libraries)
         require(proc.returncode == 0, (tag, proc.returncode, proc.stdout, proc.stderr[-5000:]))
@@ -140,6 +146,8 @@ def main():
         requests = [int(pid) for pid in re.findall(r"worker_request pid=(\d+)", proc.stderr)]
         retired = {int(pid) for pid in re.findall(r"worker_retired pid=(\d+)", proc.stderr)}
         if requested == "msc":
+            log_pids = {int(path.stem.split("-")[1]) for path in worker_logs}
+            require(log_pids == set(requests), (tag, log_pids, requests))
             require(len(requests) == threads * phases and set(requests) <= retired,
                     (tag, requests, retired))
             if first_path != "msc" and not teardown:
@@ -157,7 +165,7 @@ def main():
         salts = set()
         for path in directory.glob("dumps/*/*/failure.json"):
             failure = json.loads(path.read_text())
-            require(failure.get("completed") is True and failure.get("source_available") is True, failure)
+            require(failure.get("completed") is True and failure.get("source_available") in (True, 1), failure)
             require(failure["entry_point"] == "main" and failure["strict"] == strict, failure)
             require(path.with_name("shader.spv").read_bytes() == source, path)
             salt = source_specialization(path.with_name("source.bin"), source)
@@ -193,6 +201,7 @@ def main():
                   "same_key_retry": same_key, "cache_keys": cache_keys,
                   "summary": summary, "paths": paths,
                   "requests": requests, "retired": sorted(retired), "failures": failures,
+                  "worker_logs": [str(path.relative_to(output)) for path in worker_logs],
                   "libraries": libraries, "elapsed_s": elapsed, "command": command}
         results.append(result)
         (output / "results.json").write_text(json.dumps({"passed": False, "results": results}, indent=2) + "\n")
