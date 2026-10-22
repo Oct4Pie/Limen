@@ -66,6 +66,8 @@ query_version_patch="$project_dir/patches/virglrenderer/0032-upstream-query-end-
 query_version_patch_sha256=1eeebe885c6b7e82ca8fa9ba82434421f67d7a6ecbadca0f746b63aeb2a0bf34
 parallel_cache_patch="$project_dir/patches/virglrenderer/0033-parallel-pipeline-cache-snapshots.patch"
 parallel_cache_patch_sha256=627af82e6bbb39793b7f1c9eed51f65b57d23fd4122ff2df87de22cd35d455d7
+worker_waitid_patch="$project_dir/patches/virglrenderer/0034-ignore-nonexit-worker-waitid-events.patch"
+worker_waitid_patch_sha256=5581cf666dceb1827fb40ac102268095c6f8242ea67c06a737d9b80e3e79c54c
 lane_patch="$project_dir/patches/virglrenderer/0022-per-context-vulkan-lane.patch"
 lane_patch_sha256=7ac36b42d5b276f825cc1034082c7dda980039fb824e82a65343350f81dbac89
 bgra_patch="$project_dir/patches/virglrenderer/0023-neptune-bgra-present-exports.patch"
@@ -173,6 +175,10 @@ mkdir -p "$project_dir/build/upstream" "$project_dir/build/tools"
 if test ! -d "$source_dir/.git"; then
     git clone https://github.com/utmapp/virglrenderer "$source_dir"
     git -C "$source_dir" checkout "$revision"
+fi
+test "$(shasum -a 256 "$worker_waitid_patch" | awk '{print $1}')" = "$worker_waitid_patch_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$worker_waitid_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$worker_waitid_patch"
 fi
 test "$(shasum -a 256 "$parallel_cache_patch" | awk '{print $1}')" = "$parallel_cache_patch_sha256" || exit 1
 if git -C "$source_dir" apply --reverse --check "$parallel_cache_patch" 2>/dev/null; then
@@ -381,6 +387,8 @@ git -C "$source_dir" apply --check "$query_version_patch"
 git -C "$source_dir" apply "$query_version_patch"
 git -C "$source_dir" apply --check "$parallel_cache_patch"
 git -C "$source_dir" apply "$parallel_cache_patch"
+git -C "$source_dir" apply --check "$worker_waitid_patch"
+git -C "$source_dir" apply "$worker_waitid_patch"
 export LDFLAGS="-L$epoxy_dir/lib -L$angle_dir/lib -Wl,-rpath,$epoxy_dir/lib -Wl,-rpath,$angle_dir/lib"
 
 scanout_patch_actual=$(shasum -a 256 "$scanout_patch" | awk '{print $1}')
@@ -401,7 +409,7 @@ dependency_inputs=$(
         shasum -a 256 "$pipeline_containment_patch"
         shasum -a 256 "$pipeline_patch"
         shasum -a 256 "$pipeline_activity_patch"
-        shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch"
+        shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch" "$worker_waitid_patch"
         printf '%s\n' "$lane_patch_sha256" "$bgra_patch_sha256"
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256" "$linear_caps_patch_sha256" "$exact_pitch_patch_sha256"
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
@@ -441,7 +449,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
     shasum -a 256 "$context_health_patch"
     shasum -a 256 "$pipeline_patch"
     shasum -a 256 "$pipeline_activity_patch"
-    shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch"
+    shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch" "$worker_waitid_patch"
     shasum -a 256 "$lane_patch" "$bgra_patch"
     shasum -a 256 "$steamac_query_patch"
     shasum -a 256 "$pipeline_containment_patch"
