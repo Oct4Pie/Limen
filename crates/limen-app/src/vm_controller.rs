@@ -150,6 +150,59 @@ impl VmController {
             .map(crate::session_log::SessionLog::path)
     }
 
+    // Diagnostics are optional. A failed create/append/summary must never
+    // strand startup or hide the final process observation.
+    fn start_session_log(&mut self) {
+        self.session_log = None;
+        if let Some(root) = &self.session_logs_root {
+            match crate::session_log::SessionLog::create(root) {
+                Ok(log) => self.session_log = Some(log),
+                Err(error) => self.session_log_warning("create session log", &error),
+            }
+        }
+    }
+
+    fn with_session_log(
+        &mut self,
+        operation: &str,
+        write: impl FnOnce(&crate::session_log::SessionLog) -> Result<()>,
+    ) {
+        if let Some(log) = &self.session_log
+            && let Err(error) = write(log)
+        {
+            self.session_log_warning(operation, &error);
+        }
+    }
+
+    fn session_log_warning(&mut self, operation: &str, error: &anyhow::Error) {
+        let line = format!(
+            "Session log warning ({operation}): {}",
+            crate::session_log::redact(&format!("{error:#}"))
+        );
+        eprintln!("{line}");
+        self.logs.push_back(VmLogLine {
+            stream: VmLogStream::StandardError,
+            line,
+        });
+        if self.logs.len() > MAX_RETAINED_LOG_LINES {
+            self.logs.pop_front();
+        }
+        self.bump_revision();
+    }
+
+    fn persist_session_summary(&mut self, summary: &str) {
+        self.with_session_log("write session summary", |log| log.summary(summary));
+    }
+
+    fn record_disk_growth(&mut self, from: u64, to: u64) {
+        self.with_session_log("append disk growth", |log| {
+            log.line(
+                "disk",
+                &format!("grew the Linux disk from {from} to {to} bytes"),
+            )
+        });
+    }
+
     /// Persist app-side presentation diagnostics alongside the child's output.
     pub fn record_session_diagnostic(&self, message: &str) {
         if let Some(log) = &self.session_log
@@ -552,9 +605,7 @@ impl VmController {
     ) -> Result<PreparedDirectBoot> {
         self.ensure_stopped()?;
         self.set_session_logs_root(disks.session_logs_root())?;
-        self.session_log = Some(crate::session_log::SessionLog::create(
-            &disks.session_logs_root(),
-        )?);
+        self.start_session_log();
         self.session_catalogue = Some(limen_core::GraphicsCatalogue::from_toml(
             &std::fs::read_to_string(resources.graphics_catalogue())?,
         )?);
@@ -565,9 +616,7 @@ impl VmController {
         for (api, id) in &preferences.graphics.api_stacks {
             let _ = write!(self.session_selection, "\n{api:?}: {id}");
         }
-        if let Some(log) = &self.session_log {
-            log.summary(&format!("{}\nPreparing session", self.session_selection))?;
-        }
+        self.persist_session_summary(&format!("{}\nPreparing session", self.session_selection));
         self.validate_default_disk_for_start(disks)?;
         self.lifecycle.apply(VmLifecycleEvent::StartRequested)?;
         // A Settings problem is reported as one before the disk is leased, so
@@ -620,12 +669,7 @@ impl VmController {
         // and before the VM opens the disk; Linux grows its filesystem at boot.
         match crate::disk_store::grow_disk(&disk_path, preferences.vm.disk_gib) {
             Ok(crate::disk_store::DiskGrowth::Grown { from, to }) => {
-                if let Some(log) = &self.session_log {
-                    log.line(
-                        "disk",
-                        &format!("grew the Linux disk from {from} to {to} bytes"),
-                    )?;
-                }
+                self.record_disk_growth(from, to);
             }
             Ok(crate::disk_store::DiskGrowth::Unchanged { .. }) => {}
             // Not enough room on the Mac is fixed in Settings, not by recovery.
@@ -668,8 +712,8 @@ impl VmController {
             !self.owns_process(),
             "Limen already owns a running VMM child"
         );
-        self.session_log = None;
         self.session_selection.clear();
+        self.start_session_log();
         self.start_plan_inner(plan, None, None)
     }
 
@@ -696,10 +740,7 @@ impl VmController {
             bail!("a VMM child may start only after disk preparation");
         }
         let mut command = plan.command();
-        if let Some(root) = &self.session_logs_root {
-            if self.session_log.is_none() {
-                self.session_log = Some(crate::session_log::SessionLog::create(root)?);
-            }
+        if self.session_logs_root.is_some() {
             // Only backend selectors and known driver paths; never dump argv,
             // environment, shared folders, guest-control credentials or title data.
             self.session_selection.push('\n');
@@ -728,9 +769,7 @@ impl VmController {
                     );
                 }
             }
-            if let Some(log) = &self.session_log {
-                log.summary(&format!("{}\nStarting VMM", self.session_selection))?;
-            }
+            self.persist_session_summary(&format!("{}\nStarting VMM", self.session_selection));
         }
         command
             .stdout(Stdio::piped())
@@ -934,17 +973,15 @@ impl VmController {
             })?;
         }
         // Process ownership changed even when no final guest line arrived.
-        if let Some(log) = &self.session_log {
-            log.summary(&format!(
-                "{}\nVMM {status}\n{}",
-                self.session_selection,
-                match self.lifecycle.state() {
-                    VmLifecycleState::Failed { stage, message } =>
-                        format!("{stage:?} failed: {message}"),
-                    _ => "Guest shutdown completed.".into(),
-                }
-            ))?;
-        }
+        self.persist_session_summary(&format!(
+            "{}\nVMM {status}\n{}",
+            self.session_selection,
+            match self.lifecycle.state() {
+                VmLifecycleState::Failed { stage, message } =>
+                    format!("{stage:?} failed: {message}"),
+                _ => "Guest shutdown completed.".into(),
+            }
+        ));
         // Home must repaint its stopped/failure state after the VMM disappears.
         self.bump_revision();
         Ok(VmProcessObservation::Exited(status))
@@ -1042,12 +1079,10 @@ impl VmController {
             .context("force-stopped VMM process ownership disappeared before cleanup")?;
         process.finish_uncertain();
         self.transition_to_stopped()?;
-        if let Some(log) = &self.session_log {
-            log.summary(&format!(
-                "{}\nVMM {status}\nForce-stopped by explicit request; disk quarantined.",
-                self.session_selection
-            ))?;
-        }
+        self.persist_session_summary(&format!(
+            "{}\nVMM {status}\nForce-stopped by explicit request; disk quarantined.",
+            self.session_selection
+        ));
         eprintln!("Limen force-stopped VMM process: {status}");
         Ok(())
     }
@@ -1795,6 +1830,115 @@ mod tests {
                 observation @ VmProcessObservation::Exited(_) => return observation,
             }
         }
+    }
+
+    #[test]
+    fn session_log_create_failure_preserves_spawn_error_and_allows_retry() {
+        let root = tempdir().unwrap();
+        let blocked = root.path().join("blocked-logs");
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        let mut controller = booting_controller();
+        controller.set_session_logs_root(blocked.clone()).unwrap();
+        let missing_plan = VmLaunchPlan {
+            executable: root.path().join("missing-vmm"),
+            arguments: Vec::new(),
+            environment: BTreeMap::new(),
+        };
+
+        let error = controller.start_plan(&missing_plan).unwrap_err();
+        assert!(error.to_string().contains("could not start VMM"));
+        assert!(controller.logs().iter().any(|line| {
+            line.line
+                .contains("Session log warning (create session log)")
+        }));
+        assert!(!controller.owns_process());
+        assert!(matches!(
+            controller.lifecycle(),
+            VmLifecycleState::Failed { stage: FailureStage::Vm, message }
+                if message.contains("could not start VMM")
+        ));
+        // The same recovery used by Play/ordinary Quit is available.
+        controller.ensure_stopped().unwrap();
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+
+        std::fs::remove_file(blocked).unwrap();
+        controller
+            .lifecycle
+            .apply(VmLifecycleEvent::StartRequested)
+            .unwrap();
+        controller
+            .lifecycle
+            .apply(VmLifecycleEvent::DiskPrepared)
+            .unwrap();
+        controller.start_plan(&shell_plan("exit 0")).unwrap();
+        poll_until_exit(&mut controller);
+        assert!(controller.session_log_path().is_some());
+        assert!(!controller.owns_process());
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+    }
+
+    #[test]
+    fn session_summary_failure_does_not_strand_start_or_final_observation() {
+        let root = tempdir().unwrap();
+        let mut controller = booting_controller();
+        controller
+            .set_session_logs_root(root.path().to_owned())
+            .unwrap();
+        controller.start_session_log();
+        let log = controller.session_log.as_ref().unwrap();
+        std::fs::create_dir(log.path().join("session.txt")).unwrap();
+
+        // Use the same prepared-session seam as normal startup, keeping the
+        // damaged destination rather than creating a new log for this fixture.
+        controller
+            .start_plan_inner(&shell_plan("exit 0"), None, None)
+            .unwrap();
+        assert!(matches!(
+            poll_until_exit(&mut controller),
+            VmProcessObservation::Exited(status) if status.success()
+        ));
+        assert!(controller.logs().iter().any(|line| {
+            line.line
+                .contains("Session log warning (write session summary)")
+        }));
+        assert!(!controller.owns_process());
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
+        controller.ensure_stopped().unwrap();
+    }
+
+    #[test]
+    fn session_log_append_failure_allows_disk_preparation_to_finish() {
+        let root = tempdir().unwrap();
+        let mut controller = VmController::new();
+        controller
+            .set_session_logs_root(root.path().to_owned())
+            .unwrap();
+        controller.start_session_log();
+        let log = controller.session_log.as_ref().unwrap();
+        // Fill one production-size part, then make the next rotation's old
+        // part undeletable as a file. The append fails through real file I/O.
+        log.line("fixture", &"x".repeat(2 * 1024 * 1024)).unwrap();
+        std::fs::create_dir(log.path().join("output.3.log")).unwrap();
+        controller
+            .lifecycle
+            .apply(VmLifecycleEvent::StartRequested)
+            .unwrap();
+
+        controller.record_disk_growth(1024, 2048);
+        assert!(controller.logs().iter().any(|line| {
+            line.line
+                .contains("Session log warning (append disk growth)")
+        }));
+        controller
+            .lifecycle
+            .apply(VmLifecycleEvent::DiskPrepared)
+            .unwrap();
+        controller
+            .start_plan_inner(&shell_plan("exit 0"), None, None)
+            .unwrap();
+        poll_until_exit(&mut controller);
+        assert!(!controller.owns_process());
+        assert_eq!(controller.lifecycle(), &VmLifecycleState::Stopped);
     }
 
     #[test]
