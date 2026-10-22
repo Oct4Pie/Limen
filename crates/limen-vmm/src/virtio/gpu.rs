@@ -829,6 +829,13 @@ impl PendingRendererCompletion {
     fn timeline(&self) -> (u32, u8) {
         header_timeline(self.header)
     }
+
+    fn belongs_to_context(&self, context_id: u32) -> bool {
+        self.header.context_id == context_id
+            || matches!(&self.presentation,
+                Some(PendingPresentation::Gfxstream { token, .. })
+                    if token.producer == context_id)
+    }
 }
 
 impl GpuDevice {
@@ -1109,11 +1116,14 @@ impl GpuDevice {
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     fn fail_context_responses(&mut self, context_id: u32) {
+        let mut cancelled = 0;
         for pending in &mut self.pending_renderer_completions {
-            if pending.header.context_id == context_id {
+            if pending.belongs_to_context(context_id) && !pending.context_lost {
                 pending.context_lost = true;
+                cancelled += 1;
             }
         }
+        crate::virgl::trace_context_fence("context_cancel", context_id, 0, 0, cancelled);
     }
 
     /// Returns elapsed host time since a frame reached the presentation sink.
@@ -1451,14 +1461,19 @@ impl GpuDevice {
         let request = read_descriptors(memory, &chain.descriptors[..first_writable])?;
         #[cfg(all(target_os = "macos", feature = "venus"))]
         if queue_index == CONTROL_QUEUE
+            && check_predecessors
+            && let Some(context) = context_destroy_id(&request)
+        {
+            crate::virgl::trace_context_fence("destroy_enqueue", context, 0, 0, 0);
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if queue_index == CONTROL_QUEUE
             && (self.control_command_blocked(&request)
                 || (check_predecessors
-                    && self.blocked_control_chains.iter().any(|held| {
-                        self.command_dependencies(&held.request).conflicts(
-                            &self.command_dependencies(&request),
-                            &self.context_resources,
-                        )
-                    })))
+                    && self
+                        .blocked_control_chains
+                        .iter()
+                        .any(|held| self.control_predecessor_conflicts(&request, &held.request))))
         {
             self.trace_control_stall(
                 if self.renderer_response_capacity_blocked(&request) {
@@ -1470,6 +1485,9 @@ impl GpuDevice {
                 },
                 Some(&request),
             );
+            if check_predecessors && let Some(context) = context_destroy_id(&request) {
+                crate::virgl::trace_context_fence("destroy_held", context, 0, 0, 0);
+            }
             return Ok(ChainCompletion::Blocked);
         }
         #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -1625,11 +1643,16 @@ impl GpuDevice {
         {
             return true;
         }
+        // Destruction terminates the worker and joins its callback thread. Its
+        // own renderer fences are cancelled by that operation, so waiting on
+        // them here creates a teardown cycle after device loss. Source reads
+        // above and another context's renderer work must still finish first.
+        let destroyed_context = context_destroy_id(request);
         if self.can_pipeline_request(request)
-            || !self
-                .pending_renderer_completions
-                .iter()
-                .any(|p| dependencies.conflicts(&p.dependencies, &self.context_resources))
+            || !self.pending_renderer_completions.iter().any(|p| {
+                !destroyed_context.is_some_and(|id| p.belongs_to_context(id))
+                    && dependencies.conflicts(&p.dependencies, &self.context_resources)
+            })
         {
             return false;
         }
@@ -1742,22 +1765,48 @@ impl GpuDevice {
             .iter()
             .enumerate()
             .find_map(|(index, held)| {
-                let access = self.command_dependencies(&held.request);
                 (!self.control_command_blocked(&held.request)
                     && self
                         .blocked_control_chains
                         .iter()
                         .take(index)
                         .all(|earlier| {
-                            !self
-                                .command_dependencies(&earlier.request)
-                                .conflicts(&access, &self.context_resources)
+                            !self.control_predecessor_conflicts(&held.request, &earlier.request)
                         }))
                 .then_some(index)
             })?;
         self.blocked_control_chains
             .remove(ready)
             .map(|held| held.chain)
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn control_predecessor_conflicts(&self, request: &[u8], earlier: &[u8]) -> bool {
+        let access = self.command_dependencies(request);
+        let predecessor = self.command_dependencies(earlier);
+        if !access.conflicts(&predecessor, &self.context_resources) {
+            return false;
+        }
+        let Some(context) = context_destroy_id(request) else {
+            return true;
+        };
+        // A queued create/destroy defines a context lifetime. Never move
+        // teardown across it, or invalidate work belonging to another context.
+        if parse_header(earlier)
+            .is_ok_and(|(command, _)| matches!(command, CMD_CTX_CREATE | CMD_CTX_DESTROY))
+            || predecessor.contexts.iter().any(|id| *id != context)
+        {
+            return true;
+        }
+        // Held submits/detaches and global resource cleanup can themselves be
+        // waiting on the worker we must terminate. Destroy does not free those
+        // global resources. Leave the held descriptors queued; after native
+        // teardown and failed-fence retirement they can fail or clean up in
+        // their original order, before any new lifetime reuses the context ID.
+        !predecessor.contexts.contains(&context)
+            && access
+                .resources_in(&self.context_resources)
+                .is_disjoint(predecessor.resources_in(&self.context_resources))
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -2190,7 +2239,9 @@ impl GpuDevice {
         graphics.classic_contexts.remove(&context_id);
         graphics.context_policy.destroyed(context_id);
         graphics.gfxstream_contexts.remove(&context_id);
+        crate::virgl::trace_context_fence("destroy_dispatch", context_id, 0, 0, 0);
         graphics.renderer.destroy_context(context_id);
+        crate::virgl::trace_context_fence("destroy_joined", context_id, 0, 0, 0);
         emit_renderer_activity(
             context_id,
             limen_core::RendererActivityKind::Destroyed,
@@ -4397,6 +4448,13 @@ fn map_info_response(header: ControlHeader, map_info: u32) -> Vec<u8> {
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
+fn context_destroy_id(request: &[u8]) -> Option<u32> {
+    parse_header(request).ok().and_then(|(command, header)| {
+        (command == CMD_CTX_DESTROY && header.context_id != 0).then_some(header.context_id)
+    })
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
 fn requires_renderer_fence(command: u32) -> bool {
     // Most accelerated commands mutate renderer bookkeeping synchronously and
     // are complete when their API call returns. Only submissions and 3D
@@ -5341,6 +5399,239 @@ mod tests {
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
     #[test]
+    fn context_teardown_does_not_wait_for_its_own_unretired_fence() {
+        let mut gpu = GpuDevice::new();
+        gpu.context_resources.insert(7, BTreeSet::from([11]));
+        gpu.pending_renderer_completions
+            .push_back(pending(7, 1, 90));
+        let mut destroy = request(CMD_CTX_DESTROY, 24);
+        put_u32(&mut destroy, 16, 7);
+
+        // The worker can remain alive after device loss and never retire this
+        // fence. Only dispatching destroy can terminate it and cancel replies.
+        assert!(!gpu.pending_renderer_completions[0].context_lost);
+        assert!(!gpu.pending_renderer_completions[0].fence_ready);
+        assert!(!gpu.control_command_blocked(&destroy));
+        let mut unref = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut unref, 24, 11);
+        gpu.blocked_control_chains.push_back(held_request(1, unref));
+        let mut memory = TestMemory::new();
+        memory.write(MEMORY_BASE, &destroy).unwrap();
+        let chain = DescriptorChain {
+            head: 2,
+            descriptors: vec![
+                Descriptor {
+                    address: MEMORY_BASE,
+                    length: 24,
+                    writable: false,
+                },
+                Descriptor {
+                    address: MEMORY_BASE + 0x100,
+                    length: 24,
+                    writable: true,
+                },
+            ],
+        };
+        // The new descriptor path, like held-queue retry below, must reach
+        // dispatch. This fixture has no native renderer, so dispatch returns
+        // INVALID_CONTEXT_ID and must not pretend to cancel the live fence.
+        assert!(matches!(
+            gpu.process_chain(CONTROL_QUEUE, &mut memory, &chain)
+                .unwrap(),
+            ChainCompletion::Immediate(24)
+        ));
+        assert_eq!(get_u32(&memory.0, 0x100), Some(RESP_ERR_INVALID_CONTEXT_ID));
+        assert!(!gpu.pending_renderer_completions[0].context_lost);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn context_teardown_passes_held_cleanup_but_not_another_context() {
+        let mut gpu = GpuDevice::new();
+        gpu.context_resources.insert(7, BTreeSet::from([11]));
+        gpu.context_resources.insert(8, BTreeSet::from([12]));
+        gpu.pending_renderer_completions
+            .push_back(pending(7, 1, 90));
+        let mut healthy = pending(8, 1, 91);
+        healthy.dependencies.resources = BTreeSet::from([12]);
+        gpu.pending_renderer_completions.push_back(healthy);
+        let mut detach = request(CMD_CTX_DETACH_RESOURCE, 32);
+        put_u32(&mut detach, 16, 7);
+        put_u32(&mut detach, 24, 11);
+        let mut unref = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut unref, 24, 11);
+        let mut destroy = request(CMD_CTX_DESTROY, 24);
+        put_u32(&mut destroy, 16, 7);
+        gpu.blocked_control_chains.extend([
+            held_request(1, detach),
+            held_request(2, unref),
+            held_request(3, destroy),
+        ]);
+        assert_eq!(
+            gpu.take_ready_control_chain().map(|chain| chain.head),
+            Some(3)
+        );
+        // Queue selection cannot claim completion or free backing before the
+        // actual native destroy has joined its callback thread.
+        assert!(
+            gpu.pending_renderer_completions
+                .iter()
+                .all(|p| !p.context_lost)
+        );
+        assert!(gpu.take_ready_control_chain().is_none());
+        assert_eq!(gpu.context_resources[&8], BTreeSet::from([12]));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn context_teardown_retains_source_reads_and_other_context_fences() {
+        let mut gpu = GpuDevice::new();
+        gpu.context_resources.insert(7, BTreeSet::from([11]));
+        gpu.pending_renderer_completions
+            .extend([pending(7, 1, 90), pending(8, 1, 91)]);
+        let mut destroy = request(CMD_CTX_DESTROY, 24);
+        put_u32(&mut destroy, 16, 7);
+        assert!(gpu.control_command_blocked(&destroy)); // Context 8 shares resource 11.
+        gpu.pending_renderer_completions[1].dependencies.resources = BTreeSet::from([12]);
+        assert!(!gpu.control_command_blocked(&destroy));
+
+        let completion = pending_presenter(&mut gpu);
+        gpu.pending_presenter_completions.get_mut(&11).unwrap()[0]
+            .read
+            .producer = 7;
+        assert!(gpu.control_command_blocked(&destroy));
+        assert_eq!(completion.result(), None);
+        completion.finish(true);
+        gpu.service_presenter_completion(&mut TestMemory::new())
+            .unwrap();
+        assert!(!gpu.control_command_blocked(&destroy));
+        assert!(
+            gpu.pending_renderer_completions
+                .iter()
+                .all(|p| !p.context_lost)
+        );
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn context_teardown_preserves_held_lifetimes_and_shared_context_order() {
+        let mut gpu = GpuDevice::new();
+        gpu.context_resources.insert(7, BTreeSet::from([11]));
+        gpu.context_resources.insert(8, BTreeSet::from([11]));
+        let mut destroy = request(CMD_CTX_DESTROY, 24);
+        put_u32(&mut destroy, 16, 7);
+        for command in [CMD_CTX_CREATE, CMD_CTX_DESTROY] {
+            let mut earlier = request(command, 96);
+            put_u32(&mut earlier, 16, 7);
+            assert!(gpu.control_predecessor_conflicts(&destroy, &earlier));
+        }
+        let mut submit = request(CMD_SUBMIT_3D, 32);
+        put_u32(&mut submit, 16, 8);
+        assert!(gpu.control_predecessor_conflicts(&destroy, &submit));
+        put_u32(&mut submit, 16, 7);
+        assert!(!gpu.control_predecessor_conflicts(&destroy, &submit));
+        // Invalid/legacy context zero never gains the terminal exception.
+        put_u32(&mut destroy, 16, 0);
+        assert_eq!(context_destroy_id(&destroy), None);
+        assert_eq!(context_destroy_id(&destroy[..16]), None);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn context_teardown_exited_worker_replies_fail_and_release_only_its_resources() {
+        let mut gpu = GpuDevice::new();
+        let mut memory = TestMemory::new();
+        let queue = gpu.transport.queue_mut(CONTROL_QUEUE).unwrap();
+        queue.set_size(8).unwrap();
+        queue.set_descriptor_low(0x3000).unwrap();
+        queue.set_driver_low(0x4000).unwrap();
+        queue.set_device_low(0x5000).unwrap();
+        queue.set_ready(1).unwrap();
+        gpu.context_resources.insert(7, BTreeSet::from([11]));
+        gpu.context_resources.insert(8, BTreeSet::from([12]));
+        for (index, mut response) in [pending(7, 1, 90), pending(7, 1, 91), pending(8, 1, 92)]
+            .into_iter()
+            .enumerate()
+        {
+            response.head = u16::try_from(index).unwrap();
+            response.writable.push(Descriptor {
+                address: MEMORY_BASE + (index as u64) * 0x100,
+                length: 24,
+                writable: true,
+            });
+            if index == 2 {
+                response.dependencies.resources = BTreeSet::from([12]);
+                response.fence_ready = true;
+            }
+            gpu.pending_renderer_completions.push_back(response);
+        }
+        // This is the response transition called after the health probe reports
+        // an exited worker (also after native destroy joins). No renderer or GPU
+        // is initialized by this CPU control.
+        gpu.fail_context_responses(7);
+        assert!(!gpu.graphics_failed);
+        assert!(!gpu.pending_renderer_completions[2].context_lost);
+        let mut unref = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut unref, 24, 11);
+        assert!(gpu.control_command_blocked(&unref));
+        assert!(gpu.service_renderer_completion(0, &mut memory).unwrap());
+        assert!(gpu.control_command_blocked(&unref));
+        assert!(gpu.service_renderer_completion(0, &mut memory).unwrap());
+        assert!(!gpu.control_command_blocked(&unref));
+        put_u32(&mut unref, 24, 12);
+        assert!(gpu.control_command_blocked(&unref));
+        gpu.service_renderer_completions(&mut memory).unwrap();
+        assert!(!gpu.control_command_blocked(&unref));
+        assert_eq!(get_u32(&memory.0, 0), Some(RESP_ERR_UNSPEC));
+        assert_eq!(get_u32(&memory.0, 0x100), Some(RESP_ERR_UNSPEC));
+        assert_eq!(get_u32(&memory.0, 0x200), Some(RESP_OK_NODATA));
+        assert_eq!(get_u64(&memory.0, 8), Some(90));
+        assert_eq!(get_u64(&memory.0, 0x108), Some(91));
+        assert_eq!(get_u64(&memory.0, 0x208), Some(92));
+        assert_eq!(&memory.0[0x4002..0x4004], &3u16.to_le_bytes());
+        assert!(gpu.pending_renderer_completions.is_empty());
+        assert_eq!(gpu.context_resources[&8], BTreeSet::from([12]));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn context_teardown_cancels_gfxstream_readiness_by_producer() {
+        let mut gpu = GpuDevice::new();
+        let mut flush = pending(0, 0, 93);
+        flush.command = CMD_RESOURCE_FLUSH;
+        flush.presentation = Some(PendingPresentation::Gfxstream {
+            token: limen_renderer_protocol::image::ImageGeneration {
+                version: 1,
+                resource: 11,
+                producer: 7,
+                reserved: 0,
+                instance: 1,
+                generation: 1,
+                fence: 93,
+            },
+            source: PresentationRectangle {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            layout: (1, 1, 4, 0),
+            generation: 1,
+            started: Instant::now(),
+        });
+        gpu.pending_renderer_completions
+            .extend([flush, pending(8, 1, 94)]);
+        gpu.fail_context_responses(7);
+        assert!(gpu.pending_renderer_completions[0].context_lost);
+        assert!(!gpu.pending_renderer_completions[1].context_lost);
+        // A later context with the same numeric ID must not inherit cancellation.
+        gpu.pending_renderer_completions
+            .push_back(pending(7, 1, 93));
+        assert!(!gpu.pending_renderer_completions[2].context_lost);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
     fn lost_context_responses_stay_failed_when_id_is_reused() {
         let mut gpu = GpuDevice::new();
         gpu.pending_renderer_completions
@@ -5392,7 +5683,6 @@ mod tests {
         gpu.pending_renderer_completions
             .push_back(pending(7, 1, 90));
         for command in [
-            CMD_CTX_DESTROY,
             CMD_CTX_DETACH_RESOURCE,
             CMD_RESOURCE_UNREF,
             CMD_RESOURCE_DETACH_BACKING,
@@ -5564,11 +5854,12 @@ mod tests {
         let mut gpu = GpuDevice::new();
         gpu.pending_renderer_completions
             .push_back(pending(7, 1, 90));
-        let mut destroy = request(CMD_CTX_DESTROY, 32);
-        put_u32(&mut destroy, 16, 7);
+        let mut detach = request(CMD_CTX_DETACH_RESOURCE, 32);
+        put_u32(&mut detach, 16, 7);
+        put_u32(&mut detach, 24, 11);
         for head in 0..CONTROL_QUEUE_SIZE {
             gpu.blocked_control_chains
-                .push_back(held_request(head, destroy.clone()));
+                .push_back(held_request(head, detach.clone()));
         }
         gpu.service_queue(CONTROL_QUEUE, &mut TestMemory::new())
             .unwrap();
