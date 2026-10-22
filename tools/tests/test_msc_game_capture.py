@@ -193,6 +193,122 @@ class MscGameCaptureTests(unittest.TestCase):
         self.assertNotIn("VK_LOADER_LAYERS_ENABLE=", text)
         self.assertNotIn("STEAM_FOSSILIZE_DUMP_PATH=", text)
 
+    def test_prepared_capture_defers_autostart_and_shows_running_client_error(self):
+        marker = self.output / "defer-steam-autostart"
+        self.assertEqual(marker.read_text(), "capture-launcher-v1\n")
+        receipt = json.loads((self.output / "preparation.json").read_text())
+        self.assertEqual(receipt["artifacts"][marker.name], TOOL.digest(marker))
+        helper = self.root / "steam-autostart"
+        helper.write_text((ROOT / "guest/runtime/limen-steam-autostart").read_text().replace(
+            "/mnt/mac/Shared/LimenSettings/msc-capture", str(self.output)))
+        cmdline = self.root / "cmdline"
+        cmdline.write_text("limen.launch_steam=1 limen.steam_app_id=230410")
+        request = ["/bin/sh", str(helper), "--print-request", str(cmdline)]
+        deferred = subprocess.run(request, capture_output=True, text=True)
+        self.assertEqual(deferred.returncode, 0, deferred.stderr)
+        self.assertEqual(deferred.stdout, "")
+        self.assertIn("LIMEN_STEAM_AUTOSTART_DEFERRED:", deferred.stderr)
+        marker.unlink()
+        ordinary = subprocess.run(request, capture_output=True, text=True)
+        self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
+        self.assertEqual(ordinary.stdout, "steam://rungameid/230410\n")
+
+        # Execute the real generated guard with private command stubs. Never
+        # query host Steam processes or start a client/account/VM.
+        fakebin = self.root / "bin"
+        fakebin.mkdir()
+        for name, text in {
+            "id": '#!/bin/sh\ncase "$1" in -un) echo limen;; -u) echo 1000;; *) exit 2;; esac\n',
+            "pgrep": "#!/bin/sh\nexit 0\n",
+            "notice": '#!/bin/sh\nprintf "%s\\n" "$@" > "$NOTICE_FILE"\n',
+        }.items():
+            path = fakebin / name
+            path.write_text(text)
+            path.chmod(0o755)
+        notice = self.root / "notice.txt"
+        launcher = self.root / "capture-launcher"
+        launcher.write_text((self.output / "start-steam-capture.sh").read_text().replace(
+            "/usr/local/bin/limen-quick-settings", str(fakebin / "notice")))
+        env = dict(os.environ, PATH=str(fakebin) + ":/usr/bin:/bin",
+                   DISPLAY=":fixture", WAYLAND_DISPLAY="", NOTICE_FILE=str(notice))
+        refused = subprocess.run(["/bin/sh", str(launcher)], env=env,
+                                 capture_output=True, text=True)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("Steam is already running", refused.stderr)
+        self.assertEqual(notice.read_text().splitlines()[:2],
+                         ["--error", "Steam capture could not start"])
+        self.assertIn("Closing its window does not quit Steam", notice.read_text())
+
+    def test_generated_launcher_reports_settings_log_and_exec_failures(self):
+        # Run the generated script with private process/client/dialog stubs.
+        # Filesystem blockers exercise real failed mkdir/redirection operations
+        # without relying on chmod permissions or touching a guest/host client.
+        fakebin = self.root / "failure-bin"
+        fakebin.mkdir()
+        for name, text in {
+            "id": '#!/bin/sh\ncase "$1" in -un) echo limen;; -u) echo 1000;; *) exit 2;; esac\n',
+            "pgrep": "#!/bin/sh\nexit 1\n",
+            "notice": '#!/bin/sh\nprintf "%s\\n" "$@" > "$NOTICE_FILE"\n',
+            "steam": '#!/bin/sh\necho started > "$STEAM_STARTED"\n',
+        }.items():
+            path = fakebin / name
+            path.write_text(text)
+            path.chmod(0o755)
+        notice = self.root / "failure-notice.txt"
+        started = self.root / "steam-started.txt"
+        launcher = self.root / "failure-launcher"
+        launcher.write_text(
+            (self.output / "start-steam-capture.sh").read_text()
+            .replace(TOOL.GUEST_SETTINGS, str(self.output))
+            .replace(TOOL.GUEST_LOGS, str(self.share))
+            .replace("/usr/local/bin/limen-quick-settings", str(fakebin / "notice"))
+            .replace("/usr/local/bin/limen-steam", str(fakebin / "steam")))
+        env = dict(os.environ, PATH=str(fakebin) + ":/usr/bin:/bin",
+                   DISPLAY=":fixture", WAYLAND_DISPLAY="",
+                   NOTICE_FILE=str(notice), STEAM_STARTED=str(started))
+        records = self.share / "future-warframe-01"
+        config = self.output / "game-capture.json"
+        original_config = config.read_bytes()
+
+        def check_failure(message):
+            notice.unlink(missing_ok=True)
+            result = subprocess.run(["/bin/sh", str(launcher)], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(message, result.stderr)
+            self.assertEqual(notice.read_text().splitlines()[:2],
+                             ["--error", "Steam capture could not start"])
+            self.assertIn(message, notice.read_text())
+            self.assertFalse(started.exists())
+
+        with self.subTest("missing settings"):
+            config.unlink()
+            check_failure("Capture settings are missing or unreadable")
+            self.assertFalse(records.exists())
+            config.write_bytes(original_config)
+
+        with self.subTest("cannot create log directory"):
+            records.write_text("blocked by a file\n")
+            check_failure("The capture log directory is not writable")
+            records.unlink()
+
+        with self.subTest("cannot append launcher log"):
+            records.mkdir()
+            (records / "launcher.log").mkdir()
+            check_failure("The capture log is not writable")
+            shutil.rmtree(records)
+
+        with self.subTest("missing Steam launcher"):
+            (fakebin / "steam").unlink()
+            check_failure("The Steam launcher is missing or cannot be executed")
+
+        with self.subTest("executable exists but exec fails"):
+            # An executable with an absent interpreter passes test -x, but the
+            # kernel rejects exec. The parent's dialog must still be reached.
+            (fakebin / "steam").write_text(f"#!{fakebin}/absent-interpreter\n")
+            (fakebin / "steam").chmod(0o755)
+            check_failure("Steam could not start (status ")
+
     def test_actual_log_validator_rejects_duplicate_route_and_empty_output(self):
         output = self.configure()
         route_path = output / "route.json"

@@ -78,30 +78,53 @@ def prepare(source, output, session, app_ids):
     # applies the frozen configuration after Steam/Proton set the child env.
     launcher = """#!/bin/sh
 set -eu
+capture_error() {
+    printf '%s\\n' "$1" >&2
+    if test -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" \\
+        && test -x /usr/local/bin/limen-quick-settings; then
+        /usr/local/bin/limen-quick-settings --error 'Steam capture could not start' "$1" || true
+    fi
+    exit 1
+}
 test "$#" -eq 0 || { echo "This launcher starts only the Steam UI." >&2; exit 2; }
 test "$(id -un)" = limen || { echo "Run in the disposable guest desktop as limen." >&2; exit 2; }
 if pgrep -u "$(id -u)" -x 'steam|steam.sh' >/dev/null; then
-    echo "Exit Steam normally before starting a new private capture session." >&2
-    exit 1
+    capture_error "Steam is already running. Quit Steam completely, then open this capture launcher again. Closing its window does not quit Steam."
 fi
-test -r "@SETTINGS@/game-capture.json"
+test -r "@SETTINGS@/game-capture.json" || \\
+    capture_error "Capture settings are missing or unreadable. Prepare the capture session again before starting Steam."
 records=@LOGS@/@SESSION@
-mkdir -p "$records/proton"
+mkdir -p "$records/proton" || \\
+    capture_error "The capture log directory is not writable: $records. Check the shared log folder and try again."
+if ! ( : >> "$records/launcher.log" ); then
+    capture_error "The capture log is not writable: $records/launcher.log. Check the shared log folder and try again."
+fi
 export LIMEN_MSC_CAPTURE_SESSION=@SESSION@
 export PRESSURE_VESSEL_FILESYSTEMS_RO="${PRESSURE_VESSEL_FILESYSTEMS_RO:+$PRESSURE_VESSEL_FILESYSTEMS_RO:}@SETTINGS@"
 export PRESSURE_VESSEL_FILESYSTEMS_RW="${PRESSURE_VESSEL_FILESYSTEMS_RW:+$PRESSURE_VESSEL_FILESYSTEMS_RW:}$records"
 export PROTON_LOG=1 PROTON_LOG_DIR="$records/proton"
 export LIMEN_SHADER_PRECOMPILE=off
-exec /usr/local/bin/limen-steam >> "$records/launcher.log" 2>&1
+test -x /usr/local/bin/limen-steam || \\
+    capture_error "The Steam launcher is missing or cannot be executed. The guest runtime needs repair."
+# A failed exec exits a noninteractive shell. Keep the dialog in the parent so
+# a broken executable or a log redirection failure cannot disappear silently.
+if (exec /usr/local/bin/limen-steam >> "$records/launcher.log" 2>&1); then
+    exit 0
+else
+    launch_status=$?
+    capture_error "Steam could not start (status $launch_status). Details are in $records/launcher.log."
+fi
 """
     launcher = launcher.replace("@SETTINGS@", GUEST_SETTINGS).replace("@LOGS@", GUEST_LOGS).replace("@SESSION@", session)
     (output / "start-steam-capture.sh").write_text(launcher)
     (output / "start-steam-capture.sh").chmod(0o755)
+    # Explicit per-session intent; ordinary desktops have no such marker.
+    (output / "defer-steam-autostart").write_text("capture-launcher-v1\n")
     receipt = dict(schema_version=1, status="prepared-no-game-or-vm",
                    source=str(source), output=str(output), session=session,
                    app_ids=app_ids, required_runtime_hook="configure_msc_capture after Proton init_session",
                    artifacts={name: digest(output / name)
-                              for name in (*payloads, "game-capture.json", "start-steam-capture.sh")},
+                              for name in (*payloads, "game-capture.json", "start-steam-capture.sh", "defer-steam-autostart")},
                    runtime_installed=False, actual_game_capture_verified=False)
     (output / "preparation.json").write_text(json.dumps(receipt, indent=2) + "\n")
     return receipt
