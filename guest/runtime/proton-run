@@ -237,6 +237,27 @@ case "${LIMEN_GAME_API:-auto}" in
     *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=${LIMEN_GAME_API:-auto}:actual=none:reason=unknown-api" ;;
 esac
 test -n "$profile" || route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=${LIMEN_GAME_API:-auto}:actual=none:reason=no-policy-for-api"
+# A known D3D/Vulkan API still starts Wine helpers that can use OpenGL.
+# Keep the desktop's selected GL route when composing these hardware routes;
+# a single-API environment reset otherwise silently sends those helpers to
+# Debian VirGL, which cannot export its textures to a Zink XWayland.
+case "${LIMEN_GAME_API:-auto}:${LIMEN_DESKTOP_PROFILE:-}" in
+    auto:*) ;;
+    *:opengl-zink-*|*:opengl-virgl)
+        case "$profile" in
+            dxvk-moltenvk|dxvk-kosmickrisp|vkd3d-proton-moltenvk|vkd3d-proton-kosmickrisp|wine-vkd3d-moltenvk|wine-vkd3d-kosmickrisp|venus-moltenvk|venus-kosmickrisp)
+                # Use the caller's known API instead of inherited desktop
+                # metadata when choosing this process's Vulkan device.
+                export LIMEN_PROCESS_APIS="$LIMEN_GAME_API"
+                # D3D11 also accepts the older single-game policy variable.
+                if test "$LIMEN_GAME_API" = d3d11; then
+                    export LIMEN_API_D3D11_PROFILE="$profile"
+                fi
+                profile=composed
+                ;;
+        esac
+        ;;
+esac
 export LIMEN_GRAPHICS_PROFILE="$profile"
 export LIMEN_VULKAN_LANE="${LIMEN_VULKAN_LANE:-}"
 export LIMEN_VULKAN_LANE_QUALIFIED="${LIMEN_VULKAN_LANE_QUALIFIED:-0}"

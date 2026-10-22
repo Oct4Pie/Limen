@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -246,6 +248,87 @@ class DesktopGameProfileTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn('desktop-zink-artifacts-required', result.stderr)
             self.assertNotIn('LIMEN_ZINK_COMPONENT:', result.stdout)
+
+    def test_explicit_desktop_api_preserves_selected_zink_gl(self):
+        # Wine explorer can use GL even when the game is known to use D3D.
+        # Execute the real launcher and route selector, then inspect the
+        # environment inherited by the launched child. No graphics API runs.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture_path = self.fixture_path(root)
+            proton = root / 'proton'
+            proton.mkdir()
+            (proton / 'proton').write_text(
+                'import os,sys,json\n'
+                'if sys.argv[1] == "runinprefix":\n'
+                ' print("CHILD_ENV:" + json.dumps({key: os.environ.get(key) for key in '
+                '("GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE", "LD_LIBRARY_PATH", '
+                '"LIBGL_DRIVERS_PATH", "VK_DRIVER_FILES", "VN_LIMEN_HOST_LANE", '
+                '"LIMEN_PROCESS_APIS", "LIMEN_D3D11_DEVICE", "LIMEN_D3D12_DEVICE")}))\n')
+            zink = root / 'zink'
+            zink.mkdir()
+            lock = zink / 'build.lock'
+            lock.write_text('fixture-only; no executable graphics libraries\n')
+            (zink / 'artifacts.sha256').write_text(
+                hashlib.sha256(lock.read_bytes()).hexdigest() + '  ' + str(lock) + '\n')
+            library = zink / 'lib/aarch64-linux-gnu'
+            (library / 'dri').mkdir(parents=True)
+            profile = root / 'profile'
+            profile.write_text(
+                (ROOT / 'guest/runtime/graphics-profile-env').read_text()
+                .replace('/opt/limen/zink', str(zink)) +
+                # Prefix installation is independent of route selection.
+                '\nlimen_install_dxmt_prefix() { :; }\n'
+                'limen_install_d3d_routes() { :; }\n')
+            watch = root / 'watch'
+            watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
+            cmdline = root / 'cmdline'
+            cmdline.write_text('')
+            helper = root / 'proton-run'
+            helper.write_text(self.launcher_source(root)
+                .replace('/opt/limen/proton', str(proton))
+                .replace('/usr/local/bin/proton-loader-watch', str(watch))
+                .replace('/usr/local/lib/limen/graphics-profile-env', str(profile))
+                .replace('/proc/cmdline', str(cmdline))
+                .replace('/mnt/mac/Shared/LimenSettings/graphics-routes.env',
+                         str(root / 'no-live-settings')))
+            program = root / 'game.exe'
+            program.touch()
+            for api, family in [('d3d11', 'dxvk'), ('d3d12', 'vkd3d-proton')]:
+                for lane in ('kosmickrisp', 'moltenvk'):
+                    with self.subTest(api=api, lane=lane):
+                        env = {
+                            'PATH': fixture_path, 'HOME': temporary,
+                            'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
+                            'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam'),
+                            'LIMEN_GAME_API': api,
+                            'LIMEN_DESKTOP_PROFILE': 'opengl-zink-kosmickrisp',
+                            'LIMEN_API_OPENGL_PROFILE': 'opengl-zink-kosmickrisp',
+                            'LIMEN_API_D3D11_PROFILE': 'dxvk-kosmickrisp',
+                            'LIMEN_API_D3D12_PROFILE': 'vkd3d-proton-kosmickrisp',
+                            'LIMEN_VULKAN_LANE': 'kosmickrisp',
+                            'LIMEN_VULKAN_LANE_QUALIFIED': '1',
+                            'LIMEN_PROCESS_APIS': 'opengl',
+                            'GALLIUM_DRIVER': 'zink',
+                            'MESA_LOADER_DRIVER_OVERRIDE': 'zink',
+                            'LD_LIBRARY_PATH': str(library),
+                        }
+                        env['LIMEN_API_' + api.upper() + '_PROFILE'] = family + '-' + lane
+                        result = subprocess.run(['sh', str(helper), str(program)],
+                            env=env, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        child = json.loads(next(line.removeprefix('CHILD_ENV:')
+                            for line in result.stdout.splitlines()
+                            if line.startswith('CHILD_ENV:')))
+                        self.assertEqual(child['GALLIUM_DRIVER'], 'zink')
+                        self.assertEqual(child['MESA_LOADER_DRIVER_OVERRIDE'], 'zink')
+                        self.assertEqual(child['LD_LIBRARY_PATH'], str(library))
+                        self.assertEqual(child['LIBGL_DRIVERS_PATH'], str(library / 'dri'))
+                        self.assertEqual(child['VK_DRIVER_FILES'],
+                                         '/usr/share/vulkan/icd.d/virtio_icd.json')
+                        self.assertEqual(child['VN_LIMEN_HOST_LANE'], lane)
+                        self.assertEqual(child['LIMEN_PROCESS_APIS'], api)
+                        self.assertEqual(child['LIMEN_' + api.upper() + '_DEVICE'], lane)
 
     def test_game_child_clears_desktop_renderer_without_mutating_parent(self):
         result = subprocess.run(
