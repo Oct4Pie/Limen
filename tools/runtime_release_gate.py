@@ -23,9 +23,11 @@ import tempfile
 from typing import BinaryIO, Iterator
 
 try:
-    from tools import runtime_requirement
+    from tools import runtime_requirement, msc_bundle, msc_sdk
 except ImportError:  # direct execution from tools/
     import runtime_requirement  # type: ignore
+    import msc_bundle  # type: ignore
+    import msc_sdk  # type: ignore
 
 EXPECTED_MEMBERS = (
     "manifest.json",
@@ -444,6 +446,20 @@ def inspect_bundle(app: Path) -> dict:
     allocated_size = 0
     machos: list[str] = []
     symlinks: list[str] = []
+    architecture_exceptions: list[dict] = []
+    converter = app / msc_bundle.APP_LIBRARY
+    converter_record = app / msc_bundle.LAYOUTS["app"][2]
+    converter_worker = app / msc_bundle.LAYOUTS["app"][3]
+    if any(path.exists() or path.is_symlink()
+           for path in (converter, converter_record, converter_worker)):
+        try:
+            # Exact app-relative path, pin, both slices, Apple signature and
+            # licence/notice inventory; a filename alone is never an exception.
+            verified = msc_bundle.verify(app, "app")
+        except (msc_bundle.BundleError, msc_sdk.SDKError, OSError, ValueError,
+                subprocess.TimeoutExpired) as exc:
+            raise GateError(f"ADR 0012 converter qualification failed: {exc}") from exc
+        architecture_exceptions.append(verified["library"])
 
     for root, dirs, files in os.walk(app, followlinks=False):
         root_path = Path(root)
@@ -478,6 +494,8 @@ def inspect_bundle(app: Path) -> dict:
             if arch == "elf":
                 raise GateError(f"ELF payload embedded in host app: {rel}")
             if arch and arch != "arm64":
+                if rel == msc_bundle.APP_LIBRARY and architecture_exceptions:
+                    continue
                 raise GateError(f"bundled Mach-O is not ARM64-only: {rel} ({arch})")
             if arch == "arm64":
                 machos.append(rel)
@@ -511,6 +529,7 @@ def inspect_bundle(app: Path) -> dict:
         "logical_size": logical_size,
         "allocated_size": allocated_size,
         "mach_o_files": sorted(machos),
+        "architecture_exceptions": architecture_exceptions,
         "symlinks": sorted(symlinks),
         "requirement": requirement,
     }

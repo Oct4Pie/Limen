@@ -60,6 +60,12 @@ msc_worker_rejection_patch="$project_dir/patches/kosmickrisp/0121-msc-worker-val
 msc_worker_rejection_patch_sha256=0d72594e58aaa2e1c6a111df6b651b0e9f329586f99ec1a77dd823757f34621d
 msc_worker_profile_patch="$project_dir/patches/kosmickrisp/0122-msc-worker-qos-and-profiling.patch"
 msc_worker_profile_patch_sha256=b3f78d1de434297221e772cea248d50daf927bba7dec45f1d8d89164cf796ec9
+msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
+msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
+msc_bundler="$project_dir/tools/msc_bundle.py"
+msc_bundler_sha256=8367f7108568dc318e3e8855f8a85b6e7d9005266a94bf7149162890ab3b0ccb
+msc_bundle_notice="$project_dir/docs/third-party/metal-shader-converter/NOTICE"
+msc_bundle_notice_sha256=283b4f48878c7c211e7f8bdde22946ef304c8669f5526d4eebe9d209077a0408
 msc_sdk_verifier="$project_dir/tools/msc_sdk.py"
 msc_sdk_verifier_sha256=7de59c08f3ed12f62914a92269ed3b1ed9d6cbe0b969750e1592cdb8e7f977ce
 msc_sdk_manifest="$project_dir/config/metal-shader-converter.json"
@@ -69,6 +75,15 @@ if test -n "$msc_sdk"; then
     case "$output_dir" in "$project_dir"/build/results/msc-backend-*/driver) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/driver' >&2; exit 2;; esac
     test "$(shasum -a 256 "$msc_sdk_verifier" | awk '{print $1}')" = "$msc_sdk_verifier_sha256"
     test "$(shasum -a 256 "$msc_sdk_manifest" | awk '{print $1}')" = "$msc_sdk_manifest_sha256"
+    test "$(shasum -a 256 "$msc_bundler" | awk '{print $1}')" = "$msc_bundler_sha256"
+    test "$(shasum -a 256 "$msc_bundle_notice" | awk '{print $1}')" = "$msc_bundle_notice_sha256"
+    # Staging preserves an existing distribution; choose a fresh output root.
+    for payload in "$output_dir/msc-bundle.json" "$output_dir/lib/libmetalirconverter.dylib" "$output_dir/licenses/metal-shader-converter"; do
+        if test -e "$payload" || test -L "$payload"; then
+            printf '%s\n' "MSC distribution already exists; use a new output directory: $payload" >&2
+            exit 2
+        fi
+    done
     msc_sdk=$(python3 "$msc_sdk_verifier" path --sdk "$msc_sdk")
 fi
 patch41="$project_dir/patches/kosmickrisp/0041-gpl-retained-state-opt-in.patch"
@@ -631,8 +646,11 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_worker_profile_patch" | awk '{print $1}')" = "$msc_worker_profile_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_worker_profile_patch"
     git -C "$build_source_dir" apply "$msc_worker_profile_patch"
+    test "$(shasum -a 256 "$msc_bundle_patch" | awk '{print $1}')" = "$msc_bundle_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_bundle_patch"
+    git -C "$build_source_dir" apply "$msc_bundle_patch"
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
-    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_bundle_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
@@ -759,6 +777,8 @@ if test -n "$msc_sdk"; then
     test "$(lipo -archs "$output_dir/bin/limen-msc-compile-worker")" = arm64
     codesign --force --sign - "$output_dir/bin/limen-msc-compile-worker"
     codesign --verify --strict "$output_dir/bin/limen-msc-compile-worker"
+    # The converter is copied after relocation and our own signing passes.
+    python3 "$msc_bundler" stage-driver --sdk "$msc_sdk" --root "$output_dir"
 fi
 
 {
@@ -880,7 +900,12 @@ fi
         printf 'msc_sdk_manifest_sha256=%s\n' "$msc_sdk_manifest_sha256"
         printf 'msc_sdk_verifier_sha256=%s\n' "$msc_sdk_verifier_sha256"
         printf 'msc_sdk_header_sha256=%s\n' "$(shasum -a 256 "$msc_sdk/include/metal_irconverter/metal_irconverter.h" | awk '{print $1}')"
-        printf 'msc_dylib_policy=caller-supplied-absolute-path-not-bundled\n'
+        printf 'msc_bundle_patch_sha256=%s\n' "$msc_bundle_patch_sha256"
+        printf 'msc_bundler_sha256=%s\n' "$msc_bundler_sha256"
+        printf 'msc_bundle_notice_sha256=%s\n' "$msc_bundle_notice_sha256"
+        printf 'msc_bundle_record_sha256=%s\n' "$(shasum -a 256 "$output_dir/msc-bundle.json" | awk '{print $1}')"
+        printf 'msc_dylib_policy=adjacent-unmodified-adr0012-explicit-absolute-override\n'
+        printf 'msc_converter_architecture_policy=adr0012-unmodified-universal-arm64-execution\n'
         printf 'msc_status=experimental-graphics-host-qualification-in-progress\n'
     fi
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
@@ -901,6 +926,13 @@ fi
     lib/libvulkan_kosmickrisp.dylib \
     lib/libSPIRV-Tools.dylib > artifacts.sha256)
 if test -n "$msc_sdk"; then
-    (cd "$output_dir" && shasum -a 256 bin/limen-msc-compile-worker >> artifacts.sha256)
+    (cd "$output_dir" && shasum -a 256 \
+        bin/limen-msc-compile-worker \
+        lib/libmetalirconverter.dylib \
+        licenses/metal-shader-converter/LICENSE-EA1844.txt \
+        licenses/metal-shader-converter/SDK-LICENSE.txt \
+        licenses/metal-shader-converter/Acknowledgements.rtf \
+        licenses/metal-shader-converter/NOTICE \
+        msc-bundle.json >> artifacts.sha256)
 fi
 printf '%s\n' 'KosmicKrisp ARM64 host driver built, relocated, and staged'

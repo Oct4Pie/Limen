@@ -1,12 +1,14 @@
 use std::{
     collections::BTreeSet,
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 const LIPO: &str = "/usr/bin/lipo";
 const OTOOL: &str = "/usr/bin/otool";
@@ -26,6 +28,7 @@ pub(crate) struct HostArtifact {
     pub(crate) kind: String,
     pub(crate) architectures: Vec<String>,
     pub(crate) dependencies: Vec<String>,
+    pub(crate) architecture_exception: Option<String>,
 }
 
 pub(crate) fn audit(roots: &[PathBuf]) -> Result<HostArtifactReport> {
@@ -47,7 +50,16 @@ pub(crate) fn audit(roots: &[PathBuf]) -> Result<HostArtifactReport> {
         let Some(architectures) = architectures(&path)? else {
             continue;
         };
-        if !architectures.iter().all(|arch| is_native_arm64(arch)) {
+        let architecture_exception = match msc_architecture_exception(&path, &architectures) {
+            Ok(exception) => exception,
+            Err(error) => {
+                problems.push(format!("{}: {error:#}", path.display()));
+                None
+            }
+        };
+        if architecture_exception.is_none()
+            && !architectures.iter().all(|arch| is_native_arm64(arch))
+        {
             problems.push(format!(
                 "{} contains unsupported architecture(s): {}",
                 path.display(),
@@ -59,6 +71,7 @@ pub(crate) fn audit(roots: &[PathBuf]) -> Result<HostArtifactReport> {
             dependencies: dependencies(&path)?,
             path,
             architectures,
+            architecture_exception,
         });
     }
 
@@ -71,6 +84,69 @@ pub(crate) fn audit(roots: &[PathBuf]) -> Result<HostArtifactReport> {
         artifacts,
         problems,
     })
+}
+
+fn msc_architecture_exception(path: &Path, architectures: &[String]) -> Result<Option<String>> {
+    if path.file_name().and_then(|name| name.to_str()) != Some("libmetalirconverter.dylib") {
+        return Ok(None);
+    }
+    // The host staging and signed app layouts are the only accepted locations.
+    let parent = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str());
+    if !matches!(parent, Some("lib" | "Frameworks")) {
+        bail!("ADR 0012 converter is outside the driver lib/ or app Frameworks/ directory");
+    }
+    let found = architectures
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    if found != BTreeSet::from(["arm64", "x86_64"]) || architectures.len() != 2 {
+        bail!("ADR 0012 converter must preserve both original architecture slices");
+    }
+    let pin: serde_json::Value =
+        serde_json::from_str(include_str!("../../../config/metal-shader-converter.json"))?;
+    let expected = pin["files"]["lib/libmetalirconverter.dylib"]["sha256"]
+        .as_str()
+        .context("converter pin has no SHA-256")?;
+    let expected_size = pin["files"]["lib/libmetalirconverter.dylib"]["size"]
+        .as_u64()
+        .context("converter pin has no size")?;
+    if fs::metadata(path)?.len() != expected_size || sha256_file(path)? != expected {
+        bail!("ADR 0012 converter does not match the exact approved SHA-256");
+    }
+    successful_output(
+        Command::new("/usr/bin/codesign")
+            .args([
+                "--verify",
+                "--strict",
+                "--all-architectures",
+                "-R",
+                "=anchor apple",
+            ])
+            .arg(path),
+    )?;
+    if sha256_file(path)? != expected {
+        bail!("ADR 0012 converter changed during signature validation");
+    }
+    Ok(Some(format!(
+        "ADR 0012: unmodified Apple-signed converter, ARM64 execution; SHA-256 {expected}"
+    )))
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let mut input = fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 16 * 1024];
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn collect_files(path: &Path, files: &mut BTreeSet<PathBuf>) -> Result<()> {
@@ -204,6 +280,38 @@ mod tests {
         assert!(is_native_arm64("arm64e"));
         assert!(!is_native_arm64("x86_64"));
         assert!(!is_native_arm64("i386"));
+    }
+
+    #[test]
+    fn converter_exception_requires_exact_location_slices_and_bytes() {
+        let directory = tempdir().unwrap();
+        let name = "libmetalirconverter.dylib";
+        let path = directory.path().join(name);
+        let universal = vec!["arm64".to_owned(), "x86_64".to_owned()];
+        fs::write(&path, b"not the pinned converter").unwrap();
+        assert!(msc_architecture_exception(&path, &universal).is_err());
+        let lib = directory.path().join("lib");
+        fs::create_dir(&lib).unwrap();
+        let path = lib.join(name);
+        fs::write(&path, b"not the pinned converter").unwrap();
+        assert!(msc_architecture_exception(&path, &universal).is_err());
+        assert!(msc_architecture_exception(&path, &["arm64".to_owned()]).is_err());
+        assert!(
+            msc_architecture_exception(&lib.join("other.dylib"), &universal)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn hashes_file_contents() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("data");
+        fs::write(&path, b"abc").unwrap();
+        assert_eq!(
+            sha256_file(&path).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]

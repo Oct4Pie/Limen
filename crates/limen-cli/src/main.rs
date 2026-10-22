@@ -159,11 +159,14 @@ fn host(command: HostCommand) -> Result<()> {
                     println!("artifact: {}", artifact.path.display());
                     println!("  kind: {}", artifact.kind);
                     println!("  architectures: {}", artifact.architectures.join(", "));
+                    if let Some(exception) = &artifact.architecture_exception {
+                        println!("  architecture exception: {exception}");
+                    }
                     for dependency in &artifact.dependencies {
                         println!("  dependency: {dependency}");
                     }
                 }
-                println!("native ARM64 host bundle: {}", report.native);
+                println!("host architecture policy passed: {}", report.native);
                 for problem in &report.problems {
                     println!("problem: {problem}");
                 }

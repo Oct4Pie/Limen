@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -461,6 +462,31 @@ class BundleTests(unittest.TestCase):
         path.write_bytes(b"\xca\xfe\xba\xbe" + b"\0" * 20)
         with self.assertRaises(gate.GateError):
             gate.inspect_bundle(self.app)
+
+    def test_converter_filename_alone_is_not_an_exception(self):
+        path = self.app / gate.msc_bundle.APP_LIBRARY
+        path.parent.mkdir()
+        path.write_bytes(b"\xca\xfe\xba\xbe" + b"\0" * 20)
+        with self.assertRaisesRegex(gate.GateError, "ADR 0012"):
+            gate.inspect_bundle(self.app)
+
+    def test_converter_record_without_library_fails(self):
+        record = self.app / gate.msc_bundle.LAYOUTS["app"][2]
+        record.write_text("{}")
+        with self.assertRaisesRegex(gate.GateError, "ADR 0012"):
+            gate.inspect_bundle(self.app)
+
+    def test_exception_applies_only_to_one_exact_app_path(self):
+        path = self.app / gate.msc_bundle.APP_LIBRARY
+        path.parent.mkdir()
+        path.write_bytes(b"\xca\xfe\xba\xbe" + b"\0" * 20)
+        verified = {"library": {"decision": "ADR 0012", "path": str(path)}}
+        with mock.patch.object(gate.msc_bundle, "verify", return_value=verified):
+            result = gate.inspect_bundle(self.app)
+            self.assertEqual(result["architecture_exceptions"], [verified["library"]])
+            (path.parent / "other.dylib").write_bytes(path.read_bytes())
+            with self.assertRaisesRegex(gate.GateError, "not ARM64-only"):
+                gate.inspect_bundle(self.app)
 
     def test_bundle_allows_internal_relative_symlink(self):
         frameworks = self.app / "Contents/Frameworks"

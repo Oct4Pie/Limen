@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the ARM64-only macOS host application from pinned local artifacts.
+# Build the native ARM64 host app; ADR 0012 permits one exact Apple universal dylib.
 # Linux runtime data remains a sealed versioned package. It can be included
 # explicitly for a self-contained local bundle or distributed separately.
 set -eu
@@ -114,6 +114,8 @@ set -- host --virgl "$virgl_dir" --moltenvk "$moltenvk_dir" \
     --kosmickrisp "$kosmickrisp_dir" --output "$graphics_records/host.json"
 if test "$bundle_cgl" = 1; then set -- "$@" --cgl "$cgl_runtime"; fi
 python3 "$project_dir/tools/graphics_provenance.py" "$@"
+# Reject old/partial MSC outputs instead of silently omitting their converter.
+bundle_msc=$(python3 "$project_dir/tools/msc_bundle.py" enabled --driver "$kosmickrisp_dir")
 if test -n "$runtime_requirement"; then
     # A reviewed requirement must identify the same local package whose guest
     # provenance we record, rather than an older download beside a newer cache.
@@ -223,6 +225,9 @@ cp "$app_binary" "$macos/Limen"
 cp "$vmm_binary" "$macos/limen-vmm"
 cp "$zstd_host_binary" "$macos/zstd"
 cp "$virgl_dir/server/virgl_render_server" "$macos/virgl_render_server"
+if test "$bundle_msc" = 1; then
+    cp "$kosmickrisp_dir/bin/limen-msc-compile-worker" "$macos/limen-msc-compile-worker"
+fi
 if test "$bundle_cgl" = 1; then
     mkdir -p "$frameworks/virgl-cgl"
     cp "$cgl_bundle_vmm" "$macos/limen-vmm-cgl"
@@ -354,7 +359,7 @@ changed=1
 while test "$changed" = 1; do
     changed=0
     for inspected in "$macos/Limen" "$macos/limen-vmm" "$macos/virgl_render_server" "$macos/zstd" \
-        "$macos/limen-vmm-cgl" "$macos/virgl_render_server-cgl" \
+        "$macos/limen-vmm-cgl" "$macos/virgl_render_server-cgl" "$macos/limen-msc-compile-worker" \
         "$resources/ext4-tools/bin/e2fsck" "$resources/ext4-tools/bin/e2image" "$resources/ext4-tools/bin/debugfs" "$frameworks"/*.dylib "$frameworks/virgl-cgl"/*.dylib; do
         test -f "$inspected" || continue
         dependencies=$(/usr/bin/otool -L "$inspected" | /usr/bin/sed '1d' | /usr/bin/awk '{print $1}')
@@ -446,6 +451,13 @@ find -L "$contents" -type f -print | while IFS= read -r artifact; do
     done
 done
 
+# ADR 0012 requires byte-for-byte preservation, including Apple's existing
+# signature and load commands. Copy only after all install_name_tool passes.
+# msc_bundle.py accepts only the pinned file and ships its licence/notices.
+if test "$bundle_msc" = 1; then
+    python3 "$project_dir/tools/msc_bundle.py" stage-app \
+        --driver "$kosmickrisp_dir" --app "$bundle" >/dev/null
+fi
 cargo run --locked --release -p limen-cli -- host audit "$contents"
 sign_artifact() {
     artifact=$1
@@ -460,6 +472,11 @@ sign_artifact() {
 }
 find -L "$contents" -type f -print | while IFS= read -r artifact; do
     /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
+    if test "$bundle_msc" = 1 && test "$artifact" = "$frameworks/libmetalirconverter.dylib"; then
+        # Revalidate the exact file before skipping our own signing identity.
+        python3 "$project_dir/tools/msc_bundle.py" verify-library "$artifact" >/dev/null
+        continue
+    fi
     if test "$artifact" = "$macos/limen-vmm" || test "$artifact" = "$macos/limen-vmm-cgl"; then
         sign_artifact "$artifact" --entitlements "$project_dir/config/limen-vmm.entitlements"
     else
@@ -469,8 +486,12 @@ done
 sign_artifact "$vmm_service_bundle"
 sign_artifact "$bundle"
 codesign --verify --strict --verbose=2 "$bundle"
+if test "$bundle_msc" = 1; then
+    # Outer signing must leave Apple's bytes and signature unchanged.
+    python3 "$project_dir/tools/msc_bundle.py" verify --layout app --root "$bundle" >/dev/null
+fi
 python3 "$project_dir/tools/runtime_release_gate.py" bundle "$bundle" >/dev/null
 mv "$bundle" "$destination"
 trap - EXIT HUP INT TERM
 rm -rf "$temporary" "$graphics_records"
-printf '%s\n' "created ARM64-only app bundle: $destination"
+printf '%s\n' "created native ARM64 app bundle (ADR 0012 converter exception if enabled): $destination"
