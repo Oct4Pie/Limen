@@ -1,0 +1,132 @@
+"""Host-safe coverage for the tray-independent normal Steam shutdown action.
+
+All process queries and the native client are private stubs. No real Steam
+process, guest, account, network or system installation is used.
+"""
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+
+RUNTIME = Path(__file__).resolve().parents[2] / "guest/runtime"
+
+
+class SteamQuitTests(unittest.TestCase):
+    def test_menu_quit_only_requests_shutdown_of_running_client(self):
+        for name in ("labwc-menu.xml", "openbox-menu.xml"):
+            menu = ET.parse(RUNTIME / name)
+            items = [node for node in menu.iter()
+                     if node.attrib.get("label") == "Quit Steam"]
+            self.assertEqual(len(items), 1, name)
+            commands = []
+            for node in items[0].iter():
+                if "command" in node.attrib:
+                    commands.append(node.attrib["command"])
+                elif node.tag.rsplit("}", 1)[-1] == "execute":
+                    commands.append(node.text.strip())
+            self.assertEqual(commands, ["/usr/local/bin/limen-steam --quit"])
+
+        with tempfile.TemporaryDirectory(prefix="limen-steam-quit-") as directory:
+            fixture = Path(directory)
+            bin_dir = fixture / "bin"
+            bin_dir.mkdir()
+            home = fixture / "home"
+            home.mkdir()
+            record = fixture / "client-request"
+            notice = fixture / "notice"
+            queries = fixture / "process-query"
+            forbidden = fixture / "unexpected-bootstrap"
+            client_root = home / ".local/share/Steam"
+            native = client_root / "steamrtarm64/steam"
+
+            def script(path, body):
+                path.write_text("#!/bin/sh\nset -eu\n" + body, encoding="utf-8")
+                path.chmod(0o755)
+
+            script(bin_dir / "id", "printf '%s\\n' 73519\n")
+            script(bin_dir / "pgrep",
+                   'printf "%s\\n" "$@" >"$FIXTURE_QUERY"\n'
+                   'exit "$FIXTURE_RUNNING_STATUS"\n')
+            script(bin_dir / "file", "echo 'ELF 64-bit LSB executable, ARM aarch64'\n")
+            script(bin_dir / "flock",
+                   'echo unexpected >"$FIXTURE_FORBIDDEN"\nexit 93\n')
+            script(bin_dir / "limen-quick-settings",
+                   'printf "%s\\n" "$@" >"$FIXTURE_NOTICE"\n')
+
+            launcher = fixture / "limen-steam"
+            source = (RUNTIME / "limen-steam").read_text(encoding="utf-8")
+            source = source.replace(
+                "export PATH=/usr/local/bin:/usr/bin:/bin",
+                f"export PATH={shlex.quote(str(bin_dir))}:/usr/bin:/bin",
+            ).replace("/usr/local/bin/", str(bin_dir) + "/")
+            launcher.write_text(source, encoding="utf-8")
+            env = dict(os.environ)
+            for key in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_DATA_HOME",
+                        "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "LD_LIBRARY_PATH",
+                        "LIMEN_STEAM_LOG_ACTIVE"):
+                env.pop(key, None)
+            env.update(HOME=str(home), FIXTURE_REQUEST=str(record),
+                       FIXTURE_NOTICE=str(notice), FIXTURE_QUERY=str(queries),
+                       FIXTURE_FORBIDDEN=str(forbidden),
+                       FIXTURE_RUNNING_STATUS="1", FIXTURE_CLIENT_STATUS="0")
+
+            def quit_client(*extra):
+                return subprocess.run(
+                    ["/bin/sh", str(launcher), "--quit", *extra],
+                    env=env, cwd=fixture, capture_output=True, text=True,
+                    timeout=5, check=False,
+                )
+
+            with self.subTest("closed client is not installed or started"):
+                result = quit_client()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("LIMEN_STEAM_ALREADY_CLOSED", result.stderr)
+                self.assertFalse(client_root.exists())
+                self.assertFalse((home / ".steam").exists())
+                self.assertFalse(record.exists())
+
+            native.parent.mkdir(parents=True)
+            script(native, 'printf "%s\\n" "$#" "$1" "$PWD" "$LD_LIBRARY_PATH" '
+                   '> "$FIXTURE_REQUEST"\nexit "$FIXTURE_CLIENT_STATUS"\n')
+            preserved = client_root / "user-settings"
+            preserved.write_text("keep current account and game settings\n")
+            env["FIXTURE_RUNNING_STATUS"] = "0"
+            with self.subTest("background client receives only normal shutdown"):
+                result = quit_client()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(record.read_text().splitlines(),
+                                 ["1", "-shutdown", str(client_root),
+                                  str(native.parent)])
+                self.assertEqual(queries.read_text().splitlines(),
+                                 ["-u", "73519", "-x", "steam"])
+                self.assertIn("LIMEN_STEAM_QUIT_REQUESTED", result.stderr)
+                self.assertFalse((client_root / "package").exists())
+                self.assertFalse((home / ".steam").exists())
+                self.assertFalse(forbidden.exists())
+                self.assertEqual(preserved.read_text(),
+                                 "keep current account and game settings\n")
+
+            with self.subTest("failed request is visible and never retried"):
+                env.update(FIXTURE_CLIENT_STATUS="17", DISPLAY=":fixture",
+                           LIMEN_STEAM_LOG_ACTIVE="1")
+                result = quit_client()
+                self.assertEqual(result.returncode, 17, result.stderr)
+                self.assertNotIn("LIMEN_STEAM_QUIT_REQUESTED", result.stderr)
+                self.assertEqual(notice.read_text().splitlines()[:2],
+                                 ["--error", "Steam could not quit"])
+                self.assertIn("steam-quit.log", notice.read_text())
+                self.assertFalse(forbidden.exists())
+
+            with self.subTest("quit does not forward a game request"):
+                record.unlink()
+                result = quit_client("steam://rungameid/230410")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(record.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

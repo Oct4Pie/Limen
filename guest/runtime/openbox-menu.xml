@@ -6,6 +6,11 @@
         <execute>/usr/local/bin/limen-steam</execute>
       </action>
     </item>
+    <item label="Quit Steam">
+      <action name="Execute">
+        <execute>/usr/local/bin/limen-steam --quit</execute>
+      </action>
+    </item>
     <item label="Browser">
       <action name="Execute">
         <execute>/usr/local/bin/limen-browser</execute>
