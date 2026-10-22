@@ -60,6 +60,8 @@ msc_worker_rejection_patch="$project_dir/patches/kosmickrisp/0121-msc-worker-val
 msc_worker_rejection_patch_sha256=0d72594e58aaa2e1c6a111df6b651b0e9f329586f99ec1a77dd823757f34621d
 msc_worker_profile_patch="$project_dir/patches/kosmickrisp/0122-msc-worker-qos-and-profiling.patch"
 msc_worker_profile_patch_sha256=b3f78d1de434297221e772cea248d50daf927bba7dec45f1d8d89164cf796ec9
+msc_vertex_recording_patch="$project_dir/patches/kosmickrisp/0123-msc-retain-vertex-layout-metadata.patch"
+msc_vertex_recording_patch_sha256=75149aa23962e101ad394aea46211ae55cd8753c3608eb59bc77756ee43f5b2e
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -655,11 +657,14 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_worker_profile_patch" | awk '{print $1}')" = "$msc_worker_profile_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_worker_profile_patch"
     git -C "$build_source_dir" apply "$msc_worker_profile_patch"
+    test "$(shasum -a 256 "$msc_vertex_recording_patch" | awk '{print $1}')" = "$msc_vertex_recording_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_vertex_recording_patch"
+    git -C "$build_source_dir" apply "$msc_vertex_recording_patch"
     test "$(shasum -a 256 "$msc_bundle_patch" | awk '{print $1}')" = "$msc_bundle_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_bundle_patch"
     git -C "$build_source_dir" apply "$msc_bundle_patch"
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
-    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_bundle_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_bundle_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
@@ -905,6 +910,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'msc_worker_fault_containment_patch_sha256=%s\n' "$msc_worker_fault_patch_sha256"
         printf 'msc_worker_rejection_validation_patch_sha256=%s\n' "$msc_worker_rejection_patch_sha256"
         printf 'msc_worker_qos_profile_patch_sha256=%s\n' "$msc_worker_profile_patch_sha256"
+        printf 'msc_vertex_recording_patch_sha256=%s\n' "$msc_vertex_recording_patch_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"
