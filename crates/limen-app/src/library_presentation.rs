@@ -80,6 +80,20 @@ fn graphics_stack_line(stack: &LibraryGraphicsStack) -> String {
 }
 
 fn title_line(title: &LibraryTitle) -> String {
+    let graphics = match &title.graphics {
+        Ok(graphics) => graphics,
+        Err(error) => {
+            return format!(
+                "{} · {} · {}. Choose Use App Default to reset this title.",
+                title.display_name,
+                byte_count_label(title.installed_bytes),
+                error
+                    .lines()
+                    .next()
+                    .unwrap_or("Invalid title graphics settings"),
+            );
+        }
+    };
     let source = if title.uses_title_override {
         "title choice"
     } else {
@@ -89,7 +103,7 @@ fn title_line(title: &LibraryTitle) -> String {
         "{} · {} · {} · {}",
         title.display_name,
         byte_count_label(title.installed_bytes),
-        title.graphics.stack,
+        graphics.stack,
         source,
     )
 }
@@ -147,11 +161,11 @@ mod tests {
                 title_id: "steam-480".to_owned(),
                 display_name: "Spacewar".to_owned(),
                 installed_bytes: 100,
-                graphics: ResolvedGraphicsPreferences {
+                graphics: Ok(ResolvedGraphicsPreferences {
                     stack: "neptune-dxmt".to_owned(),
                     objective: SelectionObjective::Compatibility,
                     option_values: BTreeMap::default(),
-                },
+                }),
                 uses_title_override: true,
             }],
         });

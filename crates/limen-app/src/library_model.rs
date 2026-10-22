@@ -71,13 +71,14 @@ pub struct LibraryGraphicsStack {
     pub reasons: Vec<String>,
 }
 
-/// One guest-installed title and the exact stack it would receive at launch.
+/// One guest-installed title and its exact launch choice or actionable error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryTitle {
     pub title_id: String,
     pub display_name: String,
     pub installed_bytes: u64,
-    pub graphics: ResolvedGraphicsPreferences,
+    /// A failed record has no graphics route; other titles remain resolvable.
+    pub graphics: std::result::Result<ResolvedGraphicsPreferences, String>,
     pub uses_title_override: bool,
 }
 
@@ -113,12 +114,12 @@ impl LibraryModel {
 
     /// Merge one guest report with the persisted global and title preferences.
     ///
-    /// A failed title record is surfaced to the caller rather than replaced
-    /// with a default stack: the Library must never conceal a bad saved choice.
+    /// A failed title record stays visible with its own error and no route.
+    /// Other titles remain usable; no default conceals a bad saved choice.
     ///
     /// # Errors
     ///
-    /// Returns an error for unreadable preferences or an unresolved stack.
+    /// Returns an error for unreadable or unresolved global preferences.
     pub fn snapshot(&self, guest: Option<&SteamLibraryReport>) -> Result<LibrarySnapshot> {
         self.snapshot_with_capabilities(guest, None)
     }
@@ -129,8 +130,8 @@ impl LibraryModel {
     ///
     /// # Errors
     ///
-    /// Returns an error for unreadable preferences or an unresolved saved
-    /// title override.
+    /// Returns an error for unreadable or unresolved global preferences.
+    /// Title-local failures are retained in their individual Library entries.
     pub fn snapshot_with_capabilities(
         &self,
         guest: Option<&SteamLibraryReport>,
@@ -140,11 +141,13 @@ impl LibraryModel {
             return Ok(LibrarySnapshot::NotReported);
         };
         let app = self.store.load_app()?;
+        // A title override must not hide an invalid global configuration.
+        resolve_graphics_preferences(&self.catalogue, &app, None)?;
         let titles = guest
             .titles
             .iter()
             .map(|title| self.resolve_title(&app, &title.title_id, title))
-            .collect::<Result<Vec<_>>>()?;
+            .collect();
         Ok(LibrarySnapshot::Reported(LibraryReport {
             client: guest.client.clone(),
             installed_bytes: guest.installed_bytes,
@@ -435,16 +438,29 @@ impl LibraryModel {
         app: &AppPreferences,
         title_id: &str,
         title: &limen_core::SteamInstalledTitle,
-    ) -> Result<LibraryTitle> {
-        let preferences: Option<TitlePreferences> = self.store.load_title(title_id)?;
-        let graphics = resolve_graphics_preferences(&self.catalogue, app, preferences.as_ref())?;
-        Ok(LibraryTitle {
+    ) -> LibraryTitle {
+        let resolved = (|| -> Result<_> {
+            let preferences = self.store.load_title(title_id)?;
+            if let Some(preferences) = &preferences
+                && preferences.title_id != title_id
+            {
+                bail!("title preference identity does not match {title_id:?}");
+            }
+            let graphics =
+                resolve_graphics_preferences(&self.catalogue, app, preferences.as_ref())?;
+            Ok((graphics, preferences.is_some()))
+        })();
+        let (graphics, uses_title_override) = match resolved {
+            Ok((graphics, uses_title_override)) => (Ok(graphics), uses_title_override),
+            Err(error) => (Err(format!("{error:#}")), true),
+        };
+        LibraryTitle {
             title_id: title.title_id.clone(),
             display_name: title.display_name.clone(),
             installed_bytes: title.installed_bytes,
             graphics,
-            uses_title_override: preferences.is_some(),
-        })
+            uses_title_override,
+        }
     }
 }
 
@@ -528,8 +544,93 @@ mod tests {
             panic!("expected guest report");
         };
         assert_eq!(snapshot.titles.len(), 1);
-        assert_eq!(snapshot.titles[0].graphics.stack, "dxmt");
+        assert_eq!(snapshot.titles[0].graphics.as_ref().unwrap().stack, "dxmt");
         assert!(snapshot.titles[0].uses_title_override);
+    }
+
+    #[test]
+    fn corrupt_title_isolated_from_valid_title_save_and_reset() {
+        let temporary = tempdir().unwrap();
+        let root = temporary.path().to_path_buf();
+        let store = PreferencesStore::new(root.clone()).unwrap();
+        let app = AppPreferences::default();
+        store.save_app(&app).unwrap();
+        let mut guest = report();
+        guest.titles[0].display_name = "Broken title".into();
+        guest.titles.push(SteamInstalledTitle {
+            title_id: "steam-7".into(),
+            display_name: "Working title".into(),
+            installed_bytes: 200,
+        });
+        guest.installed_bytes = 300;
+        store
+            .save_title(&TitlePreferences {
+                schema_version: 1,
+                title_id: "steam-7".into(),
+                graphics: TitleGraphicsOverrides {
+                    stack: Some("dxmt".into()),
+                    ..TitleGraphicsOverrides::default()
+                },
+            })
+            .unwrap();
+        let corrupt_path = store.title_preferences_path("steam-480").unwrap();
+        std::fs::create_dir_all(corrupt_path.parent().unwrap()).unwrap();
+        let corrupt = "schema_version = [";
+        std::fs::write(&corrupt_path, corrupt).unwrap();
+        let model = model(root);
+        let snapshot = model
+            .snapshot(Some(&guest))
+            .expect("one bad title must not break Library");
+        let text = crate::library_presentation::LibraryPresentation::from_snapshot(&snapshot);
+        assert_eq!(text.titles.len(), 2);
+        assert!(text.titles[0].contains("Use App Default"));
+        assert!(!text.titles[0].contains("app default"));
+        assert!(text.titles[1].contains("dxmt"));
+        assert!(
+            model
+                .launch_configuration(
+                    Some(&guest),
+                    Some(&capabilities_with_dxmt_abi()),
+                    "steam-480"
+                )
+                .is_err()
+        );
+
+        model
+            .set_title_compatibility_option("steam-7", "d3d12-shader-model-66", 1)
+            .unwrap();
+        let valid = store.load_title("steam-7").unwrap().unwrap();
+        assert_eq!(valid.graphics.stack.as_deref(), Some("dxmt"));
+        assert_eq!(
+            valid.graphics.option_values["d3d12-shader-model-66"],
+            GraphicsOptionValue::Boolean(false)
+        );
+        assert_eq!(std::fs::read_to_string(&corrupt_path).unwrap(), corrupt);
+        // Reset uses the selected ID, never parses the broken preference file.
+        model.revert_title_graphics_stack("steam-480").unwrap();
+        assert!(!corrupt_path.exists());
+        assert_eq!(store.load_title("steam-7").unwrap(), Some(valid.clone()));
+        assert_eq!(store.load_app().unwrap(), app);
+        let reset = model.snapshot(Some(&guest)).unwrap();
+        let text = crate::library_presentation::LibraryPresentation::from_snapshot(&reset);
+        assert!(!text.titles[0].contains("Use App Default"));
+        assert!(text.titles[1].contains("dxmt"));
+
+        // Even when both titles override the stack, invalid global settings
+        // remain a Library error rather than becoming per-title rejections.
+        store
+            .save_title(&TitlePreferences {
+                title_id: "steam-480".into(),
+                ..valid
+            })
+            .unwrap();
+        let mut invalid_app = app;
+        invalid_app.graphics.api_stacks.insert(
+            limen_core::GraphicsApiFamily::D3d11,
+            "missing-global-stack".into(),
+        );
+        store.save_app(&invalid_app).unwrap();
+        assert!(model.snapshot(Some(&guest)).is_err());
     }
 
     #[test]
@@ -548,7 +649,7 @@ mod tests {
         else {
             panic!("expected guest report");
         };
-        assert_eq!(snapshot.titles[0].graphics.stack, "dxmt");
+        assert_eq!(snapshot.titles[0].graphics.as_ref().unwrap().stack, "dxmt");
         assert!(snapshot.titles[0].uses_title_override);
         assert!(
             snapshot

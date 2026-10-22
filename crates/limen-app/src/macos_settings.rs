@@ -1426,11 +1426,15 @@ define_class!(
         #[unsafe(method(revertLibraryGraphicsStack:))]
         fn revert_library_graphics_stack(&self, _sender: &AnyObject) {
             let result = (|| -> Result<String> {
-                let snapshot = self.library_snapshot()?;
-                let LibrarySnapshot::Reported(report) = &snapshot else {
-                    anyhow::bail!("the guest has not reported a Steam library yet");
-                };
-                let title_id = self.selected_library_title_id(report)?;
+                // Reset must not load the very record it is meant to repair.
+                let views = self.ivars().library_views.get().context("library window is not open")?;
+                anyhow::ensure!(views.title_picker.indexOfSelectedItem() >= 0, "select an installed title first");
+                let title_id = views.selected_title_id.borrow().clone().context("select an installed title first")?;
+                {
+                    let controller = self.ivars().controller.borrow();
+                    let report = controller.steam_library().context("the guest has not reported a Steam library yet")?;
+                    anyhow::ensure!(report.titles.iter().any(|title| title.title_id == title_id), "selected title disappeared from the guest report");
+                }
                 self.library_model()?.revert_title_graphics_stack(&title_id)?;
                 let delivery = self.publish_title_routes()?;
                 Ok(format!("Returned {title_id} to the app graphics default. {}", if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this reset." } else { "Later launches through Limen Proton use the global routes." }))
@@ -4496,6 +4500,13 @@ impl AppDelegate {
         let Some(views) = self.ivars().library_views.get() else {
             return;
         };
+        // A record error belongs to its selected title, not the next selection.
+        if views.selection_message.toolTip().is_some() {
+            views.selection_message.setToolTip(None);
+            views
+                .selection_message
+                .setStringValue(&NSString::from_str(""));
+        }
         let LibrarySnapshot::Reported(report) = snapshot else {
             views.title_picker.removeAllItems();
             views.title_picker.setEnabled(false);
@@ -4513,9 +4524,14 @@ impl AppDelegate {
             .clone_from(&selected_title_id);
         views.title_picker.removeAllItems();
         for title in &report.titles {
+            let label = if title.graphics.is_err() {
+                format!("{} — settings need reset", title.display_name)
+            } else {
+                title.display_name.clone()
+            };
             views
                 .title_picker
-                .addItemWithTitle(&NSString::from_str(&title.display_name));
+                .addItemWithTitle(&NSString::from_str(&label));
         }
         let selected_title_index = selected_title_id
             .as_ref()
@@ -4526,6 +4542,21 @@ impl AppDelegate {
         views.title_picker.setEnabled(!report.titles.is_empty());
 
         views.stack_picker.removeAllItems();
+        let selected_title = selected_title_index.and_then(|index| report.titles.get(index));
+        if let Some(Err(error)) = selected_title.map(|title| &title.graphics) {
+            views
+                .stack_picker
+                .addItemWithTitle(&NSString::from_str("Saved settings are invalid"));
+            views.stack_picker.setEnabled(false);
+            for option in &views.compatibility_options {
+                option.picker.setEnabled(false);
+            }
+            self.set_library_message("This title's saved graphics settings are invalid. Use App Default resets only this title.");
+            views
+                .selection_message
+                .setToolTip(Some(&NSString::from_str(error)));
+            return;
+        }
         let selectable_stacks = report
             .graphics_stacks
             .iter()
@@ -4536,14 +4567,10 @@ impl AppDelegate {
                 .stack_picker
                 .addItemWithTitle(&NSString::from_str(&stack.label));
         }
-        if let Some(selected_title_id) = selected_title_id.as_deref()
-            && let Some(title) = report
-                .titles
-                .iter()
-                .find(|title| title.title_id == selected_title_id)
+        if let Some(Ok(graphics)) = selected_title.map(|title| &title.graphics)
             && let Some(index) = selectable_stacks
                 .iter()
-                .position(|stack| stack.id == title.graphics.stack)
+                .position(|stack| stack.id == graphics.stack)
         {
             Self::select_picker(&views.stack_picker, index);
         }
@@ -4571,13 +4598,14 @@ impl AppDelegate {
                 for option in &views.compatibility_options {
                     option.picker.setEnabled(false);
                 }
-                self.set_library_message(&format!("Could not read title compatibility: {error:#}"));
+                self.set_library_message(&format!("Could not read title compatibility: {error:#}. Use App Default to reset this title."));
             }
         }
     }
 
     fn set_library_message(&self, message: &str) {
         if let Some(views) = self.ivars().library_views.get() {
+            views.selection_message.setToolTip(None);
             views
                 .selection_message
                 .setStringValue(&NSString::from_str(message));
