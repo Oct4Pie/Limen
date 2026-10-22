@@ -116,53 +116,41 @@ export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
 # A route this launch set itself (one that differs from the boot value) wins.
 live_routes=/mnt/mac/Shared/LimenSettings/graphics-routes.env
 boot_cmdline=$(cat /proc/cmdline 2>/dev/null || true)
+settings_reported_gpu= settings_shader_model= settings_feature_level=
+# These are outputs from this launch's validated title snapshot, never inputs
+# inherited from a different launcher or game process.
+unset LIMEN_TITLE_REPORTED_GPU LIMEN_TITLE_D3D12_SHADER_MODEL LIMEN_TITLE_D3D12_FEATURE_LEVEL
 # Steam's policy sanitizes renderer variables. Restore the trusted boot lane
 # here too, so direct desktop launches survive an equally sparse environment.
 for word in $boot_cmdline; do
     case "$word" in
         limen.vulkan_lane=*) export LIMEN_VULKAN_LANE="${LIMEN_VULKAN_LANE:-${word#*=}}" ;;
         limen.vulkan_lane_qualified=*) export LIMEN_VULKAN_LANE_QUALIFIED="${LIMEN_VULKAN_LANE_QUALIFIED:-${word#*=}}" ;;
-        # Settings compatibility options. A value the player set in launch
-        # options wins, so these only fill in what is unset.
+        # Validate session defaults now; apply them after the title snapshot
+        # so an explicit title choice can override or disable a session spoof.
         limen.reported_gpu=*)
             ids=${word#*=}
             case "$ids" in
                 [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
                 *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=reported-gpu-$ids:actual=none:reason=invalid-settings-gpu-identity" ;;
             esac
-            if test -z "${DXVK_CONFIG:-}"; then
-                export DXVK_CONFIG="dxgi.customVendorId = ${ids%:*}; dxgi.customDeviceId = ${ids#*:}"
-                notice_reported_gpu=$ids
-            fi ;;
+            settings_reported_gpu=$ids ;;
         limen.d3d12_shader_model=*)
             model=${word#*=}
             case "$model" in
                 6_6) ;;
                 *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=shader-model-$model:actual=none:reason=invalid-settings-shader-model" ;;
             esac
-            if test -z "${VKD3D_SHADER_MODEL:-}"; then
-                export VKD3D_SHADER_MODEL="$model"
-                notice_shader_model=$model
-            fi ;;
+            settings_shader_model=$model ;;
         limen.d3d12_feature_level=*)
             level=${word#*=}
             case "$level" in
                 12_0|12_1) ;;
                 *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=feature-level-$level:actual=none:reason=invalid-settings-feature-level" ;;
             esac
-            if test -z "${VKD3D_FEATURE_LEVEL:-}"; then
-                export VKD3D_FEATURE_LEVEL="$level"
-                notice_feature_level=$level
-            fi ;;
+            settings_feature_level=$level ;;
     esac
 done
-# A compatibility option must never be invisible in a bug report or an A/B.
-test -z "${notice_reported_gpu:-}" || \
-    route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=reported-gpu:value=$notice_reported_gpu"
-test -z "${notice_shader_model:-}" || \
-    route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=d3d12-shader-model:value=$notice_shader_model"
-test -z "${notice_feature_level:-}" || \
-    route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=d3d12-claimed-feature-level:value=$notice_feature_level"
 if test -r "$live_routes"; then
     while IFS='=' read -r key value; do
         case "$key" in
@@ -205,6 +193,44 @@ if test -n "$steam_verb"; then
         /mnt/mac/Shared/LimenSettings/graphics-title-routes.json "$steam_title_id") || exit 2
     eval "$title_routes"
 fi
+# Player launch options (including an explicit empty value) win. A present but
+# empty title value means actual/off; an absent title value inherits Settings.
+ids=${LIMEN_TITLE_REPORTED_GPU-$settings_reported_gpu}
+model=${LIMEN_TITLE_D3D12_SHADER_MODEL-$settings_shader_model}
+level=${LIMEN_TITLE_D3D12_FEATURE_LEVEL-$settings_feature_level}
+notice_reported_gpu= notice_shader_model= notice_feature_level=
+if test "${DXVK_CONFIG+x}" != x; then
+    if test -n "$ids"; then
+        export DXVK_CONFIG="dxgi.customVendorId = ${ids%:*}; dxgi.customDeviceId = ${ids#*:}"
+        notice_reported_gpu=$ids
+    elif test "${LIMEN_TITLE_REPORTED_GPU+x}" = x; then
+        notice_reported_gpu=actual
+    fi
+fi
+if test "${VKD3D_SHADER_MODEL+x}" != x; then
+    if test -n "$model"; then
+        export VKD3D_SHADER_MODEL="$model"
+        notice_shader_model=$model
+    elif test "${LIMEN_TITLE_D3D12_SHADER_MODEL+x}" = x; then
+        notice_shader_model=off
+    fi
+fi
+if test "${VKD3D_FEATURE_LEVEL+x}" != x; then
+    if test -n "$level"; then
+        export VKD3D_FEATURE_LEVEL="$level"
+        notice_feature_level=$level
+    elif test "${LIMEN_TITLE_D3D12_FEATURE_LEVEL+x}" = x; then
+        notice_feature_level=actual
+    fi
+fi
+unset LIMEN_TITLE_REPORTED_GPU LIMEN_TITLE_D3D12_SHADER_MODEL LIMEN_TITLE_D3D12_FEATURE_LEVEL
+# A compatibility option must never be invisible in a bug report or an A/B.
+test -z "$notice_reported_gpu" || \
+    route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=reported-gpu:value=$notice_reported_gpu"
+test -z "$notice_shader_model" || \
+    route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=d3d12-shader-model:value=$notice_shader_model"
+test -z "$notice_feature_level" || \
+    route_notice "LIMEN_GRAPHICS_COMPATIBILITY:option=d3d12-claimed-feature-level:value=$notice_feature_level"
 cache_helper="$launcher_dir/limen-shader-cache"
 if test "$shader_replay" = 1; then
     replay_apis=$(python3 -I "$cache_helper" replay-apis "$steam_title_id") || exit 2

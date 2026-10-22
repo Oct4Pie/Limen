@@ -1,7 +1,8 @@
 //! Atomic Steam route snapshots in the existing read-only Settings share.
 use anyhow::{Context, Result, bail};
 use limen_core::{
-    AppPreferences, GraphicsCatalogue, PreferencesStore, resolve_graphics_preferences,
+    AppPreferences, GraphicsCatalogue, GraphicsOptionValue, PreferencesStore,
+    resolve_graphics_preferences,
 };
 use serde::Serialize;
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
@@ -18,8 +19,14 @@ struct Snapshot {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum TitleRoute {
-    Profiles { profiles: BTreeMap<String, String> },
-    Rejected { error: String },
+    Profiles {
+        profiles: BTreeMap<String, String>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        compatibility_options: BTreeMap<String, GraphicsOptionValue>,
+    },
+    Rejected {
+        error: String,
+    },
 }
 
 fn profiles(
@@ -65,26 +72,37 @@ fn title_route(
         title.title_id == title_id,
         "title preference identity doesn't match its directory"
     );
-    if !title.graphics.option_values.is_empty() {
-        bail!(
-            "Steam launches don't support per-title host rendering options. Set those options globally."
-        );
+    for option in title.graphics.option_values.keys() {
+        if !matches!(
+            option.as_str(),
+            "reported-gpu" | "d3d12-shader-model-66" | "d3d12-claimed-feature-level"
+        ) {
+            bail!(
+                "Steam launches don't support per-title host rendering option {option:?}. Set it globally."
+            );
+        }
     }
-    let Some(_) = title.graphics.stack else {
+    if title.graphics.stack.is_none() && title.graphics.option_values.is_empty() {
         return Ok(None);
-    };
+    }
+    // The shared resolver validates the stored types and catalogue values.
     let resolved = resolve_graphics_preferences(catalogue, app, Some(&title))?;
-    let stack = catalogue
-        .stacks
-        .iter()
-        .find(|stack| stack.id == resolved.stack)
-        .context("unknown title stack")?;
-    anyhow::ensure!(stack.launchable, "title graphics stack isn't implemented");
-    crate::vm_service::validate_desktop_stack(app, stack, catalogue)?;
     let mut effective = app.clone();
-    effective.graphics.launch_override = Some(resolved.stack);
+    if title.graphics.stack.is_some() {
+        let stack = catalogue
+            .stacks
+            .iter()
+            .find(|stack| stack.id == resolved.stack)
+            .context("unknown title stack")?;
+        anyhow::ensure!(stack.launchable, "title graphics stack isn't implemented");
+        crate::vm_service::validate_desktop_stack(app, stack, catalogue)?;
+        effective.graphics.launch_override = Some(resolved.stack);
+    }
+    // An option-only record keeps every global per-API route. Only explicit
+    // title values travel; absent values continue to inherit session settings.
     Ok(Some(TitleRoute::Profiles {
         profiles: profiles(catalogue, &effective, lane),
+        compatibility_options: title.graphics.option_values,
     }))
 }
 
@@ -153,6 +171,14 @@ pub fn publish(data_root: &Path, disk: &Path) -> Result<crate::vm_service::LiveR
                     error: "title preference directory isn't a regular directory".into(),
                 }
             };
+            if matches!(
+                &route,
+                TitleRoute::Profiles { compatibility_options, .. } if !compatibility_options.is_empty()
+            ) {
+                // Older guest readers must reject rather than silently ignore
+                // a saved per-title compatibility choice.
+                snapshot.schema_version = 2;
+            }
             snapshot.titles.insert(app_id.into(), route);
         }
     }
@@ -256,6 +282,88 @@ mod tests {
             publish(root.path(), &disk).unwrap(),
             LiveRoutes::NeedsRestart
         );
+    }
+
+    #[test]
+    fn steam_title_compatibility_options_do_not_require_a_stack_or_change_session_defaults() {
+        use limen_core::{GraphicsApiFamily, GraphicsOptionValue};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = PreferencesStore::new(root.path().to_owned()).unwrap();
+        let mut app = AppPreferences::default();
+        app.graphics.desktop = DesktopProfile::ZinkVenusKosmickrisp;
+        app.graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxvk-moltenvk".into());
+        app.graphics.option_values.insert(
+            "reported-gpu".into(),
+            GraphicsOptionValue::Choice("amd-rx-6800".into()),
+        );
+        store.save_app(&app).unwrap();
+        let disk = root.path().join("machine.ext4");
+        let share = guest_settings_dir(&disk);
+        fs::create_dir_all(&share).unwrap();
+        let global = format!("# desktop={:?}\n# lane=kosmickrisp\n", app.graphics.desktop);
+        fs::write(share.join(GRAPHICS_ROUTES_FILE), &global).unwrap();
+        let mut title = TitlePreferences {
+            schema_version: 1,
+            title_id: "steam-7".into(),
+            graphics: TitleGraphicsOverrides {
+                stack: None,
+                option_values: BTreeMap::from([
+                    (
+                        "reported-gpu".into(),
+                        GraphicsOptionValue::Choice("actual".into()),
+                    ),
+                    (
+                        "d3d12-shader-model-66".into(),
+                        GraphicsOptionValue::Boolean(false),
+                    ),
+                    (
+                        "d3d12-claimed-feature-level".into(),
+                        GraphicsOptionValue::Choice("12_1".into()),
+                    ),
+                ]),
+            },
+        };
+        store.save_title(&title).unwrap();
+        publish_selected(root.path(), &disk, "steam-7").unwrap();
+        let snapshot: serde_json::Value =
+            serde_json::from_slice(&fs::read(share.join(TITLE_ROUTES_FILE)).unwrap()).unwrap();
+        assert_eq!(snapshot["schema_version"], 2);
+        let selected = &snapshot["titles"]["7"];
+        assert_eq!(selected["profiles"], snapshot["profiles"]);
+        assert_eq!(selected["compatibility_options"]["reported-gpu"], "actual");
+        assert_eq!(
+            selected["compatibility_options"]["d3d12-shader-model-66"],
+            false
+        );
+        assert_eq!(
+            selected["compatibility_options"]["d3d12-claimed-feature-level"],
+            "12_1"
+        );
+        assert_eq!(store.load_app().unwrap(), app);
+        assert_eq!(
+            fs::read_to_string(share.join(GRAPHICS_ROUTES_FILE)).unwrap(),
+            global
+        );
+
+        // Per-title process options cannot smuggle a session renderer setting
+        // through this launch-only delivery path.
+        title.title_id = "steam-8".into();
+        title
+            .graphics
+            .option_values
+            .insert("drawable-count".into(), GraphicsOptionValue::Integer(3));
+        store.save_title(&title).unwrap();
+        assert!(publish_selected(root.path(), &disk, "steam-8").is_err());
+        store.remove_title("steam-7").unwrap();
+        publish(root.path(), &disk).unwrap();
+        let snapshot: serde_json::Value =
+            serde_json::from_slice(&fs::read(share.join(TITLE_ROUTES_FILE)).unwrap()).unwrap();
+        assert_eq!(snapshot["schema_version"], 1);
+        assert!(snapshot["titles"]["7"].is_null());
+        assert!(snapshot["titles"]["8"]["error"].is_string());
     }
 
     #[test]

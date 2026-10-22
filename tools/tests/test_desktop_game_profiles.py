@@ -227,6 +227,94 @@ class DesktopGameProfileTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn('no-policy-for-api', result.stderr)
 
+    def test_title_compatibility_options_are_isolated_and_launch_options_win(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture_path = self.fixture_path(root)
+            proton = root / 'proton'
+            proton.mkdir()
+            capture = ('import os,json\nprint("CHILD_ENV:" + json.dumps({key: os.environ.get(key) '
+                       'for key in ("DXVK_CONFIG", "VKD3D_SHADER_MODEL", "VKD3D_FEATURE_LEVEL")}))\n')
+            (proton / 'proton').write_text(
+                'import sys\nif sys.argv[1] == "runinprefix":\n' + textwrap.indent(capture, ' '))
+            profile = root / 'profile'
+            profile.write_text('limen_install_dxmt_prefix() { :; }\nlimen_install_d3d_routes() { :; }\n')
+            watch = root / 'watch'
+            watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
+            cmdline = root / 'cmdline'
+            routes = root / 'titles.json'
+            helper = root / 'proton-run'
+            helper.write_text(self.launcher_source(root)
+                .replace('/opt/limen/proton', str(proton))
+                .replace('/usr/local/bin/proton-loader-watch', str(watch))
+                .replace('/usr/local/lib/limen/graphics-profile-env', str(profile))
+                .replace('/proc/cmdline', str(cmdline))
+                .replace('/mnt/mac/Shared/LimenSettings/graphics-routes.env', str(root / 'no-live'))
+                .replace('/mnt/mac/Shared/LimenSettings/graphics-title-routes.json', str(routes)))
+            helpers = root / 'helpers'
+            (helpers / 'limen-title-routes').write_text(
+                (ROOT / 'guest/runtime/limen-title-routes').read_text())
+            # Only Wine itself is replaced. The real launcher and title reader
+            # decide the exact environment passed into this fake Steam child.
+            (helpers / 'limen-proton-steam').write_text(capture)
+            profiles = dict.fromkeys(('LIMEN_API_' + api + '_PROFILE' for api in
+                ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')), '')
+            profiles['LIMEN_API_D3D11_PROFILE'] = 'dxvk-kosmickrisp'
+            on = {'reported-gpu': 'nvidia-rtx-3070', 'd3d12-shader-model-66': True,
+                  'd3d12-claimed-feature-level': '12_1'}
+            off = {'reported-gpu': 'actual', 'd3d12-shader-model-66': False,
+                   'd3d12-claimed-feature-level': 'actual'}
+            boot = ('limen.reported_gpu=1002:73bf limen.d3d12_shader_model=6_6 '
+                    'limen.d3d12_feature_level=12_0')
+            keys = ('DXVK_CONFIG', 'VKD3D_SHADER_MODEL', 'VKD3D_FEATURE_LEVEL')
+            nvidia = 'dxgi.customVendorId = 10de; dxgi.customDeviceId = 2484'
+            amd = 'dxgi.customVendorId = 1002; dxgi.customDeviceId = 73bf'
+            explicit = dict(zip(keys, ('player configuration', '6_5', '11_0')))
+            cases = [
+                ('title-only', '', '7', on, {}, (nvidia, '6_6', '12_1')),
+                ('another-title', '', '8', on, {}, (None, None, None)),
+                ('title-over-session', boot, '7', on, {}, (nvidia, '6_6', '12_1')),
+                ('disable-session', boot, '7', off, {}, (None, None, None)),
+                ('partial-title', boot, '7', {'reported-gpu': 'actual'}, {}, (None, '6_6', '12_0')),
+                ('player-over-title', boot, '7', on, explicit, tuple(explicit.values())),
+                ('player-over-off', boot, '7', off, explicit, tuple(explicit.values())),
+                ('explicit-empty', boot, '7', on, dict.fromkeys(keys, ''), ('', '', '')),
+                ('direct-session', boot, None, on, {}, (amd, '6_6', '12_0')),
+            ]
+            program = root / 'game.exe'
+            program.touch()
+            for label, boot_words, app_id, options, overrides, expected in cases:
+                with self.subTest(case=label):
+                    cmdline.write_text(boot_words + '\n')
+                    routes.write_text(json.dumps(dict(schema_version=2, profiles=profiles,
+                        titles={'7': dict(profiles=profiles, compatibility_options=options)})))
+                    env = {
+                        'PATH': fixture_path, 'HOME': temporary, 'LIMEN_GAME_API': 'd3d11',
+                        'LIMEN_API_D3D11_PROFILE': 'dxvk-kosmickrisp',
+                        'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
+                        'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam'),
+                        # Stale internal metadata must not become another
+                        # process's title selection.
+                        'LIMEN_TITLE_REPORTED_GPU': '8086:56a0',
+                        'LIMEN_TITLE_D3D12_SHADER_MODEL': '6_6',
+                        'LIMEN_TITLE_D3D12_FEATURE_LEVEL': '12_1',
+                        **overrides,
+                    }
+                    command = ['sh', str(helper)]
+                    if app_id is not None:
+                        env['STEAM_COMPAT_APP_ID'] = app_id
+                        command += ['--steam', 'run']
+                    result = subprocess.run(command + [str(program)], env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    child = json.loads(next(line.removeprefix('CHILD_ENV:')
+                        for line in result.stdout.splitlines() if line.startswith('CHILD_ENV:')))
+                    self.assertEqual(tuple(child[key] for key in keys), expected)
+                    if label == 'disable-session':
+                        self.assertIn('option=reported-gpu:value=actual', result.stderr)
+                        self.assertIn('option=d3d12-shader-model:value=off', result.stderr)
+                        self.assertIn('option=d3d12-claimed-feature-level:value=actual', result.stderr)
+
     def test_app_zink_desktop_rejects_a_game_only_guest_component(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

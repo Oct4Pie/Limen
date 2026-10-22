@@ -11,6 +11,32 @@ KEYS = {'LIMEN_API_' + api + '_PROFILE' for api in
         ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')}
 
 
+def compatibility_exports(options):
+    if not isinstance(options, dict):
+        raise ValueError('host title compatibility options are not an object')
+    exports = {}
+    for key, value in options.items():
+        if key == 'reported-gpu':
+            identities = {
+                'actual': '', 'amd-rx-6800': '1002:73bf',
+                'nvidia-rtx-3070': '10de:2484', 'intel-arc-a770': '8086:56a0',
+            }
+            if not isinstance(value, str) or value not in identities:
+                raise ValueError('host title has an invalid reported GPU')
+            exports['LIMEN_TITLE_REPORTED_GPU'] = identities[value]
+        elif key == 'd3d12-shader-model-66':
+            if type(value) is not bool:
+                raise ValueError('host title has an invalid shader-model choice')
+            exports['LIMEN_TITLE_D3D12_SHADER_MODEL'] = '6_6' if value else ''
+        elif key == 'd3d12-claimed-feature-level':
+            if not isinstance(value, str) or value not in ('actual', '12_0', '12_1'):
+                raise ValueError('host title has an invalid claimed feature level')
+            exports['LIMEN_TITLE_D3D12_FEATURE_LEVEL'] = '' if value == 'actual' else value
+        else:
+            raise ValueError('host title has an unsupported compatibility option')
+    return exports
+
+
 def selection(path, app_id):
     if not app_id.isascii() or not app_id.isdecimal() or str(int(app_id)) != app_id or not 0 < int(app_id) <= 0xffffffff:
         app_id = 'unknown'  # Steam shortcuts have no canonical store AppID.
@@ -23,7 +49,8 @@ def selection(path, app_id):
     if len(raw) > 4 * 1024 * 1024:
         raise ValueError('host title route snapshot exceeds 4 MiB')
     snapshot = json.loads(raw)
-    if not isinstance(snapshot, dict) or snapshot.get('schema_version') != 1 or not isinstance(snapshot.get('titles'), dict):
+    if (not isinstance(snapshot, dict) or type(snapshot.get('schema_version')) is not int
+            or snapshot['schema_version'] not in (1, 2) or not isinstance(snapshot.get('titles'), dict)):
         raise ValueError('unsupported host title route snapshot')
     title = snapshot['titles'].get(app_id)
     if title is not None and (not isinstance(title, dict) or 'error' in title):
@@ -34,8 +61,12 @@ def selection(path, app_id):
     for value in profiles.values():
         if not isinstance(value, str) or not re.fullmatch('[a-z0-9-]*', value):
             raise ValueError('host title route has an invalid graphics profile')
+    options = {} if title is None else title.get('compatibility_options', {})
+    if options and snapshot['schema_version'] != 2:
+        raise ValueError('title compatibility options require snapshot schema 2')
+    exports = compatibility_exports(options)
     print(f'LIMEN_TITLE_ROUTE:app_id={app_id}:source={"title" if title is not None else "global"}', file=sys.stderr)
-    return profiles
+    return profiles | exports
 
 
 if __name__ == '__main__':
