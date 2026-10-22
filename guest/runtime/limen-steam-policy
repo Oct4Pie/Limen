@@ -131,7 +131,7 @@ def enforce_text(text, appids, excluded=()):
     return text[:parent[2]] + replacement + text[parent[3]:]
 
 
-def installed_ids(root, tools=False):
+def installed_ids_by_kind(root):
     libraries = {root / 'steamapps'}
     folders = root / 'steamapps/libraryfolders.vdf'
     if folders.is_file():
@@ -142,13 +142,15 @@ def installed_ids(root, tools=False):
                 path = find(library, 'path') if isinstance(library, list) else None
                 if path and isinstance(path[1], str):
                     libraries.add(Path(path[1]) / 'steamapps')
-    ids = set()
+    games, native_tools = set(), set()
     for library in libraries:
         for manifest in library.glob('appmanifest_*.acf'):
             match = re.fullmatch(r'appmanifest_([1-9][0-9]*)\.acf', manifest.name)
-            if match:
-                appid = match[1]
-                native_tool = appid in NATIVE_TOOLS
+            if not match:
+                continue
+            appid = match[1]
+            native_tool = appid in NATIVE_TOOLS
+            try:
                 data = parse(manifest.read_text()) if manifest.stat().st_size else []
                 state = find(data, 'AppState')
                 directory = find(state[1], 'installdir') if state and isinstance(state[1], list) else None
@@ -159,9 +161,21 @@ def installed_ids(root, tools=False):
                     install = library / 'common' / name
                     native_tool |= any((install / filename).is_file() for filename in
                                        ('toolmanifest.vdf', 'compatibilitytool.vdf'))
-                if native_tool == tools:
-                    ids.add(appid)
-    return ids
+            except (ValueError, OSError) as error:
+                # A broken title is not a broken global policy. Never echo VDF
+                # contents or decoder errors, which can include arbitrary bytes.
+                reason = 'unreadable-manifest' if isinstance(error, OSError) else 'invalid-manifest'
+                print(f'LIMEN_STEAM_POLICY_SKIPPED_TITLE:appid={appid}:manifest={str(manifest)!r}:'
+                      f'reason={reason}:action=repair or restore this title manifest, then restart Steam',
+                      file=sys.stderr, flush=True)
+                continue
+            (native_tools if native_tool else games).add(appid)
+    return games, native_tools
+
+
+def installed_ids(root, tools=False):
+    games, native_tools = installed_ids_by_kind(root)
+    return native_tools if tools else games
 
 
 def enforce(root):
@@ -174,8 +188,9 @@ def enforce(root):
     if before and not stat.S_ISREG(before.st_mode):
         raise ValueError("Steam config is not a regular file")
     original = config.read_bytes() if before else b''
-    updated = enforce_text(original.decode('utf-8'), installed_ids(root),
-                           NATIVE_TOOLS | installed_ids(root, tools=True)).encode('utf-8')
+    games, native_tools = installed_ids_by_kind(root)
+    updated = enforce_text(original.decode('utf-8'), games,
+                           NATIVE_TOOLS | native_tools).encode('utf-8')
     if updated != original:
         if before:
             backup = config.with_name('config.vdf.limen-' + hashlib.sha256(original).hexdigest() + '.bak')
@@ -208,7 +223,7 @@ def enforce(root):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-    print(f'LIMEN_STEAM_POLICY:tool={TOOL}:installed={len(installed_ids(root))}', file=sys.stderr, flush=True)
+    print(f'LIMEN_STEAM_POLICY:tool={TOOL}:installed={len(games)}', file=sys.stderr, flush=True)
 
 
 def sanitize(environment):

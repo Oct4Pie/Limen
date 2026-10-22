@@ -1,5 +1,6 @@
 from importlib.machinery import SourceFileLoader
 import importlib.util
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -66,6 +67,65 @@ class SteamPolicyTests(unittest.TestCase):
                 run.return_value.returncode = 1
                 with self.assertRaises(ValueError):
                     policy.enforce(root)
+
+    def test_malformed_title_is_skipped_without_losing_valid_title_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'steamapps').mkdir()
+            broken = root / 'steamapps/appmanifest_111.acf'
+            broken_bytes = b'"AppState" { "name" "manifest-content-must-not-be-logged"'
+            broken.write_bytes(broken_bytes)
+            (root / 'steamapps/appmanifest_222.acf').write_text(
+                '"AppState" { "appid" "222" "installdir" "Valid title" }')
+            config = root / 'config/config.vdf'
+            config.parent.mkdir()
+            config.write_text('"InstallConfigStore" { "Software" { "Valve" { "Steam" {'
+                              '"AccountSecret" "account-content-must-not-be-logged"'
+                              '"CompatToolMapping" {'
+                              '"111" { "name" "existing-tool" "config" "unchanged" }'
+                              '"222" { "name" "' + policy.DIAGNOSTICS_TOOL + '" '
+                              '"config" "saved-config" "priority" "250" "extra" "saved-setting" }'
+                              '} "LaunchOptions" "saved-launch-options" } } } }')
+            original = config.read_text()
+            with patch.object(policy.subprocess, 'run') as run, patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                run.return_value.returncode = 1
+                policy.enforce(root)
+            warning = stderr.getvalue()
+            self.assertEqual(warning.count('LIMEN_STEAM_POLICY_SKIPPED_TITLE:'), 1)
+            self.assertIn('appid=111:', warning)
+            self.assertIn(str(broken), warning)
+            self.assertIn('repair or restore this title manifest, then restart Steam', warning)
+            self.assertIn(':installed=1', warning)
+            self.assertNotIn('manifest-content-must-not-be-logged', warning)
+            self.assertNotIn('account-content-must-not-be-logged', warning)
+            self.assertEqual(broken.read_bytes(), broken_bytes)
+            updated = config.read_text()
+            self.assertIn('"LaunchOptions" "saved-launch-options"', updated)
+            before, after = policy.parse(original), policy.parse(updated)
+            for key in policy.PATH:
+                before, after = policy.find(before, key)[1], policy.find(after, key)[1]
+            fields = lambda tree, appid: [(key, value) for key, value, *_ in policy.find(tree, appid)[1]]
+            self.assertEqual(fields(after, '222'), fields(before, '222'))
+            self.assertEqual(fields(after, '111'), fields(before, '111'))
+            self.assertEqual(policy.find(policy.find(after, '0')[1], 'name')[1], policy.TOOL)
+
+    def test_malformed_global_config_still_prevents_policy_update(self):
+        for invalid in ('config/config.vdf', 'steamapps/libraryfolders.vdf'):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'steamapps').mkdir()
+                (root / 'steamapps/appmanifest_222.acf').write_text('"AppState" { "appid" "222" }')
+                config = root / 'config/config.vdf'
+                config.parent.mkdir()
+                config.write_text('// preserve global config\n')
+                (root / invalid).write_text('"unclosed-global-object" {')
+                original = config.read_bytes()
+                with patch.object(policy.subprocess, 'run') as run:
+                    run.return_value.returncode = 1
+                    with self.assertRaises(ValueError):
+                        policy.enforce(root)
+                self.assertEqual(config.read_bytes(), original)
+                self.assertEqual(list(config.parent.glob('*.bak')), [])
 
     def test_environment_wrappers_cannot_select_a_translator(self):
         environment = dict(PROTON_USE_WINED3D='1', PROTON_DXVK_D3D8='0', WINEDLLOVERRIDES='d3d11=b',
