@@ -135,6 +135,7 @@ const EFBIG: i32 = 27;
 const EROFS: i32 = 30;
 const ENOSYS: i32 = 38;
 const EPROTO: i32 = 71;
+const EOVERFLOW: i32 = 75;
 
 type Reply = std::result::Result<Vec<u8>, i32>;
 
@@ -846,17 +847,18 @@ impl FuseServer {
         if read_only {
             mode &= !0o222;
         }
-        let seconds = |value: i64| u64::try_from(value).unwrap_or(0);
-        let nanos = |value: i64| u32::try_from(value).unwrap_or(0);
+        let (atime, atime_nanos) = fuse_timestamp_fields(metadata.atime(), metadata.atime_nsec());
+        let (mtime, mtime_nanos) = fuse_timestamp_fields(metadata.mtime(), metadata.mtime_nsec());
+        let (ctime, ctime_nanos) = fuse_timestamp_fields(metadata.ctime(), metadata.ctime_nsec());
         out.extend_from_slice(&metadata.ino().to_le_bytes());
         out.extend_from_slice(&metadata.size().to_le_bytes());
         out.extend_from_slice(&metadata.blocks().to_le_bytes());
-        out.extend_from_slice(&seconds(metadata.atime()).to_le_bytes());
-        out.extend_from_slice(&seconds(metadata.mtime()).to_le_bytes());
-        out.extend_from_slice(&seconds(metadata.ctime()).to_le_bytes());
-        out.extend_from_slice(&nanos(metadata.atime_nsec()).to_le_bytes());
-        out.extend_from_slice(&nanos(metadata.mtime_nsec()).to_le_bytes());
-        out.extend_from_slice(&nanos(metadata.ctime_nsec()).to_le_bytes());
+        out.extend_from_slice(&atime.to_le_bytes());
+        out.extend_from_slice(&mtime.to_le_bytes());
+        out.extend_from_slice(&ctime.to_le_bytes());
+        out.extend_from_slice(&atime_nanos.to_le_bytes());
+        out.extend_from_slice(&mtime_nanos.to_le_bytes());
+        out.extend_from_slice(&ctime_nanos.to_le_bytes());
         out.extend_from_slice(&mode.to_le_bytes());
         out.extend_from_slice(
             &u32::try_from(metadata.nlink())
@@ -966,6 +968,28 @@ impl FuseServer {
         let host = self.host_path(&relative)?;
         let is_link =
             fs::symlink_metadata(&host).is_ok_and(|metadata| metadata.file_type().is_symlink());
+        // Validate requested timestamps before chmod/truncate can change the file.
+        // Fields omitted by the valid mask are ignored, including their nanoseconds.
+        let times = if valid & (FATTR_ATIME | FATTR_MTIME) != 0 && !is_link {
+            let mut times = fs::FileTimes::new();
+            if valid & FATTR_ATIME != 0 {
+                times = times.set_accessed(fuse_timestamp(
+                    atime,
+                    atime_nanos,
+                    valid & FATTR_ATIME_NOW != 0,
+                )?);
+            }
+            if valid & FATTR_MTIME != 0 {
+                times = times.set_modified(fuse_timestamp(
+                    mtime,
+                    mtime_nanos,
+                    valid & FATTR_MTIME_NOW != 0,
+                )?);
+            }
+            Some(times)
+        } else {
+            None
+        };
         if valid & FATTR_MODE != 0 && !is_link {
             fs::set_permissions(&host, fs::Permissions::from_mode(mode & 0o7777))
                 .map_err(|error| errno(&error))?;
@@ -983,21 +1007,7 @@ impl FuseServer {
             };
             result.map_err(|error| errno(&error))?;
         }
-        let time = |seconds: u64, nanos: u32, now: bool| {
-            if now {
-                SystemTime::now()
-            } else {
-                UNIX_EPOCH + Duration::new(seconds, nanos)
-            }
-        };
-        if valid & (FATTR_ATIME | FATTR_MTIME) != 0 && !is_link {
-            let mut times = fs::FileTimes::new();
-            if valid & FATTR_ATIME != 0 {
-                times = times.set_accessed(time(atime, atime_nanos, valid & FATTR_ATIME_NOW != 0));
-            }
-            if valid & FATTR_MTIME != 0 {
-                times = times.set_modified(time(mtime, mtime_nanos, valid & FATTR_MTIME_NOW != 0));
-            }
+        if let Some(times) = times {
             Self::open_options()
                 .read(true)
                 .open(&host)
@@ -1387,6 +1397,43 @@ impl FuseServer {
     }
 }
 
+/// FUSE carries signed Unix seconds in a u64 wire field. Nanoseconds are a
+/// positive fraction of that second, even before the epoch.
+fn fuse_timestamp(seconds: u64, nanos: u32, now: bool) -> std::result::Result<SystemTime, i32> {
+    if now {
+        return Ok(SystemTime::now());
+    }
+    if nanos >= 1_000_000_000 {
+        return Err(EINVAL);
+    }
+    let seconds = i64::from_ne_bytes(seconds.to_ne_bytes());
+    let time = if seconds < 0 {
+        let magnitude = seconds.unsigned_abs();
+        let before_epoch = if nanos == 0 {
+            Duration::from_secs(magnitude)
+        } else {
+            Duration::new(magnitude - 1, 1_000_000_000 - nanos)
+        };
+        UNIX_EPOCH.checked_sub(before_epoch)
+    } else {
+        UNIX_EPOCH.checked_add(Duration::new(seconds.unsigned_abs(), nanos))
+    };
+    time.ok_or(EOVERFLOW)
+}
+
+/// Darwin can report pre-epoch fractions with negative tv_nsec. Normalize to
+/// FUSE's floor seconds and positive nanoseconds without clamping negative dates.
+fn fuse_timestamp_fields(seconds: i64, nanos: i64) -> (u64, u32) {
+    let seconds = i128::from(seconds) + i128::from(nanos.div_euclid(1_000_000_000));
+    let Ok(seconds) = i64::try_from(seconds) else {
+        return (0, 0);
+    };
+    (
+        u64::from_ne_bytes(seconds.to_ne_bytes()),
+        u32::try_from(nanos.rem_euclid(1_000_000_000)).unwrap_or(0),
+    )
+}
+
 fn check_share_file_size(name: &OsStr, size: u64) -> std::result::Result<(), i32> {
     if name
         .to_str()
@@ -1540,6 +1587,176 @@ mod tests {
             0,
         );
         (directory, server, share, root)
+    }
+
+    #[test]
+    fn setattr_timestamps_preserve_signed_values_flags_and_reject_invalid_fields() {
+        let (_directory, mut server, share, root) = server(false);
+        let (node, _) = create(&mut server, share, "timestamps");
+        let host = root.join("timestamps");
+        fs::write(&host, b"unchanged").unwrap();
+        let body = |valid: u32, seconds: i64, nanos: u32| {
+            let mut body = vec![0; 88];
+            body[0..4].copy_from_slice(&valid.to_le_bytes());
+            body[32..40].copy_from_slice(&seconds.to_le_bytes());
+            body[40..48].copy_from_slice(&seconds.to_le_bytes());
+            body[56..60].copy_from_slice(&nanos.to_le_bytes());
+            body[60..64].copy_from_slice(&nanos.to_le_bytes());
+            body[68..72].copy_from_slice(&0o777_u32.to_le_bytes());
+            body
+        };
+        for (seconds, nanos, expected) in [
+            (0, 0, UNIX_EPOCH),
+            (
+                1_000_000_000,
+                999_999_999,
+                UNIX_EPOCH + Duration::new(1_000_000_000, 999_999_999),
+            ),
+            (-1, 0, UNIX_EPOCH - Duration::from_secs(1)),
+            (-1, 250_000_000, UNIX_EPOCH - Duration::from_millis(750)),
+            (
+                -31_536_000,
+                125_000_000,
+                UNIX_EPOCH - Duration::new(31_535_999, 875_000_000),
+            ),
+        ] {
+            let out = call(
+                &mut server,
+                SETATTR,
+                node,
+                &body(FATTR_ATIME | FATTR_MTIME, seconds, nanos),
+            )
+            .unwrap();
+            let metadata = fs::metadata(&host).unwrap();
+            assert_eq!(metadata.accessed().unwrap(), expected);
+            assert_eq!(metadata.modified().unwrap(), expected);
+            for offset in [40, 48] {
+                assert_eq!(
+                    u64_at(&out, offset),
+                    u64::from_ne_bytes(seconds.to_ne_bytes())
+                );
+            }
+            for offset in [64, 68] {
+                assert_eq!(
+                    u32::from_le_bytes(out[offset..offset + 4].try_into().unwrap()),
+                    nanos
+                );
+            }
+        }
+
+        let unchanged = fs::metadata(&host).unwrap();
+        for flag in [FATTR_ATIME, FATTR_MTIME] {
+            for (seconds, nanos) in [
+                (-1, 1_000_000_000),
+                (i64::MAX, 1_000_000_000),
+                (i64::MIN, u32::MAX),
+                (-1, u32::MAX),
+            ] {
+                assert_eq!(
+                    call(
+                        &mut server,
+                        SETATTR,
+                        node,
+                        &body(flag | FATTR_SIZE | FATTR_MODE, seconds, nanos)
+                    ),
+                    Err(EINVAL),
+                );
+                let metadata = fs::metadata(&host).unwrap();
+                assert_eq!(metadata.len(), unchanged.len());
+                assert_eq!(metadata.mode(), unchanged.mode());
+                assert_eq!(metadata.accessed().unwrap(), unchanged.accessed().unwrap());
+                assert_eq!(metadata.modified().unwrap(), unchanged.modified().unwrap());
+            }
+        }
+        // An omitted field is not validated or written, and NOW ignores its payload.
+        call(&mut server, SETATTR, node, &body(0, i64::MIN, u32::MAX)).unwrap();
+        assert_eq!(
+            fs::metadata(&host).unwrap().modified().unwrap(),
+            unchanged.modified().unwrap()
+        );
+        for (flag, now) in [
+            (FATTR_ATIME, FATTR_ATIME_NOW),
+            (FATTR_MTIME, FATTR_MTIME_NOW),
+        ] {
+            let previous = fs::metadata(&host).unwrap();
+            let before = SystemTime::now();
+            call(
+                &mut server,
+                SETATTR,
+                node,
+                &body(flag | now, i64::MIN, u32::MAX),
+            )
+            .unwrap();
+            let after = SystemTime::now();
+            let metadata = fs::metadata(&host).unwrap();
+            let (changed, omitted) = if flag == FATTR_ATIME {
+                (metadata.accessed().unwrap(), metadata.modified().unwrap())
+            } else {
+                (metadata.modified().unwrap(), metadata.accessed().unwrap())
+            };
+            assert!(changed >= before && changed <= after);
+            assert_eq!(
+                omitted,
+                if flag == FATTR_ATIME {
+                    previous.modified().unwrap()
+                } else {
+                    previous.accessed().unwrap()
+                }
+            );
+        }
+
+        // Signed endpoints must not overflow while converting. A filesystem may
+        // clamp or reject dates beyond its own range; forward its real errno.
+        let control = File::create(root.join("timestamp-control")).unwrap();
+        for (seconds, nanos, expected) in [
+            (
+                i64::MIN,
+                0,
+                UNIX_EPOCH.checked_sub(Duration::from_secs(1_u64 << 63)),
+            ),
+            (
+                i64::MIN,
+                999_999_999,
+                UNIX_EPOCH.checked_sub(Duration::new((1_u64 << 63) - 1, 1)),
+            ),
+            (
+                i64::MAX,
+                0,
+                UNIX_EPOCH.checked_add(Duration::from_secs((1_u64 << 63) - 1)),
+            ),
+            (
+                i64::MAX,
+                999_999_999,
+                UNIX_EPOCH.checked_add(Duration::new((1_u64 << 63) - 1, 999_999_999)),
+            ),
+        ] {
+            let wire_seconds = u64::from_ne_bytes(seconds.to_ne_bytes());
+            assert_eq!(
+                fuse_timestamp(wire_seconds, nanos, false),
+                expected.ok_or(EOVERFLOW)
+            );
+            let expected_result = expected.ok_or(EOVERFLOW).and_then(|time| {
+                control
+                    .set_times(fs::FileTimes::new().set_modified(time))
+                    .map_err(|error| errno(&error))
+            });
+            assert_eq!(
+                call(
+                    &mut server,
+                    SETATTR,
+                    node,
+                    &body(FATTR_MTIME, seconds, nanos)
+                )
+                .map(|_| ()),
+                expected_result,
+            );
+            if expected_result.is_ok() {
+                assert_eq!(
+                    fs::metadata(&host).unwrap().modified().unwrap(),
+                    control.metadata().unwrap().modified().unwrap(),
+                );
+            }
+        }
     }
 
     #[test]
