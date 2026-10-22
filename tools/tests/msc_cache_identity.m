@@ -170,6 +170,79 @@ read_kind(KKMSCCache *cache, const uint8_t key_bytes[32], uint32_t kind)
    }
 }
 
+static void
+feature_profile_controls(KKMSCCache *original, struct vk_shader_compile_info *info,
+                         nir_shader *negative_nir, bool verify)
+{
+   /* Identical shader/layout/robustness input under all four enabled-feature
+    * profiles. Every record kind must stay in its own persistent namespace. */
+   KKMSCCache *profiles[4] = {0};
+   uint8_t keys[4][3][32];
+   const uint32_t kinds[] = {KK_MSC_CACHE_AIR, KK_MSC_CACHE_DXIL, KK_MSC_CACHE_NEGATIVE};
+   const char *kind_names[] = {"air", "dxil", "negative"};
+   nir_shader *base_nir = info->nir;
+   char name[112];
+   for (unsigned profile = 0; profile < 4; profile++) {
+      device.vk.enabled_features.customBorderColors = (profile & 1) != 0;
+      device.vk.enabled_features.samplerFilterMinmax = (profile & 2) != 0;
+      profiles[profile] = [[KKMSCCache alloc] initWithDevice:&device];
+      CHECK(profiles[profile] && profiles[profile]->disk);
+      key(profiles[profile], info, NULL, keys[profile][0]);
+      msc_cache_kind_key(keys[profile][0], KK_MSC_CACHE_DXIL, keys[profile][1]);
+      info->nir = negative_nir;
+      key(profiles[profile], info, NULL, keys[profile][2]);
+      info->nir = base_nir;
+      if (profile == 0) {
+         msc_test_relation("feature_profile_zero_preserves_namespace",
+                           original->identity, profiles[0]->identity, 32, true);
+      }
+      for (unsigned previous = 0; previous < profile; previous++) {
+         snprintf(name, sizeof(name), "feature_profile_%u_vs_%u_namespace", previous, profile);
+         msc_test_relation(name, profiles[previous]->identity, profiles[profile]->identity, 32, false);
+         for (unsigned kind = 0; kind < 3; kind++) {
+            snprintf(name, sizeof(name), "feature_profile_%u_vs_%u_%s", previous, profile, kind_names[kind]);
+            msc_test_relation(name, keys[previous][kind], keys[profile][kind], 32, false);
+            CHECK([profiles[profile] read:keys[previous][kind]] == nil);
+            CHECK([profiles[previous] read:keys[profile][kind]] == nil);
+         }
+      }
+      for (unsigned kind = 0; kind < 3; kind++) {
+         if (profile && !verify) {
+            CHECK([profiles[profile] read:keys[profile][kind]] == nil);
+            store(profiles[profile], keys[profile][kind], kinds[kind]);
+         }
+         read_kind(profiles[profile], keys[profile][kind], kinds[kind]);
+      }
+      disk_cache_wait_for_idle(profiles[profile]->disk);
+   }
+   /* Recreate each profile after other profiles have been used. The identity
+    * and keys must be restored, and new NSCache objects must read disk records. */
+   for (unsigned profile = 0; profile < 4; profile++) {
+      device.vk.enabled_features.customBorderColors = (profile & 1) != 0;
+      device.vk.enabled_features.samplerFilterMinmax = (profile & 2) != 0;
+      KKMSCCache *restored = [[KKMSCCache alloc] initWithDevice:&device];
+      CHECK(restored && restored->disk);
+      snprintf(name, sizeof(name), "feature_profile_%u_restored_namespace", profile);
+      msc_test_relation(name, profiles[profile]->identity, restored->identity, 32, true);
+      uint8_t restored_keys[3][32];
+      key(restored, info, NULL, restored_keys[0]);
+      msc_cache_kind_key(restored_keys[0], KK_MSC_CACHE_DXIL, restored_keys[1]);
+      info->nir = negative_nir;
+      key(restored, info, NULL, restored_keys[2]);
+      info->nir = base_nir;
+      for (unsigned kind = 0; kind < 3; kind++) {
+         snprintf(name, sizeof(name), "feature_profile_%u_restored_%s", profile, kind_names[kind]);
+         msc_test_relation(name, keys[profile][kind], restored_keys[kind], 32, true);
+         CHECK([restored->records objectForKey:[NSData dataWithBytes:restored_keys[kind] length:32]] == nil);
+         read_kind(restored, restored_keys[kind], kinds[kind]);
+      }
+      [restored release];
+      [profiles[profile] release];
+   }
+   device.vk.enabled_features.customBorderColors = false;
+   device.vk.enabled_features.samplerFilterMinmax = false;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -312,6 +385,8 @@ main(int argc, char **argv)
       NAMESPACE_CASE("namespace_architecture", test_architecture = @"applegpu_g19p",
                      test_architecture = @"applegpu_g18p");
 #undef NAMESPACE_CASE
+
+      feature_profile_controls(cache, &info, other_nir, verify);
 
       /* Production descriptor layout hashing, including sampler admission
        * distinctions, feeds the stage key tested above. */

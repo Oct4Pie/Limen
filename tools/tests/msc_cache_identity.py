@@ -85,7 +85,15 @@ def main():
     msc = texts["kk_msc.m"]
     interface = msc[msc.index("@interface KKMSCCache"):msc.index("@end", msc.index("@interface KKMSCCache")) + 4] + "\n"
     implementation = msc[msc.index("@implementation KKMSCCache"):msc.index("@end", msc.index("@implementation KKMSCCache")) + 4] + "\n"
-    blocks = [
+    # Older composed sources intentionally remain runnable as the regression
+    # control: their real cache code must fail the feature-profile cases below.
+    blocks = []
+    if "msc_compile_features(" in msc:
+        blocks += [
+            add("msc_compile_feature", "kk_msc.m", declaration(msc, "msc_compile_feature", "enum")),
+            add("msc_compile_features", "kk_msc.m", function(msc, "msc_compile_features")),
+        ]
+    blocks += [
         add("KKMSCCache_interface", "kk_msc.m", interface),
         add("msc_key_string", "kk_msc.m", function(msc, "msc_key_string")),
         "#define NSProcessInfo TestProcessInfo\n",
@@ -168,7 +176,8 @@ def main():
                       extracted_fragments=[{k: v for k, v in part.items() if k != "code"}
                                            for part in fragments],
                       synthetic_inputs=["device UUID", "driver build UUID", "converter SHA256",
-                                        "OS version", "Metal architecture"],
+                                        "OS version", "Metal architecture",
+                                        "customBorderColors", "samplerFilterMinmax"],
                       compiler_patch_identity=compiler_identity,
                       changed_translator_control=alternate,
                       compile=compile_command, link=link_command,
