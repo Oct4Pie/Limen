@@ -1,15 +1,30 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
+#include <pthread/qos.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <signal.h>
 #include <string.h>
 #include <unistd.h>
 
+static int64_t profile_now(void)
+{
+   struct timespec ts;
+   if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+   return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
 int main(int argc, char **argv)
 {
    if (argc != 2 || argv[1][0] != '/') return 2;
+   const char *profile_value = getenv("LIMEN_KK_MSC_WORKER_PROFILE");
+   bool profile = profile_value && !strcmp(profile_value, "1");
+   int64_t started = profile ? profile_now() : 0;
    const char *logs = getenv("LIMEN_KK_MSC_WORKER_TEST_LOG_DIR");
    if (logs) {
       if (logs[0] != '/' || !strstr(logs, "/build/results/")) return 2;
@@ -26,12 +41,23 @@ int main(int argc, char **argv)
       signal(SIGTERM, SIG_IGN);
       for (;;) pause();
    }
+   int64_t loading = profile ? profile_now() : 0;
    void *driver = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+   int64_t loaded = profile ? profile_now() : 0;
    if (!driver) {
       fprintf(stderr, "MSC worker driver load failed: %s\n", dlerror());
       return 2;
    }
    int (*run)(int, int) = dlsym(driver, "kk_msc_worker_run");
    if (!run) return 2;
+   if (profile) {
+      int64_t ready = profile_now();
+      fprintf(stderr, "LIMEN_KK_MSC_WORKER_PROFILE phase=startup pid=%d "
+              "requested_qos=%u before_load_ns=%lld driver_load_ns=%lld "
+              "entry_lookup_ns=%lld helper_ns=%lld\n", getpid(),
+              (unsigned)qos_class_self(),
+              (long long)(loading - started), (long long)(loaded - loading),
+              (long long)(ready - loaded), (long long)(ready - started));
+   }
    return run(3, 4);
 }

@@ -47,7 +47,7 @@ msc_dump_patch_sha256=ce9016075fc8807ce3a83db82335a2c1caaae2822ee73b1735c22717de
 msc_worker_patch="$project_dir/patches/kosmickrisp/0095-msc-isolated-compilation.patch"
 msc_worker_patch_sha256=82b037cdbb92bff52d9ae9fb4715aa7b606b1dc63c50245003666080378d5aee
 msc_worker_source="$project_dir/tools/msc_compile_worker.c"
-msc_worker_source_sha256=cc6d4be3b0b0a14c578d5a6abfa5d79882652df30a47e6df78bbc9d7b84c31ef
+msc_worker_source_sha256=6066a7af5ed34f2740ab33a68dacc27121e5922bbbd3c6be25ef5d498636f430
 msc_min_lod_patch="$project_dir/patches/kosmickrisp/0100-msc-image-view-min-lod.patch"
 msc_min_lod_patch_sha256=88fbc70d45409cf7fbb0aaf32a1b6f8b48912bf1cc3a2f846b52ee878ac622df
 msc_sampler_lod_patch="$project_dir/patches/kosmickrisp/0101-msc-sampler-image-view-lod-order.patch"
@@ -56,6 +56,8 @@ msc_worker_fault_patch="$project_dir/patches/kosmickrisp/0120-msc-worker-fault-c
 msc_worker_fault_patch_sha256=62a6ee8b89f0e0c7f3268183cf8378af2cba05138ad17f4a2c46875a59e1f821
 msc_worker_rejection_patch="$project_dir/patches/kosmickrisp/0121-msc-worker-validate-rejection.patch"
 msc_worker_rejection_patch_sha256=0d72594e58aaa2e1c6a111df6b651b0e9f329586f99ec1a77dd823757f34621d
+msc_worker_profile_patch="$project_dir/patches/kosmickrisp/0122-msc-worker-qos-and-profiling.patch"
+msc_worker_profile_patch_sha256=b3f78d1de434297221e772cea248d50daf927bba7dec45f1d8d89164cf796ec9
 msc_sdk_verifier="$project_dir/tools/msc_sdk.py"
 msc_sdk_verifier_sha256=7de59c08f3ed12f62914a92269ed3b1ed9d6cbe0b969750e1592cdb8e7f977ce
 msc_sdk_manifest="$project_dir/config/metal-shader-converter.json"
@@ -621,8 +623,11 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_worker_rejection_patch" | awk '{print $1}')" = "$msc_worker_rejection_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_worker_rejection_patch"
     git -C "$build_source_dir" apply "$msc_worker_rejection_patch"
+    test "$(shasum -a 256 "$msc_worker_profile_patch" | awk '{print $1}')" = "$msc_worker_profile_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_worker_profile_patch"
+    git -C "$build_source_dir" apply "$msc_worker_profile_patch"
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
-    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
@@ -859,6 +864,7 @@ fi
         printf 'msc_isolated_compilation_patch_sha256=%s\n' "$msc_worker_patch_sha256"
         printf 'msc_worker_fault_containment_patch_sha256=%s\n' "$msc_worker_fault_patch_sha256"
         printf 'msc_worker_rejection_validation_patch_sha256=%s\n' "$msc_worker_rejection_patch_sha256"
+        printf 'msc_worker_qos_profile_patch_sha256=%s\n' "$msc_worker_profile_patch_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"
