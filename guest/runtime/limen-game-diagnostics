@@ -96,6 +96,165 @@ def environment(env, share=SHARE):
     return result
 
 
+
+MSC_CAPTURE_SETTINGS = Path('/mnt/mac/Shared/LimenSettings/msc-capture')
+MSC_CAPTURE_LAYERS = {
+    'VkLayer_LIMEN_msc_device_capture.json': (
+        'VK_LAYER_LIMEN_msc_device_capture', 'liblimen_msc_device_capture.so'),
+    'VkLayer_LIMEN_private_fossilize.json': (
+        'VK_LAYER_VALVE_steam_fossilize_1', 'libVkLayer_steam_fossilize.so'),
+}
+
+
+def _capture_directory(path, *, create=False):
+    """Reject redirected diagnostic paths before reading or creating children."""
+    import stat
+    path = Path(path)
+    if not path.is_absolute() or '..' in path.parts:
+        raise ValueError('capture path is not absolute and confined')
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current /= part
+        if create:
+            try:
+                current.mkdir()
+            except FileExistsError:
+                pass
+        mode = current.lstat().st_mode
+        if not stat.S_ISDIR(mode):
+            raise ValueError('capture directory is missing, symlinked or not a directory')
+    return path
+
+
+def _capture_file(path, limit):
+    import stat
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise ValueError('capture artifact is not a private regular file')
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise ValueError('capture artifact changed while opening')
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('capture artifact exceeds its size limit')
+    return data
+
+
+def configure_msc_capture(env, settings=MSC_CAPTURE_SETTINGS, share=SHARE):
+    """Apply an explicit private capture after Steam and Proton set game env.
+
+    No opt-in means no filesystem access or environment changes. The fixed
+    read-only settings share supplies data, never executable launcher text.
+    This runs at the actual game boundary, not in the parent Steam process.
+    """
+    import hashlib
+    import re
+
+    session = env.get('LIMEN_MSC_CAPTURE_SESSION')
+    if not session or env.get('LIMEN_STEAM_DRIVER_PROBE') == '1':
+        return None
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,95}', session):
+        raise ValueError('invalid capture session')
+    appid = env.get('STEAM_COMPAT_APP_ID', env.get('SteamAppId', ''))
+    if not re.fullmatch(r'[1-9][0-9]{0,9}', appid) or int(appid) > 0xffffffff:
+        return None  # Native discovery helpers and non-store shortcuts.
+    for key in ('STEAM_COMPAT_APP_ID', 'SteamAppId'):
+        if env.get(key) not in (None, '', appid):
+            raise ValueError('capture app IDs disagree')
+
+    settings, share = Path(settings), Path(share)
+    _capture_directory(settings)
+    _capture_directory(share)
+    if (settings == MSC_CAPTURE_SETTINGS or share == SHARE) and not os.path.ismount(SHARE.parent):
+        raise ValueError('capture requires the mounted private Mac shares')
+    config = json.loads(_capture_file(settings / 'game-capture.json', 64 * 1024))
+    if (not isinstance(config, dict) or config.get('schema_version') != 1
+            or config.get('session') != session):
+        raise ValueError('capture configuration/session mismatch')
+    appids = config.get('app_ids')
+    if (not isinstance(appids, list) or not appids or len(appids) > 32
+            or any(not isinstance(value, str)
+                   or not re.fullmatch(r'[1-9][0-9]{0,9}', value)
+                   or int(value) > 0xffffffff for value in appids)
+            or len(appids) != len(set(appids))):
+        raise ValueError('invalid capture app IDs')
+    if appid not in appids:
+        return None
+
+    expected = {name for manifest, (_, library) in MSC_CAPTURE_LAYERS.items()
+                for name in (manifest, library)}
+    artifacts = config.get('artifacts')
+    if not isinstance(artifacts, dict) or set(artifacts) != expected:
+        raise ValueError('capture requires the exact two private layers')
+    for name in sorted(expected):
+        wanted = artifacts[name]
+        if not isinstance(wanted, str) or not re.fullmatch(r'[0-9a-f]{64}', wanted):
+            raise ValueError('invalid capture artifact hash')
+        data = _capture_file(settings / name, 64 * 1024 * 1024)
+        if hashlib.sha256(data).hexdigest() != wanted:
+            raise ValueError('capture artifact hash mismatch: ' + name)
+        if name.endswith('.so'):
+            if (data[:6] != b'\x7fELF\x02\x01'
+                    or int.from_bytes(data[18:20], 'little') != 183):
+                raise ValueError('capture library must be native AArch64 ELF')
+        else:
+            manifest = json.loads(data)
+            layer = manifest.get('layer', {}) if isinstance(manifest, dict) else {}
+            layer_name, library = MSC_CAPTURE_LAYERS[name]
+            if (layer.get('name') != layer_name
+                    or layer.get('type') != 'GLOBAL'
+                    or layer.get('library_path') != './' + library):
+                raise ValueError('capture manifest redirects its layer')
+
+    # Each actual launch receives fresh output paths, even after a reboot
+    # reuses a PID or Steam runs the launcher more than once.
+    parent = _capture_directory(share / 'msc-capture' / session / appid, create=True)
+    output = Path(tempfile.mkdtemp(prefix='launch-', dir=parent))
+    for name in ('device', 'fossilize'):
+        (output / name).mkdir()
+    prefix = str(output / 'fossilize/pipelines')
+    updates = {
+        'VK_ADD_LAYER_PATH': str(settings),
+        'VK_LOADER_LAYERS_ENABLE': ','.join(value[0] for value in MSC_CAPTURE_LAYERS.values()),
+        # The explicit enable above overrides this wildcard only for the
+        # selected private layer. Other Steam Fossilize copies stay disabled.
+        'VK_LOADER_LAYERS_DISABLE': 'VK_LAYER_VALVE_steam_fossilize_*',
+        'VK_LOADER_LAYERS_ALLOW': '',
+        'VK_LOADER_DEBUG': 'error,warn,layer,driver',
+        'DISABLE_VK_LAYER_VALVE_steam_fossilize_1': '1',
+        'LIMEN_MSC_DEVICE_CAPTURE_DIR': str(output / 'device'),
+        'STEAM_FOSSILIZE_DUMP_PATH': prefix,
+        'FOSSILIZE_DUMP_PATH': prefix,
+    }
+    result = dict(env)
+    # A private recording must not omit objects present only in Steam's
+    # historical read-only corpus, or leave optional sidecar paths outside it.
+    removed = (
+        'STEAM_FOSSILIZE_DUMP_PATH_READ_ONLY', 'FOSSILIZE_DUMP_PATH_READ_ONLY',
+        'STEAM_FOSSILIZE_IDENTIFIER_DUMP_PATH', 'FOSSILIZE_IDENTIFIER_DUMP_PATH',
+        'STEAM_FOSSILIZE_PIPELINE_USE_DUMP_PATH', 'FOSSILIZE_PIPELINE_USE_DUMP_PATH',
+        'VK_INSTANCE_LAYERS', 'VK_LAYER_PATH',
+    )
+    for key in removed:
+        result.pop(key, None)
+    result.update(updates)
+    receipt = dict(schema_version=1, status='configured-before-game-exec',
+                   session=session, app_id=appid, output=str(output),
+                   artifact_sha256=artifacts, selected_environment=updates,
+                   removed_variables=[key for key in removed if key in env],
+                   actual_game_or_loader_capture_verified=False)
+    with (output / 'route.json').open('x') as stream:
+        json.dump(receipt, stream, indent=2)
+        stream.write('\n')
+    env.clear()
+    env.update(result)
+    print('LIMEN_MSC_GAME_CAPTURE:' + json.dumps(
+        dict(session=session, app_id=appid, output=str(output)),
+        sort_keys=True), file=sys.stderr, flush=True)
+    return output
+
+
 def quiet_fex_config(env):
     """Reset a stale per-prefix FEX log choice; never fail a launch for it."""
     data = env.get('STEAM_COMPAT_DATA_PATH')
