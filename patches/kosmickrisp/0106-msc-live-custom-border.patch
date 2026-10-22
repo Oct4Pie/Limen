@@ -103,16 +103,41 @@ diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
  #define MSC_SAMPLER_LOD_OFFSET (MSC_MIN_LOD_OFFSET + MSC_SLOTS * sizeof(uint64_t))
  struct msc_sampler_lod { float min, max; uint32_t aniso_reduction, base; };
  struct msc_allocation { uint32_t base, count; };
-@@ -211,7 +213,7 @@
+@@ -168,6 +170,20 @@
+ #include "util/u_debug.h"
+ #include "vk_pipeline.h"
+ 
++enum msc_compile_feature {
++   MSC_COMPILE_CUSTOM_BORDER = 1u << 0,
++   MSC_COMPILE_SAMPLER_MINMAX = 1u << 1,
++   MSC_COMPILE_FEATURE_MASK = MSC_COMPILE_CUSTOM_BORDER |
++                              MSC_COMPILE_SAMPLER_MINMAX,
++};
++
++static uint32_t
++msc_compile_features(const struct vk_features *features)
++{
++   return (features->customBorderColors ? MSC_COMPILE_CUSTOM_BORDER : 0) |
++          (features->samplerFilterMinmax ? MSC_COMPILE_SAMPLER_MINMAX : 0);
++}
++
+ @interface KKMSCCache : NSObject {
+ @public
+    struct disk_cache *disk;
+@@ -211,8 +227,11 @@
     id<MTLDevice> metal = (id<MTLDevice>)dev->mtl_handle;
     struct blob b;
     blob_init(&b);
 -   const char abi[] = "limen-msc-cache-v6-sm66-val18-root32-runtime256-metal3-bounds-minlod-bias-naninf-pullv2-bdav1-coherentv1-sparsestatusv1-minlodv3-samplerorder-texelmirrorv2";
-+   const char abi[] = "limen-msc-cache-v6-sm66-val18-root32-runtime256-metal3-bounds-minlod-bias-naninf-pullv2-bdav1-coherentv1-sparsestatusv1-minlodv3-samplerorder-texelmirrorv2-customborderv1";
++   const char abi[] = "limen-msc-cache-v6-sm66-val18-root32-runtime256-metal3-bounds-minlod-bias-naninf-pullv2-bdav1-coherentv1-sparsestatusv1-minlodv3-samplerorder-texelmirrorv2-customborderv2";
     blob_write_bytes(&b, abi, sizeof(abi));
++   /* The identical NIR has different lowering when mutable sampler features
++    * are enabled. Use the same bounded profile as the isolated worker. */
++   blob_write_uint32(&b, msc_compile_features(&dev->vk.enabled_features));
     blob_write_bytes(&b, pdev->vk.properties.pipelineCacheUUID, VK_UUID_SIZE);
     blob_write_bytes(&b, pdev->vk.properties.deviceUUID, VK_UUID_SIZE);
-@@ -512,8 +514,12 @@
+    blob_write_bytes(&b, kk_msc_identity(), 32);
+@@ -512,8 +531,12 @@
        .address = msc->heap->gpu + MSC_SAMPLER_OFFSET,
        .metadata = MSC_SAMPLER_OFFSET,
     };
@@ -127,7 +152,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
     list_inithead(&msc->address_buffers);
     dev->msc = msc;
     @autoreleasepool { msc->cache = [[KKMSCCache alloc] initWithDevice:dev]; }
-@@ -644,6 +650,63 @@
+@@ -644,6 +667,63 @@
     if (entry->base)
        util_vma_heap_free(&dev->msc->slots, entry->base, 2);
     memset(entry, 0, sizeof(*entry));
@@ -191,7 +216,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
     simple_mtx_unlock(&dev->msc->lock);
  }
  
-@@ -886,6 +949,19 @@
+@@ -886,6 +966,19 @@
        &((uint32_t *)set->msc_table->cpu)[logical * 2 + 1];
     *aux = (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
             type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) ? 0 : index;
@@ -211,7 +236,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
  }
  
  void
-@@ -1173,8 +1249,9 @@
+@@ -1173,8 +1266,9 @@
              if (instr->type == nir_instr_type_tex) {
                 nir_tex_instr *tex = nir_instr_as_tex(instr);
                 if (nir_tex_instr_need_sampler(tex) && !msc_sampler_is_native(info, tex)) {
@@ -223,7 +248,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
                       return false;
                    }
                    if (software_reduction) {
-@@ -1186,9 +1263,19 @@
+@@ -1186,9 +1280,19 @@
                       nir_variable *var = nir_deref_instr_get_variable(nir_src_as_deref(tex->src[source].src));
                       if (var && var->data.descriptor_set < info->set_layout_count && info->set_layouts[var->data.descriptor_set]) {
                          const struct kk_descriptor_set_layout *set = vk_to_kk_descriptor_set_layout(info->set_layouts[var->data.descriptor_set]);
@@ -246,7 +271,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
                          }
                       }
                    }
-@@ -1243,6 +1330,101 @@
+@@ -1243,6 +1347,101 @@
                                         nir_descriptor_type_storage_buffer);
  }
  
@@ -348,7 +373,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
  static void
  msc_view_lod_sampler(nir_builder *b, nir_tex_instr *tex, nir_def *magnified,
                       void *data)
-@@ -1255,6 +1437,10 @@
+@@ -1255,6 +1454,10 @@
  static bool
  msc_lower_image_view_min_lod(nir_builder *b, nir_tex_instr *tex, void *data)
  {
@@ -359,7 +384,7 @@ diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m
     if (tex->sampler_dim == GLSL_SAMPLER_DIM_BUF ||
         nir_tex_instr_is_query(tex))
        return false;
-@@ -1461,6 +1647,14 @@
+@@ -1461,6 +1664,14 @@
        .remap_binding = msc_remap, .callback_context = &layout,
     };
     dxil_spirv_nir_lower_bindless(nir, &bindless);
@@ -726,6 +751,46 @@ new file mode 100644
 +}
 +
 +#endif /* KK_MSC_CUSTOM_MINMAX_H */
+diff --git a/src/kosmickrisp/vulkan/kk_msc_worker.h b/src/kosmickrisp/vulkan/kk_msc_worker.h
+--- a/src/kosmickrisp/vulkan/kk_msc_worker.h
++++ b/src/kosmickrisp/vulkan/kk_msc_worker.h
+@@ -153,8 +153,9 @@
+    uint32_t response_size = 0;
+    struct blob request;
+    blob_init(&request);
+-   blob_write_uint32(&request, 2);
++   blob_write_uint32(&request, 3);
+    blob_write_uint32(&request, msc_worker_fault_requested());
++   blob_write_uint32(&request, msc_compile_features(&dev->vk.enabled_features));
+    blob_write_uint32(&request, info->stage);
+    blob_write_uint32(&request, state != NULL);
+    blob_write_uint32(&request, state && state->ms ? state->ms->rasterization_samples : 1);
+@@ -274,9 +275,13 @@
+       @autoreleasepool {
+          struct blob_reader r;
+          blob_reader_init(&r, request, size);
+-         if (blob_read_uint32(&r) != 2) { free(request); return 2; }
++         if (blob_read_uint32(&r) != 3) { free(request); return 2; }
+          msc_worker_test_fault = blob_read_uint32(&r);
+          if (msc_worker_test_fault > MSC_WORKER_FAULT_BAD_REJECTION) {
++            free(request); return 2;
++         }
++         const uint32_t features = blob_read_uint32(&r);
++         if (r.overrun || (features & ~MSC_COMPILE_FEATURE_MASK)) {
+             free(request); return 2;
+          }
+          struct vk_shader_compile_info info = {0};
+@@ -329,6 +334,10 @@
+          }
+          struct kk_msc_device msc = {0};
+          struct kk_device dev = {.msc = &msc};
++         dev.vk.enabled_features.customBorderColors =
++            (features & MSC_COMPILE_CUSTOM_BORDER) != 0;
++         dev.vk.enabled_features.samplerFilterMinmax =
++            (features & MSC_COMPILE_SAMPLER_MINMAX) != 0;
+          struct blob compiled, response;
+          blob_init(&compiled); blob_init(&response);
+          msc_worker_result = &compiled;
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_custom_border.c b/src/kosmickrisp/vulkan/kk_nir_lower_custom_border.c
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_custom_border.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_custom_border.c
