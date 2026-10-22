@@ -135,6 +135,7 @@ struct LibraryViews {
     titles: Retained<NSTextField>,
     title_picker: Retained<NSPopUpButton>,
     stack_picker: Retained<NSPopUpButton>,
+    compatibility_options: Vec<GraphicsOptionPicker>,
     selection_message: Retained<NSTextField>,
     selected_title_id: RefCell<Option<String>>,
 }
@@ -1268,8 +1269,10 @@ define_class!(
         #[unsafe(method(showLibrary:))]
         fn show_library(&self, _sender: &AnyObject) {
             let views = self.create_library_window(self.mtm());
-            self.refresh_library();
             views.window.makeKeyAndOrderFront(None);
+            // Refresh skips hidden windows; populate the selected title's
+            // controls on the first opening as well as subsequent changes.
+            self.refresh_library();
         }
 
         #[unsafe(method(showSettings:))]
@@ -1342,6 +1345,45 @@ define_class!(
                 }
                 Err(error) => self.set_library_message(&format!(
                     "Could not save title graphics choice: {error:#}"
+                )),
+            }
+        }
+
+        #[unsafe(method(selectLibraryCompatibilityOption:))]
+        fn select_library_compatibility_option(&self, sender: &AnyObject) {
+            let result = (|| -> Result<String> {
+                let snapshot = self.library_snapshot()?;
+                let LibrarySnapshot::Reported(report) = &snapshot else {
+                    anyhow::bail!("the guest has not reported a Steam library yet");
+                };
+                let views = self.ivars().library_views.get().context("library window is not open")?;
+                let title_id = self.selected_library_title_id(report)?;
+                let tag: isize = unsafe { msg_send![sender, tag] };
+                let option = usize::try_from(tag).ok()
+                    .and_then(|index| views.compatibility_options.get(index))
+                    .context("compatibility option picker was released")?;
+                let selected: isize = unsafe { msg_send![sender, indexOfSelectedItem] };
+                self.library_model()?.set_title_compatibility_option(
+                    &title_id,
+                    &option.id,
+                    usize::try_from(selected).context("no compatibility value was selected")?,
+                )?;
+                let delivery = limen_app::title_routes::publish_selected(
+                    &self.ivars().application_support,
+                    &self.ivars().disks.default_disk_path(),
+                    &title_id,
+                ).context("The choice was saved, but delivery failed")?;
+                Ok(if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart {
+                    "Saved for this title. Start a new VM session to deliver the choice."
+                } else {
+                    "Saved for this title's next launch. Open games keep their settings; Steam launch options take precedence."
+                }.to_owned())
+            })();
+            self.refresh_library();
+            match result {
+                Ok(message) => self.set_library_message(&message),
+                Err(error) => self.set_library_message(&format!(
+                    "Could not update title compatibility: {error:#}"
                 )),
             }
         }
@@ -3494,6 +3536,7 @@ impl AppDelegate {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One native factory owns the Library controls and their lifetimes.
     fn create_library_window(&self, mtm: MainThreadMarker) -> &LibraryViews {
         self.ivars().library_views.get_or_init(|| {
             let window = unsafe {
@@ -3514,37 +3557,74 @@ impl AppDelegate {
             window.setTitle(&NSString::from_str("Limen Library"));
             window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
             window.center();
-            let content = window
+            let viewport = window
                 .contentView()
                 .expect("library window must have a view");
-            Self::add_label(&content, mtm, "Steam library", 512.0);
-            let summary = Self::add_multiline_label(&content, mtm, "", 454.0, 52.0);
+            // Keep Library usable on smaller displays as title controls grow.
+            let content = NSView::initWithFrame(
+                NSView::alloc(mtm),
+                NSRect::new(NSPoint::ZERO, NSSize::new(720.0, 740.0)),
+            );
+            let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), viewport.bounds());
+            scroll.setHasVerticalScroller(true);
+            scroll.setAutohidesScrollers(true);
+            scroll.setDrawsBackground(false);
+            scroll.setDocumentView(Some(&content));
+            viewport.addSubview(&scroll);
+            let clip = scroll.contentView();
+            let top = (content.frame().size.height - clip.bounds().size.height).max(0.0);
+            clip.scrollToPoint(NSPoint::new(0.0, top));
+            scroll.reflectScrolledClipView(&clip);
+            Self::add_label(&content, mtm, "Steam library", 692.0);
+            let summary = Self::add_multiline_label(&content, mtm, "", 634.0, 52.0);
             Self::add_label(
                 &content,
                 mtm,
                 "Graphics stacks reported by this guest",
-                422.0,
+                602.0,
             );
-            let graphics_stacks = Self::add_multiline_label(&content, mtm, "", 284.0, 130.0);
+            let graphics_stacks = Self::add_multiline_label(&content, mtm, "", 464.0, 130.0);
             Self::add_label(
                 &content,
                 mtm,
                 "Installed titles and their next-launch stack",
-                250.0,
+                430.0,
             );
-            let titles = Self::add_multiline_label(&content, mtm, "", 188.0, 54.0);
+            let titles = Self::add_multiline_label(&content, mtm, "", 368.0, 54.0);
             let title_picker =
-                self.add_empty_picker(&content, mtm, "Title", 150.0, sel!(selectLibraryTitle:));
+                self.add_empty_picker(&content, mtm, "Title", 330.0, sel!(selectLibraryTitle:));
             let stack_picker = self.add_empty_picker(
                 &content,
                 mtm,
                 "Graphics stack",
-                114.0,
+                294.0,
                 sel!(selectLibraryGraphicsStack:),
             );
             stack_picker.setToolTip(Some(&NSString::from_str(
                 "Routes require Limen Proton 11 in Steam. Restart Steam after changing its compatibility tool. Launch options that replace %command% can bypass Limen routing.",
             )));
+            let compatibility_options = self.library_model()
+                .and_then(|model| model.title_compatibility_settings(None))
+                .unwrap_or_default()
+                .into_iter().enumerate().map(|(index, option)| {
+                    let y = 250.0 - f64::from(u32::try_from(index).expect("three compatibility options")) * 56.0;
+                    let label = option.label.strip_suffix(" (experimental)").unwrap_or(&option.label);
+                    let picker = self.add_empty_picker(
+                        &content, mtm, label, y, sel!(selectLibraryCompatibilityOption:),
+                    );
+                    picker.setTag(isize::try_from(index).expect("three compatibility options"));
+                    for value in &option.values {
+                        picker.addItemWithTitle(&NSString::from_str(value));
+                    }
+                    picker.setToolTip(Some(&NSString::from_str(&format!(
+                        "{}. Inherit uses the session default. An explicit actual or Off choice disables it for this title. Steam launch options take precedence.",
+                        option.description
+                    ))));
+                    let hint = Self::add_multiline_label(&content, mtm, &option.description, y - 20.0, 18.0);
+                    hint.setFont(Some(&NSFont::systemFontOfSize(10.5)));
+                    hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                    GraphicsOptionPicker { id: option.id, picker, hint }
+                }).collect();
             Self::add_button(
                 self,
                 &content,
@@ -3585,6 +3665,7 @@ impl AppDelegate {
                 titles,
                 title_picker,
                 stack_picker,
+                compatibility_options,
                 selection_message,
                 selected_title_id: RefCell::new(None),
             }
@@ -4372,6 +4453,9 @@ impl AppDelegate {
                 views.title_picker.setEnabled(false);
                 views.stack_picker.removeAllItems();
                 views.stack_picker.setEnabled(false);
+                for option in &views.compatibility_options {
+                    option.picker.setEnabled(false);
+                }
             }
         }
     }
@@ -4417,6 +4501,9 @@ impl AppDelegate {
             views.title_picker.setEnabled(false);
             views.stack_picker.removeAllItems();
             views.stack_picker.setEnabled(false);
+            for option in &views.compatibility_options {
+                option.picker.setEnabled(false);
+            }
             return;
         };
         let selected_title_id = self.selected_library_title_id(report).ok();
@@ -4449,7 +4536,7 @@ impl AppDelegate {
                 .stack_picker
                 .addItemWithTitle(&NSString::from_str(&stack.label));
         }
-        if let Some(selected_title_id) = selected_title_id
+        if let Some(selected_title_id) = selected_title_id.as_deref()
             && let Some(title) = report
                 .titles
                 .iter()
@@ -4463,6 +4550,30 @@ impl AppDelegate {
         views
             .stack_picker
             .setEnabled(!report.titles.is_empty() && !selectable_stacks.is_empty());
+        match self
+            .library_model()
+            .and_then(|model| model.title_compatibility_settings(selected_title_id.as_deref()))
+        {
+            Ok(options) => {
+                for option in options {
+                    if let Some(view) = views
+                        .compatibility_options
+                        .iter()
+                        .find(|view| view.id == option.id)
+                    {
+                        Self::select_picker(&view.picker, option.selected_index);
+                        view.picker
+                            .setEnabled(selected_title_id.is_some() && option.supported);
+                    }
+                }
+            }
+            Err(error) => {
+                for option in &views.compatibility_options {
+                    option.picker.setEnabled(false);
+                }
+                self.set_library_message(&format!("Could not read title compatibility: {error:#}"));
+            }
+        }
     }
 
     fn set_library_message(&self, message: &str) {

@@ -4,13 +4,42 @@
 //! only library input, and every displayed graphics choice is resolved by the
 //! shared core preference resolver used for a VM launch.
 
+use crate::settings_model::GraphicsOptionSetting;
 use anyhow::{Context, Result, bail};
 use limen_core::{
-    AppPreferences, GraphicsCatalogue, GraphicsStack, GraphicsStackStatus, PreferencesStore,
-    ResolvedGraphicsPreferences, RuntimeCapabilities, SteamClientEvidence, SteamLibraryReport,
-    TitleGraphicsOverrides, TitlePreferences, resolve_graphics_preferences,
+    AppPreferences, GraphicsCatalogue, GraphicsOption, GraphicsOptionValue, GraphicsStack,
+    GraphicsStackStatus, PreferencesStore, ResolvedGraphicsPreferences, RuntimeCapabilities,
+    SteamClientEvidence, SteamLibraryReport, TitleGraphicsOverrides, TitlePreferences,
+    resolve_graphics_preferences,
 };
 use std::path::{Path, PathBuf};
+
+const TITLE_COMPATIBILITY_OPTIONS: [&str; 3] = [
+    "reported-gpu",
+    "d3d12-shader-model-66",
+    "d3d12-claimed-feature-level",
+];
+
+fn compatibility_values(option: &GraphicsOption) -> Vec<GraphicsOptionValue> {
+    match option {
+        GraphicsOption::Boolean { .. } => {
+            vec![
+                GraphicsOptionValue::Boolean(false),
+                GraphicsOptionValue::Boolean(true),
+            ]
+        }
+        GraphicsOption::Choice { values, .. } => values
+            .iter()
+            .cloned()
+            .map(GraphicsOptionValue::Choice)
+            .collect(),
+        GraphicsOption::Integer { values, .. } => values
+            .iter()
+            .copied()
+            .map(GraphicsOptionValue::Integer)
+            .collect(),
+    }
+}
 
 /// Library information in one UI-safe snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +198,132 @@ impl LibraryModel {
         title.graphics.stack = Some(stack_id.to_owned());
         resolve_graphics_preferences(&self.catalogue, &app, Some(&title))?;
         self.store.save_title(&title)?;
+        Ok(())
+    }
+
+    fn compatibility_option(&self, option_id: &str) -> Result<&GraphicsOption> {
+        anyhow::ensure!(
+            TITLE_COMPATIBILITY_OPTIONS.contains(&option_id),
+            "option {option_id:?} is not a per-title compatibility choice"
+        );
+        self.catalogue.options.get(option_id).with_context(|| {
+            format!("compatibility option {option_id:?} is absent from the catalogue")
+        })
+    }
+
+    /// Catalogue-backed controls for the selected title. Index zero means
+    /// inherit; explicit actual/false remains a separate saved choice.
+    ///
+    /// # Errors
+    /// Returns an error for invalid saved preferences or catalogue values.
+    pub fn title_compatibility_settings(
+        &self,
+        title_id: Option<&str>,
+    ) -> Result<Vec<GraphicsOptionSetting>> {
+        let app = self.store.load_app()?;
+        let title = title_id
+            .map(|id| self.store.load_title(id))
+            .transpose()?
+            .flatten();
+        if let (Some(id), Some(title)) = (title_id, &title) {
+            anyhow::ensure!(
+                title.title_id == id,
+                "title preference identity doesn't match its directory"
+            );
+        }
+        let resolved = resolve_graphics_preferences(&self.catalogue, &app, title.as_ref())?;
+        TITLE_COMPATIBILITY_OPTIONS
+            .iter()
+            .map(|id| {
+                let option = self.compatibility_option(id)?;
+                let (label, description) = match option {
+                    GraphicsOption::Boolean {
+                        label, description, ..
+                    }
+                    | GraphicsOption::Choice {
+                        label, description, ..
+                    }
+                    | GraphicsOption::Integer {
+                        label, description, ..
+                    } => (label, description),
+                };
+                let choices = compatibility_values(option);
+                let selected_index = title
+                    .as_ref()
+                    .and_then(|title| title.graphics.option_values.get(*id))
+                    .and_then(|value| choices.iter().position(|choice| choice == value))
+                    .map_or(0, |index| index + 1);
+                let mut values = vec!["Inherit session default".to_owned()];
+                values.extend(choices.iter().map(|value| match value {
+                    GraphicsOptionValue::Boolean(value) => {
+                        if *value { "On" } else { "Off" }.to_owned()
+                    }
+                    GraphicsOptionValue::Choice(value) => value.clone(),
+                    GraphicsOptionValue::Integer(value) => value.to_string(),
+                }));
+                Ok(GraphicsOptionSetting {
+                    id: (*id).to_owned(),
+                    label: label.clone(),
+                    description: description.clone(),
+                    values,
+                    selected_index,
+                    supported: resolved.option_values.contains_key(*id),
+                    restart_required: false,
+                })
+            })
+            .collect()
+    }
+
+    /// Save one title-local compatibility choice. Inherit removes only that
+    /// option; the title's stack and other options remain intact.
+    ///
+    /// # Errors
+    /// Rejects unsupported options, stale picker indices, invalid title
+    /// identities or values, and preference-store failures before saving.
+    pub fn set_title_compatibility_option(
+        &self,
+        title_id: &str,
+        option_id: &str,
+        index: usize,
+    ) -> Result<()> {
+        let values = compatibility_values(self.compatibility_option(option_id)?);
+        let value = if index == 0 {
+            None
+        } else {
+            Some(
+                values
+                    .get(index - 1)
+                    .context("selected compatibility value is unavailable")?
+                    .clone(),
+            )
+        };
+        let app = self.store.load_app()?;
+        let mut title = self
+            .store
+            .load_title(title_id)?
+            .unwrap_or(TitlePreferences {
+                schema_version: 1,
+                title_id: title_id.to_owned(),
+                graphics: TitleGraphicsOverrides::default(),
+            });
+        anyhow::ensure!(
+            title.title_id == title_id,
+            "title preference identity doesn't match its directory"
+        );
+        if let Some(value) = value {
+            title
+                .graphics
+                .option_values
+                .insert(option_id.to_owned(), value);
+        } else {
+            title.graphics.option_values.remove(option_id);
+        }
+        resolve_graphics_preferences(&self.catalogue, &app, Some(&title))?;
+        if title.graphics.stack.is_none() && title.graphics.option_values.is_empty() {
+            self.store.remove_title(title_id)?;
+        } else {
+            self.store.save_title(&title)?;
+        }
         Ok(())
     }
 
@@ -414,6 +569,142 @@ mod tests {
             panic!("expected guest report");
         };
         assert!(!snapshot.titles[0].uses_title_override);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // Keep the save/inherit/revert isolation scenario in one store.
+    fn compatibility_picker_save_inherit_and_revert_are_title_local() {
+        let temporary = tempdir().unwrap();
+        let root = temporary.path().to_path_buf();
+        let store = PreferencesStore::new(root.clone()).unwrap();
+        let mut app = AppPreferences::default();
+        app.graphics.option_values = BTreeMap::from([
+            (
+                "reported-gpu".into(),
+                GraphicsOptionValue::Choice("amd-rx-6800".into()),
+            ),
+            (
+                "d3d12-shader-model-66".into(),
+                GraphicsOptionValue::Boolean(true),
+            ),
+            (
+                "d3d12-claimed-feature-level".into(),
+                GraphicsOptionValue::Choice("12_0".into()),
+            ),
+        ]);
+        store.save_app(&app).unwrap();
+        let first = TitlePreferences {
+            schema_version: 1,
+            title_id: "steam-480".into(),
+            graphics: TitleGraphicsOverrides {
+                stack: Some("dxmt".into()),
+                ..TitleGraphicsOverrides::default()
+            },
+        };
+        let second = TitlePreferences {
+            title_id: "steam-7".into(),
+            ..first.clone()
+        };
+        store.save_title(&first).unwrap();
+        store.save_title(&second).unwrap();
+        let model = model(root);
+        let inherited = model
+            .title_compatibility_settings(Some("steam-480"))
+            .unwrap();
+        assert_eq!(inherited.len(), 3);
+        assert!(inherited.iter().all(|option| option.selected_index == 0));
+        assert_eq!(
+            inherited[0].values,
+            [
+                "Inherit session default",
+                "actual",
+                "amd-rx-6800",
+                "nvidia-rtx-3070",
+                "intel-arc-a770"
+            ]
+        );
+        assert_eq!(
+            inherited[1].values,
+            ["Inherit session default", "Off", "On"]
+        );
+        assert_eq!(
+            inherited[2].values,
+            ["Inherit session default", "actual", "12_0", "12_1"]
+        );
+
+        model
+            .set_title_compatibility_option("steam-480", "reported-gpu", 1)
+            .unwrap();
+        model
+            .set_title_compatibility_option("steam-480", "d3d12-shader-model-66", 1)
+            .unwrap();
+        model
+            .set_title_compatibility_option("steam-480", "d3d12-claimed-feature-level", 3)
+            .unwrap();
+        let saved = store.load_title("steam-480").unwrap().unwrap();
+        assert_eq!(saved.graphics.stack, first.graphics.stack);
+        assert_eq!(
+            saved.graphics.option_values["reported-gpu"],
+            GraphicsOptionValue::Choice("actual".into())
+        );
+        assert_eq!(
+            saved.graphics.option_values["d3d12-shader-model-66"],
+            GraphicsOptionValue::Boolean(false)
+        );
+        assert_eq!(
+            saved.graphics.option_values["d3d12-claimed-feature-level"],
+            GraphicsOptionValue::Choice("12_1".into())
+        );
+        let selected = model
+            .title_compatibility_settings(Some("steam-480"))
+            .unwrap();
+        assert_eq!(
+            selected
+                .iter()
+                .map(|option| option.selected_index)
+                .collect::<Vec<_>>(),
+            [1, 1, 3]
+        );
+        assert!(
+            model
+                .set_title_compatibility_option("steam-480", "reported-gpu", 99)
+                .is_err()
+        );
+        assert!(
+            model
+                .set_title_compatibility_option("steam-480", "drawable-count", 0)
+                .is_err()
+        );
+        assert_eq!(store.load_title("steam-480").unwrap(), Some(saved.clone()));
+
+        model
+            .set_title_compatibility_option("steam-480", "reported-gpu", 0)
+            .unwrap();
+        let mut expected = saved;
+        expected.graphics.option_values.remove("reported-gpu");
+        assert_eq!(store.load_title("steam-480").unwrap(), Some(expected));
+        assert_eq!(
+            model
+                .title_compatibility_settings(Some("steam-480"))
+                .unwrap()[0]
+                .selected_index,
+            0
+        );
+        model.revert_title_graphics_stack("steam-480").unwrap();
+        assert!(store.load_title("steam-480").unwrap().is_none());
+        assert_eq!(store.load_title("steam-7").unwrap(), Some(second));
+        assert_eq!(store.load_app().unwrap(), app);
+
+        // Explicit Off exists even when it equals the catalogue default;
+        // returning the only option to Inherit removes the empty override.
+        model
+            .set_title_compatibility_option("steam-8", "d3d12-shader-model-66", 1)
+            .unwrap();
+        assert!(store.load_title("steam-8").unwrap().is_some());
+        model
+            .set_title_compatibility_option("steam-8", "d3d12-shader-model-66", 0)
+            .unwrap();
+        assert!(store.load_title("steam-8").unwrap().is_none());
     }
 
     #[test]
