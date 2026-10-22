@@ -42,6 +42,14 @@ msc_packed_vertex_patch="$project_dir/patches/kosmickrisp/0092-msc-packed-ufloat
 msc_packed_vertex_patch_sha256=f131e9965b03635907189861a96c8ea722ffa3d0fa7c2f092ce500ed5e327c0a
 msc_vertex_clamp_patch="$project_dir/patches/kosmickrisp/0093-vertex-buffer-clamp-width.patch"
 msc_vertex_clamp_patch_sha256=430a39158fde09ed12142202b0d3f4c7bcc7deda2bf04d078b2ce9f7aaa2c76a
+msc_dump_patch="$project_dir/patches/kosmickrisp/0094-msc-failure-capture.patch"
+msc_dump_patch_sha256=ce9016075fc8807ce3a83db82335a2c1caaae2822ee73b1735c22717de082e07
+msc_worker_patch="$project_dir/patches/kosmickrisp/0095-msc-isolated-compilation.patch"
+msc_worker_patch_sha256=82b037cdbb92bff52d9ae9fb4715aa7b606b1dc63c50245003666080378d5aee
+msc_worker_source="$project_dir/tools/msc_compile_worker.c"
+msc_worker_source_sha256=e8ddf5907dffc69490752b54eee9a4d92da8d9808ec704856a4689bbb9f2e816
+msc_min_lod_patch="$project_dir/patches/kosmickrisp/0096-msc-image-view-min-lod.patch"
+msc_min_lod_patch_sha256=fe5e72848dcb452b113e605a601467710e6e69b6e79a5fd9c43d940c10ec187b
 if test -n "$msc_sdk"; then
     case "$source_dir" in "$project_dir"/build/results/msc-backend-*/source) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/source' >&2; exit 2;; esac
     case "$output_dir" in "$project_dir"/build/results/msc-backend-*/driver) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/driver' >&2; exit 2;; esac
@@ -582,9 +590,23 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_vertex_clamp_patch" | awk '{print $1}')" = "$msc_vertex_clamp_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_vertex_clamp_patch"
     git -C "$build_source_dir" apply "$msc_vertex_clamp_patch"
-    msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" | shasum -a 256 | awk '{print $1}')
+    test "$(shasum -a 256 "$msc_dump_patch" | awk '{print $1}')" = "$msc_dump_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_dump_patch"
+    git -C "$build_source_dir" apply "$msc_dump_patch"
+    test "$(shasum -a 256 "$msc_worker_patch" | awk '{print $1}')" = "$msc_worker_patch_sha256"
+    test "$(shasum -a 256 "$msc_worker_source" | awk '{print $1}')" = "$msc_worker_source_sha256"
+    git -C "$build_source_dir" apply --check "$msc_worker_patch"
+    git -C "$build_source_dir" apply "$msc_worker_patch"
+    test "$(shasum -a 256 "$msc_min_lod_patch" | awk '{print $1}')" = "$msc_min_lod_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_min_lod_patch"
+    git -C "$build_source_dir" apply "$msc_min_lod_patch"
+    msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
+        src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
+        src/vulkan/runtime/vk_nir.c src/kosmickrisp/vulkan/kk_msc_dump.h \
+        src/kosmickrisp/vulkan/kk_msc_worker.h src/kosmickrisp/vulkan/kk_msc_push.h \
         src/microsoft/compiler/dxil_internal.h \
         src/microsoft/compiler/dxil_signature.c \
         src/compiler/nir/nir_lower_readonly_images_to_tex.c \
@@ -696,6 +718,14 @@ fi
 codesign --verify --strict "$final_spirv_tools"
 codesign --verify --strict "$final_driver"
 
+if test -n "$msc_sdk"; then
+    mkdir -p "$output_dir/bin"
+    cc -arch arm64 -O2 -Wall -Wextra -Werror "$msc_worker_source" -o "$output_dir/bin/limen-msc-compile-worker"
+    test "$(lipo -archs "$output_dir/bin/limen-msc-compile-worker")" = arm64
+    codesign --force --sign - "$output_dir/bin/limen-msc-compile-worker"
+    codesign --verify --strict "$output_dir/bin/limen-msc-compile-worker"
+fi
+
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
     printf 'meson_buildtype=%s\n' "$build_type"
@@ -801,6 +831,10 @@ codesign --verify --strict "$final_driver"
         printf 'msc_clip_admission_patch_sha256=%s\n' "$msc_clip_admission_patch_sha256"
         printf 'msc_packed_ufloat_vertex_patch_sha256=%s\n' "$msc_packed_vertex_patch_sha256"
         printf 'msc_vertex_clamp_width_patch_sha256=%s\n' "$msc_vertex_clamp_patch_sha256"
+        printf 'msc_failure_capture_patch_sha256=%s\n' "$msc_dump_patch_sha256"
+        printf 'msc_isolated_compilation_patch_sha256=%s\n' "$msc_worker_patch_sha256"
+        printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
+        printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_compiler_patches_sha256=%s\n' "$msc_compiler_sha256"
         printf 'msc_sdk_header_sha256=%s\n' "$(shasum -a 256 "$msc_sdk/include/metal_irconverter/metal_irconverter.h" | awk '{print $1}')"
         printf 'msc_dylib_policy=caller-supplied-absolute-path-not-bundled\n'
@@ -823,4 +857,7 @@ codesign --verify --strict "$final_driver"
     icd.d/kosmickrisp_mesa_icd.aarch64.json \
     lib/libvulkan_kosmickrisp.dylib \
     lib/libSPIRV-Tools.dylib > artifacts.sha256)
+if test -n "$msc_sdk"; then
+    (cd "$output_dir" && shasum -a 256 bin/limen-msc-compile-worker >> artifacts.sha256)
+fi
 printf '%s\n' 'KosmicKrisp ARM64 host driver built, relocated, and staged'
