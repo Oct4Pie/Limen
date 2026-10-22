@@ -19,7 +19,8 @@ static int submit_wait(VkDevice d,VkQueue q,VkCommandBuffer cmd) {
     vkDestroyFence(d,fence,0);return 0;
 }
 static uint32_t bits(unsigned kind,double value) {
-    if(kind) return (uint32_t)(int32_t)value;
+    if(kind==1) return (uint32_t)value;
+    if(kind==2) return (uint32_t)(int32_t)value;
     float f=(float)value;uint32_t word;memcpy(&word,&f,4);return word;
 }
 static void write_set(VkDevice d,VkDescriptorSet set,VkImageView view,VkSampler native,
@@ -88,8 +89,8 @@ int main(int argc,char **argv) {
         memcpy(color,extremes,sizeof(color));
     }
     if(kind) {
-        for(unsigned mip=0;mip<2;mip++) for(unsigned c=0;c<4;c++) color[mip][c]=(kind==2?-1:1)*(11+7*c+40*mip);
-        for(unsigned c=0;c<4;c++) {border_a[c]=(kind==2 && c%2==0?-1:1)*(17+24*c);border_b[c]=(kind==2 && c%2==0?-1:1)*(101+2*c);}
+        for(unsigned mip=0;mip<2;mip++) for(unsigned c=0;c<4;c++) color[mip][c]=(kind==2?-1.0:1.0)*(11.0+7.0*c+40.0*mip);
+        for(unsigned c=0;c<4;c++) {border_a[c]=(kind==2 && c%2==0?-1.0:1.0)*(17.0+24.0*c);border_b[c]=(kind==2 && c%2==0?-1.0:1.0)*(101.0+2.0*c);}
     }
     VkBuffer input,output;VkDeviceMemory input_memory,output_memory;
     if(buffer(physical,d,20*16,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,&input,&input_memory) ||
