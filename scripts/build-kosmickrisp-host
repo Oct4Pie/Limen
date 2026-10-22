@@ -156,6 +156,8 @@ patch74="$project_dir/patches/kosmickrisp/0074-reject-unallocated-timeline-event
 patch74_sha256=faf5d88fe49559566b8f8c1b1c17f58394f4a22df459f56da35ef553a164d792
 patch77="$project_dir/patches/kosmickrisp/0077-reuse-exact-source-metal-libraries.patch"
 patch77_sha256=0da10b6111da910b40c00ea46f23aab73b6a594d7c332bfc18732f54a5ad85a5
+internal_metallib_patch="$project_dir/patches/kosmickrisp/0140-precompile-internal-metal-libraries.patch"
+internal_metallib_patch_sha256=5023a6bb3722464ccd8fd1b5d3327d52ed981538fc193f42fca90a2068deb352
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
 patch1_name=0001-mtlbuffer-import-export.patch
 patch1_sha256=f2b22ba36b446febee3dee317564202766d86ee3c51b295f7e7065d8171d76ff
@@ -292,6 +294,8 @@ src/kosmickrisp/libkk/kk_draws.cl
 src/kosmickrisp/libkk/kk_geometry.cl
 src/kosmickrisp/libkk/kk_query.cl
 src/kosmickrisp/libkk/kk_query.h
+src/kosmickrisp/libkk/meson.build
+src/kosmickrisp/libkk/precompile_libkk.py
 src/kosmickrisp/vulkan/kk_bo.c
 src/kosmickrisp/vulkan/kk_bo.h
 src/kosmickrisp/vulkan/kk_buffer.c
@@ -310,6 +314,7 @@ src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
 src/kosmickrisp/vulkan/kk_descriptor_types.h
 src/kosmickrisp/vulkan/kk_device.c
 src/kosmickrisp/vulkan/kk_device.h
+src/kosmickrisp/vulkan/kk_device_lib.c
 src/kosmickrisp/vulkan/kk_device_memory.c
 src/kosmickrisp/vulkan/kk_device_memory.h
 src/kosmickrisp/vulkan/kk_image.c
@@ -539,6 +544,10 @@ git -C "$build_source_dir" apply "$patch74"
 test "$(shasum -a 256 "$patch77" | awk '{print $1}')" = "$patch77_sha256" || exit 1
 git -C "$build_source_dir" apply --check "$patch77"
 git -C "$build_source_dir" apply "$patch77"
+# Fixed internal kernels use build-time Metal IR for both compiler paths.
+test "$(shasum -a 256 "$internal_metallib_patch" | awk '{print $1}')" = "$internal_metallib_patch_sha256" || exit 1
+git -C "$build_source_dir" apply --check "$internal_metallib_patch"
+git -C "$build_source_dir" apply "$internal_metallib_patch"
 if test "$pre_render_unroll" = 1; then
     test "$(shasum -a 256 "$patch68" | awk '{print $1}')" = "$patch68_sha256" || exit 1
     git -C "$build_source_dir" apply --check "$patch68"
@@ -650,7 +659,7 @@ if test -n "$msc_sdk"; then
     git -C "$build_source_dir" apply --check "$msc_bundle_patch"
     git -C "$build_source_dir" apply "$msc_bundle_patch"
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
-    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_bundle_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_bundle_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
@@ -780,6 +789,8 @@ if test -n "$msc_sdk"; then
     # The converter is copied after relocation and our own signing passes.
     python3 "$msc_bundler" stage-driver --sdk "$msc_sdk" --root "$output_dir"
 fi
+# Retain the generated program/toolchain identities before the temporary build exits.
+cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-metallib.json"
 
 {
     printf 'mesa_revision=%s\n' "$mesa_revision"
@@ -864,6 +875,9 @@ fi
     printf 'gpl_driver_request_logging_patch_sha256=%s\n' "$patch73_sha256"
     printf 'timeline_allocation_failure_patch_sha256=%s\n' "$patch74_sha256"
     printf 'source_library_reuse_patch_sha256=%s\n' "$patch77_sha256"
+    printf 'internal_metallib_patch_sha256=%s\n' "$internal_metallib_patch_sha256"
+    printf 'internal_metallib_manifest_sha256=%s\n' "$(shasum -a 256 "$output_dir/libkk-metallib.json" | awk '{print $1}')"
+    printf 'internal_metallib_policy=build-time-metal4.0-macos26.0-no-runtime-source-fallback\n'
     printf 'sparse_strict_policy=experimental-only-MESA_KK_EXPERIMENTAL-sparse_non_resident_strict\n'
     printf 'sparse_depth_guard_sha256=%s\n' "$patch67_sha256"
     printf 'steamac_origin=fxgl/steamac@6ef3992d869e41291bb2841bef2e71ae318d2a02\n'
@@ -924,7 +938,8 @@ fi
 (cd "$output_dir" && shasum -a 256 \
     icd.d/kosmickrisp_mesa_icd.aarch64.json \
     lib/libvulkan_kosmickrisp.dylib \
-    lib/libSPIRV-Tools.dylib > artifacts.sha256)
+    lib/libSPIRV-Tools.dylib \
+    libkk-metallib.json > artifacts.sha256)
 if test -n "$msc_sdk"; then
     (cd "$output_dir" && shasum -a 256 \
         bin/limen-msc-compile-worker \
