@@ -1,5 +1,5 @@
-// Diagnostic only: force cold Metal source compilation in matched throughput
-// runs. Based on the converter probe's nonce hook; never bundle this library.
+// Diagnostic only: perturb Metal source identity in matched throughput runs.
+// Opaque OS/backend caches are not purged or proven cold. Never bundle this library.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>

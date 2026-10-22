@@ -69,7 +69,7 @@ cleanup_libraries:
 
 int main(int argc,char **argv) {
     if (argc<4 || argc>18) {
-        fprintf(stderr,"usage: %s vertex.spv fragment.spv valid|range|null|override|disabled [--expect-cache-rejection] [--no-input] [--gpl | --gpl-separated] [--zero-stride] [--signed16] [--link-repeats=N] [--create-only | --record-only --draw-repeats=N [--vary-binding]]\n",argv[0]);
+        fprintf(stderr,"usage: %s vertex.spv fragment.spv valid|range|null|override|disabled [--expect-cache-rejection] [--no-input] [--gpl | --gpl-separated] [--zero-stride] [--signed16] [--logical-tail=8|16 | --large-offset=2|4] [--link-repeats=N] [--create-only | --record-only --draw-repeats=N [--vary-binding]]\n",argv[0]);
         return 2;
     }
     bool range=!strcmp(argv[3],"range"), null_binding=!strcmp(argv[3],"null");
@@ -77,6 +77,7 @@ int main(int argc,char **argv) {
     if (strcmp(argv[3],"valid") && !range && !null_binding && !override && !disabled) return 2;
     bool expect_rejection=false,no_input=false,gpl=false,zero_stride=false;
     bool create_only=false,record_only=false,vary_binding=false,signed16=false;
+    unsigned logical_tail_bits=0,large_offset_gib=0;
     unsigned draw_repeats=10000;
     for (int i=4;i<argc;i++) {
         if (!strcmp(argv[i],"--expect-cache-rejection")) expect_rejection=true;
@@ -85,6 +86,10 @@ int main(int argc,char **argv) {
         else if (!strcmp(argv[i],"--gpl-separated")) {gpl=true;gpl_separated=true;}
         else if (!strcmp(argv[i],"--zero-stride")) zero_stride=true;
         else if (!strcmp(argv[i],"--signed16")) signed16=true;
+        else if (!strcmp(argv[i],"--logical-tail=8")) logical_tail_bits=8;
+        else if (!strcmp(argv[i],"--logical-tail=16")) logical_tail_bits=16;
+        else if (!strcmp(argv[i],"--large-offset=2")) large_offset_gib=2;
+        else if (!strcmp(argv[i],"--large-offset=4")) large_offset_gib=4;
         else if (!strcmp(argv[i],"--create-only")) create_only=true;
         else if (!strcmp(argv[i],"--record-only")) record_only=true;
         else if (!strcmp(argv[i],"--vary-binding")) vary_binding=true;
@@ -104,6 +109,13 @@ int main(int argc,char **argv) {
     if ((signed16 && (no_input || record_only)) ||
         (create_only && record_only) || (vary_binding && !record_only) ||
         (link_repeats>1 && !gpl) || (record_only && strcmp(argv[3],"valid"))) return 2;
+    if ((logical_tail_bits && large_offset_gib) ||
+        ((logical_tail_bits || large_offset_gib) &&
+         (signed16 || no_input || record_only || create_only || override || disabled || gpl || zero_stride))) return 2;
+    if(logical_tail_bits)zero_stride=true;
+    VkDeviceSize large_offset=(VkDeviceSize)large_offset_gib<<30;
+    VkDeviceSize vertex_size=large_offset?large_offset+65536:logical_tail_bits?4+logical_tail_bits/8:128;
+    uint32_t first_vertex=(uint32_t)(large_offset/16);
     unsigned mismatches=0;
     const uint32_t width=64,height=16,tile=16;
     VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_3};
@@ -116,7 +128,8 @@ int main(int argc,char **argv) {
     uint32_t count=1; VkPhysicalDevice physical;
     CHECK(vkEnumeratePhysicalDevices(instance,&count,&physical)); if(count!=1)return 1;
     VkPhysicalDeviceDriverProperties driver={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-    VkPhysicalDeviceProperties2 props={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&driver};
+    VkPhysicalDeviceMaintenance4Properties maintenance4={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,.pNext=&driver};
+    VkPhysicalDeviceProperties2 props={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&maintenance4};
     vkGetPhysicalDeviceProperties2(physical,&props);
     if(driver.driverID!=VK_DRIVER_ID_MESA_KOSMICKRISP)return 1;
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT qgpl={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
@@ -125,15 +138,21 @@ int main(int argc,char **argv) {
     VkPhysicalDeviceFeatures2 qfeatures={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&qr2};
     vkGetPhysicalDeviceFeatures2(physical,&qfeatures);
     bool robust=range||disabled, pipeline_robustness=override||disabled;
+    if(large_offset && (!qfeatures.features.sparseBinding || !qfeatures.features.sparseResidencyBuffer ||
+       maintenance4.maxBufferSize<vertex_size || props.properties.limits.sparseAddressSpaceSize<vertex_size)){
+        printf("{\"unsupported\":\"large sparse vertex buffer features or size limit\"}\n");return 77;
+    }
     if ((robust && (!qfeatures.features.robustBufferAccess||!qr2.robustBufferAccess2)) ||
         (override && !qr2.robustBufferAccess2) || (null_binding && !qr2.nullDescriptor) ||
         (pipeline_robustness && !qpr.pipelineRobustness) || (gpl&&!qgpl.graphicsPipelineLibrary)) return 1;
     uint32_t n=0; vkGetPhysicalDeviceQueueFamilyProperties(physical,&n,NULL);
     VkQueueFamilyProperties *families=calloc(n,sizeof(*families));vkGetPhysicalDeviceQueueFamilyProperties(physical,&n,families);
-    uint32_t family=0;while(family<n && !(families[family].queueFlags&VK_QUEUE_GRAPHICS_BIT))family++;
+    VkQueueFlags required_queue=VK_QUEUE_GRAPHICS_BIT|(large_offset?VK_QUEUE_SPARSE_BINDING_BIT:0);
+    uint32_t family=0;while(family<n && (families[family].queueFlags&required_queue)!=required_queue)family++;
     free(families);if(family==n)return 1;
     float priority=1;VkDeviceQueueCreateInfo qci={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,.queueFamilyIndex=family,.queueCount=1,.pQueuePriorities=&priority};
-    VkPhysicalDeviceFeatures enabled={.robustBufferAccess=robust};
+    VkPhysicalDeviceFeatures enabled={.robustBufferAccess=robust,
+        .sparseBinding=large_offset!=0,.sparseResidencyBuffer=large_offset!=0};
     VkPhysicalDeviceRobustness2FeaturesEXT r2={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
         .robustBufferAccess2=robust,.nullDescriptor=null_binding};
     VkPhysicalDevicePipelineRobustnessFeaturesEXT pr={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT,.pipelineRobustness=pipeline_robustness};
@@ -148,6 +167,11 @@ int main(int argc,char **argv) {
     fprintf(stderr,"MSC_VERTEX_PROFILE robustBufferAccess=%u robustBufferAccess2=%u nullDescriptor=%u pipelineRobustness=%u graphicsPipelineLibrary=%u no_input=%u\n",
         robust,robust,null_binding,pipeline_robustness,gpl,no_input);
     fprintf(stderr,"MSC_VERTEX_INPUT signed16_format=%u shader_input_bits=32\n",signed16);
+    if(logical_tail_bits || large_offset)fprintf(stderr,"MSC_VERTEX_EDGE logical_tail_bits=%u virtual_bytes=%llu first_vertex=%u sparseBinding=%u sparseResidencyBuffer=%u other_core_features_except_profile=0\n",
+        logical_tail_bits,(unsigned long long)vertex_size,first_vertex,large_offset!=0,large_offset!=0);
+    if(logical_tail_bits || large_offset)fprintf(stderr,"MSC_VERTEX_LIMITS maxBufferSize=%llu sparseAddressSpaceSize=%llu residencyNonResidentStrict=%u\n",
+        (unsigned long long)maintenance4.maxBufferSize,(unsigned long long)props.properties.limits.sparseAddressSpaceSize,
+        props.properties.sparseProperties.residencyNonResidentStrict);
     VkQueue q;vkGetDeviceQueue(d,family,0,&q);
     VkImageCreateInfo imci={.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,.imageType=VK_IMAGE_TYPE_2D,.format=VK_FORMAT_R8G8B8A8_UNORM,
         .extent={width,height,1},.mipLevels=1,.arrayLayers=1,.samples=VK_SAMPLE_COUNT_1_BIT,.tiling=VK_IMAGE_TILING_OPTIMAL,
@@ -178,7 +202,11 @@ int main(int argc,char **argv) {
         {.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_FRAGMENT_BIT,.module=shaders[1],.pName="main"}};
     VkVertexInputBindingDescription binding={0,zero_stride?0:16,VK_VERTEX_INPUT_RATE_VERTEX};
     fprintf(stderr,"MSC_VERTEX_STRIDE bytes=%u\n",binding.stride);
-    VkVertexInputAttributeDescription attribute={0,0,signed16?VK_FORMAT_R16G16B16A16_SINT:VK_FORMAT_R32G32B32A32_SFLOAT,16};
+    VkVertexInputAttributeDescription attribute={0,0,
+        logical_tail_bits==8?VK_FORMAT_R8_UNORM:logical_tail_bits==16?VK_FORMAT_R16_UNORM:
+        signed16?VK_FORMAT_R16G16B16A16_SINT:VK_FORMAT_R32G32B32A32_SFLOAT,logical_tail_bits?4:16};
+    VkFormatProperties vertex_format;vkGetPhysicalDeviceFormatProperties(physical,attribute.format,&vertex_format);
+    if(!(vertex_format.bufferFeatures&VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT))return 77;
     VkPipelineVertexInputStateCreateInfo vi={.sType=VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,.vertexBindingDescriptionCount=1,.pVertexBindingDescriptions=&binding,.vertexAttributeDescriptionCount=1,.pVertexAttributeDescriptions=&attribute};
     VkPipelineInputAssemblyStateCreateInfo ia={.sType=VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
     VkViewport viewport={0,0,width,height,0,1};VkRect2D rect={{0,0},{width,height}};
@@ -211,31 +239,66 @@ int main(int argc,char **argv) {
             argv[3],gpl?"true":"false",gpl_separated?"true":"false",link_repeats);
         goto cleanup_pipelines;
     }
-    VkBuffer buffers[2];VkDeviceMemory buffer_memory[2];
+    VkBuffer buffers[2],staging=VK_NULL_HANDLE;VkDeviceMemory buffer_memory[2],staging_memory=VK_NULL_HANDLE;
+    VkDeviceSize allocation_size[2];
     for(uint32_t i=0;i<2;i++){
-        VkBufferCreateInfo bci={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=i?width*height*4:128,
-            .usage=i?VK_BUFFER_USAGE_TRANSFER_DST_BIT:VK_BUFFER_USAGE_VERTEX_BUFFER_BIT};
+        bool sparse_vertex=large_offset && i==0;
+        VkBufferCreateInfo bci={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=i?width*height*4:vertex_size,
+            .usage=i?VK_BUFFER_USAGE_TRANSFER_DST_BIT:VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|(sparse_vertex?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0),
+            .flags=sparse_vertex?VK_BUFFER_CREATE_SPARSE_BINDING_BIT|VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT:0};
         CHECK(vkCreateBuffer(d,&bci,NULL,&buffers[i]));vkGetBufferMemoryRequirements(d,buffers[i],&req);
+        if(sparse_vertex && req.alignment!=65536)return 77;
+        type=memory_type(physical,req.memoryTypeBits,sparse_vertex?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);if(type==UINT32_MAX)return 1;
+        allocation_size[i]=sparse_vertex?65536:req.size;
+        mai=(VkMemoryAllocateInfo){.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=allocation_size[i],.memoryTypeIndex=type};
+        CHECK(vkAllocateMemory(d,&mai,NULL,&buffer_memory[i]));
+        if(!sparse_vertex)CHECK(vkBindBufferMemory(d,buffers[i],buffer_memory[i],0));
+    }
+    if(large_offset){
+        VkSparseMemoryBind page={.resourceOffset=large_offset,.size=65536,.memory=buffer_memory[0]};
+        VkSparseBufferMemoryBindInfo binding_info={buffers[0],1,&page};
+        VkBindSparseInfo sparse_info={.sType=VK_STRUCTURE_TYPE_BIND_SPARSE_INFO,.bufferBindCount=1,.pBufferBinds=&binding_info};
+        VkFenceCreateInfo fence_info={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};VkFence binding_fence;
+        CHECK(vkCreateFence(d,&fence_info,NULL,&binding_fence));
+        CHECK(vkQueueBindSparse(q,1,&sparse_info,binding_fence));
+        CHECK(vkWaitForFences(d,1,&binding_fence,VK_TRUE,UINT64_C(10000000000)));
+        vkDestroyFence(d,binding_fence,NULL);
+        VkBufferCreateInfo staging_info={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=128,.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+        CHECK(vkCreateBuffer(d,&staging_info,NULL,&staging));vkGetBufferMemoryRequirements(d,staging,&req);
         type=memory_type(physical,req.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);if(type==UINT32_MAX)return 1;
         mai=(VkMemoryAllocateInfo){.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=req.size,.memoryTypeIndex=type};
-        CHECK(vkAllocateMemory(d,&mai,NULL,&buffer_memory[i]));CHECK(vkBindBufferMemory(d,buffers[i],buffer_memory[i],0));
+        CHECK(vkAllocateMemory(d,&mai,NULL,&staging_memory));CHECK(vkBindBufferMemory(d,staging,staging_memory,0));
     }
-    float *vertices;CHECK(vkMapMemory(d,buffer_memory[0],0,VK_WHOLE_SIZE,0,(void**)&vertices));
-    for(uint32_t i=0;i<32;i++)vertices[i]=0.875f;
-    for(uint32_t v=0;v<3;v++){
+    VkDeviceMemory upload_memory=large_offset?staging_memory:buffer_memory[0];
+    float *vertices;CHECK(vkMapMemory(d,upload_memory,0,VK_WHOLE_SIZE,0,(void**)&vertices));
+    if(logical_tail_bits){
+        memset(vertices,0xe7,(size_t)allocation_size[0]);
+        if(logical_tail_bits==8)((uint8_t*)vertices)[4]=64;
+        else{uint16_t value=32768;memcpy((uint8_t*)vertices+4,&value,sizeof(value));}
+    }else{
+      for(uint32_t i=0;i<32;i++)vertices[i]=0.875f;
+      for(uint32_t v=0;v<3;v++){
         if(signed16){
             const int16_t color[4]={-16384,-8192,0,16384};
             memcpy(vertices+8+4*v,color,sizeof(color));
         }else{
             vertices[8+4*v]=0.25f;vertices[9+4*v]=0.5f;vertices[10+4*v]=0.75f;vertices[11+4*v]=1.0f;
         }
+      }
     }
-    VkMappedMemoryRange mapped={.sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,.memory=buffer_memory[0],.size=VK_WHOLE_SIZE};
-    CHECK(vkFlushMappedMemoryRanges(d,1,&mapped));vkUnmapMemory(d,buffer_memory[0]);
+    VkMappedMemoryRange mapped={.sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,.memory=upload_memory,.size=VK_WHOLE_SIZE};
+    CHECK(vkFlushMappedMemoryRanges(d,1,&mapped));vkUnmapMemory(d,upload_memory);
     VkCommandPoolCreateInfo cpci={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,.queueFamilyIndex=family};VkCommandPool pool;CHECK(vkCreateCommandPool(d,&cpci,NULL,&pool));
     VkCommandBufferAllocateInfo cbai={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,.commandPool=pool,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1};
     VkCommandBuffer cmd;CHECK(vkAllocateCommandBuffers(d,&cbai,&cmd));
     VkCommandBufferBeginInfo begin={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};CHECK(vkBeginCommandBuffer(cmd,&begin));
+    if(large_offset){
+        VkBufferCopy upload={.dstOffset=large_offset,.size=128};vkCmdCopyBuffer(cmd,staging,buffers[0],1,&upload);
+        VkMemoryBarrier dependency={.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_SHADER_READ_BIT};
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT|VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+            0,1,&dependency,0,NULL,0,NULL);
+    }
     VkClearValue clear={.color={.float32={17.0f/255,51.0f/255,85.0f/255,1}}};
     VkRenderPassBeginInfo rpbi={.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,.renderPass=rp,.framebuffer=fb,.renderArea=rect,.clearValueCount=1,.pClearValues=&clear};
     vkCmdBeginRenderPass(cmd,&rpbi,VK_SUBPASS_CONTENTS_INLINE);
@@ -258,8 +321,16 @@ int main(int argc,char **argv) {
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
         VkBuffer vertex=(i==1 && null_binding)?VK_NULL_HANDLE:buffers[0];
         VkDeviceSize offset=vertex?16:0,size=(i==1 && (range||override))?16:64;
+        if(logical_tail_bits){
+            offset=vertex && i==1 && range?logical_tail_bits/8:0;
+            size=VK_WHOLE_SIZE;
+        }else if(large_offset){
+            size=i==1 && range?large_offset+16:vertex_size-16;
+        }
+        if(logical_tail_bits || large_offset)fprintf(stderr,"MSC_VERTEX_DRAW region=%u null=%u offset=%llu size=%llu first_vertex=%u attribute_offset=%u\n",
+            i,vertex==VK_NULL_HANDLE,(unsigned long long)offset,(unsigned long long)size,first_vertex,attribute.offset);
         vkCmdBindVertexBuffers2(cmd,0,1,&vertex,&offset,vertex?&size:NULL,NULL);
-        vkCmdDraw(cmd,3,1,0,0);
+        vkCmdDraw(cmd,3,1,first_vertex,0);
     }
     vkCmdEndRenderPass(cmd);
     if(!record_only){
@@ -283,19 +354,26 @@ int main(int argc,char **argv) {
     mapped.memory=buffer_memory[1];CHECK(vkInvalidateMappedMemoryRanges(d,1,&mapped));
     for(uint32_t y=0;y<height;y++)for(uint32_t x=0;x<width;x++){
         unsigned region=x/tile;int expected[4]={64,128,191,255};
+        if(logical_tail_bits){expected[0]=logical_tail_bits==8?64:128;expected[1]=0;expected[2]=0;}
         if(signed16){expected[0]=0;expected[1]=64;expected[2]=128;expected[3]=255;}
         if(region==3 || (region==1 && override && expect_rejection)){expected[0]=17;expected[1]=51;expected[2]=85;expected[3]=255;}
-        else if(region==1 && (range||null_binding||override) && !no_input)for(int c=0;c<4;c++)expected[c]=signed16?128:0;
+        else if(region==1 && (range||null_binding||override) && !no_input){
+            for(int c=0;c<4;c++)expected[c]=signed16?128:0;
+            if(logical_tail_bits)expected[3]=255;
+        }
         for(unsigned c=0;c<4;c++)if(abs((int)pixels[(y*width+x)*4+c]-expected[c])>1){
             if(mismatches<8)fprintf(stderr,"pixel(%u,%u) channel%u: %u != %d\n",x,y,c,pixels[(y*width+x)*4+c],expected[c]);mismatches++;
         }
     }
-    printf("{\"profile\":\"%s\",\"no_input\":%s,\"gpl\":%s,\"pixels_checked\":%u,\"channel_mismatches\":%u,\"robust_override_result\":%d,\"enabled_features\":{\"robustBufferAccess\":%u,\"robustBufferAccess2\":%u,\"nullDescriptor\":%u,\"pipelineRobustness\":%u,\"graphicsPipelineLibrary\":%u,\"storageInputOutput16\":%u,\"shaderInt16\":%u},\"signed16\":%s}\n",
-        argv[3],no_input?"true":"false",gpl?"true":"false",width*height,mismatches,rejected_result,robust,robust,null_binding,pipeline_robustness,gpl,0,0,signed16?"true":"false");
+    printf("{\"profile\":\"%s\",\"no_input\":%s,\"gpl\":%s,\"pixels_checked\":%u,\"channel_mismatches\":%u,\"robust_override_result\":%d,\"enabled_features\":{\"robustBufferAccess\":%u,\"robustBufferAccess2\":%u,\"nullDescriptor\":%u,\"pipelineRobustness\":%u,\"graphicsPipelineLibrary\":%u,\"storageInputOutput16\":%u,\"shaderInt16\":%u,\"sparseBinding\":%u,\"sparseResidencyBuffer\":%u},\"signed16\":%s,\"edge\":{\"logical_tail_bits\":%u,\"large_offset_gib\":%u,\"vertex_buffer_size\":%llu,\"vertex_backing_bytes\":%llu,\"first_vertex\":%u,\"padded_tail_poison\":%u}}\n",
+        argv[3],no_input?"true":"false",gpl?"true":"false",width*height,mismatches,rejected_result,robust,robust,null_binding,pipeline_robustness,gpl,0,0,large_offset!=0,large_offset!=0,signed16?"true":"false",
+        logical_tail_bits,large_offset_gib,(unsigned long long)vertex_size,(unsigned long long)allocation_size[0],first_vertex,logical_tail_bits?0xe7:0);
     vkUnmapMemory(d,buffer_memory[1]);
 cleanup_commands:
     if(fence)vkDestroyFence(d,fence,NULL);
     vkDestroyCommandPool(d,pool,NULL);
+    if(staging)vkDestroyBuffer(d,staging,NULL);
+    if(staging_memory)vkFreeMemory(d,staging_memory,NULL);
     for(uint32_t i=0;i<2;i++){vkDestroyBuffer(d,buffers[i],NULL);vkFreeMemory(d,buffer_memory[i],NULL);}
 cleanup_pipelines:
     for(uint32_t i=0;i<2;i++)vkDestroyShaderModule(d,shaders[i],NULL);
