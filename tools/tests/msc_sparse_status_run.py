@@ -55,6 +55,9 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--mode", choices=("msl", "msc"), required=True)
     parser.add_argument("--expect", choices=("pass", "reject"), default="pass")
+    parser.add_argument("--diagnostic-label",
+                        default="A1c baseline/0104 private candidate with old helper; not integrated build19",
+                        help="Provenance label only; does not alter compiler or output requirements")
     args = parser.parse_args()
     if args.expect == "reject" and args.mode != "msc":
         parser.error("the precise rejection control requires strict MSC")
@@ -79,7 +82,7 @@ def main():
              *sorted(build.glob("*-status.spv"))]
     inputs = {
         "scope": "MSC-A4 texel-buffer consumed residency; generic image status remains open",
-        "diagnostic_label": "A1c baseline/0104 private candidate with old helper; not integrated build19",
+        "diagnostic_label": args.diagnostic_label,
         "mode": args.mode, "expected": args.expect, "strict_msc": True,
         "initial_resident_data": "zero", "virtual_page_boundary": [4095, 4096],
         "physical_source_pages": 3, "default_feature_profile": True,
