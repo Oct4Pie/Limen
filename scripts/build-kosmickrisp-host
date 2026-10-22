@@ -47,9 +47,13 @@ msc_dump_patch_sha256=ce9016075fc8807ce3a83db82335a2c1caaae2822ee73b1735c22717de
 msc_worker_patch="$project_dir/patches/kosmickrisp/0095-msc-isolated-compilation.patch"
 msc_worker_patch_sha256=82b037cdbb92bff52d9ae9fb4715aa7b606b1dc63c50245003666080378d5aee
 msc_worker_source="$project_dir/tools/msc_compile_worker.c"
-msc_worker_source_sha256=e8ddf5907dffc69490752b54eee9a4d92da8d9808ec704856a4689bbb9f2e816
+msc_worker_source_sha256=19c43eaa92b94a8771bc5cf271b29ac26d94d2b54970137b099d34cf07c80904
 msc_min_lod_patch="$project_dir/patches/kosmickrisp/0096-msc-image-view-min-lod.patch"
 msc_min_lod_patch_sha256=fe5e72848dcb452b113e605a601467710e6e69b6e79a5fd9c43d940c10ec187b
+msc_worker_fault_patch="$project_dir/patches/kosmickrisp/0120-msc-worker-fault-containment.patch"
+msc_worker_fault_patch_sha256=62a6ee8b89f0e0c7f3268183cf8378af2cba05138ad17f4a2c46875a59e1f821
+msc_worker_rejection_patch="$project_dir/patches/kosmickrisp/0121-msc-worker-validate-rejection.patch"
+msc_worker_rejection_patch_sha256=0d72594e58aaa2e1c6a111df6b651b0e9f329586f99ec1a77dd823757f34621d
 if test -n "$msc_sdk"; then
     case "$source_dir" in "$project_dir"/build/results/msc-backend-*/source) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/source' >&2; exit 2;; esac
     case "$output_dir" in "$project_dir"/build/results/msc-backend-*/driver) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/driver' >&2; exit 2;; esac
@@ -600,13 +604,20 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_min_lod_patch" | awk '{print $1}')" = "$msc_min_lod_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_min_lod_patch"
     git -C "$build_source_dir" apply "$msc_min_lod_patch"
+    test "$(shasum -a 256 "$msc_worker_fault_patch" | awk '{print $1}')" = "$msc_worker_fault_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_worker_fault_patch"
+    git -C "$build_source_dir" apply "$msc_worker_fault_patch"
+    test "$(shasum -a 256 "$msc_worker_rejection_patch" | awk '{print $1}')" = "$msc_worker_rejection_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_worker_rejection_patch"
+    git -C "$build_source_dir" apply "$msc_worker_rejection_patch"
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
-    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
         src/vulkan/runtime/vk_nir.c src/kosmickrisp/vulkan/kk_msc_dump.h \
         src/kosmickrisp/vulkan/kk_msc_worker.h src/kosmickrisp/vulkan/kk_msc_push.h \
+        src/kosmickrisp/vulkan/kk_msc_worker_transport.h \
         src/microsoft/compiler/dxil_internal.h \
         src/microsoft/compiler/dxil_signature.c \
         src/compiler/nir/nir_lower_readonly_images_to_tex.c \
@@ -833,6 +844,8 @@ fi
         printf 'msc_vertex_clamp_width_patch_sha256=%s\n' "$msc_vertex_clamp_patch_sha256"
         printf 'msc_failure_capture_patch_sha256=%s\n' "$msc_dump_patch_sha256"
         printf 'msc_isolated_compilation_patch_sha256=%s\n' "$msc_worker_patch_sha256"
+        printf 'msc_worker_fault_containment_patch_sha256=%s\n' "$msc_worker_fault_patch_sha256"
+        printf 'msc_worker_rejection_validation_patch_sha256=%s\n' "$msc_worker_rejection_patch_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_compiler_patches_sha256=%s\n' "$msc_compiler_sha256"
