@@ -14,7 +14,8 @@ from msc_host_common import verify_loaded_libraries, verify_compiler_selection
 
 PHASES = ["zero", "fractional", "floor-boundary", "base-mip", "live-update",
           "descriptor-copy", "update-back", "null", "restore"]
-FEATURES = "MSC_MIN_LOD_FEATURES minLod=1 robustImageAccess2=1 nullDescriptor=1 all_other_features=0"
+FEATURES = ("MSC_MIN_LOD_FEATURES minLod={minlod} robustImageAccess2=1 nullDescriptor=1 "
+            "samplerAnisotropy={aniso} shaderSampledImageArrayNonUniformIndexing={nonuniform} all_other_features=0")
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -29,7 +30,31 @@ def main():
                         help="Disable the device feature and set every view clamp to zero.")
     parser.add_argument("--push", action="store_true", help="Exercise minLOD push descriptor snapshots.")
     parser.add_argument("--sampler-clamp", action="store_true", help="Test image clamps above and below sampler LOD 0.25.")
+    parser.add_argument("--separate", action="store_true", help="Use independently bound image and sampler arrays.")
+    parser.add_argument("--filter-pattern", action="store_true", help="Use nonuniform mip texels and distinct min/mag filters.")
+    parser.add_argument("--swap-filter", action="store_true", help="Reverse min/mag filters in the patterned arm.")
+    parser.add_argument("--anisotropy", action="store_true", help="Exercise four anisotropic taps with a 4:0.5 footprint.")
+    parser.add_argument("--nonuniform", action="store_true", help="Select descriptors independently in adjacent fragment lanes.")
+    parser.add_argument("--sampler-churn", action="store_true", help="Cycle 8192 sampler allocations and preserve two deduplicated live samplers for readback.")
+    parser.add_argument("--varying-footprint", action="store_true", help="Keep descriptors quad-uniform while implicit footprints cross the view clamp in adjacent lanes.")
+    parser.add_argument("--bias-boundary", action="store_true", help="Check aggregate sampler plus shader bias clamping with lambda_base=-15.")
+    parser.add_argument("--nonuniform-queries", action="store_true", help="Include the separately tracked nonuniform query control.")
+    parser.add_argument("--expect-shared-failure", action="store_true", help="Require both compilers to fail the oracle equally.")
     args = parser.parse_args()
+    if args.baseline and args.expect_shared_failure:
+        parser.error("baseline modes are mutually exclusive")
+    if args.anisotropy and (not args.filter_pattern or args.sampler_clamp):
+        parser.error("anisotropy requires filter-pattern without sampler-clamp")
+    if args.varying_footprint and (not args.filter_pattern or args.anisotropy or args.nonuniform or args.bias_boundary or args.sampler_clamp):
+        parser.error("varying-footprint requires filter-pattern without anisotropy, nonuniform, bias-boundary or sampler-clamp")
+    if args.bias_boundary and (not args.filter_pattern or args.anisotropy or args.nonuniform):
+        parser.error("bias-boundary requires filter-pattern without anisotropy or nonuniform")
+    if args.nonuniform_queries and not args.nonuniform:
+        parser.error("nonuniform-queries requires nonuniform")
+    if args.swap_filter and not args.filter_pattern:
+        parser.error("swap-filter requires filter-pattern")
+    flags = ("disable_minlod", "push", "sampler_clamp", "separate", "filter_pattern",
+             "swap_filter", "anisotropy", "nonuniform", "nonuniform_queries", "bias_boundary", "varying_footprint", "sampler_churn")
     phases_expected = PHASES.copy()
     if args.push:
         phases_expected[5] = "push-copy-value"
@@ -63,7 +88,10 @@ def main():
     spirv = []
     for source in (sources[2], sources[1]):
         target = build / (source.name + ".spv")
-        build_run([glslang, "-V", "--target-env", "vulkan1.2", source, "-o", target])
+        defines = [name for name, enabled in (("SEPARATE", args.separate), ("FILTER_PATTERN", args.filter_pattern),
+                                              ("NONUNIFORM", args.nonuniform), ("NONUNIFORM_QUERIES", args.nonuniform_queries), ("BIAS_BOUNDARY", args.bias_boundary), ("VARYING_FOOTPRINT", args.varying_footprint)) if enabled] if source == sources[1] else []
+        build_run([glslang, "-V", "--target-env", "vulkan1.2",
+                   *["-D" + name + "=1" for name in defines], source, "-o", target])
         build_run([validator, "--target-env", "vulkan1.2", target])
         spirv.append(target)
     base = {k: v for k, v in os.environ.items()
@@ -75,10 +103,24 @@ def main():
     files = [*sources, Path(__file__).resolve(), executable, *spirv, converter,
              driver / "build.lock", driver / "lib/libvulkan_kosmickrisp.dylib",
              driver / "lib/libSPIRV-Tools.dylib", driver / "loader/lib/libvulkan.1.dylib"]
-    inputs = {"baseline": args.baseline, "feature_minlod_enabled": not args.disable_minlod,
+    sampler_lods = ([.25, .75 if args.separate else .25] if args.sampler_clamp else
+                    [0, 0] if args.filter_pattern else [0, 3])
+    inputs = {"baseline": args.baseline, "expect_shared_failure": args.expect_shared_failure,
+              "feature_minlod_enabled": not args.disable_minlod,
               "strict_msc": True, "single_pipeline_reused": True, "push_descriptors": args.push,
-              "sampler_lod_min": .25 if args.sampler_clamp else 0,
-              "sampler_lod_max": .25 if args.sampler_clamp else 3,
+              "fixture_flags": {name: getattr(args, name) for name in flags},
+              "sampler_lod_intervals": ([[0, .25], [0, .25]] if args.bias_boundary else
+                                        [[0, 3], [0, 3]] if args.varying_footprint else
+                                        [[value, value] for value in sampler_lods]
+                                        if args.sampler_clamp or args.filter_pattern else [[0, 3], [0, 3]]),
+              "varying_footprint_oracle": "view minimum raised to base+1.5; intervals 0..3; x2/x3 lanes straddle clamp" if args.varying_footprint else None,
+              "sampler_bias": 15 if args.bias_boundary else 0,
+              "bias_query_control": "constant output; ordinary arms retain query checks" if args.bias_boundary else None,
+              "nonuniform_implicit_lod_defined": False if args.nonuniform_queries else None,
+              "nonuniform_sample_operation": "explicit Grad (quadDivergentImplicitLod=false)" if args.nonuniform else None,
+              "sampling_oracle": "Vulkan sampler clamp then image view clamp; min/mag uses pre-view lambda",
+              "pattern_mip_weights": "exact eighths (0.1/1.1 view minima replaced only in pattern arms by 0.125/1.125)",
+              "anisotropy_oracle": "four equal taps at original major-axis offsets -.3, -.1, .1, .3" if args.anisotropy else None,
               "sha256": {str(f): digest(f) for f in files},
               "environment": {k: v for k, v in base.items()
                               if k.startswith(("DYLD_", "VK_", "MESA_", "LIMEN_"))}}
@@ -87,12 +129,7 @@ def main():
     for mode in ("msl", "msc"):
         env = dict(base, LIMEN_KK_SHADER_COMPILER=mode)
         command = [str(executable), *map(str, spirv)]
-        if args.disable_minlod:
-            command.append("--disable-minlod")
-        if args.push:
-            command.append("--push")
-        if args.sampler_clamp:
-            command.append("--sampler-clamp")
+        command.extend("--" + name.replace("_", "-") for name in flags if getattr(args, name))
         try:
             p = subprocess.run(command, env=env, text=True, capture_output=True, timeout=90)
             stdout, stderr, code = p.stdout, p.stderr, p.returncode
@@ -115,8 +152,12 @@ def main():
                   "exact_values": len(phases) == 9 and all(len(r.get("values", [])) == 96 for r in phases),
                   "loaded_libraries": loaded["verified"],
                   "compiler": selection["verified"] if mode == "msc" else not loaded["loaded"]["converter"],
-                  "features": stderr.count(FEATURES.replace("minLod=1", "minLod=0")
-                                           if args.disable_minlod else FEATURES) == 1,
+                  "features": stderr.count(FEATURES.format(minlod=int(not args.disable_minlod),
+                                                           aniso=int(args.anisotropy), nonuniform=int(args.nonuniform))) == 1,
+                  "sampler_churn": ("MSC_MIN_LOD_SAMPLER_CHURN transient_allocations=8192 duplicate_acquires=4098 final_live_duplicates=2" in stderr) if args.sampler_churn else True,
+                  "derivative_contract": not args.nonuniform_queries,
+                  "reported_properties": stderr.count("MSC_MIN_LOD_PROPERTIES quadDivergentImplicitLod=0 maxSamplerLodBias=15") == 1,
+                  "anisotropy_sensitivity": ("MSC_MIN_LOD_ORACLE anisotropic_vs_single_tap=" in stderr) if args.anisotropy else True,
                   "binding": stderr.count("MSC_MIN_LOD_BINDING mode=" + ("push" if args.push else "set")) == 1,
                   "guards": len(phases) == 9 and all(r["guard_mismatches"] == 0 for r in phases),
                   "totals": len(summary) == 1 and summary[0]["checked_components"] == 864
@@ -136,10 +177,14 @@ def main():
     success = all(r["success"] for r in results) and difference is not None and difference <= .001
     baseline_sensitive = args.baseline and results[0]["success"] and not results[1]["success"] and all(
         value for key, value in results[1]["checks"].items() if key != "output") and results[1]["exit"] == 1
+    shared_sensitive = args.expect_shared_failure and difference == 0 and all(
+        r["exit"] == 1 and not r["checks"]["output"] and
+        all(value for key, value in r["checks"].items() if key != "output") for r in results)
     report = {"native_output_passed": results[1]["success"], "msl_output_passed": results[0]["success"],
               "msl_native_max_difference": difference, "comparison_passed": success,
-              "baseline_sensitivity_passed": baseline_sensitive, "gpu_output_checked": comparable,
-              "success": baseline_sensitive if args.baseline else success}
+              "baseline_sensitivity_passed": baseline_sensitive, "shared_failure_sensitivity_passed": shared_sensitive,
+              "gpu_output_checked": comparable,
+              "success": baseline_sensitive if args.baseline else shared_sensitive if args.expect_shared_failure else success}
     (output / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)
     return 0 if report["success"] else 1
