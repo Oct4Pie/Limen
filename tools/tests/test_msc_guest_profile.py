@@ -150,7 +150,7 @@ class GuestProfileValidation(unittest.TestCase):
             output = Path(tmp)/"uncreated"
             base = ["msc_fossilize_host.py", "--driver", tmp, "--converter", tmp,
                     "--replay", tmp, "--corpus", tmp, "--output", str(output)]
-            for options in (["--guest-profile", "missing"],
+            for options in ([], ["--guest-profile", "missing"],
                             ["--guest-profile", "missing", "--guest-registry", "missing"],
                             ["--guest-profile", "missing", "--guest-registry", "missing",
                              "--game", "warframe", "--minimum-native-coverage", "0.94"],
