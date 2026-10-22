@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check same-device MSC compile coalescing and deterministic negative records."""
+"""Check same-device MSC compile coalescing and legacy or newly native controls."""
 import argparse
 import csv
 import hashlib
@@ -18,6 +18,8 @@ def main():
     p = argparse.ArgumentParser()
     for name in ["driver", "converter", "probe", "supported", "unsupported", "output"]:
         p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--formerly-unsupported-native", action="store_true",
+                   help="require the former physical-address rejection to compile natively and reuse AIR")
     a = p.parse_args()
     driver, converter, probe, supported, unsupported, output = [getattr(a, x).resolve() for x in ["driver", "converter", "probe", "supported", "unsupported", "output"]]
     output.mkdir(parents=True, exist_ok=False)
@@ -27,7 +29,8 @@ def main():
                LIMEN_KK_MSC_DYLIB=str(converter), LIMEN_KK_MSC_COMPARE="1", LIMEN_KK_SHADER_COMPILER="msc",
                LIMEN_KK_CACHE_LOG="1", MESA_SHADER_CACHE_DISABLE="false", PROBE_THREADS="16", LIMEN_TEST_MINIMAL_FEATURES="1",
                MESA_SHADER_CACHE_DIR=str(output / "mesa"), LIMEN_KK_METAL_CACHE_DIR=str(output / "metal"))
-    inputs = {"driver_sha256": hashlib.sha256((driver / "lib/libvulkan_kosmickrisp.dylib").read_bytes()).hexdigest(),
+    inputs = {"formerly_unsupported_native": a.formerly_unsupported_native,
+              "driver_sha256": hashlib.sha256((driver / "lib/libvulkan_kosmickrisp.dylib").read_bytes()).hexdigest(),
               "converter_sha256": hashlib.sha256(converter.read_bytes()).hexdigest(),
               "probe_sha256": hashlib.sha256(probe.read_bytes()).hexdigest(),
               "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -35,8 +38,10 @@ def main():
               "environment": {k: v for k, v in env.items() if k.startswith(("DYLD_", "VK_", "MESA_", "LIMEN_", "PROBE_"))}}
     (output / "inputs.json").write_text(json.dumps(inputs, indent=2))
     results = []
+    second = "address" if a.formerly_unsupported_native else "negative"
     for tag, shader, success in [("positive-cold", supported, True), ("positive-warm", supported, True),
-                                 ("negative-cold", unsupported, False), ("negative-warm", unsupported, False)]:
+                                 (second+"-cold", unsupported, a.formerly_unsupported_native),
+                                 (second+"-warm", unsupported, a.formerly_unsupported_native)]:
         proc = subprocess.run([str(probe), *([str(shader)] * 32)], env=env, capture_output=True, text=True, timeout=90)
         (output / (tag + ".stdout")).write_text(proc.stdout)
         (output / (tag + ".stderr")).write_text(proc.stderr)
@@ -58,6 +63,8 @@ def main():
         (output / "results.json").write_text(json.dumps(results, indent=2))
         expected = {"positive-cold": {"air_miss": 1, "dxil_miss": 1, "air_hit": 31},
                     "positive-warm": {"air_hit": 32},
+                    "address-cold": {"air_miss": 1, "dxil_miss": 1, "air_hit": 31},
+                    "address-warm": {"air_hit": 32},
                     "negative-cold": {"air_miss": 1, "negative_stored": 1, "negative_hit": 31},
                     "negative-warm": {"negative_hit": 32}}[tag]
         assert counts == expected, (tag, counts, expected)

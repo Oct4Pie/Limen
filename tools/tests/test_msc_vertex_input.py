@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected-pixel controls for MSC vertex-input admission and backend transitions.
+"""Expected-pixel controls for native MSC vertex pulling and backend transitions.
  Self-authored shader inputs only.
 """
 import argparse
@@ -22,6 +22,11 @@ def main():
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--skip-zero-stride", action="store_true",
                    help="Only for the intermediate pre-stride-repair generation")
+    p.add_argument("--signed16", action="store_true", help="Also test negative16-bit vertex format sign extension")
+    p.add_argument("--gpl-separated", action="store_true",
+                   help="Use four separate GPL libraries for the GPL output controls")
+    p.add_argument("--legacy-admission", action="store_true",
+                   help="Reproduce the committed build11 guard, before native vertex pulling")
     a = p.parse_args()
     driver, converter, fixture, output = [
         getattr(a, name).resolve() for name in ("driver", "converter", "fixture", "output")]
@@ -34,6 +39,7 @@ def main():
                 VK_DRIVER_FILES=str(driver / "icd.d/kosmickrisp_mesa_icd.aarch64.json"),
                 LIMEN_KK_MSC_DYLIB=str(converter),
                 LIMEN_KK_CACHE_LOG="1", LIMEN_KK_GPL="1",
+                LIMEN_KK_MSC_VERTEX_LOG="1",
                 MESA_SHADER_CACHE_DISABLE="false")
     files = [driver / "lib/libvulkan_kosmickrisp.dylib", driver / "build.lock",
              converter, executable, fixture / "build-manifest.json", Path(__file__).resolve(),
@@ -47,29 +53,35 @@ def main():
                         if k.startswith(("DYLD_", "VK_", "MESA_", "LIMEN_"))},
         "sha256": {str(f): hashlib.sha256(f.read_bytes()).hexdigest() for f in files},
         "skip_zero_stride": a.skip_zero_stride,
+        "legacy_admission": a.legacy_admission,
+        "signed16": a.signed16,
+        "gpl_separated": a.gpl_separated,
         "ordinary_cts_and_fossilize_profiles_changed": False,
     }
     (output / "inputs.json").write_text(json.dumps(inputs, indent=2) + "\n")
     rows = []
 
     def run(mode, profile, *, normal=False, no_input=False, gpl=False,
-            zero_stride=False, warm=False):
+            zero_stride=False, warm=False, signed16=False):
         strict = mode == "msc" and not normal
-        reject_creation = strict and profile in ("range", "null") and not no_input
-        reject_override = strict and profile == "override" and not no_input
+        reject_creation = a.legacy_admission and strict and profile in ("range", "null") and not no_input
+        reject_override = a.legacy_admission and strict and profile == "override" and not no_input
         tag = "-".join([mode, profile] + (["normal"] if normal else []) +
-                       (["no-input"] if no_input else []) + (["gpl"] if gpl else []) +
-                       (["zero-stride"] if zero_stride else []) + (["warm"] if warm else []))
+                       (["no-input"] if no_input else []) + (["gpl-separated" if a.gpl_separated else "gpl"] if gpl else []) +
+                       (["zero-stride"] if zero_stride else []) + (["warm"] if warm else []) +
+                       (["signed16"] if signed16 else []))
         env = dict(base, LIMEN_KK_SHADER_COMPILER=mode,
                    LIMEN_KK_MSC_COMPARE="0" if normal else "1",
                    MESA_SHADER_CACHE_DIR=str(output / mode / "mesa"),
                    LIMEN_KK_METAL_CACHE_DIR=str(output / mode / "metal"))
         args = [str(executable),
-                str(fixture / ("no-input.vert.spv" if no_input else "active.vert.spv")),
+                str(fixture / ("signed16.vert.spv" if signed16 else
+                               "no-input.vert.spv" if no_input else "active.vert.spv")),
                 str(fixture / "color.frag.spv"), profile]
         args += ["--no-input"] if no_input else []
-        args += ["--gpl"] if gpl else []
+        args += ["--gpl-separated" if a.gpl_separated else "--gpl"] if gpl else []
         args += ["--zero-stride"] if zero_stride else []
+        args += ["--signed16"] if signed16 else []
         args += ["--expect-cache-rejection"] if reject_override else []
         proc = subprocess.run(args, env=env, text=True, capture_output=True, timeout=45)
         (output / (tag + ".stdout")).write_text(proc.stdout)
@@ -83,7 +95,8 @@ def main():
         reason = ("runtime null vertex input requires MSL" if profile == "null"
                   else "robust vertex input requires MSL")
         profile_ok = (pixels.get("profile") == profile and
-                      pixels.get("no_input") == no_input and pixels.get("gpl") == gpl)
+                      pixels.get("no_input") == no_input and pixels.get("gpl") == gpl and
+                      pixels.get("signed16", False) == signed16)
         if reject_creation:
             success = (proc.returncode == 1 and not pixels and loaded["verified"] and
                        paths.get("failed", 0) > 0 and not selected_msl and
@@ -105,16 +118,27 @@ def main():
                         "MSC_VERTEX_PIPELINE robust_override=begin\n", 1)[-1].split(
                         "MSC_VERTEX_PIPELINE robust_override=result:", 1)[0]
                     success = success and (gpl or "LIMEN_KK_MSC_CACHE kind=" not in override_part)
-                elif normal and profile in ("range", "null", "override") and not no_input:
+                elif a.legacy_admission and normal and profile in ("range", "null", "override") and not no_input:
                     success = (success and selected_msl and
                                not paths.get("failed") and reason in proc.stderr)
                     if profile == "override":
                         success = success and selected_msc
                 else:
-                    success = success and evidence["verified"]
+                    success = (success and evidence["verified"] and not selected_msl and
+                               not paths.get("failed") and pixels.get("robust_override_result") == 0)
+            if gpl and a.gpl_separated and not reject_override:
+                parts = re.findall(r"MSC_VERTEX_GPL_LIBRARY_BEGIN part=(\d+) flags=(\d+)", proc.stderr)
+                expected_parts = [("0", "1"), ("1", "2"), ("2", "4"), ("3", "8")]
+                success = (success and bool(parts) and len(parts) % 4 == 0 and
+                           all(parts[i:i + 4] == expected_parts for i in range(0, len(parts), 4)))
             if zero_stride and mode == "msc" and not warm:
                 app = proc.stderr.split("MSC_VERTEX_PIPELINE first=begin", 1)[-1]
-                success = success and "LIMEN_METAL_CACHE:kind=render:archive-hit=0:" in app
+                if a.legacy_admission:
+                    success = success and "LIMEN_METAL_CACHE:kind=render:archive-hit=0:" in app
+                else:
+                    success = (success and app.count("LIMEN_KK_MSC_CACHE kind=air result=hit ") >= 2 and
+                               "LIMEN_KK_MSC_CACHE kind=dxil result=miss " not in app and
+                               "LIMEN_METAL_CACHE:kind=render:archive-hit=1:" in app)
             if warm:
                 app = proc.stderr.split("MSC_VERTEX_PIPELINE first=begin", 1)[-1]
                 success = (success and app.count("LIMEN_KK_MSC_CACHE kind=air result=hit ") >= 2 and
@@ -122,9 +146,14 @@ def main():
         row = {"tag": tag, "mode": mode, "normal_request": normal,
                "command": args, "exit": proc.returncode, "pixels": pixels,
                "loader": loaded, "compiler_paths": dict(paths), "compiler_evidence": evidence,
+               "vertex_metadata_uploads": proc.stderr.count("LIMEN_KK_MSC_VERTEX metadata=upload "),
+               "vertex_metadata_reuses": proc.stderr.count("LIMEN_KK_MSC_VERTEX metadata=reuse"),
                "expected_creation_rejection": reject_creation,
                "expected_override_rejection": reject_override,
-               "gpl": gpl, "zero_stride": zero_stride, "warm": warm,
+               "gpl": gpl, "gpl_separated": gpl and a.gpl_separated,
+               "zero_stride": zero_stride, "warm": warm, "signed16": signed16,
+               "cross_layout_cache_reuse": zero_stride and mode == "msc" and
+                   not warm and not a.legacy_admission,
                "success": bool(success)}
         rows.append(row)
         (output / "results.json").write_text(json.dumps(rows, indent=2) + "\n")
@@ -149,6 +178,10 @@ def main():
         run("msl", "valid", zero_stride=True)
         run("msc", "valid", zero_stride=True)
         run("msc", "valid", zero_stride=True, warm=True)
+    if a.signed16:
+        for profile in ("valid", "range", "null"):
+            run("msl", profile, signed16=True)
+            run("msc", profile, signed16=True)
     summary = {
         "processes": len(rows), "successful_controls": sum(row["success"] for row in rows),
         "positive_output_processes": sum(bool(row["pixels"]) for row in rows),

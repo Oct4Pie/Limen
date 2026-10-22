@@ -17,6 +17,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("driver", "converter", "executable", "shaders", "output"):
         parser.add_argument("--"+name, type=Path, required=True)
+    parser.add_argument("--legacy-admission", action="store_true",
+                        help="reproduce the build-11 sparse-feature rejection control")
     a = parser.parse_args()
     driver, converter, executable, shaders, output = [getattr(a, x).resolve() for x in
         ("driver", "converter", "executable", "shaders", "output")]
@@ -30,6 +32,7 @@ def main():
     files = [driver/"lib/libvulkan_kosmickrisp.dylib", driver/"build.lock",
              converter, executable, *sorted(shaders.glob("*.spv"))]
     inputs = {"measurement":"pixel output; identical shaders with sample shading and blend state changes",
+              "legacy_admission":a.legacy_admission,
               "default_core_features":["sampleRateShading"], "enabled_extension_features":[],
               "sample_counts":[2,4,8],
               "sparse_control":"explicitly enables sparseBinding on the same non-sparse workload",
@@ -131,6 +134,7 @@ def main():
     assert blend["pipelines"][0]["render_archive_hits"] == [0], "new blend descriptor accepted old PSO"
 
     def require_warm(row):
+        assert len(row["pipelines"]) == 2 and all(len(p["air"]) == 2 for p in row["pipelines"]), "missing warm application-stage records"
         assert all(x["result"] == "hit" for p in row["pipelines"] for x in p["air"])
         assert all(p["render_archive_hits"] == [1] for p in row["pipelines"]), "warm full PSO archive miss"
     for variant in ("off", "on", "blend"):
@@ -147,11 +151,17 @@ def main():
         count_keys[samples] = count_air[1]["key"]
         require_warm(run("msc", "on", f"msc-warm-{samples}-samples", samples=samples))
 
-    sparse = run("msc", "on", "sparse-enabled-strict", sparse=True, rejected=True)
-    assert len(sparse["pipelines"]) == 2 and len(sparse["pipelines"][1]["air"]) <= 1
-    input_key = on["pipelines"][1]["air"][-1]["key"]
-    assert all(x["key"] != input_key for p in sparse["pipelines"] for x in p["air"]), "sparse preflight bypassed by warm AIR"
-    run("msc", "on", "sparse-enabled-normal", sparse=True, fallback=True)
+    if a.legacy_admission:
+        sparse = run("msc", "on", "sparse-enabled-strict", sparse=True, rejected=True)
+        assert len(sparse["pipelines"]) == 2 and len(sparse["pipelines"][1]["air"]) <= 1
+        input_key = on["pipelines"][1]["air"][-1]["key"]
+        assert all(x["key"] != input_key for p in sparse["pipelines"] for x in p["air"]), "sparse preflight bypassed by warm AIR"
+        run("msc", "on", "sparse-enabled-normal", sparse=True, fallback=True)
+    else:
+        run("msl", "on", "msl-sparse-enabled", sparse=True)
+        require_warm(run("msc", "on", "sparse-enabled-strict", sparse=True))
+        run("msc", "on", "sparse-enabled-normal", sparse=True, normal=True)
+        require_warm(run("msc", "on", "sparse-enabled-normal-warm", sparse=True, normal=True))
     run("msc", "on", "normal-minimal-after-sparse", normal=True)
     require_warm(run("msc", "on", "minimal-after-sparse"))
 

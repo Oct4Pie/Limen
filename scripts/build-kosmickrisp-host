@@ -18,6 +18,22 @@ msc_cache_patch="$project_dir/patches/kosmickrisp/0080-msc-persistent-cache.patc
 msc_cache_patch_sha256=ce793e683740f288e18fe0895e4dfb3ecf784c97580f9a9f95cf641f5406ebf5
 msc_graphics_io_patch="$project_dir/patches/kosmickrisp/0081-msc-active-graphics-io.patch"
 msc_graphics_io_patch_sha256=0c0fdd72c8683f1cacd6bcab3b9e19956b3fdcdcc408b986219dafdf3285384b
+msc_vertex_patch="$project_dir/patches/kosmickrisp/0082-msc-vertex-pulling.patch"
+msc_vertex_patch_sha256=4156dc44f173c712069444e4363ff9c03d7a26a1c9999cb2cc64c79f4d9a20c9
+msc_sparse_patch="$project_dir/patches/kosmickrisp/0083-msc-sparse-resources.patch"
+msc_sparse_patch_sha256=26ff9ec1fd2241ab85a35ec2ad57dc260b1d3521270113c9d1ca14bc74786adb
+msc_address_patch="$project_dir/patches/kosmickrisp/0084-msc-native-buffer-address.patch"
+msc_address_patch_sha256=dee231469282951f616b9276d5b35fef42dd2a51f8b0c3051933c5d526ecfc7e
+msc_pointer_patch="$project_dir/patches/kosmickrisp/0085-msc-buffer-pointer-shapes.patch"
+msc_pointer_patch_sha256=b9c602b303754d7c5a91c5367542eba53fbc7af929cd0105b083f84541c10e75
+msc_coherence_patch="$project_dir/patches/kosmickrisp/0086-msc-buffer-coherence.patch"
+msc_coherence_patch_sha256=d26ec8e1715c7cbfd8561f55e196ab91235f0da2aa56fc3e4cce45ab2f65a831
+msc_address_vector_patch="$project_dir/patches/kosmickrisp/0087-msc-address-vector-lookup.patch"
+msc_address_vector_patch_sha256=c3f900f8c4f083086797bf479c246c2aaa1cf7a99b949585d6e1cc05c613f3c5
+msc_vertex_width_patch="$project_dir/patches/kosmickrisp/0088-msc-vertex-full-width.patch"
+msc_vertex_width_patch_sha256=adcede8ba4852671e1466ee32acea944677f089a3b1fe861bfae7ce4d91d94c3
+msc_address_search_patch="$project_dir/patches/kosmickrisp/0089-msc-address-prefix-search.patch"
+msc_address_search_patch_sha256=0c2cbc62569a6ddcf3241362a01b4325ec6cac27d1f3367c0efbb3e1427ad416
 if test -n "$msc_sdk"; then
     case "$source_dir" in "$project_dir"/build/results/msc-backend-*/source) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/source' >&2; exit 2;; esac
     case "$output_dir" in "$project_dir"/build/results/msc-backend-*/driver) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/driver' >&2; exit 2;; esac
@@ -522,17 +538,47 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_graphics_io_patch" | awk '{print $1}')" = "$msc_graphics_io_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_graphics_io_patch"
     git -C "$build_source_dir" apply "$msc_graphics_io_patch"
-    msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" | shasum -a 256 | awk '{print $1}')
+    test "$(shasum -a 256 "$msc_vertex_patch" | awk '{print $1}')" = "$msc_vertex_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_vertex_patch"
+    git -C "$build_source_dir" apply "$msc_vertex_patch"
+    test "$(shasum -a 256 "$msc_sparse_patch" | awk '{print $1}')" = "$msc_sparse_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_sparse_patch"
+    git -C "$build_source_dir" apply "$msc_sparse_patch"
+    test "$(shasum -a 256 "$msc_address_patch" | awk '{print $1}')" = "$msc_address_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_address_patch"
+    git -C "$build_source_dir" apply "$msc_address_patch"
+    test "$(shasum -a 256 "$msc_pointer_patch" | awk '{print $1}')" = "$msc_pointer_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_pointer_patch"
+    git -C "$build_source_dir" apply "$msc_pointer_patch"
+    test "$(shasum -a 256 "$msc_coherence_patch" | awk '{print $1}')" = "$msc_coherence_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_coherence_patch"
+    git -C "$build_source_dir" apply "$msc_coherence_patch"
+    test "$(shasum -a 256 "$msc_address_vector_patch" | awk '{print $1}')" = "$msc_address_vector_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_address_vector_patch"
+    git -C "$build_source_dir" apply "$msc_address_vector_patch"
+    test "$(shasum -a 256 "$msc_vertex_width_patch" | awk '{print $1}')" = "$msc_vertex_width_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_vertex_width_patch"
+    git -C "$build_source_dir" apply "$msc_vertex_width_patch"
+    test "$(shasum -a 256 "$msc_address_search_patch" | awk '{print $1}')" = "$msc_address_search_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_address_search_patch"
+    git -C "$build_source_dir" apply "$msc_address_search_patch"
+    msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
-        src/compiler/shader_info.h src/compiler/spirv/spirv_to_nir.c \
+        src/compiler/shader_info.h \
         src/microsoft/compiler/dxil_internal.h \
         src/microsoft/compiler/dxil_signature.c \
+        src/compiler/nir/nir_lower_readonly_images_to_tex.c \
+        src/microsoft/compiler/dxil_function.c src/microsoft/compiler/dxil_module.c \
+        src/microsoft/compiler/dxil_nir.c src/microsoft/compiler/nir_to_dxil.c \
+        src/microsoft/compiler/dxil_module.h src/microsoft/compiler/nir_to_dxil.h \
         src/microsoft/spirv_to_dxil/dxil_spirv_nir.h \
         src/microsoft/spirv_to_dxil/dxil_spirv_nir_lower_bindless.c \
         src/kosmickrisp/vulkan/kk_descriptor_set.h \
         src/kosmickrisp/vulkan/kk_cmd_dispatch.c \
         src/kosmickrisp/vulkan/kk_msc.h src/kosmickrisp/vulkan/kk_msc.m \
-        src/kosmickrisp/vulkan/kk_msc_cache.h \
+        src/kosmickrisp/vulkan/kk_msc_cache.h src/kosmickrisp/vulkan/kk_msc_vertex.h \
+        src/kosmickrisp/vulkan/kk_msc_buffer_pointers.h \
+        src/kosmickrisp/vulkan/kk_msc_address_runtime.h src/kosmickrisp/vulkan/kk_msc_address_nir.h \
         src/util/disk_cache.c src/util/disk_cache.h \
         src/util/disk_cache_os.c src/util/disk_cache_os.h | LC_ALL=C sort -u)
 fi
@@ -723,6 +769,14 @@ codesign --verify --strict "$final_driver"
         printf 'msc_descriptor_patch_sha256=%s\n' "$msc_descriptor_patch_sha256"
         printf 'msc_cache_patch_sha256=%s\n' "$msc_cache_patch_sha256"
         printf 'msc_graphics_io_patch_sha256=%s\n' "$msc_graphics_io_patch_sha256"
+        printf 'msc_vertex_pulling_patch_sha256=%s\n' "$msc_vertex_patch_sha256"
+        printf 'msc_sparse_resources_patch_sha256=%s\n' "$msc_sparse_patch_sha256"
+        printf 'msc_buffer_address_patch_sha256=%s\n' "$msc_address_patch_sha256"
+        printf 'msc_buffer_pointer_shapes_patch_sha256=%s\n' "$msc_pointer_patch_sha256"
+        printf 'msc_buffer_coherence_patch_sha256=%s\n' "$msc_coherence_patch_sha256"
+        printf 'msc_address_vector_lookup_patch_sha256=%s\n' "$msc_address_vector_patch_sha256"
+        printf 'msc_vertex_full_width_patch_sha256=%s\n' "$msc_vertex_width_patch_sha256"
+        printf 'msc_address_prefix_search_patch_sha256=%s\n' "$msc_address_search_patch_sha256"
         printf 'msc_compiler_patches_sha256=%s\n' "$msc_compiler_sha256"
         printf 'msc_sdk_header_sha256=%s\n' "$(shasum -a 256 "$msc_sdk/include/metal_irconverter/metal_irconverter.h" | awk '{print $1}')"
         printf 'msc_dylib_policy=caller-supplied-absolute-path-not-bundled\n'

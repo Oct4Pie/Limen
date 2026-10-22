@@ -4,6 +4,15 @@
 #define main geometry_fixture_main
 #include "kosmickrisp_geometry_shader.c"
 #undef main
+#include <time.h>
+
+static unsigned link_repeats = 1;
+static bool gpl_separated = false;
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) abort();
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + ts.tv_nsec;
+}
 #define CHECK(call) do { VkResult r=(call); if (r!=VK_SUCCESS) { \
  fprintf(stderr,"%s: %d\n",#call,r); exit(1); } } while (0)
 
@@ -12,43 +21,90 @@ static VkResult make_pipeline(VkDevice d, VkPipelineCache cache,
                               bool gpl, VkPipeline *pipeline) {
     VkGraphicsPipelineCreateInfo ci=*base;
     if (!gpl) return vkCreateGraphicsPipelines(d,cache,1,&ci,NULL,pipeline);
-    VkGraphicsPipelineLibraryCreateInfoEXT parts={
-        .sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,.pNext=ci.pNext,
-        .flags=VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT|
-               VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT|
-               VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT|
-               VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT};
-    ci.pNext=&parts; ci.flags=VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
-    VkPipeline library=VK_NULL_HANDLE;
-    VkResult result=vkCreateGraphicsPipelines(d,cache,1,&ci,NULL,&library);
-    if (result!=VK_SUCCESS) return result;
+    const VkGraphicsPipelineLibraryFlagsEXT part_flags[4]={
+        VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT,
+        VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT,
+        VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT,
+        VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT};
+    VkPipeline libraries[4]={VK_NULL_HANDLE,VK_NULL_HANDLE,VK_NULL_HANDLE,VK_NULL_HANDLE};
+    const unsigned library_count=gpl_separated?4:1;
+    VkResult result=VK_SUCCESS;
+    for(unsigned part=0;part<library_count;part++) {
+        ci=*base;
+        VkGraphicsPipelineLibraryCreateInfoEXT parts={
+            .sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,.pNext=ci.pNext,
+            .flags=gpl_separated?part_flags[part]:
+                part_flags[0]|part_flags[1]|part_flags[2]|part_flags[3]};
+        ci.pNext=&parts; ci.flags=VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+        if(gpl_separated) {
+            ci.stageCount=(part==1||part==2)?1:0;
+            ci.pStages=part==1?&base->pStages[0]:part==2?&base->pStages[1]:NULL;
+        }
+        fprintf(stderr,"MSC_VERTEX_GPL_LIBRARY_BEGIN part=%u flags=%u\n",part,parts.flags);
+        uint64_t library_begin=monotonic_ns();
+        result=vkCreateGraphicsPipelines(d,cache,1,&ci,NULL,&libraries[part]);
+        fprintf(stderr,"MSC_VERTEX_GPL_LIBRARY_END part=%u result=%d ns=%llu\n",part,result,
+            (unsigned long long)(monotonic_ns()-library_begin));
+        if(result!=VK_SUCCESS)goto cleanup_libraries;
+    }
     VkPipelineLibraryCreateInfoKHR link={.sType=VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR,
-        .libraryCount=1,.pLibraries=&library};
+        .libraryCount=library_count,.pLibraries=libraries};
     VkGraphicsPipelineCreateInfo final={.sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .pNext=&link,.layout=ci.layout,.renderPass=ci.renderPass,.subpass=ci.subpass,
         .basePipelineIndex=-1};
-    result=vkCreateGraphicsPipelines(d,cache,1,&final,NULL,pipeline);
-    vkDestroyPipeline(d,library,NULL);
+    for(unsigned repeat=0;repeat<link_repeats;repeat++) {
+        fprintf(stderr,"MSC_VERTEX_GPL_LINK_BEGIN repeat=%u\n",repeat);
+        uint64_t link_begin=monotonic_ns();
+        result=vkCreateGraphicsPipelines(d,cache,1,&final,NULL,pipeline);
+        fprintf(stderr,"MSC_VERTEX_GPL_LINK_END repeat=%u result=%d ns=%llu\n",repeat,result,
+            (unsigned long long)(monotonic_ns()-link_begin));
+        if(result!=VK_SUCCESS)break;
+        if(repeat+1<link_repeats)vkDestroyPipeline(d,*pipeline,NULL);
+    }
+cleanup_libraries:
+    for(unsigned part=0;part<library_count;part++)
+        if(libraries[part])vkDestroyPipeline(d,libraries[part],NULL);
     return result;
 }
 
 int main(int argc,char **argv) {
-    if (argc<4 || argc>8) {
-        fprintf(stderr,"usage: %s vertex.spv fragment.spv valid|range|null|override|disabled [--expect-cache-rejection] [--no-input] [--gpl] [--zero-stride]\n",argv[0]);
+    if (argc<4 || argc>18) {
+        fprintf(stderr,"usage: %s vertex.spv fragment.spv valid|range|null|override|disabled [--expect-cache-rejection] [--no-input] [--gpl | --gpl-separated] [--zero-stride] [--signed16] [--link-repeats=N] [--create-only | --record-only --draw-repeats=N [--vary-binding]]\n",argv[0]);
         return 2;
     }
     bool range=!strcmp(argv[3],"range"), null_binding=!strcmp(argv[3],"null");
     bool override=!strcmp(argv[3],"override"), disabled=!strcmp(argv[3],"disabled");
     if (strcmp(argv[3],"valid") && !range && !null_binding && !override && !disabled) return 2;
     bool expect_rejection=false,no_input=false,gpl=false,zero_stride=false;
+    bool create_only=false,record_only=false,vary_binding=false,signed16=false;
+    unsigned draw_repeats=10000;
     for (int i=4;i<argc;i++) {
         if (!strcmp(argv[i],"--expect-cache-rejection")) expect_rejection=true;
         else if (!strcmp(argv[i],"--no-input")) no_input=true;
         else if (!strcmp(argv[i],"--gpl")) gpl=true;
+        else if (!strcmp(argv[i],"--gpl-separated")) {gpl=true;gpl_separated=true;}
         else if (!strcmp(argv[i],"--zero-stride")) zero_stride=true;
+        else if (!strcmp(argv[i],"--signed16")) signed16=true;
+        else if (!strcmp(argv[i],"--create-only")) create_only=true;
+        else if (!strcmp(argv[i],"--record-only")) record_only=true;
+        else if (!strcmp(argv[i],"--vary-binding")) vary_binding=true;
+        else if (!strncmp(argv[i],"--draw-repeats=",15)) {
+            char *end=NULL;unsigned long value=strtoul(argv[i]+15,&end,10);
+            if(!end||*end||!value||value>100000)return 2;
+            draw_repeats=value;
+        }
+        else if (!strncmp(argv[i],"--link-repeats=",15)) {
+            char *end=NULL;unsigned long value=strtoul(argv[i]+15,&end,10);
+            if(!end||*end||!value||value>1000)return 2;
+            link_repeats=value;
+        }
         else return 2;
     }
     if (expect_rejection && !override) return 2;
+    if ((signed16 && (no_input || record_only)) ||
+        (create_only && record_only) || (vary_binding && !record_only) ||
+        (link_repeats>1 && !gpl) || (record_only && strcmp(argv[3],"valid"))) return 2;
+    unsigned mismatches=0;
     const uint32_t width=64,height=16,tile=16;
     VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_3};
     const char *portability_extension=VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
@@ -91,6 +147,7 @@ int main(int argc,char **argv) {
     VkDevice d;CHECK(vkCreateDevice(physical,&dci,NULL,&d));
     fprintf(stderr,"MSC_VERTEX_PROFILE robustBufferAccess=%u robustBufferAccess2=%u nullDescriptor=%u pipelineRobustness=%u graphicsPipelineLibrary=%u no_input=%u\n",
         robust,robust,null_binding,pipeline_robustness,gpl,no_input);
+    fprintf(stderr,"MSC_VERTEX_INPUT signed16_format=%u shader_input_bits=32\n",signed16);
     VkQueue q;vkGetDeviceQueue(d,family,0,&q);
     VkImageCreateInfo imci={.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,.imageType=VK_IMAGE_TYPE_2D,.format=VK_FORMAT_R8G8B8A8_UNORM,
         .extent={width,height,1},.mipLevels=1,.arrayLayers=1,.samples=VK_SAMPLE_COUNT_1_BIT,.tiling=VK_IMAGE_TILING_OPTIMAL,
@@ -121,7 +178,7 @@ int main(int argc,char **argv) {
         {.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_FRAGMENT_BIT,.module=shaders[1],.pName="main"}};
     VkVertexInputBindingDescription binding={0,zero_stride?0:16,VK_VERTEX_INPUT_RATE_VERTEX};
     fprintf(stderr,"MSC_VERTEX_STRIDE bytes=%u\n",binding.stride);
-    VkVertexInputAttributeDescription attribute={0,0,VK_FORMAT_R32G32B32A32_SFLOAT,16};
+    VkVertexInputAttributeDescription attribute={0,0,signed16?VK_FORMAT_R16G16B16A16_SINT:VK_FORMAT_R32G32B32A32_SFLOAT,16};
     VkPipelineVertexInputStateCreateInfo vi={.sType=VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,.vertexBindingDescriptionCount=1,.pVertexBindingDescriptions=&binding,.vertexAttributeDescriptionCount=1,.pVertexAttributeDescriptions=&attribute};
     VkPipelineInputAssemblyStateCreateInfo ia={.sType=VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
     VkViewport viewport={0,0,width,height,0,1};VkRect2D rect={{0,0},{width,height}};
@@ -149,6 +206,11 @@ int main(int argc,char **argv) {
         fprintf(stderr,"MSC_VERTEX_PIPELINE eligible_reentry=begin\n");
         CHECK(make_pipeline(d,cache,&pci,gpl,&pipelines[2]));
     }
+    if(create_only) {
+        printf("{\"mode\":\"create-only\",\"output_verified\":false,\"profile\":\"%s\",\"gpl\":%s,\"separate_libraries\":%s,\"link_repeats\":%u}\n",
+            argv[3],gpl?"true":"false",gpl_separated?"true":"false",link_repeats);
+        goto cleanup_pipelines;
+    }
     VkBuffer buffers[2];VkDeviceMemory buffer_memory[2];
     for(uint32_t i=0;i<2;i++){
         VkBufferCreateInfo bci={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=i?width*height*4:128,
@@ -161,7 +223,12 @@ int main(int argc,char **argv) {
     float *vertices;CHECK(vkMapMemory(d,buffer_memory[0],0,VK_WHOLE_SIZE,0,(void**)&vertices));
     for(uint32_t i=0;i<32;i++)vertices[i]=0.875f;
     for(uint32_t v=0;v<3;v++){
-        vertices[8+4*v]=0.25f;vertices[9+4*v]=0.5f;vertices[10+4*v]=0.75f;vertices[11+4*v]=1.0f;
+        if(signed16){
+            const int16_t color[4]={-16384,-8192,0,16384};
+            memcpy(vertices+8+4*v,color,sizeof(color));
+        }else{
+            vertices[8+4*v]=0.25f;vertices[9+4*v]=0.5f;vertices[10+4*v]=0.75f;vertices[11+4*v]=1.0f;
+        }
     }
     VkMappedMemoryRange mapped={.sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,.memory=buffer_memory[0],.size=VK_WHOLE_SIZE};
     CHECK(vkFlushMappedMemoryRanges(d,1,&mapped));vkUnmapMemory(d,buffer_memory[0]);
@@ -172,7 +239,19 @@ int main(int argc,char **argv) {
     VkClearValue clear={.color={.float32={17.0f/255,51.0f/255,85.0f/255,1}}};
     VkRenderPassBeginInfo rpbi={.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,.renderPass=rp,.framebuffer=fb,.renderArea=rect,.clearValueCount=1,.pClearValues=&clear};
     vkCmdBeginRenderPass(cmd,&rpbi,VK_SUBPASS_CONTENTS_INLINE);
-    for(uint32_t i=0;i<3;i++){
+    uint64_t recording_ns=0;
+    if(record_only){
+        VkRect2D scissor={{0,0},{tile,height}};
+        vkCmdSetScissor(cmd,0,1,&scissor);
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelines[0]);
+        uint64_t begin_ns=monotonic_ns();
+        for(unsigned i=0;i<draw_repeats;i++){
+            VkDeviceSize offset=16,size=(vary_binding && (i&1))?48:64;
+            vkCmdBindVertexBuffers2(cmd,0,1,&buffers[0],&offset,&size,NULL);
+            vkCmdDraw(cmd,3,1,0,0);
+        }
+        recording_ns=monotonic_ns()-begin_ns;
+    } else for(uint32_t i=0;i<3;i++){
         if(i==1 && override && expect_rejection)continue;
         VkPipeline pipeline=override?pipelines[i]:pipelines[0];
         VkRect2D scissor={{(int32_t)(i*tile),0},{tile,height}};vkCmdSetScissor(cmd,0,1,&scissor);
@@ -183,29 +262,43 @@ int main(int argc,char **argv) {
         vkCmdDraw(cmd,3,1,0,0);
     }
     vkCmdEndRenderPass(cmd);
+    if(!record_only){
     VkBufferImageCopy copy={.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.imageExtent={width,height,1}};
     vkCmdCopyImageToBuffer(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,buffers[1],1,&copy);
     VkMemoryBarrier barrier={.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,.dstAccessMask=VK_ACCESS_HOST_READ_BIT};
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,NULL,0,NULL);
+    }
     CHECK(vkEndCommandBuffer(cmd));
+    VkFence fence=VK_NULL_HANDLE;
+    if(record_only){
+        printf("{\"mode\":\"record-only\",\"output_verified\":false,\"draws\":%u,\"binding_changes\":%s,\"recording_ns\":%llu,\"ns_per_draw\":%.3f}\n",
+            draw_repeats,vary_binding?"true":"false",(unsigned long long)recording_ns,
+            (double)recording_ns/draw_repeats);
+        goto cleanup_commands;
+    }
     VkSubmitInfo submit={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cmd};
-    VkFenceCreateInfo fci={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};VkFence fence;CHECK(vkCreateFence(d,&fci,NULL,&fence));
+    VkFenceCreateInfo fci={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};CHECK(vkCreateFence(d,&fci,NULL,&fence));
     CHECK(vkQueueSubmit(q,1,&submit,fence));CHECK(vkWaitForFences(d,1,&fence,VK_TRUE,UINT64_C(10000000000)));
     unsigned char *pixels;CHECK(vkMapMemory(d,buffer_memory[1],0,VK_WHOLE_SIZE,0,(void**)&pixels));
     mapped.memory=buffer_memory[1];CHECK(vkInvalidateMappedMemoryRanges(d,1,&mapped));
-    unsigned mismatches=0;
     for(uint32_t y=0;y<height;y++)for(uint32_t x=0;x<width;x++){
         unsigned region=x/tile;int expected[4]={64,128,191,255};
+        if(signed16){expected[0]=0;expected[1]=64;expected[2]=128;expected[3]=255;}
         if(region==3 || (region==1 && override && expect_rejection)){expected[0]=17;expected[1]=51;expected[2]=85;expected[3]=255;}
-        else if(region==1 && (range||null_binding||override) && !no_input)for(int c=0;c<4;c++)expected[c]=0;
+        else if(region==1 && (range||null_binding||override) && !no_input)for(int c=0;c<4;c++)expected[c]=signed16?128:0;
         for(unsigned c=0;c<4;c++)if(abs((int)pixels[(y*width+x)*4+c]-expected[c])>1){
             if(mismatches<8)fprintf(stderr,"pixel(%u,%u) channel%u: %u != %d\n",x,y,c,pixels[(y*width+x)*4+c],expected[c]);mismatches++;
         }
     }
-    printf("{\"profile\":\"%s\",\"no_input\":%s,\"gpl\":%s,\"pixels_checked\":%u,\"channel_mismatches\":%u,\"robust_override_result\":%d,\"enabled_features\":{\"robustBufferAccess\":%u,\"robustBufferAccess2\":%u,\"nullDescriptor\":%u,\"pipelineRobustness\":%u,\"graphicsPipelineLibrary\":%u}}\n",
-        argv[3],no_input?"true":"false",gpl?"true":"false",width*height,mismatches,rejected_result,robust,robust,null_binding,pipeline_robustness,gpl);
-    vkUnmapMemory(d,buffer_memory[1]);vkDestroyFence(d,fence,NULL);vkDestroyCommandPool(d,pool,NULL);
-    for(uint32_t i=0;i<2;i++){vkDestroyBuffer(d,buffers[i],NULL);vkFreeMemory(d,buffer_memory[i],NULL);vkDestroyShaderModule(d,shaders[i],NULL);}
+    printf("{\"profile\":\"%s\",\"no_input\":%s,\"gpl\":%s,\"pixels_checked\":%u,\"channel_mismatches\":%u,\"robust_override_result\":%d,\"enabled_features\":{\"robustBufferAccess\":%u,\"robustBufferAccess2\":%u,\"nullDescriptor\":%u,\"pipelineRobustness\":%u,\"graphicsPipelineLibrary\":%u,\"storageInputOutput16\":%u,\"shaderInt16\":%u},\"signed16\":%s}\n",
+        argv[3],no_input?"true":"false",gpl?"true":"false",width*height,mismatches,rejected_result,robust,robust,null_binding,pipeline_robustness,gpl,0,0,signed16?"true":"false");
+    vkUnmapMemory(d,buffer_memory[1]);
+cleanup_commands:
+    if(fence)vkDestroyFence(d,fence,NULL);
+    vkDestroyCommandPool(d,pool,NULL);
+    for(uint32_t i=0;i<2;i++){vkDestroyBuffer(d,buffers[i],NULL);vkFreeMemory(d,buffer_memory[i],NULL);}
+cleanup_pipelines:
+    for(uint32_t i=0;i<2;i++)vkDestroyShaderModule(d,shaders[i],NULL);
     for(uint32_t i=0;i<3;i++)if(pipelines[i])vkDestroyPipeline(d,pipelines[i],NULL);
     vkDestroyPipelineCache(d,cache,NULL);vkDestroyPipelineLayout(d,pl,NULL);vkDestroyFramebuffer(d,fb,NULL);vkDestroyRenderPass(d,rp,NULL);
     vkDestroyImageView(d,view,NULL);vkDestroyImage(d,image,NULL);vkFreeMemory(d,image_memory,NULL);vkDestroyDevice(d,NULL);vkDestroyInstance(instance,NULL);
