@@ -21,6 +21,33 @@ static struct view_case cases[][2] = {
 };
 static bool sampler_clamped, separate, filter_pattern, swap_filter, anisotropic, nonuniform, nonuniform_queries, bias_boundary, varying_footprint, sampler_churn;
 static float sampler_minimum[2], sampler_maximum[2] = {3, 3};
+static bool query_custom_minmax, query_swap_mip;
+static const float query_sampler_bias[2] = {.25f, -.25f};
+
+static bool query_nearest(unsigned sampler)
+{
+    return (sampler == 0) != query_swap_mip;
+}
+
+/* Independent OpImageQueryLod oracle: each shader column has an axis-aligned
+ * power-of-two footprint. Vulkan textures.adoc defines the result as
+ * (d_l - level_base, lambda'), with sampler clamps before image-view selection.
+ * The spec also permits floor(view.minLod); check that alternative explicitly.
+ * Query mode avoids half-integer nearest-mip ties and divergent derivatives. */
+static float expected_query(struct view_case view, unsigned column,
+                            unsigned channel, unsigned sampler, bool integer_minimum)
+{
+    if (channel >= 2 || view.base == UINT32_MAX)
+        return channel == 3 ? 1.f : 0.f;
+    float lambda = (float)column - 4.f - view.base + query_sampler_bias[sampler];
+    if (channel == 1) return lambda;
+    float clamped = fminf(fmaxf(lambda, sampler_minimum[sampler]), sampler_maximum[sampler]);
+    float level = view.base + fminf(fmaxf(clamped, 0.f), 3.f-view.base);
+    float view_minimum = integer_minimum ? floorf(view.min_lod) : view.min_lod;
+    level = fmaxf(level, view_minimum);
+    if (query_nearest(sampler)) level = floorf(level+.5f);
+    return level-view.base;
+}
 static const char *phase_names[] = {
     "zero", "fractional", "floor-boundary", "base-mip",
     "live-update", "descriptor-copy", "update-back", "null", "restore",
@@ -135,11 +162,25 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--bias-boundary")) bias_boundary=true;
         else if (!strcmp(argv[i], "--varying-footprint")) varying_footprint=true;
         else if (!strcmp(argv[i], "--sampler-churn")) sampler_churn=true;
+        else if (!strcmp(argv[i], "--query-custom-minmax")) query_custom_minmax=true;
+        else if (!strcmp(argv[i], "--query-swap-mip")) query_swap_mip=true;
         else return 2;
     }
     if ((anisotropic && (!filter_pattern || sampler_clamped)) || (swap_filter && !filter_pattern) ||
         (nonuniform_queries && !nonuniform) || (bias_boundary && (!filter_pattern || anisotropic || nonuniform)) ||
         (varying_footprint && (!filter_pattern || anisotropic || nonuniform || bias_boundary || sampler_clamped))) return 2;
+    if ((query_swap_mip && !query_custom_minmax) ||
+        (query_custom_minmax && (sampler_clamped || filter_pattern || swap_filter || anisotropic ||
+         nonuniform || nonuniform_queries || bias_boundary || varying_footprint || sampler_churn))) return 2;
+    if (query_custom_minmax) {
+        sampler_minimum[0]=.25f; sampler_maximum[0]=1.75f;
+        sampler_minimum[1]=.75f; sampler_maximum[1]=2.25f;
+        /* Keep both allowed nearest-mip rounding rules identical. */
+        for (unsigned phase=0;phase<9;phase++) for (unsigned i=0;i<2;i++) {
+            float *minimum=&cases[phase][i].min_lod;
+            if (*minimum==1.5f || *minimum==2.5f) *minimum+=.125f;
+        }
+    }
     if (filter_pattern) sampler_minimum[0]=sampler_maximum[0]=sampler_minimum[1]=sampler_maximum[1]=0;
     if (sampler_clamped) {
         sampler_minimum[0]=sampler_maximum[0]=0.25f;
@@ -190,15 +231,29 @@ int main(int argc, char **argv)
     VkPhysicalDeviceProperties2 properties={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&indexing_properties};
     vkGetPhysicalDeviceProperties2(p,&properties);
     if (driver.driverID != VK_DRIVER_ID_MESA_KOSMICKRISP) return 2;
-    VkPhysicalDeviceImageViewMinLodFeaturesEXT minlod={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_MIN_LOD_FEATURES_EXT};
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT custom={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+    VkPhysicalDeviceVulkan12Features vulkan12={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,.pNext=&custom};
+    VkPhysicalDeviceImageViewMinLodFeaturesEXT minlod={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_MIN_LOD_FEATURES_EXT,
+        .pNext=query_custom_minmax?&vulkan12:NULL};
     VkPhysicalDeviceDescriptorIndexingFeatures indexing={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,.pNext=&minlod};
-    VkPhysicalDeviceRobustness2FeaturesEXT robust={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,.pNext=&indexing};
+    VkPhysicalDeviceRobustness2FeaturesEXT robust={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+        .pNext=query_custom_minmax?(void*)&minlod:(void*)&indexing};
     VkPhysicalDeviceFeatures2 features={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&robust};
     vkGetPhysicalDeviceFeatures2(p,&features);
     if (!minlod.minLod || !robust.robustImageAccess2 || !robust.nullDescriptor) return 2;
+    if (query_custom_minmax) {
+        if (!custom.customBorderColors || !vulkan12.samplerFilterMinmax) return 2;
+        VkFormatProperties format;
+        vkGetPhysicalDeviceFormatProperties(p,VK_FORMAT_R32G32B32A32_SFLOAT,&format);
+        if (!(format.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_MINMAX_BIT)) return 2;
+        custom=(VkPhysicalDeviceCustomBorderColorFeaturesEXT){.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
+            .customBorderColors=VK_TRUE};
+        vulkan12=(VkPhysicalDeviceVulkan12Features){.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+            .pNext=&custom,.samplerFilterMinmax=VK_TRUE};
+    }
     minlod.minLod=!disabled;
     robust=(VkPhysicalDeviceRobustness2FeaturesEXT){.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
-        .pNext=&indexing,.robustImageAccess2=VK_TRUE,.nullDescriptor=VK_TRUE};
+        .pNext=query_custom_minmax?(void*)&minlod:(void*)&indexing,.robustImageAccess2=VK_TRUE,.nullDescriptor=VK_TRUE};
     if (nonuniform && !indexing.shaderSampledImageArrayNonUniformIndexing) return 2;
     indexing=(VkPhysicalDeviceDescriptorIndexingFeatures){.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
         .pNext=&minlod,.shaderSampledImageArrayNonUniformIndexing=nonuniform};
@@ -210,15 +265,24 @@ int main(int argc, char **argv)
     uint32_t family=0;
     while (family<family_count && !(families[family].queueFlags&VK_QUEUE_GRAPHICS_BIT)) family++;
     free(families); if (family==family_count) return 2;
-    const char *extensions[]={VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME,VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
-        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+    const char *extensions[4]={VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME,VK_EXT_ROBUSTNESS_2_EXTENSION_NAME};
+    unsigned extension_count=2;
+    if (pushed) extensions[extension_count++]=VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+    if (query_custom_minmax) extensions[extension_count++]=VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
     float priority=1;
     VkDeviceQueueCreateInfo qi={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex=family,.queueCount=1,.pQueuePriorities=&priority};
     VkDeviceCreateInfo di={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.pNext=&features,
-        .queueCreateInfoCount=1,.pQueueCreateInfos=&qi,.enabledExtensionCount=pushed?3:2,.ppEnabledExtensionNames=extensions};
+        .queueCreateInfoCount=1,.pQueueCreateInfos=&qi,.enabledExtensionCount=extension_count,.ppEnabledExtensionNames=extensions};
     VkDevice d; CHECK(vkCreateDevice(p,&di,NULL,&d));
-    fprintf(stderr,"MSC_MIN_LOD_FEATURES minLod=%u robustImageAccess2=1 nullDescriptor=1 samplerAnisotropy=%u shaderSampledImageArrayNonUniformIndexing=%u all_other_features=0\n",!disabled,anisotropic,nonuniform);
+    if (query_custom_minmax) {
+        fprintf(stderr,"MSC_MIN_LOD_QUERY_FEATURES minLod=%u robustImageAccess2=1 nullDescriptor=1 customBorderColors=1 samplerFilterMinmax=1 all_other_features=0\n",!disabled);
+        fprintf(stderr,"MSC_MIN_LOD_QUERY_ORACLE lambda_base=column-4-baseMip preferred_or_integer_view_minimum=1 nearest_half_ties=0\n");
+        for (unsigned i=0;i<2;i++)
+            fprintf(stderr,"MSC_MIN_LOD_QUERY_SAMPLER index=%u reduction=%s mip=%s bias=%g min=%g max=%g\n",
+                i,i?"max":"min",query_nearest(i)?"nearest":"linear",query_sampler_bias[i],sampler_minimum[i],sampler_maximum[i]);
+    } else
+        fprintf(stderr,"MSC_MIN_LOD_FEATURES minLod=%u robustImageAccess2=1 nullDescriptor=1 samplerAnisotropy=%u shaderSampledImageArrayNonUniformIndexing=%u all_other_features=0\n",!disabled,anisotropic,nonuniform);
     fprintf(stderr,"MSC_MIN_LOD_SAMPLERS separate=%u filter_pattern=%u swap_filter=%u anisotropy=%u\n",separate,filter_pattern,swap_filter,anisotropic);
     fprintf(stderr,"MSC_MIN_LOD_PROPERTIES quadDivergentImplicitLod=%u maxSamplerLodBias=%g\n",
         indexing_properties.quadDivergentImplicitLod,properties.properties.limits.maxSamplerLodBias);
@@ -263,9 +327,24 @@ int main(int argc, char **argv)
             for (unsigned i=64;i>32;i--) vkDestroySampler(d,temporary[i-1],NULL);
         }
     }
+    VkSamplerCustomBorderColorCreateInfoEXT custom_color={.sType=VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
+        .customBorderColor={.float32={.5f,-3.f,16777216.f,-.75f}},.format=VK_FORMAT_R32G32B32A32_SFLOAT};
+    VkSamplerReductionModeCreateInfo reduction={.sType=VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO,
+        .pNext=&custom_color};
+    if (query_custom_minmax) {
+        sci.pNext=&reduction;
+        sci.minFilter=sci.magFilter=VK_FILTER_LINEAR;
+        sci.addressModeU=sci.addressModeV=sci.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        sci.borderColor=VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+    }
     VkSampler samplers[2];
     for (unsigned i=0;i<2;i++) {
         sci.minLod=sampler_minimum[i]; sci.maxLod=sampler_maximum[i];
+        if (query_custom_minmax) {
+            reduction.reductionMode=i?VK_SAMPLER_REDUCTION_MODE_MAX:VK_SAMPLER_REDUCTION_MODE_MIN;
+            sci.mipmapMode=query_nearest(i)?VK_SAMPLER_MIPMAP_MODE_NEAREST:VK_SAMPLER_MIPMAP_MODE_LINEAR;
+            sci.mipLodBias=query_sampler_bias[i];
+        }
         CHECK(vkCreateSampler(d,&sci,NULL,&samplers[i]));
         if (sampler_churn) {
             VkSampler duplicate; CHECK(vkCreateSampler(d,&sci,NULL,&duplicate));
@@ -414,17 +493,29 @@ int main(int argc, char **argv)
         VkFenceCreateInfo fi={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; VkFence fence; CHECK(vkCreateFence(d,&fi,NULL,&fence));
         CHECK(vkQueueSubmit(q,1,&submit,fence)); CHECK(vkWaitForFences(d,1,&fence,VK_TRUE,UINT64_C(10000000000)));
         vkDestroyFence(d,fence,NULL);
-        unsigned errors=0,query_errors=0,guard_errors=0;
+        unsigned errors=0,query_errors=0,guard_errors=0,allowed_alternatives=0;
         for (unsigned image=0;image<2;image++) for (unsigned op=0;op<width;op++) for (unsigned c=0;c<4;c++) {
             unsigned selected=image^((nonuniform && (nonuniform_queries || (op!=6 && op!=7)))?(op&1):0);
-            float got=pixels[(image*width+op)*4+c],want=expected(cases[phase][selected],op,c,selected,image);
-            if (!isfinite(got) || fabsf(got-want)>.001f) {
+            /* Combined descriptor copy changes the sampler too; separate-image
+             * copies leave the independent sampler binding untouched. */
+            unsigned sampler=(query_custom_minmax && phase==5 && !separate)?1:selected;
+            float got=pixels[(image*width+op)*4+c];
+            float want=query_custom_minmax?expected_query(cases[phase][selected],op,c,sampler,false):
+                expected(cases[phase][selected],op,c,selected,image);
+            bool mismatch=!isfinite(got) || fabsf(got-want)>.001f;
+            if (query_custom_minmax && mismatch && isfinite(got) &&
+                fabsf(got-expected_query(cases[phase][selected],op,c,sampler,true))<=.001f) {
+                mismatch=false; allowed_alternatives++;
+            }
+            if (mismatch) {
                 if (errors<8) fprintf(stderr,"%s image=%u op=%u component=%u got=%g expected=%g\n",phase_names[phase],image,op,c,got,want);
-                errors++; query_errors+=(op==6 || op==7);
+                errors++; query_errors+=query_custom_minmax || op==6 || op==7;
             }
         }
         for (unsigned i=bytes/4;i<(bytes+64)/4;i++) guard_errors+=((uint32_t*)pixels)[i]!=0xa5a5a5a5u;
-        printf("{\"phase\":\"%s\",\"mismatches\":%u,\"query_mismatches\":%u,\"guard_mismatches\":%u,\"values\":[",phase_names[phase],errors,query_errors,guard_errors);
+        printf("{\"phase\":\"%s\",\"mismatches\":%u,\"query_mismatches\":%u,\"guard_mismatches\":%u",phase_names[phase],errors,query_errors,guard_errors);
+        if (query_custom_minmax) printf(",\"query_custom_minmax\":true,\"allowed_view_minimum_alternatives\":%u",allowed_alternatives);
+        printf(",\"values\":[");
         for (unsigned i=0;i<bytes/4;i++) printf("%s%.9g",i?",":"",pixels[i]);
         puts("]}"); total+=errors+guard_errors; query_total+=query_errors;
     }

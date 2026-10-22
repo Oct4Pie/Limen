@@ -23,6 +23,27 @@ layout(set=0, binding=0) uniform sampler2D images[2];
 layout(location=0) out vec4 color;
 void main()
 {
+#ifdef CUSTOM_MINMAX_QUERY
+    /* Uniform descriptors and straight-line queries preserve the same
+     * derivatives in every quad. lambda_base = column - 4 - baseMipLevel. */
+    vec4 values[24];
+#define QUERY_PAIR(column, scale) \
+    values[column] = vec4(textureQueryLod(QUERY(0), gl_FragCoord.xy * scale), 0, 1); \
+    values[12 + column] = vec4(textureQueryLod(QUERY(1), gl_FragCoord.xy * scale), 0, 1);
+    QUERY_PAIR(0,  0.0078125)
+    QUERY_PAIR(1,  0.015625)
+    QUERY_PAIR(2,  0.03125)
+    QUERY_PAIR(3,  0.0625)
+    QUERY_PAIR(4,  0.125)
+    QUERY_PAIR(5,  0.25)
+    QUERY_PAIR(6,  0.5)
+    QUERY_PAIR(7,  1.0)
+    QUERY_PAIR(8,  2.0)
+    QUERY_PAIR(9,  4.0)
+    QUERY_PAIR(10, 8.0)
+    QUERY_PAIR(11, 16.0)
+#undef QUERY_PAIR
+#else
     vec2 uv = gl_FragCoord.xy * 0.125;
 #ifdef FILTER_PATTERN
     uv += vec2(0.03, 0.07);
@@ -75,5 +96,6 @@ void main()
     values[14] = texture(IMAGE(1), tiny, 15.0);
     values[6] = values[18] = vec4(0, 0, 0, 1);
 #endif
+#endif /* CUSTOM_MINMAX_QUERY */
     color = values[int(gl_FragCoord.x) + 12 * int(gl_FragCoord.y)];
 }
