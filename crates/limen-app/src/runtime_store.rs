@@ -215,6 +215,21 @@ impl RuntimeResources {
     }
 }
 
+/// Optional retention failures after the selected machine passed validation.
+#[derive(Debug, Default)]
+pub struct StorageMaintenance {
+    pub warnings: Vec<String>,
+}
+
+impl StorageMaintenance {
+    fn attempt<T>(&mut self, operation: &str, result: Result<T>) {
+        if let Err(error) = result {
+            self.warnings
+                .push(format!("Could not clean up {operation}: {error:#}"));
+        }
+    }
+}
+
 /// Owns downloaded runtime packages and installed immutable runtime versions.
 #[derive(Debug, Clone)]
 pub struct RuntimeStore {
@@ -396,11 +411,25 @@ impl RuntimeStore {
         Ok(())
     }
 
-    /// Reclaim reproducible app data at startup, after preparation and after
-    /// shutdown. One exclusive lease covers reference inspection and deletion.
+    /// Reclaim reproducible app data and log optional retention warnings.
     /// # Errors
-    /// Busy, quarantined, pending or ambiguous machines are left alone.
+    /// Busy, quarantined, pending or ambiguous machines remain hard failures.
     pub fn maintain_storage(&self, disks: &crate::disk_store::DiskStore) -> Result<()> {
+        for warning in self.maintain_storage_with_warnings(disks)?.warnings {
+            eprintln!("Limen storage warning: {warning}");
+        }
+        Ok(())
+    }
+
+    /// Validate and bind the selected runtime before optional retention.
+    /// One exclusive lease covers both phases. Cleanup failures are retryable
+    /// warnings; they cannot turn a successfully prepared machine into failure.
+    /// # Errors
+    /// Required disk state, reference and runtime identity checks still fail.
+    pub fn maintain_storage_with_warnings(
+        &self,
+        disks: &crate::disk_store::DiskStore,
+    ) -> Result<StorageMaintenance> {
         let _lease = limen_disk_lease::DiskSession::acquire(
             &disks.default_disk_path(),
             limen_disk_lease::DiskAccess::ReadOnly,
@@ -411,29 +440,48 @@ impl RuntimeStore {
         if let Some(runtime) = self.installed()? {
             disks.bind_runtime_package(&self.requirement, &runtime.guest_seed_sha256()?)?;
         }
-        crate::storage_retention::abandoned_update(
-            &disks
-                .default_machine_record_path()
-                .with_file_name("runtime-update"),
-        )?;
-        crate::storage_retention::seed_staging(
-            disks
-                .default_machine_record_path()
-                .parent()
-                .context("machine has no parent")?,
-        )?;
-        self.prune_payloads_locked(disks)?;
-        self.prune_downloads()?;
-        crate::storage_retention::dependency_downloads(
-            &disks
-                .default_disk_path()
-                .with_file_name("dependency-downloads"),
-        )?;
-        crate::storage_retention::game_logs(&crate::vm_service::game_logs_dir(
-            &disks.default_disk_path(),
-        ))?;
-        crate::session_log::prune_sessions(&disks.session_logs_root())?;
-        Ok(())
+        let references = disks.runtime_references()?;
+        let machine_record = disks.default_machine_record_path();
+        let machine_parent = machine_record.parent().context("machine has no parent")?;
+        let mut maintenance = StorageMaintenance::default();
+        maintenance.attempt(
+            "abandoned runtime update files",
+            crate::storage_retention::abandoned_update(
+                &machine_record.with_file_name("runtime-update"),
+            ),
+        );
+        maintenance.attempt(
+            "seed staging files",
+            crate::storage_retention::seed_staging(machine_parent),
+        );
+        maintenance.attempt("unused runtime packages", self.prune_payloads_locked(disks));
+        maintenance.attempt("runtime downloads", self.prune_downloads());
+        maintenance.attempt(
+            "Windows dependency downloads",
+            crate::storage_retention::dependency_downloads(
+                &disks
+                    .default_disk_path()
+                    .with_file_name("dependency-downloads"),
+            ),
+        );
+        maintenance.attempt(
+            "game logs",
+            crate::storage_retention::game_logs(&crate::vm_service::game_logs_dir(
+                &disks.default_disk_path(),
+            )),
+        );
+        maintenance.attempt(
+            "session logs",
+            crate::session_log::prune_sessions(&disks.session_logs_root()),
+        );
+        // Retention cannot downgrade a changed reference or recovery state to
+        // a warning, even if a cleanup operation failed at the same time.
+        self.check_cleanup_state(disks)?;
+        self.installed()?;
+        if disks.runtime_references()? != references {
+            bail!("machine references changed during runtime cleanup");
+        }
+        Ok(maintenance)
     }
 
     fn prune_payloads_locked(&self, disks: &crate::disk_store::DiskStore) -> Result<Vec<String>> {
@@ -1880,6 +1928,96 @@ mod tests {
         assert!(!stage.exists());
         assert!(!selected.exists());
         assert_eq!(fs::read(disk).unwrap(), personal);
+    }
+
+    #[test]
+    fn maintenance_warns_on_failed_cache_deletion_and_retries_after_binding() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempdir().unwrap();
+        let (_, requirement) = package_fixture(root.path(), "5");
+        let support = root.path().join("support");
+        let store = RuntimeStore::new(&support, &root.path().join("cache"), requirement).unwrap();
+        let runtime = store.ensure_installed().unwrap();
+        let disks = crate::disk_store::DiskStore::new(support).unwrap();
+        let disk = disks.default_disk_path();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        let personal = vec![42; 4096];
+        fs::write(&disk, &personal).unwrap();
+        fs::write(
+            disks.default_machine_record_path(),
+            serde_json::to_vec(&serde_json::json!({
+                "format_version": 4, "source_runtime_version": "5",
+                "disk_filename": "runtime.ext4", "seed_sha256": runtime.guest_seed_sha256().unwrap(),
+            })).unwrap(),
+        ).unwrap();
+        let obsolete = store
+            .cache
+            .join(format!("LimenRuntime-5-{}.tar.zst", "0".repeat(16)));
+        fs::write(&obsolete, b"old download").unwrap();
+        let permissions = fs::metadata(&store.cache).unwrap().permissions();
+        fs::set_permissions(&store.cache, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = store.maintain_storage_with_warnings(&disks);
+        fs::set_permissions(&store.cache, permissions).unwrap();
+
+        let maintenance = result.unwrap();
+        assert_eq!(maintenance.warnings.len(), 1);
+        assert!(maintenance.warnings[0].contains("runtime downloads"));
+        assert!(obsolete.exists());
+        assert!(store.installed().unwrap().is_some());
+        assert_eq!(fs::read(&disk).unwrap(), personal);
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(disks.default_machine_record_path()).unwrap())
+                .unwrap();
+        assert_eq!(
+            record["runtime_package_sha256"],
+            store.requirement.package_sha256
+        );
+        assert!(
+            store
+                .maintain_storage_with_warnings(&disks)
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
+        assert!(!obsolete.exists());
+    }
+
+    #[test]
+    fn maintenance_keeps_reference_update_and_runtime_failures_fatal() {
+        let root = tempdir().unwrap();
+        let (_, requirement) = package_fixture(root.path(), "5");
+        let support = root.path().join("support");
+        let store = RuntimeStore::new(&support, &root.path().join("cache"), requirement).unwrap();
+        let runtime = store.ensure_installed().unwrap();
+        let disks = crate::disk_store::DiskStore::new(support).unwrap();
+        let disk = disks.default_disk_path();
+        fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        fs::write(&disk, vec![42; 4096]).unwrap();
+        let record = serde_json::to_vec(&serde_json::json!({
+            "format_version": 4, "source_runtime_version": "5",
+            "disk_filename": "runtime.ext4", "seed_sha256": runtime.guest_seed_sha256().unwrap(),
+        }))
+        .unwrap();
+        let obsolete = store
+            .cache
+            .join(format!("LimenRuntime-5-{}.tar.zst", "0".repeat(16)));
+        fs::write(&obsolete, b"old download").unwrap();
+        fs::write(disks.default_machine_record_path(), b"broken reference").unwrap();
+        assert!(store.maintain_storage_with_warnings(&disks).is_err());
+        assert!(obsolete.exists());
+
+        fs::write(disks.default_machine_record_path(), &record).unwrap();
+        let pending = disk.with_file_name("runtime-update");
+        fs::create_dir(&pending).unwrap();
+        fs::write(pending.join("intent.json"), b"interrupted").unwrap();
+        assert!(store.maintain_storage_with_warnings(&disks).is_err());
+        assert!(obsolete.exists());
+        fs::remove_dir_all(pending).unwrap();
+
+        fs::remove_file(runtime.kernel()).unwrap();
+        assert!(store.maintain_storage_with_warnings(&disks).is_err());
+        assert!(obsolete.exists());
     }
 
     #[test]

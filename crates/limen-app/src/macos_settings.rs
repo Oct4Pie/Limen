@@ -21,7 +21,7 @@ use limen_app::{
     home_state::HomeState,
     library_model::{LibraryModel, LibrarySnapshot},
     library_presentation::LibraryPresentation,
-    runtime_store::{RuntimeRequirement, RuntimeStore},
+    runtime_store::{RuntimeRequirement, RuntimeStore, StorageMaintenance},
     vm_controller::{VmController, VmProcessObservation},
     vm_service::presentation_configuration_identity,
 };
@@ -183,7 +183,7 @@ struct GraphicsOptionPicker {
 }
 
 struct BootPreparation {
-    receiver: Receiver<std::result::Result<PreparedDisk, String>>,
+    receiver: Receiver<std::result::Result<(PreparedDisk, StorageMaintenance), String>>,
     control: SetupControl,
     last_progress: Option<SetupProgress>,
 }
@@ -850,6 +850,16 @@ define_class!(
             self.offer_legacy_cleanup(false);
         }
 
+        #[unsafe(method(retryStorageCleanup:))]
+        fn retry_storage_cleanup(&self, _sender: &AnyObject) {
+            if !self.vm_is_inactive() || self.ivars().storage_worker.borrow().is_some() {
+                self.refresh("Shut down Limen and finish preparation/recovery before retrying cleanup.");
+                return;
+            }
+            self.start_automatic_storage_cleanup();
+            self.refresh("Retrying optional storage cleanup…");
+        }
+
         #[unsafe(method(selectNetworking:))]
         fn select_networking(&self, _sender: &AnyObject) {
             self.change_selected(|views| &views.preferences.networking, SettingsModel::select_networking);
@@ -1397,6 +1407,16 @@ define_class!(
 );
 
 impl AppDelegate {
+    fn with_storage_warnings(message: &str, maintenance: &StorageMaintenance) -> String {
+        if maintenance.warnings.is_empty() {
+            return message.to_owned();
+        }
+        format!(
+            "{message}\nOptional storage cleanup needs attention:\n{}\nRetry Cleanup is available in Settings › General after shutdown.",
+            maintenance.warnings.join("\n")
+        )
+    }
+
     fn start_automatic_storage_cleanup(&self) {
         if !self.vm_is_inactive() || self.ivars().storage_worker.borrow().is_some() {
             return;
@@ -1407,8 +1427,11 @@ impl AppDelegate {
         *self.ivars().storage_worker.borrow_mut() = Some(receiver);
         thread::spawn(move || {
             let result = runtime_store
-                .maintain_storage(&disks)
-                .and_then(|()| limen_app::machine_storage::storage_summary(&disks))
+                .maintain_storage_with_warnings(&disks)
+                .and_then(|maintenance| {
+                    limen_app::machine_storage::storage_summary(&disks)
+                        .map(|summary| Self::with_storage_warnings(&summary, &maintenance))
+                })
                 .map_err(|e| {
                     eprintln!("Limen automatic storage cleanup skipped: {e:#}");
                     format!("{e:#}")
@@ -1468,8 +1491,9 @@ impl AppDelegate {
                 } else {
                     limen_app::machine_storage::delete_update_backup(&disks)?;
                 }
-                runtime_store.maintain_storage(&disks)?;
-                limen_app::machine_storage::storage_summary(&disks)
+                let maintenance = runtime_store.maintain_storage_with_warnings(&disks)?;
+                let summary = limen_app::machine_storage::storage_summary(&disks)?;
+                Ok(Self::with_storage_warnings(&summary, &maintenance))
             })()
             .map_err(|error| format!("{error:#}"));
             let _ = sender.send(result);
@@ -1644,10 +1668,15 @@ impl AppDelegate {
             let worker_control = control.clone();
             thread::spawn(move || {
                 let result = (|| {
-                    if let Err(error) = runtime_store.maintain_storage(&disks) {
-                        worker_control.log(&format!(
+                    match runtime_store.maintain_storage_with_warnings(&disks) {
+                        Ok(maintenance) => {
+                            for warning in maintenance.warnings {
+                                worker_control.log(&warning);
+                            }
+                        }
+                        Err(error) => worker_control.log(&format!(
                             "Storage cleanup skipped before preparation: {error:#}"
-                        ));
+                        )),
                     }
                     let runtime = runtime_store.ensure_installed_with_control(&worker_control)?;
                     limen_app::runtime_migration::resume_pending_update(
@@ -1669,8 +1698,11 @@ impl AppDelegate {
                             &worker_control,
                         )?;
                     }
-                    runtime_store.maintain_storage(&disks)?;
-                    Ok(prepared)
+                    let maintenance = runtime_store.maintain_storage_with_warnings(&disks)?;
+                    for warning in &maintenance.warnings {
+                        worker_control.log(warning);
+                    }
+                    Ok((prepared, maintenance))
                 })()
                 .map_err(|error: anyhow::Error| {
                     let message = format!("{}\n{error:#}", worker_control.progress().message());
@@ -1743,17 +1775,28 @@ impl AppDelegate {
             return;
         };
         match completed {
-            Ok(_) if !cancelled && self.should_auto_boot() => {
+            Ok((_, maintenance)) if !cancelled && self.should_auto_boot() => {
                 if let Some(home) = self.ivars().home_views.get() {
                     home.setup.hide();
                 }
                 match self.start_default_vm_session() {
-                    Ok(message) => self.refresh(&message),
+                    Ok(message) => {
+                        for warning in &maintenance.warnings {
+                            self.ivars()
+                                .controller
+                                .borrow()
+                                .record_session_diagnostic(warning);
+                        }
+                        self.refresh(&Self::with_storage_warnings(&message, &maintenance));
+                    }
                     Err(error) => self.refresh(&self.vm_start_error_message(&error)),
                 }
             }
-            Ok(_) => {
-                self.refresh("Your Limen environment is ready.");
+            Ok((_, maintenance)) => {
+                self.refresh(&Self::with_storage_warnings(
+                    "Your Limen environment is ready.",
+                    &maintenance,
+                ));
                 if let Some(home) = self.ivars().home_views.get() {
                     if cancelled {
                         home.setup
@@ -2694,7 +2737,7 @@ impl AppDelegate {
             NSSize::new(640.0, content.bounds().size.height - 44.0),
         );
 
-        let general = SettingsForm::new(mtm, frame, 928.0, "General", "Hardware and sharing");
+        let general = SettingsForm::new(mtm, frame, 992.0, "General", "Hardware and sharing");
         let group = general.group(2);
         let cpu_cores = self.bind_settings_choice(
             &general.choice(
@@ -2717,7 +2760,7 @@ impl AppDelegate {
             sel!(selectMemory:),
         );
         let resource_notice = general.note("", 140.0);
-        let group = general.group(7);
+        let group = general.group(8);
         let networking = self.bind_settings_choice(
             &general.choice(
                 &group,
@@ -2797,6 +2840,17 @@ impl AppDelegate {
             storage_buttons[0].setAction(Some(sel!(deleteUpdateBackup:)));
             storage_buttons[1].setTarget(Some(self));
             storage_buttons[1].setAction(Some(sel!(deleteOldGenerations:)));
+        }
+        let retry_cleanup = general.buttons(
+            &group,
+            7,
+            "Cache and log cleanup",
+            "Retry after a cleanup warning",
+            &["Retry Cleanup"],
+        );
+        unsafe {
+            retry_cleanup[0].setTarget(Some(self));
+            retry_cleanup[0].setAction(Some(sel!(retryStorageCleanup:)));
         }
         let storage_summary = general.note(
             &limen_app::machine_storage::storage_summary(&self.ivars().disks)
