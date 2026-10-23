@@ -97,7 +97,17 @@ Limen offers to end the program), **Mouse Capture**, **Full Screen** and
 2. Install a Windows game as usual.
 3. Press **Play**.
 
-Closing Steam's window can leave it running.
+Closing Steam's window can leave it running in the background (its tray mode),
+even when you cannot see a tray icon. To exit fully, choose **Quit Steam** in
+the guest desktop menu. You can also run `limen-steam --quit` in a guest
+Terminal. Finish any game and let Steam complete its confirmation or cloud sync.
+
+For a prepared capture session, open **Steam-MSC-Capture**. If Steam is already
+running, **Restart Steam** requests a normal exit, waits for it to finish, then
+starts Steam in capture mode. **Cancel** leaves the current Steam session alone.
+A failed or timed-out shutdown shows an error and does not start a replacement
+client. See [capture recovery](TROUBLESHOOTING.md#steam-msc-capture-does-not-start).
+
 
 Limen sets up Steam so that every installed game runs with **Limen Proton 11
 (per-API routes)**, Limen's ARM64 build of Proton. Windows game code is x86 or

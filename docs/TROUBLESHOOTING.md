@@ -216,6 +216,38 @@ Quitting an app from the dock closes the windows the dock lists, but a window
 that never registered with the compositor (seen with a second xterm) survives.
 Close it from inside the window.
 
+### Steam keeps running after I close its window
+
+Closing the window can send Steam to its background/tray mode. Choose
+**Quit Steam** from the guest desktop menu to exit fully, or run
+`limen-steam --quit` in a guest Terminal. Complete any Steam confirmation and
+wait for cloud sync. The Quit command's log is `~/build/limen/log/steam-quit.log`;
+ordinary launch errors are in `~/build/limen/log/steam-launch.log`.
+
+If the control is missing, report the runtime version rather than deleting Steam
+files or resetting its account.
+
+### Steam-MSC-Capture does not start
+
+Use this shortcut only in a prepared capture session. Its preparation defers
+ordinary Steam autostart. If Steam is already running, the shortcut offers
+**Restart Steam** or **Cancel**. Save and finish your game before restarting.
+Cancel leaves Steam running; restart asks it to exit normally and waits up to
+30 seconds before starting the capture client.
+
+If shutdown fails or times out, an error appears. Capture does not force Steam
+to quit or start another client while the old one remains. Open Steam, finish
+any confirmation or cloud sync, choose **Quit Steam** from the desktop menu,
+then try the capture shortcut again. Missing settings, an unwritable shared
+log folder, or missing guest helpers also show an error; report that message
+so the prepared session or runtime can be repaired.
+
+Capture launch/restart details are in
+`/mnt/mac/Shared/LimenLogs/msc-capture/<session>/launcher.log` inside the guest;
+`<session>` is the prepared session name shown in the error's log path. An error
+before the log folder is available may have no log: include the exact dialog
+text.
+
 ### The browser is slow
 
 Chromium in the guest draws roughly five times slower than a browser on macOS,
