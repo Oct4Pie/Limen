@@ -856,6 +856,15 @@ struct PendingRendererCompletion {
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
 impl PendingRendererCompletion {
+    fn can_pipeline_submit(&self, is_submit: bool) -> bool {
+        // Dispatch order already orders ordinary renderer submissions; waiting
+        // for each one's GPU fence serializes the queue. Test each predecessor
+        // separately: an unrelated pending transfer/presentation must not turn
+        // this pair into a GPU-completion dependency. Source reads and actual
+        // transfer/presentation conflicts are still checked by the caller.
+        is_submit && self.command == CMD_SUBMIT_3D && self.presentation.is_none()
+    }
+
     fn timeline(&self) -> (u32, u8) {
         header_timeline(self.header)
     }
@@ -1680,12 +1689,12 @@ impl GpuDevice {
         // them here creates a teardown cycle after device loss. Source reads
         // above and another context's renderer work must still finish first.
         let destroyed_context = context_destroy_id(request);
-        if self.can_pipeline_request(request)
-            || !self.pending_renderer_completions.iter().any(|p| {
-                !destroyed_context.is_some_and(|id| p.belongs_to_context(id))
-                    && dependencies.conflicts(&p.dependencies, &self.context_resources)
-            })
-        {
+        let is_submit = parse_header(request).is_ok_and(|(command, _)| command == CMD_SUBMIT_3D);
+        if !self.pending_renderer_completions.iter().any(|p| {
+            !destroyed_context.is_some_and(|id| p.belongs_to_context(id))
+                && !p.can_pipeline_submit(is_submit)
+                && dependencies.conflicts(&p.dependencies, &self.context_resources)
+        }) {
             return false;
         }
         if let Ok((command, header)) = parse_header(request) {
@@ -1782,8 +1791,25 @@ impl GpuDevice {
                 )
             })
             .collect();
+        // Renderer fences alone cannot explain a source-read stall. Include
+        // the bounded set of actual scanout readers so retained traces can
+        // distinguish a shared resource from an unrelated in-flight submit.
+        let source_reads: Vec<_> = self
+            .pending_presenter_completions
+            .values()
+            .flatten()
+            .take(8)
+            .map(|pending| {
+                (
+                    pending.read.resource_id,
+                    pending.read.producer,
+                    fence_timeline(pending.header),
+                    pending.read.started.elapsed().as_micros(),
+                )
+            })
+            .collect();
         eprintln!(
-            "LIMEN_GPU_CONTROL_STALL:reason={reason} request={:?} pending_count={} held_count={} pending_first={pending:?} held_first={held:?}",
+            "LIMEN_GPU_CONTROL_STALL:reason={reason} request={:?} pending_count={} held_count={} pending_first={pending:?} held_first={held:?} source_reads_resource_producer_timeline_age_us={source_reads:?}",
             request.and_then(describe),
             self.pending_renderer_completions.len(),
             self.blocked_control_chains.len()
@@ -1897,15 +1923,6 @@ impl GpuDevice {
                 .then_some(header.context_id);
         }
         access
-    }
-
-    #[cfg(all(target_os = "macos", feature = "venus"))]
-    fn can_pipeline_request(&self, request: &[u8]) -> bool {
-        parse_header(request).is_ok_and(|(command, _)| command == CMD_SUBMIT_3D)
-            && self
-                .pending_renderer_completions
-                .iter()
-                .all(|p| p.command == CMD_SUBMIT_3D && p.presentation.is_none())
     }
 
     fn command(
@@ -5842,14 +5859,50 @@ mod tests {
     #[test]
     fn transfers_and_presentations_are_dependencies_even_for_following_submits() {
         let mut gpu = GpuDevice::new();
-        let submit = request(CMD_SUBMIT_3D, 32);
+        gpu.context_resources.insert(7, BTreeSet::from([11]));
+        let mut submit = request(CMD_SUBMIT_3D, 32);
+        put_u32(&mut submit, 16, 7);
         gpu.pending_renderer_completions
             .push_back(pending(7, 1, 90));
-        assert!(gpu.can_pipeline_request(&submit));
+        assert!(!gpu.control_command_blocked(&submit));
         gpu.pending_renderer_completions[0].command = CMD_TRANSFER_TO_HOST_3D;
-        assert!(!gpu.can_pipeline_request(&submit));
+        assert!(gpu.control_command_blocked(&submit));
         gpu.pending_renderer_completions[0].command = CMD_RESOURCE_FLUSH;
-        assert!(!gpu.can_pipeline_request(&submit));
+        assert!(gpu.control_command_blocked(&submit));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn unrelated_presentation_does_not_serialize_renderer_submissions() {
+        let mut gpu = GpuDevice::new();
+        gpu.context_resources.insert(7, BTreeSet::from([11]));
+        gpu.context_resources.insert(8, BTreeSet::from([11, 12]));
+        let mut submit = request(CMD_SUBMIT_3D, 32);
+        put_u32(&mut submit, 16, 8);
+        gpu.pending_renderer_completions
+            .push_back(pending(7, 1, 90));
+        let mut presentation = pending(9, 1, 91);
+        presentation.command = CMD_RESOURCE_FLUSH;
+        presentation.dependencies.resources = BTreeSet::from([13]);
+        presentation.dependencies.read_only = true;
+        gpu.pending_renderer_completions.push_back(presentation);
+        assert!(!gpu.control_command_blocked(&submit));
+        assert!(
+            gpu.pending_renderer_completions
+                .iter()
+                .all(|p| !p.fence_ready)
+        );
+
+        // The same request must still wait if that presentation really reads
+        // one of its resources, including when it is queued behind a submit.
+        gpu.pending_renderer_completions[1].dependencies.resources = BTreeSet::from([12]);
+        assert!(gpu.control_command_blocked(&submit));
+        gpu.pending_renderer_completions[1].dependencies.resources = BTreeSet::from([13]);
+        gpu.pending_renderer_completions[1].command = CMD_TRANSFER_FROM_HOST_3D;
+        gpu.pending_renderer_completions[1].dependencies.read_only = false;
+        assert!(!gpu.control_command_blocked(&submit));
+        gpu.pending_renderer_completions[1].dependencies.resources = BTreeSet::from([11]);
+        assert!(gpu.control_command_blocked(&submit));
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]

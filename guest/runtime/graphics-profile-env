@@ -521,6 +521,25 @@ case "$LIMEN_GRAPHICS_PROFILE:${LIMEN_DESKTOP_PROFILE:-}" in
     *) limen_require_gl_sharing "${LIMEN_API_OPENGL_PROFILE:-}" || return $? ;;
 esac
 limen_require_gl_sharing "$LIMEN_GRAPHICS_PROFILE" || return $?
+# Direct D3D/Vulkan entry points also launch Wine GL helpers. Validate the
+# saved choice now; install it after the translator has selected its Vulkan
+# device so the helper notice describes the implementation that will run.
+helper_gl=
+case "${LIMEN_DESKTOP_PROFILE:-}:$LIMEN_GRAPHICS_PROFILE" in
+    opengl-zink-*:composed|opengl-zink-*:dxmt|opengl-zink-*:opengl-*|opengl-zink-*:wined3d-*) ;;
+    opengl-zink-*:*)
+        helper_gl=${LIMEN_API_OPENGL_PROFILE-$LIMEN_DESKTOP_PROFILE}
+        case "$helper_gl" in
+            opengl-zink-*|wined3d-zink-*|wined3d-llvmpipe|opengl-software) ;;
+            '')
+                limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:requested=$LIMEN_GRAPHICS_PROFILE:actual=none:reason=no-policy-for-helper-opengl"
+                return 2 ;;
+            *)
+                limen_route_notice "LIMEN_GRAPHICS_PROFILE_REJECTED:requested=$helper_gl:actual=none:reason=unsupported-helper-opengl"
+                return 2 ;;
+        esac
+        ;;
+esac
 case "$LIMEN_GRAPHICS_PROFILE" in
     composed)
         limen_compose_profiles || return $?
@@ -649,6 +668,41 @@ case "$LIMEN_GRAPHICS_PROFILE" in
         return 2
         ;;
 esac
+if test -n "$helper_gl"; then
+    helper_gl_selected=$helper_gl
+    # Wine's CPU D3D12 adapter requires software GL too; never install pinned
+    # Zink libraries first and then claim that their driver is LLVMpipe.
+    if test "$LIMEN_GRAPHICS_PROFILE" = wine-vkd3d-lavapipe; then
+        helper_gl_selected=opengl-software
+    fi
+    helper_device=none
+    case "$helper_gl_selected" in
+        opengl-zink-*|wined3d-zink-*)
+            helper_icd=$VK_DRIVER_FILES
+            limen_select_zink || return $?
+            export VK_DRIVER_FILES="$helper_icd"
+            case "$helper_icd" in
+                /usr/share/vulkan/icd.d/lvp_icd.json) helper_device=lavapipe ;;
+                *) helper_device=${VN_LIMEN_HOST_LANE:-$LIMEN_VULKAN_LANE} ;;
+            esac
+            requested_helper_device=$(limen_profile_device "$helper_gl")
+            if test "$requested_helper_device" != "$helper_device"; then
+                limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:opengl:vulkan-device=$requested_helper_device->$helper_device:reason=direct-profile-one-vulkan-device-per-process"
+            fi
+            ;;
+        *)
+            export LIBGL_ALWAYS_SOFTWARE=true
+            export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+            export GALLIUM_DRIVER=llvmpipe
+            case "$helper_gl" in
+                opengl-zink-*|wined3d-zink-*)
+                    limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:opengl=$helper_gl->llvmpipe:reason=wine-d3d12-cpu-adapter-needs-software-gl" ;;
+            esac
+            ;;
+    esac
+    limen_route_notice "LIMEN_GRAPHICS_HELPER_OPENGL:requested=$helper_gl:actual=$GALLIUM_DRIVER:vulkan-device=$helper_device:reason=zink-desktop-process-sharing"
+fi
+unset helper_gl helper_gl_selected helper_device helper_icd requested_helper_device
 export LIMEN_XORG_CONFIG
 echo "LIMEN_GRAPHICS_PROFILE:$LIMEN_GRAPHICS_PROFILE"
 echo "LIMEN_GRAPHICS_XORG_CONFIG:$LIMEN_XORG_CONFIG"

@@ -130,6 +130,89 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
                         self.assertIn('classic-virgl-export-unavailable-on-zink-desktop', result.stderr)
                         self.assertNotIn('LIMEN_GRAPHICS_ROUTES:', result.stderr)
 
+    def test_direct_profiles_on_zink_desktop_install_helpers_and_keep_their_vulkan_device(self):
+        profiles = {
+            'dxvk-moltenvk': ('moltenvk', 'virtio'),
+            'dxvk-kosmickrisp': ('kosmickrisp', 'virtio'),
+            'venus-moltenvk': ('moltenvk', 'virtio'),
+            'venus-kosmickrisp': ('kosmickrisp', 'virtio'),
+            'vkd3d-proton-moltenvk': ('moltenvk', 'virtio'),
+            'vkd3d-proton-kosmickrisp': ('kosmickrisp', 'virtio'),
+            'wine-vkd3d-moltenvk': ('moltenvk', 'virtio'),
+            'wine-vkd3d-kosmickrisp': ('kosmickrisp', 'virtio'),
+            'vulkan-software': (None, 'lvp'),
+            'vkd3d-proton-lavapipe': (None, 'lvp'),
+            'wine-vkd3d-lavapipe': (None, 'lvp'),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'profile'
+            # Adapt only the absent guest artifact check. Keep the real loader
+            # selections so a no-op guard cannot satisfy the descendant check.
+            source.write_text(PROFILE_ENV.read_text().replace(
+                'test -r "$zink_root/artifacts.sha256" &&',
+                'true &&').replace(
+                '(cd / && sha256sum -c "$zink_root/artifacts.sha256")',
+                'true'))
+            for desktop in ('opengl-zink-moltenvk', 'opengl-zink-kosmickrisp'):
+                for profile, (lane, icd) in profiles.items():
+                    for saved in (None, 'opengl-zink-moltenvk',
+                                  'opengl-zink-kosmickrisp', 'opengl-software'):
+                        with self.subTest(desktop=desktop, profile=profile, saved=saved):
+                            env = dict(PATH=os.environ['PATH'], HOME=directory,
+                                       LIMEN_GRAPHICS_PROFILE=profile,
+                                       LIMEN_DESKTOP_PROFILE=desktop,
+                                       LIMEN_VULKAN_LANE='kosmickrisp',
+                                       MESA_LOADER_DRIVER_OVERRIDE='virtio_gpu',
+                                       GALLIUM_DRIVER='virgl',
+                                       LD_LIBRARY_PATH='/opt/limen/zink/lib/aarch64-linux-gnu:/fixture/lib')
+                            if saved is not None:
+                                env['LIMEN_API_OPENGL_PROFILE'] = saved
+                            result = subprocess.run(
+                                ['sh', '-c', '. "$1" || exit $?; /bin/sh -c /usr/bin/env',
+                                 'helper-route', str(source)],
+                                env=env, capture_output=True, text=True)
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            software_gl = saved == 'opengl-software' or profile == 'wine-vkd3d-lavapipe'
+                            expected_gl = 'llvmpipe' if software_gl else 'zink'
+                            self.assertIn('GALLIUM_DRIVER=' + expected_gl + '\n', result.stdout)
+                            self.assertIn('MESA_LOADER_DRIVER_OVERRIDE=' + expected_gl + '\n', result.stdout)
+                            self.assertIn('VK_DRIVER_FILES=/usr/share/vulkan/icd.d/' + icd + '_icd.json\n',
+                                          result.stdout)
+                            if lane is not None:
+                                self.assertIn('VN_LIMEN_HOST_LANE=' + lane + '\n', result.stdout)
+                            requested = saved or desktop
+                            device = 'none' if software_gl else (lane or 'lavapipe')
+                            self.assertIn('LIMEN_GRAPHICS_HELPER_OPENGL:requested=' + requested
+                                          + ':actual=' + expected_gl + ':vulkan-device=' + device + ':',
+                                          result.stderr)
+                            if software_gl:
+                                self.assertIn('LD_LIBRARY_PATH=/fixture/lib\n', result.stdout)
+                                self.assertNotIn('LIBGL_DRIVERS_PATH=', result.stdout)
+                                if requested != 'opengl-software':
+                                    self.assertIn('opengl=' + requested + '->llvmpipe:reason='
+                                                  'wine-d3d12-cpu-adapter-needs-software-gl', result.stderr)
+                            else:
+                                requested_device = requested.rsplit('-', 1)[-1]
+                                if requested_device != device:
+                                    self.assertIn('opengl:vulkan-device=' + requested_device + '->' + device
+                                                  + ':reason=direct-profile-one-vulkan-device-per-process',
+                                                  result.stderr)
+                                else:
+                                    self.assertNotIn('direct-profile-one-vulkan-device-per-process', result.stderr)
+
+    def test_direct_profile_cannot_fall_back_to_classic_gl_when_helpers_are_disabled(self):
+        for saved, reason in (('', 'no-policy-for-helper-opengl'),
+                              ('unknown-gl', 'unsupported-helper-opengl')):
+            with self.subTest(saved=saved):
+                result = subprocess.run(
+                    ['sh', '-c', '. "$1"', 'helper-route', str(PROFILE_ENV)],
+                    env=dict(PATH=os.environ['PATH'], LIMEN_GRAPHICS_PROFILE='dxvk-kosmickrisp',
+                             LIMEN_DESKTOP_PROFILE='opengl-zink-kosmickrisp',
+                             LIMEN_VULKAN_LANE='kosmickrisp', LIMEN_API_OPENGL_PROFILE=saved),
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(reason, result.stderr)
+
     def test_zink_desktop_can_start_to_repair_an_incompatible_saved_game_route(self):
         with tempfile.TemporaryDirectory() as directory:
             profile = Path(directory) / 'profile'
