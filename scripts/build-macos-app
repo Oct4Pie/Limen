@@ -204,10 +204,12 @@ xpc_services="$contents/XPCServices"
 vmm_service_bundle="$xpc_services/LimenVMMService.xpc"
 mkdir -p "$macos" "$frameworks" "$resources/config" \
     "$resources/ext4-tools/bin" "$resources/ext4-tools/licenses" \
-    "$resources/runtime-tools/licenses" \
+    "$resources/runtime-tools/licenses" "$resources/licenses/limen" \
     "$resources/kosmickrisp/icd.d" \
     "$vmm_service_bundle/Contents/MacOS"
 
+cp "$project_dir/LICENSE" "$project_dir/LICENSE-MIT" "$project_dir/LICENSE-APACHE" \
+    "$resources/licenses/limen/"
 cp "$project_dir/config/macos/Limen-Info.plist" "$contents/Info.plist"
 cp "$project_dir/config/macos/Limen.icns" "$resources/Limen.icns"
 if test -n "$test_application_support_root"; then
