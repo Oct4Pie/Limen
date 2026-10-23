@@ -36,6 +36,9 @@ EXPECTED_MEMBERS = (
     "guest-seed/runtime-root.ext4.tar.zst",
 )
 PAYLOAD_MEMBERS = EXPECTED_MEMBERS[1:]
+NOTICES_PATH = "third-party/notices.json"
+ALLOWED_MEMBERS = EXPECTED_MEMBERS + (NOTICES_PATH,)
+MAX_NOTICES_BYTES = 16 * 1024 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024
 ARM64_CPU_TYPE = 0x0100000C
 MACHO64_LE = b"\xcf\xfa\xed\xfe"
@@ -182,13 +185,16 @@ def _validate_manifest(manifest: dict, version: str | None = None) -> dict[str, 
             f"runtime package version mismatch: expected {version}, found {runtime_version_value}"
         )
     files = manifest["files"]
-    if not isinstance(files, dict) or set(files) != {"kernel", "initrd", "guest_seed"}:
-        raise GateError("runtime manifest must contain exactly kernel/initrd/guest_seed records")
+    required = {"kernel", "initrd", "guest_seed"}
+    if not isinstance(files, dict) or set(files) not in (required, required | {"notices"}):
+        raise GateError("runtime manifest requires kernel/initrd/guest_seed and optional notices only")
     expected_paths = {
         "kernel": "kernel/Image",
         "initrd": "initrd/initramfs-limen",
         "guest_seed": "guest-seed/runtime-root.ext4.tar.zst",
     }
+    if "notices" in files:
+        expected_paths["notices"] = NOTICES_PATH
     for key, expected_path in expected_paths.items():
         record = files[key]
         if not isinstance(record, dict) or set(record) != {"path", "sha256", "size"}:
@@ -197,6 +203,8 @@ def _validate_manifest(manifest: dict, version: str | None = None) -> dict[str, 
             raise GateError(f"runtime manifest path mismatch for {key}")
         if type(record["size"]) is not int or record["size"] <= 0:
             raise GateError(f"invalid runtime manifest size for {key}")
+        if key == "notices" and record["size"] > MAX_NOTICES_BYTES:
+            raise GateError("runtime notices exceed the 16 MiB limit")
         digest = record["sha256"]
         if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
             raise GateError(f"invalid runtime manifest SHA-256 for {key}")
@@ -215,14 +223,16 @@ def inspect_package(
             name = member.name
             if name in seen:
                 raise GateError(f"duplicate runtime package member: {name}")
-            if name not in EXPECTED_MEMBERS:
+            if name not in ALLOWED_MEMBERS:
                 raise GateError(f"unexpected runtime package member: {name}")
             if not member.isfile():
                 raise GateError(f"runtime package member is not a regular file: {name}")
             source = archive.extractfile(member)
             if source is None:
                 raise GateError(f"cannot read runtime package member: {name}")
-            capture_limit = MAX_MANIFEST_BYTES if name == "manifest.json" else None
+            capture_limit = {"manifest.json": MAX_MANIFEST_BYTES, NOTICES_PATH: MAX_NOTICES_BYTES}.get(name)
+            if capture_limit is not None and member.size > capture_limit:
+                raise GateError(f"runtime package member exceeds its size limit: {name}")
             observed_size, digest, captured = _hash_stream(source, capture_limit)
             if observed_size != member.size:
                 raise GateError(f"runtime package member length mismatch: {name}")
@@ -235,13 +245,15 @@ def inspect_package(
     assert manifest_raw is not None
     manifest = _load_unique_json(manifest_raw, "runtime manifest")
     files = _validate_manifest(manifest, version)
-    for key, name in (
-        ("kernel", "kernel/Image"),
-        ("initrd", "initrd/initramfs-limen"),
-        ("guest_seed", "guest-seed/runtime-root.ext4.tar.zst"),
-    ):
-        size, digest, _ = seen[name]
-        record = files[key]
+    expected = {"manifest.json", *(record["path"] for record in files.values())}
+    if set(seen) != expected:
+        raise GateError("runtime package members do not match manifest records")
+    for record in files.values():
+        name = record["path"]
+        size, digest, captured = seen[name]
+        if name == NOTICES_PATH:
+            assert captured is not None
+            _load_unique_json(captured, "runtime notices")
         if size != record["size"]:
             raise GateError(f"runtime package size does not match manifest for {name}")
         if digest != record["sha256"]:
@@ -276,7 +288,7 @@ def inspect_package(
         "sha256": package_sha256,
         "members": {
             name: {"size": seen[name][0], "sha256": seen[name][1]}
-            for name in EXPECTED_MEMBERS
+            for name in ALLOWED_MEMBERS if name in seen
         },
         "requirement": requirement_record,
     }
@@ -328,8 +340,8 @@ def validate_stage(stage: Path) -> str:
             if path.is_symlink() or not path.is_file():
                 raise GateError(f"non-regular runtime stage member: {relative}")
             files.append(relative)
-    if set(files) != set(EXPECTED_MEMBERS):
-        extra = sorted(set(files) - set(EXPECTED_MEMBERS))
+    if not set(EXPECTED_MEMBERS).issubset(files) or not set(files).issubset(ALLOWED_MEMBERS):
+        extra = sorted(set(files) - set(ALLOWED_MEMBERS))
         missing = sorted(set(EXPECTED_MEMBERS) - set(files))
         raise GateError(f"runtime stage set mismatch; missing={missing} extra={extra}")
 
@@ -338,15 +350,16 @@ def validate_stage(stage: Path) -> str:
         raise GateError("staged runtime manifest is too large")
     manifest = _load_unique_json(manifest_path.read_bytes(), "runtime manifest")
     file_records = _validate_manifest(manifest)
-    for key, relative in (
-        ("kernel", "kernel/Image"),
-        ("initrd", "initrd/initramfs-limen"),
-        ("guest_seed", "guest-seed/runtime-root.ext4.tar.zst"),
-    ):
+    expected = {"manifest.json", *(record["path"] for record in file_records.values())}
+    if set(files) != expected:
+        raise GateError("runtime stage members do not match manifest records")
+    for record in file_records.values():
+        relative = record["path"]
         path = _stage_member(stage, relative)
-        record = file_records[key]
         if path.stat().st_size != record["size"] or sha256_file(path) != record["sha256"]:
             raise GateError(f"staged runtime member does not match manifest: {relative}")
+        if relative == NOTICES_PATH:
+            _load_unique_json(path.read_bytes(), "runtime notices")
     return manifest["runtime_version"]
 
 
@@ -365,8 +378,10 @@ def pack_stage(stage: Path, output: Path) -> dict:
     zst_name = tar_name + ".zst"
     try:
         with tarfile.open(tar_name, "w", format=tarfile.USTAR_FORMAT) as archive:
-            for name in EXPECTED_MEMBERS:
+            for name in ALLOWED_MEMBERS:
                 path = stage / name
+                if name == NOTICES_PATH and not path.exists():
+                    continue
                 info = tarfile.TarInfo(name)
                 info.size = path.stat().st_size
                 info.mode = 0o644

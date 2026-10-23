@@ -27,6 +27,8 @@ const RECEIPT_NAME: &str = ".limen-runtime-receipt.json";
 const KERNEL_PATH: &str = "kernel/Image";
 const INITRD_PATH: &str = "initrd/initramfs-limen";
 const GUEST_SEED_PATH: &str = "guest-seed/runtime-root.ext4.tar.zst";
+const NOTICES_PATH: &str = "third-party/notices.json";
+const MAX_NOTICES_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeRequirement {
@@ -149,7 +151,40 @@ struct RuntimeFileRecord {
 struct RuntimeManifest {
     format_version: u32,
     runtime_version: String,
+    #[serde(deserialize_with = "deserialize_runtime_files")]
     files: BTreeMap<String, RuntimeFileRecord>,
+}
+
+fn deserialize_runtime_files<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, RuntimeFileRecord>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct UniqueFiles;
+    impl<'de> serde::de::Visitor<'de> for UniqueFiles {
+        type Value = BTreeMap<String, RuntimeFileRecord>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("unique runtime file records")
+        }
+
+        fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+        where
+            M: serde::de::MapAccess<'de>,
+        {
+            let mut files = BTreeMap::new();
+            while let Some((key, record)) = map.next_entry::<String, RuntimeFileRecord>()? {
+                if files.insert(key.clone(), record).is_some() {
+                    return Err(serde::de::Error::custom(format!(
+                        "duplicate runtime file record {key}"
+                    )));
+                }
+            }
+            Ok(files)
+        }
+    }
+    deserializer.deserialize_map(UniqueFiles)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +224,13 @@ impl RuntimeResources {
     #[must_use]
     pub fn guest_seed(&self) -> PathBuf {
         self.root.join(GUEST_SEED_PATH)
+    }
+
+    /// Original third-party notice payload, absent in older runtime packages.
+    #[must_use]
+    pub fn third_party_notices(&self) -> Option<PathBuf> {
+        let path = self.root.join(NOTICES_PATH);
+        path.is_file().then_some(path)
     }
 
     /// Hash of the seed from the verified installed manifest.
@@ -988,6 +1030,10 @@ impl RuntimeStore {
             control.check_cancelled()?;
             File::open(staging.path().join(member))?.sync_all()?;
         }
+        if staging.path().join(NOTICES_PATH).is_file() {
+            File::open(staging.path().join(NOTICES_PATH))?.sync_all()?;
+            File::open(staging.path().join("third-party"))?.sync_all()?;
+        }
         for directory in ["kernel", "initrd", "guest-seed", ""] {
             File::open(staging.path().join(directory))?.sync_all()?;
         }
@@ -1070,13 +1116,14 @@ fn validate_archive_members(package: &Path, control: &SetupControl) -> Result<()
             continue;
         }
         validate_relative_member(member)?;
-        if !expected.contains(member) {
+        if !expected.contains(member) && member != NOTICES_PATH {
             bail!("runtime archive contains unexpected member {member}");
         }
         if !actual.insert(member) {
             bail!("runtime archive contains duplicate member {member}");
         }
     }
+    actual.remove(NOTICES_PATH);
     if actual != expected {
         bail!("runtime archive does not contain exactly the required runtime files");
     }
@@ -1102,11 +1149,16 @@ fn validate_extracted_runtime(
     if manifest.format_version != RUNTIME_FORMAT_VERSION || manifest.runtime_version != version {
         bail!("runtime manifest version does not match the required runtime");
     }
-    let required = [
+    let mut required = vec![
         ("kernel", KERNEL_PATH),
         ("initrd", INITRD_PATH),
         ("guest_seed", GUEST_SEED_PATH),
     ];
+    if manifest.files.contains_key("notices") {
+        required.push(("notices", NOTICES_PATH));
+    } else if fs::symlink_metadata(root.join(NOTICES_PATH)).is_ok() {
+        bail!("runtime notices are not bound to the manifest");
+    }
     if manifest.files.len() != required.len() {
         bail!("runtime manifest contains an unexpected file set");
     }
@@ -1119,6 +1171,9 @@ fn validate_extracted_runtime(
             bail!("runtime manifest path for {key} is invalid");
         }
         validate_sha256(&record.sha256)?;
+        if record.size == 0 || (key == "notices" && record.size > MAX_NOTICES_BYTES) {
+            bail!("runtime file size for {key} is invalid");
+        }
         let path = root.join(&record.path);
         let metadata = fs::symlink_metadata(&path)
             .with_context(|| format!("runtime file is missing: {}", path.display()))?;
@@ -1128,6 +1183,13 @@ fn validate_extracted_runtime(
         }
         if verify_hashes && sha256_file_with_control(&path, control)? != record.sha256 {
             bail!("runtime file checksum mismatch: {}", path.display());
+        }
+        if key == "notices" && verify_hashes {
+            let value: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)
+                .context("runtime notices are invalid JSON")?;
+            if !value.is_object() {
+                bail!("runtime notices must be a JSON object");
+            }
         }
     }
     Ok(())
@@ -1353,6 +1415,140 @@ mod tests {
             package_parts: Vec::new(),
         };
         (package, requirement)
+    }
+
+    fn write_notice_fixture(root: &Path, bytes: &[u8]) {
+        let path = root.join(NOTICES_PATH);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        let mut manifest: RuntimeManifest =
+            serde_json::from_slice(&fs::read(root.join(MANIFEST_NAME)).unwrap()).unwrap();
+        manifest.files.insert(
+            "notices".to_owned(),
+            RuntimeFileRecord {
+                path: NOTICES_PATH.to_owned(),
+                sha256: sha256_file(&path).unwrap(),
+                size: bytes.len() as u64,
+            },
+        );
+        fs::write(
+            root.join(MANIFEST_NAME),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn runtime_notices_tool_package_installs_losslessly() {
+        let directory = tempdir().unwrap();
+        let source = directory.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        write_package_source(&source, "notices-v1");
+        let original = b"{\"schema_version\":1,\"original_files\":{\"COPYING\":{\"encoding\":\"base64\",\"data\":\"Y29weXJpZ2h0DQo=\"}}}\n";
+        write_notice_fixture(&source, original);
+        let package = directory.path().join("runtime.tar.zst");
+        let tool =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/runtime_release_gate.py");
+        let output = Command::new("python3")
+            .arg("-B")
+            .arg(tool)
+            .args(["pack-stage", "--stage"])
+            .arg(&source)
+            .arg("--output")
+            .arg(&package)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let requirement = RuntimeRequirement {
+            format_version: RUNTIME_FORMAT_VERSION,
+            runtime_version: "notices-v1".to_owned(),
+            package_url: format!("file://{}", package.display()),
+            package_sha256: sha256_file(&package).unwrap(),
+            package_size: fs::metadata(&package).unwrap().len(),
+            package_parts: Vec::new(),
+        };
+        let store = RuntimeStore::new(
+            &directory.path().join("support"),
+            &directory.path().join("cache"),
+            requirement,
+        )
+        .unwrap();
+        let installed = store.ensure_installed().unwrap();
+        assert_eq!(
+            fs::read(installed.third_party_notices().unwrap()).unwrap(),
+            original
+        );
+        assert_eq!(fs::read(installed.kernel()).unwrap(), b"kernel");
+        assert_eq!(
+            store.installed().unwrap().unwrap().third_party_notices(),
+            Some(installed.root().join(NOTICES_PATH)),
+        );
+    }
+
+    #[test]
+    fn runtime_notices_old_package_stays_compatible() {
+        let directory = tempdir().unwrap();
+        let (_, requirement) = package_fixture(directory.path(), "notices-old");
+        let store = RuntimeStore::new(
+            &directory.path().join("support"),
+            &directory.path().join("cache"),
+            requirement,
+        )
+        .unwrap();
+        assert!(
+            store
+                .ensure_installed()
+                .unwrap()
+                .third_party_notices()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn runtime_notices_reject_unbound_changed_and_oversized_payloads() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        write_package_source(root, "notices-validation");
+        fs::create_dir_all(root.join("third-party")).unwrap();
+        fs::write(root.join(NOTICES_PATH), b"{\"a\":1}").unwrap();
+        let check = || {
+            validate_extracted_runtime(root, "notices-validation", true, &SetupControl::default())
+        };
+        assert!(check().unwrap_err().to_string().contains("not bound"));
+        write_notice_fixture(root, b"{\"a\":1}");
+        fs::write(root.join(NOTICES_PATH), b"{\"b\":2}").unwrap();
+        assert!(check().unwrap_err().to_string().contains("checksum"));
+        write_notice_fixture(root, b"{}");
+        let mut manifest: RuntimeManifest =
+            serde_json::from_slice(&fs::read(root.join(MANIFEST_NAME)).unwrap()).unwrap();
+        manifest.files.get_mut("notices").unwrap().size = MAX_NOTICES_BYTES + 1;
+        fs::write(
+            root.join(MANIFEST_NAME),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(check().unwrap_err().to_string().contains("size"));
+        manifest.files.get_mut("notices").unwrap().size = 2;
+        manifest.files.get_mut("notices").unwrap().path = "../notices.json".to_owned();
+        fs::write(
+            root.join(MANIFEST_NAME),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(check().unwrap_err().to_string().contains("path"));
+    }
+
+    #[test]
+    fn runtime_notices_duplicate_manifest_records_are_rejected() {
+        let json = r#"{"format_version":1,"runtime_version":"1","files":{
+            "notices":{"path":"third-party/notices.json","sha256":"a","size":1},
+            "notices":{"path":"third-party/notices.json","sha256":"b","size":2}
+        }}"#;
+        assert!(serde_json::from_str::<RuntimeManifest>(json).is_err());
     }
 
     #[test]

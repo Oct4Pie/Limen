@@ -59,6 +59,14 @@ python3 "$project_dir/tools/graphics_provenance.py" guest --seed "$seed" \
 cp "$kernel" "$stage/kernel/Image"
 cp "$initrd" "$stage/initrd/initramfs-limen"
 
+# Keep generated files outside the archive stage. The package carries one
+# bounded, manifest-bound JSON payload containing their original bytes.
+kernel_source=${LIMEN_KERNEL_SOURCE_ARCHIVE:-"$project_dir/build/upstream/linux-6.18.52.tar.xz"}
+python3 -B "$project_dir/tools/third_party_notices.py" \
+    --project "$project_dir" --output "$temporary/kernel-notices" \
+    kernel --build "$(dirname -- "$kernel")" --image "$stage/kernel/Image" \
+    --config "$kernel_config" --source-archive "$kernel_source"
+
 seed_archive="$seed.tar.zst"
 if test "$(basename -- "$seed")" != runtime-root.ext4; then
     # DiskStore extracts this exact member. A developer image or renamed seed
@@ -74,7 +82,8 @@ else
     tar -C "$(dirname -- "$seed")" -caf "$stage/guest-seed/runtime-root.ext4.tar.zst" "$(basename -- "$seed")"
 fi
 
-python3 - "$stage" "$runtime_version" "$temporary/graphics-provenance.json" <<'PY'
+python3 - "$stage" "$runtime_version" "$temporary/graphics-provenance.json" \
+    "$project_dir" "$temporary/kernel-notices" "$(basename -- "$(dirname -- "$initrd")")/$(basename -- "$initrd")" <<'PY'
 from __future__ import annotations
 import hashlib
 import json
@@ -83,6 +92,10 @@ import sys
 
 root = Path(sys.argv[1])
 version = sys.argv[2]
+sys.path.insert(0, sys.argv[4])
+from tools.third_party_notices import runtime_package_payload
+from tools.runtime_release_gate import MAX_NOTICES_BYTES, NOTICES_PATH
+
 records = {}
 for key, relative in (
     ("kernel", "kernel/Image"),
@@ -99,6 +112,16 @@ for key, relative in (
         "sha256": digest.hexdigest(),
         "size": path.stat().st_size,
     }
+
+notices = runtime_package_payload(Path(sys.argv[5]), records, sys.argv[6])
+notice_bytes = (json.dumps(notices, indent=2, sort_keys=True) + "\n").encode("utf-8")
+if len(notice_bytes) > MAX_NOTICES_BYTES:
+    raise SystemExit("runtime notice payload exceeds the 16 MiB limit")
+notice_path = root / NOTICES_PATH
+notice_path.parent.mkdir(parents=True, exist_ok=True)
+notice_path.write_bytes(notice_bytes)
+records["notices"] = {"path": NOTICES_PATH, "size": len(notice_bytes),
+                      "sha256": hashlib.sha256(notice_bytes).hexdigest()}
 
 manifest = {
     "format_version": 1,

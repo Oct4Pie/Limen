@@ -461,6 +461,24 @@ if test "$bundle_msc" = 1; then
     python3 "$project_dir/tools/msc_bundle.py" stage-app \
         --driver "$kosmickrisp_dir" --app "$bundle" >/dev/null
 fi
+set -- python3 -B "$project_dir/tools/third_party_notices.py" \
+    --project "$project_dir" --output "$resources/third-party/notices"
+case "${LIMEN_ALLOW_INCOMPLETE_NOTICES:-0}" in
+    0) ;;
+    1)
+        test "$release_build" != 1 || {
+            echo 'Release builds require complete notices' >&2; exit 2;
+        }
+        case "$destination" in "$project_dir"/build/results/*) ;; *)
+            echo 'Incomplete notices require an isolated results bundle' >&2; exit 2 ;;
+        esac
+        set -- "$@" --allow-incomplete
+        ;;
+    *) echo 'LIMEN_ALLOW_INCOMPLETE_NOTICES must be 0 or 1' >&2; exit 2 ;;
+esac
+"$@" host --bundle "$bundle" \
+    --source-cache "${LIMEN_NOTICE_SOURCE_CACHE:-$project_dir/build/results/third-party-notice-sources}" \
+    --fetch-homebrew-sources
 cargo run --locked --release -p limen-cli -- host audit "$contents"
 sign_artifact() {
     artifact=$1

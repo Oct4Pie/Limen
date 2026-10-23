@@ -36,7 +36,7 @@ def requirement(version: str = "1", package_url: str = "file:///tmp/runtime.tar.
 
 
 def manifest(version: str, payloads: dict[str, bytes]) -> dict:
-    return {
+    result = {
         "format_version": 1,
         "runtime_version": version,
         "files": {
@@ -57,6 +57,10 @@ def manifest(version: str, payloads: dict[str, bytes]) -> dict:
             },
         },
     }
+    if gate.NOTICES_PATH in payloads:
+        data = payloads[gate.NOTICES_PATH]
+        result["files"]["notices"] = {"path": gate.NOTICES_PATH, "size": len(data), "sha256": digest(data)}
+    return result
 
 
 @unittest.skipUnless(shutil.which("zstd"), "zstd is required")
@@ -106,12 +110,8 @@ class GateFixture(unittest.TestCase):
 
     def valid_members(self, version="1") -> list[tuple[str, bytes, str]]:
         m = manifest(version, self.payloads)
-        return [
-            ("manifest.json", json.dumps(m, sort_keys=True).encode(), "file"),
-            ("kernel/Image", self.payloads["kernel/Image"], "file"),
-            ("initrd/initramfs-limen", self.payloads["initrd/initramfs-limen"], "file"),
-            ("guest-seed/runtime-root.ext4.tar.zst",
-             self.payloads["guest-seed/runtime-root.ext4.tar.zst"], "file"),
+        return [("manifest.json", json.dumps(m, sort_keys=True).encode(), "file")] + [
+            (name, data, "file") for name, data in self.payloads.items()
         ]
 
 
@@ -185,6 +185,65 @@ class VersionAndURLTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("zstd"), "zstd is required")
 class PackageTests(GateFixture):
+    def test_optional_notices_roundtrip_preserves_exact_bytes(self):
+        data = b'{"schema_version":1,"original":"Y29weXJpZ2h0DQo="}\n'
+        self.payloads[gate.NOTICES_PATH] = data
+        output = self.root / "with-notices.tar.zst"
+        result = gate.pack_stage(self.make_stage(), output)
+        self.assertEqual(result["members"][gate.NOTICES_PATH], {"size": len(data), "sha256": digest(data)})
+        restored = subprocess.check_output(["tar", "-xOf", str(output), gate.NOTICES_PATH])
+        self.assertEqual(restored, data)
+
+    def test_notice_member_requires_a_manifest_record(self):
+        members = self.valid_members() + [(gate.NOTICES_PATH, b"{}", "file")]
+        with self.assertRaisesRegex(gate.GateError, "match manifest"):
+            gate.inspect_package(self.custom_package(members))
+
+    def test_notice_manifest_record_requires_the_member(self):
+        self.payloads[gate.NOTICES_PATH] = b"{}"
+        members = self.valid_members()[:-1]
+        with self.assertRaisesRegex(gate.GateError, "match manifest"):
+            gate.inspect_package(self.custom_package(members))
+
+    def test_notice_size_limit_applies_to_manifest_and_archive(self):
+        self.payloads[gate.NOTICES_PATH] = b'{"large":"0123456789"}'
+        stage = self.make_stage()
+        package = self.custom_package(self.valid_members())
+        with mock.patch.object(gate, "MAX_NOTICES_BYTES", 16):
+            with self.assertRaises(gate.GateError):
+                gate.validate_stage(stage)
+            with self.assertRaises(gate.GateError):
+                gate.inspect_package(package)
+
+    def test_notice_hash_and_json_are_checked(self):
+        self.payloads[gate.NOTICES_PATH] = b'{"valid":true}'
+        stage = self.make_stage()
+        (stage / gate.NOTICES_PATH).write_bytes(b'{"valid":null}')
+        with self.assertRaises(gate.GateError):
+            gate.validate_stage(stage)
+        self.payloads[gate.NOTICES_PATH] = b'not json'
+        with self.assertRaisesRegex(gate.GateError, "invalid runtime notices JSON"):
+            gate.inspect_package(self.custom_package(self.valid_members()))
+
+    def test_notice_duplicates_symlinks_and_traversal_are_rejected(self):
+        self.payloads[gate.NOTICES_PATH] = b"{}"
+        valid = self.valid_members()
+        malformed = [
+            valid + [(gate.NOTICES_PATH, b"{}", "file")],
+            valid[:-1] + [(gate.NOTICES_PATH, b"", "symlink")],
+            valid[:-1] + [("third-party/../notices.json", b"{}", "file")],
+        ]
+        for members in malformed:
+            with self.subTest(member=members[-1][0]), self.assertRaises(gate.GateError):
+                gate.inspect_package(self.custom_package(members))
+
+    def test_notice_record_cannot_select_a_different_path(self):
+        self.payloads[gate.NOTICES_PATH] = b"{}"
+        record = manifest("1", self.payloads)
+        record["files"]["notices"]["path"] = "third-party/another.json"
+        with self.assertRaisesRegex(gate.GateError, "path mismatch"):
+            gate._validate_manifest(record)
+
     def test_pack_and_inspect_valid_stage(self):
         output = self.root / "runtime.tar.zst"
         packed = gate.pack_stage(self.make_stage(), output)

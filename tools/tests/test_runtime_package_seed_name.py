@@ -45,6 +45,55 @@ class RuntimeSeedArchiveTests(unittest.TestCase):
         self.assertEqual(extracted, self.payload)
         self.assertEqual(self.seed.read_bytes(), self.payload)
 
+
+    def test_builder_manifest_binds_lossless_kernel_notices(self):
+        import base64
+        import io
+        import json
+        import sys
+        import tarfile
+        from types import SimpleNamespace
+        from tools import third_party_notices as notices, runtime_release_gate as gate
+
+        self.package_seed()
+        for relative, data in (("kernel/Image", b"fixture kernel"), ("initrd/initramfs-limen", b"fixture initrd")):
+            path = self.stage / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        build = self.root / "kernel-build"
+        build.mkdir()
+        (build / "config").write_text("fixture config\n")
+        (build / "build-input.sha256").write_text("fixture build record\n")
+        archive = self.root / "linux-0.1.tar.gz"
+        original = b"Original licence\r\n\xff bytes\n"
+        with tarfile.open(archive, "w:gz") as output:
+            entry = tarfile.TarInfo("linux-0.1/COPYING")
+            entry.size = len(original)
+            output.addfile(entry, io.BytesIO(original))
+        collection = self.root / "kernel-notices"
+        collector = notices.Collector(ROOT, collection, {"components": {}})
+        notices.kernel(collector, SimpleNamespace(
+            build=build, image=self.stage / "kernel/Image", config=build / "config", source_archive=archive))
+        collector.finish("kernel")
+        graphics = self.root / "graphics.json"
+        graphics.write_text("{}")
+        script = (ROOT / "scripts/build-runtime-package").read_text()
+        block = script.split('python3 - "$stage"', 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        subprocess.run([sys.executable, "-B", "-c", block, str(self.stage), "notices-fixture",
+                        str(graphics), str(ROOT), str(collection), "alpine-fixture/initramfs-limen"],
+                       check=True, capture_output=True)
+        package = self.root / "with-notices.tar.zst"
+        result = gate.pack_stage(self.stage, package)
+        self.assertEqual(set(result["members"]), set(gate.EXPECTED_MEMBERS) | {gate.NOTICES_PATH})
+        payload = json.loads(subprocess.check_output(["tar", "-xOf", str(package), gate.NOTICES_PATH]))
+        embedded = payload["kernel"]["original_files"]["texts/linux/source-archive/linux-0.1/COPYING"]
+        self.assertEqual(base64.b64decode(embedded["data"]), original)
+        manifest = json.loads((self.stage / "manifest.json").read_text())
+        kernel = payload["kernel"]["inventory"]["components"][0]
+        self.assertIn(manifest["files"]["kernel"], kernel["artifacts"])
+        self.assertFalse(payload["notices_complete"])
+        self.assertFalse(payload["initrd"]["notices_complete"])
+
     def test_a_noncanonical_seed_cache_is_not_reused(self):
         self.seed.with_suffix('.ext4.tar.zst').write_bytes(b'old noncanonical archive')
         archive = self.package_seed()
