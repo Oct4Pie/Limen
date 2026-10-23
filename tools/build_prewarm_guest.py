@@ -22,7 +22,7 @@ import msc_runtime_profile as runtime
 ROOT = Path(__file__).resolve().parents[1]
 # Existing native Debian trixie toolchain used by the CPU qualification.
 # The image happens to be named limen-fex-builder locally; no FEX source is used.
-DEFAULT_IMAGE = 'sha256:e2b3172f8f22891ee4529ad90392bd61286ba6fde30cd06833cd4eb0c83daf09'
+DEFAULT_IMAGE = 'sha256:857e784602cccaf9309bea9ebf5f566181beb48e0990158b04e5225f0662297d'
 SUBMODULES = {
     'cli/SPIRV-Cross': 'a0fba56c34a6700f1724bf9b751da5b488a3775c',
     'cli/SPIRV-Headers': '496543121ce6419f23d6fa5d7194ba66c36212d2',
@@ -34,6 +34,7 @@ SUBMODULES = {
 RECIPE = (
     'tools/build_prewarm_guest.py', 'tools/msc_device_recording.py',
     'tools/msc_device_recording.cpp', 'tools/msc_device_recording.hpp',
+    'tools/msc_capture_launch.h',
     'tools/msc_runtime_profile.py', 'tools/msc_runtime_profile.hpp.in',
     'tools/msc_guest_profile.py', 'tools/msc_guest_profile_layer.c',
 )
@@ -131,6 +132,9 @@ def prepare(source, registry, output, image):
     metadata = dict(schema=1, component='fossilize-prewarm', fossilize_revision=runtime.REVISION,
                     registry_sha256=runtime.REGISTRY, submodules=SUBMODULES, builder=image,
                     unix_abi='aarch64-linux-gnu', capture_default='off',
+                    capture_modes=['pid', 'application'], launch_control='limen-capture-v1',
+                    launch_max_devices=8, launch_max_foz_bytes_per_device=536870912,
+                    launch_max_profile_bytes_per_device=1048576,
                     profile_schema='limen-vkCreateDevice-capture-v1', completion_schema=1,
                     runtime_profile='runtime-json', profile_check='cpu-only',
                     association='successful-vkCreateDevice',
@@ -157,7 +161,10 @@ def lock_fields(metadata):
     return dict(schema=1, component='fossilize-prewarm', fossilize_revision=runtime.REVISION,
                 registry_sha256=runtime.REGISTRY, builder_image=metadata['builder']['reference'],
                 builder_image_id=metadata['builder']['local_id'], unix_abi='aarch64-linux-gnu',
-                capture_default='off', device_association='successful-vkCreateDevice',
+                capture_default='off', capture_modes='pid,application', launch_control='limen-capture-v1',
+                launch_max_devices=8, launch_max_foz_bytes_per_device=536870912,
+                launch_max_profile_bytes_per_device=1048576,
+                device_association='successful-vkCreateDevice',
                 profile_schema='limen-vkCreateDevice-capture-v1', completion_schema=1,
                 runtime_profile='runtime-json', profile_check='cpu-only')
 
@@ -202,6 +209,9 @@ def validate_package(package):
     expected = dict(schema=1, component='fossilize-prewarm', fossilize_revision=runtime.REVISION,
                     registry_sha256=runtime.REGISTRY, submodules=SUBMODULES,
                     unix_abi='aarch64-linux-gnu', capture_default='off',
+                    capture_modes=['pid', 'application'], launch_control='limen-capture-v1',
+                    launch_max_devices=8, launch_max_foz_bytes_per_device=536870912,
+                    launch_max_profile_bytes_per_device=1048576,
                     profile_schema='limen-vkCreateDevice-capture-v1', completion_schema=1,
                     runtime_profile='runtime-json', profile_check='cpu-only',
                     association='successful-vkCreateDevice', source_recipe_files=list(RECIPE),

@@ -2,6 +2,7 @@
 // No application hash, filename heuristic or process-global path mutation.
 // SPDX-License-Identifier: MIT
 #include "limen_device_recording.hpp"
+#include "limen_capture_launch.h"
 #include "fossilize_db.hpp"
 #include <atomic>
 #include <array>
@@ -19,13 +20,14 @@
 
 namespace Fossilize {
 namespace {
-constexpr uint64_t MAX_BYTES = 512ull * 1024 * 1024;
+constexpr uint64_t MAX_BYTES = LIMEN_CAPTURE_LAUNCH_FOZ_BYTES;
 constexpr uint64_t MAX_ENTRIES = 250000;
 constexpr uint64_t MAX_CALLS = 100000;
 constexpr size_t MAX_PENDING_PEAK = 64u * 1024 * 1024;
-constexpr size_t MAX_PROFILE = 1024u * 1024;
+constexpr size_t MAX_PROFILE = LIMEN_CAPTURE_PROFILE_BYTES;
 static std::atomic<uint64_t> capture_attempts{0}, directory_sequence{0};
 using GetProfile = VkResult (VKAPI_PTR *)(VkDevice, size_t *, void *);
+using GetReservation = VkResult (VKAPI_PTR *)(VkDevice, uint32_t *);
 
 uint64_t budget(const char *name, uint64_t maximum) {
     const char *v = getenv(name);
@@ -38,13 +40,7 @@ uint64_t budget(const char *name, uint64_t maximum) {
     return !errno && !*end && n && n <= maximum ? n : 0;
 }
 bool selected(const VkApplicationInfo *app) {
-    const char *pid = getenv("LIMEN_FOSSILIZE_CAPTURE_PID");
-    const char *name = getenv("LIMEN_FOSSILIZE_CAPTURE_APPLICATION");
-    if (!pid || !name || !*name || strlen(name) > 4096 || !app || !app->pApplicationName)
-        return false;
-    char wanted[32];
-    snprintf(wanted, sizeof(wanted), "%ld", long(getpid()));
-    return !strcmp(pid, wanted) && !strcmp(name, app->pApplicationName);
+    return app && limen_capture_selected(app->pApplicationName);
 }
 bool small_file(int dir, const char *name, const void *data, size_t size) {
     int fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -159,6 +155,13 @@ struct LimenDeviceRecording::Impl {
         if (!allowed || !root || *root != '/' || !selected(app) ||
             capture_attempts.fetch_add(1, std::memory_order_relaxed) >= 8 || !next)
             return;
+        uint32_t reservation = 0;
+        bool application_mode = limen_capture_mode() == 2;
+        if (application_mode) {
+            auto get_reservation = reinterpret_cast<GetReservation>(next(device, "vkLimenGetDeviceCaptureReservationLIMEN"));
+            if (!get_reservation || get_reservation(device, &reservation) != VK_SUCCESS ||
+                !reservation || reservation > LIMEN_CAPTURE_LAUNCH_DEVICES) return;
+        }
         auto get_profile = reinterpret_cast<GetProfile>(next(device, "vkLimenGetEnabledDeviceProfileLIMEN"));
         size_t size = 0;
         if (!get_profile || get_profile(device, &size, nullptr) != VK_SUCCESS || !size || size > MAX_PROFILE)
@@ -170,22 +173,25 @@ struct LimenDeviceRecording::Impl {
         auto max_entries = budget("LIMEN_FOSSILIZE_CAPTURE_MAX_ENTRIES", MAX_ENTRIES);
         auto max_calls = budget("LIMEN_FOSSILIZE_CAPTURE_MAX_CALLS", MAX_CALLS);
         if (!max_bytes || !max_entries || !max_calls) return;
-        int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int root_fd = application_mode ? limen_capture_launch_open() :
+            open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         struct stat info = {};
         if (root_fd < 0) return;
-        if (fstat(root_fd, &info) || info.st_uid != getuid() || (info.st_mode & 0077)) {
+        if (fstat(root_fd, &info) || info.st_uid != getuid() || (info.st_mode & 0077) ||
+            (application_mode && !limen_capture_reservation_owned(root_fd, reservation))) {
             close(root_fd); return;
         }
         for (unsigned attempt = 0; attempt < 64; attempt++) {
             char name[96];
-            auto serial = directory_sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+            auto serial = application_mode ? uint64_t(reservation) :
+                directory_sequence.fetch_add(1, std::memory_order_relaxed) + 1;
             snprintf(name, sizeof(name), "device-%ld-%llu", long(getpid()), (unsigned long long)serial);
             if (!mkdirat(root_fd, name, 0700)) {
                 token = name;
                 directory = openat(root_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
                 break;
             }
-            if (errno != EEXIST) break;
+            if (application_mode || errno != EEXIST) break;
         }
         close(root_fd);
         if (directory < 0 || !small_file(directory, "profile.json", profile.data(), profile.size())) return;

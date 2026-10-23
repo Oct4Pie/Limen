@@ -23,23 +23,50 @@ def once(text, old, new):
 
 
 def bridge(text):
+    text = once(text, '#include "msc_guest_profile_registry.h"',
+                      '#include "msc_guest_profile_registry.h"\n#include "limen_capture_launch.h"')
     text = once(text, "    PFN_vkGetDeviceProcAddr gdpa;\n    struct device_state *next;",
-        "    PFN_vkGetDeviceProcAddr gdpa;\n    char *profile_data;\n    size_t profile_size;\n    struct device_state *next;")
-    text = once(text, '    if (!dir || !*dir) return NULL;\n    unsigned long seq;',
-        '    if (!dir || !*dir) return NULL;\n'
-        '    if (getenv("LIMEN_FOSSILIZE_CAPTURE_DIR")) {\n'
-        '        const char *pid = getenv("LIMEN_FOSSILIZE_CAPTURE_PID");\n'
-        '        const char *app = getenv("LIMEN_FOSSILIZE_CAPTURE_APPLICATION");\n'
-        '        char current[32]; snprintf(current, sizeof(current), "%ld", (long)getpid());\n'
-        '        if (!pid || !app || strcmp(pid, current) || strcmp(app, state->name)) return NULL;\n'
-        '    }\n    unsigned long seq;')
-    text = once(text, "    pthread_mutex_unlock(&state_lock);\n    char *path = NULL;",
-        '    pthread_mutex_unlock(&state_lock);\n'
-        '    if (getenv("LIMEN_FOSSILIZE_CAPTURE_DIR") && seq > 8) return NULL;\n'
-        '    char *path = NULL;')
-    text = once(text, "open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)",
-                      "open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)")
-    text = once(text, 'fdopen(fd, "w")', 'fdopen(fd, "w+")')
+        "    PFN_vkGetDeviceProcAddr gdpa;\n    char *profile_data;\n    size_t profile_size;\n"
+        "    uint32_t reservation_slot;\n    struct device_state *next;")
+    text = once(text, "const VkDeviceCreateInfo *info, int *complete)\n{",
+                      "const VkDeviceCreateInfo *info, int *complete, device_state *captured)\n{")
+    begin = text.index('    const char *dir = getenv("LIMEN_MSC_DEVICE_CAPTURE_DIR");')
+    finish = text.index("    *complete = info->flags == 0;", begin)
+    text = text[:begin] + r'''    const char *dir = getenv("LIMEN_MSC_DEVICE_CAPTURE_DIR");
+    int requested = getenv("LIMEN_FOSSILIZE_CAPTURE_DIR") != NULL;
+    if (requested && !limen_capture_selected(state->name)) return NULL;
+    FILE *out = NULL;
+    if (requested && limen_capture_mode() == 2) {
+        /* Reserve before allocating or serializing. The fixed memory stream
+         * cannot write an unbounded raw profile to the shared launch tree. */
+        captured->reservation_slot = limen_capture_reserve();
+        if (!captured->reservation_slot) return NULL;
+        captured->profile_data = calloc(LIMEN_CAPTURE_PROFILE_BYTES + 1, 1);
+        if (!captured->profile_data) return NULL;
+        out = fmemopen(captured->profile_data, LIMEN_CAPTURE_PROFILE_BYTES + 1, "w+");
+        if (!out) {
+            free(captured->profile_data); captured->profile_data = NULL;
+            return NULL;
+        }
+    } else {
+        if (!dir || !*dir) return NULL;
+        unsigned long seq;
+        pthread_mutex_lock(&state_lock);
+        seq = ++capture_sequence;
+        pthread_mutex_unlock(&state_lock);
+        if (requested && seq > 8) return NULL;
+        char *path = NULL;
+        if (asprintf(&path, "%s/device-%ld-%lu.json", dir, (long)getpid(), seq) < 0) return NULL;
+        int fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        free(path);
+        if (fd < 0) {
+            fprintf(stderr, "LIMEN_MSC_DEVICE_CAPTURE_ERROR cannot_create_record\n");
+            return NULL;
+        }
+        out = fdopen(fd, "w+");
+        if (!out) { close(fd); return NULL; }
+    }
+''' + text[finish:]
     start = text.index("static void capture_finish(")
     end = text.index("\nstatic VKAPI_ATTR PFN_vkVoidFunction", start)
     text = text[:start] + r'''static void capture_finish(FILE *out, int complete, VkResult result, device_state *state)
@@ -51,10 +78,14 @@ def bridge(text):
     if (fflush(out) || ferror(out)) valid = 0;
     if (valid && getenv("LIMEN_FOSSILIZE_CAPTURE_DIR")) {
         long size = ftell(out);
-        if (size > 0 && size <= 1024 * 1024 && !fseek(out, 0, SEEK_SET)) {
-            state->profile_data = malloc((size_t)size);
-            if (state->profile_data && fread(state->profile_data, 1, (size_t)size, out) == (size_t)size)
+        if (size > 0 && size <= LIMEN_CAPTURE_PROFILE_BYTES) {
+            if (state->reservation_slot) {
                 state->profile_size = (size_t)size;
+            } else if (!fseek(out, 0, SEEK_SET)) {
+                state->profile_data = malloc((size_t)size);
+                if (state->profile_data && fread(state->profile_data, 1, (size_t)size, out) == (size_t)size)
+                    state->profile_size = (size_t)size;
+            }
         }
     }
     if (fclose(out)) {
@@ -87,13 +118,34 @@ static VKAPI_ATTR VkResult VKAPI_CALL vkLimenGetEnabledDeviceProfileLIMEN(
     pthread_mutex_unlock(&state_lock);
     return result;
 }
+
+/* Reservation ownership follows that same successful device. No first-device,
+ * filename, application-hash or process-global profile association is used. */
+static VKAPI_ATTR VkResult VKAPI_CALL vkLimenGetDeviceCaptureReservationLIMEN(
+    VkDevice device, uint32_t *slot)
+{
+    if (!slot) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+    pthread_mutex_lock(&state_lock);
+    for (device_state *state = devices; state; state = state->next) {
+        if (state->device != device || !state->profile_size || !state->reservation_slot) continue;
+        *slot = state->reservation_slot;
+        result = VK_SUCCESS;
+        break;
+    }
+    pthread_mutex_unlock(&state_lock);
+    return result;
+}
 ''' + text[end:]
+    text = once(text, "    FILE *record = capture_begin(state, physical, info, &complete);",
+                      "    FILE *record = capture_begin(state, physical, info, &complete, next);")
     text = once(text, "    capture_finish(record, complete, result);",
                       "    capture_finish(record, complete, result, next);")
     text = once(text, "    if (destroy) destroy(device, allocator);\n    free(state);",
                       "    if (destroy) destroy(device, allocator);\n    free(state->profile_data);\n    free(state);")
     text = once(text, '    if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)vkGetDeviceProcAddr;',
         '    if (!strcmp(name, "vkLimenGetEnabledDeviceProfileLIMEN")) return (PFN_vkVoidFunction)vkLimenGetEnabledDeviceProfileLIMEN;\n'
+        '    if (!strcmp(name, "vkLimenGetDeviceCaptureReservationLIMEN")) return (PFN_vkVoidFunction)vkLimenGetDeviceCaptureReservationLIMEN;\n'
         '    if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)vkGetDeviceProcAddr;')
     return text
 
@@ -226,7 +278,7 @@ def prepare(source, registry_path, output):
     changed["layer/CMakeLists.txt"] = once(originals["layer/CMakeLists.txt"],
         "add_library(VkLayer_fossilize SHARED\n",
         "add_library(VkLayer_fossilize SHARED\n\tlimen_device_recording.cpp\n\tlimen_device_recording.hpp\n")
-    for name in ("msc_device_recording.hpp", "msc_device_recording.cpp"):
+    for name in ("msc_device_recording.hpp", "msc_device_recording.cpp", "msc_capture_launch.h"):
         changed["layer/" + name.replace("msc_", "limen_")] = (ROOT / "tools" / name).read_text()
     output.mkdir(parents=True, exist_ok=False)
     patch = []
@@ -241,6 +293,7 @@ def prepare(source, registry_path, output):
     capture_out.mkdir()
     (capture_out / "msc_guest_profile_layer.c").write_text(bridge((ROOT / "tools/msc_guest_profile_layer.c").read_text()))
     (capture_out / "msc_guest_profile_registry.h").write_text(capture.capture_header(reg))
+    (capture_out / "limen_capture_launch.h").write_text((ROOT / "tools/msc_capture_launch.h").read_text())
     layers = output / "layers"
     layers.mkdir()
     for name, manifest in layer_manifests().items():
