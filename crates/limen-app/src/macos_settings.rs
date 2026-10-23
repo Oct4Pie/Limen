@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use limen_app::settings_model::{SettingsModel, default_application_support};
 use limen_app::setup_control::{SetupAction, SetupControl, SetupFailure, SetupProgress};
 use limen_app::single_instance::{InstanceLaunch, SingleInstance};
+use limen_app::telemetry::ConsentChoice;
 use limen_app::{
     bundle_resources::BundleResources,
     disk_recovery::{DiskRecoveryRequired, VmDiskState},
@@ -77,6 +78,7 @@ const KEY_W: u16 = 17;
 const KEY_F4: u16 = 62;
 
 const SETTINGS_TOOLBAR: &str = "Limen.Settings.Toolbar";
+const TELEMETRY_CHOICES: [&str; 3] = ["Not chosen", "Don't Share", "Share"];
 const SETTINGS_PANES: [(&str, &str, &str); 5] = [
     ("limen.settings.general", "General", "slider.horizontal.3"),
     ("limen.settings.display", "Display", "display"),
@@ -185,6 +187,7 @@ struct PreferencePickers {
     disk_size: Retained<NSPopUpButton>,
     update_backup: Retained<NSPopUpButton>,
     storage_summary: Retained<NSTextField>,
+    telemetry_sharing: Retained<NSPopUpButton>,
     networking: Retained<NSPopUpButton>,
     developer_ssh: Retained<NSPopUpButton>,
     developer_console: Retained<NSPopUpButton>,
@@ -897,6 +900,26 @@ define_class!(
                 Ok(()) => self.refresh("Backup preference saved. Applies before the next update."),
                 Err(error) => self.refresh(&format!("Could not save backup preference: {error:#}")),
             }
+        }
+
+        #[unsafe(method(selectTelemetrySharing:))]
+        fn select_telemetry_sharing(&self, _sender: &AnyObject) {
+            let index = self.create_settings_window(self.mtm()).preferences.telemetry_sharing.indexOfSelectedItem();
+            let choice = if index == 2 { ConsentChoice::Granted } else { ConsentChoice::Declined };
+            match self.record_telemetry_choice(choice) {
+                Ok(()) if choice == ConsentChoice::Granted => self.refresh("Thank you. Anonymous summaries will be shared."),
+                Ok(()) => self.refresh("Anonymous summaries won't be shared. Session history stays on this Mac."),
+                Err(error) => self.refresh(&format!("Could not save the sharing choice: {error:#}")),
+            }
+        }
+
+        #[unsafe(method(showTelemetryNotice:))]
+        fn show_telemetry_notice(&self, _sender: &AnyObject) {
+            let alert = objc2_app_kit::NSAlert::new(self.mtm());
+            alert.setMessageText(&NSString::from_str("What Limen shares"));
+            alert.setInformativeText(&NSString::from_str(limen_app::telemetry::PRIVACY_NOTICE));
+            alert.addButtonWithTitle(&NSString::from_str("OK"));
+            alert.runModal();
         }
 
         #[unsafe(method(deleteUpdateBackup:))]
@@ -1761,13 +1784,76 @@ impl AppDelegate {
             )
     }
 
+    fn telemetry_choice_index(&self) -> isize {
+        let store =
+            limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root());
+        match store
+            .and_then(|store| store.consent())
+            .map(|record| record.choice)
+        {
+            Ok(ConsentChoice::Declined) => 1,
+            Ok(ConsentChoice::Granted) => 2,
+            Ok(ConsentChoice::Undecided) | Err(_) => 0,
+        }
+    }
+
+    fn record_telemetry_choice(&self, choice: ConsentChoice) -> Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root())?
+            .set_consent(choice, now)?;
+        if let Some(views) = self.ivars().settings_views.get() {
+            views
+                .preferences
+                .telemetry_sharing
+                .selectItemAtIndex(self.telemetry_choice_index());
+        }
+        Ok(())
+    }
+
+    /// ADR 0013: ask once, before the first boot, with neither answer
+    /// preselected. Return and Escape choose nothing; only a click decides.
+    fn ensure_telemetry_decision(&self) -> Result<()> {
+        let store =
+            limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root())?;
+        match store.require_decision() {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if error
+                    .downcast_ref::<limen_app::telemetry::ConsentRequired>()
+                    .is_none() =>
+            {
+                return Err(error);
+            }
+            Err(_) => {}
+        }
+        let alert = objc2_app_kit::NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str("Help improve Limen?"));
+        alert.setInformativeText(&NSString::from_str(&format!(
+            "Limen can share anonymous summaries of how games run: whether they start, crash or hang, \
+             and their frame rate. This tells us which games and graphics settings need work.\n\n{}",
+            limen_app::telemetry::PRIVACY_NOTICE
+        )));
+        let share = alert.addButtonWithTitle(&NSString::from_str("Share"));
+        let decline = alert.addButtonWithTitle(&NSString::from_str("Don't Share"));
+        for button in [&share, &decline] {
+            button.setKeyEquivalent(&NSString::from_str(""));
+        }
+        let choice = if alert.runModal() == 1000 {
+            ConsentChoice::Granted
+        } else {
+            ConsentChoice::Declined
+        };
+        self.record_telemetry_choice(choice)
+    }
+
     fn request_default_vm_start(&self) -> Result<String> {
         self.ivars().home_state.borrow_mut().user_acted();
         self.ensure_recovery_inactive()?;
         // The native preparation worker precedes VmController's launch guard.
-        // Preserve the typed ConsentRequired error before runtime or disk work.
-        limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root())?
-            .require_decision()?;
+        // Ask the first-start question before any runtime or disk work.
+        self.ensure_telemetry_decision()?;
         if self.ivars().storage_worker.borrow().is_some() {
             anyhow::bail!("Wait for storage cleanup to finish before Play.");
         }
@@ -3042,7 +3128,13 @@ impl AppDelegate {
             NSSize::new(640.0, content.bounds().size.height - 44.0),
         );
 
-        let general = SettingsForm::new(mtm, frame, 992.0, "General", "Hardware and sharing");
+        let general = SettingsForm::new(
+            mtm,
+            frame,
+            1144.0,
+            "General",
+            "Hardware, storage and privacy",
+        );
         let group = general.group(2);
         let cpu_cores = self.bind_settings_choice(
             &general.choice(
@@ -3162,6 +3254,34 @@ impl AppDelegate {
                 .unwrap_or_else(|error| format!("{error:#}")),
             40.0,
         );
+        let group = general.group(2);
+        let telemetry_sharing = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                0,
+                "Share anonymous summaries",
+                "Crash, hang and performance summaries · no logs or IDs",
+                &TELEMETRY_CHOICES,
+            ),
+            sel!(selectTelemetrySharing:),
+        );
+        // "Not chosen" only reports the first-start state; it can't be picked.
+        telemetry_sharing.setAutoenablesItems(false);
+        if let Some(item) = telemetry_sharing.itemAtIndex(0) {
+            item.setEnabled(false);
+        }
+        telemetry_sharing.selectItemAtIndex(self.telemetry_choice_index());
+        let telemetry_notice = general.buttons(
+            &group,
+            1,
+            "What is shared",
+            "The exact list, and what is never sent",
+            &["Show Details…"],
+        );
+        unsafe {
+            telemetry_notice[0].setTarget(Some(self));
+            telemetry_notice[0].setAction(Some(sel!(showTelemetryNotice:)));
+        }
         let display_form = SettingsForm::new(mtm, frame, 456.0, "Display", "Screen and window");
         let group = display_form.group(4);
         let resolution = self.bind_settings_choice(
@@ -3513,6 +3633,7 @@ impl AppDelegate {
             disk_size,
             update_backup,
             storage_summary,
+            telemetry_sharing,
             networking,
             developer_ssh,
             developer_console,
