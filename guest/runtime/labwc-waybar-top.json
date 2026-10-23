@@ -19,7 +19,7 @@
     "on-click": "/usr/local/bin/limen-quick-settings",
     "on-scroll-up": "/usr/local/bin/limen-status volume-up",
     "on-scroll-down": "/usr/local/bin/limen-status volume-down",
-    "tooltip-format": "Guest settings · sound, brightness, network and power"
+    "tooltip-format": "Quick Settings"
   },
   "clock": { "format": "{:%a %d %b  ·  %H:%M}" }
 }
