@@ -219,9 +219,11 @@ start; neither answer is selected for you. There is currently no configured
 upload destination, so automatic summaries are not sent. Report text and log
 tails are separate from automatic summaries and require review before export.
 
-The backend is implemented; the first-start question, Settings control,
-history and report-preview screens are still being integrated. A new data
-root cannot start a VM until that consent UI records a choice.
+The first time Limen starts, before it prepares anything, it asks "Help
+improve Limen?" with Share and Don't Share; pressing Return or Escape picks
+neither. Change the answer later in Settings › General › Share anonymous
+summaries, where Show Details… lists exactly what is and isn't sent. The
+session history and report-preview screens are still being integrated.
 
 Venus measurements describe calls to the game's Vulkan present API. Neptune
 measurements describe dispatch by its presenter worker. Neither proves how
