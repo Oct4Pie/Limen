@@ -143,14 +143,43 @@ What to expect:
   starting the game, using that game's selected Vulkan route and persistent
   cache. `recorded` instead of `available` uses only your own recordings;
   completed recordings imported into Limen's title cache remain selectable
-  without a Steam shader job. Removing the option returns launch timing to
-  Steam. Steam owns community downloads. If neither source has data, Limen
-  reports that; unseen areas can still compile during play. A successful
-  replay does not guarantee all game pipelines are warm. Replay process
-  failures stop the launch.
+  without a Steam shader job. New exact-device recordings replay with their
+  captured enabled features. Recording is a separate opt-in described below;
+  ordinary game launches do not enable it. Removing the precompile option
+  returns launch timing to Steam. Steam owns community downloads. If neither
+  source has data, Limen reports that; unseen areas can still compile during
+  play. A successful replay does not guarantee all game pipelines are warm.
+  Replay process failures stop the launch.
 - **Anti-cheat games** are not expected to work. Don't use Limen for protected
   online play.
 - Mac game controllers are not forwarded yet; use keyboard and mouse.
+
+### Experimental per-game shader recording
+
+The updated runtime can record the Vulkan devices of one named game application.
+For a developer-controlled Warframe capture, the launch option is
+`LIMEN_SHADER_CAPTURE_APPLICATION=Warframe.x64.exe %command%`. The value must
+match the game's actual Vulkan application name. Limen applies capture only at
+the game launch boundary; Steam, driver discovery and prefix setup stay outside
+it. A diagnostic capture session and this option cannot be combined.
+
+After the capture, replace that option with
+`LIMEN_SHADER_PRECOMPILE=recorded %command%`. Before replay, Limen imports
+completed devices into the title's cache. Children that finish after the launcher
+returns can be collected on a later precompile. Failed, interrupted and
+incomplete recordings are never treated as ready, and repeated imports do not
+duplicate a recording.
+
+Pending captures use the guest's `$XDG_CACHE_HOME/limen/shader-captures/v1`
+(`~/build/limen/shader-captures/v1` by default). At most two pending launches
+are admitted across all titles. Each launch reserves at most eight devices,
+with up to 512 MiB of pipeline data and 1 MiB of profile data per device.
+Limen refuses another capture when that pending store is full. After completed
+recordings have been imported **and all game children have exited**, the named
+pending launch roots can be removed; the imported title cache is separate.
+
+The recorder and actual Vulkan loader chain pass CPU tests. Recording does
+not promise a stutter-free next launch.
 
 ### Diagnostics mode for one game
 
@@ -187,16 +216,17 @@ normally.
 
 Automatic summaries require an explicit Yes or No choice before the first VM
 start; neither answer is selected for you. There is currently no configured
-upload destination. Report text and log tails are separate from automatic
-summaries and require review before export.
+upload destination, so automatic summaries are not sent. Report text and log
+tails are separate from automatic summaries and require review before export.
 
 The backend is implemented; the first-start question, Settings control,
 history and report-preview screens are still being integrated. A new data
 root cannot start a VM until that consent UI records a choice.
 
-Venus measurements describe calls to the game's Vulkan present API. They do
-not prove how many frames appeared on the display. Unsupported graphics
-routes show unavailable timing rather than using desktop redraws. See the
+Venus measurements describe calls to the game's Vulkan present API. Neptune
+measurements describe dispatch by its presenter worker. Neither proves how
+many frames appeared on the display. Unsupported graphics routes show
+unavailable timing rather than using desktop redraws. See the
 [telemetry integration status](plans/TELEMETRY_BACKEND_HANDOFF.md).
 
 ## Shared folders and clipboard
@@ -348,6 +378,17 @@ Copy anything you want to keep to a shared Mac folder first.
 2. Delete **Limen.app**.
 3. Delete `~/Library/Application Support/Limen` and `~/Library/Caches/Limen`.
 
+## Licences and third-party notices
+
+Limen's original code is available under your choice of MIT or Apache-2.0. Bundled
+graphics drivers, tools and guest programs keep their own licences. On the Mac, use
+Finder's **Show Package Contents** on Limen.app and open
+`Contents/Resources/third-party/notices/THIRD_PARTY_NOTICES.md`. Inside the guest, the
+corresponding file is `/usr/local/share/limen/third-party/THIRD_PARTY_NOTICES.md`. The
+downloadable runtime also retains a separate kernel/initrd notice record. Release
+source downloads and notarization are still being prepared; see [Status](STATUS.md)
+for the current distribution limits.
+
 ## Graphics routes explained
 
 A Windows game talks to a graphics API: Direct3D 8–12, OpenGL or Vulkan. To
@@ -375,6 +416,12 @@ Current legacy-policy, dynamic-loading and Library display gaps can make a
 requested or displayed route differ from the effective process route. Read
 [the current limitations](TROUBLESHOOTING.md#route-selection-and-library-limitations)
 when diagnosing a mismatch.
+
+An incompatible classic OpenGL route on a Zink desktop is rejected before the
+game starts. If one process needs a different compatible helper route, the
+notice explains the adjustment. Routing details remain in the game's logs. The
+packaged dialogs and cross-route game output still await live acceptance; see
+[Status](STATUS.md).
 
 ### Pre-release defaults
 
