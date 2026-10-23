@@ -263,7 +263,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_enter_with_no_results_launches_nothing(self):
         catalog = object.__new__(APPS.AppCatalog)
-        catalog.rows = SimpleNamespace(get_selected_row=lambda: None)
+        catalog.rows = SimpleNamespace(get_selected_children=lambda: [])
         catalog.launch = Mock()
         catalog.activate_selected()
         catalog.launch.assert_not_called()
