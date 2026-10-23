@@ -664,7 +664,7 @@ def guest(collector, arguments):
             collector.components.append(dict(id=name, notices=paths,
                 source_delivery="base archive embedded; local patches and builder also required"))
     if not arguments.skip_cargo:
-        collector.cargo(["limen-agent", "limen-probe"], "aarch64-unknown-linux-gnu")
+        collector.cargo(["limen-agent", "limen-probe"], "aarch64-unknown-linux-musl")
 
 
 def kernel(collector, arguments):

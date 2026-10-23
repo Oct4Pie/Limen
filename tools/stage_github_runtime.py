@@ -15,25 +15,149 @@ import shutil
 from urllib.parse import quote
 
 try:
-    from tools import runtime_requirement
+    from tools import runtime_release_gate, runtime_requirement
 except ImportError:
+    import runtime_release_gate
     import runtime_requirement
 
 PART_SIZE = 1024**3
+MAX_REVIEW_BYTES = 4 * 1024**2
+
+
+def _bounded_json(path: Path, limit: int) -> tuple[dict, bytes]:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
+        raise ValueError("missing, linked or oversized review input: " + str(path))
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate review JSON field: " + key)
+            result[key] = value
+        return result
+
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("review input grew beyond its limit")
+    data = json.loads(raw, object_pairs_hook=unique)
+    if not isinstance(data, dict):
+        raise ValueError("review input must be a JSON object")
+    return data, raw
+
+
+def read_source_review(path: Path) -> dict:
+    """Accept an explicit, bounded public summary; never upload a source folder.
+
+    Ledger identities describe the preparer's local evidence. This does not
+    verify its contents against the binary or establish source delivery.
+    """
+    data, raw = _bounded_json(path, MAX_REVIEW_BYTES)
+    if set(data) != {"schema_version", "corresponding_source_delivery_complete",
+                     "components", "ledgers"}:
+        raise ValueError("source review has unknown or missing fields")
+    if type(data["schema_version"]) is not int or data["schema_version"] != 1:
+        raise ValueError("unsupported source review schema")
+    if data["corresponding_source_delivery_complete"] is not False:
+        raise ValueError("a preparation review cannot claim completed source delivery")
+    components, ledgers = data["components"], data["ledgers"]
+    if not isinstance(components, list) or len(components) > 4096:
+        raise ValueError("source review components must be a bounded list")
+    if not isinstance(ledgers, list) or len(ledgers) > 128:
+        raise ValueError("source review ledgers must be a bounded list")
+    identities = set()
+    for row in components:
+        if not isinstance(row, dict) or set(row) != {"id", "revision", "preparation"}:
+            raise ValueError("invalid source review component")
+        for field in ("id", "revision"):
+            value = row[field]
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+_.:@~ -]{0,255}", value):
+                raise ValueError("invalid source review " + field)
+        if row["id"] in identities:
+            raise ValueError("duplicate source review component")
+        identities.add(row["id"])
+        if row["preparation"] not in ("local-candidate", "partial", "missing"):
+            raise ValueError("invalid source preparation state")
+    names = set()
+    for row in ledgers:
+        if not isinstance(row, dict) or set(row) != {"name", "size", "sha256"}:
+            raise ValueError("invalid source review ledger")
+        if not isinstance(row["name"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", row["name"]):
+            raise ValueError("source review ledger name must be a plain filename")
+        if row["name"] in names:
+            raise ValueError("duplicate source review ledger")
+        names.add(row["name"])
+        if type(row["size"]) is not int or row["size"] <= 0:
+            raise ValueError("invalid source review ledger size")
+        if not isinstance(row["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", row["sha256"]):
+            raise ValueError("invalid source review ledger SHA-256")
+    return {"input": {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()},
+            "components": components, "ledgers": ledgers}
+
+
+def preflight_release_inputs(initrd_notices: str, source_review: str = "") -> None:
+    """Fail before expensive builds when the explicit prepared input is absent."""
+    if not initrd_notices or not Path(initrd_notices).is_absolute():
+        raise ValueError("set LIMEN_INITRD_NOTICES to an absolute prepared Alpine notice directory")
+    root = Path(initrd_notices)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("LIMEN_INITRD_NOTICES must be an existing, unlinked prepared directory")
+    inventory, _ = _bounded_json(root / "inventory.json", 16 * 1024**2)
+    if inventory.get("schema_version") != 1 or inventory.get("kind") != "alpine-initrd":
+        raise ValueError("LIMEN_INITRD_NOTICES must contain an Alpine initrd notice inventory")
+    artifacts = inventory.get("artifacts", [])
+    if not isinstance(artifacts, list) or len(artifacts) != 1:
+        raise ValueError("prepared initrd notices need one selected initrd identity")
+    artifact = artifacts[0]
+    if (not isinstance(artifact, dict) or artifact.get("path") != "initrd/initramfs-limen"
+            or type(artifact.get("size")) is not int or artifact["size"] <= 0
+            or not isinstance(artifact.get("sha256"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", artifact["sha256"])):
+        raise ValueError("invalid prepared initrd identity")
+    # The package composer checks this identity against the selected initrd.
+    # Its original-text collector also enforces the full collection size bound.
+    if source_review:
+        if not Path(source_review).is_absolute():
+            raise ValueError("LIMEN_SOURCE_PREPARATION_REVIEW must be an absolute JSON file")
+        read_source_review(Path(source_review))
+
+
+def source_review_receipt(inspected: dict, prepared: dict | None) -> dict:
+    return {
+        "schema_version": 1,
+        "kind": "corresponding-source-review-receipt",
+        "runtime_version": inspected["runtime_version"],
+        "package": {"size": inspected["size"], "sha256": inspected["sha256"]},
+        "package_members": inspected["members"],
+        "preparation": prepared,
+        "review_state": "required" if prepared else "prepared-input-not-provided",
+        "source_binary_correspondence_verified": False,
+        "corresponding_source_delivery_complete": False,
+        "source_archives_included": False,
+        "scope": ("Review-only receipt bound to the validated runtime package. "
+                  "Ledger identities and preparation states are supplied evidence, "
+                  "not a completed correspondence review, source offer or delivery."),
+    }
 
 
 def stage(package: Path, output: Path, repository: str, tag: str, version: str,
-          *, part_size: int = PART_SIZE) -> dict:
+          *, part_size: int = PART_SIZE, source_review: Path | None = None) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("repository must be an explicit GitHub owner/name")
     if not tag or any(ord(c) < 32 for c in tag):
         raise ValueError("release tag must be nonempty without control characters")
     if not 0 < part_size < 2 * 1024**3:
         raise ValueError("release parts must be smaller than 2 GiB")
+    prepared = read_source_review(source_review) if source_review else None
     base = f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}"
-    # Validate and hash the original archive before producing publishable bytes.
-    record = runtime_requirement.from_package(
-        package, version, f"{base}/{quote(package.name, safe='')}", True)
+    # Validate the complete member/manifest contract before writing assets.
+    # Reuse the inspector's archive identity instead of hashing it a second time.
+    inspected = runtime_release_gate.inspect_package(package, version=version)
+    record = runtime_requirement.validate_record({
+        "format_version": 1, "runtime_version": version,
+        "package_url": f"{base}/{quote(package.name, safe='')}",
+        "package_sha256": inspected["sha256"], "package_size": inspected["size"],
+    }, version, True)
     if output.exists():
         raise ValueError(f"refusing to overwrite release staging directory: {output}")
     output.mkdir(parents=True)
@@ -68,6 +192,8 @@ def stage(package: Path, output: Path, repository: str, tag: str, version: str,
             raise ValueError("runtime changed while staging release chunks")
         (output / "runtime-requirement.json").write_text(
             json.dumps(record, indent=2, sort_keys=True) + "\n")
+        (output / "source-review.json").write_text(
+            json.dumps(source_review_receipt(inspected, prepared), indent=2, sort_keys=True) + "\n")
         return record
     except BaseException:
         shutil.rmtree(output)
@@ -81,8 +207,11 @@ def main() -> None:
     parser.add_argument("--repository", required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--source-review", type=Path,
+                        help="bounded preparation summary for review; source archives are not uploaded")
     args = parser.parse_args()
-    record = stage(args.package, args.output, args.repository, args.tag, args.version)
+    record = stage(args.package, args.output, args.repository, args.tag, args.version,
+                   source_review=args.source_review)
     print(f"Staged {len(record['package_parts'])} verified runtime assets in {args.output}")
 
 
