@@ -55,6 +55,7 @@ if test -n "${DISPLAY:-}"; then
     mkdir -p "$log_dir"
     if test "$logged" != 1; then
         exec env LIMEN_STEAM_LOG_ACTIVE=1 python3 -I /usr/local/bin/limen-run-logged \
+            --startup-error-dialog /usr/local/bin/limen-quick-settings "Steam could not $operation" \
             "$log_path" /bin/sh "$0" "$@"
     fi
 fi

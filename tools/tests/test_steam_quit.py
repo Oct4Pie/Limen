@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -17,6 +18,47 @@ RUNTIME = Path(__file__).resolve().parents[2] / "guest/runtime"
 
 
 class SteamQuitTests(unittest.TestCase):
+    def test_logger_startup_failure_reaches_the_existing_dialog(self):
+        for operation, arguments in (('start', []), ('quit', ['--quit'])):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory(prefix='limen-steam-log-error-') as directory:
+                root = Path(directory)
+                helpers = root / 'bin'
+                helpers.mkdir()
+                home = root / 'home'
+                home.mkdir()
+                notice = root / 'notice'
+                dialog = helpers / 'limen-quick-settings'
+                dialog.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$FIXTURE_NOTICE.tmp"\n'
+                                  'mv "$FIXTURE_NOTICE.tmp" "$FIXTURE_NOTICE"\n')
+                dialog.chmod(0o755)
+                shutil.copyfile(RUNTIME / 'limen-run-logged', helpers / 'limen-run-logged')
+                launcher = root / 'limen-steam'
+                source = (RUNTIME / 'limen-steam').read_text().replace(
+                    'export PATH=/usr/local/bin:/usr/bin:/bin',
+                    'export PATH=' + shlex.quote(str(helpers)) + ':/usr/bin:/bin')
+                launcher.write_text(source.replace('/usr/local/bin/', str(helpers) + '/'))
+                cache = root / 'custom cache'
+                log = cache / 'limen/log' / ('steam-launch.log' if operation == 'start' else 'steam-quit.log')
+                # Deterministic open failure even when tests run as root. The
+                # logger fails before any native client or process query starts.
+                log.mkdir(parents=True)
+                result = subprocess.run(
+                    ['/bin/sh', str(launcher), *arguments], cwd=root,
+                    env=dict(PATH=os.environ['PATH'], HOME=str(home), DISPLAY=':fixture',
+                             XDG_CACHE_HOME=str(cache), FIXTURE_NOTICE=str(notice)),
+                    capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('IsADirectoryError', result.stderr)
+                deadline = time.monotonic() + 1
+                while not notice.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(notice.is_file(), 'logger startup failure lost the launcher dialog')
+                fields = notice.read_text().splitlines()
+                self.assertEqual(len(fields), 3, 'failure should show exactly one existing dialog')
+                self.assertEqual(fields[:2], ['--error', 'Steam could not ' + operation])
+                self.assertIn(str(log), fields[2])
+                self.assertFalse((home / '.local/share/Steam').exists())
+
     def test_start_failure_dialog_names_the_actual_custom_cache_log(self):
         with tempfile.TemporaryDirectory(prefix='limen-steam-error-') as directory:
             root = Path(directory)

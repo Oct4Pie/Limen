@@ -39,13 +39,38 @@ def append(stream, block, limit):
         fcntl.flock(stream, fcntl.LOCK_UN)
 
 
-def run(path, command, limit=LOG_BYTES):
+def start(path, command, limit):
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, 'r+b', buffering=0) as output:
+    output = os.fdopen(descriptor, 'r+b', buffering=0)
+    try:
         if not stat.S_ISREG(os.fstat(output.fileno()).st_mode):
             raise ValueError('launcher log must be a regular file')
         append(output, b'', limit)
         child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except BaseException:
+        output.close()
+        raise
+    return output, child
+
+
+def run(path, command, limit=LOG_BYTES, startup_error_argv=None):
+    try:
+        output, child = start(path, command, limit)
+    except (OSError, ValueError) as error:
+        if startup_error_argv:
+            # No child exists yet, so its normal failure-dialog trap cannot run.
+            # Detach the existing dialog with no inherited output pipes: waiting
+            # for acknowledgement must not hold the failed launcher open.
+            message = (f'The launcher could not begin: {error}. Launch log: {path}. '
+                       'Your environment has not been reset.')
+            try:
+                subprocess.Popen([*startup_error_argv, message], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+            except (OSError, ValueError, subprocess.SubprocessError) as notice_error:
+                print(f'LIMEN_LAUNCHER_STARTUP_NOTICE_FAILED:{notice_error}', file=sys.stderr)
+        raise  # Keep the original logger failure and exit status.
+    with output:
         selector = selectors.DefaultSelector()
         selector.register(child.stdout, selectors.EVENT_READ)
         exited_at = None
@@ -74,6 +99,13 @@ def run(path, command, limit=LOG_BYTES):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 3:
+    arguments = sys.argv[1:]
+    startup_error_argv = None
+    if arguments[:1] == ['--startup-error-dialog']:
+        if len(arguments) < 5:
+            raise SystemExit('usage: limen-run-logged --startup-error-dialog EXECUTABLE TITLE LOG COMMAND [ARGUMENTS...]')
+        startup_error_argv = [arguments[1], '--error', arguments[2]]
+        arguments = arguments[3:]
+    if len(arguments) < 2:
         raise SystemExit('usage: limen-run-logged LOG COMMAND [ARGUMENTS...]')
-    raise SystemExit(run(Path(sys.argv[1]), sys.argv[2:]))
+    raise SystemExit(run(Path(arguments[0]), arguments[1:], startup_error_argv=startup_error_argv))
