@@ -438,6 +438,10 @@ fn is_control_log_line(line: &str) -> bool {
         || line.starts_with(limen_core::GRAPHICS_CONTEXT_FAILURE_PREFIX)
         || line.contains(limen_core::PIPELINE_EVENT_PREFIX)
         || line.contains(limen_core::RENDERER_ACTIVITY_PREFIX)
+        || line.contains("LIMEN_KK_MSC worker_failed ")
+        || line.starts_with("LIMEN_MEMORY_NOTICE:")
+        || line.starts_with("LIMEN_GRAPHICS_PROFILE_REJECTED:")
+        || line.starts_with("LIMEN_GRAPHICS_ROUTE_REJECTED:")
 }
 
 #[cfg(test)]

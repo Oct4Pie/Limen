@@ -319,8 +319,146 @@ class CappedLog:
         self.worker.join(timeout=2)
 
 
+
+class GameSessionRecord:
+    """Two bounded local lifecycle writes around the real Wine game command.
+
+    These records travel through Limen's existing log share, even when Steam
+    redirects stdout. They contain no argv, environment, prefix path or account
+    data. Collection failure never changes the game exit status.
+    """
+    def __init__(self, env, program, share=SHARE, clock=time.monotonic, wall=time.time):
+        import uuid
+        self.path = None
+        # This prefix is launch-scoped; inherited probe/desktop values must not
+        # attribute unrelated processes to a previous game session.
+        env.pop('LIMEN_VN_TELEMETRY_PREFIX', None)
+        self.clock = clock
+        self.started = clock()
+        self.record = {}
+        name = str(program).replace('\\', '/').rsplit('/', 1)[-1][:256]
+        if (env.get('LIMEN_STEAM_DRIVER_PROBE') == '1' or not name.lower().endswith('.exe')
+                or name.lower().startswith(('steam.', 'wineboot', 'iscriptevaluator', 'msiexec'))
+                or 'setup' in name.lower() or 'install' in name.lower()):
+            return
+        if share == SHARE and not os.path.ismount(share.parent):
+            return
+        try:
+            directory = share / 'sessions'
+            directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+            if directory.is_symlink():
+                return
+            # Preserve active records; trim only old completed local handoffs.
+            complete = []
+            for old in directory.glob('*.json'):
+                if old.is_symlink() or old.stat().st_size > 16384:
+                    continue
+                try:
+                    if json.loads(old.read_text()).get('status') is not None:
+                        complete.append(old)
+                except (OSError, ValueError):
+                    continue
+            for old in sorted(complete, key=lambda p: p.stat().st_mtime)[:-127]:
+                # Keep lifecycle and matching producer snapshots together.
+                if len(old.stem) == 32 and all(c in '0123456789abcdef' for c in old.stem):
+                    for snapshot in directory.glob(old.stem + '.*.present.json'):
+                        if snapshot.is_file() and not snapshot.is_symlink():
+                            snapshot.unlink()
+                old.unlink()
+            appid = env.get('SteamAppId', env.get('STEAM_COMPAT_APP_ID', ''))
+            appid = int(appid) if appid.isascii() and appid.isdecimal() else None
+            if appid == 480 or appid is not None and not 0 < appid <= 0xffffffff:
+                appid = None
+            session_id = uuid.uuid4().hex
+            self.path = directory / (session_id + '.json')
+            def flag(key):
+                value = env.get(key)
+                return {'0': False, '1': True}.get(value)
+            self.record = dict(
+                schema_version=1, session_id=session_id,
+                started_unix_seconds=int(wall()),
+                started_monotonic_ns=int(self.started * 1_000_000_000), duration_ms=0,
+                steam_app_id=appid, executable_name=name, process_role='game',
+                requested_route=env.get('LIMEN_GRAPHICS_PROFILE', '')[:96],
+                lean=flag('LIMEN_KK_MSC_LEAN'),
+                graphics_pipeline_library=flag('DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'),
+                status=None, windows_exception=None,
+            )
+            self.write()
+            # Mesa 0024 creates one bounded cumulative snapshot per PID/device.
+            # Steam/standalone Wine descendants inherit this fresh association.
+            # No desktop compositor or Steam parent receives this variable.
+            env['LIMEN_VN_TELEMETRY_PREFIX'] = str(directory / session_id)
+        except (OSError, ValueError) as error:
+            self.path = None
+            print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
+
+    def write(self):
+        if self.path is None:
+            return
+        descriptor, temporary = tempfile.mkstemp(prefix='.session-', dir=self.path.parent)
+        try:
+            with os.fdopen(descriptor, 'w') as stream:
+                json.dump(self.record, stream, separators=(',', ':'))
+                stream.write('\n')
+            os.replace(temporary, self.path)
+        finally:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+
+    def finish(self, status, env):
+        if self.path is None:
+            return
+        self.record['duration_ms'] = max(0, int((self.clock() - self.started) * 1000))
+        self.record['status'] = status if isinstance(status, int) else -1
+        # Exception evidence is optional. Never search arbitrary guest files.
+        appid = self.record['steam_app_id']
+        log_dir = env.get('PROTON_LOG_DIR')
+        if appid and log_dir:
+            log = Path(log_dir) / f'steam-{appid}.log'
+            try:
+                if log.is_file() and not log.is_symlink():
+                    import re
+                    with log.open('rb') as stream:
+                        stream.seek(max(0, log.stat().st_size - 65536))
+                        tail = stream.read(65536).decode('utf-8', 'replace')
+                    matches = re.findall(r'(?:Unhandled exception|exception code|code=)[: =]*(?:0x)?([cC][0-9a-fA-F]{7})', tail, re.IGNORECASE)
+                    if matches:
+                        self.record['windows_exception'] = matches[-1].lower()
+            except OSError:
+                pass
+        try:
+            self.write()
+        except OSError as error:
+            print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
+
+
+def install_session_records(session_type):
+    """Wrap Limen's Proton adapter seam, never patch Valve/FEX/DXMT code."""
+    original = getattr(session_type, 'run_proc', None)
+    if original is None or getattr(original, '_limen_session_records', False):
+        return
+    def run_proc(session, args, local_env=None):
+        env = session.env if local_env is None else local_env
+        program = sys.argv[2] if len(sys.argv) > 2 else ''
+        record = GameSessionRecord(env, program) if program and program in args else None
+        status = -1
+        try:
+            status = original(session, args, local_env)
+            return status
+        finally:
+            if record:
+                record.finish(status, env)
+                env.pop('LIMEN_VN_TELEMETRY_PREFIX', None)
+    run_proc._limen_session_records = True
+    session_type.run_proc = run_proc
+
+
 def install_logging(session_type):
     """Replace Valve's file sink, preserving its setup_logging API/header."""
+    install_session_records(session_type)
     logs = []
     def close_logs():
         for log in logs:

@@ -1,0 +1,683 @@
+//! Host-side game lifecycle ingestion; never depends on Steam's stdout routing.
+use crate::{
+    telemetry::*,
+    telemetry_present::{PresentSnapshot, PresentStreams},
+    telemetry_store::{TelemetryStore, valid_id},
+};
+use anyhow::{Result, ensure};
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuestSession {
+    schema_version: u32,
+    session_id: String,
+    started_unix_seconds: u64,
+    started_monotonic_ns: Option<u64>,
+    duration_ms: u64,
+    steam_app_id: Option<u32>,
+    executable_name: String,
+    process_role: String,
+    requested_route: String,
+    lean: Option<bool>,
+    graphics_pipeline_library: Option<bool>,
+    status: Option<i32>,
+    windows_exception: Option<String>,
+}
+
+#[derive(Debug)]
+struct Active {
+    record: SessionRecord,
+    started: Instant,
+    watchdog: HangWatchdog,
+    frame_intervals: TimingHistogram,
+    last_present: Option<Duration>,
+    present_streams: PresentStreams,
+    guest_started_ns: Option<u64>,
+    last_checkpoint: Instant,
+}
+
+#[derive(Debug)]
+pub struct SessionTelemetry {
+    store: TelemetryStore,
+    source: PathBuf,
+    active: BTreeMap<String, Active>,
+    seen: BTreeMap<String, (u64, SystemTime)>,
+    versions: BTreeMap<String, String>,
+    requested: RouteSummary,
+    last_poll: Option<Instant>,
+    foreground: Option<(String, Duration)>,
+    started: Instant,
+    pub last_error: Option<String>,
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+impl SessionTelemetry {
+    pub fn new(
+        store: TelemetryStore,
+        game_logs: &Path,
+        runtime_version: &str,
+        route: RouteSummary,
+    ) -> Result<Self> {
+        crate::storage_retention::real_path(game_logs)?;
+        let mut telemetry = Self {
+            store,
+            source: game_logs.join("sessions"),
+            active: BTreeMap::new(),
+            seen: BTreeMap::new(),
+            versions: BTreeMap::from([
+                ("limen".into(), env!("CARGO_PKG_VERSION").into()),
+                ("runtime".into(), runtime_version.into()),
+            ]),
+            requested: route,
+            last_poll: None,
+            foreground: None,
+            started: Instant::now(),
+            last_error: None,
+        };
+        // Do not replay records belonging to previous guest boots. Existing
+        // unfinished local summaries are separately closed as interrupted.
+        for (name, path) in telemetry.source_files()? {
+            let meta = fs::symlink_metadata(path)?;
+            telemetry.seen.insert(name, (meta.len(), meta.modified()?));
+        }
+        for mut record in telemetry
+            .store
+            .sessions()?
+            .into_iter()
+            .filter(|r| !r.finalized)
+        {
+            record.outcome(
+                Outcome::Interrupted,
+                record.duration_ms,
+                "previous app session ended without a final game observation",
+            );
+            telemetry
+                .store
+                .save_session(&record, true, unix_seconds())?;
+        }
+        Ok(telemetry)
+    }
+
+    fn source_files(&self) -> Result<Vec<(String, PathBuf)>> {
+        crate::storage_retention::real_path(&self.source)?;
+        if !self.source.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let mut result = Vec::new();
+        for entry in fs::read_dir(&self.source)?.take(4096) {
+            let entry = entry?;
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let session_id = name.split('.').next().unwrap_or_default();
+            if valid_id(session_id)
+                && name.len() <= 128
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.')
+                && entry.file_type()?.is_file()
+                && path.extension().is_some_and(|v| v == "json")
+            {
+                result.push((name.to_owned(), path));
+            }
+        }
+        Ok(result)
+    }
+
+    fn read_handoff(path: &Path, maximum: u64) -> Result<Vec<u8>> {
+        // The share is guest-controlled: bound the read itself and refuse
+        // symlinks, even if a file changes after directory enumeration.
+        let file = fs::File::from(rustix::fs::open(
+            path,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )?);
+        ensure!(file.metadata()?.is_file(), "guest handoff is not a file");
+        let mut bytes = Vec::new();
+        file.take(maximum + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= maximum,
+            "oversized guest telemetry handoff"
+        );
+        Ok(bytes)
+    }
+
+    /// Fresh labwc app identity is only foreground evidence. Surface commits
+    /// and whole-desktop rendering never feed game frame counters.
+    pub fn observe_foreground(&mut self, app_name: Option<&str>) {
+        self.foreground = app_name
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .map(|name| (name.to_owned(), self.started.elapsed()));
+        if self.foreground.is_none() {
+            for active in self.active.values_mut() {
+                active.watchdog = HangWatchdog::default();
+            }
+        }
+    }
+
+    /// Poll at most once per second, outside render/ring threads. Lifecycle
+    /// reads are <=16 KiB, present snapshots <=64 KiB, and streams <=16/launch.
+    pub fn poll(&mut self) -> Result<()> {
+        let now = Instant::now();
+        if self
+            .last_poll
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
+        {
+            return Ok(());
+        }
+        self.last_poll = Some(now);
+        let mut endings = Vec::new();
+        let mut snapshots = Vec::new();
+        for (name, path) in self.source_files()? {
+            let meta = fs::symlink_metadata(&path)?;
+            let stamp = (meta.len(), meta.modified()?);
+            if self.seen.get(&name) == Some(&stamp) {
+                continue;
+            }
+            // Remember malformed files too; one bad guest must not consume the
+            // entire collector every poll or block other games' summaries.
+            self.seen.insert(name.clone(), stamp);
+            let parsed = (|| -> Result<()> {
+                if name.ends_with(".present.json") {
+                    let snapshot: PresentSnapshot =
+                        serde_json::from_slice(&Self::read_handoff(&path, 65536)?)?;
+                    snapshots.push((name.clone(), snapshot));
+                } else if let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) {
+                    let event: GuestSession =
+                        serde_json::from_slice(&Self::read_handoff(&path, 16384)?)?;
+                    if event.status.is_some() {
+                        // A short game may start and finish between host polls.
+                        // Establish identity before ingesting its final counters.
+                        let mut start = event.clone();
+                        start.status = None;
+                        start.windows_exception = None;
+                        self.observe_guest(id, start, now)?;
+                        endings.push((id.to_owned(), event));
+                    } else {
+                        self.observe_guest(id, event, now)?;
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(error) = parsed {
+                self.last_error = Some(error.to_string());
+            }
+        }
+        let elapsed = self.started.elapsed();
+        for (name, snapshot) in snapshots {
+            if let Some(active) = self.active.get_mut(&snapshot.session_id) {
+                if let Err(error) = active.present_streams.observe(&name, snapshot, elapsed) {
+                    self.last_error = Some(error.to_string());
+                }
+            }
+        }
+        let foreground = self
+            .foreground
+            .as_ref()
+            .filter(|(_, at)| elapsed.saturating_sub(*at) <= Duration::from_secs(3))
+            .map(|(name, _)| name.as_str());
+        for active in self.active.values_mut() {
+            active.present_streams.apply(
+                &mut active.record.performance,
+                &mut active.record.unavailable,
+                &mut active.watchdog,
+                elapsed,
+                foreground,
+            );
+            active.record.performance.time_to_first_frame_ms = active
+                .present_streams
+                .first_present_ms(active.guest_started_ns);
+            active.record.wsi = active.present_streams.wsi();
+            let new_hang = active.watchdog.poll(elapsed);
+            if new_hang {
+                active.record.outcome(Outcome::Hang, active.started.elapsed().as_millis() as u64,
+                    "foreground app matched; fresh Venus worker heartbeats; present-call counter unchanged for at least 10 seconds");
+            }
+            active.record.duration_ms = active.started.elapsed().as_millis() as u64;
+            if new_hang || now.duration_since(active.last_checkpoint) >= Duration::from_secs(5) {
+                self.store
+                    .save_session(&active.record, false, unix_seconds())?;
+                active.last_checkpoint = now;
+            }
+        }
+        // Device teardown publishes on the worker before the game wrapper
+        // records exit. Ingest counters first regardless of directory order.
+        for (name, event) in endings {
+            self.observe_guest(&name, event, now)?;
+        }
+        Ok(())
+    }
+
+    fn observe_guest(&mut self, name: &str, event: GuestSession, now: Instant) -> Result<()> {
+        ensure!(
+            event.schema_version == SCHEMA_VERSION
+                && valid_id(&event.session_id)
+                && name == event.session_id,
+            "invalid guest session identity"
+        );
+        ensure!(
+            event.executable_name.len() <= 256
+                && !event.executable_name.contains(['/', '\\'])
+                && !event.executable_name.chars().any(char::is_control),
+            "invalid executable basename"
+        );
+        ensure!(
+            event.requested_route.len() <= 96 && event.process_role.len() <= 32,
+            "oversized guest route"
+        );
+        let active = self.active.entry(name.to_owned()).or_insert_with(|| {
+            let mut route = self.requested.clone();
+            if !event.requested_route.is_empty() {
+                route
+                    .requested
+                    .insert("stack".into(), event.requested_route.clone());
+            }
+            route.lean = event.lean;
+            route.graphics_pipeline_library = event.graphics_pipeline_library;
+            Active {
+                record: SessionRecord {
+                    schema_version: 1,
+                    finalized: false,
+                    session_id: name.to_owned(),
+                    started_unix_seconds: event.started_unix_seconds,
+                    duration_ms: event.duration_ms,
+                    identity: SessionIdentity {
+                        steam_app_id: event.steam_app_id.filter(|id| *id > 0 && *id != 480),
+                        executable_name: Some(event.executable_name.clone()),
+                        executable_sha256: None,
+                        process_role: event.process_role.clone(),
+                    },
+                    route,
+                    versions: self.versions.clone(),
+                    outcomes: Vec::new(),
+                    windows_exception: None,
+                    performance: Performance::default(),
+                    wsi: None,
+                    unavailable: vec![
+                        "game-present producer".into(),
+                        "displayed-frame producer".into(),
+                        "compile stage counters".into(),
+                        "CPU/GPU/memory counters".into(),
+                        "actual loaded graphics route".into(),
+                    ],
+                },
+                started: now,
+                watchdog: HangWatchdog::default(),
+                frame_intervals: TimingHistogram::default(),
+                last_present: None,
+                present_streams: PresentStreams::default(),
+                guest_started_ns: event.started_monotonic_ns,
+                last_checkpoint: now,
+            }
+        });
+        active.record.duration_ms = event.duration_ms;
+        active.record.windows_exception = event
+            .windows_exception
+            .filter(|code| code.len() == 8 && code.bytes().all(|b| b.is_ascii_hexdigit()));
+        if let Some(status) = event.status {
+            let outcome = if status == 0 {
+                Outcome::CleanExit
+            } else if active.record.windows_exception.is_some() {
+                Outcome::GameCrash
+            } else {
+                Outcome::Interrupted
+            };
+            active.record.outcome(
+                outcome,
+                event.duration_ms,
+                &format!("Wine command exit status={status}; exception evidence is separate"),
+            );
+            self.store
+                .save_session(&active.record, true, unix_seconds())?;
+            self.active.remove(name);
+        } else {
+            self.store
+                .save_session(&active.record, false, unix_seconds())?;
+        }
+        Ok(())
+    }
+
+    /// Feed actual per-game API presents from an aggregate producer, using its
+    /// monotonic clock. Call outside the rendering thread. Surface commits or
+    /// whole-desktop frame completions must not call this method.
+    pub fn observe_game_present(&mut self, session_id: &str, presented_at: Duration) {
+        let Some(active) = self.active.get_mut(session_id) else {
+            return;
+        };
+        if let Some(previous) = active.last_present
+            && let Some(interval) = presented_at.checked_sub(previous)
+        {
+            active.frame_intervals.observe(interval);
+        }
+        if active
+            .last_present
+            .is_some_and(|previous| presented_at <= previous)
+        {
+            return;
+        }
+        active.last_present = Some(presented_at);
+        let performance = &mut active.record.performance;
+        performance.frames_presented =
+            Some(performance.frames_presented.unwrap_or(0).saturating_add(1));
+        performance
+            .time_to_first_frame_ms
+            .get_or_insert(active.started.elapsed().as_millis() as u64);
+        performance.game_frame_times = active.frame_intervals.summary();
+        performance.frame_time_source = Some(FrameTimeSource::GamePresent);
+        active
+            .record
+            .unavailable
+            .retain(|v| v != "game-present producer");
+    }
+
+    /// Foreground/alive data must come from a fresh, session-matched process
+    /// observation. Merely having a Steam wrapper or VMM alive is insufficient.
+    pub fn observe_liveness(&mut self, session_id: &str, alive: bool, foreground: bool) {
+        let Some(active) = self.active.get_mut(session_id) else {
+            return;
+        };
+        let Some(frames) = active.record.performance.frames_presented else {
+            return;
+        };
+        active.watchdog.observe(
+            session_id,
+            self.started.elapsed(),
+            alive,
+            foreground,
+            frames,
+        );
+    }
+
+    pub fn observe_log(&mut self, line: &str) {
+        let class = if line.starts_with("LIMEN_GRAPHICS_SESSION_FAILED:")
+            || line.contains("fatal ring command stream error")
+            || line.contains("VK_ERROR_DEVICE_LOST")
+        {
+            Some(Outcome::RendererFailure)
+        } else if line.contains("LIMEN_KK_MSC worker_failed ") {
+            Some(Outcome::CompileWorkerCrash)
+        } else if line.starts_with("LIMEN_MEMORY_NOTICE:") {
+            Some(Outcome::OutOfMemory)
+        } else if line.starts_with("LIMEN_GRAPHICS_PROFILE_REJECTED:")
+            || line.starts_with("LIMEN_GRAPHICS_ROUTE_REJECTED:")
+        {
+            Some(Outcome::LaunchFailure)
+        } else {
+            None
+        };
+        // Unscoped text cannot attribute a failure to one of several games.
+        if self.active.len() != 1 {
+            return;
+        }
+        if let Some(class) = class
+            && let Some(active) = self.active.values_mut().next()
+        {
+            if class == Outcome::OutOfMemory {
+                let program = line
+                    .strip_prefix("LIMEN_MEMORY_NOTICE:")
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                    .and_then(|value| {
+                        value
+                            .get("program")
+                            .and_then(|name| name.as_str())
+                            .map(str::to_owned)
+                    });
+                if !program.as_ref().is_some_and(|name| {
+                    active
+                        .record
+                        .identity
+                        .executable_name
+                        .as_ref()
+                        .is_some_and(|exe| exe.eq_ignore_ascii_case(name))
+                }) {
+                    return;
+                }
+            }
+            active.record.outcome(
+                class,
+                active.started.elapsed().as_millis() as u64,
+                "host failure marker; game exit tracked independently",
+            );
+        }
+    }
+
+    pub fn finish_vm(&mut self, clean: bool) -> Result<()> {
+        // Capture a final guest exit file even when the last regular poll was
+        // less than a second ago.
+        self.last_poll = None;
+        self.poll()?;
+        for (_, mut active) in std::mem::take(&mut self.active) {
+            active.record.duration_ms = active.started.elapsed().as_millis() as u64;
+            active.record.outcome(
+                if clean {
+                    Outcome::Interrupted
+                } else {
+                    Outcome::VmFailure
+                },
+                active.record.duration_ms,
+                "VM ended without a final game exit observation",
+            );
+            self.store
+                .save_session(&active.record, true, unix_seconds())?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn active_records(&self) -> Vec<&SessionRecord> {
+        self.active.values().map(|active| &active.record).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn event(id: &str, status: Option<i32>, exception: Option<&str>) -> GuestSession {
+        GuestSession {
+            schema_version: 1,
+            session_id: id.into(),
+            started_unix_seconds: 100,
+            started_monotonic_ns: Some(1000),
+            duration_ms: 10,
+            steam_app_id: Some(230410),
+            executable_name: "Warframe.exe".into(),
+            process_role: "game".into(),
+            requested_route: "dxvk-kosmickrisp".into(),
+            lean: Some(true),
+            graphics_pipeline_library: Some(false),
+            status,
+            windows_exception: exception.map(str::to_owned),
+        }
+    }
+    #[test]
+    fn final_guest_and_present_snapshots_join_before_finalizing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        store.set_consent(ConsentChoice::Declined, 1).unwrap();
+        let logs = dir.path().join("logs");
+        let mut runtime =
+            SessionTelemetry::new(store.clone(), &logs, "0.1.74", RouteSummary::default()).unwrap();
+        let source = logs.join("sessions");
+        fs::create_dir_all(&source).unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        let event = serde_json::json!({
+            "schema_version":1,"session_id":id,"started_unix_seconds":100,
+            "started_monotonic_ns":1_000_000,"duration_ms":1234,"steam_app_id":230410,
+            "executable_name":"Warframe.exe","process_role":"game",
+            "requested_route":"dxvk-kosmickrisp","lean":true,
+            "graphics_pipeline_library":false,"status":0,"windows_exception":null
+        });
+        let mut bins = vec![0; 1024];
+        bins[13 * 32 + 7] = 999;
+        let present = serde_json::json!({
+            "schema_version":1,"producer":"venus-queue-present-call","session_id":id,
+            "pid":42,"device":0,"sequence":2,"sample_monotonic_ns":12_000_000_000_u64,
+            "completed":true,"app_name":"Warframe.exe","present_calls":1000,
+            "present_successes":1000,"present_errors":0,
+            "first_present_ns":1_000_000_000,"last_present_ns":11_000_000_000_u64,
+            "intervals":{"bins":bins,"total_us":9_990_000,"maximum_us":10_000},
+            "durations":{"bins":vec![0;1024],"total_us":0,"maximum_us":0},
+            "wsi":{"swapchains_created":2,"swapchains_replaced":1,"swapchains_destroyed":2,
+                "last_created_present_mode":0,"created_present_modes":[1,0,1,0,0,0,0,0],
+                "dynamic_present_modes":[0,1,0,0,0,0,0,0]}
+        });
+        // Intentionally write the final lifecycle first, then the counters.
+        fs::write(
+            source.join(format!("{id}.json")),
+            serde_json::to_vec(&event).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            source.join(format!("{id}.42.0.present.json")),
+            serde_json::to_vec(&present).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            source.join("1123456789abcdef0123456789abcdef.44.0.present.json"),
+            vec![b'x'; 65537],
+        )
+        .unwrap();
+        runtime.poll().unwrap();
+        assert!(runtime.active_records().is_empty());
+        assert!(
+            runtime
+                .last_error
+                .as_ref()
+                .is_some_and(|s| s.contains("oversized"))
+        );
+        let record = store.sessions().unwrap().remove(0);
+        assert!(record.finalized);
+        assert_eq!(record.primary_outcome(), Some(Outcome::CleanExit));
+        assert_eq!(record.duration_ms, 1234);
+        assert_eq!(record.performance.present_calls, Some(1000));
+        assert_eq!(record.performance.time_to_first_frame_ms, Some(999));
+        assert_eq!(
+            record
+                .performance
+                .game_frame_times
+                .as_ref()
+                .unwrap()
+                .samples,
+            999
+        );
+        assert_eq!(record.performance.frames_shown, None);
+        let wsi = record.wsi.as_ref().unwrap();
+        assert_eq!(wsi.last_created_present_mode, "immediate");
+        assert_eq!(wsi.live_swapchain_objects, 0);
+        assert_eq!(wsi.created_present_modes.get("fifo"), Some(&1));
+        assert_eq!(wsi.dynamic_present_modes.get("mailbox"), Some(&1));
+        let automatic = serde_json::to_string(&record.upload_event().unwrap()).unwrap();
+        assert!(!automatic.contains("swapchain"));
+        assert!(!automatic.contains("Warframe.exe"));
+    }
+
+    #[test]
+    fn unfinished_session_with_an_earlier_failure_is_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        store.set_consent(ConsentChoice::Declined, 1).unwrap();
+        let logs = dir.path().join("logs");
+        let mut runtime =
+            SessionTelemetry::new(store.clone(), &logs, "0.1.74", RouteSummary::default()).unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        runtime
+            .observe_guest(id, event(id, None, None), Instant::now())
+            .unwrap();
+        runtime.observe_log("LIMEN_KK_MSC worker_failed pid=42");
+        store
+            .save_session(runtime.active_records()[0], false, 200)
+            .unwrap();
+        drop(runtime);
+        SessionTelemetry::new(store.clone(), &logs, "0.1.74", RouteSummary::default()).unwrap();
+        let record = store.sessions().unwrap().remove(0);
+        assert!(record.finalized);
+        assert_eq!(record.primary_outcome(), Some(Outcome::CompileWorkerCrash));
+        assert_eq!(record.outcomes[1].class, Outcome::Interrupted);
+    }
+
+    #[test]
+    fn game_exit_renderer_failure_and_vm_failure_remain_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        store.set_consent(ConsentChoice::Declined, 1).unwrap();
+        let mut runtime = SessionTelemetry::new(
+            store.clone(),
+            &dir.path().join("logs"),
+            "0.1.74",
+            RouteSummary::default(),
+        )
+        .unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        runtime
+            .observe_guest(id, event(id, None, None), Instant::now())
+            .unwrap();
+        assert!(runtime.active_records()[0].route.actual.is_empty());
+        assert!(
+            runtime.active_records()[0]
+                .performance
+                .game_frame_times
+                .is_none()
+        );
+        runtime.observe_log("LIMEN_GRAPHICS_SESSION_FAILED:device lost");
+        runtime
+            .observe_guest(id, event(id, Some(5), Some("c000001d")), Instant::now())
+            .unwrap();
+        let record = store.sessions().unwrap().remove(0);
+        assert_eq!(record.primary_outcome(), Some(Outcome::RendererFailure));
+        assert_eq!(record.outcomes[1].class, Outcome::GameCrash);
+        let second = "1123456789abcdef0123456789abcdef";
+        runtime
+            .observe_guest(second, event(second, None, None), Instant::now())
+            .unwrap();
+        runtime.finish_vm(false).unwrap();
+        assert!(
+            store
+                .sessions()
+                .unwrap()
+                .iter()
+                .any(|r| r.primary_outcome() == Some(Outcome::VmFailure))
+        );
+    }
+    #[test]
+    fn true_present_producer_is_required_for_frame_metrics_and_watchdog() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let mut runtime = SessionTelemetry::new(
+            store,
+            &dir.path().join("logs"),
+            "0.1.74",
+            RouteSummary::default(),
+        )
+        .unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        runtime
+            .observe_guest(id, event(id, None, None), Instant::now())
+            .unwrap();
+        runtime.observe_liveness(id, true, true);
+        assert!(
+            runtime.active_records()[0]
+                .performance
+                .frames_presented
+                .is_none()
+        );
+        for frame in 0..100 {
+            runtime.observe_game_present(id, Duration::from_micros(frame * 10_000));
+        }
+        let performance = &runtime.active_records()[0].performance;
+        assert_eq!(performance.frames_presented, Some(100));
+        assert_eq!(performance.game_frame_times.as_ref().unwrap().samples, 99);
+    }
+}

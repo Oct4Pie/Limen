@@ -148,8 +148,17 @@ test "$(shasum -a 256 "$async_descriptors_patch" | awk '{print $1}')" = \
     cd1a4dd42fcccd4d504c5df5011244a536cb51c52ebf202e9f92a09b4403013e || {
     echo 'Venus asynchronous descriptor patch hash mismatch' >&2; exit 1
 }
-patches="$patches $feedback_tls_patch $ring_wait_patch $async_descriptors_patch"
+present_telemetry_patch="$project_dir/patches/mesa/0024-venus-off-thread-present-telemetry.patch"
+test "$(shasum -a 256 "$present_telemetry_patch" | awk '{print $1}')" = \
+    8d951ffdf3b729f928ae9fd1cf1b1f0b6d33f1215fe0892859ce53a46308892b || {
+    echo 'Venus present telemetry patch hash mismatch' >&2; exit 1
+}
+patches="$patches $feedback_tls_patch $ring_wait_patch $async_descriptors_patch $present_telemetry_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+    src/virtio/vulkan/meson.build \
+    src/virtio/vulkan/vn_device.h \
+    src/virtio/vulkan/vn_present_telemetry.c \
+    src/virtio/vulkan/vn_present_telemetry.h \
     src/virtio/vulkan/vn_buffer.c \
     src/virtio/vulkan/vn_command_buffer.c \
     src/virtio/vulkan/vn_common.c \
@@ -291,7 +300,13 @@ if test ! -e "$patched_source_dir/.git"; then
     done
 fi
 git -C "$patched_source_dir" diff --check
-test "$(git -C "$patched_source_dir" diff --name-only)" = "$expected_changed_files" || {
+actual_changed_files=$(
+    {
+        git -C "$patched_source_dir" diff --name-only
+        git -C "$patched_source_dir" ls-files --others --exclude-standard
+    } | LC_ALL=C sort -u
+)
+test "$actual_changed_files" = "$expected_changed_files" || {
     printf '%s\n' 'patched Venus source contains undeclared changes' >&2
     git -C "$patched_source_dir" status --short >&2
     exit 1
@@ -302,7 +317,7 @@ test "$(git -C "$patched_source_dir" diff --name-only)" = "$expected_changed_fil
 patch_index=$(mktemp /tmp/limen-venus-index.XXXXXX)
 rm -f "$patch_index"
 GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" read-tree HEAD
-GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" add -u
+GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" add -- $expected_changed_files
 reverse_patches=
 for patch in $patches; do reverse_patches="$patch $reverse_patches"; done
 for patch in $reverse_patches; do

@@ -183,6 +183,22 @@ To capture logs for one program, right-click it and choose **Open With** →
 **Run with Limen Proton (diagnostics)**. A double-click still runs it
 normally.
 
+## Session records and privacy in the next pre-release
+
+Automatic summaries require an explicit Yes or No choice before the first VM
+start; neither answer is selected for you. There is currently no configured
+upload destination. Report text and log tails are separate from automatic
+summaries and require review before export.
+
+The backend is implemented; the first-start question, Settings control,
+history and report-preview screens are still being integrated. A new data
+root cannot start a VM until that consent UI records a choice.
+
+Venus measurements describe calls to the game's Vulkan present API. They do
+not prove how many frames appeared on the display. Unsupported graphics
+routes show unavailable timing rather than using desktop redraws. See the
+[telemetry integration status](plans/TELEMETRY_BACKEND_HANDOFF.md).
+
 ## Shared folders and clipboard
 
 **Shared folders** let Linux and its games use Mac folders directly; the files

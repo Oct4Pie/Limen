@@ -1,0 +1,524 @@
+//! Local session records and anonymous, explicitly consented summaries (ADR 0013).
+//!
+//! This module has no network or render-thread I/O. Unknown measurements remain
+//! absent; desktop repaints must never be relabeled as game presents.
+
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, time::Duration};
+
+pub const SCHEMA_VERSION: u32 = 1;
+pub const PRIVACY_VERSION: u32 = 1;
+pub const PRIVACY_NOTICE: &str = "Every game keeps a private summary on this Mac. If you choose Share, Limen may send the Steam app ID, requested and observed graphics routes, component versions, outcome, and aggregate performance and crash signatures. Automatic reports never include logs, file paths, executable names, screenshots, account IDs, or a persistent installation ID. You can change this choice in Settings. Problem-report bundles require a separate preview and send action. No upload endpoint is enabled in this build.";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConsentChoice {
+    #[default]
+    Undecided,
+    Declined,
+    Granted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentRecord {
+    pub schema_version: u32,
+    pub privacy_version: u32,
+    pub choice: ConsentChoice,
+    pub decided_unix_seconds: u64,
+}
+
+impl Default for ConsentRecord {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            privacy_version: PRIVACY_VERSION,
+            choice: ConsentChoice::Undecided,
+            decided_unix_seconds: 0,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ConsentRequired;
+
+impl std::fmt::Display for ConsentRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Choose whether to share anonymous session summaries before starting Limen. Neither answer is selected.")
+    }
+}
+impl std::error::Error for ConsentRequired {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outcome {
+    CleanExit,
+    GameCrash,
+    LaunchFailure,
+    Hang,
+    RendererFailure,
+    CompileWorkerCrash,
+    OutOfMemory,
+    VmFailure,
+    /// A stopped VM or interrupted app is not evidence that a game crashed.
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutcomeEvent {
+    pub class: Outcome,
+    pub elapsed_ms: u64,
+    pub evidence: String,
+}
+
+/// Aggregate timings, using 32 buckets per power of two (under 3.125% width).
+/// No allocation, clock reading, logging, or I/O in observe().
+#[derive(Debug, Clone)]
+pub struct TimingHistogram {
+    buckets: [u64; 1024],
+    count: u64,
+    total_us: u64,
+    maximum_us: u64,
+}
+
+impl Default for TimingHistogram {
+    fn default() -> Self {
+        Self {
+            buckets: [0; 1024],
+            count: 0,
+            total_us: 0,
+            maximum_us: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimingSummary {
+    pub samples: u64,
+    pub total_us: u64,
+    pub p50_us: u64,
+    pub p95_us: u64,
+    pub p99_us: u64,
+    pub maximum_us: u64,
+    /// Reciprocal of the mean duration of the slowest 1%/0.1% of frames.
+    /// Only frame-interval users should interpret these as FPS.
+    pub one_percent_low_fps: f64,
+    pub point_one_percent_low_fps: f64,
+    /// Intervals over both 2x the final median and 50 ms.
+    pub hitch_count: u64,
+}
+
+impl TimingHistogram {
+    fn index(us: u64) -> usize {
+        if us < 32 {
+            return us as usize;
+        }
+        let us = us.min(u64::from(u32::MAX));
+        let power = us.ilog2();
+        let base = 1_u64 << power;
+        ((power as usize) * 32 + (((us - base) * 32) / base) as usize).min(1023)
+    }
+    fn representative(index: usize) -> u64 {
+        if index < 32 {
+            return index as u64;
+        }
+        let power = index / 32;
+        let base = 1_u64 << power;
+        base + (base * (index % 32) as u64 / 32) + (base / 64)
+    }
+    pub fn observe_us(&mut self, us: u64) {
+        if us == 0 {
+            return;
+        }
+        let bucket = Self::index(us);
+        self.buckets[bucket] = self.buckets[bucket].saturating_add(1);
+        self.count = self.count.saturating_add(1);
+        self.total_us = self.total_us.saturating_add(us);
+        self.maximum_us = self.maximum_us.max(us);
+    }
+    pub fn observe(&mut self, duration: Duration) {
+        self.observe_us(u64::try_from(duration.as_micros()).unwrap_or(u64::MAX));
+    }
+    pub fn merge(&mut self, other: &Self) {
+        for (a, b) in self.buckets.iter_mut().zip(other.buckets) {
+            *a = a.saturating_add(b);
+        }
+        self.count = self.count.saturating_add(other.count);
+        self.total_us = self.total_us.saturating_add(other.total_us);
+        self.maximum_us = self.maximum_us.max(other.maximum_us);
+    }
+    /// Reconstruct a bounded cumulative histogram from the guest producer.
+    /// Live snapshots use relaxed atomics: bucket/counter totals may describe
+    /// adjacent instants. They are summaries, never a synchronization signal.
+    pub(crate) fn from_snapshot(buckets: Vec<u64>, total_us: u64, maximum_us: u64) -> Option<Self> {
+        let buckets: [u64; 1024] = buckets.try_into().ok()?;
+        let count = buckets
+            .iter()
+            .try_fold(0_u64, |sum, n| sum.checked_add(*n))?;
+        if count > 1_000_000_000_000
+            || total_us > 1_000_000_000_000_000
+            || maximum_us > 604_800_000_000
+        {
+            return None;
+        }
+        Some(Self {
+            buckets,
+            count,
+            total_us,
+            maximum_us,
+        })
+    }
+
+    fn percentile(&self, numerator: u64, denominator: u64) -> u64 {
+        let rank = self
+            .count
+            .saturating_mul(numerator)
+            .div_ceil(denominator)
+            .max(1);
+        let mut count = 0_u64;
+        for (index, n) in self.buckets.iter().enumerate() {
+            count = count.saturating_add(*n);
+            if count >= rank {
+                return Self::representative(index).min(self.maximum_us);
+            }
+        }
+        self.maximum_us
+    }
+    fn slow_fps(&self, divisor: u64) -> f64 {
+        let needed = self.count.div_ceil(divisor).max(1);
+        let mut remaining = needed;
+        let mut total = 0_u128;
+        for (index, count) in self.buckets.iter().enumerate().rev() {
+            let take = remaining.min(*count);
+            total +=
+                u128::from(take) * u128::from(Self::representative(index).min(self.maximum_us));
+            remaining -= take;
+            if remaining == 0 {
+                break;
+            }
+        }
+        if total == 0 {
+            0.0
+        } else {
+            1_000_000.0 * needed as f64 / total as f64
+        }
+    }
+    #[must_use]
+    pub fn summary(&self) -> Option<TimingSummary> {
+        if self.count == 0 {
+            return None;
+        }
+        let median = self.percentile(1, 2);
+        let threshold = median.saturating_mul(2).max(50_000);
+        Some(TimingSummary {
+            samples: self.count,
+            total_us: self.total_us,
+            p50_us: median,
+            p95_us: self.percentile(95, 100),
+            p99_us: self.percentile(99, 100),
+            maximum_us: self.maximum_us,
+            one_percent_low_fps: self.slow_fps(100),
+            point_one_percent_low_fps: self.slow_fps(1000),
+            hitch_count: self
+                .buckets
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| Self::representative(*index) > threshold)
+                .map(|(_, count)| count)
+                .sum(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FrameTimeSource {
+    VenusQueuePresentCall,
+    /// Reserved for a caller with explicit per-game present identity.
+    GamePresent,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Performance {
+    /// Per-game API present intervals, never compositor surface commits.
+    pub game_frame_times: Option<TimingSummary>,
+    /// Always display this source beside frame timing. QueuePresentKHR call
+    /// cadence is not swapchain image count or display/scanout cadence.
+    pub frame_time_source: Option<FrameTimeSource>,
+    pub present_call_durations: Option<TimingSummary>,
+    pub present_calls: Option<u64>,
+    pub present_successes: Option<u64>,
+    pub present_errors: Option<u64>,
+    pub present_to_display: Option<TimingSummary>,
+    pub frames_presented: Option<u64>,
+    pub frames_shown: Option<u64>,
+    pub time_to_first_frame_ms: Option<u64>,
+    pub pipeline_creations: Option<u64>,
+    pub compile_conversion: Option<TimingSummary>,
+    pub compile_metal_build: Option<TimingSummary>,
+    pub pipeline_cache_hits: Option<u64>,
+    pub pipeline_cache_misses: Option<u64>,
+    pub msl_fallbacks: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionIdentity {
+    pub steam_app_id: Option<u32>,
+    /// Local only. Never part of UploadEvent.
+    pub executable_name: Option<String>,
+    pub executable_sha256: Option<String>,
+    pub process_role: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteSummary {
+    pub requested: BTreeMap<String, String>,
+    /// Filled only from an observed loader/route report, never copied from requested.
+    pub actual: BTreeMap<String, String>,
+    pub spoofs: BTreeMap<String, String>,
+    pub lean: Option<bool>,
+    pub graphics_pipeline_library: Option<bool>,
+}
+
+/// Local pacing diagnostics, deliberately absent from UploadEvent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WsiObservations {
+    pub swapchains_created: u64,
+    /// Successful creates with oldSwapchain != VK_NULL_HANDLE.
+    pub swapchains_replaced: u64,
+    pub swapchains_destroyed: u64,
+    /// Created minus destroyed, including retired objects not yet destroyed.
+    pub live_swapchain_objects: u64,
+    pub last_created_present_mode: String,
+    pub created_present_modes: BTreeMap<String, u64>,
+    /// VkSwapchainPresentModeInfoKHR overrides, counted separately from creates.
+    pub dynamic_present_modes: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRecord {
+    pub schema_version: u32,
+    /// An earlier hang/failure can be recorded while the game is still alive.
+    #[serde(default)]
+    pub finalized: bool,
+    pub session_id: String,
+    pub started_unix_seconds: u64,
+    pub duration_ms: u64,
+    pub identity: SessionIdentity,
+    pub route: RouteSummary,
+    pub versions: BTreeMap<String, String>,
+    pub outcomes: Vec<OutcomeEvent>,
+    pub windows_exception: Option<String>,
+    pub performance: Performance,
+    /// Selected stream's WSI diagnostics; raw per-stream files stay local too.
+    pub wsi: Option<WsiObservations>,
+    /// Missing producers are explicit so dashboards cannot interpret null as zero.
+    pub unavailable: Vec<String>,
+}
+
+impl SessionRecord {
+    #[must_use]
+    pub fn primary_outcome(&self) -> Option<Outcome> {
+        self.outcomes.first().map(|v| v.class)
+    }
+    pub fn outcome(&mut self, class: Outcome, elapsed_ms: u64, evidence: &str) {
+        if !self.outcomes.iter().any(|v| v.class == class) {
+            self.outcomes.push(OutcomeEvent {
+                class,
+                elapsed_ms,
+                evidence: evidence.chars().take(256).collect(),
+            });
+        }
+    }
+    /// Strict allowlist: no arbitrary string maps, local IDs, names, paths,
+    /// logs or executable hashes can enter automatic network payloads.
+    #[must_use]
+    pub fn upload_event(&self) -> Option<UploadEvent> {
+        let app_id = self
+            .identity
+            .steam_app_id
+            .filter(|id| *id != 0 && *id != 480)?;
+        let primary = self.primary_outcome()?;
+        Some(UploadEvent {
+            schema_version: SCHEMA_VERSION,
+            event_id: self.session_id.clone(),
+            steam_app_id: app_id,
+            duration_seconds: self.duration_ms / 1000,
+            outcome: primary,
+            outcomes: self.outcomes.iter().map(|v| v.class).collect(),
+            app_version: approved_version(self.versions.get("limen")),
+            runtime_version: approved_version(self.versions.get("runtime")),
+            requested_route: approved_route(self.route.requested.get("stack")),
+            actual_route: approved_route(self.route.actual.get("stack")),
+            lean: self.route.lean,
+            graphics_pipeline_library: self.route.graphics_pipeline_library,
+            windows_exception: self
+                .windows_exception
+                .clone()
+                .filter(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+            performance: self.performance.clone(),
+        })
+    }
+}
+
+fn approved_version(value: Option<&String>) -> Option<String> {
+    value
+        .filter(|s| {
+            s.len() <= 96
+                && !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
+        })
+        .cloned()
+}
+fn approved_route(value: Option<&String>) -> Option<String> {
+    const ROUTES: &[&str] = &[
+        "dxmt",
+        "dxvk-kosmickrisp",
+        "dxvk-moltenvk",
+        "vkd3d-proton-kosmickrisp",
+        "vkd3d-proton-moltenvk",
+        "wine-vkd3d-kosmickrisp",
+        "wine-vkd3d-moltenvk",
+        "venus-kosmickrisp",
+        "venus-moltenvk",
+        "wined3d-gl",
+        "wined3d-zink-kosmickrisp",
+        "wined3d-zink-moltenvk",
+        "opengl-zink-kosmickrisp",
+        "opengl-zink-moltenvk",
+        "opengl-virgl",
+        "virgl-cgl",
+        "llvmpipe",
+        "lavapipe",
+        "composed",
+    ];
+    value.filter(|s| ROUTES.contains(&s.as_str())).cloned()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UploadEvent {
+    pub schema_version: u32,
+    pub event_id: String,
+    pub steam_app_id: u32,
+    pub duration_seconds: u64,
+    pub outcome: Outcome,
+    pub outcomes: Vec<Outcome>,
+    pub app_version: Option<String>,
+    pub runtime_version: Option<String>,
+    pub requested_route: Option<String>,
+    pub actual_route: Option<String>,
+    pub lean: Option<bool>,
+    pub graphics_pipeline_library: Option<bool>,
+    pub windows_exception: Option<String>,
+    pub performance: Performance,
+}
+
+/// A watchdog needs fresh affirmative foreground AND process-alive evidence.
+/// Missing heartbeats, background windows and focus changes never imply a hang.
+#[derive(Debug, Default)]
+pub struct HangWatchdog {
+    identity: Option<String>,
+    last_sample: Option<Duration>,
+    last_frame_at: Option<Duration>,
+    frames: u64,
+    reported: bool,
+}
+impl HangWatchdog {
+    pub fn observe(
+        &mut self,
+        identity: &str,
+        at: Duration,
+        alive: bool,
+        foreground: bool,
+        frames: u64,
+    ) {
+        if !alive || !foreground {
+            *self = Self::default();
+            return;
+        }
+        if self.identity.as_deref() != Some(identity)
+            || frames < self.frames
+            || self
+                .last_sample
+                .is_some_and(|previous| at.saturating_sub(previous) > Duration::from_secs(3))
+        {
+            self.identity = Some(identity.to_owned());
+            self.last_frame_at = Some(at);
+            self.reported = false;
+        } else if frames > self.frames {
+            self.last_frame_at = Some(at);
+            self.reported = false;
+        }
+        self.frames = frames;
+        self.last_sample = Some(at);
+    }
+    pub fn poll(&mut self, now: Duration) -> bool {
+        let fresh = self
+            .last_sample
+            .is_some_and(|at| now.saturating_sub(at) <= Duration::from_secs(3));
+        let stalled = self
+            .last_frame_at
+            .is_some_and(|at| now.saturating_sub(at) >= Duration::from_secs(10));
+        if fresh && stalled && !self.reported {
+            self.reported = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn histogram_percentiles_merge_and_slowest_fraction_are_bounded() {
+        let mut first = TimingHistogram::default();
+        let mut second = TimingHistogram::default();
+        for _ in 0..990 {
+            first.observe_us(10_000);
+        }
+        for _ in 0..10 {
+            second.observe_us(100_000);
+        }
+        first.merge(&second);
+        let summary = first.summary().unwrap();
+        assert_eq!(summary.samples, 1000);
+        assert_eq!(summary.total_us, 10_900_000);
+        assert!((9800..=10200).contains(&summary.p50_us));
+        assert!((9.8..=10.2).contains(&summary.one_percent_low_fps));
+        assert_eq!(summary.hitch_count, 10);
+        for us in 1..100_000 {
+            let estimate = TimingHistogram::representative(TimingHistogram::index(us));
+            assert!((estimate.abs_diff(us) as f64) <= (us as f64 * 0.032).max(1.0));
+        }
+    }
+    #[test]
+    fn stale_or_background_progress_never_becomes_a_hang() {
+        let mut watch = HangWatchdog::default();
+        watch.observe("game", Duration::ZERO, true, true, 10);
+        assert!(!watch.poll(Duration::from_secs(20)));
+        watch.observe("game", Duration::from_secs(20), true, true, 10);
+        assert!(!watch.poll(Duration::from_secs(20)));
+        for second in 21..=30 {
+            watch.observe("game", Duration::from_secs(second), true, true, 10);
+        }
+        assert!(watch.poll(Duration::from_secs(30)));
+        assert!(!watch.poll(Duration::from_secs(31)));
+        watch.observe("game", Duration::from_secs(32), true, true, 11);
+        assert!(!watch.poll(Duration::from_secs(32)));
+        watch.observe("game", Duration::from_secs(40), true, false, 11);
+        assert!(!watch.poll(Duration::from_secs(40)));
+        watch.observe("other", Duration::from_secs(41), true, true, 1);
+        assert!(!watch.poll(Duration::from_secs(41)));
+    }
+}

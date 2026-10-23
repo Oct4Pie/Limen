@@ -72,6 +72,7 @@ pub struct VmController {
     last_shader_notice: Option<String>,
     disk_space: Option<limen_core::DiskSpaceReport>,
     developer_access_error: Option<String>,
+    session_telemetry: Option<crate::telemetry_runtime::SessionTelemetry>,
 }
 
 impl VmController {
@@ -696,6 +697,26 @@ impl VmController {
         presentation: Option<(&str, &str, &PresentationRelay)>,
     ) -> Result<PreparedDirectBoot> {
         self.ensure_stopped()?;
+        let telemetry_store = crate::telemetry_store::TelemetryStore::open(disks.data_root())?;
+        // Typed ConsentRequired lets the native first-start surface ask an
+        // unselected Yes/No question before any disk preparation or VM boot.
+        telemetry_store.require_decision()?;
+        let route = crate::telemetry::RouteSummary {
+            requested: std::collections::BTreeMap::from([("stack".into(), stack.id.clone())]),
+            ..Default::default()
+        };
+        self.session_telemetry = match crate::telemetry_runtime::SessionTelemetry::new(
+            telemetry_store,
+            &crate::vm_service::game_logs_dir(&disks.default_disk_path()),
+            runtime.version(),
+            route,
+        ) {
+            Ok(telemetry) => Some(telemetry),
+            Err(error) => {
+                eprintln!("Local session telemetry unavailable: {error:#}");
+                None
+            }
+        };
         self.set_session_logs_root(disks.session_logs_root())?;
         self.start_session_log();
         self.session_catalogue = Some(limen_core::GraphicsCatalogue::from_toml(
@@ -1039,6 +1060,7 @@ impl VmController {
     ///
     /// Returns an error if process observation itself fails.
     pub fn poll(&mut self) -> Result<VmProcessObservation> {
+        self.poll_session_telemetry();
         self.drain_logs()?;
         if let Some((id, started)) = &self.window_close {
             if self
@@ -1072,6 +1094,7 @@ impl VmController {
             .context("observed VMM process ownership disappeared before final output drain")?
             .drain_output_after_exit();
         self.apply_output_batch(final_lines)?;
+        self.finish_session_telemetry(status.success() || self.clean_guest_poweroff);
         let had_recorded_failure =
             matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. });
         let process = self
@@ -1204,6 +1227,7 @@ impl VmController {
             .take()
             .context("force-stopped VMM process ownership disappeared before cleanup")?;
         process.finish_uncertain();
+        self.finish_session_telemetry(false);
         self.transition_to_stopped()?;
         self.persist_session_summary(&format!(
             "{}\nVMM {status}\nForce-stopped by explicit request; disk quarantined.",
@@ -1281,6 +1305,37 @@ impl VmController {
             self.bump_revision();
         }
         Ok(())
+    }
+
+    /// Active local summaries for the native per-game history surface. Missing
+    /// counters remain None until an actual source supplies them.
+    #[must_use]
+    pub fn active_session_records(&self) -> Vec<&crate::telemetry::SessionRecord> {
+        self.session_telemetry
+            .as_ref()
+            .map_or_else(Vec::new, |telemetry| telemetry.active_records())
+    }
+
+    fn poll_session_telemetry(&mut self) {
+        if let Some(telemetry) = &mut self.session_telemetry {
+            if let Err(error) = telemetry.poll() {
+                let message = format!("{error:#}");
+                if telemetry.last_error.as_ref() != Some(&message) {
+                    eprintln!("Local session telemetry: {message}");
+                    telemetry.last_error = Some(message);
+                }
+            } else {
+                telemetry.last_error = None;
+            }
+        }
+    }
+
+    fn finish_session_telemetry(&mut self, clean: bool) {
+        if let Some(mut telemetry) = self.session_telemetry.take()
+            && let Err(error) = telemetry.finish_vm(clean)
+        {
+            eprintln!("Could not finish local session records: {error:#}");
+        }
     }
 
     fn drain_logs(&mut self) -> Result<()> {
@@ -1367,6 +1422,9 @@ impl VmController {
 
     fn apply_log_lines(&mut self, lines: Vec<VmLogLine>) -> Result<()> {
         for line in lines {
+            if let Some(telemetry) = &mut self.session_telemetry {
+                telemetry.observe_log(&line.line);
+            }
             let mut visible_change = self.observe_host_context_event(&line);
             if line.line.starts_with("LIMEN_SSH_FAILED:")
                 || line.line.starts_with("LIMEN_CONSOLE_FAILED:")
@@ -1487,6 +1545,17 @@ impl VmController {
 
     fn observe_display_progress(&mut self, report: Option<limen_core::GuestDisplayReport>) {
         let report = report.filter(limen_core::GuestDisplayReport::is_valid);
+        let fresh_identity = report.as_ref().is_some_and(|new| {
+            self.display_report.as_ref().is_none_or(|old| {
+                new.compositor_pid != old.compositor_pid || new.sample_ms > old.sample_ms
+            })
+        });
+        if (report.is_none() || fresh_identity)
+            && let Some(telemetry) = &mut self.session_telemetry
+        {
+            // Only fresh foreground identity; commits are not game presents.
+            telemetry.observe_foreground(report.as_ref().map(|r| r.app_name.as_str()));
+        }
         if let Some(new) = &report
             && self.display_report.as_ref().is_some_and(|old| {
                 old.compositor_pid == new.compositor_pid
@@ -1576,6 +1645,61 @@ impl VmController {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn telemetry_consent_precedes_disk_preparation_and_process_start() {
+        use crate::{
+            bundle_resources::BundleResources, disk_store::DiskStore,
+            runtime_store::RuntimeResources,
+        };
+        use limen_core::AppPreferences;
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("Limen.app/Contents/MacOS/Limen");
+        let contents = executable.parent().unwrap().parent().unwrap();
+        for name in [
+            "Resources/config/graphics-catalogue.toml",
+            "Resources/config/runtime-requirement.json",
+            "Resources/ext4-tools/bin/e2fsck",
+            "MacOS/limen-vmm",
+            "XPCServices/LimenVMMService.xpc/Contents/MacOS/limen-vmm-service",
+            "MacOS/virgl_render_server",
+            "Frameworks/libMoltenVK.dylib",
+            "Frameworks/libvulkan_kosmickrisp.dylib",
+            "Frameworks/libvulkan.1.dylib",
+            "Resources/kosmickrisp/icd.d/kosmickrisp_mesa_icd.aarch64.json",
+            "Frameworks/libdxmt-native.dylib",
+        ] {
+            let path = contents.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"not-executable-test-fixture").unwrap();
+        }
+        let resources = BundleResources::from_executable(&executable).unwrap();
+        let runtime =
+            RuntimeResources::from_test_root(directory.path().join("missing-runtime"), "test");
+        let disks = DiskStore::new(directory.path().join("data")).unwrap();
+        let catalogue = limen_core::GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue.toml"
+        ))
+        .unwrap();
+        let mut controller = super::VmController::new();
+        let error = controller
+            .prepare_and_start(
+                &resources,
+                &runtime,
+                &disks,
+                &AppPreferences::default(),
+                catalogue.stacks.first().unwrap(),
+            )
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<crate::telemetry::ConsentRequired>()
+                .is_some()
+        );
+        assert!(!controller.owns_process());
+        assert!(!disks.default_disk_path().exists());
+        assert!(!disks.data_root().exists());
+    }
+
     #[test]
     fn guest_controls_require_fresh_capability_before_any_transport() {
         use limen_protocol::{GuestControl, GuestControlsReport, WindowReport, WindowRequest};
