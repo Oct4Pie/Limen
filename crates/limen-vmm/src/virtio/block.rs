@@ -23,6 +23,8 @@ const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 const SECTOR_SIZE: u64 = 512;
 const SECTOR_SIZE_USIZE: usize = 512;
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+const QUEUE_SERVICE_BUDGET: usize = 16;
+const QUEUE_SERVICE_TIME: Duration = Duration::from_millis(1);
 // Discard frees whole APFS blocks in the disk file; Linux trims in these
 // units and ranges, and the device punches holes only for whole blocks.
 const DISCARD_ALIGNMENT_SECTORS: u32 = 8;
@@ -37,6 +39,7 @@ pub(crate) struct BlockDevice {
     // Keep the descriptor and a snapshot of the payload. Never publish a used
     // entry or status byte until a storage-full operation has actually finished.
     pending: Option<PendingRequest>,
+    queue_service_pending: bool,
     last_space_check: Option<Instant>,
     last_report: Option<limen_core::DiskSpaceReport>,
     #[cfg(test)]
@@ -64,6 +67,7 @@ impl BlockDevice {
             file,
             capacity_bytes,
             pending: None,
+            queue_service_pending: false,
             last_space_check: None,
             last_report: None,
             #[cfg(test)]
@@ -113,6 +117,7 @@ impl BlockDevice {
             // Ordinary storage-full recovery never resets the device.
             MmioAction::Reset => {
                 self.pending = None;
+                self.queue_service_pending = false;
             }
             MmioAction::Notify(queue_index) => self.process_queue(queue_index, memory)?,
         }
@@ -127,6 +132,20 @@ impl BlockDevice {
         self.pending.is_some()
     }
 
+    pub(crate) fn has_pending_work(&self) -> bool {
+        self.queue_service_pending && self.pending.is_none()
+    }
+
+    pub(crate) fn service_pending_work(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        if self.has_pending_work() {
+            self.process_queue(0, memory)?;
+        }
+        Ok(())
+    }
+
     fn capacity_sectors(&self) -> u64 {
         self.capacity_bytes / SECTOR_SIZE
     }
@@ -136,22 +155,29 @@ impl BlockDevice {
         queue_index: u16,
         memory: &mut impl GuestAddressSpace,
     ) -> Result<()> {
+        self.queue_service_pending = false;
         if self.pending.is_some() {
             return Ok(());
         }
-        loop {
+        let started = Instant::now();
+        for _ in 0..QUEUE_SERVICE_BUDGET {
             let chain = self
                 .transport
                 .queue_mut(queue_index)?
                 .pop_available(memory)?;
             let Some(chain) = chain else {
-                break;
+                return Ok(());
             };
             let pending = prepare_request(memory, chain)?;
             if !self.execute_or_hold(memory, pending, queue_index)? {
+                return Ok(());
+            }
+            if started.elapsed() >= QUEUE_SERVICE_TIME {
                 break;
             }
         }
+        // No new guest notification is needed for the remaining descriptors.
+        self.queue_service_pending = true;
         Ok(())
     }
 
@@ -614,6 +640,73 @@ mod tests {
     }
 
     #[test]
+    fn storage_batches_yield_and_resume_without_another_notification() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut device, mut memory) = fixture(&dir.path().join("disk"), 99);
+        let count = QUEUE_SERVICE_BUDGET + 3;
+        let queue = device.transport.queue_mut(0).unwrap();
+        queue.set_ready(0).unwrap();
+        queue.set_size(64).unwrap();
+        queue.set_ready(1).unwrap();
+        for i in 0..count {
+            let request = 0x4000 + u64::try_from(i).unwrap() * 32;
+            for (part, address, length, flags, next) in [
+                (0, request, 16_u32, 1_u16, u16::try_from(2 * i + 1).unwrap()),
+                (1, request + 16, 1_u32, 2_u16, 0_u16),
+            ] {
+                let mut descriptor = address.to_le_bytes().to_vec();
+                descriptor.extend(length.to_le_bytes());
+                descriptor.extend(flags.to_le_bytes());
+                descriptor.extend(next.to_le_bytes());
+                memory
+                    .write(
+                        0x1000 + u64::try_from(2 * i + part).unwrap() * 16,
+                        &descriptor,
+                    )
+                    .unwrap();
+            }
+            memory.write(request, &99_u32.to_le_bytes()).unwrap();
+            memory.write(request + 16, &[0xff]).unwrap();
+            memory
+                .write(
+                    0x2004 + u64::try_from(i).unwrap() * 2,
+                    &u16::try_from(2 * i).unwrap().to_le_bytes(),
+                )
+                .unwrap();
+        }
+        memory
+            .write(0x2002, &u16::try_from(count).unwrap().to_le_bytes())
+            .unwrap();
+        device.process_queue(0, &mut memory).unwrap();
+        let used = usize::from(u16::from_le_bytes(
+            memory.0[0x3002..0x3004].try_into().unwrap(),
+        ));
+        assert!((1..=QUEUE_SERVICE_BUDGET).contains(&used));
+        assert!(used < count);
+        assert!(device.has_pending_work());
+        for _ in 0..=count {
+            device.service_pending_work(&mut memory).unwrap();
+            if !device.has_pending_work() {
+                break;
+            }
+        }
+        assert!(!device.has_pending_work());
+        assert_eq!(
+            usize::from(u16::from_le_bytes(
+                memory.0[0x3002..0x3004].try_into().unwrap()
+            )),
+            count
+        );
+        for i in 0..count {
+            assert_eq!(memory.0[0x4000 + i * 32 + 16], VIRTIO_BLK_S_UNSUPP);
+            assert_eq!(
+                u32::from_le_bytes(memory.0[0x3004 + i * 8..0x3008 + i * 8].try_into().unwrap()),
+                u32::try_from(i * 2).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn writes_and_flushes_hold_status_and_used_ring_until_resume() {
         for kind in [VIRTIO_BLK_T_OUT, VIRTIO_BLK_T_FLUSH, VIRTIO_BLK_T_IN] {
             for errno in [libc::ENOSPC, libc::EDQUOT] {
@@ -622,6 +715,7 @@ mod tests {
                 device.io_faults.extend([errno, errno]);
                 device.process_queue(0, &mut memory).unwrap();
                 assert!(device.pending.is_some());
+                assert!(!device.has_pending_work());
                 assert_eq!(memory.0[0x5000], 0xff);
                 assert_eq!(&memory.0[0x3002..0x3004], &[0, 0]);
                 assert!(!device.interrupt_asserted());
@@ -631,6 +725,7 @@ mod tests {
                 device.process_queue(0, &mut memory).unwrap();
                 device.service_storage(&mut memory, true).unwrap();
                 assert!(device.pending.is_some());
+                assert!(!device.has_pending_work());
                 assert_eq!(memory.0[0x5000], 0xff);
                 device.service_storage(&mut memory, true).unwrap();
                 assert!(device.pending.is_none());

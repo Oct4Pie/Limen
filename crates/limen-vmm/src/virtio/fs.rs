@@ -54,6 +54,8 @@ const TAG_BYTES: usize = 36;
 const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WRITE: u32 = 1024 * 1024;
 const MAX_PAGES: u16 = 256;
+const QUEUE_SERVICE_BUDGET: usize = 16;
+const QUEUE_SERVICE_TIME: Duration = Duration::from_millis(1);
 
 const GUEST_OWNER: u32 = 1000;
 const ROOT_NODE: u64 = 1;
@@ -145,6 +147,7 @@ pub(crate) struct FsDevice {
     transport: MmioTransport,
     config: [u8; TAG_BYTES + 4],
     server: FuseServer,
+    queue_service_pending: [bool; 2],
 }
 
 impl FsDevice {
@@ -166,6 +169,7 @@ impl FsDevice {
             transport: MmioTransport::new(DEVICE_ID, 0, &[HIPRIO_QUEUE_SIZE, REQUEST_QUEUE_SIZE]),
             config,
             server,
+            queue_service_pending: [false; 2],
         })
     }
 
@@ -209,7 +213,10 @@ impl FsDevice {
             .map_err(|_| anyhow::anyhow!("virtio-mmio control write does not fit u32"))?;
         match self.transport.write(offset, size, value)? {
             MmioAction::None => {}
-            MmioAction::Reset => self.server.reset(),
+            MmioAction::Reset => {
+                self.server.reset();
+                self.queue_service_pending = [false; 2];
+            }
             MmioAction::Notify(queue_index) => self.process_queue(queue_index, memory)?,
         }
         Ok(())
@@ -219,18 +226,40 @@ impl FsDevice {
         self.transport.interrupt_asserted()
     }
 
+    pub(crate) fn has_pending_work(&self) -> bool {
+        self.queue_service_pending.iter().any(|pending| *pending)
+    }
+
+    pub(crate) fn service_pending_work(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        for queue in 0..2 {
+            if self.queue_service_pending[usize::from(queue)] {
+                self.process_queue(queue, memory)?;
+            }
+        }
+        Ok(())
+    }
+
     fn process_queue(
         &mut self,
         queue_index: u16,
         memory: &mut impl GuestAddressSpace,
     ) -> Result<()> {
-        loop {
+        let index = usize::from(queue_index);
+        *self
+            .queue_service_pending
+            .get_mut(index)
+            .context("unknown virtio-fs queue")? = false;
+        let started = Instant::now();
+        for _ in 0..QUEUE_SERVICE_BUDGET {
             let Some(chain) = self
                 .transport
                 .queue_mut(queue_index)?
                 .pop_available(memory)?
             else {
-                break;
+                return Ok(());
             };
             let written = self.process_chain(memory, &chain)?;
             if self
@@ -240,7 +269,11 @@ impl FsDevice {
             {
                 self.transport.raise_used_interrupt();
             }
+            if started.elapsed() >= QUEUE_SERVICE_TIME {
+                break;
+            }
         }
+        self.queue_service_pending[index] = true;
         Ok(())
     }
 
@@ -423,7 +456,10 @@ enum Handle {
         share_root: PathBuf,
         read_only: bool,
     },
-    Directory(Vec<DirectoryEntry>),
+    Directory {
+        entries: Vec<DirectoryEntry>,
+        share: Option<(OsString, PathBuf)>,
+    },
 }
 
 struct FuseServer {
@@ -513,24 +549,37 @@ impl FuseServer {
     }
 
     fn set_shares(&mut self, shares: BTreeMap<OsString, Share>) {
-        // Existing descriptors retain their inode and last policy when a
-        // share disappears or is re-pointed. A permission change for their
-        // original folder must also apply to subsequent handle-based writes.
-        for handle in self.handles.values_mut() {
-            if let Handle::File {
+        // Removing or repointing a share revokes already-open host authority.
+        // Requests are serialized, so an operation already completed before
+        // this table swap stays completed; every later handle use sees EBADF.
+        let unchanged = shares == self.shares;
+        self.handles.retain(|_, handle| match handle {
+            Handle::File {
                 share_name,
                 share_root,
                 read_only,
                 ..
-            } = handle
-                && let Some(share) = shares.get(share_name)
-                && share.root == *share_root
-            {
+            } => {
+                let Some(share) = shares.get(share_name.as_os_str()) else {
+                    return false;
+                };
+                if share.root != *share_root {
+                    return false;
+                }
                 *read_only = share.read_only;
+                true
             }
-        }
+            Handle::Directory {
+                share: Some((name, root)),
+                ..
+            } => shares
+                .get(name.as_os_str())
+                .is_some_and(|share| share.root == *root),
+            // A root listing is a snapshot of the old share table.
+            Handle::Directory { share: None, .. } => unchanged,
+        });
         // Nodes of a share that is gone or now points elsewhere must not
-        // reach the new folder: detach them (open handles keep working).
+        // reach the new folder.
         let changed: Vec<OsString> = self
             .shares
             .iter()
@@ -1348,7 +1397,13 @@ impl FuseServer {
                     kind: 4,
                 }))
                 .collect();
-            return Ok(self.open_reply(Handle::Directory(entries), false));
+            return Ok(self.open_reply(
+                Handle::Directory {
+                    entries,
+                    share: None,
+                },
+                false,
+            ));
         }
         let host = self.host_path(&relative)?;
         // Prove the directory itself is not a symlink before listing it.
@@ -1386,14 +1441,25 @@ impl FuseServer {
                 kind,
             });
         }
-        Ok(self.open_reply(Handle::Directory(entries), false))
+        let (share, _) = self.split(&relative)?;
+        let owner = (
+            relative.iter().next().ok_or(EPERM)?.to_owned(),
+            share.root.clone(),
+        );
+        Ok(self.open_reply(
+            Handle::Directory {
+                entries,
+                share: Some(owner),
+            },
+            false,
+        ))
     }
 
     fn readdir(&mut self, body: &mut Body<'_>) -> Reply {
         let handle = body.u64()?;
         let offset = usize::try_from(body.u64()?).map_err(|_| EINVAL)?;
         let size = body.u32()? as usize;
-        let Some(Handle::Directory(entries)) = self.handles.get(&handle) else {
+        let Some(Handle::Directory { entries, .. }) = self.handles.get(&handle) else {
             return Err(EBADF);
         };
         let mut out = Vec::with_capacity(size.min(64 * 1024));
@@ -1545,6 +1611,85 @@ fn host_statvfs(path: &Path) -> io::Result<VolumeStats> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct QueueMemory(Vec<u8>);
+
+    impl GuestAddressSpace for QueueMemory {
+        fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()> {
+            let start = usize::try_from(address)?;
+            bytes.copy_from_slice(&self.0[start..start + bytes.len()]);
+            Ok(())
+        }
+
+        fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+            let start = usize::try_from(address)?;
+            self.0[start..start + bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn filesystem_batches_yield_and_resume_both_queues_without_new_notifications() {
+        for index in 0..2 {
+            let mut device = FsDevice::new(&[]).unwrap();
+            let mut memory = QueueMemory(vec![0; 0x10000]);
+            let queue = device.transport.queue_mut(index).unwrap();
+            queue.set_size(64).unwrap();
+            queue.set_descriptor_low(0x1000).unwrap();
+            queue.set_driver_low(0x2000).unwrap();
+            queue.set_device_low(0x3000).unwrap();
+            queue.set_ready(1).unwrap();
+            let count = QUEUE_SERVICE_BUDGET + 3;
+            for i in 0..count {
+                let address = 0x4000 + u64::try_from(i).unwrap() * 64;
+                let request = request(FORGET, 99, &1_u64.to_le_bytes());
+                let mut descriptor = address.to_le_bytes().to_vec();
+                descriptor.extend(u32::try_from(request.len()).unwrap().to_le_bytes());
+                descriptor.extend([0_u8; 4]);
+                memory
+                    .write(0x1000 + u64::try_from(i).unwrap() * 16, &descriptor)
+                    .unwrap();
+                memory.write(address, &request).unwrap();
+                memory
+                    .write(
+                        0x2004 + u64::try_from(i).unwrap() * 2,
+                        &u16::try_from(i).unwrap().to_le_bytes(),
+                    )
+                    .unwrap();
+            }
+            memory
+                .write(0x2002, &u16::try_from(count).unwrap().to_le_bytes())
+                .unwrap();
+            device.process_queue(index, &mut memory).unwrap();
+            let used = usize::from(u16::from_le_bytes(
+                memory.0[0x3002..0x3004].try_into().unwrap(),
+            ));
+            assert!((1..=QUEUE_SERVICE_BUDGET).contains(&used));
+            assert!(used < count);
+            assert!(device.has_pending_work());
+            for _ in 0..=count {
+                device.service_pending_work(&mut memory).unwrap();
+                if !device.has_pending_work() {
+                    break;
+                }
+            }
+            assert!(!device.has_pending_work());
+            assert_eq!(
+                usize::from(u16::from_le_bytes(
+                    memory.0[0x3002..0x3004].try_into().unwrap()
+                )),
+                count
+            );
+            for i in 0..count {
+                assert_eq!(
+                    u32::from_le_bytes(
+                        memory.0[0x3004 + i * 8..0x3008 + i * 8].try_into().unwrap()
+                    ),
+                    u32::try_from(i).unwrap()
+                );
+            }
+        }
+    }
 
     fn request(opcode: u32, node: u64, body: &[u8]) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -2226,6 +2371,8 @@ mod tests {
             0,
         );
         let (_, handle) = create(&mut server, share, "open.dat");
+        let directory_handle = u64_at(&call(&mut server, OPENDIR, share, &[0; 8]).unwrap(), 0);
+        let root_handle = u64_at(&call(&mut server, OPENDIR, ROOT_NODE, &[0; 8]).unwrap(), 0);
 
         let other = fs::canonicalize(directory.path()).unwrap().join("other");
         fs::create_dir(&other).unwrap();
@@ -2238,7 +2385,7 @@ mod tests {
             },
         )]));
         assert_eq!(list(&mut server, ROOT_NODE), [".", "..", "t"]);
-        // The removed share's nodes are gone; an open file still works.
+        // Both stale nodes and existing file/directory handles are revoked.
         assert_eq!(call(&mut server, GETATTR, file, &[0; 16]), Err(ENOENT));
         assert_eq!(
             call(&mut server, LOOKUP, ROOT_NODE, &name("s")),
@@ -2246,7 +2393,30 @@ mod tests {
         );
         let mut write = io_body(handle, 0, 2);
         write.extend_from_slice(b"ok");
-        assert!(call(&mut server, WRITE, share, &write).is_ok());
+        assert_eq!(call(&mut server, WRITE, share, &write), Err(EBADF));
+        assert_eq!(
+            call(&mut server, READ, share, &io_body(handle, 0, 2)),
+            Err(EBADF)
+        );
+        assert_eq!(
+            call(
+                &mut server,
+                READDIR,
+                share,
+                &io_body(directory_handle, 0, 4096)
+            ),
+            Err(EBADF)
+        );
+        assert_eq!(
+            call(
+                &mut server,
+                READDIR,
+                ROOT_NODE,
+                &io_body(root_handle, 0, 4096)
+            ),
+            Err(EBADF)
+        );
+        assert!(fs::read(root.join("open.dat")).unwrap().is_empty());
 
         // Re-pointing a name at another folder never reuses its old nodes.
         server.set_shares(BTreeMap::from([(
@@ -2299,7 +2469,7 @@ mod tests {
             b"old"
         );
         server.set_shares(BTreeMap::new());
-        assert_eq!(call(&mut server, WRITE, share, &write), Err(EROFS));
+        assert_eq!(call(&mut server, WRITE, share, &write), Err(EBADF));
         server.set_shares(BTreeMap::from([(
             OsString::from("s"),
             Share {
@@ -2307,8 +2477,8 @@ mod tests {
                 read_only: false,
             },
         )]));
-        assert!(call(&mut server, WRITE, share, &write).is_ok());
-        assert_eq!(fs::read(root.join("open.dat")).unwrap(), b"new");
+        assert_eq!(call(&mut server, WRITE, share, &write), Err(EBADF));
+        assert_eq!(fs::read(root.join("open.dat")).unwrap(), b"old");
     }
 
     #[test]
@@ -2333,7 +2503,11 @@ mod tests {
         )]));
         let mut write = io_body(handle, 0, 3);
         write.extend_from_slice(b"new");
-        assert_eq!(call(&mut server, WRITE, share, &write), Err(EROFS));
+        assert_eq!(call(&mut server, WRITE, share, &write), Err(EBADF));
+        assert_eq!(
+            call(&mut server, READ, share, &io_body(handle, 0, 3)),
+            Err(EBADF)
+        );
         assert!(fs::read(root.join("open.dat")).unwrap().is_empty());
     }
 

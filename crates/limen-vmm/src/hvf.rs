@@ -1688,6 +1688,7 @@ fn run_vcpus(
 
             while completion.is_none() {
                 if let Some(block) = block.as_mut() {
+                    block.service_pending_work(memory)?;
                     block.service_storage(
                         memory,
                         STORAGE_RESUME_REQUESTED.swap(false, Ordering::AcqRel),
@@ -1749,6 +1750,10 @@ fn run_vcpus(
                 if let (Some(watcher), Some(device)) = (share_watcher.as_mut(), shares.as_mut()) {
                     watcher.poll(device);
                 }
+                if let Some(device) = shares.as_mut() {
+                    device.service_pending_work(memory)?;
+                    set_share_irq(device.interrupt_asserted())?;
+                }
                 let wake_interval = if gpu.as_ref().is_some_and(GpuDevice::has_pending_work) {
                     let interval = gpu_pending_wake;
                     gpu_pending_wake = gpu_pending_wake
@@ -1765,6 +1770,15 @@ fn run_vcpus(
                 let wake_interval = if network.is_some() {
                     wake_interval
                         .min(NETWORK_POLL_INTERVAL.saturating_sub(last_network_poll.elapsed()))
+                } else {
+                    wake_interval
+                };
+                // Yield between storage batches, but do not wait for another
+                // guest kick before servicing descriptors already available.
+                let wake_interval = if block.as_ref().is_some_and(BlockDevice::has_pending_work)
+                    || shares.as_ref().is_some_and(FsDevice::has_pending_work)
+                {
+                    Duration::ZERO
                 } else {
                     wake_interval
                 };

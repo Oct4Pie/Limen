@@ -38,10 +38,26 @@ use crate::{
 
 // Three shared slots normally turn over within a frame or two. A transient
 // AppKit stall (Space transition, toolbar reveal, debugger pause) must not be
-// misclassified as a dead renderer after only a few frames. Keep the wait bounded,
-// but tolerate a human-scale UI transition and poll less aggressively.
-const TRANSIENT_SLOT_WAIT: Duration = Duration::from_millis(16);
+// misclassified as a dead renderer after only a few frames. Drop transiently
+// blocked samples without blocking the coordinator; retain the longer watchdog.
 const PRESENTATION_STALL_LIMIT: Duration = Duration::from_secs(2);
+
+fn claim_available_slot(
+    next_slot: &mut usize,
+    available: &[Arc<AtomicBool>],
+    writing: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    for offset in 0..available.len() {
+        let index = (*next_slot + offset) % available.len();
+        if writing(index) || !available[index].load(Ordering::Acquire) {
+            continue;
+        }
+        available[index].store(false, Ordering::Release);
+        *next_slot = (index + 1) % available.len();
+        return Some(index);
+    }
+    None
+}
 
 fn encode_diagnostic_read_wait(
     device: &ProtocolObject<dyn MTLDevice>,
@@ -219,34 +235,23 @@ impl EmbeddedPresentationSink {
 
     fn select_slot(&mut self) -> Result<Option<usize>> {
         self.take_async_error()?;
-        let started = Instant::now();
-        loop {
-            self.drain_events_for_slot_reuse()?;
-            for offset in 0..self.slots.len() {
-                let index = (self.next_slot + offset) % self.slots.len();
-                if self.slots[index].writing.load(Ordering::Acquire)
-                    || !self.slot_available[index].load(Ordering::Acquire)
-                {
-                    continue;
-                }
-                self.slot_available[index].store(false, Ordering::Release);
-                self.next_slot = (index + 1) % self.slots.len();
-                self.backpressure_since = None;
-                return Ok(Some(index));
-            }
-            let now = Instant::now();
-            let pressure_started = *self.backpressure_since.get_or_insert(now);
-            if now.duration_since(pressure_started) >= PRESENTATION_STALL_LIMIT {
-                bail!("Home did not release a presentation slot for 2 seconds");
-            }
-            if started.elapsed() >= TRANSIENT_SLOT_WAIT {
-                // A Space transition, toolbar reveal or briefly busy compositor
-                // is display backpressure, not a renderer failure. Drop this
-                // presentation sample and let the guest continue producing.
-                return Ok(None);
-            }
-            thread::sleep(Duration::from_millis(1));
+        self.drain_events_for_slot_reuse()?;
+        let slot = claim_available_slot(&mut self.next_slot, &self.slot_available, |index| {
+            self.slots[index].writing.load(Ordering::Acquire)
+        });
+        if slot.is_some() {
+            self.backpressure_since = None;
+            return Ok(slot);
         }
+        let now = Instant::now();
+        let pressure_started = *self.backpressure_since.get_or_insert(now);
+        if now.duration_since(pressure_started) >= PRESENTATION_STALL_LIMIT {
+            bail!("Home did not release a presentation slot for 2 seconds");
+        }
+        // Reuse remains gated by both the copy completion and Home's release.
+        // Skip this sample without sleeping the device coordinator; later
+        // frames consume release events and try again. No source read began.
+        Ok(None)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -754,6 +759,32 @@ fn wrap_surface_texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_presentation_slots_require_copy_completion_and_host_release() {
+        let available: Vec<_> = (0..3).map(|_| Arc::new(AtomicBool::new(false))).collect();
+        let mut next = 0;
+        assert_eq!(claim_available_slot(&mut next, &available, |_| false), None);
+        assert_eq!(next, 0);
+        available[0].store(true, Ordering::Release);
+        assert_eq!(
+            claim_available_slot(&mut next, &available, |index| index == 0),
+            None
+        );
+        available[2].store(true, Ordering::Release);
+        assert_eq!(
+            claim_available_slot(&mut next, &available, |index| index == 0),
+            Some(2)
+        );
+        assert!(!available[2].load(Ordering::Acquire));
+        assert_eq!(
+            claim_available_slot(&mut next, &available, |_| false),
+            Some(0)
+        );
+        assert!(!available[0].load(Ordering::Acquire));
+        assert_eq!(next, 1);
+        assert_eq!(claim_available_slot(&mut next, &available, |_| false), None);
+    }
 
     #[test]
     fn embedded_gpu_read_wait_requires_signal_and_survives_owner_drop() {
