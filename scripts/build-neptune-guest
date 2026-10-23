@@ -27,6 +27,8 @@ release_points_patch="$project_dir/patches/neptune/0008-explicit-sync-release-po
 nullable_binding_patch="$project_dir/patches/neptune/0009-nullable-binding-command-sizing.patch"
 query_version_patch="$project_dir/patches/neptune/0010-upstream-query-end-versions.patch"
 feedback_pool_patch="$project_dir/patches/neptune/0011-recycle-feedback-slots.patch"
+present_telemetry_patch="$project_dir/patches/neptune/0012-off-thread-present-telemetry.patch"
+present_telemetry_patch_sha256=f25a66663555350951a8ceeb26d91d7dd983f53b38f667f5391bdfa975438989
 jobs=${LIMEN_BUILD_JOBS:-2}
 
 for directory in "$build_dir" "$output_dir" "$pe32_output_dir"; do
@@ -79,10 +81,11 @@ test "$actual_revision" = "$mesa_revision" || {
     printf '%s\n' "virtio-win-mesa is at $actual_revision, expected $mesa_revision" >&2
     exit 1
 }
+test "$(shasum -a 256 "$present_telemetry_patch" | awk '{print $1}')" = "$present_telemetry_patch_sha256"
 patch_index=$(mktemp /tmp/limen-neptune-index.XXXXXX)
 rm -f "$patch_index"
 GIT_INDEX_FILE="$patch_index" git -C "$source_dir" read-tree HEAD
-for patch in "$arm64ec_patch" "$wsi_patch" "$wsi_sessions_patch" "$wow64_patch" "$lowva_patch" "$nullable_rtv_patch" "$timeline_sync_patch" "$release_points_patch" "$nullable_binding_patch" "$query_version_patch" "$feedback_pool_patch"; do
+for patch in "$arm64ec_patch" "$wsi_patch" "$wsi_sessions_patch" "$wow64_patch" "$lowva_patch" "$nullable_rtv_patch" "$timeline_sync_patch" "$release_points_patch" "$nullable_binding_patch" "$query_version_patch" "$feedback_pool_patch" "$present_telemetry_patch"; do
     test -f "$patch" || {
         printf '%s\n' "missing required Neptune patch: $patch" >&2
         exit 1
@@ -128,6 +131,7 @@ expected_inputs=$(mktemp /tmp/limen-neptune-inputs.XXXXXX)
         "$nullable_binding_patch" \
         "$query_version_patch" \
         "$feedback_pool_patch" \
+        "$present_telemetry_patch" \
         "$project_dir/tools/tests/test_neptune_feedback_pool.py" \
         "$project_dir/tools/neptune-build-arm64ec.ini" \
         "$project_dir/tools/neptune-build-i686.ini" \
@@ -158,6 +162,7 @@ if ! test -f "$patched_source_dir/.git"; then
     git -C "$patched_source_dir" apply "$nullable_binding_patch"
     git -C "$patched_source_dir" apply "$query_version_patch"
     git -C "$patched_source_dir" apply "$feedback_pool_patch"
+    git -C "$patched_source_dir" apply "$present_telemetry_patch"
 fi
 patch_index=$(mktemp /tmp/limen-neptune-verify-index.XXXXXX)
 rm -f "$patch_index"
@@ -167,8 +172,10 @@ GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" add -f \
     src/virtio/neptune/nptunix/npt_unix_wow64.c \
     src/virtio/neptune/nptunix/npt_unix_wow64.h \
     src/virtio/neptune/nptunix/npt_unix_lowva.c \
-    src/virtio/neptune/nptunix/npt_unix_lowva.h
-for patch in "$feedback_pool_patch" "$query_version_patch" "$nullable_binding_patch" "$release_points_patch" "$timeline_sync_patch" "$nullable_rtv_patch" "$lowva_patch" "$wow64_patch" "$wsi_sessions_patch" "$wsi_patch" "$arm64ec_patch"; do
+    src/virtio/neptune/nptunix/npt_unix_lowva.h \
+    src/virtio/neptune/nptunix/npt_present_telemetry.c \
+    src/virtio/neptune/nptunix/npt_present_telemetry.h
+for patch in "$present_telemetry_patch" "$feedback_pool_patch" "$query_version_patch" "$nullable_binding_patch" "$release_points_patch" "$timeline_sync_patch" "$nullable_rtv_patch" "$lowva_patch" "$wow64_patch" "$wsi_sessions_patch" "$wsi_patch" "$arm64ec_patch"; do
     GIT_INDEX_FILE="$patch_index" git -C "$patched_source_dir" \
         apply --cached --reverse "$patch" || {
         printf '%s\n' "Neptune source snapshot does not contain expected ordered patch: $patch" >&2
@@ -351,6 +358,7 @@ cmp "$output_dir/nptunix.so" "$pe32_output_dir/nptunix.so" || {
     printf 'patch_0009_sha256=%s\n' "$(shasum -a 256 "$nullable_binding_patch" | awk '{print $1}')"
     printf 'patch_0010_sha256=%s\n' "$(shasum -a 256 "$query_version_patch" | awk '{print $1}')"
     printf 'patch_0011_sha256=%s\n' "$(shasum -a 256 "$feedback_pool_patch" | awk '{print $1}')"
+    printf 'patch_0012_sha256=%s\n' "$present_telemetry_patch_sha256"
     printf 'd3d11=%s\n' "$(file -b "$output_dir/d3d11.dll")"
     printf 'dxgi=%s\n' "$(file -b "$output_dir/dxgi.dll")"
     printf 'nptunix_dll=%s\n' "$(file -b "$output_dir/nptunix.dll")"
@@ -379,6 +387,7 @@ shasum -a 256 \
     printf 'patch_0009_sha256=%s\n' "$(shasum -a 256 "$nullable_binding_patch" | awk '{print $1}')"
     printf 'patch_0010_sha256=%s\n' "$(shasum -a 256 "$query_version_patch" | awk '{print $1}')"
     printf 'patch_0011_sha256=%s\n' "$(shasum -a 256 "$feedback_pool_patch" | awk '{print $1}')"
+    printf 'patch_0012_sha256=%s\n' "$present_telemetry_patch_sha256"
     printf 'd3d11=%s\n' "$(file -b "$pe32_output_dir/d3d11.dll")"
     printf 'dxgi=%s\n' "$(file -b "$pe32_output_dir/dxgi.dll")"
     printf 'nptunix_dll=%s\n' "$(file -b "$pe32_output_dir/nptunix.dll")"

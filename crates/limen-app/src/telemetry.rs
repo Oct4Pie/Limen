@@ -236,6 +236,8 @@ impl TimingHistogram {
 #[serde(rename_all = "kebab-case")]
 pub enum FrameTimeSource {
     VenusQueuePresentCall,
+    /// Neptune's queued Unix WSI dispatch, not the game's DXGI call or scanout.
+    NeptuneWsiPresentCall,
     /// Reserved for a caller with explicit per-game present identity.
     GamePresent,
 }
@@ -243,9 +245,9 @@ pub enum FrameTimeSource {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Performance {
-    /// Per-game API present intervals, never compositor surface commits.
+    /// Per-game producer call intervals, never compositor surface commits.
     pub game_frame_times: Option<TimingSummary>,
-    /// Always display this source beside frame timing. QueuePresentKHR call
+    /// Always display this source beside frame timing. API or Unix WSI call
     /// cadence is not swapchain image count or display/scanout cadence.
     pub frame_time_source: Option<FrameTimeSource>,
     pub present_call_durations: Option<TimingSummary>,

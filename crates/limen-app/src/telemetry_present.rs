@@ -1,4 +1,4 @@
-//! Bounded cumulative Venus present-call snapshots, separate from scanout.
+//! Bounded cumulative Venus API / Neptune WSI call snapshots, separate from scanout.
 use crate::telemetry::{
     FrameTimeSource, HangWatchdog, Performance, TimingHistogram, WsiObservations,
 };
@@ -125,15 +125,27 @@ impl PresentStreams {
         mut snapshot: PresentSnapshot,
         now: Duration,
     ) -> Result<()> {
+        let namespace = match snapshot.producer.as_str() {
+            "venus-queue-present-call" => "",
+            "neptune-wsi-present-call" => {
+                // Unix WSI does not observe a PE application basename or Vulkan
+                // modes. Never accept an inherited/guessed foreground identity.
+                ensure!(
+                    snapshot.app_name.is_empty() && snapshot.wsi.is_none(),
+                    "unsupported Neptune metadata"
+                );
+                ".npt"
+            }
+            _ => anyhow::bail!("unsupported present producer"),
+        };
         ensure!(
             snapshot.schema_version == 1
-                && snapshot.producer == "venus-queue-present-call"
                 && valid_id(&snapshot.session_id)
                 && snapshot.pid > 0
                 && snapshot.device < 16
                 && name
                     == format!(
-                        "{}.{}.{}.present.json",
+                        "{}.{}{namespace}.{}.present.json",
                         snapshot.session_id, snapshot.pid, snapshot.device
                     ),
             "invalid present stream identity"
@@ -262,7 +274,14 @@ impl PresentStreams {
         };
         let snapshot = &stream.snapshot;
         self.selected = Some(name.clone());
-        performance.frame_time_source = Some(FrameTimeSource::VenusQueuePresentCall);
+        performance.frame_time_source = Some(match snapshot.producer.as_str() {
+            "neptune-wsi-present-call" => FrameTimeSource::NeptuneWsiPresentCall,
+            _ => FrameTimeSource::VenusQueuePresentCall, // validated during observe
+        });
+        unavailable.retain(|v| v != "Neptune foreground identity");
+        if performance.frame_time_source == Some(FrameTimeSource::NeptuneWsiPresentCall) {
+            unavailable.push("Neptune foreground identity".into());
+        }
         performance.game_frame_times = stream.intervals.summary();
         performance.present_call_durations = stream.durations.summary();
         performance.present_calls = Some(snapshot.present_calls);
@@ -355,6 +374,126 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn neptune_uses_a_distinct_namespace_and_cannot_claim_foreground_or_display() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let name = format!("{id}.42.npt.0.present.json");
+        let mut streams = PresentStreams::default();
+        let mut performance = Performance::default();
+        let mut unavailable = vec![
+            "game-present producer".into(),
+            "displayed-frame producer".into(),
+        ];
+        let mut watchdog = HangWatchdog::default();
+        for second in (0..=12).step_by(2) {
+            let mut sample = snapshot(id, 42, 100, second / 2 + 1);
+            sample.producer = "neptune-wsi-present-call".into();
+            sample.app_name.clear();
+            streams
+                .observe(&name, sample, Duration::from_secs(second))
+                .unwrap();
+            streams.apply(
+                &mut performance,
+                &mut unavailable,
+                &mut watchdog,
+                Duration::from_secs(second),
+                Some("Warframe.exe"),
+            );
+        }
+        assert_eq!(
+            performance.frame_time_source,
+            Some(FrameTimeSource::NeptuneWsiPresentCall)
+        );
+        assert_eq!(performance.present_calls, Some(100));
+        assert_eq!(performance.game_frame_times.as_ref().unwrap().samples, 99);
+        assert!(performance.frames_shown.is_none() && performance.frames_presented.is_none());
+        assert!(
+            performance.present_to_display.is_none() && performance.pipeline_creations.is_none()
+        );
+        assert!(
+            performance.compile_metal_build.is_none() && performance.pipeline_cache_hits.is_none()
+        );
+        assert!(streams.wsi().is_none());
+        assert!(!watchdog.poll(Duration::from_secs(12)));
+        assert!(unavailable.contains(&"Neptune foreground identity".into()));
+        assert!(unavailable.contains(&"displayed-frame producer".into()));
+
+        let mut masquerading = snapshot(id, 42, 101, 8);
+        masquerading.producer = "neptune-wsi-present-call".into();
+        // An inherited launcher's name is not evidence about its descendants.
+        assert!(
+            streams
+                .observe(&name, masquerading, Duration::from_secs(14))
+                .is_err()
+        );
+        let mut wrong_name = snapshot(id, 42, 101, 8);
+        wrong_name.producer = "neptune-wsi-present-call".into();
+        wrong_name.app_name.clear();
+        assert!(
+            streams
+                .observe(
+                    &format!("{id}.42.0.present.json"),
+                    wrong_name,
+                    Duration::from_secs(14)
+                )
+                .is_err()
+        );
+        let mut unknown = snapshot(id, 42, 101, 8);
+        unknown.producer = "desktop-surface-commit".into();
+        assert!(
+            streams
+                .observe(&name, unknown, Duration::from_secs(14))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn venus_and_neptune_in_one_process_are_never_merged() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut streams = PresentStreams::default();
+        streams
+            .observe(
+                &format!("{id}.42.0.present.json"),
+                snapshot(id, 42, 100, 1),
+                Duration::ZERO,
+            )
+            .unwrap();
+        let mut sample = snapshot(id, 42, 200, 1);
+        sample.producer = "neptune-wsi-present-call".into();
+        sample.app_name.clear();
+        streams
+            .observe(
+                &format!("{id}.42.npt.0.present.json"),
+                sample,
+                Duration::ZERO,
+            )
+            .unwrap();
+        let mut performance = Performance::default();
+        let mut unavailable = Vec::new();
+        let mut watchdog = HangWatchdog::default();
+        streams.apply(
+            &mut performance,
+            &mut unavailable,
+            &mut watchdog,
+            Duration::ZERO,
+            None,
+        );
+        assert!(performance.present_calls.is_none());
+        assert!(unavailable.contains(&"ambiguous present streams".into()));
+        streams.apply(
+            &mut performance,
+            &mut unavailable,
+            &mut watchdog,
+            Duration::ZERO,
+            Some("Warframe.exe"),
+        );
+        assert_eq!(
+            performance.frame_time_source,
+            Some(FrameTimeSource::VenusQueuePresentCall)
+        );
+        assert_eq!(performance.present_calls, Some(100)); // never 300
+    }
+
     #[test]
     fn multiple_live_processes_require_an_exact_foreground_match() {
         let id = "0123456789abcdef0123456789abcdef";

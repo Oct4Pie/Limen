@@ -43,7 +43,7 @@ shasum() {
 
     def test_current_components_are_accepted(self):
         for abi in ("arm64ec", "pe32"):
-            self.write_lock(abi, range(5, 12))
+            self.write_lock(abi, range(5, 13))
         result = self.accept()
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -53,11 +53,11 @@ shasum() {
         self.assertNotEqual(self.accept().returncode, 0)
 
     def test_each_new_patch_is_required_in_both_abis(self):
-        for missing in (9, 10, 11):
+        for missing in (9, 10, 11, 12):
             for abi in ("arm64ec", "pe32"):
                 with self.subTest(missing=missing, abi=abi):
                     for current in ("arm64ec", "pe32"):
-                        patches = set(range(5, 12))
+                        patches = set(range(5, 13))
                         if current == abi:
                             patches.remove(missing)
                         self.write_lock(current, sorted(patches))

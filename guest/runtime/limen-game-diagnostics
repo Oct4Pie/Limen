@@ -333,6 +333,7 @@ class GameSessionRecord:
         # This prefix is launch-scoped; inherited probe/desktop values must not
         # attribute unrelated processes to a previous game session.
         env.pop('LIMEN_VN_TELEMETRY_PREFIX', None)
+        env.pop('LIMEN_NPT_TELEMETRY_PREFIX', None)
         self.clock = clock
         self.started = clock()
         self.record = {}
@@ -385,10 +386,12 @@ class GameSessionRecord:
                 status=None, windows_exception=None,
             )
             self.write()
-            # Mesa 0024 creates one bounded cumulative snapshot per PID/device.
+            # Mesa 0024 and Neptune 0012 publish separately named, bounded
+            # cumulative snapshots for the selected process/device or WSI.
             # Steam/standalone Wine descendants inherit this fresh association.
             # No desktop compositor or Steam parent receives this variable.
             env['LIMEN_VN_TELEMETRY_PREFIX'] = str(directory / session_id)
+            env['LIMEN_NPT_TELEMETRY_PREFIX'] = str(directory / session_id)
         except (OSError, ValueError) as error:
             self.path = None
             print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
@@ -452,6 +455,7 @@ def install_session_records(session_type):
             if record:
                 record.finish(status, env)
                 env.pop('LIMEN_VN_TELEMETRY_PREFIX', None)
+                env.pop('LIMEN_NPT_TELEMETRY_PREFIX', None)
     run_proc._limen_session_records = True
     session_type.run_proc = run_proc
 

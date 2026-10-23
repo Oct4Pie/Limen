@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--fragment", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--matrix", action="store_true")
+    parser.add_argument("--default-policy", action="store_true",
+                        help="also require unset LEAN to use the repaired lean path")
     args = parser.parse_args()
     out = args.out.resolve()
     if not out.is_relative_to((ROOT / "build/results").resolve()):
@@ -57,9 +59,11 @@ def main():
                    str(selected_driver / "loader/lib"), DYLD_PRINT_LIBRARIES="1",
                    VK_DRIVER_FILES=str(selected_driver / "icd.d/kosmickrisp_mesa_icd.aarch64.json"),
                    LIMEN_KK_METAL_CACHE_DIR="0", MESA_SHADER_CACHE_DISABLE="true",
-                   MESA_KK_EXPERIMENTAL="custom_border", LIMEN_KK_MSC_LEAN=str(lean),
+                   MESA_KK_EXPERIMENTAL="custom_border",
                    LIMEN_KK_SHADER_COMPILER="msc", LIMEN_KK_MSC_COMPARE="1", LIMEN_KK_GPL="1",
                    LIMEN_KK_CACHE_LOG="1")
+        if lean is not None:
+            env["LIMEN_KK_MSC_LEAN"] = str(lean)
         argv = [str(fixtures[fixture]), *map(str, arguments)]
         try:
             process = subprocess.run(argv, cwd=out, env=env, capture_output=True,
@@ -92,7 +96,8 @@ def main():
             passed = returncode == 0 and output_ok and bool(upgrades) == expect_upgrade
         passed = bool(passed and correct_driver and strict)
         row = dict(name=name, command=argv, returncode=returncode, passed=passed,
-                   expected_failure=expect_failure, loaded_driver=sorted(map(str, loaded)),
+                   expected_failure=expect_failure, lean_setting=lean,
+                   loaded_driver=sorted(map(str, loaded)),
                    correct_driver=correct_driver, strict_msc=bool(strict), summaries=summaries,
                    upgrades=upgrades)
         result["rows"].append(row)
@@ -122,6 +127,10 @@ def main():
             compute_args(k, s, l, r), 1, expect_upgrade=True)
     for k, s in ([(k, s) for k in range(3) for s in range(2)] if args.matrix else [(0, 0)]):
         run(f"uab-k{k}-s{s}", driver, "msc_lean_update_after_record", compute_args(k, s), 1)
+    if args.default_policy:
+        run("default-late", driver, "msc_lean_late_objects", compute_args(), None,
+            expect_upgrade=True)
+        run("default-uab", driver, "msc_lean_update_after_record", compute_args(), None)
     if args.vertex and args.fragment:
         for mode in ("mono", "gpl", "gpl-lto"):
             run("graphics-" + mode, driver, "msc_lean_graphics_lifetime",

@@ -101,7 +101,7 @@ def validate_event(event):
         raise ValueError('unknown performance fields')
     for key, value in performance.items():
         if key == 'frame_time_source':
-            if value not in (None, 'venus-queue-present-call', 'game-present'):
+            if value not in (None, 'venus-queue-present-call', 'neptune-wsi-present-call', 'game-present'):
                 raise ValueError('invalid timing source')
         elif key in {'game_frame_times', 'present_to_display', 'compile_conversion', 'compile_metal_build', 'present_call_durations'}:
             validate_timing(value)
