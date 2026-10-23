@@ -31,6 +31,35 @@ case "$profile" in
         ;;
     *) printf '%s\n' "unknown Proton profile: $profile" >&2; exit 1 ;;
 esac
+# Explicit overrides isolate builds and runtime staging from the shared cache.
+# Resolve before creating anything so a symlink cannot redirect a destructive
+# cache refresh outside the task-owned results tree.
+results_override() {
+    python3 - "$project_dir/build/results" "$1" <<'PY_PATH'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1]).resolve()
+requested = Path(sys.argv[2])
+if not requested.is_absolute():
+    raise SystemExit("Proton build/output overrides must be absolute paths")
+resolved = requested.resolve()
+if resolved == root or root not in resolved.parents:
+    raise SystemExit("Proton build/output overrides must be below build/results")
+print(resolved)
+PY_PATH
+}
+if test -n "${LIMEN_PROTON_BUILD_DIR:-}"; then
+    build_dir=$(results_override "$LIMEN_PROTON_BUILD_DIR")
+fi
+if test -n "${LIMEN_PROTON_OUTPUT_DIR:-}"; then
+    output_dir=$(results_override "$LIMEN_PROTON_OUTPUT_DIR")
+fi
+case "$build_dir/" in
+    "$output_dir/"*) printf '%s\n' 'Proton build and output directories must not overlap' >&2; exit 2 ;;
+esac
+case "$output_dir/" in
+    "$build_dir/"*) printf '%s\n' 'Proton build and output directories must not overlap' >&2; exit 2 ;;
+esac
 wine_mono_version=11.2.0
 wine_mono_sha256=c9fb2e2823acf30b000b8806177db0f40751786136dd3f8fb2be7897b1643d06
 wine_mono_arch=x86
@@ -48,6 +77,12 @@ dxvk_clear_patch="$project_dir/patches/proton/0002-upstream-8438318967-shared-im
 dxvk_clear_patch_sha256=$(shasum -a 256 "$dxvk_clear_patch" | awk '{print $1}')
 fex_tso_patch="$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
 fex_tso_patch_sha256=$(shasum -a 256 "$fex_tso_patch" | awk '{print $1}')
+# Verbatim upstream FEX PR 5794; already present in the 2610 candidate gitlink.
+fex_process_config_path_patch="$project_dir/patches/fex/0013-upstream-fix-process-config-path.patch"
+fex_process_config_path_patch_sha256=none
+if test "$profile" = stable; then
+    fex_process_config_path_patch_sha256=$(shasum -a 256 "$fex_process_config_path_patch" | awk '{print $1}')
+fi
 fex_cache_patch="$project_dir/patches/fex/0002-2610-drain-cache-and-account-records.patch"
 fex_cache_patch_sha256=none
 fex_recovery_patch="$project_dir/patches/fex/0003-2610-damaged-cache-recovery.patch"
@@ -115,7 +150,7 @@ wine_routes_patch_sha256=$(shasum -a 256 "$wine_routes_patch" | awk '{print $1}'
 wine_output_mode_patch="$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch"
 wine_output_mode_patch_sha256=$(shasum -a 256 "$wine_output_mode_patch" | awk '{print $1}')
 
-for command in curl docker git gmake patch rsync file shasum tar; do
+for command in curl docker git gmake patch python3 rsync file shasum tar; do
     command -v "$command" >/dev/null 2>&1 || {
         printf '%s\n' "missing required command: $command" >&2
         exit 1
@@ -167,9 +202,12 @@ if git -C "$source_dir" submodule status --recursive | \
 else
     git -C "$source_dir" submodule update --init --recursive --depth 1
 fi
-# An interrupted build may leave only Limen's known FEX telemetry patch
-# applied. Remove that exact patch before enforcing the clean pinned-source
-# boundary; any unrelated FEX edit still fails the status check below.
+# Recover only patches owned by this builder after an interrupted build.
+if test "$profile" = stable &&
+   git -C "$source_dir/FEX" apply --reverse --check "$fex_process_config_path_patch" 2>/dev/null; then
+    git -C "$source_dir/FEX" apply --reverse "$fex_process_config_path_patch"
+fi
+# Any unrelated FEX edit still fails the pinned-source status check below.
 if git -C "$source_dir/FEX" apply --reverse --check "$fex_tso_patch" 2>/dev/null; then
     git -C "$source_dir/FEX" apply --reverse "$fex_tso_patch"
 fi
@@ -258,6 +296,7 @@ runtime_lock_matches() {
         grep -Fqx "fex_revision=$fex_revision" "$lock" &&
         grep -Fqx "wine_revision=$wine_revision" "$lock" &&
         grep -Fqx "fex_effective_tso_patch_sha256=$fex_tso_patch_sha256" "$lock" &&
+        grep -Fqx "fex_process_config_path_patch_sha256=$fex_process_config_path_patch_sha256" "$lock" &&
         grep -Fqx "wine_mono_sha256=$wine_mono_sha256" "$lock" &&
         grep -Fqx "offline_patch_sha256=$offline_patch_sha256" "$lock" &&
         grep -Fqx "dxvk_shared_clear_patch_sha256=$dxvk_clear_patch_sha256" "$lock" &&
@@ -289,6 +328,7 @@ ensure_pinned_container_image "$sdk_image"
 
 expected_inputs=$(mktemp /tmp/limen-proton-inputs.XXXXXX)
 fex_tso_patch_applied=0
+fex_process_config_path_patch_applied=0
 fex_cache_patch_applied=0
 fex_recovery_patch_applied=0
 fex_smc_patches_applied=
@@ -322,6 +362,9 @@ cleanup() {
     if test "$wine_vao_patch_applied" = 1; then
         git -C "$source_dir/wine" apply --reverse "$wine_vao_patch" || true
     fi
+    if test "$fex_process_config_path_patch_applied" = 1; then
+        git -C "$source_dir/FEX" apply --reverse "$fex_process_config_path_patch" || true
+    fi
     if test "$fex_tso_patch_applied" = 1; then
         git -C "$source_dir/FEX" apply --reverse "$fex_tso_patch" || true
     fi
@@ -332,6 +375,11 @@ trap cleanup EXIT HUP INT TERM
 git -C "$source_dir/FEX" apply --check "$fex_tso_patch"
 git -C "$source_dir/FEX" apply "$fex_tso_patch"
 fex_tso_patch_applied=1
+if test "$profile" = stable; then
+    git -C "$source_dir/FEX" apply --check "$fex_process_config_path_patch"
+    git -C "$source_dir/FEX" apply "$fex_process_config_path_patch"
+    fex_process_config_path_patch_applied=1
+fi
 if test "$profile" = fex-2610-candidate; then
     git -C "$source_dir/FEX" apply --check "$fex_cache_patch"
     git -C "$source_dir/FEX" apply "$fex_cache_patch"
@@ -371,6 +419,7 @@ fi
     printf 'fex_description=%s\n' "$fex_description"
     printf 'fex_revision=%s\n' "$fex_revision"
     printf 'fex_effective_tso_patch_sha256=%s\n' "$fex_tso_patch_sha256"
+    printf 'fex_process_config_path_patch_sha256=%s\n' "$fex_process_config_path_patch_sha256"
     printf 'wine_mono_sha256=%s\n' "$wine_mono_sha256"
 } >"$expected_inputs"
 
@@ -531,12 +580,14 @@ if test "$fex_only" = 1; then
     fi
 
     build_lock_tmp=$(mktemp "$output_dir/build.lock.XXXXXX")
-    awk -v fex_revision="$fex_revision" -v fex_patch="$fex_tso_patch_sha256" '
-        /^fex_revision=/ || /^fex_effective_tso_patch_sha256=/ { next }
+    awk -v fex_revision="$fex_revision" -v fex_patch="$fex_tso_patch_sha256" \
+        -v process_config_patch="$fex_process_config_path_patch_sha256" '
+        /^fex_revision=/ || /^fex_effective_tso_patch_sha256=/ || /^fex_process_config_path_patch_sha256=/ { next }
         { print }
         /^fex_description=/ {
             print "fex_revision=" fex_revision
             print "fex_effective_tso_patch_sha256=" fex_patch
+            print "fex_process_config_path_patch_sha256=" process_config_patch
         }
     ' "$output_dir/build.lock" >"$build_lock_tmp"
     if test "$profile" = fex-2610-candidate; then
@@ -558,6 +609,7 @@ if test "$fex_only" = 1; then
             "$output_dir/files/bin-arm64/wineserver" \
             "$output_dir/files/lib/wine/aarch64-unix/ntdll.so" \
             "$output_dir/files/lib/wine/aarch64-windows/ntdll.dll" \
+            "$output_dir/files/lib/wine/aarch64-windows/msi.dll" \
             "$output_dir/files/lib/wine/aarch64-unix/libarm64ecfex.so" \
             "$output_dir/files/lib/wine/aarch64-unix/libwow64fex.so" \
             "$output_dir/files/lib/wine/aarch64-windows/libarm64ecfex.dll" \
@@ -701,6 +753,7 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
     printf 'fex_revision=%s\n' "$fex_revision"
     printf 'wine_revision=%s\n' "$wine_revision"
     printf 'fex_effective_tso_patch_sha256=%s\n' "$fex_tso_patch_sha256"
+    printf 'fex_process_config_path_patch_sha256=%s\n' "$fex_process_config_path_patch_sha256"
     printf 'fex_cache_fix_patch_sha256=%s\n' "$fex_cache_patch_sha256"
     printf 'fex_cache_recovery_patch_sha256=%s\n' "$fex_recovery_patch_sha256"
     printf 'fex_smc_patches_sha256=%s\n' "$fex_smc_patches_sha256"

@@ -101,5 +101,41 @@ class GraphicsProvenanceTests(unittest.TestCase):
             gate.check_guest_record(old)
 
 
+    def test_proton_patch_manifest_tracks_the_selected_bundle(self):
+        pin = gate.re.search(r'guest_mesa_stable_revision=(\w+)',
+                            (gate.ROOT / 'config/guest-mesa-stable.env').read_text())[1]
+        def patches(builder, excluded):
+            return [{'id': p.name, 'sha256': gate.sha(p)}
+                    for p in gate.recipe_patches(builder) if p.name[:4] not in excluded]
+        base = {'schema_version': 1, 'components': {
+            'venus': {'source_revision': pin, 'patches': patches('build-venus-guest', ('0010', '0007', '0008'))},
+            'zink': {'source_revision': pin, 'patches': patches('build-zink-guest', ('0004', '0006', '0009'))},
+        }}
+        script = (gate.ROOT / 'scripts/build-runtime-guest').read_text().replace('\\\n', ' ')
+        all_paths = []
+        for arguments in gate.re.findall(r'write_component_patches proton\s+([^\n]+)', script):
+            all_paths += [gate.ROOT / p for p in gate.re.findall(r'patches/[\w./-]+\.patch', arguments)]
+        pins = gate.re.findall(r'^\s*revision=([a-f0-9]{40})$',
+                              (gate.ROOT / 'scripts/build-proton-guest').read_text(), gate.re.MULTILINE)
+        for revision, omitted in zip(pins, ('0009', '0008')):
+            with self.subTest(revision=revision):
+                record = copy.deepcopy(base)
+                wanted = [p for p in all_paths if not p.name.startswith(omitted)]
+                record['components']['proton'] = {'source_revision': revision,
+                    'patches': [{'id': p.name, 'sha256': gate.sha(p)} for p in wanted]}
+                gate.check_guest_record(record)
+                for prefix in ('0010', '0011', '0008' if omitted == '0009' else '0009'):
+                    old = copy.deepcopy(record)
+                    old['components']['proton']['patches'] = [
+                        p for p in old['components']['proton']['patches'] if not p['id'].startswith(prefix)]
+                    with self.assertRaisesRegex(ValueError, prefix):
+                        gate.check_guest_record(old)
+                wrong = copy.deepcopy(record)
+                other = next(p for p in all_paths if p.name.startswith(omitted))
+                wrong['components']['proton']['patches'].append({'id': other.name, 'sha256': gate.sha(other)})
+                with self.assertRaisesRegex(ValueError, 'different source pin'):
+                    gate.check_guest_record(wrong)
+
+
 if __name__ == '__main__':
     unittest.main()

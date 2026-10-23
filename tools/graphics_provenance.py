@@ -177,6 +177,17 @@ def check_guest_record(record: dict) -> None:
             recipe = (ROOT / 'scripts/build-runtime-guest').read_text().replace('\\\n', ' ')
             for args in re.findall(r'write_component_patches ' + re.escape(name) + r'\s+([^\n]+)', recipe):
                 required += [ROOT / p for p in re.findall(r'patches/[\w./-]+\.patch', args)]
+        if name == 'proton':
+            stable_proton = re.search(r'^revision=([a-f0-9]{40})$',
+                (ROOT / 'scripts/build-proton-guest').read_text(), re.MULTILINE)[1]
+            # These mutually exclusive cache fixes belong to different Proton
+            # bundles; the manifest must not claim both were applied.
+            omit_cache = ('0009-dxvk-seq-cst-cache-flush.patch'
+                          if component['source_revision'] == stable_proton else
+                          '0008-dxvk-flush-cache-on-last-reference.patch')
+            required = [p for p in required if p.name != omit_cache]
+            if any(p['id'] == omit_cache for p in component.get('patches', [])):
+                raise ValueError('guest Proton: cache patch belongs to a different source pin')
         if name == 'zink':
             if component.get('source_revision') != pin:
                 raise ValueError('guest Zink: source revision differs from the selected Mesa pin')

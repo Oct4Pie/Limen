@@ -99,6 +99,40 @@ case "$runtime_variant" in
         exit 2
         ;;
 esac
+# A frozen component is useful for offline integration: refreshing the paired
+# FEX bridge must not replace the reference Proton runtime or rebuild Wine.
+proton_frozen=${LIMEN_RUNTIME_PROTON_ROOT:-}
+if test -n "$proton_frozen"; then
+    case "$proton_frozen" in /*) ;; *) echo 'LIMEN_RUNTIME_PROTON_ROOT must be absolute' >&2; exit 2 ;; esac
+    test -n "${LIMEN_RUNTIME_OUTPUT_ROOT:-}" || { echo 'Frozen Proton requires an isolated output root' >&2; exit 2; }
+    test "$LIMEN_PROTON_PROFILE" = stable || { echo 'Frozen Proton currently supports the stable paired runtime only' >&2; exit 2; }
+    proton_runtime="$proton_frozen"
+    grep -Fqx 'proton_revision=5b89db940e0ebe3a137a6009a3589232fe084c09' "$proton_runtime/build.lock"
+    grep -Fqx 'fex_revision=1cc4b93e7a71c883ec021b71359f136394dc1f3c' "$proton_runtime/build.lock"
+    grep -Fqx 'fex_description=FEX-2607' "$proton_runtime/build.lock"
+    for entry in \
+        offline_patch_sha256:proton/0001-add-offline-prefix-verb.patch \
+        dxvk_shared_clear_patch_sha256:proton/0002-upstream-8438318967-shared-image-clears.patch \
+        fex_effective_tso_patch_sha256:proton/0003-fex-effective-tso-telemetry.patch \
+        wine_core_gamma_vao_patch_sha256:proton/0004-wine-core-gamma-blit-vao.patch \
+        dxvk_query_feature_patch_sha256:proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch \
+        wine_msi_amd64_host_patch_sha256:proton/0006-wine-msi-amd64-custom-action-host.patch \
+        wine_arm64_system_info_patch_sha256:proton/0007-upstream-wine-arm64-native-system-info.patch \
+        dxvk_cache_lifetime_patch_sha256:proton/0008-dxvk-flush-cache-on-last-reference.patch \
+        wine_per_process_routes_patch_sha256:proton/0010-wine-per-process-d3d-routes.patch \
+        wine_follow_unscaled_output_patch_sha256:proton/0011-wine-follow-unscaled-output-mode.patch \
+        fex_process_config_path_patch_sha256:fex/0013-upstream-fix-process-config-path.patch
+    do
+        patch_hash=$(shasum -a 256 "$project_dir/patches/${entry#*:}" | awk '{print $1}')
+        grep -Fqx "${entry%%:*}=$patch_hash" "$proton_runtime/build.lock"
+    done
+    (cd "$proton_runtime" && shasum -a 256 -c artifacts.lock >/dev/null)
+    for bridge in libarm64ecfex libwow64fex; do
+        test -s "$proton_runtime/files/lib/wine/aarch64-unix/$bridge.so"
+        cmp -s "$proton_runtime/files/lib/wine/aarch64-windows/$bridge.dll" \
+            "$proton_runtime/files/share/default_pfx_arm64/drive_c/windows/system32/$bridge.dll"
+    done
+fi
 venus_runtime=${LIMEN_RUNTIME_VENUS_ROOT:-$venus_runtime}
 # Product/desktop qualification uses this same builder with a fresh output
 # root, not a second runtime recipe or an overwrite of the reference images.
@@ -142,7 +176,7 @@ for tool in mke2fs debugfs dumpe2fs e2fsck; do
 done
 
 if test "$runtime_variant" = fex-2610-candidate; then
-    "$project_dir/scripts/build-proton-guest"
+    if test -z "$proton_frozen"; then "$project_dir/scripts/build-proton-guest"; fi
 fi
 "$project_dir/scripts/build-fex-guest"
 if test -z "$neptune_frozen"; then "$project_dir/scripts/build-neptune-guest"; fi
@@ -194,7 +228,7 @@ esac
 "$project_dir/scripts/build-d3d12-smoke"
 "$project_dir/scripts/build-device-smoke"
 "$project_dir/scripts/build-legacy-compat"
-"$project_dir/scripts/build-proton-guest"
+if test -z "$proton_frozen"; then "$project_dir/scripts/build-proton-guest"; fi
 "$project_dir/scripts/build-dxvk-compat"
 if test "$reuse_mesa" = 0; then
     LIMEN_ZINK_DESKTOP="$desktop_zink" LIMEN_ZINK_DESKTOP_SHADOW="$desktop_zink" "$project_dir/scripts/build-zink-guest"
@@ -204,6 +238,18 @@ python3 "$project_dir/tools/steam_arm64_stage.py" \
     --manifest "$project_dir/config/steam-client-linuxarm64.manifest.vdf"
 "$project_dir/scripts/build-guest-control"
 "$project_dir/scripts/build-earlyoom"
+# The exact-device recorder/replayer is an explicit, private tool. Building it
+# does not enable capture or install a global Vulkan layer.
+prewarm_component_root=${LIMEN_RUNTIME_PREWARM_ROOT:-}
+if test -z "$prewarm_component_root"; then
+    prewarm_component_root="$project_dir/build/results/prewarm-guest-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    python3 -B "$project_dir/tools/build_prewarm_guest.py" \
+        --output "$prewarm_component_root" --jobs "${LIMEN_BUILD_JOBS:-2}"
+else
+    case "$prewarm_component_root" in /*) ;; *) echo 'LIMEN_RUNTIME_PREWARM_ROOT must be absolute' >&2; exit 2 ;; esac
+fi
+python3 -B "$project_dir/tools/build_prewarm_guest.py" --validate-package "$prewarm_component_root"
+prewarm_stage="$prewarm_component_root/stage/opt/limen/steam-compat"
 if test "$runtime_variant" = vkd3d-3.0.1; then
     "$project_dir/scripts/build-vkd3d-proton-candidate"
 fi
@@ -627,9 +673,20 @@ write_runtime_manifest() {
         "$project_dir/patches/proton/0004-wine-core-gamma-blit-vao.patch" \
         "$project_dir/patches/proton/0005-dxvk-reject-unsupported-pipeline-statistics.patch" \
         "$project_dir/patches/proton/0006-wine-msi-amd64-custom-action-host.patch" \
-        "$project_dir/patches/proton/0007-upstream-wine-arm64-native-system-info.patch"
+        "$project_dir/patches/proton/0007-upstream-wine-arm64-native-system-info.patch" \
+        "$project_dir/patches/proton/0010-wine-per-process-d3d-routes.patch" \
+        "$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch"
+    if test "$runtime_variant" = fex-2610-candidate; then
+        write_component_patches proton "$project_dir/patches/proton/0009-dxvk-seq-cst-cache-flush.patch"
+    else
+        write_component_patches proton "$project_dir/patches/proton/0008-dxvk-flush-cache-on-last-reference.patch"
+    fi
     write_component_patches proton-fex \
         "$project_dir/patches/proton/0003-fex-effective-tso-telemetry.patch"
+    if test "$proton_fex_version" = FEX-2607; then
+        write_component_patches proton-fex \
+            "$project_dir/patches/fex/0013-upstream-fix-process-config-path.patch"
+    fi
     write_component vkd3d-proton "$vkd3d_revision" \
         'https://github.com/HansKristian-Work/vkd3d-proton' "$vkd3d_revision" \
         /opt/limen/proton/files/lib/wine/vkd3d-proton/aarch64-windows/d3d12.dll \
@@ -727,6 +784,17 @@ write_runtime_manifest() {
         /opt/limen/dependencies/native/libmspack.so.0.1.0 \
         /usr/local/bin/limen-deps /usr/local/bin/limen-deps-wine /usr/local/bin/limen_deps_host.py \
         /opt/limen/steam-compat/limen-deps /opt/limen/steam-compat/limen-deps-wine /opt/limen/steam-compat/limen_deps_host.py
+    write_component fossilize-prewarm 1 \
+        'https://github.com/ValveSoftware/Fossilize' 556da9ff7d7616704dda515756219ab1dab693ec \
+        /usr/local/bin/limen-fossilize-replay-exact \
+        /opt/limen/steam-compat/limen-fossilize-replay-exact \
+        /opt/limen/steam-compat/prewarm/build.lock \
+        /opt/limen/steam-compat/prewarm/build.json \
+        /opt/limen/steam-compat/prewarm/LICENSE.Fossilize \
+        /opt/limen/steam-compat/prewarm/layers/liblimen_msc_device_capture.so \
+        /opt/limen/steam-compat/prewarm/layers/libVkLayer_fossilize.so \
+        /opt/limen/steam-compat/prewarm/layers/VkLayer_LIMEN_msc_device_capture.json \
+        /opt/limen/steam-compat/prewarm/layers/VkLayer_LIMEN_device_fossilize.json
     write_component desktop "$control_version" \
         'https://github.com/example/limen' "$project_revision" \
         /etc/limen/sshd_config \
@@ -933,6 +1001,21 @@ ln -s limen-deps-wine "$stage/usr/local/bin/limen-deps-wineserver"
 ln -s limen-deps-wine "$stage/opt/limen/steam-compat/limen-deps-wineserver"
 for helper in limen-steam-policy limen-title-routes proton-run graphics-profile-env limen-pe-apis limen-proton-steam limen-game-diagnostics limen-shader-cache limen-fossilize-replay; do
     install -m 0755 "$project_dir/guest/runtime/$helper" "$stage/opt/limen/steam-compat/$helper"
+done
+# Copy only the admitted private component, never its build tree or test DLLs.
+# Both helper entry points require a regular adjacent executable; the importer
+# deliberately rejects symlink tooling. Keep Steam and direct launches equivalent.
+install -m 0755 "$prewarm_stage/limen-fossilize-replay-exact" "$stage/usr/local/bin/limen-fossilize-replay-exact"
+install -m 0755 "$prewarm_stage/limen-fossilize-replay-exact" "$stage/opt/limen/steam-compat/limen-fossilize-replay-exact"
+install -d -m 0755 "$stage/opt/limen/steam-compat/prewarm/layers"
+for name in build.lock build.json LICENSE.Fossilize; do
+    install -m 0644 "$prewarm_stage/prewarm/$name" "$stage/opt/limen/steam-compat/prewarm/$name"
+done
+for name in liblimen_msc_device_capture.so libVkLayer_fossilize.so; do
+    install -m 0755 "$prewarm_stage/prewarm/layers/$name" "$stage/opt/limen/steam-compat/prewarm/layers/$name"
+done
+for name in VkLayer_LIMEN_msc_device_capture.json VkLayer_LIMEN_device_fossilize.json; do
+    install -m 0644 "$prewarm_stage/prewarm/layers/$name" "$stage/opt/limen/steam-compat/prewarm/layers/$name"
 done
 install -m 0644 "$venus_runtime/lib/libvulkan_virtio.so" "$stage/opt/limen/steam-compat/libvulkan_virtio.so"
 python3 - "$venus_runtime/icd.d/virtio_icd.json" "$stage/opt/limen/steam-compat/virtio_icd.json" <<'PY'
