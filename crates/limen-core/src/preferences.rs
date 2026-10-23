@@ -224,7 +224,33 @@ pub struct SharedFolder {
     pub read_only: bool,
 }
 
+/// Aggregate storage policy for an app-owned share. These are conservative
+/// defaults, not a limit on user-selected folders or measured optimal sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedFolderStorageLimits {
+    pub bytes: u64,
+    pub entries: usize,
+    pub reserve: u64,
+}
+
 impl SharedFolder {
+    /// Aggregate apparent bytes, directory entries and remaining host space.
+    #[must_use]
+    pub fn storage_limits(name: &str) -> Option<SharedFolderStorageLimits> {
+        let (bytes, entries) = if name.eq_ignore_ascii_case(GAME_LOGS_SHARE) {
+            (256 * 1024 * 1024, 4_096)
+        } else if name.eq_ignore_ascii_case(DEPENDENCIES_SHARE) {
+            (16 << 30, 32_768)
+        } else {
+            return None;
+        };
+        Some(SharedFolderStorageLimits {
+            bytes,
+            entries,
+            reserve: 10 << 30,
+        })
+    }
+
     /// File-size policy for the app-owned diagnostic share. Keep this product
     /// policy outside the VMM; ordinary user shares have no imposed limit.
     #[must_use]

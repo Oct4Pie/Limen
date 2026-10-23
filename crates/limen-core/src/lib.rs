@@ -59,10 +59,10 @@ pub use preferences::{
     GraphicsOptionValue, GraphicsPreferences, MAX_SHARED_FOLDERS, MIN_DISK_GIB, PreferencesError,
     PreferencesStore, ResizePolicy, ResolvedGraphicsPolicy, ResolvedGraphicsPreferences,
     RetinaScale, SETTINGS_SHARE, SHARED_FOLDERS_GUEST_ROOT, SHARED_FOLDERS_TAG, SelectionObjective,
-    SharedFolder, TitleGraphicsOverrides, TitlePreferences, TitleSelectionPreferences,
-    VmPreferences, is_reserved_share_name, resolve_graphics_policy_for_api,
-    resolve_graphics_preferences, resolve_graphics_preferences_for_api,
-    resolve_session_host_vulkan_lane,
+    SharedFolder, SharedFolderStorageLimits, TitleGraphicsOverrides, TitlePreferences,
+    TitleSelectionPreferences, VmPreferences, is_reserved_share_name,
+    resolve_graphics_policy_for_api, resolve_graphics_preferences,
+    resolve_graphics_preferences_for_api, resolve_session_host_vulkan_lane,
 };
 pub use profile::{
     ApiTranslator, BackendCandidate, BackendRequirements, CandidateStatus, GameIdentity,
