@@ -452,7 +452,11 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         (request.control != ControlMode::Disabled).then(ConsoleDevice::new)
     };
     let mut gpu = if request.gpu {
-        Some(create_gpu(request.graphics, request.display.as_ref())?)
+        Some(create_gpu(
+            request.graphics,
+            request.display.as_ref(),
+            request.memory_bytes,
+        )?)
     } else {
         None
     };
@@ -563,7 +567,11 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     Ok(report)
 }
 
-fn create_gpu(graphics: bool, display: Option<&DisplayPreferences>) -> Result<GpuDevice> {
+fn create_gpu(
+    graphics: bool,
+    display: Option<&DisplayPreferences>,
+    guest_memory_bytes: u64,
+) -> Result<GpuDevice> {
     let frame_sink = display
         .map(|display| {
             if let Some(session_id) = std::env::var_os("LIMEN_PRESENTATION_SESSION") {
@@ -594,6 +602,7 @@ fn create_gpu(graphics: bool, display: Option<&DisplayPreferences>) -> Result<Gp
             frame_sink.map_or_else(GpuDevice::new, GpuDevice::new_with_frame_sink),
         )
     }?;
+    gpu.set_guest_memory_budget(guest_memory_bytes)?;
     if let Some(display) = display {
         gpu.set_initial_display_mode(u32::from(display.width), u32::from(display.height));
         gpu.set_display_refresh_hz(display.refresh_hz);

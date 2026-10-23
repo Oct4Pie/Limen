@@ -93,6 +93,12 @@ pub(crate) fn run() -> Result<()> {
             blob_memory: 2,
             backing: vec![],
             mapping: None,
+            renderer_mapped: false,
+            allocation: gpu
+                .budget
+                .resource(16384)
+                .context("fixture resource budget")?,
+            _backing_budget: gpu.budget.backing(0).context("fixture backing budget")?,
         },
     );
     probe(&gpu, 0)?;

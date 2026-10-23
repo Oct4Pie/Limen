@@ -30,6 +30,9 @@ use crate::virgl::{
     GuestIovec, MetalScanoutHandle, RendererResource3d, RendererTransfer3d, VirglRenderer,
 };
 
+#[path = "gpu_budget.rs"]
+mod budget;
+
 const DEVICE_ID: u32 = 16;
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -504,6 +507,8 @@ struct Resource {
     height: u32,
     pixels: Vec<u8>,
     backing: Vec<MemoryEntry>,
+    _budget: budget::Reservation,
+    backing_budget: Option<budget::Reservation>,
 }
 
 impl Resource {
@@ -545,6 +550,7 @@ struct CursorState {
 pub(crate) struct GpuDevice {
     transport: MmioTransport,
     resources: BTreeMap<u32, Resource>,
+    budget: budget::Budget,
     scanout: Option<Scanout>,
     cursor: CursorState,
     events_read: u32,
@@ -618,7 +624,7 @@ struct GraphicsState {
     #[cfg(all(target_os = "macos", feature = "venus"))]
     renderer: VirglRenderer,
     #[cfg(all(target_os = "macos", feature = "venus"))]
-    contexts: BTreeSet<u32>,
+    contexts: BTreeMap<u32, budget::Reservation>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
     classic_contexts: BTreeSet<u32>,
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -648,6 +654,28 @@ struct BlobResource {
     blob_memory: u32,
     backing: Vec<MemoryEntry>,
     mapping: Option<BlobMapping>,
+    renderer_mapped: bool,
+    allocation: budget::Reservation,
+    _backing_budget: budget::Reservation,
+}
+
+#[cfg(all(target_os = "macos", feature = "venus"))]
+impl BlobResource {
+    fn unmap(
+        &mut self,
+        memory: &mut impl GuestAddressSpace,
+        unmap_renderer: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if let Some(mapping) = self.mapping {
+            memory.unmap_external(mapping.guest_address, mapping.length)?;
+            self.mapping = None;
+        }
+        if self.renderer_mapped {
+            unmap_renderer()?;
+            self.renderer_mapped = false;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -657,6 +685,8 @@ struct ClassicResource {
     scanout_handle: Option<MetalScanoutHandle>,
     scanout_generation: u64,
     backing: Vec<MemoryEntry>,
+    _budget: budget::Reservation,
+    backing_budget: Option<budget::Reservation>,
 }
 
 #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -851,6 +881,7 @@ impl GpuDevice {
                 &[CONTROL_QUEUE_SIZE, CURSOR_QUEUE_SIZE],
             ),
             resources: BTreeMap::new(),
+            budget: budget::Budget::new(budget::Limits::default()),
             scanout: None,
             cursor: CursorState::default(),
             events_read: 0,
@@ -955,7 +986,7 @@ impl GpuDevice {
             capsets,
             trace_classic_resources: std::env::var_os("LIMEN_VIRGL_TRACE").is_some(),
             renderer,
-            contexts: BTreeSet::new(),
+            contexts: BTreeMap::new(),
             classic_contexts: BTreeSet::new(),
             context_policy: context_policy::ContextPolicy::new(
                 &std::env::var("LIMEN_DESKTOP_CONTEXT_NAMES").unwrap_or_default(),
@@ -1077,7 +1108,8 @@ impl GpuDevice {
             graphics.renderer.check_worker_health()?;
             let lost: Vec<u32> = graphics
                 .contexts
-                .difference(&graphics.lost_contexts)
+                .keys()
+                .filter(|id| !graphics.lost_contexts.contains(id))
                 .copied()
                 .filter(|context_id| graphics.renderer.check_context_health(*context_id).is_err())
                 .collect();
@@ -1695,7 +1727,7 @@ impl GpuDevice {
                     .is_some_and(|scanout| scanout.resource_id == resource)
                 && self
                     .classic_render_context
-                    .is_some_and(|context| graphics.contexts.contains(&context)))
+                    .is_some_and(|context| graphics.contexts.contains_key(&context)))
                 || self.blob_scanout.as_ref().is_some_and(|scanout| {
                     scanout.resource_id == resource
                         && matches!(scanout.source, BlobScanoutSource::Gfxstream)
@@ -2159,10 +2191,13 @@ impl GpuDevice {
             || self
                 .graphics
                 .as_ref()
-                .is_none_or(|graphics| graphics.contexts.contains(&context_id))
+                .is_none_or(|graphics| graphics.contexts.contains_key(&context_id))
         {
             return RESP_ERR_INVALID_PARAMETER;
         }
+        let Some(reservation) = self.budget.context() else {
+            return RESP_ERR_OUT_OF_MEMORY;
+        };
         let name = &request[32..32 + name_length];
         let graphics = self.graphics.as_mut().expect("validated graphics state");
         let requested_capset = context_flags & 0xff;
@@ -2178,7 +2213,7 @@ impl GpuDevice {
             eprintln!("virtio-gpu could not create accelerated context {context_id}: {error:#}");
             return RESP_ERR_UNSPEC;
         }
-        graphics.contexts.insert(context_id);
+        graphics.contexts.insert(context_id, reservation);
         let identity = graphics.context_policy.created(context_id, name);
         emit_renderer_activity(
             context_id,
@@ -2232,9 +2267,9 @@ impl GpuDevice {
         let Some(graphics) = self.graphics.as_mut() else {
             return RESP_ERR_INVALID_CONTEXT_ID;
         };
-        if !graphics.contexts.remove(&context_id) {
+        let Some(_reservation) = graphics.contexts.remove(&context_id) else {
             return RESP_ERR_INVALID_CONTEXT_ID;
-        }
+        };
         graphics.lost_contexts.remove(&context_id);
         graphics.classic_contexts.remove(&context_id);
         graphics.context_policy.destroyed(context_id);
@@ -2267,7 +2302,7 @@ impl GpuDevice {
         let Some(graphics) = self.graphics.as_ref() else {
             return RESP_ERR_INVALID_CONTEXT_ID;
         };
-        if !graphics.contexts.contains(&context_id) {
+        if !graphics.contexts.contains_key(&context_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
         if !graphics.resources.contains_key(&resource_id)
@@ -2366,6 +2401,11 @@ impl GpuDevice {
         {
             return RESP_ERR_INVALID_PARAMETER;
         }
+        // Native texture storage is opaque here; the live resource ID still
+        // consumes the same device-wide object budget as 2D and blob resources.
+        let Some(reservation) = self.budget.resource(0) else {
+            return RESP_ERR_OUT_OF_MEMORY;
+        };
         let info = RendererResource3d {
             target,
             format,
@@ -2395,6 +2435,8 @@ impl GpuDevice {
                 scanout_handle: None,
                 scanout_generation: 0,
                 backing: Vec::new(),
+                _budget: reservation,
+                backing_budget: None,
             },
         );
         RESP_OK_NODATA
@@ -2440,7 +2482,7 @@ impl GpuDevice {
             return RESP_ERR_UNSPEC;
         };
         if !graphics.classic_resources.contains_key(&resource_id)
-            || (context_id != 0 && !graphics.contexts.contains(&context_id))
+            || (context_id != 0 && !graphics.contexts.contains_key(&context_id))
             || width == 0
             || height == 0
             || depth == 0
@@ -2494,7 +2536,7 @@ impl GpuDevice {
         let Some(graphics) = self.graphics.as_ref() else {
             return RESP_ERR_INVALID_CONTEXT_ID;
         };
-        if !graphics.contexts.contains(&context_id) {
+        if !graphics.contexts.contains_key(&context_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
         if graphics.lost_contexts.contains(&context_id) {
@@ -2571,12 +2613,25 @@ impl GpuDevice {
         let context_is_valid = if blob_memory == BLOB_MEMORY_GUEST {
             context_id == 0
         } else {
-            graphics.contexts.contains(&context_id)
+            graphics.contexts.contains_key(&context_id)
         };
         if !context_is_valid || graphics.resources.contains_key(&resource_id) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
 
+        // Guest-only backing already belongs to the configured guest RAM.
+        // HOST_3D_GUEST has host storage plus a guest shadow: charge host once.
+        let host_bytes = if blob_memory == BLOB_MEMORY_GUEST {
+            0
+        } else {
+            size
+        };
+        let Some(reservation) = self.budget.resource(host_bytes) else {
+            return RESP_ERR_OUT_OF_MEMORY;
+        };
+        let Some(backing_reservation) = self.budget.backing(entry_count) else {
+            return RESP_ERR_OUT_OF_MEMORY;
+        };
         let mut iovecs = Vec::with_capacity(entry_count);
         let mut backing = Vec::with_capacity(entry_count);
         let mut total_length = 0_u64;
@@ -2641,6 +2696,9 @@ impl GpuDevice {
                     blob_memory,
                     backing,
                     mapping: None,
+                    renderer_mapped: false,
+                    allocation: reservation,
+                    _backing_budget: backing_reservation,
                 },
             );
         if self
@@ -2987,9 +3045,13 @@ impl GpuDevice {
         let Some(resource) = graphics.resources.get(&resource_id) else {
             return CommandResponse::Header(RESP_ERR_INVALID_RESOURCE_ID);
         };
-        if resource.mapping.is_some() || resource.flags & BLOB_FLAG_MAPPABLE == 0 {
+        if resource.mapping.is_some()
+            || resource.renderer_mapped
+            || resource.flags & BLOB_FLAG_MAPPABLE == 0
+        {
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         }
+        let resource_size = resource.size;
         let mapping = match graphics.renderer.map_resource(resource_id) {
             Ok(mapping) => mapping,
             Err(error) => {
@@ -2997,30 +3059,41 @@ impl GpuDevice {
                 return CommandResponse::Header(RESP_ERR_UNSPEC);
             }
         };
+        let resource = graphics
+            .resources
+            .get_mut(&resource_id)
+            .expect("live resource");
+        resource.renderer_mapped = true;
+        if resource.blob_memory != BLOB_MEMORY_GUEST
+            && !self.budget.grow(&mut resource.allocation, mapping.length)
+        {
+            let _ = Self::release_blob_mapping(graphics, memory, resource_id);
+            return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
+        }
         let Ok(logical_length) = usize::try_from(mapping.length) else {
-            let _ = graphics.renderer.unmap_resource(resource_id);
+            let _ = Self::release_blob_mapping(graphics, memory, resource_id);
             return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
         };
         let Some(length) = align_up(logical_length, 4 * 1024) else {
-            let _ = graphics.renderer.unmap_resource(resource_id);
+            let _ = Self::release_blob_mapping(graphics, memory, resource_id);
             return CommandResponse::Header(RESP_ERR_OUT_OF_MEMORY);
         };
         let Some(guest_address) = HOST_VISIBLE_START.checked_add(offset) else {
-            let _ = graphics.renderer.unmap_resource(resource_id);
+            let _ = Self::release_blob_mapping(graphics, memory, resource_id);
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         };
         let range_is_valid = offset
             .checked_add(length as u64)
             .is_some_and(|end| end <= HOST_VISIBLE_LENGTH)
-            && mapping.length >= resource.size
-            && resource.size > 0
-            && resource.size.is_multiple_of(4096);
+            && mapping.length >= resource_size
+            && resource_size > 0
+            && resource_size.is_multiple_of(4096);
         if !range_is_valid {
-            let _ = graphics.renderer.unmap_resource(resource_id);
+            let _ = Self::release_blob_mapping(graphics, memory, resource_id);
             return CommandResponse::Header(RESP_ERR_INVALID_PARAMETER);
         }
         if let Err(error) = memory.map_external(guest_address, mapping.host_address, length) {
-            let _ = graphics.renderer.unmap_resource(resource_id);
+            let _ = Self::release_blob_mapping(graphics, memory, resource_id);
             eprintln!("virtio-gpu could not install accelerated blob mapping: {error:#}");
             return CommandResponse::Header(RESP_ERR_UNSPEC);
         }
@@ -3043,27 +3116,31 @@ impl GpuDevice {
         let Some(graphics) = self.graphics.as_mut() else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
-        let Some(mapping) = graphics
+        if graphics
             .resources
             .get(&resource_id)
-            .and_then(|resource| resource.mapping)
-        else {
+            .is_none_or(|resource| resource.mapping.is_none() && !resource.renderer_mapped)
+        {
             return RESP_ERR_INVALID_RESOURCE_ID;
-        };
-        if let Err(error) = memory.unmap_external(mapping.guest_address, mapping.length) {
-            eprintln!("virtio-gpu could not remove accelerated blob mapping: {error:#}");
+        }
+        if let Err(error) = Self::release_blob_mapping(graphics, memory, resource_id) {
+            eprintln!("virtio-gpu could not unmap accelerated blob: {error:#}");
             return RESP_ERR_UNSPEC;
         }
-        if let Err(error) = graphics.renderer.unmap_resource(resource_id) {
-            eprintln!("virtio-gpu renderer could not unmap accelerated blob: {error:#}");
-            return RESP_ERR_UNSPEC;
-        }
-        graphics
+        RESP_OK_NODATA
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    fn release_blob_mapping(
+        graphics: &mut GraphicsState,
+        memory: &mut impl GuestAddressSpace,
+        resource_id: u32,
+    ) -> Result<()> {
+        let resource = graphics
             .resources
             .get_mut(&resource_id)
-            .expect("resource stayed live")
-            .mapping = None;
-        RESP_OK_NODATA
+            .context("missing blob")?;
+        resource.unmap(memory, || graphics.renderer.unmap_resource(resource_id))
     }
 
     #[cfg(all(target_os = "macos", feature = "venus"))]
@@ -3082,21 +3159,17 @@ impl GpuDevice {
         let Some(graphics) = self.graphics.as_mut() else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
-        let Some(resource) = graphics.resources.remove(&resource_id) else {
+        if !graphics.resources.contains_key(&resource_id) {
             return RESP_ERR_INVALID_RESOURCE_ID;
-        };
-        if let Some(mapping) = resource.mapping {
-            if let Err(error) = memory.unmap_external(mapping.guest_address, mapping.length) {
-                eprintln!("virtio-gpu could not remove accelerated blob mapping: {error:#}");
-                graphics.resources.insert(resource_id, resource);
-                return RESP_ERR_UNSPEC;
-            }
-            if let Err(error) = graphics.renderer.unmap_resource(resource_id) {
-                eprintln!("virtio-gpu renderer could not unmap accelerated blob: {error:#}");
-                return RESP_ERR_UNSPEC;
-            }
+        }
+        if let Err(error) = Self::release_blob_mapping(graphics, memory, resource_id) {
+            // Keep the resource and quota charge until both mapping owners
+            // release successfully. A later UNMAP/UNREF can retry the remainder.
+            eprintln!("virtio-gpu could not release accelerated blob mapping: {error:#}");
+            return RESP_ERR_UNSPEC;
         }
         graphics.renderer.unref_resource(resource_id);
+        graphics.resources.remove(&resource_id);
         RESP_OK_NODATA
     }
 
@@ -3114,7 +3187,7 @@ impl GpuDevice {
         if header.context_id == 0 && has_explicit_ring {
             bail!("legacy context-zero fence cannot name a context ring");
         }
-        if header.context_id != 0 && !graphics.contexts.contains(&header.context_id) {
+        if header.context_id != 0 && !graphics.contexts.contains_key(&header.context_id) {
             bail!(
                 "renderer fence references missing context {}",
                 header.context_id
@@ -3524,6 +3597,34 @@ impl GpuDevice {
         Ok(())
     }
 
+    /// Configure the aggregate GPU budget before the first guest command.
+    pub(crate) fn set_guest_memory_budget(&mut self, guest_bytes: u64) -> Result<()> {
+        if !self.budget.is_empty() {
+            bail!("cannot replace a GPU budget while resources are live");
+        }
+        let limits = budget::host_limits(guest_bytes).context("read host memory for GPU budget")?;
+        eprintln!(
+            "virtio-gpu host resource budget: bytes={}, resources={}, contexts={}, backing_entries={}",
+            limits.bytes, limits.resources, limits.contexts, limits.backing_entries
+        );
+        self.budget = budget::Budget::new(limits);
+        Ok(())
+    }
+
+    fn resource_id_is_live(&self, resource_id: u32) -> bool {
+        if self.resources.contains_key(&resource_id) {
+            return true;
+        }
+        #[cfg(all(target_os = "macos", feature = "venus"))]
+        if self.graphics.as_ref().is_some_and(|graphics| {
+            graphics.resources.contains_key(&resource_id)
+                || graphics.classic_resources.contains_key(&resource_id)
+        }) {
+            return true;
+        }
+        false
+    }
+
     fn create_resource(&mut self, request: &[u8]) -> u32 {
         let Some(resource_id) = get_u32(request, 24) else {
             return RESP_ERR_INVALID_PARAMETER;
@@ -3536,7 +3637,7 @@ impl GpuDevice {
             return RESP_ERR_INVALID_PARAMETER;
         };
         if resource_id == 0
-            || self.resources.contains_key(&resource_id)
+            || self.resource_id_is_live(resource_id)
             || width == 0
             || height == 0
             || !SUPPORTED_FORMATS.contains(&format)
@@ -3544,6 +3645,9 @@ impl GpuDevice {
             return RESP_ERR_INVALID_PARAMETER;
         }
         let Some(byte_len) = resource_byte_len(width, height) else {
+            return RESP_ERR_OUT_OF_MEMORY;
+        };
+        let Some(reservation) = self.budget.resource(byte_len as u64) else {
             return RESP_ERR_OUT_OF_MEMORY;
         };
         let mut pixels = Vec::new();
@@ -3559,6 +3663,8 @@ impl GpuDevice {
                 height,
                 pixels,
                 backing: Vec::new(),
+                _budget: reservation,
+                backing_budget: None,
             },
         );
         RESP_OK_NODATA
@@ -3588,7 +3694,7 @@ impl GpuDevice {
                 .is_some_and(|scanout| scanout.resource_id == resource_id);
             {
                 let graphics = self.graphics.as_mut().expect("validated graphics state");
-                graphics.classic_resources.remove(&resource_id);
+                let _resource = graphics.classic_resources.remove(&resource_id);
                 graphics.renderer.unref_resource(resource_id);
                 if graphics.trace_classic_resources {
                     eprintln!("virtio-gpu classic resource unref: resource={resource_id}");
@@ -3645,6 +3751,9 @@ impl GpuDevice {
             return RESP_ERR_INVALID_PARAMETER;
         }
 
+        let Some(backing_reservation) = self.budget.backing(entry_count) else {
+            return RESP_ERR_OUT_OF_MEMORY;
+        };
         let mut entries = Vec::with_capacity(entry_count);
         let mut total = 0_u64;
         for index in 0..entry_count {
@@ -3696,6 +3805,7 @@ impl GpuDevice {
                 return RESP_ERR_UNSPEC;
             }
             resource.backing = entries;
+            resource.backing_budget = Some(backing_reservation);
             return RESP_OK_NODATA;
         }
 
@@ -3706,6 +3816,7 @@ impl GpuDevice {
             return RESP_ERR_INVALID_PARAMETER;
         }
         resource.backing = entries;
+        resource.backing_budget = Some(backing_reservation);
         RESP_OK_NODATA
     }
 
@@ -3732,6 +3843,7 @@ impl GpuDevice {
                 return RESP_ERR_UNSPEC;
             }
             resource.backing.clear();
+            resource.backing_budget = None;
             return RESP_OK_NODATA;
         }
         let Some(resource) = self.resources.get_mut(&resource_id) else {
@@ -3741,6 +3853,7 @@ impl GpuDevice {
             return RESP_ERR_INVALID_PARAMETER;
         }
         resource.backing.clear();
+        resource.backing_budget = None;
         RESP_OK_NODATA
     }
 
@@ -3931,7 +4044,7 @@ impl GpuDevice {
         let Some(graphics) = self.graphics.as_ref() else {
             return Ok(None);
         };
-        if !graphics.contexts.contains(&context_id) {
+        if !graphics.contexts.contains_key(&context_id) {
             self.classic_render_context = None;
             return Ok(None);
         }
@@ -5914,6 +6027,15 @@ mod tests {
         }
 
         #[cfg(all(target_os = "macos", feature = "venus"))]
+        fn unmap_external(&mut self, address: u64, length: usize) -> Result<()> {
+            if self.1.get(&address).is_none_or(|entry| entry.0 != length) {
+                bail!("external mapping is absent or has changed length");
+            }
+            self.1.remove(&address);
+            Ok(())
+        }
+
+        #[cfg(all(target_os = "macos", feature = "venus"))]
         fn protect_external(&mut self, address: u64, length: usize, flags: u64) -> Result<()> {
             let mapping = self
                 .1
@@ -5935,6 +6057,143 @@ mod tests {
 
     fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
         bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn budget_create(resource_id: u32, width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = request(CMD_RESOURCE_CREATE_2D, 40);
+        put_u32(&mut bytes, 24, resource_id);
+        put_u32(&mut bytes, 28, SUPPORTED_FORMATS[0]);
+        put_u32(&mut bytes, 32, width);
+        put_u32(&mut bytes, 36, height);
+        bytes
+    }
+
+    #[test]
+    fn gpu_budget_exhaustion_is_a_guest_error_and_unref_restores_capacity() {
+        let mut gpu = GpuDevice::new();
+        gpu.budget = budget::Budget::new(budget::Limits {
+            bytes: 16,
+            ..budget::Limits::default()
+        });
+        let mut memory = TestMemory::new();
+        let first = budget_create(1, 2, 2);
+        let second = budget_create(2, 2, 2);
+        assert_eq!(gpu.create_resource(&first), RESP_OK_NODATA);
+        assert_eq!(
+            get_u32(
+                &gpu.command(CONTROL_QUEUE, &mut memory, &second).response,
+                0
+            ),
+            Some(RESP_ERR_OUT_OF_MEMORY)
+        );
+        assert!(!gpu.graphics_failed);
+        assert_eq!(gpu.create_resource(&first), RESP_ERR_INVALID_PARAMETER);
+        let mut unref = request(CMD_RESOURCE_UNREF, 32);
+        put_u32(&mut unref, 24, 99);
+        assert_eq!(
+            gpu.unref_resource(&mut memory, &unref),
+            RESP_ERR_INVALID_RESOURCE_ID
+        );
+        assert_eq!(gpu.create_resource(&second), RESP_ERR_OUT_OF_MEMORY);
+        put_u32(&mut unref, 24, 1);
+        assert_eq!(gpu.unref_resource(&mut memory, &unref), RESP_OK_NODATA);
+        assert_eq!(gpu.create_resource(&second), RESP_OK_NODATA);
+        let info = request(CMD_GET_DISPLAY_INFO, HEADER_BYTES);
+        assert_eq!(
+            get_u32(&gpu.command(CONTROL_QUEUE, &mut memory, &info).response, 0),
+            Some(RESP_OK_DISPLAY_INFO)
+        );
+    }
+
+    #[test]
+    fn gpu_budget_caps_live_resource_ids_even_for_tiny_surfaces() {
+        let mut gpu = GpuDevice::new();
+        gpu.budget = budget::Budget::new(budget::Limits {
+            resources: 1,
+            ..budget::Limits::default()
+        });
+        assert_eq!(gpu.create_resource(&budget_create(1, 1, 1)), RESP_OK_NODATA);
+        assert_eq!(
+            gpu.create_resource(&budget_create(2, 1, 1)),
+            RESP_ERR_OUT_OF_MEMORY
+        );
+        gpu.reset(&mut TestMemory::new()).unwrap();
+        assert!(gpu.budget.is_empty());
+        assert_eq!(gpu.create_resource(&budget_create(2, 1, 1)), RESP_OK_NODATA);
+    }
+
+    #[test]
+    fn gpu_budget_backing_detach_and_reset_restore_aggregate_capacity() {
+        let mut gpu = GpuDevice::new();
+        gpu.budget = budget::Budget::new(budget::Limits {
+            backing_entries: 1,
+            ..budget::Limits::default()
+        });
+        let mut memory = TestMemory::new();
+        assert_eq!(gpu.create_resource(&budget_create(1, 1, 1)), RESP_OK_NODATA);
+        assert_eq!(gpu.create_resource(&budget_create(2, 1, 1)), RESP_OK_NODATA);
+        let mut attach = request(CMD_RESOURCE_ATTACH_BACKING, 48);
+        put_u32(&mut attach, 24, 1);
+        put_u32(&mut attach, 28, 1);
+        attach[32..40].copy_from_slice(&MEMORY_BASE.to_le_bytes());
+        put_u32(&mut attach, 40, 4);
+        assert_eq!(gpu.attach_backing(&memory, &attach), RESP_OK_NODATA);
+        put_u32(&mut attach, 24, 2);
+        assert_eq!(gpu.attach_backing(&memory, &attach), RESP_ERR_OUT_OF_MEMORY);
+        let mut detach = request(CMD_RESOURCE_DETACH_BACKING, 32);
+        put_u32(&mut detach, 24, 1);
+        assert_eq!(gpu.detach_backing(&detach), RESP_OK_NODATA);
+        assert_eq!(gpu.attach_backing(&memory, &attach), RESP_OK_NODATA);
+        gpu.reset(&mut memory).unwrap();
+        assert!(gpu.budget.is_empty());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "venus"))]
+    #[test]
+    fn gpu_budget_blob_teardown_failures_retain_owner_and_retry_remaining_mapping() {
+        let budget = budget::Budget::new(budget::Limits {
+            bytes: 16,
+            ..budget::Limits::default()
+        });
+        let mut resource = BlobResource {
+            producer: 1,
+            size: 16,
+            flags: BLOB_FLAG_MAPPABLE,
+            blob_memory: BLOB_MEMORY_HOST_3D,
+            backing: Vec::new(),
+            mapping: Some(BlobMapping {
+                guest_address: MEMORY_BASE,
+                length: 4096,
+            }),
+            renderer_mapped: true,
+            allocation: budget.resource(16).unwrap(),
+            _backing_budget: budget.backing(0).unwrap(),
+        };
+        let mut memory = TestMemory::new();
+        assert!(
+            resource
+                .unmap(&mut memory, || panic!("guest unmap failed first"))
+                .is_err()
+        );
+        assert!(resource.mapping.is_some());
+        assert!(budget.resource(1).is_none());
+
+        memory.1.insert(MEMORY_BASE, (4096, 3));
+        assert!(
+            resource
+                .unmap(&mut memory, || bail!("injected renderer unmap failure"))
+                .is_err()
+        );
+        assert!(resource.mapping.is_none());
+        assert!(resource.renderer_mapped);
+        assert!(budget.resource(1).is_none());
+
+        resource.unmap(&mut memory, || Ok(())).unwrap();
+        assert!(!resource.renderer_mapped);
+        assert!(budget.resource(1).is_none());
+        drop(resource);
+        assert!(budget.is_empty());
+        assert!(budget.resource(16).is_some());
     }
 
     #[test]
