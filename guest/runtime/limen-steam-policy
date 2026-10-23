@@ -5,10 +5,12 @@ Config changes preserve all bytes outside CompatToolMapping. Malformed VDF,
 symlinked configuration, or a running client prevents an offline edit.
 """
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import stat
 import subprocess
 import sys
@@ -246,6 +248,8 @@ def sanitize(environment):
              'DXVK_SHADER_CACHE', 'DXVK_SHADER_CACHE_PATH', 'DXVK_STATE_CACHE_PATH',
              'VKD3D_SHADER_CACHE_PATH'}
     exact.update(('LIMEN_STEAM_TOOL_ROOT', 'LIMEN_STEAM_DRIVER_PROBE'))
+    if environment.get('LIMEN_CRASH_DIAGNOSTICS') != '1' and not environment.get('LIMEN_MSC_CAPTURE_SESSION'):
+        exact.add('LIMEN_KK_MSC_DUMP_DIR')
     prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'VN_LIMEN_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_', 'LIMEN_D3D')
     tuning = ('DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_')
     # A launcher must not spoof a previous route's notices in the Proton log.
@@ -269,9 +273,87 @@ def sanitize(environment):
     return environment
 
 
+def title_config(environment, replay_appid=None):
+    """Apply one title's explicit tuning; never discover config from game CWD."""
+    appid = replay_appid if replay_appid is not None else (
+        environment.get('STEAM_COMPAT_APP_ID') or environment.get('SteamAppId', ''))
+    if not re.fullmatch(r'[1-9][0-9]{0,9}', appid) or int(appid) > 0xffffffff:
+        return environment
+    if replay_appid is None and any(environment.get(key) not in (None, '', appid)
+                                   for key in ('STEAM_COMPAT_APP_ID', 'SteamAppId')):
+        raise ValueError('managed title config app IDs disagree')
+    home = environment.get('XDG_CONFIG_HOME') or str(Path(environment['HOME']) / '.config')
+    root = Path(home)
+    if not root.is_absolute():
+        raise ValueError('managed title config requires an absolute XDG_CONFIG_HOME or HOME')
+    path = root / 'limen' / 'titles' / appid / 'graphics.json'
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return environment
+    if not stat.S_ISREG(mode):
+        raise ValueError(f'managed title config is not a regular file: {path}')
+    with path.open('rb') as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError(f'managed title config exceeds 64 KiB: {path}')
+    config = json.loads(raw)
+    if (not isinstance(config, dict) or type(config.get('schema_version')) is not int
+            or config['schema_version'] != 1
+            or set(config) - {'schema_version', 'dxvk_config_file', 'vkd3d_config'}):
+        raise ValueError(f'unsupported managed title config: {path}')
+    diagnostics = runpy.run_path(str(Path(__file__).with_name('limen-game-diagnostics')))
+    for key, variable in (('dxvk_config_file', 'DXVK_CONFIG_FILE'), ('vkd3d_config', 'VKD3D_CONFIG')):
+        if key not in config:
+            continue
+        value = config[key]
+        if not isinstance(value, str) or any(char in value for char in ('\0', '\n', '\r')):
+            raise ValueError(f'invalid {key} in managed title config: {path}')
+        if key == 'dxvk_config_file' and not value:
+            raise ValueError(f'empty dxvk_config_file in managed title config: {path}')
+        if variable in environment:
+            # Includes an explicit empty value: launch options remain authoritative.
+            diagnostics['route_notice'](
+                f'LIMEN_GRAPHICS_TITLE_CONFIG:appid={appid}:variable={variable}:source=user-environment',
+                env=environment)
+            continue
+        if key == 'dxvk_config_file':
+            candidate = Path(value)
+            if not candidate.is_absolute():
+                candidate = path.parent / candidate
+            try:
+                candidate = candidate.resolve(strict=True)
+                if not candidate.is_file():
+                    raise ValueError('not a regular file')
+                with candidate.open('rb'):
+                    pass
+            except (OSError, ValueError) as error:
+                raise ValueError(f'managed DXVK config is not a readable regular file: {candidate}') from error
+            value = str(candidate)
+        # VKD3D_CONFIG is an option string, never a path to a configuration file.
+        environment[variable] = value
+        diagnostics['route_notice'](
+            f'LIMEN_GRAPHICS_TITLE_CONFIG:appid={appid}:variable={variable}:source=managed',
+            env=environment)
+    return environment
+
+
 def main():
     if sys.argv[1] == 'configure':
         enforce(Path(sys.argv[2]))
+    elif sys.argv[1] == 'title-config':
+        replay_appid = None
+        if len(sys.argv) != 2:
+            if len(sys.argv) != 4 or sys.argv[2] != '--replay':
+                raise ValueError('title-config accepts only --replay APPID')
+            replay_appid = sys.argv[3]
+        original = dict(os.environ)
+        environment = title_config(original.copy(), replay_appid)
+        # The shared shell graphics entry point consumes only these fixed names.
+        # Values are quoted as data; the JSON file is never sourced as code.
+        for key in ('DXVK_CONFIG_FILE', 'VKD3D_CONFIG', 'LIMEN_GRAPHICS_ROUTE_NOTICES'):
+            if key in environment and environment[key] != original.get(key):
+                print('export ' + key + '=' + shlex.quote(environment[key]))
     elif sys.argv[1] in ('run', 'replay'):
         environment = sanitize(dict(os.environ))
         environment['PATH'] = '/usr/local/bin:/usr/bin:/bin'

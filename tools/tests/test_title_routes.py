@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -53,6 +54,34 @@ class TitleRoutes(unittest.TestCase):
                 self.assertEqual(title_policy[f'LIMEN_API_{api}_PROFILE'], '')
                 self.assertEqual(title_policy[f'LIMEN_API_{api}_STATE'], 'unsupported')
             self.assertIn('No supported route for this API', diagnostics.getvalue())
+
+    def test_title_dxmt_opt_in_preserves_the_coherent_d3d12_import_route(self):
+        profiles = dict.fromkeys(MODULE['KEYS'], '')
+        profiles.update(LIMEN_API_D3D11_PROFILE='dxvk-kosmickrisp',
+                        LIMEN_API_D3D10_PROFILE='dxvk-kosmickrisp',
+                        LIMEN_API_D3D12_PROFILE='vkd3d-proton-kosmickrisp')
+        title = dict(profiles=dict(profiles, LIMEN_API_D3D11_PROFILE='dxmt'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'routes.json'
+            path.write_text(json.dumps(snapshot_v3(profiles, {'230410': title})))
+            with contextlib.redirect_stderr(io.StringIO()):
+                chosen = MODULE['selection'](path, '230410')
+                other = MODULE['selection'](path, '7')
+            self.assertEqual(chosen['LIMEN_API_D3D11_PROFILE'], 'dxmt')
+            self.assertEqual(other['LIMEN_API_D3D11_PROFILE'], 'dxvk-kosmickrisp')
+            for apis in ('d3d11', 'd3d11\nd3d12'):
+                with self.subTest(apis=apis):
+                    result = subprocess.run(
+                        ['sh', '-c', '. "$1" || exit $?; /usr/bin/env', 'title-test',
+                         str(ROOT / 'guest/runtime/graphics-profile-env')],
+                        env=dict(PATH=os.environ['PATH'], LIMEN_GRAPHICS_PROFILE='composed',
+                                 LIMEN_PROCESS_APIS=apis, **chosen),
+                        capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('LIMEN_D3D11_ROUTE=C:\\windows\\limen\\dxmt', result.stdout)
+                    self.assertIn('LIMEN_D3D12_ROUTE=C:\\windows\\limen\\dxvk', result.stdout)
+                    self.assertNotIn(';d3d12,d3d12core=', result.stdout)
+                    self.assertEqual('LIMEN_GRAPHICS_ROUTE_CONSTRAINT:' in result.stderr, 'd3d12' in apis)
 
     def test_partial_or_contradictory_generations_fail_without_exports(self):
         import copy

@@ -1,5 +1,6 @@
 import os
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -46,6 +47,114 @@ class GraphicsProfileEnvironmentTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn('actual=none:reason=configured-vulkan-lane-missing-or-invalid', result.stderr)
             self.assertNotIn('LIMEN_GRAPHICS_ROUTES:', result.stderr)
+
+    def test_managed_configs_reach_descendants_of_every_profile_family(self):
+        profiles = ('dxvk-kosmickrisp', 'dxvk-moltenvk', 'composed', 'dxmt',
+                    'venus-kosmickrisp', 'vkd3d-proton-kosmickrisp',
+                    'wine-vkd3d-kosmickrisp', 'vulkan-software', 'wined3d-llvmpipe')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / '.config/limen/titles/230410'
+            config.mkdir(parents=True)
+            dxvk = config / "dxvk config's.conf"
+            dxvk.touch()
+            (config / 'graphics.json').write_text(json.dumps(dict(
+                schema_version=1, dxvk_config_file=dxvk.name, vkd3d_config='dxr')))
+            for profile in profiles:
+                for explicit in (False, True):
+                    with self.subTest(profile=profile, explicit=explicit):
+                        env = dict(PATH=os.environ['PATH'], HOME=str(root), SteamAppId='230410',
+                                   LIMEN_STEAM_TOOL_ROOT=str(ROOT / 'guest/runtime'),
+                                   LIMEN_GRAPHICS_PROFILE=profile, LIMEN_VULKAN_LANE='kosmickrisp')
+                        if explicit:
+                            env.update(DXVK_CONFIG_FILE='/chosen/user.conf', VKD3D_CONFIG='')
+                        result = subprocess.run(
+                            ['sh', '-c', '. "$1" || exit $?; /bin/sh -c /usr/bin/env',
+                             'config-test', str(PROFILE_ENV)], env=env, cwd=root,
+                            text=True, capture_output=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn('DXVK_CONFIG_FILE=' + ('/chosen/user.conf' if explicit else str(dxvk.resolve())), result.stdout)
+                        self.assertIn('VKD3D_CONFIG=' + ('' if explicit else 'dxr') + '\n', result.stdout)
+
+    def test_title_config_replay_identity_and_anonymous_appid_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for appid, value in (('230410', 'dxr'), ('480', 'do-not-inherit')):
+                config = root / '.config/limen/titles' / appid
+                config.mkdir(parents=True)
+                (config / 'graphics.json').write_text(json.dumps(dict(schema_version=1, vkd3d_config=value)))
+            env = dict(PATH=os.environ['PATH'], HOME=str(root),
+                       LIMEN_STEAM_TOOL_ROOT=str(ROOT / 'guest/runtime'),
+                       LIMEN_GRAPHICS_PROFILE='dxvk-kosmickrisp', LIMEN_VULKAN_LANE='kosmickrisp')
+            for setup, extra, expected in (
+                    ('shader_replay=1; steam_title_id=230410;', dict(SteamAppId='7', STEAM_COMPAT_APP_ID='230410'), 'dxr'),
+                    ("steam_title_id='';", dict(SteamAppId='480'), 'unset')):
+                result = subprocess.run(
+                    ['sh', '-c', setup + ' . "$1" || exit $?; printf "CONFIG=%s\\n" "${VKD3D_CONFIG-unset}"',
+                     'config-test', str(PROFILE_ENV)], env=dict(env, **extra), text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('CONFIG=' + expected, result.stdout)
+
+    def test_bad_managed_config_fails_before_graphics_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / '.config/limen/titles/230410'
+            config.mkdir(parents=True)
+            (config / 'graphics.json').write_text(json.dumps(dict(schema_version=1, dxvk_config_file='missing')))
+            result = subprocess.run(
+                ['sh', '-c', '. "$1"', 'config-test', str(PROFILE_ENV)],
+                env=dict(PATH=os.environ['PATH'], HOME=str(root), SteamAppId='230410',
+                         LIMEN_STEAM_TOOL_ROOT=str(ROOT / 'guest/runtime'),
+                         LIMEN_GRAPHICS_PROFILE='dxvk-kosmickrisp', LIMEN_VULKAN_LANE='kosmickrisp'),
+                text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('managed DXVK config is not a readable regular file:', result.stderr)
+            self.assertNotIn('LIMEN_GRAPHICS_PROFILE:dxvk', result.stdout)
+
+    def test_zink_desktop_rejects_saved_classic_gl_on_every_process_route(self):
+        for profile in ('composed', 'dxmt', 'dxvk-kosmickrisp', 'dxvk-moltenvk',
+                        'vkd3d-proton-kosmickrisp', 'wine-vkd3d-kosmickrisp',
+                        'venus-kosmickrisp', 'vulkan-software', 'wined3d-llvmpipe'):
+            for apis in ('', 'd3d11', 'd3d12'):
+                for gl in ('wined3d-gl', 'opengl-virgl', 'virgl-cgl'):
+                    with self.subTest(profile=profile, apis=apis, gl=gl):
+                        result = subprocess.run(
+                            ['sh', '-c', '. "$1"; status=$?; echo "status=$status"; exit "$status"',
+                             'profile-test', str(PROFILE_ENV)],
+                            env=dict(PATH=os.environ['PATH'], LIMEN_GRAPHICS_PROFILE=profile,
+                                     LIMEN_DESKTOP_PROFILE='opengl-zink-kosmickrisp',
+                                     LIMEN_VULKAN_LANE='kosmickrisp', LIMEN_PROCESS_APIS=apis,
+                                     LIMEN_API_OPENGL_PROFILE=gl),
+                            text=True, capture_output=True)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertIn('classic-virgl-export-unavailable-on-zink-desktop', result.stderr)
+                        self.assertNotIn('LIMEN_GRAPHICS_ROUTES:', result.stderr)
+
+    def test_zink_desktop_can_start_to_repair_an_incompatible_saved_game_route(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / 'profile'
+            profile.write_text(PROFILE_ENV.read_text().replace(
+                'limen_select_zink() {', 'limen_select_zink() {\n    return 0'))
+            result = subprocess.run(
+                ['sh', '-c', '. "$1"', 'profile-test', str(profile)],
+                env=dict(PATH=os.environ['PATH'], LIMEN_GRAPHICS_PROFILE='opengl-zink-kosmickrisp',
+                         LIMEN_DESKTOP_PROFILE='opengl-zink-kosmickrisp',
+                         LIMEN_VULKAN_LANE='kosmickrisp', LIMEN_API_OPENGL_PROFILE='wined3d-gl'),
+                text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_normal_profile_drops_dump_directory_but_explicit_diagnostics_survive(self):
+        for extra, expected in (({}, 'unset'), ({'LIMEN_CRASH_DIAGNOSTICS': '1'}, '/dumps'),
+                                ({'LIMEN_MSC_CAPTURE_SESSION': 'private'}, '/dumps')):
+            with self.subTest(extra=extra):
+                result = subprocess.run(
+                    ['sh', '-c', '. "$1" || exit $?; printf "%s" "${LIMEN_KK_MSC_DUMP_DIR-unset}"',
+                     'profile-test', str(PROFILE_ENV)],
+                    env=dict(PATH=os.environ['PATH'], LIMEN_GRAPHICS_PROFILE='dxvk-kosmickrisp',
+                             LIMEN_VULKAN_LANE='kosmickrisp', LIMEN_KK_MSC_DUMP_DIR='/dumps', **extra),
+                    text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines()[-1], expected)
 
     def test_bad_dxmt_marker_stops_install_even_in_an_or_list(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -33,6 +33,8 @@ class Metal4CacheTests(unittest.TestCase):
                             'Metal', '-framework', 'Foundation', '-pthread', '-o', str(binary)], check=True)
             result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=15)
             self.assertIn('METAL4_IDLE_PASS:request-never-saves=1:active-create-exclusion=1:debounce=1:final-joins=1:final-cancels-idle=1', result.stdout)
+            self.assertIn('METAL4_RETRY_THROTTLE_PASS:attempts-before-retry=1:', result.stdout)
+            self.assertIn(':dirty-retained=1:final-cancels-backoff=1', result.stdout)
 
     def test_binary_singleflight_retains_thousands_and_retries_failure(self):
         with tempfile.TemporaryDirectory() as temporary:

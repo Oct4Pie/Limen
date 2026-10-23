@@ -42,6 +42,58 @@
 - (void)dealloc { [control release]; [super dealloc]; }
 @end
 
+/* Observe the real worker's next deadline without sleeping through a minute.
+ * flushStorage can retain dirty work after a failed publication or lock retry.
+ */
+@interface CheckpointCondition : NSCondition {
+@public
+   unsigned checkpointWaits;
+   double requestedDelay;
+}
+@end
+@implementation CheckpointCondition
+- (BOOL)waitUntilDate:(NSDate *)date
+{
+   if ([[NSThread currentThread].name isEqualToString:@"Limen Metal cache checkpoint"]) {
+      checkpointWaits++;
+      requestedDelay = date.timeIntervalSinceNow;
+      [super broadcast];
+   }
+   return [super waitUntilDate:date];
+}
+@end
+
+@interface FailedCheckpointCache : LimenMetal4Cache {
+@public
+   unsigned attempts;
+}
+@end
+@implementation FailedCheckpointCache
+- (id)init
+{
+   if (!(self = [super init])) return nil;
+   gate = [[CheckpointCondition alloc] init];
+   serializer = (id)[[NSObject alloc] init];
+   misses = 511;
+   idleSeconds = 0;
+   return self;
+}
+- (void)flushStorage
+{
+   [gate lock];
+   assert(!active && flushing);
+   attempts++;
+   if (backgroundSave) {
+      /* A failed publication retains dirty data and requests an early retry. */
+      misses = 1;
+      lastCheckpoint = limen_metal4_clock()-59;
+   } else {
+      misses = 0;
+   }
+   [gate unlock];
+}
+@end
+
 struct final_work { BlockingCache *cache; BOOL done; };
 static void *finish_cache(void *opaque)
 {
@@ -114,6 +166,22 @@ int main(void)
       assert(debounce->saveStarted-latest >= 0.045);
       [debounce->control unlock];
       [debounce flush];
+      FailedCheckpointCache *failed = [[[FailedCheckpointCache alloc] init] autorelease];
+      [failed begin]; [failed end:YES];
+      CheckpointCondition *retryGate = (CheckpointCondition *)failed->gate;
+      [retryGate lock];
+      deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+      while (!retryGate->checkpointWaits) assert([retryGate waitUntilDate:deadline]);
+      assert(failed->attempts == 1 && failed->misses == 1);
+      double retryDelay = retryGate->requestedDelay;
+      [retryGate unlock];
+      assert(retryDelay >= 59);
+      started = limen_metal4_clock();
+      [failed flush];
+      assert(limen_metal4_clock()-started < 0.25);
+      assert(failed->attempts == 2 && !failed->misses && !failed->checkpointWorkerRunning);
+      printf("METAL4_RETRY_THROTTLE_PASS:attempts-before-retry=1:retry-delay=%.3f:dirty-retained=1:final-cancels-backoff=1\n", retryDelay);
+
       puts("METAL4_IDLE_PASS:request-never-saves=1:active-create-exclusion=1:debounce=1:final-joins=1:final-cancels-idle=1");
    }
 }

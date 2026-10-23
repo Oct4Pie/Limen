@@ -172,8 +172,10 @@ patch69="$project_dir/patches/kosmickrisp/0069-experimental-sparse-strict.patch"
 patch69_sha256=8521735aa8d16919d62eec1e7c4c5eae4b85c9aa39e1e75032577b81fd97dcd8
 patch70="$project_dir/patches/kosmickrisp/0070-metal-wsi-drain-threaded-submission.patch"
 patch70_sha256=2c711ca58bb0f2d7df33bf5cda7ce6459c0a34a927f66b265fe7967424588ff9
+render_restart_patch="$project_dir/patches/kosmickrisp/0136-defer-render-restart-after-barrier.patch"
+render_restart_patch_sha256=bdb918cb96b1622daa7f2aa0493020ec16e2cef4e5d4eb51c4ed5d6f8a678f89
 metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
-metal_cache_header_sha256=765a6e1856644b71d97744c84b81a9e6de1779a777f7c5797c50502b6d25ef77
+metal_cache_header_sha256=a7b51377849387aef0a4234bece65d266abc8a5fcc2d0364c71d4173435c9bbe
 patch72="$project_dir/patches/kosmickrisp/0072-opt-in-metal-source-request-logs.patch"
 patch72_sha256=7b92ecb725e9226e9eb52acc3ae0b570b12830b85dfd856d20611cdeb16e3d9e
 patch73="$project_dir/patches/kosmickrisp/0073-opt-in-gpl-driver-request-logs.patch"
@@ -753,6 +755,9 @@ if test -n "$msc_sdk"; then
         src/util/disk_cache.c src/util/disk_cache.h \
         src/util/disk_cache_os.c src/util/disk_cache_os.h | LC_ALL=C sort -u)
 fi
+test "$(shasum -a 256 "$render_restart_patch" | awk '{print $1}')" = "$render_restart_patch_sha256"
+git -C "$build_source_dir" apply --check "$render_restart_patch"
+git -C "$build_source_dir" apply "$render_restart_patch"
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(
     {
@@ -938,6 +943,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
     fi
     printf 'sparse_strict_guard_sha256=%s\n' "$patch69_sha256"
     printf 'metal_wsi_submit_handoff_patch_sha256=%s\n' "$patch70_sha256"
+    printf 'render_restart_patch_sha256=%s\n' "$render_restart_patch_sha256"
     printf 'metal_cache_request_logging_patch_sha256=%s\n' "$patch72_sha256"
     printf 'gpl_driver_request_logging_patch_sha256=%s\n' "$patch73_sha256"
     printf 'timeline_allocation_failure_patch_sha256=%s\n' "$patch74_sha256"

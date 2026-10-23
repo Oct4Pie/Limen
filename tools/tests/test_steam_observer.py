@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,6 +32,51 @@ class SteamObserverTests(unittest.TestCase):
             (rootfs / 'lib64').mkdir()
             (rootfs / 'lib64/ld-linux-x86-64.so.2').touch()
             self.assertFalse(observer.needs_rootfs('/FEX-Emu/fex-compat-tool', rootfs))
+
+    def test_native_exit_status_is_preserved_without_relaunch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for status in (0, 17, 42, 143):
+                with self.subTest(status=status):
+                    client = ("import os,signal; os.kill(os.getpid(), signal.SIGTERM)" if status == 143
+                              else "print('one client'); raise SystemExit(" + str(status) + ")")
+                    code = ("import runpy; from pathlib import Path; m=runpy.run_path(" + repr(str(SCRIPT)) + "); "
+                            "raise SystemExit(m['observe']([" + repr(sys.executable) + ", '-c', "
+                            + repr(client)
+                            + "], proc=Path(" + repr(directory) + ")))")
+                    result = subprocess.run([sys.executable, '-c', code],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(result.stdout.count('one client'), 0 if status == 143 else 1)
+                    self.assertEqual(result.stderr.count('LIMEN_STEAM_OBSERVER_STARTED:'), 1)
+                    self.assertIn(':status=' + str(status) + ':', result.stderr)
+
+    def test_output_eof_does_not_end_the_client_early(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proof = Path(directory) / 'client-finished'
+            client = ("import os,time; from pathlib import Path; os.close(1); os.close(2); "
+                      "time.sleep(0.2); Path(" + repr(str(proof)) + ").write_text('finished'); raise SystemExit(17)")
+            code = ("import runpy; from pathlib import Path; m=runpy.run_path(" + repr(str(SCRIPT)) + "); "
+                    "raise SystemExit(m['observe']([" + repr(sys.executable) + ", '-c', "
+                    + repr(client) + "], proc=Path(" + repr(directory) + ")))")
+            result = subprocess.run([sys.executable, '-c', code],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 17, result.stderr)
+            self.assertEqual(proof.read_text(), 'finished')
+
+    def test_surviving_helper_cannot_hold_native_client_exit_open(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # This private child inherits the client's output pipe, as CEF
+            # helpers do. The observer must return before it closes that pipe.
+            client = "import os,time; pid=os.fork(); time.sleep(4) if pid == 0 else None; os._exit(0)"
+            code = ("import runpy; from pathlib import Path; m=runpy.run_path(" + repr(str(SCRIPT)) + "); "
+                    "raise SystemExit(m['observe']([" + repr(sys.executable) + ", '-c', "
+                    + repr(client) + "], proc=Path(" + repr(directory) + ")))")
+            started = time.monotonic()
+            result = subprocess.run([sys.executable, '-c', code],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertLess(time.monotonic() - started, 3)
+            self.assertIn(':status=0:', result.stderr)
 
     def test_fast_exit_is_detected_from_output_and_status_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:

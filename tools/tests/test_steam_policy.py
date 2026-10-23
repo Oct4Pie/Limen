@@ -1,6 +1,7 @@
 from importlib.machinery import SourceFileLoader
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -143,6 +144,76 @@ class SteamPolicyTests(unittest.TestCase):
         self.assertNotIn('USER_TUNING:variable=PROTON_LOG', notices)
         self.assertEqual(result, dict(PROTON_LOG='1', DXVK_HUD='fps', PROTON_NO_FSYNC='1',
                                       STEAM_COMPAT_CONFIG='nofsync', **tuning))
+
+    def test_managed_title_configs_are_explicit_and_independent_of_game_cwd(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'config with spaces/limen/titles/230410'
+            config.mkdir(parents=True)
+            dxvk = config / 'warframe.conf'
+            dxvk.write_text('dxgi.syncInterval = 1\n')
+            (config / 'graphics.json').write_text(json.dumps(dict(
+                schema_version=1, dxvk_config_file=dxvk.name, vkd3d_config='dxr,force_static_cbv')))
+            tools = root / 'Steam/steamapps/common/Warframe/Tools'
+            tools.mkdir(parents=True)
+            (tools / 'dxvk.conf').write_text('wrong working-directory file\n')
+            env = dict(HOME=str(root), XDG_CONFIG_HOME=str(root / 'config with spaces'),
+                       STEAM_COMPAT_APP_ID='230410', SteamAppId='230410')
+            previous = Path.cwd()
+            try:
+                os.chdir(tools)
+                with patch('sys.stderr', new_callable=io.StringIO):
+                    result = policy.title_config(env.copy())
+                    unrelated = policy.title_config(dict(env, STEAM_COMPAT_APP_ID='7', SteamAppId='7'))
+                    replay = policy.title_config(dict(env, STEAM_COMPAT_APP_ID='7', SteamAppId='7'), '230410')
+            finally:
+                os.chdir(previous)
+            self.assertEqual(result['DXVK_CONFIG_FILE'], str(dxvk.resolve()))
+            self.assertEqual(result['VKD3D_CONFIG'], 'dxr,force_static_cbv')
+            self.assertEqual(replay['DXVK_CONFIG_FILE'], str(dxvk.resolve()))
+            self.assertNotIn('DXVK_CONFIG_FILE', unrelated)
+            self.assertNotIn('VKD3D_CONFIG', unrelated)
+            for explicit in ('', '/deliberate/override.conf'):
+                with patch('sys.stderr', new_callable=io.StringIO):
+                    result = policy.title_config(dict(env, DXVK_CONFIG_FILE=explicit, VKD3D_CONFIG=''))
+                self.assertEqual(result['DXVK_CONFIG_FILE'], explicit)
+                self.assertEqual(result['VKD3D_CONFIG'], '')
+
+    def test_managed_title_configs_fail_clearly_and_never_treat_options_as_a_filename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / '.config/limen/titles/230410'
+            config.mkdir(parents=True)
+            path = config / 'graphics.json'
+            env = dict(HOME=str(root), STEAM_COMPAT_APP_ID='230410')
+            for invalid in (
+                    dict(schema_version=1, dxvk_config_file='missing.conf'),
+                    dict(schema_version=1, dxvk_config_file='.'),
+                    dict(schema_version=1, dxvk_config_file=''),
+                    dict(schema_version=1, vkd3d_config=['dxr']),
+                    dict(schema_version=True), dict(schema_version=2),
+                    dict(schema_version=1, unsupported='x')):
+                with self.subTest(config=invalid):
+                    path.write_text(json.dumps(invalid))
+                    with self.assertRaises(ValueError):
+                        policy.title_config(env.copy())
+            path.write_text(json.dumps(dict(schema_version=1, vkd3d_config='no_upload_hvv,dxr')))
+            with patch('sys.stderr', new_callable=io.StringIO):
+                result = policy.title_config(env.copy())
+            self.assertEqual(result['VKD3D_CONFIG'], 'no_upload_hvv,dxr')
+            with self.assertRaisesRegex(ValueError, 'app IDs disagree'):
+                policy.title_config(dict(env, SteamAppId='7'))
+            with self.assertRaisesRegex(ValueError, 'absolute'):
+                policy.title_config(dict(env, XDG_CONFIG_HOME='relative'))
+
+    def test_normal_launch_drops_msc_dumps_but_diagnostics_preserve_them(self):
+        for extra, preserved in (({}, False), ({'LIMEN_CRASH_DIAGNOSTICS': '0'}, False),
+                                 ({'LIMEN_CRASH_DIAGNOSTICS': '1'}, True),
+                                 ({'LIMEN_MSC_CAPTURE_SESSION': 'deliberate-capture'}, True)):
+            with self.subTest(extra=extra), patch('sys.stderr', new_callable=io.StringIO):
+                result = policy.sanitize(dict(LIMEN_KK_MSC_DUMP_DIR='/private/dumps', **extra))
+            self.assertEqual('LIMEN_KK_MSC_DUMP_DIR' in result, preserved)
+            self.assertNotIn('/private/dumps', result.get('LIMEN_GRAPHICS_ROUTE_NOTICES', ''))
 
     def test_native_runtime_tools_are_not_reconfigured_as_windows_games(self):
         with tempfile.TemporaryDirectory() as directory:

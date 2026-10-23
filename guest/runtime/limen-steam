@@ -13,6 +13,9 @@ if test "${1:-}" = --quit; then
     operation=quit
     log_name=steam-quit.log
 fi
+user_home=${HOME:?HOME must name the desktop user home}
+log_dir="${XDG_CACHE_HOME:-$user_home/.cache}/limen/log"
+log_path="$log_dir/$log_name"
 # Desktop activation must not fail invisibly. Do not copy account/session
 # files or log input; this dialog reports only the launcher exit status.
 temporary=
@@ -25,7 +28,7 @@ finish_launch() {
     if test "$launch_status" -ne 0 && test "$launch_status" -ne 130 \
         && test "$launch_status" -ne 143 && test -n "${DISPLAY:-}"; then
         /usr/local/bin/limen-quick-settings --error "Steam could not $operation" \
-            "Steam could not $operation (status $launch_status). Your environment has not been reset. Details are in ~/build/limen/log/$log_name." || true
+            "Steam could not $operation (status $launch_status). Your environment has not been reset. Details are in $log_path." || true
     fi
     exit "$launch_status"
 }
@@ -33,7 +36,6 @@ trap finish_launch EXIT
 trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 
-user_home=${HOME:?HOME must name the desktop user home}
 data_home=${XDG_DATA_HOME:-$user_home/.local/share}
 steam_root="$data_home/Steam"
 native_steam="$steam_root/steamrtarm64/steam"
@@ -50,11 +52,10 @@ fex_target="$steam_root/compatibilitytools.d/limen-fex-2609"
 # failure dialog below promises this exact log, so redirection must happen
 # before any operation that can fail.
 if test -n "${DISPLAY:-}"; then
-    log_dir="${XDG_CACHE_HOME:-$user_home/.cache}/limen/log"
     mkdir -p "$log_dir"
     if test "$logged" != 1; then
         exec env LIMEN_STEAM_LOG_ACTIVE=1 python3 -I /usr/local/bin/limen-run-logged \
-            "$log_dir/$log_name" /bin/sh "$0" "$@"
+            "$log_path" /bin/sh "$0" "$@"
     fi
 fi
 

@@ -58,7 +58,7 @@ class DesktopGameProfileTests(unittest.TestCase):
         # does; the Mac has no guest /usr/local/bin helpers.
         helpers = root / 'helpers'
         helpers.mkdir(exist_ok=True)
-        for name in ('limen-pe-apis', 'limen-game-diagnostics'):
+        for name in ('limen-pe-apis', 'limen-game-diagnostics', 'limen-steam-policy'):
             (helpers / name).write_text((ROOT / 'guest/runtime' / name).read_text()
                 .replace('/mnt/mac/Shared/LimenLogs', str(root / 'logs')))
         valve = root / 'proton/proton'
@@ -66,6 +66,51 @@ class DesktopGameProfileTests(unittest.TestCase):
                          textwrap.indent(valve.read_text(), '    '))
         return ((ROOT / 'guest/runtime/proton-run').read_text()
                 .replace('${LIMEN_STEAM_TOOL_ROOT:-/usr/local/bin}', str(helpers)))
+
+    def test_standalone_title_launch_reads_managed_configs_before_child_start(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            proton = root / 'proton'
+            proton.mkdir()
+            (proton / 'proton').write_text(
+                'import os,sys,json\n'
+                'if sys.argv[1] == "runinprefix": print("CONFIG:" + json.dumps('
+                '{key:os.environ.get(key) for key in ("DXVK_CONFIG_FILE","VKD3D_CONFIG")}))\n')
+            watch = root / 'watch'
+            watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
+            helper = root / 'proton-run'
+            source = self.launcher_source(root)
+            profile = root / 'profile'
+            profile.write_text(
+                (ROOT / 'guest/runtime/graphics-profile-env').read_text()
+                .replace('${LIMEN_STEAM_TOOL_ROOT:-/usr/local/bin}', str(root / 'helpers'))
+                + '\nlimen_install_dxmt_prefix() { :; }\nlimen_install_d3d_routes() { :; }\n')
+            helper.write_text(source.replace('/opt/limen/proton', str(proton))
+                             .replace('/usr/local/bin/proton-loader-watch', str(watch))
+                             .replace('/usr/local/lib/limen/graphics-profile-env', str(profile)))
+            program = root / 'Warframe/Tools/Launcher.exe'
+            program.parent.mkdir(parents=True)
+            program.touch()
+            config = root / '.config/limen/titles/230410'
+            config.mkdir(parents=True)
+            dxvk = config / 'dxvk.conf'
+            dxvk.touch()
+            (config / 'graphics.json').write_text(json.dumps(dict(
+                schema_version=1, dxvk_config_file=dxvk.name, vkd3d_config='dxr')))
+            for route in ('dxvk-kosmickrisp', 'dxmt'):
+                with self.subTest(route=route):
+                    result = subprocess.run(
+                        ['sh', str(helper), str(program)], cwd=program.parent,
+                        env=dict(PATH=self.fixture_path(root), HOME=temporary, SteamAppId='230410',
+                                 LIMEN_VULKAN_LANE='kosmickrisp', LIMEN_GAME_API='d3d11',
+                                 LIMEN_API_D3D11_PROFILE=route,
+                                 STEAM_COMPAT_DATA_PATH=str(root / 'prefix'),
+                                 STEAM_COMPAT_CLIENT_INSTALL_PATH=str(root / 'steam')),
+                        capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    child = json.loads(next(line.removeprefix('CONFIG:') for line in result.stdout.splitlines()
+                                            if line.startswith('CONFIG:')))
+                    self.assertEqual(child, dict(DXVK_CONFIG_FILE=str(dxvk.resolve()), VKD3D_CONFIG='dxr'))
 
     def test_recovery_logging_silences_fex_and_preserves_explicit_diagnostics(self):
         with tempfile.TemporaryDirectory() as temporary:

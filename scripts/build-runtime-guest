@@ -30,7 +30,7 @@ if test -n "$neptune_frozen"; then
     (cd "$neptune_frozen" && shasum -a 256 -c artifacts.sha256 >/dev/null)
     for directory in "$neptune_arm64ec" "$neptune_pe32"; do
         grep -Fqx 'virtio_win_mesa_revision=9af316b3d8690c6f8a3026e4e88bd8035362d0b1' "$directory/build.lock"
-        for number in 0005 0006 0007; do
+        for number in 0005 0006 0007 0008 0009 0010 0011; do
             patch_path=$(find "$project_dir/patches/neptune" -name "$number-*.patch")
             patch_hash=$(shasum -a 256 "$patch_path" | awk '{print $1}')
             grep -Fqx "patch_${number}_sha256=$patch_hash" "$directory/build.lock"
@@ -707,7 +707,11 @@ write_runtime_manifest() {
         "$project_dir/patches/neptune/0004-pe32-wow64-unixlib.patch" \
         "$project_dir/patches/neptune/0005-pe32-lowva-mappings.patch" \
         "$project_dir/patches/neptune/0006-null-render-target-outputs.patch" \
-        "$project_dir/patches/neptune/0007-timeline-explicit-sync-present.patch"
+        "$project_dir/patches/neptune/0007-timeline-explicit-sync-present.patch" \
+        "$project_dir/patches/neptune/0008-explicit-sync-release-points.patch" \
+        "$project_dir/patches/neptune/0009-nullable-binding-command-sizing.patch" \
+        "$project_dir/patches/neptune/0010-upstream-query-end-versions.patch" \
+        "$project_dir/patches/neptune/0011-recycle-feedback-slots.patch"
     write_component venus "$venus_revision" \
         'https://gitlab.freedesktop.org/mesa/mesa' "$venus_revision" \
         /usr/lib/aarch64-linux-gnu/libvulkan_virtio.so \

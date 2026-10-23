@@ -372,13 +372,27 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
             double remaining = MAX(idleSeconds-(now-lastRequest), 60-(now-lastCheckpoint));
             if (!active && remaining <= 0) break;
             if (active) [gate wait];
-            else [gate waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:remaining]];
+            else {
+               NSDate *deadline = [[NSDate alloc] initWithTimeIntervalSinceNow:remaining];
+               [gate waitUntilDate:deadline];
+               [deadline release];
+            }
          }
          BOOL save = checkpoint && !finalizing;
          if (save) flushing = backgroundSave = YES;
          [gate unlock];
-         if (save) [self flushStorage];
+         if (save) {
+            @autoreleasepool {
+               [self flushStorage];
+            }
+         }
          [gate lock];
+         /* Bound retries even when storage retains dirty work, returns early,
+          * or asks for a shorter retry after lock/publication failure. Count
+          * from completion so a slow failed save cannot monopolize the worker.
+          * Final release cancels this wait and still drains immediately.
+          */
+         if (save) lastCheckpoint = limen_metal4_clock();
          flushing = backgroundSave = NO;
          if (!save || finalizing || !(misses || retryStages || pendingUses.count)) break;
          [gate broadcast];
@@ -424,8 +438,8 @@ static inline void limen_metal4_tag_library(id<MTLLibrary> library, NSString *so
    if (flock(lock, LOCK_EX | (backgroundSave ? LOCK_NB : 0))) {
       int failure = errno;
       if (backgroundSave && (failure == EWOULDBLOCK || failure == EAGAIN)) {
-         /* Keep the serializer's binaries and retry after a second rather
-          * than hold the entire compiler behind another worker's disk I/O.
+         /* Keep the serializer's binaries. The idle worker retries after its
+          * cooldown without blocking compiler requests on another worker's I/O.
           */
          lastCheckpoint = started - 59;
          fprintf(stderr, "LIMEN_METAL_CACHE:checkpoint-deferred:reason=another-worker:misses=%llu\n",

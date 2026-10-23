@@ -31,7 +31,7 @@ class SteamSessionShutdownTests(unittest.TestCase):
         (self.client / 'stat').write_text('42 (steam) S 1 2 3')
         (self.client / 'environ').write_bytes(
             b'DISPLAY=:7\0WAYLAND_DISPLAY=wayland-9\0DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/7/bus\0'
-            b'LD_PRELOAD=untrusted.so\0PATH=/bad/path\0SECRET=do-not-copy\0')
+            b'XDG_CACHE_HOME=/private/cache\0LD_PRELOAD=untrusted.so\0PATH=/bad/path\0SECRET=do-not-copy\0')
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.object(OBSERVER.pwd, 'getpwnam', return_value=self.account))
@@ -47,6 +47,7 @@ class SteamSessionShutdownTests(unittest.TestCase):
             self.assertEqual(env['WAYLAND_DISPLAY'], 'wayland-9')
             self.assertEqual(env['DBUS_SESSION_BUS_ADDRESS'], 'unix:path=/run/user/7/bus')
             self.assertEqual(env['PATH'], '/usr/local/bin:/usr/bin:/bin')
+            self.assertEqual(env['XDG_CACHE_HOME'], '/private/cache')
             self.assertNotIn('LD_PRELOAD', env)
             self.assertNotIn('SECRET', env)
             self.assertGreater(kwargs['timeout'], 0)

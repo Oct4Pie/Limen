@@ -6,6 +6,7 @@ process, guest, account, network or system installation is used.
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -16,6 +17,41 @@ RUNTIME = Path(__file__).resolve().parents[2] / "guest/runtime"
 
 
 class SteamQuitTests(unittest.TestCase):
+    def test_start_failure_dialog_names_the_actual_custom_cache_log(self):
+        with tempfile.TemporaryDirectory(prefix='limen-steam-error-') as directory:
+            root = Path(directory)
+            helpers = root / 'bin'
+            helpers.mkdir()
+            home = root / 'home'
+            client = home / '.local/share/Steam/steamrtarm64/steam'
+            client.parent.mkdir(parents=True)
+            client.write_text('#!/bin/sh\nexit 98\n')
+            client.chmod(0o755)
+            notice = root / 'notice'
+            for name, body in (
+                    ('flock', 'exit 0'),
+                    ('file', 'echo fixture-invalid-client'),
+                    ('limen-quick-settings', 'printf "%s\\n" "$@" > "$FIXTURE_NOTICE"')):
+                helper = helpers / name
+                helper.write_text('#!/bin/sh\n' + body + '\n')
+                helper.chmod(0o755)
+            shutil.copyfile(RUNTIME / 'limen-run-logged', helpers / 'limen-run-logged')
+            launcher = root / 'limen-steam'
+            source = (RUNTIME / 'limen-steam').read_text()
+            source = source.replace('export PATH=/usr/local/bin:/usr/bin:/bin',
+                                    'export PATH=' + shlex.quote(str(helpers)) + ':/usr/bin:/bin')
+            launcher.write_text(source.replace('/usr/local/bin/', str(helpers) + '/'))
+            cache = root / 'nondefault cache'
+            result = subprocess.run(['/bin/sh', str(launcher)], cwd=root,
+                                    env=dict(PATH=os.environ['PATH'], HOME=str(home), DISPLAY=':fixture',
+                                             XDG_CACHE_HOME=str(cache), FIXTURE_NOTICE=str(notice)),
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            log = cache / 'limen/log/steam-launch.log'
+            self.assertIn('LIMEN_STEAM_NATIVE_CLIENT_REJECTED:', log.read_text())
+            self.assertIn(str(log), notice.read_text())
+            self.assertNotIn('~/.cache', notice.read_text())
+
     def test_menu_quit_only_requests_shutdown_of_running_client(self):
         for name in ("labwc-menu.xml", "openbox-menu.xml"):
             menu = ET.parse(RUNTIME / name)
@@ -112,13 +148,15 @@ class SteamQuitTests(unittest.TestCase):
 
             with self.subTest("failed request is visible and never retried"):
                 env.update(FIXTURE_CLIENT_STATUS="17", DISPLAY=":fixture",
+                           XDG_CACHE_HOME=str(fixture / 'custom cache'),
                            LIMEN_STEAM_LOG_ACTIVE="1")
                 result = quit_client()
                 self.assertEqual(result.returncode, 17, result.stderr)
                 self.assertNotIn("LIMEN_STEAM_QUIT_REQUESTED", result.stderr)
                 self.assertEqual(notice.read_text().splitlines()[:2],
                                  ["--error", "Steam could not quit"])
-                self.assertIn("steam-quit.log", notice.read_text())
+                self.assertIn(str(fixture / 'custom cache/limen/log/steam-quit.log'), notice.read_text())
+                self.assertNotIn('~/.cache', notice.read_text())
                 self.assertFalse(forbidden.exists())
 
             with self.subTest("quit does not forward a game request"):

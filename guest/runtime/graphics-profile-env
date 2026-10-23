@@ -30,6 +30,43 @@ limen_route_notice() {
     fi
 }
 
+# Apply the same managed title settings for Steam, replay and standalone
+# launches. proton-run captures the real title ID before its anonymous 480
+# fallback; an anonymous launch must not acquire another title's tuning.
+limen_config_appid=${steam_title_id-${STEAM_COMPAT_APP_ID:-${SteamAppId:-}}}
+case "$limen_config_appid" in
+    ''|0|*[!0-9]*) ;;
+    *)
+        limen_config_helper="${LIMEN_STEAM_TOOL_ROOT:-/usr/local/bin}/limen-steam-policy"
+        if ! test -f "$limen_config_helper"; then
+            limen_route_notice 'LIMEN_GRAPHICS_PROFILE_REJECTED:requested=title-config:actual=none:reason=managed-config-helper-missing'
+            return 2
+        fi
+        limen_config_exports=$(
+            if test "${shader_replay:-0}" = 1; then
+                # Fossilize's database AppID outranks a different foreground
+                # SteamAppId still present in its inherited environment.
+                python3 -I "$limen_config_helper" title-config --replay "$limen_config_appid"
+            else
+                python3 -I "$limen_config_helper" title-config
+            fi
+        ) || {
+            limen_route_notice 'LIMEN_GRAPHICS_PROFILE_REJECTED:requested=title-config:actual=none:reason=managed-config-invalid'
+            return 2
+        }
+        eval "$limen_config_exports"
+        ;;
+esac
+unset limen_config_appid limen_config_helper limen_config_exports
+
+# Dumping every MSC translation is opt-in diagnostic work, not normal play.
+if test "${LIMEN_CRASH_DIAGNOSTICS:-0}" != 1 && test -z "${LIMEN_MSC_CAPTURE_SESSION:-}"; then
+    if test "${LIMEN_KK_MSC_DUMP_DIR+x}" = x; then
+        unset LIMEN_KK_MSC_DUMP_DIR
+        limen_route_notice 'LIMEN_GRAPHICS_DIAGNOSTICS:variable=LIMEN_KK_MSC_DUMP_DIR:actual=disabled:reason=normal-launch'
+    fi
+fi
+
 # A game inherits the desktop's process environment. Remove the previous
 # profile's renderer and translator choices before applying this one.
 unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER LIBGL_ALWAYS_SOFTWARE
@@ -288,6 +325,11 @@ limen_compose_profiles() {
         *) d3d12_dxgi=wined3d ;;
     esac
     d3d11_family=$(limen_d3d_family "$d3d11")
+    case "$d3d11_family:$apis" in
+        dxmt:*" d3d12 "*)
+            limen_route_notice "LIMEN_GRAPHICS_ROUTE_CONSTRAINT:d3d11=dxmt:imported=d3d12:required-dxgi=$d3d12_dxgi:reason=d3d12-import-keeps-matching-dxgi:scope=launch-api-metadata"
+            ;;
+    esac
     # API selections are stable across launches and independent of D3D11.
     d3d9_profile=${LIMEN_API_D3D9_PROFILE-$lane_default}
     d3d10_profile=${LIMEN_API_D3D10_PROFILE-$lane_default}
@@ -469,6 +511,15 @@ limen_compose_profiles() {
     limen_route_notice "LIMEN_GRAPHICS_ROUTES:d3d9=$d3d9_family:d3d10=$d3d10_family:d3d11=$d3d11:d3d12=$d3d12_route:opengl=${process_gl:-none}:vulkan=$process_vulkan:d3d8=$d3d8_family"
 }
 
+# Wine helpers can use the saved OpenGL route in every process tree, even
+# when this entry point names D3D11/DXVK or has no PE API metadata yet.
+case "$LIMEN_GRAPHICS_PROFILE:${LIMEN_DESKTOP_PROFILE:-}" in
+    opengl-zink-*:opengl-zink-*)
+        # Desktop startup explicitly selects Zink; keep Settings reachable so
+        # an incompatible saved game GL choice can be corrected there.
+        ;;
+    *) limen_require_gl_sharing "${LIMEN_API_OPENGL_PROFILE:-}" || return $? ;;
+esac
 limen_require_gl_sharing "$LIMEN_GRAPHICS_PROFILE" || return $?
 case "$LIMEN_GRAPHICS_PROFILE" in
     composed)

@@ -50,7 +50,12 @@ impl VmLaunchPlan {
     #[must_use]
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.executable);
-        command.args(&self.arguments).envs(&self.environment);
+        // Routine app launches must not inherit compile dumps from a developer
+        // shell. A diagnostic launch can opt in through its explicit plan.
+        command
+            .env_remove("LIMEN_KK_MSC_DUMP_DIR")
+            .args(&self.arguments)
+            .envs(&self.environment);
         command
     }
 }
@@ -1287,6 +1292,28 @@ mod tests {
     }
     use super::*;
     use limen_core::GraphicsCatalogue;
+
+    #[test]
+    fn launch_command_drops_inherited_shader_dumps_and_keeps_explicit_capture() {
+        let mut plan = VmLaunchPlan {
+            executable: PathBuf::from("/unused/limen-vmm"),
+            arguments: vec![],
+            environment: BTreeMap::new(),
+        };
+        let command = plan.command();
+        let environment: BTreeMap<_, _> = command.get_envs().collect();
+        let key = std::ffi::OsStr::new("LIMEN_KK_MSC_DUMP_DIR");
+        assert_eq!(environment.get(key), Some(&None));
+
+        plan.environment
+            .insert(key.into(), OsString::from("/diagnostic/dumps"));
+        let diagnostic = plan.command();
+        let environment: BTreeMap<_, _> = diagnostic.get_envs().collect();
+        assert_eq!(
+            environment.get(key),
+            Some(&Some(std::ffi::OsStr::new("/diagnostic/dumps")))
+        );
+    }
 
     #[test]
     fn api_defaults_are_scoped_to_the_session_driver() {
