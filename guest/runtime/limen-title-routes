@@ -50,7 +50,7 @@ def selection(path, app_id):
         raise ValueError('host title route snapshot exceeds 4 MiB')
     snapshot = json.loads(raw)
     if (not isinstance(snapshot, dict) or type(snapshot.get('schema_version')) is not int
-            or snapshot['schema_version'] not in (1, 2) or not isinstance(snapshot.get('titles'), dict)):
+            or snapshot['schema_version'] not in (1, 2, 3) or not isinstance(snapshot.get('titles'), dict)):
         raise ValueError('unsupported host title route snapshot')
     title = snapshot['titles'].get(app_id)
     if title is not None and (not isinstance(title, dict) or 'error' in title):
@@ -62,9 +62,46 @@ def selection(path, app_id):
         if not isinstance(value, str) or not re.fullmatch('[a-z0-9-]*', value):
             raise ValueError('host title route has an invalid graphics profile')
     options = {} if title is None else title.get('compatibility_options', {})
-    if options and snapshot['schema_version'] != 2:
+    if options and snapshot['schema_version'] < 2:
         raise ValueError('title compatibility options require snapshot schema 2')
-    exports = compatibility_exports(options)
+    exports = {}
+    if snapshot['schema_version'] == 3:
+        generation = snapshot.get('generation')
+        lane = snapshot.get('lane')
+        if type(generation) is not int or not 0 < generation <= 0xffffffffffffffff:
+            raise ValueError('invalid host graphics policy generation')
+        if lane not in ('kosmickrisp', 'moltenvk'):
+            raise ValueError('invalid host graphics policy lane')
+        states = snapshot.get('route_states') if title is None else title.get('route_states')
+        if not isinstance(states, dict) or set(states) != KEYS:
+            raise ValueError('host graphics policy has incomplete route states')
+        for key, record in states.items():
+            if not isinstance(record, dict):
+                raise ValueError('invalid host API route state')
+            state = record.get('state')
+            if state not in ('selected', 'inherited', 'unsupported', 'unavailable'):
+                raise ValueError('unknown host API route state')
+            if bool(profiles[key]) != (state in ('selected', 'inherited')):
+                raise ValueError('host route state contradicts its profile')
+            reason = record.get('reason')
+            if state in ('unsupported', 'unavailable') and (not isinstance(reason, str) or not reason):
+                raise ValueError('unavailable host API has no reason')
+            exports[key.removesuffix('_PROFILE') + '_STATE'] = state
+            print('LIMEN_API_ROUTE:' + json.dumps(dict(
+                key=key, state=state, reason=reason, generation=generation)), file=sys.stderr)
+        global_options = snapshot.get('compatibility_options')
+        if not isinstance(global_options, dict) or not isinstance(options, dict):
+            raise ValueError('host graphics compatibility policy is not an object')
+        # Read globals and overrides from this same generation, including
+        # explicit actual/off values that clear an older boot-time spoof.
+        if set(global_options) != {
+                'reported-gpu', 'd3d12-shader-model-66', 'd3d12-claimed-feature-level'}:
+            raise ValueError('host graphics compatibility policy is incomplete')
+        compatibility_exports(global_options)
+        options = global_options | options
+        exports['LIMEN_VULKAN_LANE'] = lane
+        exports['LIMEN_GRAPHICS_POLICY_GENERATION'] = str(generation)
+    exports |= compatibility_exports(options)
     print(f'LIMEN_TITLE_ROUTE:app_id={app_id}:source={"title" if title is not None else "global"}', file=sys.stderr)
     return profiles | exports
 

@@ -3321,14 +3321,7 @@ impl AppDelegate {
         if !self.ivars().controller.borrow().owns_process() {
             return None;
         }
-        let disk = self.ivars().disks.default_disk_path();
-        let model = self.ivars().model.borrow();
-        let preferences = model.as_ref()?.preferences();
-        let result = limen_app::vm_service::update_live_graphics_routes(&disk, preferences)
-            .and_then(|delivery| {
-                self.publish_title_routes()?;
-                Ok(delivery)
-            });
+        let result = self.publish_title_routes();
         match result {
             Ok(limen_app::vm_service::LiveRoutes::Applied) => Some(
                 "Saved. Programs you open from now on use the new graphics route; \

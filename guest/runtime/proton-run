@@ -111,20 +111,25 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 # the normal init path. The root-owned validator may opt into a bounded tmpfs
 # namespace before calling Proton.
 export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
-# Routes saved in Settings while the VM runs reach later launches through
-# Limen's read-only settings share; the boot-time values are the fallback.
-# A route this launch set itself (one that differs from the boot value) wins.
+# A launch consumes one complete host policy generation. The old env file is
+# only a fallback for hosts that have not published a snapshot yet.
 live_routes=/mnt/mac/Shared/LimenSettings/graphics-routes.env
+policy_snapshot=/mnt/mac/Shared/LimenSettings/graphics-title-routes.json
 boot_cmdline=$(cat /proc/cmdline 2>/dev/null || true)
 settings_reported_gpu= settings_shader_model= settings_feature_level=
 # These are outputs from this launch's validated title snapshot, never inputs
 # inherited from a different launcher or game process.
 unset LIMEN_TITLE_REPORTED_GPU LIMEN_TITLE_D3D12_SHADER_MODEL LIMEN_TITLE_D3D12_FEATURE_LEVEL
+unset LIMEN_GRAPHICS_POLICY_GENERATION
+for api in VULKAN OPENGL D3D8 D3D9 D3D10 D3D11 D3D12; do
+    unset "LIMEN_API_${api}_STATE"
+done
 # Steam's policy sanitizes renderer variables. Restore the trusted boot lane
 # here too, so direct desktop launches survive an equally sparse environment.
 for word in $boot_cmdline; do
     case "$word" in
         limen.vulkan_lane=*) export LIMEN_VULKAN_LANE="${LIMEN_VULKAN_LANE:-${word#*=}}" ;;
+        limen.desktop_profile=*) export LIMEN_DESKTOP_PROFILE="${LIMEN_DESKTOP_PROFILE:-${word#*=}}" ;;
         limen.vulkan_lane_qualified=*) export LIMEN_VULKAN_LANE_QUALIFIED="${LIMEN_VULKAN_LANE_QUALIFIED:-${word#*=}}" ;;
         # Validate session defaults now; apply them after the title snapshot
         # so an explicit title choice can override or disable a session spoof.
@@ -151,7 +156,52 @@ for word in $boot_cmdline; do
             settings_feature_level=$level ;;
     esac
 done
-if test -r "$live_routes"; then
+# Explicit standalone launch choices win over the saved policy; inherited
+# boot choices do not. Steam routes come exclusively from the host snapshot.
+limen_launch_overrides_route() {
+    test -z "$steam_verb" || return 1
+    key=$1
+    eval "current_set=\${$key+x}"
+    test "$current_set" = x || return 1
+    api=${key#LIMEN_API_}
+    api=$(printf '%s' "${api%_PROFILE}" | tr '[:upper:]' '[:lower:]')
+    boot=
+    for word in $boot_cmdline; do
+        case "$word" in "limen.api_profile_$api="*) boot=${word#*=} ;; esac
+    done
+    test "$api" != d3d11 || boot=${boot:-${LIMEN_GAME_GRAPHICS_PROFILE:-}}
+    eval "current=\${$key-}"
+    test "$current" != "$boot"
+}
+if test -e "$policy_snapshot"; then
+    policy_title_id=unknown
+    test -z "$steam_verb" || policy_title_id=$steam_title_id
+    policy_exports=$(python3 -I "$launcher_dir/limen-title-routes" \
+        "$policy_snapshot" "$policy_title_id") || route_rejected 'LIMEN_GAME_PROFILE_REJECTED:requested=host-policy:actual=none:reason=policy-reader-failed'
+    test -n "$policy_exports" || route_rejected 'LIMEN_GAME_PROFILE_REJECTED:requested=host-policy:actual=none:reason=empty-host-policy'
+    manual_profile_keys=' '
+    while IFS= read -r assignment; do
+        case "$assignment" in
+            'export LIMEN_API_'*'_PROFILE='*)
+                key=${assignment#export }
+                key=${key%%=*}
+                if limen_launch_overrides_route "$key"; then
+                    manual_profile_keys="$manual_profile_keys$key "
+                    continue
+                fi ;;
+            'export LIMEN_API_'*'_STATE='*)
+                key=${assignment#export }
+                key=${key%%=*}
+                case "$manual_profile_keys" in
+                    *" ${key%_STATE}_PROFILE "*) export "$key=selected"; continue ;;
+                esac ;;
+        esac
+        # The bounded reader emits only validated names and shell-quoted data.
+        eval "$assignment"
+    done <<EOF
+$policy_exports
+EOF
+elif test -r "$live_routes"; then
     while IFS='=' read -r key value; do
         case "$key" in
             LIMEN_VULKAN_LANE|\#\ lane)
@@ -160,38 +210,16 @@ if test -r "$live_routes"; then
                     *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=lane-$value:actual=none:reason=invalid-settings-lane" ;;
                 esac
                 continue ;;
-            LIMEN_API_VULKAN_PROFILE) api=vulkan ;;
-            LIMEN_API_OPENGL_PROFILE) api=opengl ;;
-            LIMEN_API_D3D8_PROFILE) api=d3d8 ;;
-            LIMEN_API_D3D9_PROFILE) api=d3d9 ;;
-            LIMEN_API_D3D10_PROFILE) api=d3d10 ;;
-            LIMEN_API_D3D11_PROFILE) api=d3d11 ;;
-            LIMEN_API_D3D12_PROFILE) api=d3d12 ;;
+            LIMEN_API_VULKAN_PROFILE|LIMEN_API_OPENGL_PROFILE|LIMEN_API_D3D8_PROFILE|LIMEN_API_D3D9_PROFILE|LIMEN_API_D3D10_PROFILE|LIMEN_API_D3D11_PROFILE|LIMEN_API_D3D12_PROFILE) ;;
             *) continue ;;
         esac
         case "$value" in
             *[!a-z0-9-]*) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=$key:actual=none:reason=invalid-settings-profile" ;;
         esac
-        boot=
-        for word in $boot_cmdline; do
-            case "$word" in "limen.api_profile_$api="*) boot=${word#*=} ;; esac
-        done
-        test "$api" != d3d11 || boot=${boot:-${LIMEN_GAME_GRAPHICS_PROFILE:-}}
-        eval "current=\${$key:-}"
-        if test -z "$steam_verb"; then
-            test "$current" = "$boot" || continue
-        fi
-        if test -n "$value"; then
-            export "$key=$value"
-        else
-            unset "$key"
-        fi
+        limen_launch_overrides_route "$key" && continue
+        # An explicit empty route is a denial, not permission to use a default.
+        export "$key=$value"
     done < "$live_routes"
-fi
-if test -n "$steam_verb"; then
-    title_routes=$(python3 -I "$launcher_dir/limen-title-routes" \
-        /mnt/mac/Shared/LimenSettings/graphics-title-routes.json "$steam_title_id") || exit 2
-    eval "$title_routes"
 fi
 # Player launch options (including an explicit empty value) win. A present but
 # empty title value means actual/off; an absent title value inherits Settings.
@@ -250,7 +278,7 @@ case "${LIMEN_GAME_API:-auto}" in
                 fi
                 export LIMEN_PROCESS_APIS
                 ;;
-            *) profile=${LIMEN_API_D3D11_PROFILE:-${LIMEN_GAME_GRAPHICS_PROFILE:-dxvk-${LIMEN_VULKAN_LANE:-}}} ;;
+            *) profile=${LIMEN_API_D3D11_PROFILE-${LIMEN_GAME_GRAPHICS_PROFILE:-dxvk-${LIMEN_VULKAN_LANE:-}}} ;;
         esac
         ;;
     vulkan) profile=${LIMEN_API_VULKAN_PROFILE:-} ;;
@@ -258,7 +286,7 @@ case "${LIMEN_GAME_API:-auto}" in
     d3d8) profile=${LIMEN_API_D3D8_PROFILE:-} ;;
     d3d9) profile=${LIMEN_API_D3D9_PROFILE:-} ;;
     d3d10) profile=${LIMEN_API_D3D10_PROFILE:-} ;;
-    d3d11) profile=${LIMEN_API_D3D11_PROFILE:-${LIMEN_GAME_GRAPHICS_PROFILE:-dxvk-${LIMEN_VULKAN_LANE:-}}} ;;
+    d3d11) profile=${LIMEN_API_D3D11_PROFILE-${LIMEN_GAME_GRAPHICS_PROFILE:-dxvk-${LIMEN_VULKAN_LANE:-}}} ;;
     d3d12) profile=${LIMEN_API_D3D12_PROFILE:-} ;;
     *) route_rejected "LIMEN_GAME_PROFILE_REJECTED:requested=${LIMEN_GAME_API:-auto}:actual=none:reason=unknown-api" ;;
 esac

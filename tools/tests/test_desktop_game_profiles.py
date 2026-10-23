@@ -315,6 +315,89 @@ class DesktopGameProfileTests(unittest.TestCase):
                         self.assertIn('option=d3d12-shader-model:value=off', result.stderr)
                         self.assertIn('option=d3d12-claimed-feature-level:value=actual', result.stderr)
 
+    def test_one_policy_generation_replaces_stale_env_and_keeps_explicit_denials(self):
+        from tools.tests.test_title_routes import snapshot_v3
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            proton = root / 'proton'
+            proton.mkdir()
+            keys = ('LIMEN_GRAPHICS_PROFILE', 'LIMEN_VULKAN_LANE',
+                    'LIMEN_GRAPHICS_POLICY_GENERATION', 'LIMEN_API_D3D9_PROFILE',
+                    'LIMEN_API_D3D9_STATE', 'DXVK_CONFIG', 'VKD3D_SHADER_MODEL')
+            capture = ('import os,json\nprint("CHILD_ENV:" + json.dumps({key: os.environ.get(key) '
+                       'for key in ' + repr(keys) + '}))\n')
+            (proton / 'proton').write_text(
+                'import sys\nif sys.argv[1] == "runinprefix":\n' + textwrap.indent(capture, ' '))
+            profile = root / 'profile'
+            profile.write_text('limen_install_dxmt_prefix() { :; }\nlimen_install_d3d_routes() { :; }\n')
+            watch = root / 'watch'
+            watch.write_text('import os,sys\nos.execvp(sys.argv[1], sys.argv[1:])\n')
+            cmdline = root / 'cmdline'
+            cmdline.write_text('limen.api_profile_d3d11=dxvk-moltenvk limen.vulkan_lane=moltenvk '
+                               'limen.reported_gpu=1002:73bf limen.d3d12_shader_model=6_6\n')
+            live = root / 'old.env'
+            # Must never be read together with the JSON generation.
+            live.write_text('LIMEN_VULKAN_LANE=invalid\nLIMEN_API_D3D11_PROFILE=stale;invalid\n')
+            routes = root / 'policy.json'
+            helper = root / 'proton-run'
+            helper.write_text(self.launcher_source(root)
+                .replace('/opt/limen/proton', str(proton))
+                .replace('/usr/local/bin/proton-loader-watch', str(watch))
+                .replace('/usr/local/lib/limen/graphics-profile-env', str(profile))
+                .replace('/proc/cmdline', str(cmdline))
+                .replace('/mnt/mac/Shared/LimenSettings/graphics-routes.env', str(live))
+                .replace('/mnt/mac/Shared/LimenSettings/graphics-title-routes.json', str(routes)))
+            (root / 'helpers/limen-title-routes').write_text(
+                (ROOT / 'guest/runtime/limen-title-routes').read_text())
+            (root / 'helpers/limen-proton-steam').write_text(capture)
+            profiles = dict.fromkeys(('LIMEN_API_' + api + '_PROFILE' for api in
+                ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')), '')
+            profiles['LIMEN_API_D3D11_PROFILE'] = 'dxvk-kosmickrisp'
+            title = dict(profiles=dict(profiles, LIMEN_API_D3D11_PROFILE='dxvk-moltenvk'),
+                         compatibility_options={'reported-gpu': 'nvidia-rtx-3070'})
+            routes.write_text(json.dumps(snapshot_v3(profiles, {'7': title}, generation=9)))
+            program = root / 'game.exe'
+            program.touch()
+            base = {'PATH': self.fixture_path(root), 'HOME': temporary,
+                    'LIMEN_GAME_API': 'd3d11', 'LIMEN_API_D3D11_PROFILE': 'dxvk-moltenvk',
+                    'STEAM_COMPAT_DATA_PATH': str(root / 'prefix'),
+                    'STEAM_COMPAT_CLIENT_INSTALL_PATH': str(root / 'steam')}
+            cases = [
+                ({}, [], 'dxvk-kosmickrisp', None),
+                ({'LIMEN_API_D3D11_PROFILE': 'dxmt'}, [], 'dxmt', None),
+                ({'STEAM_COMPAT_APP_ID': '7'}, ['--steam', 'run'], 'dxvk-moltenvk',
+                 'dxgi.customVendorId = 10de; dxgi.customDeviceId = 2484'),
+            ]
+            for override, arguments, expected_route, expected_gpu in cases:
+                with self.subTest(override=override):
+                    result = subprocess.run(['sh', str(helper)] + arguments + [str(program)],
+                                            env=base | override, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    child = json.loads(next(line.removeprefix('CHILD_ENV:')
+                        for line in result.stdout.splitlines() if line.startswith('CHILD_ENV:')))
+                    self.assertEqual(child['LIMEN_GRAPHICS_PROFILE'], expected_route)
+                    self.assertEqual(child['LIMEN_VULKAN_LANE'], 'kosmickrisp')
+                    self.assertEqual(child['LIMEN_GRAPHICS_POLICY_GENERATION'], '9')
+                    self.assertEqual(child['LIMEN_API_D3D9_PROFILE'], '')
+                    self.assertEqual(child['LIMEN_API_D3D9_STATE'], 'unsupported')
+                    self.assertEqual(child['DXVK_CONFIG'], expected_gpu)
+                    self.assertIsNone(child['VKD3D_SHADER_MODEL'])
+
+            profiles['LIMEN_API_D3D11_PROFILE'] = ''
+            routes.write_text(json.dumps(snapshot_v3(profiles, generation=10)))
+            result = subprocess.run(['sh', str(helper), str(program)],
+                                    env=base, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('no-policy-for-api', result.stderr)
+            self.assertNotIn('CHILD_ENV:', result.stdout)
+            routes.write_text('{"schema_version": 99}')
+            result = subprocess.run(['sh', str(helper), str(program)],
+                                    env=base, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('policy-reader-failed', result.stderr)
+            self.assertNotIn('CHILD_ENV:', result.stdout)
+
     def test_app_zink_desktop_rejects_a_game_only_guest_component(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

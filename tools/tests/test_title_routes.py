@@ -13,7 +13,75 @@ HELPER = ROOT / 'guest/runtime/limen-title-routes'
 MODULE = runpy.run_path(str(HELPER))
 
 
+def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options=None):
+    def states(selected):
+        return {key: dict(state='selected' if value else 'unsupported',
+                          requested=value or None,
+                          **({} if value else {'reason': 'No supported route for this API'}))
+                for key, value in selected.items()}
+    complete = {'reported-gpu': 'actual', 'd3d12-shader-model-66': False,
+                'd3d12-claimed-feature-level': 'actual'}
+    complete.update(options or {})
+    return dict(schema_version=3, generation=generation, lane=lane, profiles=profiles,
+                route_states=states(profiles), compatibility_options=complete,
+                titles={key: dict(value, route_states=states(value['profiles']))
+                        for key, value in (titles or {}).items()})
+
+
 class TitleRoutes(unittest.TestCase):
+    def test_complete_generation_includes_global_options_title_overrides_and_denials(self):
+        profiles = dict.fromkeys(MODULE['KEYS'], '')
+        profiles['LIMEN_API_D3D11_PROFILE'] = 'dxvk-moltenvk'
+        title = dict(profiles=dict(profiles, LIMEN_API_D3D11_PROFILE='dxmt'),
+                     compatibility_options={'reported-gpu': 'actual'})
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'routes.json'
+            path.write_text(json.dumps(snapshot_v3(
+                profiles, {'7': title}, generation=8, lane='moltenvk',
+                options={'reported-gpu': 'amd-rx-6800', 'd3d12-shader-model-66': True})))
+            diagnostics = io.StringIO()
+            with contextlib.redirect_stderr(diagnostics):
+                global_policy = MODULE['selection'](path, '')
+                title_policy = MODULE['selection'](path, '7')
+            self.assertEqual(global_policy['LIMEN_GRAPHICS_POLICY_GENERATION'], '8')
+            self.assertEqual(global_policy['LIMEN_VULKAN_LANE'], 'moltenvk')
+            self.assertEqual(global_policy['LIMEN_TITLE_REPORTED_GPU'], '1002:73bf')
+            self.assertEqual(title_policy['LIMEN_TITLE_REPORTED_GPU'], '')
+            self.assertEqual(title_policy['LIMEN_TITLE_D3D12_SHADER_MODEL'], '6_6')
+            self.assertEqual(title_policy['LIMEN_API_D3D11_PROFILE'], 'dxmt')
+            for api in ('D3D8', 'D3D9', 'D3D10'):
+                self.assertEqual(title_policy[f'LIMEN_API_{api}_PROFILE'], '')
+                self.assertEqual(title_policy[f'LIMEN_API_{api}_STATE'], 'unsupported')
+            self.assertIn('No supported route for this API', diagnostics.getvalue())
+
+    def test_partial_or_contradictory_generations_fail_without_exports(self):
+        import copy
+
+        profiles = dict.fromkeys(MODULE['KEYS'], '')
+        profiles['LIMEN_API_D3D11_PROFILE'] = 'dxvk-moltenvk'
+        valid = snapshot_v3(profiles)
+        variants = []
+        for key, value in (('generation', 0), ('generation', True), ('generation', 2**64),
+                           ('lane', 'other'), ('schema_version', 4), ('route_states', {}),
+                           ('compatibility_options', {})):
+            variants.append(dict(valid, **{key: value}))
+        contradictory = copy.deepcopy(valid)
+        contradictory['route_states']['LIMEN_API_D3D9_PROFILE']['state'] = 'selected'
+        variants.append(contradictory)
+        no_reason = copy.deepcopy(valid)
+        del no_reason['route_states']['LIMEN_API_D3D9_PROFILE']['reason']
+        variants.append(no_reason)
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'routes.json'
+            for snapshot in variants:
+                with self.subTest(snapshot=snapshot):
+                    path.write_text(json.dumps(snapshot))
+                    result = subprocess.run(['python3', '-I', str(HELPER), str(path), '7'],
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, '')
+                    self.assertIn('LIMEN_GAME_PROFILE_REJECTED:', result.stderr)
+
     def test_override_live_revert_and_unknown_shortcut_keep_complete_global_policy(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'routes.json'

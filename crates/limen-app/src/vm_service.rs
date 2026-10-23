@@ -896,11 +896,90 @@ pub(crate) fn api_profiles<'a>(
             let stack = id.and_then(|id| {
                 catalogue.stacks.iter().find(|choice| {
                     choice.id == id
+                        && choice.launchable
                         && choice.requirements.api_families.contains(&api)
                         && !choice.api_blockers.contains_key(&api)
                 })
             });
             (name, stack)
+        })
+        .collect()
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ApiRouteState {
+    state: &'static str,
+    requested: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+/// Preserve the host's route decision, including why an API has no route.
+pub(crate) fn api_route_states(
+    catalogue: &GraphicsCatalogue,
+    preferences: &AppPreferences,
+    host_lane: &str,
+) -> std::collections::BTreeMap<String, ApiRouteState> {
+    API_ROUTES
+        .iter()
+        .zip(api_profiles(catalogue, preferences, host_lane))
+        .map(|(&(api, _), (name, stack))| {
+            let route = if let Some(stack) = stack {
+                ApiRouteState {
+                    state: if preferences.graphics.api_stacks.contains_key(&api)
+                        || preferences.graphics.launch_override.as_deref()
+                            == Some(stack.id.as_str())
+                    {
+                        "selected"
+                    } else {
+                        "inherited"
+                    },
+                    requested: Some(stack.id.clone()),
+                    reason: None,
+                }
+            } else {
+                let requested = preferences
+                    .graphics
+                    .stack_for_api(api)
+                    .or_else(|| catalogue.default_api_stacks.get(&api).map(String::as_str));
+                let candidate =
+                    requested.and_then(|id| catalogue.stacks.iter().find(|stack| stack.id == id));
+                let (state, reason) = if let Some(stack) = candidate {
+                    if let Some(reason) = stack.api_blockers.get(&api) {
+                        ("unsupported", reason.clone())
+                    } else if !stack.requirements.api_families.contains(&api) {
+                        (
+                            "unsupported",
+                            format!("{} has no {api:?} implementation", stack.id),
+                        )
+                    } else {
+                        (
+                            "unavailable",
+                            stack
+                                .unavailable_reason
+                                .clone()
+                                .unwrap_or_else(|| "No route available in this session".to_owned()),
+                        )
+                    }
+                } else {
+                    (
+                        "unavailable",
+                        requested.map_or_else(
+                            || "No route selected and no available API default".to_owned(),
+                            |id| format!("Unknown saved route {id}"),
+                        ),
+                    )
+                };
+                ApiRouteState {
+                    state,
+                    requested: requested.map(str::to_owned),
+                    reason: Some(reason),
+                }
+            };
+            (
+                format!("LIMEN_API_{}_PROFILE", name.to_ascii_uppercase()),
+                route,
+            )
         })
         .collect()
 }
@@ -1003,12 +1082,12 @@ fn graphics_routes_source(
     host_lane: &str,
 ) -> String {
     let mut source = format!(
-        "# Written by Limen; proton-run reads it at each launch.\n\
+        "# Boot binding and legacy launch policy; live changes use graphics-title-routes.json.\n\
 # desktop={:?}\n# lane={host_lane}\nLIMEN_VULKAN_LANE={host_lane}\n",
         preferences.graphics.desktop
     );
     for (name, stack) in api_profiles(catalogue, preferences, host_lane) {
-        // An empty value means no route, as an absent kernel parameter does.
+        // An explicit empty value denies the API instead of choosing a default.
         let _ = writeln!(
             source,
             "LIMEN_API_{}_PROFILE={}",
@@ -1034,50 +1113,6 @@ fn write_graphics_routes(dir: &std::path::Path, source: &str) -> Result<()> {
         .persist(dir.join(GRAPHICS_ROUTES_FILE))
         .map_err(|error| error.error)?;
     Ok(())
-}
-
-/// Hand saved per-API routes to a running VM. The file names the desktop and
-/// host Vulkan lane the VM booted with; a save for another desktop waits for
-/// the next start, and the next start rewrites the file anyway.
-///
-/// # Errors
-///
-/// Returns an error for invalid Settings or a failed write.
-pub fn update_live_graphics_routes(
-    disk: &std::path::Path,
-    preferences: &AppPreferences,
-) -> Result<LiveRoutes> {
-    let dir = guest_settings_dir(disk);
-    let Ok(current) = std::fs::read_to_string(dir.join(GRAPHICS_ROUTES_FILE)) else {
-        return Ok(LiveRoutes::NeedsRestart);
-    };
-    let header = |key: &str| {
-        current
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("# ")?
-                    .strip_prefix(key)?
-                    .strip_prefix('=')
-            })
-            .map(str::to_owned)
-    };
-    if header("desktop") != Some(format!("{:?}", preferences.graphics.desktop)) {
-        return Ok(LiveRoutes::NeedsRestart);
-    }
-    let lane = header("lane").context("the running VM's route file names no Vulkan lane")?;
-    preferences.validate()?;
-    let catalogue =
-        GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
-    let profiles = api_profiles(&catalogue, preferences, &lane);
-    for stack in profiles.iter().filter_map(|(_, stack)| *stack) {
-        validate_desktop_stack(preferences, stack, &catalogue)?;
-    }
-    let source = graphics_routes_source(&catalogue, preferences, &lane);
-    if source == current {
-        return Ok(LiveRoutes::Unchanged);
-    }
-    write_graphics_routes(&dir, &source)?;
-    Ok(LiveRoutes::Applied)
 }
 
 /// Read the guest desktop selected by an isolated, signed test bundle.
@@ -1441,7 +1476,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_routes_reach_a_running_vm_only_for_its_own_desktop() {
+    fn boot_routes_bind_the_desktop_and_use_a_read_only_settings_share() {
         let directory = tempdir().unwrap();
         let artifacts = RuntimeArtifacts {
             kernel: directory.path().join("Image"),
@@ -1462,12 +1497,6 @@ mod tests {
             .unwrap();
         let mut preferences = AppPreferences::default();
         preferences.graphics.desktop = limen_core::DesktopProfile::ZinkVenusKosmickrisp;
-        // Nothing booted yet: there is no running VM to update.
-        assert_eq!(
-            update_live_graphics_routes(&disk, &preferences).unwrap(),
-            LiveRoutes::NeedsRestart
-        );
-
         let request =
             build_direct_boot_request_with_steam(&preferences, stack, artifacts, false).unwrap();
         let routes = guest_settings_dir(&disk).join(GRAPHICS_ROUTES_FILE);
@@ -1486,38 +1515,6 @@ mod tests {
                     && folder.read_only
                     && folder.path == guest_settings_dir(&disk))
         );
-        assert_eq!(
-            update_live_graphics_routes(&disk, &preferences).unwrap(),
-            LiveRoutes::Unchanged
-        );
-
-        preferences
-            .graphics
-            .api_stacks
-            .insert(limen_core::GraphicsApiFamily::D3d11, "dxmt".to_owned());
-        assert_eq!(
-            update_live_graphics_routes(&disk, &preferences).unwrap(),
-            LiveRoutes::Applied
-        );
-        let switched = std::fs::read_to_string(&routes).unwrap();
-        assert!(switched.contains("LIMEN_API_D3D11_PROFILE=dxmt\n"));
-        assert!(switched.contains("# lane=kosmickrisp\n"));
-
-        // A VirGL route can't run on the Zink desktop; the file keeps DXMT.
-        preferences.graphics.api_stacks.insert(
-            limen_core::GraphicsApiFamily::OpenGl,
-            "wined3d-gl".to_owned(),
-        );
-        assert!(update_live_graphics_routes(&disk, &preferences).is_err());
-        assert_eq!(std::fs::read_to_string(&routes).unwrap(), switched);
-
-        // Another desktop needs a restart; the running VM's file is kept.
-        preferences.graphics.desktop = limen_core::DesktopProfile::VirglAngle;
-        assert_eq!(
-            update_live_graphics_routes(&disk, &preferences).unwrap(),
-            LiveRoutes::NeedsRestart
-        );
-        assert_eq!(std::fs::read_to_string(&routes).unwrap(), switched);
     }
 
     #[test]

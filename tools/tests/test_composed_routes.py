@@ -45,6 +45,30 @@ def dll_modes(overrides: str) -> dict:
 
 
 class ComposedRouteTests(unittest.TestCase):
+    def test_explicit_empty_known_api_is_rejected_before_any_default(self):
+        for api in ('d3d8', 'd3d9', 'd3d10', 'd3d11', 'd3d12', 'vulkan', 'opengl'):
+            with self.subTest(api=api):
+                status, _, err = compose(apis=api, **{api: ''})
+                self.assertEqual(status, 2, err)
+                self.assertIn('reason=no-policy-for-api:' + api, err)
+
+    def test_unknown_api_keeps_blocked_dll_routes_disabled_in_descendants(self):
+        denied = dict.fromkeys(('d3d8', 'd3d9', 'd3d10', 'd3d11', 'd3d12', 'opengl'), '')
+        status, out, err = compose(descendant=True, **denied)
+        self.assertEqual(status, 0, err)
+        for api in ('D3D10', 'D3D11', 'D3D12'):
+            self.assertIn('LIMEN_' + api + '_ROUTE=C:\\windows\\limen\\disabled', out)
+        overrides = next(line.split('=', 1)[1] for line in out if line.startswith('WINEDLLOVERRIDES='))
+        modes = dll_modes(overrides)
+        for dll in ('d3d8', 'd3d9', 'd3d10', 'd3d10_1', 'd3d10core',
+                    'd3d11', 'd3d12', 'd3d12core', 'opengl32'):
+            self.assertEqual(modes[dll], '', dll)
+
+    def test_d3d8_dependency_does_not_reenable_explicitly_blocked_d3d9(self):
+        status, _, err = compose(apis='d3d8', d3d8='dxvk-kosmickrisp', d3d9='')
+        self.assertEqual(status, 2, err)
+        self.assertIn('d3d8-needs-disabled-d3d9', err)
+
     def test_both_software_d3d12_translators_own_their_dxgi(self):
         for profile, mode in (("wine-vkd3d-lavapipe", "b"), ("vkd3d-proton-lavapipe", "n")):
             status, out, err = compose(apis="d3d12", d3d11="dxmt", d3d12=profile)

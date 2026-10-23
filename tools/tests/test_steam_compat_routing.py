@@ -42,7 +42,8 @@ class SteamCompatRoutingTests(unittest.TestCase):
                                      ('VULKAN', 'OPENGL', 'D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12')), '')
             profiles['LIMEN_API_D3D11_PROFILE'] = 'dxmt'
             profiles['LIMEN_API_D3D10_PROFILE'] = 'dxvk-kosmickrisp'
-            routes.write_text(json.dumps(dict(schema_version=1, profiles=profiles, titles={})))
+            from tools.tests.test_title_routes import snapshot_v3
+            routes.write_text(json.dumps(snapshot_v3(profiles)))
             for name in ('limen-steam-policy', 'limen-title-routes', 'proton-run',
                          'graphics-profile-env', 'limen-pe-apis', 'limen-proton-steam', 'limen-game-diagnostics'):
                 source = (ROOT / 'guest/runtime' / name).read_text()

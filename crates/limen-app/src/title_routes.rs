@@ -1,4 +1,4 @@
-//! Atomic Steam route snapshots in the existing read-only Settings share.
+//! Complete atomic launch policies in the existing read-only Settings share.
 use anyhow::{Context, Result, bail};
 use limen_core::{
     AppPreferences, GraphicsCatalogue, GraphicsOptionValue, PreferencesStore,
@@ -12,7 +12,11 @@ pub const TITLE_ROUTES_FILE: &str = "graphics-title-routes.json";
 #[derive(Serialize)]
 struct Snapshot {
     schema_version: u8,
+    generation: u64,
+    lane: String,
     profiles: BTreeMap<String, String>,
+    route_states: BTreeMap<String, crate::vm_service::ApiRouteState>,
+    compatibility_options: BTreeMap<String, GraphicsOptionValue>,
     titles: BTreeMap<String, TitleRoute>,
 }
 
@@ -21,6 +25,7 @@ struct Snapshot {
 enum TitleRoute {
     Profiles {
         profiles: BTreeMap<String, String>,
+        route_states: BTreeMap<String, crate::vm_service::ApiRouteState>,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         compatibility_options: BTreeMap<String, GraphicsOptionValue>,
     },
@@ -102,6 +107,7 @@ fn title_route(
     // title values travel; absent values continue to inherit session settings.
     Ok(Some(TitleRoute::Profiles {
         profiles: profiles(catalogue, &effective, lane),
+        route_states: crate::vm_service::api_route_states(catalogue, &effective, lane),
         compatibility_options: title.graphics.option_values,
     }))
 }
@@ -138,9 +144,47 @@ pub fn publish(data_root: &Path, disk: &Path) -> Result<crate::vm_service::LiveR
         .find(|stack| stack.id == resolved.stack)
         .context("unknown global graphics stack")?;
     limen_core::resolve_session_host_vulkan_lane(&catalogue, &app, stack)?;
+    crate::vm_service::validate_desktop_stack(&app, stack, &catalogue)?;
+    let destination = dir.join(TITLE_ROUTES_FILE);
+    let current_snapshot = match fs::read(&destination) {
+        Ok(raw) => Some(raw),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let generation = current_snapshot
+        .as_ref()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(raw).ok())
+        .and_then(|value| value["generation"].as_u64())
+        .unwrap_or(0);
+    // Carry explicit defaults as well as overrides: a live change to actual/off
+    // must clear a spoof inherited from the boot environment.
+    let mut compatibility_options = BTreeMap::from([
+        (
+            "reported-gpu".to_owned(),
+            GraphicsOptionValue::Choice("actual".into()),
+        ),
+        (
+            "d3d12-shader-model-66".to_owned(),
+            GraphicsOptionValue::Boolean(false),
+        ),
+        (
+            "d3d12-claimed-feature-level".to_owned(),
+            GraphicsOptionValue::Choice("actual".into()),
+        ),
+    ]);
+    compatibility_options.extend(resolved.option_values.into_iter().filter(|(id, _)| {
+        matches!(
+            id.as_str(),
+            "reported-gpu" | "d3d12-shader-model-66" | "d3d12-claimed-feature-level"
+        )
+    }));
     let mut snapshot = Snapshot {
-        schema_version: 1,
+        schema_version: 3,
+        generation,
+        lane: lane.to_owned(),
         profiles: profiles(&catalogue, &app, lane),
+        route_states: crate::vm_service::api_route_states(&catalogue, &app, lane),
+        compatibility_options,
         titles: BTreeMap::new(),
     };
     let games = store.titles_directory();
@@ -171,22 +215,21 @@ pub fn publish(data_root: &Path, disk: &Path) -> Result<crate::vm_service::LiveR
                     error: "title preference directory isn't a regular directory".into(),
                 }
             };
-            if matches!(
-                &route,
-                TitleRoute::Profiles { compatibility_options, .. } if !compatibility_options.is_empty()
-            ) {
-                // Older guest readers must reject rather than silently ignore
-                // a saved per-title compatibility choice.
-                snapshot.schema_version = 2;
-            }
             snapshot.titles.insert(app_id.into(), route);
         }
     }
-    let source = serde_json::to_vec_pretty(&snapshot)?;
-    let destination = dir.join(TITLE_ROUTES_FILE);
-    if fs::read(&destination).is_ok_and(|old| old == source) {
+    if current_snapshot
+        .as_ref()
+        .is_some_and(|old| serde_json::to_vec_pretty(&snapshot).is_ok_and(|source| *old == source))
+    {
         return Ok(LiveRoutes::Unchanged);
     }
+    snapshot.generation = generation
+        .checked_add(1)
+        .context("graphics policy generation exhausted")?;
+    let source = serde_json::to_vec_pretty(&snapshot)?;
+    // All validation and fallible preparation precede the single publication.
+    let directory = fs::File::open(&dir)?;
     let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
     temporary.write_all(&source)?;
     temporary
@@ -196,7 +239,11 @@ pub fn publish(data_root: &Path, disk: &Path) -> Result<crate::vm_service::LiveR
     temporary
         .persist(&destination)
         .map_err(|error| error.error)?;
-    fs::File::open(&dir)?.sync_all()?;
+    if let Err(error) = directory.sync_all() {
+        // Rename already delivered the complete generation. Do not report that
+        // the running guest retained the old one after a durability warning.
+        eprintln!("graphics policy published, but directory sync failed: {error}");
+    }
     Ok(LiveRoutes::Applied)
 }
 
@@ -265,6 +312,30 @@ mod tests {
             snapshot["profiles"]["LIMEN_API_D3D11_PROFILE"],
             "dxvk-moltenvk"
         );
+        assert_eq!(snapshot["schema_version"], 3);
+        assert_eq!(snapshot["generation"], 1);
+        assert_eq!(snapshot["lane"], "kosmickrisp");
+        assert_eq!(
+            snapshot["route_states"]["LIMEN_API_D3D11_PROFILE"]["state"],
+            "selected"
+        );
+        // Older preferences inherited D3D8–10 from D3D11. A catalogue blocker
+        // now travels as a denial and reason, not an empty value to default.
+        for api in ["D3D8", "D3D9", "D3D10"] {
+            let key = format!("LIMEN_API_{api}_PROFILE");
+            assert_eq!(snapshot["profiles"][&key], "");
+            assert_eq!(snapshot["route_states"][&key]["state"], "unsupported");
+            assert!(
+                snapshot["route_states"][&key]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("MoltenVK")
+            );
+        }
+        assert_eq!(
+            snapshot["route_states"]["LIMEN_API_OPENGL_PROFILE"]["state"],
+            "inherited"
+        );
         assert_eq!(publish(root.path(), &disk).unwrap(), LiveRoutes::Unchanged);
         assert_eq!(
             fs::read_to_string(share.join(GRAPHICS_ROUTES_FILE)).unwrap(),
@@ -275,6 +346,7 @@ mod tests {
         let snapshot: serde_json::Value =
             serde_json::from_slice(&fs::read(share.join(TITLE_ROUTES_FILE)).unwrap()).unwrap();
         assert!(snapshot["titles"].as_object().unwrap().is_empty());
+        assert_eq!(snapshot["generation"], 2);
         let mut changed = app;
         changed.graphics.desktop = DesktopProfile::VirglCgl;
         store.save_app(&changed).unwrap();
@@ -330,7 +402,19 @@ mod tests {
         publish_selected(root.path(), &disk, "steam-7").unwrap();
         let snapshot: serde_json::Value =
             serde_json::from_slice(&fs::read(share.join(TITLE_ROUTES_FILE)).unwrap()).unwrap();
-        assert_eq!(snapshot["schema_version"], 2);
+        assert_eq!(snapshot["schema_version"], 3);
+        assert_eq!(
+            snapshot["compatibility_options"]["reported-gpu"],
+            "amd-rx-6800"
+        );
+        assert_eq!(
+            snapshot["compatibility_options"]["d3d12-shader-model-66"],
+            false
+        );
+        assert_eq!(
+            snapshot["compatibility_options"]["d3d12-claimed-feature-level"],
+            "actual"
+        );
         let selected = &snapshot["titles"]["7"];
         assert_eq!(selected["profiles"], snapshot["profiles"]);
         assert_eq!(selected["compatibility_options"]["reported-gpu"], "actual");
@@ -361,15 +445,76 @@ mod tests {
         publish(root.path(), &disk).unwrap();
         let snapshot: serde_json::Value =
             serde_json::from_slice(&fs::read(share.join(TITLE_ROUTES_FILE)).unwrap()).unwrap();
-        assert_eq!(snapshot["schema_version"], 1);
+        assert_eq!(snapshot["schema_version"], 3);
         assert!(snapshot["titles"]["7"].is_null());
         assert!(snapshot["titles"]["8"]["error"].is_string());
     }
 
     #[test]
+    fn invalid_or_failed_policy_preparation_keeps_the_complete_published_generation() {
+        use limen_core::GraphicsApiFamily;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = PreferencesStore::new(root.path().to_owned()).unwrap();
+        let mut app = AppPreferences::default();
+        app.graphics.desktop = DesktopProfile::ZinkVenusKosmickrisp;
+        app.graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxvk-moltenvk".into());
+        store.save_app(&app).unwrap();
+        let disk = root.path().join("machine.ext4");
+        assert_eq!(
+            publish(root.path(), &disk).unwrap(),
+            LiveRoutes::NeedsRestart
+        );
+        let share = guest_settings_dir(&disk);
+        fs::create_dir_all(&share).unwrap();
+        let boot = format!("# desktop={:?}\n# lane=kosmickrisp\n", app.graphics.desktop);
+        fs::write(share.join(GRAPHICS_ROUTES_FILE), &boot).unwrap();
+        publish(root.path(), &disk).unwrap();
+        let destination = share.join(TITLE_ROUTES_FILE);
+        let previous = fs::read(&destination).unwrap();
+
+        app.graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::OpenGl, "wined3d-gl".into());
+        store.save_app(&app).unwrap();
+        assert!(publish(root.path(), &disk).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), previous);
+        assert_eq!(
+            fs::read_to_string(share.join(GRAPHICS_ROUTES_FILE)).unwrap(),
+            boot
+        );
+
+        app.graphics.api_stacks.remove(&GraphicsApiFamily::OpenGl);
+        store.save_app(&app).unwrap();
+        // A later title enumeration failure cannot publish globals separately.
+        fs::write(store.titles_directory(), "not a directory").unwrap();
+        assert!(publish(root.path(), &disk).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), previous);
+        fs::remove_file(store.titles_directory()).unwrap();
+
+        let mut exhausted: serde_json::Value = serde_json::from_slice(&previous).unwrap();
+        exhausted["generation"] = u64::MAX.into();
+        let exhausted = serde_json::to_vec_pretty(&exhausted).unwrap();
+        fs::write(&destination, &exhausted).unwrap();
+        app.graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxvk-kosmickrisp".into());
+        store.save_app(&app).unwrap();
+        assert!(publish(root.path(), &disk).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), exhausted);
+        assert_eq!(
+            fs::read_to_string(share.join(GRAPHICS_ROUTES_FILE)).unwrap(),
+            boot
+        );
+    }
+
+    #[test]
     fn malformed_title_is_a_rejection_record_and_cannot_replace_another_titles_route() {
         let root = tempfile::tempdir().unwrap();
-        let app = AppPreferences::default();
+        let mut app = AppPreferences::default();
+        app.graphics.desktop = DesktopProfile::ZinkVenusKosmickrisp;
         let store = PreferencesStore::new(root.path().to_owned()).unwrap();
         store.save_app(&app).unwrap();
         let disk = root.path().join("machine.ext4");
@@ -377,7 +522,7 @@ mod tests {
         fs::create_dir_all(&share).unwrap();
         fs::write(
             share.join(GRAPHICS_ROUTES_FILE),
-            format!("# desktop={:?}\n# lane=moltenvk\n", app.graphics.desktop),
+            format!("# desktop={:?}\n# lane=kosmickrisp\n", app.graphics.desktop),
         )
         .unwrap();
         for name in [
