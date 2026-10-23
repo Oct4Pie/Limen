@@ -134,6 +134,15 @@ def metadata(stream):
     return names, file_size
 
 
+def imports(path):
+    """DLL names a PE imports or delay-loads, for limen-deps; empty if not a valid PE."""
+    try:
+        with open(path, "rb") as stream:
+            return metadata(stream)[0]
+    except (OSError, ValueError, struct.error):
+        return set()
+
+
 def dynamic_references(stream, size):
     """One bounded chunk scan, only when graphics imports did not identify APIs."""
     if size > MAX_REFERENCE_BYTES:
