@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -99,6 +100,54 @@ class PrewarmPackageTests(unittest.TestCase):
         path.write_text(path.read_text().replace('capture_default=off', 'capture_default=on'))
         with self.assertRaisesRegex(ValueError, 'build.lock'):
             self.validate()
+
+
+
+class PrewarmRuntimeCopyTests(unittest.TestCase):
+    def test_actual_runtime_copy_resolves_both_cache_helper_contexts(self):
+        # Admission is covered above. This fixture exercises the real staging
+        # block and helper resolution without executing a compiler or binary.
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            source = base / 'admitted'
+            layers = source / 'prewarm/layers'
+            layers.mkdir(parents=True)
+            binary = source / 'limen-fossilize-replay-exact'
+            binary.write_bytes(b'CPU staging fixture; never executed\n')
+            binary.chmod(0o755)
+            for name in ('build.lock', 'build.json', 'LICENSE.Fossilize'):
+                (source / 'prewarm' / name).write_text('staging fixture\n')
+            for name in ('liblimen_msc_device_capture.so', 'libVkLayer_fossilize.so'):
+                (layers / name).write_bytes(b'CPU staging fixture; never loaded\n')
+            for name, manifest in builder.recording.layer_manifests().items():
+                (layers / name).write_text(json.dumps(manifest))
+
+            stage = base / 'runtime'
+            contexts = [stage / 'usr/local/bin', stage / 'opt/limen/steam-compat']
+            for context in contexts:
+                context.mkdir(parents=True)
+            script = (ROOT / 'scripts/build-runtime-guest').read_text()
+            start = script.index('# Copy only the admitted private component,')
+            end = script.index(
+                'install -m 0644 "$venus_runtime/lib/libvulkan_virtio.so"', start)
+            subprocess.run(
+                ['sh', '-eu', '-c', 'prewarm_stage=$1\nstage=$2\n' + script[start:end],
+                 'prewarm-runtime-copy-test', str(source), str(stage)],
+                check=True, capture_output=True, text=True)
+
+            for context in contexts:
+                helper = context / 'limen-shader-cache'
+                shutil.copyfile(ROOT / 'guest/runtime/limen-shader-cache', helper)
+                resolve = runpy.run_path(str(helper))['exact_replayer']
+                for environment in ({}, {'LIMEN_STEAM_TOOL_ROOT': str(context)}):
+                    with self.subTest(helper=str(context.relative_to(stage)),
+                                      explicit_root=bool(environment)):
+                        selected = resolve(environment)
+                        self.assertEqual(selected, context / binary.name)
+                        self.assertTrue(selected.is_file())
+                        self.assertFalse(selected.is_symlink())
+                        self.assertTrue(os.access(selected, os.X_OK))
+                        self.assertEqual(selected.read_bytes(), binary.read_bytes())
 
 
 if __name__ == '__main__':
