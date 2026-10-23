@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 
 import gi
 
@@ -28,6 +29,14 @@ def mixer_level() -> int | None:
     result = command("/usr/local/bin/limen-volume", "get")
     if result.returncode == 0 and result.stdout.strip().isdigit():
         return max(0, min(100, int(result.stdout.strip())))
+    return None
+
+
+def brightness_level() -> int | None:
+    result = command("/usr/local/bin/limen-display-dimmer", "--get")
+    value = result.stdout.strip()
+    if result.returncode == 0 and value.isdigit() and 20 <= int(value) <= 100:
+        return int(value)
     return None
 
 
@@ -69,7 +78,12 @@ class QuickSettings(Gtk.Window):
         self.connect("key-press-event", self.on_key)
         if not standalone:
             self.connect("focus-out-event", self.on_focus_out)
-        self.connect("destroy", Gtk.main_quit)
+        self.connect("destroy", self.on_destroy)
+        self.controls_closed = False
+        self.controls_refreshing = False
+        self.controls_refresh_timeout = 0
+        self.control_revisions = {"volume": 0, "brightness": 0}
+        self.control_drags = {"volume": False, "brightness": False}
         self.volume_timeout = 0
         self.brightness_timeout = 0
         self.last_nonzero_volume = 75
@@ -190,12 +204,9 @@ class QuickSettings(Gtk.Window):
         self.mute.set_active(level == 0)
         if level and level > 0:
             self.last_nonzero_volume = level
-        self.volume_scale.connect("value-changed", self.volume_changed)
+        self.volume_handler = self.volume_scale.connect("value-changed", self.volume_changed)
         self.mute_handler = self.mute.connect("toggled", self.mute_changed)
-        if level is None:
-            missing = Gtk.Label(label="Guest sound is unavailable", xalign=0)
-            missing.get_style_context().add_class("secondary")
-            sound.pack_start(missing, False, False, 0)
+        self.watch_drag(self.volume_scale, "volume")
 
         display, _, self.brightness_value = self.control_card(body, "Brightness")
         self.brightness_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 20, 100, 1)
@@ -203,13 +214,13 @@ class QuickSettings(Gtk.Window):
         self.brightness_scale.set_draw_value(False)
         self.brightness_scale.get_accessible().set_name("Guest brightness")
         display.pack_start(self.brightness_scale, False, False, 0)
-        dimmer = command("/usr/local/bin/limen-display-dimmer", "--get")
-        available = dimmer.returncode == 0
-        self.brightness_scale.set_sensitive(available)
-        self.brightness_scale.set_value(int(dimmer.stdout.strip()) if available else 100)
-        self.brightness_value.set_text(f"{int(self.brightness_scale.get_value())}%"
-                                       if available else "Unavailable")
-        self.brightness_scale.connect("value-changed", self.brightness_changed)
+        brightness = brightness_level()
+        self.brightness_scale.set_sensitive(brightness is not None)
+        self.brightness_scale.set_value(brightness if brightness is not None else 100)
+        self.brightness_value.set_text(f"{brightness}%" if brightness is not None else "Unavailable")
+        self.brightness_handler = self.brightness_scale.connect(
+            "value-changed", self.brightness_changed)
+        self.watch_drag(self.brightness_scale, "brightness")
         note = Gtk.Label(label="Dims the guest display", xalign=0)
         note.get_style_context().add_class("secondary")
         display.pack_start(note, False, False, 0)
@@ -233,6 +244,75 @@ class QuickSettings(Gtk.Window):
         shutdown.connect("clicked", self.shutdown)
         actions.pack_start(shutdown, True, True, 0)
         body.pack_start(self.shutdown_confirmation, False, False, 0)
+        self.controls_refresh_timeout = GLib.timeout_add_seconds(1, self.refresh_controls)
+
+    def watch_drag(self, scale: Gtk.Scale, name: str) -> None:
+        scale.connect("button-press-event", lambda *_: self.control_drag(name, True))
+        scale.connect("button-release-event", lambda *_: self.control_drag(name, False))
+        scale.connect("grab-broken-event", lambda *_: self.control_drag(name, False))
+
+    def control_drag(self, name: str, active: bool) -> bool:
+        self.control_drags[name] = active
+        return False
+
+    def refresh_controls(self) -> bool:
+        if self.controls_closed:
+            return False
+        if self.controls_refreshing:
+            return True
+        self.controls_refreshing = True
+        revisions = {
+            name: revision if not getattr(self, f"{name}_timeout")
+            and not self.control_drags[name] else -1
+            for name, revision in self.control_revisions.items()
+        }
+
+        def read_controls() -> None:
+            # Helpers have bounded timeouts. Keep slow/disconnected guest
+            # services off GTK's event loop, with at most one sample in flight.
+            values = {"volume": mixer_level(), "brightness": brightness_level()}
+            GLib.idle_add(self.show_controls, revisions, values)
+
+        threading.Thread(target=read_controls, daemon=True).start()
+        return True
+
+    def show_controls(self, revisions: dict[str, int], values: dict[str, int | None]) -> bool:
+        self.controls_refreshing = False
+        if self.controls_closed:
+            return False
+        for name, value in values.items():
+            # A read begun before the player's edit must not undo that
+            # edit. Holding a slider still also counts as editing.
+            if (revisions[name] != self.control_revisions[name]
+                    or getattr(self, f"{name}_timeout") or self.control_drags[name]):
+                continue
+            scale = getattr(self, f"{name}_scale")
+            handler = getattr(self, f"{name}_handler")
+            scale.set_sensitive(value is not None)
+            getattr(self, f"{name}_value").set_text(
+                f"{value}%" if value is not None else "Unavailable")
+            if value is not None:
+                scale.handler_block(handler)
+                scale.set_value(value)
+                scale.handler_unblock(handler)
+            if name == "volume":
+                self.mute.set_sensitive(value is not None)
+                if value is not None:
+                    self.mute.handler_block(self.mute_handler)
+                    self.mute.set_active(value == 0)
+                    self.mute.handler_unblock(self.mute_handler)
+                    if value > 0:
+                        self.last_nonzero_volume = value
+        return False
+
+    def on_destroy(self, *_args: object) -> None:
+        self.controls_closed = True
+        for name in ("controls_refresh_timeout", "volume_timeout", "brightness_timeout"):
+            source = getattr(self, name)
+            if source:
+                GLib.source_remove(source)
+                setattr(self, name, 0)
+        Gtk.main_quit()
 
     def control_card(self, body: Gtk.Box, title: str) -> tuple[Gtk.Box, Gtk.Box, Gtk.Label]:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -277,6 +357,7 @@ class QuickSettings(Gtk.Window):
         self.details_button.set_label("Details ▾")
 
     def volume_changed(self, scale: Gtk.Scale) -> None:
+        self.control_revisions["volume"] += 1
         if self.volume_timeout:
             GLib.source_remove(self.volume_timeout)
         level = int(scale.get_value())
@@ -302,6 +383,7 @@ class QuickSettings(Gtk.Window):
         self.volume_scale.set_value(value)
 
     def brightness_changed(self, scale: Gtk.Scale) -> None:
+        self.control_revisions["brightness"] += 1
         self.brightness_value.set_text(f"{int(scale.get_value())}%")
         if self.brightness_timeout:
             GLib.source_remove(self.brightness_timeout)

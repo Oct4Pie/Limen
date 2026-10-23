@@ -1,11 +1,8 @@
 #!/usr/bin/python3
-"""Limen's Wayland app grid, populated from installed desktop entries."""
+"""Searchable guest app catalogue using installed desktop entries."""
 
 from __future__ import annotations
 
-import fcntl
-import os
-from pathlib import Path
 import sys
 
 import gi
@@ -21,119 +18,198 @@ INTERNAL_LAUNCHERS = {
     "pcmanfm-qt-desktop-pref.desktop", "picom.desktop", "plank.desktop",
     "tint2.desktop", "tint2conf.desktop",
 }
+CATEGORIES = ("All apps", "Games", "Internet", "Work", "Utilities", "Other")
+CATEGORY_KEYS = (
+    ("Games", {"Game"}),
+    ("Internet", {"Network", "WebBrowser", "Email"}),
+    ("Work", {"Office", "Graphics", "AudioVideo", "Development", "Education"}),
+    ("Utilities", {"Utility", "System", "Settings"}),
+)
 
 
-class AppGrid(Gtk.Window):
-    def __init__(self) -> None:
-        super().__init__(title="Apps")
+def app_category(app: Gio.AppInfo) -> str:
+    # DesktopAppInfo returns an unparsed, optional Categories string.
+    values = set((getattr(app, "get_categories", lambda: "")() or "").split(";"))
+    return next((label for label, keys in CATEGORY_KEYS if values & keys), "Other")
+
+
+def visible_apps(apps) -> list:
+    found = []
+    seen = set()
+    for app in apps:
+        identifier = app.get_id()
+        if not app.should_show() or identifier in INTERNAL_LAUNCHERS:
+            continue
+        if identifier and identifier in seen:
+            continue
+        if identifier:
+            seen.add(identifier)
+        found.append(app)
+    return sorted(found, key=lambda app: (app.get_display_name().casefold(), app.get_id() or ""))
+
+
+def matching_apps(apps, query: str, category: str) -> list:
+    words = query.casefold().split()
+    matches = []
+    for app in apps:
+        if category != "All apps" and app_category(app) != category:
+            continue
+        keywords = getattr(app, "get_keywords", lambda: [])() or []
+        text = " ".join((app.get_display_name(), app.get_description() or "",
+                         app.get_id() or "", *keywords)).casefold()
+        if all(word in text for word in words):
+            matches.append(app)
+    return matches
+
+
+def catalog_size(width: int, height: int) -> tuple[int, int]:
+    return max(240, min(820, width - 32)), max(240, min(620, height - 64))
+
+
+class AppCatalog(Gtk.ApplicationWindow):
+    def __init__(self, application: Gtk.Application) -> None:
+        super().__init__(application=application, title="Apps")
         self.set_name("limen-apps")
-        self.set_decorated(False)
-        self.set_skip_taskbar_hint(True)
-        self.set_default_size(1000, 700)
-        self.connect("destroy", Gtk.main_quit)
+        self.set_position(Gtk.WindowPosition.CENTER)
         self.connect("key-press-event", self.on_key)
-        self.apps = sorted(
-            (app for app in Gio.AppInfo.get_all()
-             if app.should_show() and app.get_id() not in INTERNAL_LAUNCHERS),
-            key=lambda app: app.get_display_name().casefold(),
-        )
+        screen = Gdk.Screen.get_default()
+        monitor = screen.get_primary_monitor()
+        bounds = screen.get_monitor_workarea(monitor if monitor >= 0 else 0)
+        self.set_default_size(*catalog_size(bounds.width, bounds.height))
+        self.apps = visible_apps(Gio.AppInfo.get_all())
 
         css = Gtk.CssProvider()
         css.load_from_data(b"""
-            #limen-apps { background: #101a2b; color: #f2f5fa; }
+            #limen-apps { background: #172234; color: #f2f5fa; }
             #limen-apps label { color: #f2f5fa; }
-            #limen-apps .heading { font-size: 28px; font-weight: bold; }
-            #limen-apps .count { color: #9baec6; font-size: 12px; }
+            #limen-apps .heading { font-size: 24px; font-weight: bold; }
+            #limen-apps .secondary { color: #b1bfd1; font-size: 12px; }
             #limen-apps entry { background: #253247; color: #fff;
-                                 border: 1px solid #405775; border-radius: 12px;
-                                 padding: 10px 16px; font-size: 15px; }
-            #limen-apps flowboxchild { padding: 0; background: transparent; }
-            #limen-apps .app-tile { background: transparent; background-image: none;
-                                    border: 0; box-shadow: none;
-                                    border-radius: 14px; padding: 12px; }
-            #limen-apps .app-tile:hover, #limen-apps .app-tile:focus {
-                background: #2b405a; }
-            #limen-apps .app-name { font-size: 12px; }
-            #limen-apps .close { background: #253247; color: #dce6f1;
-                                 border: 0; border-radius: 12px; padding: 7px 14px; }
+                border: 1px solid #526780; border-radius: 8px; padding: 8px 12px; }
+            #limen-apps list { background: transparent; }
+            #limen-apps row { border-radius: 8px; padding: 8px 12px; margin-bottom: 4px; }
+            #limen-apps row:hover { background: #25374f; }
+            #limen-apps row:selected { background: #355879; }
+            #limen-apps row:focus { outline: 1px solid #91bfea; }
+            #limen-apps .app-name { font-size: 14px; font-weight: bold; }
+            #limen-apps button { background: #253247; color: #dce6f1;
+                border: 1px solid #526780; border-radius: 8px; padding: 6px 10px; }
         """)
         Gtk.StyleContext.add_provider_for_screen(
-            Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
-        # The screen's default icon theme can't take a custom theme name.
+            screen, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         Gtk.Settings.get_default().set_property("gtk-icon-theme-name", "Papirus")
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
-        outer.set_border_width(32)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        outer.set_border_width(20)
         self.add(outer)
 
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        outer.pack_start(header, False, False, 0)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         heading = Gtk.Label(label="Apps", xalign=0)
         heading.get_style_context().add_class("heading")
         header.pack_start(heading, True, True, 0)
-        close = Gtk.Button(label="Close")
-        close.get_style_context().add_class("close")
+        close = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.BUTTON)
+        close.set_tooltip_text("Close Apps (Esc)")
+        close.get_accessible().set_name("Close Apps")
         close.connect("clicked", lambda _button: self.destroy())
         header.pack_end(close, False, False, 0)
+        outer.pack_start(header, False, False, 0)
 
+        filters = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Search apps")
+        self.search.get_accessible().set_name("Search installed guest apps")
         self.search.connect("search-changed", self.refresh)
-        outer.pack_start(self.search, False, False, 0)
+        self.search.connect("activate", self.activate_selected)
+        self.search.connect("key-press-event", self.search_key)
+        filters.pack_start(self.search, True, True, 0)
+        self.category = Gtk.ComboBoxText()
+        for label in CATEGORIES:
+            self.category.append_text(label)
+        self.category.set_active(0)
+        self.category.get_accessible().set_name("App category")
+        self.category.connect("changed", self.refresh)
+        filters.pack_end(self.category, False, False, 0)
+        outer.pack_start(filters, False, False, 0)
 
         self.count = Gtk.Label(xalign=0)
-        self.count.get_style_context().add_class("count")
+        self.count.get_style_context().add_class("secondary")
         outer.pack_start(self.count, False, False, 0)
-
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         outer.pack_start(scroll, True, True, 0)
-        self.flow = Gtk.FlowBox()
-        self.flow.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.flow.set_homogeneous(True)
-        self.flow.set_row_spacing(12)
-        self.flow.set_column_spacing(12)
-        self.flow.set_max_children_per_line(7)
-        self.flow.set_min_children_per_line(3)
-        self.flow.set_halign(Gtk.Align.CENTER)
-        # A FlowBox in a viewport otherwise stretches its rows to the full
-        # height, so a single row of tiles became full-height buttons.
-        self.flow.set_valign(Gtk.Align.START)
-        scroll.add(self.flow)
+        self.rows = Gtk.ListBox()
+        self.rows.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.rows.set_activate_on_single_click(True)
+        self.rows.set_valign(Gtk.Align.START)
+        self.rows.connect("row-activated", self.launch)
+        empty = Gtk.Label(label="No apps found. Try another search or category.")
+        empty.set_line_wrap(True)
+        empty.set_margin_top(32)
+        empty.get_style_context().add_class("secondary")
+        self.rows.set_placeholder(empty)
+        scroll.add(self.rows)
         self.refresh()
-        self.fullscreen()
+        self.app_monitor = Gio.AppInfoMonitor.get()
+        self.monitor_handler = self.app_monitor.connect("changed", self.apps_changed)
+        self.connect("destroy", self.on_destroy)
         GLib.idle_add(self.search.grab_focus)
 
-    def refresh(self, *_args: object) -> None:
-        for child in self.flow.get_children():
-            self.flow.remove(child)
-        query = self.search.get_text().casefold().strip()
-        matches = [app for app in self.apps if query in app.get_display_name().casefold()]
-        self.count.set_text(f"{len(matches)} installed apps" if not query else
-                            f"{len(matches)} results")
-        for app in matches:
-            button = Gtk.Button()
-            button.set_size_request(132, 116)
-            button.get_style_context().add_class("app-tile")
-            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
-            content.set_halign(Gtk.Align.CENTER)
-            icon = app.get_icon()
-            image = Gtk.Image.new_from_gicon(icon, Gtk.IconSize.DIALOG) if icon else Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG)
-            image.set_pixel_size(48)
-            content.pack_start(image, False, False, 0)
-            name = Gtk.Label(label=app.get_display_name())
-            name.set_max_width_chars(16)
-            name.set_ellipsize(Pango.EllipsizeMode.END)
-            name.set_justify(Gtk.Justification.CENTER)
-            name.get_style_context().add_class("app-name")
-            content.pack_start(name, False, False, 0)
-            button.add(content)
-            button.set_tooltip_text(app.get_display_name())
-            button.connect("clicked", self.launch, app)
-            self.flow.add(button)
-        self.flow.show_all()
+    def apps_changed(self, *_args: object) -> None:
+        self.apps = visible_apps(Gio.AppInfo.get_all())
+        self.refresh()
 
-    def launch(self, _button: Gtk.Button, app: Gio.AppInfo) -> None:
+    def on_destroy(self, *_args: object) -> None:
+        self.app_monitor.disconnect(self.monitor_handler)
+
+    def refresh(self, *_args: object) -> None:
+        selected = self.rows.get_selected_row()
+        selected_id = selected.app.get_id() if selected is not None else None
+        for child in self.rows.get_children():
+            self.rows.remove(child)
+        query = self.search.get_text()
+        category = self.category.get_active_text() or "All apps"
+        matches = matching_apps(self.apps, query, category)
+        self.count.set_text(f"{len(matches)} of {len(self.apps)} installed apps")
+        selected_row = None
+        for app in matches:
+            row = Gtk.ListBoxRow()
+            # The app reference belongs to this visible row. Reordered or
+            # filtered entries cannot change the target of a pending activation.
+            row.app = app
+            row.set_size_request(-1, 64)
+            content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+            content.set_valign(Gtk.Align.CENTER)
+            icon = app.get_icon()
+            image = (Gtk.Image.new_from_gicon(icon, Gtk.IconSize.DIALOG) if icon else
+                     Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG))
+            image.set_pixel_size(40)
+            image.set_size_request(40, 40)
+            content.pack_start(image, False, False, 0)
+            labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            name = Gtk.Label(label=app.get_display_name(), xalign=0)
+            name.set_ellipsize(Pango.EllipsizeMode.END)
+            name.get_style_context().add_class("app-name")
+            labels.pack_start(name, False, False, 0)
+            description = Gtk.Label(label=app.get_description() or app_category(app), xalign=0)
+            description.set_ellipsize(Pango.EllipsizeMode.END)
+            description.get_style_context().add_class("secondary")
+            labels.pack_start(description, False, False, 0)
+            content.pack_start(labels, True, True, 0)
+            row.add(content)
+            row.set_tooltip_text(app.get_display_name() + "\n" +
+                                 (app.get_description() or app_category(app)))
+            self.rows.add(row)
+            if selected_id and app.get_id() == selected_id:
+                selected_row = row
+        self.rows.select_row(selected_row or self.rows.get_row_at_index(0))
+        self.rows.show_all()
+
+    def activate_selected(self, *_args: object) -> None:
+        row = self.rows.get_selected_row()
+        if row is not None:
+            self.launch(self.rows, row)
+
+    def launch(self, _list: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
+        app = row.app
         try:
             app.launch([], None)
         except GLib.Error as error:
@@ -147,22 +223,38 @@ class AppGrid(Gtk.Window):
             return
         self.destroy()
 
+    def search_key(self, _entry: Gtk.Entry, event: Gdk.EventKey) -> bool:
+        if event.keyval == Gdk.KEY_Down:
+            row = self.rows.get_selected_row()
+            if row is not None:
+                row.grab_focus()
+            return True
+        return False
+
     def on_key(self, _window: Gtk.Window, event: Gdk.EventKey) -> bool:
         if event.keyval == Gdk.KEY_Escape:
             self.destroy()
             return True
+        if event.keyval == Gdk.KEY_f and event.state & Gdk.ModifierType.CONTROL_MASK:
+            self.search.grab_focus()
+            return True
         return False
 
 
-def main() -> None:
-    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
-    with (runtime / "limen-apps.lock").open("w", encoding="ascii") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return
-        AppGrid().show_all()
-        Gtk.main()
+def activate_catalog(application: Gtk.Application) -> None:
+    window = application.get_active_window()
+    if window is None:
+        window = AppCatalog(application)
+        window.show_all()
+    # Gtk.Application forwards a second launch to this process, including when
+    # the catalogue was minimized. An old file lock only silently refused it.
+    window.present()
+
+
+def main() -> int:
+    application = Gtk.Application(application_id="org.limen.Apps")
+    application.connect("activate", activate_catalog)
+    return application.run(sys.argv)
 
 
 if __name__ == "__main__":
