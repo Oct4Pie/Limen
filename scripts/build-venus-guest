@@ -143,7 +143,12 @@ test "$(shasum -a 256 "$ring_wait_patch" | awk '{print $1}')" = \
     f247a00f31e8b15a022544bffa7e09f8e01a27aa75317c08c24a20a1d4888039 || {
     echo 'Venus upstream !45503 backport hash mismatch' >&2; exit 1
 }
-patches="$patches $feedback_tls_patch $ring_wait_patch"
+async_descriptors_patch="$project_dir/patches/mesa/0023-venus-async-descriptor-sets-and-buffer-views.patch"
+test "$(shasum -a 256 "$async_descriptors_patch" | awk '{print $1}')" = \
+    cd1a4dd42fcccd4d504c5df5011244a536cb51c52ebf202e9f92a09b4403013e || {
+    echo 'Venus asynchronous descriptor patch hash mismatch' >&2; exit 1
+}
+patches="$patches $feedback_tls_patch $ring_wait_patch $async_descriptors_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_buffer.c \
     src/virtio/vulkan/vn_command_buffer.c \

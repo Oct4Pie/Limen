@@ -90,6 +90,14 @@ msc_xfb_patch="$project_dir/patches/kosmickrisp/0133-msc-preserve-transform-feed
 msc_xfb_patch_sha256=8292c7da841a873bec88674222a381aaf55ae3c6a3382778224555f967dd8c06
 msc_key_diagnostics_patch="$project_dir/patches/kosmickrisp/0135-msc-exclude-diagnostics-from-cache-key.patch"
 msc_key_diagnostics_patch_sha256=7337cf454e9296f3787051e045d241178a7db0d184af3207ac2ac1d2d683e701
+msc_lean_patch="$project_dir/patches/kosmickrisp/0137-msc-lean-texture-emulation.patch"
+msc_lean_patch_sha256=a58ed30965a50af57f48ddb1a2d3a14e23b9f1a405357be62cf578162278a8e4
+msc_descriptor_arena_patch="$project_dir/patches/kosmickrisp/0138-msc-descriptor-table-arena.patch"
+msc_descriptor_arena_patch_sha256=8a3781bfe94a7f4a0bda3810ebed9dd2a21da49c76b1c43fafa64b553ae4b074
+msc_pending_waits_patch="$project_dir/patches/kosmickrisp/0139-kk-pending-semaphore-waits-off-ring.patch"
+msc_pending_waits_patch_sha256=027ff5c7a65c0fbdabe2eeb9fd787e8bf7b478da35c454734224d98c1d965903
+msc_slot_blocks_patch="$project_dir/patches/kosmickrisp/0141-msc-command-slot-blocks.patch"
+msc_slot_blocks_patch_sha256=c85ffad8c37e5210fb5c44507d4fee59899108cd0452918a2b3884b7eb343a31
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -737,8 +745,19 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_key_diagnostics_patch" | awk '{print $1}')" = "$msc_key_diagnostics_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_key_diagnostics_patch"
     git -C "$build_source_dir" apply "$msc_key_diagnostics_patch"
+    # Keep the gameplay stack ordered after 0136. Lean remains opt-in here.
+    test "$(shasum -a 256 "$render_restart_patch" | awk '{print $1}')" = "$render_restart_patch_sha256"
+    git -C "$build_source_dir" apply "$render_restart_patch"
+    test "$(shasum -a 256 "$msc_lean_patch" | awk '{print $1}')" = "$msc_lean_patch_sha256"
+    git -C "$build_source_dir" apply "$msc_lean_patch"
+    test "$(shasum -a 256 "$msc_descriptor_arena_patch" | awk '{print $1}')" = "$msc_descriptor_arena_patch_sha256"
+    git -C "$build_source_dir" apply "$msc_descriptor_arena_patch"
+    test "$(shasum -a 256 "$msc_pending_waits_patch" | awk '{print $1}')" = "$msc_pending_waits_patch_sha256"
+    git -C "$build_source_dir" apply "$msc_pending_waits_patch"
+    test "$(shasum -a 256 "$msc_slot_blocks_patch" | awk '{print $1}')" = "$msc_slot_blocks_patch_sha256"
+    git -C "$build_source_dir" apply "$msc_slot_blocks_patch"
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
-    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_worker_reuse_patch_sha256" "$msc_gpl_push_patch_sha256" "$msc_shadow_parity_patch_sha256" "$msc_integer_blend_patch_sha256" "$msc_derivative_patch_sha256" "$msc_clip_distance_patch_sha256" "$msc_meta_msl_patch_sha256" "$msc_worker_pool_patch_sha256" "$msc_no_unroll_patch_sha256" "$msc_xfb_patch_sha256" "$msc_key_diagnostics_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_worker_reuse_patch_sha256" "$msc_gpl_push_patch_sha256" "$msc_shadow_parity_patch_sha256" "$msc_integer_blend_patch_sha256" "$msc_derivative_patch_sha256" "$msc_clip_distance_patch_sha256" "$msc_meta_msl_patch_sha256" "$msc_worker_pool_patch_sha256" "$msc_no_unroll_patch_sha256" "$msc_xfb_patch_sha256" "$msc_key_diagnostics_patch_sha256" "$msc_lean_patch_sha256" "$msc_descriptor_arena_patch_sha256" "$msc_pending_waits_patch_sha256" "$msc_slot_blocks_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
@@ -771,9 +790,10 @@ fi
 test "$(shasum -a 256 "$texture_usage_patch" | awk '{print $1}')" = "$texture_usage_patch_sha256"
 git -C "$build_source_dir" apply --check "$texture_usage_patch"
 git -C "$build_source_dir" apply "$texture_usage_patch"
-test "$(shasum -a 256 "$render_restart_patch" | awk '{print $1}')" = "$render_restart_patch_sha256"
-git -C "$build_source_dir" apply --check "$render_restart_patch"
-git -C "$build_source_dir" apply "$render_restart_patch"
+if test -z "$msc_sdk"; then
+    test "$(shasum -a 256 "$render_restart_patch" | awk '{print $1}')" = "$render_restart_patch_sha256"
+    git -C "$build_source_dir" apply "$render_restart_patch"
+fi
 git -C "$build_source_dir" diff --check
 actual_changed_files=$(
     {
@@ -1007,6 +1027,10 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'msc_no_unroll_patch_sha256=%s\n' "$msc_no_unroll_patch_sha256"
         printf 'msc_xfb_admission_patch_sha256=%s\n' "$msc_xfb_patch_sha256"
         printf 'msc_key_diagnostics_patch_sha256=%s\n' "$msc_key_diagnostics_patch_sha256"
+        printf 'msc_lean_emulation_patch_sha256=%s\n' "$msc_lean_patch_sha256"
+        printf 'msc_descriptor_arena_patch_sha256=%s\n' "$msc_descriptor_arena_patch_sha256"
+        printf 'msc_pending_waits_patch_sha256=%s\n' "$msc_pending_waits_patch_sha256"
+        printf 'msc_slot_blocks_patch_sha256=%s\n' "$msc_slot_blocks_patch_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"
