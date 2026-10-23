@@ -3433,6 +3433,16 @@ impl AppDelegate {
                 model.memory_labels(),
                 model.selected_memory_index(),
             ),
+            (
+                &views.resolution,
+                model.resolution_choice_labels(),
+                model.selected_resolution_index(),
+            ),
+            (
+                &views.disk_size,
+                model.disk_size_choice_labels(),
+                model.selected_disk_size_index(),
+            ),
         ] {
             let current: Vec<_> = (0..picker.numberOfItems())
                 .filter_map(|index| {
@@ -3921,9 +3931,13 @@ impl AppDelegate {
             .borrow_mut()
             .as_mut()
             .context("settings model was released")
-            .and_then(|model| model.change_and_save(change));
+            .and_then(|model| {
+                let previous = model.preferences().clone();
+                model.change_and_save(change)?;
+                Ok(model.desktop_switch_summary(&previous))
+            });
         match result {
-            Ok(()) => {
+            Ok(desktop_summary) => {
                 let resource_error = self
                     .ivars()
                     .model
@@ -3940,7 +3954,19 @@ impl AppDelegate {
                 }
                 let live_message = self.apply_live_refresh();
                 let routes_message = self.publish_graphics_routes();
-                let message = live_message.as_deref().or(routes_message);
+                let combined_message = desktop_summary.map(|summary| {
+                    format!(
+                        "{} {summary}",
+                        live_message
+                            .as_deref()
+                            .or(routes_message)
+                            .unwrap_or("Saved. Changes apply at the next start.")
+                    )
+                });
+                let message = combined_message
+                    .as_deref()
+                    .or(live_message.as_deref())
+                    .or(routes_message);
                 self.refresh(message.unwrap_or("Saved. Changes apply at the next start."));
                 if let Some(views) = self.ivars().settings_views.get() {
                     views

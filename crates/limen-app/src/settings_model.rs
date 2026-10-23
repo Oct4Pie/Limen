@@ -156,7 +156,18 @@ impl SettingsModel {
                     .find(|s| s.id == selection.stack)
             })
             .is_some_and(|launch| {
-                limen_core::resolve_session_host_vulkan_lane(&self.catalogue, &preferences, launch)
+                (preferences.graphics.desktop == limen_core::DesktopProfile::Unselected
+                    || crate::vm_service::validate_desktop_stack(
+                        &preferences,
+                        launch,
+                        &self.catalogue,
+                    )
+                    .is_ok())
+                    && limen_core::resolve_session_host_vulkan_lane(
+                        &self.catalogue,
+                        &preferences,
+                        launch,
+                    )
                     .is_ok()
             })
     }
@@ -166,9 +177,6 @@ impl SettingsModel {
         api: limen_core::GraphicsApiFamily,
         id: Option<String>,
     ) {
-        if api == limen_core::GraphicsApiFamily::D3d11 {
-            preferences.graphics.option_values.clear();
-        }
         if let Some(id) = id {
             preferences.graphics.api_stacks.insert(api, id);
         } else {
@@ -247,9 +255,9 @@ impl SettingsModel {
             "preferences": self.preferences,
             "capabilities_supplied": self.capabilities.is_some(),
             "desktop": Self::desktop_labels(), "api_rows": api_rows, "options": options,
-            "resolution": Self::resolution_labels(), "retina": Self::retina_scale_labels(),
+            "resolution": self.resolution_choice_labels(), "retina": Self::retina_scale_labels(),
             "fullscreen": Self::fullscreen_labels(), "resize": Self::resize_policy_labels(),
-            "refresh_target": Self::refresh_target_labels(), "cpu_cores": self.cpu_labels(), "memory_mib": self.memory_labels(), "resource_notice": self.resource_notice(), "disk_size": Self::disk_size_labels(),
+            "refresh_target": Self::refresh_target_labels(), "cpu_cores": self.cpu_labels(), "memory_mib": self.memory_labels(), "resource_notice": self.resource_notice(), "disk_size": self.disk_size_choice_labels(),
             "network_audio_input": Self::enabled_labels(), "clipboard": Self::clipboard_labels(),
             "fex_cache": Self::fex_cache_policy_labels(), "game_logs": Self::game_log_labels(),
             "sharing": {"access": Self::shared_folder_access_labels(), "maximum_folders": 8},
@@ -272,9 +280,8 @@ impl SettingsModel {
         Ok(())
     }
 
-    /// Native desktop switch with the compatible defaults advertised by the
-    /// form. Compatible selections survive; a transport change resets the
-    /// explicit API policies together so the pickers cannot deadlock.
+    /// Change only routes whose VirGL host cannot serve the new desktop.
+    /// Independent API choices and compatibility options remain intact.
     ///
     /// # Errors
     /// Rejects unknown indices or an invalid resulting graphics selection.
@@ -285,38 +292,66 @@ impl SettingsModel {
         if desktop == DesktopProfile::Unselected {
             return Ok(());
         }
-        let compatible = self.selected_graphics_stack().is_ok_and(|stack| {
-            crate::vm_service::validate_desktop_stack(&self.preferences, stack, &self.catalogue)
-                .is_ok()
-                && limen_core::resolve_session_host_vulkan_lane(
-                    &self.catalogue,
-                    &self.preferences,
-                    stack,
-                )
-                .is_ok()
-        });
-        if compatible {
-            return Ok(());
-        }
-        self.preferences.graphics.api_stacks.clear();
-        self.preferences.graphics.option_values.clear();
-        let (d3d, gl) = match desktop {
-            DesktopProfile::VirglCgl => ("dxvk-kosmickrisp", "virgl-cgl"),
-            DesktopProfile::ZinkVenusKosmickrisp => {
-                ("dxvk-kosmickrisp", "wined3d-zink-kosmickrisp")
-            }
-            DesktopProfile::VirglAngle => ("dxvk-kosmickrisp", "wined3d-gl"),
+        let gl = match desktop {
+            DesktopProfile::VirglCgl => "virgl-cgl",
+            DesktopProfile::ZinkVenusKosmickrisp => "wined3d-zink-kosmickrisp",
+            DesktopProfile::VirglAngle => "wined3d-gl",
             DesktopProfile::Unselected => unreachable!(),
         };
-        self.preferences
-            .graphics
-            .api_stacks
-            .insert(GraphicsApiFamily::D3d11, d3d.to_owned());
-        self.preferences
-            .graphics
-            .api_stacks
-            .insert(GraphicsApiFamily::OpenGl, gl.to_owned());
+        for (api, id) in &mut self.preferences.graphics.api_stacks {
+            let stack = self
+                .catalogue
+                .stacks
+                .iter()
+                .find(|stack| stack.id == *id)
+                .with_context(|| format!("Unknown saved route {id}"))?;
+            if !crate::vm_service::desktop_route_compatible(desktop, stack) {
+                *id = if *api == GraphicsApiFamily::OpenGl {
+                    gl
+                } else {
+                    "dxvk-kosmickrisp"
+                }
+                .to_owned();
+            }
+        }
+        crate::vm_service::validate_desktop_stack(
+            &self.preferences,
+            self.selected_graphics_stack()?,
+            &self.catalogue,
+        )?;
+        limen_core::resolve_session_host_vulkan_lane(
+            &self.catalogue,
+            &self.preferences,
+            self.selected_graphics_stack()?,
+        )?;
         Ok(())
+    }
+
+    /// Describe exactly which saved routes a desktop change adjusted.
+    #[must_use]
+    pub fn desktop_switch_summary(&self, previous: &AppPreferences) -> Option<String> {
+        if previous.graphics.desktop == self.preferences.graphics.desktop {
+            return None;
+        }
+        let changes: Vec<_> = self
+            .preferences
+            .graphics
+            .api_stacks
+            .iter()
+            .filter(|(api, id)| previous.graphics.api_stacks.get(api) != Some(id))
+            .map(|(api, id)| {
+                format!(
+                    "{}: {} → {id}",
+                    api_key(*api),
+                    previous
+                        .graphics
+                        .api_stacks
+                        .get(api)
+                        .map_or("inherited", String::as_str)
+                )
+            })
+            .collect();
+        (!changes.is_empty()).then(|| format!("Adjusted routes: {}.", changes.join("; ")))
     }
 
     #[must_use]
@@ -377,6 +412,9 @@ impl SettingsModel {
                     .clone(),
             )
         };
+        if self.preferences.graphics.api_stacks.get(&api) == id.as_ref() {
+            return Ok(());
+        }
         if let Some(id) = &id {
             let stack = self
                 .catalogue
@@ -601,6 +639,33 @@ impl SettingsModel {
             .collect()
     }
 
+    fn resolution_choices(&self) -> Vec<(u16, u16)> {
+        let saved = (
+            self.preferences.display.width,
+            self.preferences.display.height,
+        );
+        let mut values = DISPLAY_PRESETS.to_vec();
+        if !values.contains(&saved) {
+            values.push(saved);
+        }
+        values
+    }
+
+    #[must_use]
+    pub fn resolution_choice_labels(&self) -> Vec<String> {
+        self.resolution_choices()
+            .iter()
+            .map(|(width, height)| {
+                let custom = if DISPLAY_PRESETS.contains(&(*width, *height)) {
+                    ""
+                } else {
+                    " (custom)"
+                };
+                format!("{width} × {height}{custom}")
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn retina_scale_labels() -> [&'static str; 2] {
         ["Standard (1×)", "Retina (2×)"]
@@ -701,9 +766,9 @@ impl SettingsModel {
             .iter()
             .map(|gib| {
                 if *gib >= 1024 {
-                    format!("{} TB", gib / 1024)
+                    format!("{} TiB", gib / 1024)
                 } else {
-                    format!("{gib} GB")
+                    format!("{gib} GiB")
                 }
             })
             .collect()
@@ -738,7 +803,7 @@ impl SettingsModel {
                         self.preferences.display.height,
                     )
             })
-            .unwrap_or(0)
+            .unwrap_or(DISPLAY_PRESETS.len())
     }
 
     #[must_use]
@@ -780,13 +845,29 @@ impl SettingsModel {
         self.memory_choices().2
     }
 
+    fn disk_size_choices(&self) -> Vec<u32> {
+        let mut values = DISK_SIZE_PRESETS.to_vec();
+        if !values.contains(&self.preferences.vm.disk_gib) {
+            values.push(self.preferences.vm.disk_gib);
+        }
+        values
+    }
+
+    #[must_use]
+    pub fn disk_size_choice_labels(&self) -> Vec<String> {
+        let mut labels = Self::disk_size_labels();
+        if !DISK_SIZE_PRESETS.contains(&self.preferences.vm.disk_gib) {
+            labels.push(format!("{} GiB (custom)", self.preferences.vm.disk_gib));
+        }
+        labels
+    }
+
     #[must_use]
     pub fn selected_disk_size_index(&self) -> usize {
-        // A size saved outside the presets shows the largest preset below it.
         DISK_SIZE_PRESETS
             .iter()
-            .rposition(|gib| *gib <= self.preferences.vm.disk_gib)
-            .unwrap_or(0)
+            .position(|gib| *gib == self.preferences.vm.disk_gib)
+            .unwrap_or(DISK_SIZE_PRESETS.len())
     }
 
     #[must_use]
@@ -887,7 +968,8 @@ impl SettingsModel {
     ///
     /// Returns an error for an unavailable picker index.
     pub fn select_resolution(&mut self, index: usize) -> Result<()> {
-        let (width, height) = *DISPLAY_PRESETS
+        let (width, height) = *self
+            .resolution_choices()
             .get(index)
             .context("selected display resolution is no longer available")?;
         (
@@ -982,7 +1064,8 @@ impl SettingsModel {
     ///
     /// Returns an error for an unavailable picker index.
     pub fn select_disk_size(&mut self, index: usize) -> Result<()> {
-        self.preferences.vm.disk_gib = *DISK_SIZE_PRESETS
+        self.preferences.vm.disk_gib = *self
+            .disk_size_choices()
             .get(index)
             .context("selected disk size is no longer available")?;
         Ok(())
@@ -1289,7 +1372,6 @@ impl SettingsModel {
             .graphics
             .api_stacks
             .insert(limen_core::GraphicsApiFamily::D3d11, stack.id.clone());
-        self.preferences.graphics.option_values.clear();
         Ok(())
     }
 
@@ -2009,6 +2091,193 @@ mod tests {
             .unwrap();
         let model = SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
         (model, root)
+    }
+
+    #[test]
+    fn audit_api_changes_preserve_options_and_same_route_is_noop() {
+        use limen_core::{GraphicsApiFamily, RuntimeCapabilities};
+        let (mut model, root) = model();
+        model
+            .preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxvk-moltenvk".to_owned());
+        model.select_graphics_option("drawable-count", 0).unwrap();
+        model.select_graphics_option("graphics-debug", 1).unwrap();
+        model.select_graphics_option("reported-gpu", 1).unwrap();
+        model
+            .select_graphics_option("d3d12-shader-model-66", 1)
+            .unwrap();
+        model
+            .select_graphics_option("d3d12-claimed-feature-level", 2)
+            .unwrap();
+        let before = model.preferences.clone();
+        let current = model.selected_api_stack_index(GraphicsApiFamily::D3d11);
+        // Re-selecting the saved route is a no-op even before guest capabilities arrive.
+        model
+            .select_api_stack(GraphicsApiFamily::D3d11, current)
+            .unwrap();
+        assert_eq!(model.preferences, before);
+
+        let capabilities: RuntimeCapabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))
+                .unwrap();
+        model.set_capabilities(Some(&capabilities));
+        let index = model
+            .catalogue
+            .stacks
+            .iter()
+            .position(|stack| stack.id == "dxvk-kosmickrisp")
+            .unwrap();
+        model
+            .change_and_save(|model| model.select_api_stack(GraphicsApiFamily::D3d11, index + 1))
+            .unwrap();
+        assert_eq!(
+            model.preferences.graphics.option_values,
+            before.graphics.option_values
+        );
+        model.select_graphics_stack(index).unwrap();
+        assert_eq!(
+            model.preferences.graphics.option_values,
+            before.graphics.option_values
+        );
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.preferences(), model.preferences());
+
+        let software = model
+            .catalogue
+            .stacks
+            .iter()
+            .position(|stack| stack.id == "wined3d-llvmpipe")
+            .unwrap();
+        let before = model.preferences.clone();
+        let error = model
+            .change_and_save(|model| model.select_graphics_stack(software))
+            .unwrap_err();
+        assert!(error.to_string().contains("drawable-count"));
+        assert_eq!(model.preferences, before);
+    }
+
+    #[test]
+    fn audit_desktop_change_keeps_other_apis_and_lists_only_adjusted_route() {
+        use limen_core::{DesktopProfile, GraphicsApiFamily};
+        let (mut model, root) = model();
+        model.preferences.graphics.desktop = DesktopProfile::VirglCgl;
+        model.preferences.graphics.api_stacks = [
+            (GraphicsApiFamily::D3d11, "dxvk-kosmickrisp".to_owned()),
+            (GraphicsApiFamily::OpenGl, "virgl-cgl".to_owned()),
+            (
+                GraphicsApiFamily::D3d12,
+                "vkd3d-proton-kosmickrisp".to_owned(),
+            ),
+            (GraphicsApiFamily::Vulkan, "venus-moltenvk".to_owned()),
+        ]
+        .into();
+        model
+            .select_graphics_option("d3d12-shader-model-66", 1)
+            .unwrap();
+        let before = model.preferences.clone();
+        model
+            .change_and_save(|model| model.switch_desktop_profile(1))
+            .unwrap();
+        assert_eq!(
+            model.preferences.graphics.api_stacks[&GraphicsApiFamily::OpenGl],
+            "wined3d-gl"
+        );
+        for api in [
+            GraphicsApiFamily::D3d11,
+            GraphicsApiFamily::D3d12,
+            GraphicsApiFamily::Vulkan,
+        ] {
+            assert_eq!(
+                model.preferences.graphics.api_stacks[&api],
+                before.graphics.api_stacks[&api]
+            );
+        }
+        assert_eq!(
+            model.preferences.graphics.option_values,
+            before.graphics.option_values
+        );
+        assert_eq!(
+            model.desktop_switch_summary(&before).unwrap(),
+            "Adjusted routes: open-gl: virgl-cgl → wined3d-gl."
+        );
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.preferences(), model.preferences());
+    }
+
+    #[test]
+    fn audit_nonrepresentative_api_conflict_fails_save_and_start() {
+        use limen_core::{DesktopProfile, GraphicsApiFamily};
+        let (mut model, root) = model();
+        let saved = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
+        model.preferences.graphics.desktop = DesktopProfile::VirglCgl;
+        model
+            .preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxvk-kosmickrisp".to_owned());
+        model
+            .preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::OpenGl, "wined3d-gl".to_owned());
+        assert!(model.save().unwrap_err().to_string().contains("wined3d-gl"));
+        assert!(
+            crate::vm_service::validate_start_settings(
+                model.preferences(),
+                model.selected_graphics_stack().unwrap()
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("wined3d-gl")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("preferences.toml")).unwrap(),
+            saved
+        );
+    }
+
+    #[test]
+    fn audit_custom_resolution_and_disk_choices_are_exact_and_persist() {
+        let (mut model, root) = model();
+        model.preferences.display.width = 1600;
+        model.preferences.display.height = 900;
+        model.preferences.vm.disk_gib = 96;
+        assert_eq!(
+            model.resolution_choice_labels()[model.selected_resolution_index()],
+            "1600 × 900 (custom)"
+        );
+        assert_eq!(
+            model.disk_size_choice_labels()[model.selected_disk_size_index()],
+            "96 GiB (custom)"
+        );
+        model
+            .select_resolution(model.selected_resolution_index())
+            .unwrap();
+        model
+            .select_disk_size(model.selected_disk_size_index())
+            .unwrap();
+        model
+            .change_and_save(|model| model.select_audio(0))
+            .unwrap();
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(
+            (
+                reopened.preferences.display.width,
+                reopened.preferences.display.height,
+                reopened.preferences.vm.disk_gib
+            ),
+            (1600, 900, 96)
+        );
+        assert_eq!(
+            reopened.resolution_choice_labels()[reopened.selected_resolution_index()],
+            "1600 × 900 (custom)"
+        );
+        assert_eq!(
+            reopened.disk_size_choice_labels()[reopened.selected_disk_size_index()],
+            "96 GiB (custom)"
+        );
     }
 
     #[test]

@@ -801,6 +801,15 @@ pub(crate) fn validate_start_settings(
     Ok(())
 }
 
+pub(crate) fn desktop_route_compatible(
+    desktop: limen_core::DesktopProfile,
+    stack: &GraphicsStack,
+) -> bool {
+    stack.transport != "virgl"
+        || (desktop != limen_core::DesktopProfile::ZinkVenusKosmickrisp
+            && (desktop == limen_core::DesktopProfile::VirglCgl) == (stack.host_target == "cgl"))
+}
+
 pub(crate) fn validate_desktop_stack(
     preferences: &AppPreferences,
     stack: &GraphicsStack,
@@ -814,28 +823,23 @@ pub(crate) fn validate_desktop_stack(
         preferences.graphics.desktop != limen_core::DesktopProfile::Unselected,
         "Choose an explicit desktop profile in Settings > Graphics to start this VM."
     );
-    // Venus and Neptune frames are imported by both VirGL desktops (ADR 0006
-    // phase 4); only a VirGL route must match the desktop's host GL.
-    anyhow::ensure!(
-        stack.transport != "virgl"
-            || (preferences.graphics.desktop == limen_core::DesktopProfile::VirglCgl)
-                == (stack.host_target == "cgl"),
-        "{} runs on the other VirGL desktop; choose its matching desktop",
-        stack.id
-    );
-    let zink = preferences.graphics.desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp;
-    if zink {
-        // The Zink desktop has no VirGL renderer; every other route works.
+    for route in
+        std::iter::once(Ok(stack)).chain(preferences.graphics.api_stacks.values().map(|id| {
+            catalogue
+                .stacks
+                .iter()
+                .find(|route| route.id == *id)
+                .with_context(|| format!("Unknown saved route {id}"))
+        }))
+    {
+        let route = route?;
         anyhow::ensure!(
-            stack.transport != "virgl"
-                && preferences.graphics.api_stacks.values().all(|id| catalogue
-                    .stacks
-                    .iter()
-                    .any(|choice| choice.id == *id && choice.transport != "virgl")),
-            "The Zink desktop has no VirGL renderer; choose a Venus, Neptune or Zink route"
+            desktop_route_compatible(preferences.graphics.desktop, route),
+            "{} needs a matching VirGL desktop; choose a compatible route or desktop",
+            route.id
         );
     }
-    Ok(zink)
+    Ok(preferences.graphics.desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp)
 }
 
 /// The guest's per-API route variables, in kernel-parameter order.
