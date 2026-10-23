@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -138,11 +139,8 @@ def prune(base, budget=BUDGET):
     return total
 
 
-def execute(env, command):
-    directory = env.get('LIMEN_SHADER_CACHE_ROOT')
-    if not directory:
-        os.execvpe(command[0], command, env)
-    directory = Path(directory)
+def lease_namespace(env):
+    directory = Path(env['LIMEN_SHADER_CACHE_ROOT'])
     base = root(env)
     # Every launcher takes the same lock before leasing, so cleanup cannot
     # remove a namespace in the gap between mkdir and shared-lock acquisition.
@@ -159,10 +157,246 @@ def execute(env, command):
         total = prune(base, budget)
         if total > budget:
             print(f'LIMEN_SHADER_CACHE_BUDGET:active-bytes={total}:high-water={budget}:cleanup-deferred', file=sys.stderr)
+    return lease
+
+
+def execute(env, command):
+    if not env.get('LIMEN_SHADER_CACHE_ROOT'):
+        os.execvpe(command[0], command, env)
+    lease = lease_namespace(env)
     # Keep the lease until the launched process and its children exit. exec
     # preserves Steam's control/shared-memory descriptors and signal semantics.
     os.set_inheritable(lease.fileno(), True)
     os.execvpe(command[0], command, env)
+
+
+def recording_namespace(env, appid, lane=None):
+    """A corpus follows the explicit title and effective Vulkan lane."""
+    if not re.fullmatch(r'[1-9][0-9]*', appid) or int(appid) > 0xffffffff:
+        raise ValueError('recordings require a Steam game ID')
+    if lane is None:
+        lane = env.get('VN_LIMEN_HOST_LANE', '')
+        if env.get('VK_DRIVER_FILES', '').endswith('/lvp_icd.json'):
+            lane = 'lavapipe'
+    if lane not in ('moltenvk', 'kosmickrisp', 'lavapipe'):
+        raise ValueError('recordings require an explicit Vulkan lane')
+    directory = root(env) / ('steam-' + appid) / lane
+    selected = env.get('LIMEN_SHADER_CACHE_ROOT')
+    if selected and Path(selected) != directory:
+        raise ValueError('recording title/lane differs from the active cache namespace')
+    return directory
+
+
+def regular_file(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('recording input is not a regular file: ' + str(path))
+    return info
+
+
+def read_recording_json(path):
+    if regular_file(path).st_size > 1024 * 1024:
+        raise ValueError('recording metadata exceeds 1 MiB')
+    with path.open('rb') as stream:
+        value = json.load(stream)
+    if not isinstance(value, dict):
+        raise ValueError('recording metadata must be an object')
+    return value
+
+
+def stable_copy(source, destination):
+    """Copy a completed recording without changing or following its input."""
+    before = regular_file(source)
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as input_:
+        opened = os.fstat(input_.fileno())
+        if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
+            raise ValueError('recording input changed while opening')
+        with destination.open('xb') as output:
+            shutil.copyfileobj(input_, output, 1024 * 1024)
+            output.flush()
+            os.fsync(output.fileno())
+        after = os.fstat(input_.fileno())
+    current = regular_file(source)
+    identity = lambda info: (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    if identity(before) != identity(after) or identity(before) != identity(current):
+        raise ValueError('recording input changed while copying')
+    return before.st_size
+
+
+def validate_recording(path):
+    """Require complete v6 framing, not successful pipeline creation.
+
+    A truncated final record is legal to upstream's reader, but this import
+    contract deliberately requires a completed snapshot. Fossilize remains
+    responsible for decompression, checksums, JSON and dependency validation.
+    """
+    size = regular_file(path).st_size
+    with path.open('rb') as stream:
+        if stream.read(16) != b'\x81FOSSILIZEDB\0\0\0\x06':
+            raise ValueError('recording is not a v6 Fossilize database')
+        offset, records = 16, 0
+        while offset < size:
+            stream.seek(offset)
+            header = stream.read(56)
+            if len(header) != 56 or any(byte not in b'0123456789abcdefABCDEF'
+                                       for byte in header[:40]):
+                raise ValueError('recording has an incomplete or invalid entry')
+            stored, format_, _, unpacked = struct.unpack_from('<IIII', header, 40)
+            if format_ not in (1, 2) or (format_ == 1 and stored != unpacked):
+                raise ValueError('recording has an invalid payload format')
+            offset += 56 + stored
+            if offset > size:
+                raise ValueError('recording has a truncated payload')
+            records += 1
+    if not records:
+        raise ValueError('recording has no entries')
+    return records
+
+
+def import_recording(appid, lane, source, env):
+    """Retain a completed corpus; no layer, VM, game or replayer is started.
+
+    A private capture launch directory preserves its route and device JSON.
+    Other directories are explicit local imports. Retaining a device capture
+    does not cause Steam's generic replayer to enable that exact feature set.
+    """
+    directory = recording_namespace(env, appid, lane)
+    source = Path(os.path.abspath(source))
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError('recording source must be a completed directory')
+    if source == directory or directory in source.parents or source in directory.parents:
+        raise ValueError('recording source overlaps its cache namespace')
+    route_path = source / 'route.json'
+    if route_path.is_symlink():
+        raise ValueError('private capture route is a symlink')
+    route = read_recording_json(route_path) if route_path.exists() else None
+    if route is not None:
+        if (route.get('schema_version') != 1
+                or route.get('status') != 'configured-before-game-exec'
+                or route.get('app_id') != appid):
+            raise ValueError('private capture route does not match the selected title')
+        database_root = source / 'fossilize'
+    else:
+        database_root = source
+    if database_root.is_symlink() or not database_root.is_dir():
+        raise ValueError('recording database directory is unavailable')
+    files = sorted(database_root.rglob('*.foz'))
+    if not files or len(files) > 512:
+        raise ValueError('recording must contain between 1 and 512 databases')
+    for path in files:
+        parent = source
+        for part in path.relative_to(source).parts[:-1]:
+            parent /= part
+            if parent.is_symlink():
+                raise ValueError('recording directory contains a symlink')
+        regular_file(path)
+    metadata = []
+    if route is not None:
+        metadata.append(route_path)
+        device = source / 'device'
+        if device.is_symlink():
+            raise ValueError('device capture directory is a symlink')
+        if device.is_dir():
+            metadata.extend(sorted(device.glob('*.json')))
+    if len(metadata) > 65:
+        raise ValueError('recording has too many device profiles')
+    for path in metadata:
+        read_recording_json(path)
+    if sum(regular_file(path).st_size for path in files + metadata) > cache_budget(env):
+        raise ValueError('recording exceeds the configured cache budget')
+    # The same namespace lease protects import and subsequent replay from the
+    # between-launch eviction policy. Publish only after every copy validates.
+    lease = lease_namespace(dict(env, LIMEN_SHADER_CACHE_ROOT=str(directory)))
+    temporary = None
+    try:
+        parent = directory / 'recordings'
+        parent.mkdir(exist_ok=True)
+        if parent.is_symlink():
+            raise ValueError('recording store is a symlink')
+        temporary = Path(tempfile.mkdtemp(prefix='.import-', dir=parent))
+        entries = []
+        for index, path in enumerate(files):
+            name = f'{index:04d}.foz'
+            destination = temporary / name
+            size = stable_copy(path, destination)
+            records = validate_recording(destination)
+            entries.append(dict(name=name, source=str(path.relative_to(source)),
+                                bytes=size, entries=records,
+                                downloaded=path.name == 'steam_pipeline_cache.foz'))
+        copied_metadata = []
+        for index, path in enumerate(metadata):
+            name = 'route.json' if path == route_path else f'device-{index:04d}.json'
+            stable_copy(path, temporary / name)
+            copied = read_recording_json(temporary / name)
+            if path == route_path and copied != route:
+                raise ValueError('private capture route changed during import')
+            copied_metadata.append(name)
+        manifest = dict(schema_version=1, app_id=appid, lane=lane,
+                        source='private-capture' if route is not None else 'local-import',
+                        databases=entries, metadata=copied_metadata,
+                        device_profile=('retained-unverified' if len(metadata) > 1 else 'missing'),
+                        dependency_coverage='unverified',
+                        replay_feature_equivalence='unverified', metal_pso_coverage='unverified')
+        (temporary / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        destination = parent / temporary.name.replace('.import-', 'capture-', 1)
+        os.replace(temporary, destination)
+        temporary = None
+        print(f'LIMEN_SHADER_RECORDING:imported:appid={appid}:lane={lane}:databases={len(entries)}:'
+              f'device-profile={manifest["device_profile"]}:path={destination}:coverage=recorded-objects-only',
+              file=sys.stderr, flush=True)
+        return destination
+    finally:
+        if temporary is not None:
+            shutil.rmtree(temporary)
+        lease.close()
+
+
+def retained_recordings(appid, env, mode, *, grouped=False):
+    """Return only complete, correctly scoped published corpus sets."""
+    parent = recording_namespace(env, appid) / 'recordings'
+    databases, sets, profiles = [], 0, 0
+    if not parent.exists():
+        return databases, sets, profiles
+    if parent.is_symlink():
+        raise ValueError('recording store is a symlink')
+    for directory in sorted(parent.glob('capture-*')):
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError('recording set is not a private directory')
+        manifest = read_recording_json(directory / 'manifest.json')
+        if (manifest.get('schema_version') != 1 or manifest.get('app_id') != appid
+                or manifest.get('lane') != parent.parent.name):
+            raise ValueError('recording manifest title/lane mismatch')
+        rows = manifest.get('databases')
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 512:
+            raise ValueError('recording manifest has no bounded database list')
+        selected = []
+        downloaded = False
+        names = set()
+        for entry in rows:
+            if (not isinstance(entry, dict) or
+                    not re.fullmatch(r'[0-9]{4}\.foz', str(entry.get('name', ''))) or
+                    entry['name'] in names or type(entry.get('bytes')) is not int or
+                    type(entry.get('downloaded')) is not bool):
+                raise ValueError('recording manifest has an invalid database entry')
+            names.add(entry['name'])
+            path = directory / entry['name']
+            if regular_file(path).st_size != entry['bytes']:
+                raise ValueError('recording database changed after import')
+            downloaded |= entry['downloaded']
+            selected.append(path)
+        if mode == 'recorded' and downloaded:
+            # Keep sets together: recorded objects may reference dependencies
+            # present only in the downloaded database imported alongside them.
+            print('LIMEN_SHADER_RECORDING:skipped=download-dependent-set:scope=recorded',
+                  file=sys.stderr, flush=True)
+            continue
+        if grouped:
+            databases.append(selected)
+        else:
+            databases.extend(selected)
+        sets += 1
+        profiles += manifest.get('device_profile') == 'retained-unverified'
+    return databases, sets, profiles
 
 
 def replay_cache_input(argument, env):
@@ -278,10 +512,29 @@ def replay(program, args):
 
 
 def precompile(appid, env):
+    if env.get('LIMEN_SHADER_PRECOMPILE', 'off') == 'off':
+        return
+    if (env.get('LIMEN_STEAM_DRIVER_PROBE') == '1' or
+            env.get('MESA_SHADER_CACHE_DISABLE') == 'true' or
+            env.get('MESA_SHADER_CACHE_DIR', '').startswith('/run/')):
+        print('LIMEN_SHADER_PRECOMPILE:explicit-probe-or-diagnostic-policy-preserved',
+              file=sys.stderr, flush=True)
+        return
+    directory = recording_namespace(env, appid)
+    env = dict(env, LIMEN_SHADER_CACHE_ROOT=str(directory))
+    lease = lease_namespace(env)
+    try:
+        return precompile_leased(appid, env)
+    finally:
+        lease.close()
+
+
+def precompile_leased(appid, env):
     """Opt-in launch barrier using Steam's installed replayer and route policy.
 
-    Steam remains responsible for downloads. Never claim a missing database is
-    complete coverage, or let a failed warm-up silently start the game.
+    Steam remains responsible for downloads. Missing inputs are not complete
+    coverage. Process failures stop launch; process success alone does not prove
+    exact enabled features, complete pipeline coverage or warm Metal PSOs.
     """
     mode = env.get('LIMEN_SHADER_PRECOMPILE', 'off')
     if mode == 'off':
@@ -311,9 +564,17 @@ def precompile(appid, env):
                        and (p.name.startswith('steamapp') or
                             (mode == 'available' and p.name == 'steam_pipeline_cache.foz')))
     downloaded = sum(p.name == 'steam_pipeline_cache.foz' for p in databases)
-    print(f'LIMEN_SHADER_PRECOMPILE:appid={appid}:scope={mode}:databases={len(databases)}:downloaded={downloaded}:coverage=available-only',
+    retained, sets, profiles = retained_recordings(appid, env, mode, grouped=True)
+    # Fossilize initializes one VkDevice from its first application record.
+    # Keep independently captured sets in separate processes so a preceding
+    # game's/session's profile cannot silently govern every imported set.
+    jobs = ([databases] if databases else []) + retained
+    total = sum(len(job) for job in jobs)
+    print(f'LIMEN_SHADER_PRECOMPILE:appid={appid}:scope={mode}:databases={total}:downloaded={downloaded}:'
+          f'retained-sets={sets}:retained-device-profiles={profiles}:coverage=available-only:'
+          'feature-profile-equivalence=unverified:metal-pso-coverage=unverified',
           file=sys.stderr, flush=True)
-    if not databases:
+    if not jobs:
         print('LIMEN_SHADER_PRECOMPILE:no-available-databases:first-use-compilation-remains',
               file=sys.stderr, flush=True)
         return
@@ -322,9 +583,14 @@ def precompile(appid, env):
     for key in ('FOSSILIZE_REPLAY_WRAPPER', 'FOSSILIZE_REPLAY_WRAPPER_ORIGINAL_APP',
                 'STEAM_FOSSILIZE_REPLAY_WRAP'):
         child_env.pop(key, None)
-    subprocess.run([sys.executable, '-I', str(policy), 'replay', appid,
-                    str(replayer), *map(str, databases)], env=child_env, check=True)
-    print('LIMEN_SHADER_PRECOMPILE:complete:coverage=available-only', file=sys.stderr, flush=True)
+    for index, job in enumerate(jobs, 1):
+        print(f'LIMEN_SHADER_PRECOMPILE:replay-set={index}/{len(jobs)}:databases={len(job)}',
+              file=sys.stderr, flush=True)
+        subprocess.run([sys.executable, '-I', str(policy), 'replay', appid,
+                        str(replayer), *map(str, job)], env=child_env, check=True)
+    print('LIMEN_SHADER_PRECOMPILE:replay-returned-success:coverage=available-only:'
+          'feature-profile-equivalence=unverified:metal-pso-coverage=unverified',
+          file=sys.stderr, flush=True)
 
 
 if __name__ == '__main__':
@@ -340,6 +606,8 @@ if __name__ == '__main__':
             execute(dict(os.environ), sys.argv[2:])
         elif sys.argv[1] == 'precompile':
             precompile(sys.argv[2], dict(os.environ))
+        elif sys.argv[1] == 'import' and len(sys.argv) == 5:
+            print(import_recording(sys.argv[2], sys.argv[3], sys.argv[4], dict(os.environ)))
         else:
             raise ValueError('unknown-operation')
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

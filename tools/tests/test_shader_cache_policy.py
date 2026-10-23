@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import struct
 import sys
@@ -244,6 +245,214 @@ class ShaderCacheTests(unittest.TestCase):
             self.assertIn('skipped=no-recorded-databases', only.stderr)
             env['LIMEN_SHADER_REPLAY_SCOPE'] = 'unknown'
             self.assertNotEqual(run(downloaded).returncode, 0)
+
+
+    def recording(self, directory, name='pipelines.1.foz', payload=b'{}'):
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / name
+        path.write_bytes(b'\x81FOSSILIZEDB\0\0\0\x06' + b'0' * 40 +
+                         struct.pack('<IIII', len(payload), 1, 0, len(payload)) + payload)
+        return path
+
+    def replay_fixture(self, home):
+        base = Path(home)
+        replayer = base / 'Steam/steamrtarm64/fossilize_replay'
+        replayer.parent.mkdir(parents=True)
+        replayer.write_text('#!/bin/sh\nexit 0\n')
+        replayer.chmod(0o755)
+        tool = base / 'tool'
+        tool.mkdir()
+        result = base / 'called.json'
+        (tool / 'limen-steam-policy').write_text(
+            'import os,sys,json\nfrom pathlib import Path\n'
+            'Path(os.environ["RESULT"]).write_text(json.dumps(sys.argv[1:]))\n')
+        env = self.env(home) | dict(STEAM_COMPAT_CLIENT_INSTALL_PATH=str(replayer.parents[1]),
+                                   LIMEN_STEAM_TOOL_ROOT=str(tool),
+                                   LIMEN_SHADER_PRECOMPILE='recorded', RESULT=str(result))
+        return env, replayer, result
+
+    def test_private_recording_survives_source_removal_and_replays_without_steam_jobs(self):
+        with tempfile.TemporaryDirectory() as home:
+            env, replayer, result = self.replay_fixture(home)
+            source = Path(home) / 'launch-private'
+            original = self.recording(source / 'fossilize')
+            (source / 'device').mkdir()
+            profile = dict(schema=1, origin='limen-vkCreateDevice-capture-v1', complete=True)
+            (source / 'device/device-1.json').write_text(json.dumps(profile))
+            route = dict(schema_version=1, status='configured-before-game-exec', app_id='42')
+            (source / 'route.json').write_text(json.dumps(route))
+            original_data = original.read_bytes()
+            imported = subprocess.run(
+                [sys.executable, '-I', str(HELPER), 'import', '42', 'kosmickrisp', str(source)],
+                env=env, capture_output=True, text=True)
+            self.assertEqual(imported.returncode, 0, imported.stderr)
+            destination = Path(imported.stdout.strip())
+            manifest = json.loads((destination / 'manifest.json').read_text())
+            self.assertEqual((manifest['app_id'], manifest['lane']), ('42', 'kosmickrisp'))
+            self.assertEqual(manifest['device_profile'], 'retained-unverified')
+            self.assertEqual(manifest['replay_feature_equivalence'], 'unverified')
+            self.assertEqual(manifest['metal_pso_coverage'], 'unverified')
+            self.assertEqual(json.loads((destination / 'route.json').read_text()), route)
+            self.assertEqual(json.loads((destination / 'device-0001.json').read_text()), profile)
+            self.assertEqual(original.read_bytes(), original_data)
+            shutil.rmtree(source)
+            self.assertFalse((Path(home) / 'Steam/steamapps/shadercache').exists())
+            with contextlib.redirect_stderr(io.StringIO()) as log:
+                CACHE['precompile']('42', env)
+            self.assertEqual(json.loads(result.read_text()),
+                             ['replay', '42', str(replayer), str(destination / '0000.foz')])
+            self.assertEqual((destination / '0000.foz').read_bytes(), original_data)
+            self.assertIn('retained-sets=1:retained-device-profiles=1', log.getvalue())
+            self.assertIn('feature-profile-equivalence=unverified:metal-pso-coverage=unverified',
+                          log.getvalue())
+            self.assertNotIn(':complete:', log.getvalue())
+
+    def test_import_and_replay_keep_title_and_lane_isolation(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.env(home)
+            source = Path(home) / 'recording'
+            self.recording(source)
+            destination = CACHE['import_recording']('42', 'kosmickrisp', source, env)
+            self.assertEqual(CACHE['retained_recordings']('42', env, 'recorded')[0],
+                             [destination / '0000.foz'])
+            self.assertEqual(CACHE['retained_recordings']('43', env, 'recorded'), ([], 0, 0))
+            other = self.env(home, 'moltenvk')
+            self.assertEqual(CACHE['retained_recordings']('42', other, 'recorded'), ([], 0, 0))
+            env['LIMEN_SHADER_CACHE_ROOT'] = str(destination.parent.parent)
+            with self.assertRaisesRegex(ValueError, 'differs from the active'):
+                CACHE['retained_recordings']('43', env, 'available')
+
+    def test_import_rejects_incomplete_database_without_publishing_a_partial_set(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.env(home)
+            source = Path(home) / 'recording'
+            first = self.recording(source, 'a.foz')
+            invalid = source / 'b.foz'
+            valid = first.read_bytes()
+            for data in (b'bad', valid[:-1], valid + b'\0' * 56, valid[:16]):
+                invalid.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    CACHE['import_recording']('42', 'kosmickrisp', source, env)
+                store = CACHE['recording_namespace'](env, '42') / 'recordings'
+                self.assertEqual(list(store.iterdir()), [])
+                self.assertEqual(first.read_bytes(), valid)
+
+    def test_import_rejects_wrong_title_symlinks_and_oversized_inputs(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.env(home)
+            source = Path(home) / 'recording'
+            self.recording(source / 'fossilize')
+            route = source / 'route.json'
+            route.write_text(json.dumps(dict(schema_version=1,
+                                             status='configured-before-game-exec', app_id='43')))
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                CACHE['import_recording']('42', 'kosmickrisp', source, env)
+            route.unlink()
+            outside = self.recording(Path(home) / 'outside')
+            (source / 'linked.foz').symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, 'not a regular file'):
+                CACHE['import_recording']('42', 'kosmickrisp', source, env)
+            (source / 'linked.foz').unlink()
+            self.recording(source, 'large.foz', b'x' * (1024 * 1024))
+            with self.assertRaisesRegex(ValueError, 'exceeds the configured cache budget'):
+                CACHE['import_recording']('42', 'kosmickrisp', source,
+                                          env | {'LIMEN_SHADER_CACHE_BUDGET_MB': '1'})
+            self.assertFalse(CACHE['root'](env).exists())
+
+    def test_download_dependencies_stay_with_the_imported_set(self):
+        with tempfile.TemporaryDirectory() as home, contextlib.redirect_stderr(io.StringIO()) as log:
+            env = self.env(home)
+            source = Path(home) / 'recording'
+            self.recording(source, 'steamapp_pipeline_cache.foz')
+            self.recording(source, 'steam_pipeline_cache.foz')
+            destination = CACHE['import_recording']('42', 'kosmickrisp', source, env)
+            self.assertEqual(len(CACHE['retained_recordings']('42', env, 'available')[0]), 2)
+            self.assertEqual(CACHE['retained_recordings']('42', env, 'recorded'), ([], 0, 0))
+            self.assertIn('skipped=download-dependent-set', log.getvalue())
+            self.assertTrue((destination / '0000.foz').exists())
+
+    def test_import_and_precompile_hold_the_namespace_lease_until_completion(self):
+        with tempfile.TemporaryDirectory() as home:
+            env, _, _ = self.replay_fixture(home)
+            source = Path(home) / 'recording'
+            self.recording(source)
+            directory = CACHE['recording_namespace'](env, '42')
+            checked = []
+            def verify_lease():
+                with (directory / '.lease').open('a') as lease:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                checked.append(True)
+            copy = shutil.copyfileobj
+            def copied(*args, **kwargs):
+                verify_lease()
+                return copy(*args, **kwargs)
+            with mock.patch.object(shutil, 'copyfileobj', side_effect=copied):
+                CACHE['import_recording']('42', 'kosmickrisp', source, env)
+            with mock.patch.object(subprocess, 'run', side_effect=lambda *a, **k: verify_lease()):
+                CACHE['precompile']('42', env)
+            self.assertEqual(len(checked), 2)
+            with (directory / '.lease').open('a') as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_changed_recording_or_escaped_manifest_cannot_reach_replayer(self):
+        with tempfile.TemporaryDirectory() as home:
+            env, _, result = self.replay_fixture(home)
+            source = Path(home) / 'recording'
+            self.recording(source)
+            destination = CACHE['import_recording']('42', 'kosmickrisp', source, env)
+            manifest_path = destination / 'manifest.json'
+            manifest = json.loads(manifest_path.read_text())
+            manifest['databases'][0]['name'] = '../elsewhere.foz'
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, 'invalid database entry'):
+                CACHE['precompile']('42', env)
+            manifest['databases'][0]['name'] = '0000.foz'
+            manifest_path.write_text(json.dumps(manifest))
+            (destination / '0000.foz').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'changed after import'):
+                CACHE['precompile']('42', env)
+            self.assertFalse(result.exists())
+
+
+    def test_import_detects_a_capture_writer_and_discards_the_partial_copy(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.env(home)
+            source = Path(home) / 'recording'
+            path = self.recording(source)
+            copy = shutil.copyfileobj
+            def changed(*args, **kwargs):
+                copy(*args, **kwargs)
+                with path.open('ab') as stream:
+                    stream.write(b'active-writer')
+            with mock.patch.object(shutil, 'copyfileobj', side_effect=changed):
+                with self.assertRaisesRegex(ValueError, 'changed while copying'):
+                    CACHE['import_recording']('42', 'kosmickrisp', source, env)
+            store = CACHE['recording_namespace'](env, '42') / 'recordings'
+            self.assertEqual(list(store.iterdir()), [])
+
+    def test_independent_capture_sets_get_independent_replay_processes(self):
+        with tempfile.TemporaryDirectory() as home:
+            env, replayer, _ = self.replay_fixture(home)
+            destinations = []
+            for index in range(2):
+                source = Path(home) / f'capture-{index}'
+                self.recording(source)
+                destinations.append(CACHE['import_recording']('42', 'kosmickrisp', source, env))
+            with mock.patch.object(subprocess, 'run') as replay:
+                CACHE['precompile']('42', env)
+            self.assertEqual(replay.call_count, 2)
+            self.assertEqual({tuple(call.args[0][5:]) for call in replay.call_args_list},
+                             {(str(replayer), str(path / '0000.foz')) for path in destinations})
+
+    def test_precompile_does_not_override_a_probe_or_explicit_diagnostic_cache(self):
+        with tempfile.TemporaryDirectory() as home:
+            for policy in ({'LIMEN_STEAM_DRIVER_PROBE': '1'},
+                           {'MESA_SHADER_CACHE_DISABLE': 'true'},
+                           {'MESA_SHADER_CACHE_DIR': '/run/diagnostic'}):
+                env = self.env(home) | policy | {'LIMEN_SHADER_PRECOMPILE': 'recorded'}
+                CACHE['precompile']('42', env)
+                self.assertFalse(CACHE['root'](env).exists())
 
     def test_precompile_uses_title_library_and_stops_on_replay_failure(self):
         with tempfile.TemporaryDirectory() as home:

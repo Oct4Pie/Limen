@@ -142,9 +142,12 @@ What to expect:
   Limen waits for its available recorded and Steam-downloaded pipelines before
   starting the game, using that game's selected Vulkan route and persistent
   cache. `recorded` instead of `available` uses only your own recordings;
-  removing the option returns launch timing to Steam. Steam owns downloads: if
-  it has supplied no database, Limen reports that, and unseen areas can still
-  compile during play. Replay failures stop the launch.
+  completed recordings imported into Limen's title cache remain selectable
+  without a Steam shader job. Removing the option returns launch timing to
+  Steam. Steam owns community downloads. If neither source has data, Limen
+  reports that; unseen areas can still compile during play. A successful
+  replay does not guarantee all game pipelines are warm. Replay process
+  failures stop the launch.
 - **Anti-cheat games** are not expected to work. Don't use Limen for protected
   online play.
 - Mac game controllers are not forwarded yet; use keyboard and mouse.
