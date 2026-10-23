@@ -59,8 +59,10 @@ if test ! -d "$source_dir/.git"; then
     git -C "$source_dir" checkout --detach FETCH_HEAD
 fi
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" || exit 1
+fresh_source=0
 if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
     test -z "$(git -C "$source_dir" status --porcelain)" || { echo 'unrecorded CGL source changes' >&2; exit 1; }
+    fresh_source=1
     for prerequisite in $(git -C "$project_dir" ls-files 'patches/virglrenderer/*.patch'); do
         git -C "$source_dir" apply "$project_dir/$prerequisite"
     done
@@ -69,7 +71,9 @@ if ! git -C "$source_dir" apply --reverse --check "$patch" 2>/dev/null; then
     git -C "$source_dir" apply "$patch"
 fi
 # Keep existing CGL checkouts current with Venus pipeline prerequisites too.
-for record in \
+# A fresh checkout already has the whole series, and later patches (0033)
+# move code whose marker this check looks for, so skip it there.
+test "$fresh_source" = 1 || for record in \
     '0025-pipeline-activity-and-failed-objects.patch|LIMEN_PIPELINE_EVENT' \
     '0026-reject-null-pipeline-bind.patch|LIMEN_VKR_INVALID_PIPELINE' \
     '0027-persistent-pipeline-cache.patch|limen_cache_init' \
