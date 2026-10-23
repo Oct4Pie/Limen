@@ -521,7 +521,7 @@ define_class!(
             }
             let item = match item_identifier.to_string().as_str() {
                 HOME_TOOLBAR_INPUT => Some(self.make_home_toolbar_item(
-                    item_identifier, "Mouse Capture", "computermouse",
+                    item_identifier, "Mouse Capture", "cursorarrow.rays",
                     "Cmd+Esc releases guest input. Mouse Capture also releases it without a guest response.", sel!(togglePointerCapture:),
                 )),
                 HOME_TOOLBAR_START => Some(self.make_home_toolbar_item(
@@ -548,14 +548,14 @@ define_class!(
                 HOME_TOOLBAR_DESKTOP => Some(self.make_home_toolbar_item(
                     item_identifier,
                     "Home",
-                    "house",
+                    "menubar.dock.rectangle",
                     "Minimize guest windows through the compositor; older runtimes use Super-D",
                     sel!(guestShowDesktop:),
                 )),
                 HOME_TOOLBAR_WINDOWS => Some(self.make_home_toolbar_item(
                     item_identifier,
                     "Windows",
-                    "rectangle.stack",
+                    "macwindow.on.rectangle",
                     "Choose a guest window, even when the focused app ignores input",
                     sel!(guestWindowList:),
                 )),
