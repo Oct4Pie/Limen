@@ -185,7 +185,7 @@ class Session:
  def run(self):
   (root/'effective').write_text(self.env['WINEDLLOVERRIDES'])
   return 0
- def run_proc(self,argv):
+ def run_proc(self,argv,local_env=None):
   assert argv == ['wine-probe','/d3ddriverquery64.exe']
   print('PROBE_RESPONSE')
   return 0
@@ -328,7 +328,7 @@ class Session:
  def __init__(self):self.env=dict(os.environ)
  def init_wine(self):pass
  def init_session(self,update):record('update='+str(update))
- def run_proc(self,args):record('proc='+repr(args))
+ def run_proc(self,args,local_env=None):record('proc='+repr(args))
  def run(self):
   record('args='+repr(sys.argv[2:]))
   record('dlls='+self.env['WINEDLLOVERRIDES'])

@@ -168,6 +168,9 @@ if os.environ.get('LIMEN_D3D11_ROUTE'):
                    stdout=sys.stderr if driver_probe else None)
 proton.g_session.env.update(diagnostics['environment'](proton.g_session.env))
 try:
+    if (proton.g_session.env.get('LIMEN_SHADER_CAPTURE_APPLICATION') and
+            proton.g_session.env.get('LIMEN_MSC_CAPTURE_SESSION') and not driver_probe):
+        raise ValueError('automatic device capture conflicts with explicit diagnostic capture')
     diagnostics['configure_msc_capture'](proton.g_session.env)
 except (OSError, ValueError, TypeError, KeyError) as error:
     reject_route(f'LIMEN_MSC_CAPTURE_REJECTED:reason={error}')
@@ -181,7 +184,23 @@ else:
     proton.setup_steam_dir_drive()
 if not driver_probe:
     install_dock_icon()
+capture_policy = capture = None
+capture_requested = proton.g_session.env.get('LIMEN_SHADER_CAPTURE_APPLICATION')
+probe_capture_env = driver_probe and any(
+    key.startswith('LIMEN_FOSSILIZE_CAPTURE_') or key in (
+        'LIMEN_MSC_CAPTURE_SESSION', 'LIMEN_MSC_DEVICE_CAPTURE_DIR')
+    for key in proton.g_session.env)
+if capture_requested or probe_capture_env:
+    # Apply only after prefix setup, wineserver wait and helper processes.
+    # The application name selects the eventual Wine child; the launcher PID
+    # is not the game's PID and must never be used as its device identity.
+    capture_policy = runpy.run_path(os.path.join(os.path.dirname(__file__), 'limen-shader-cache'))
+    try:
+        capture = capture_policy['begin_device_capture'](proton.g_session.env)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        reject_route(f'LIMEN_SHADER_CAPTURE_REJECTED:reason={error}')
 watch = diagnostics['CrashWatch'](proton.g_session.env) if os.environ.get('LIMEN_CRASH_DIAGNOSTICS') == '1' else None
+status = None
 try:
     if driver_probe:
         # This helper isn't a game. steam.exe creates another process without
@@ -193,6 +212,12 @@ try:
 finally:
     if watch:
         watch.close()
+    if capture is not None:
+        try:
+            capture_policy['finish_device_capture'](capture, status)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            # Recording bookkeeping cannot change the game's exit status.
+            print(f'LIMEN_SHADER_CAPTURE:queue-hint-failed:{error}', file=sys.stderr, flush=True)
 print(f"LIMEN_STEAM_GAME_EXIT:appid={os.environ.get('SteamAppId', 'unknown')}:status={status}", file=notice_output, flush=True)
 if driver_probe:
     raise SystemExit(status)
