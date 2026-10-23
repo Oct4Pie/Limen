@@ -2,6 +2,7 @@
 # Build only. The resulting signed app points at the supplied isolated state.
 set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+python3 "$project_dir/tools/build_checkout.py" "$project_dir"
 usage() {
     echo 'usage: scripts/build-user-test-app --data-root ABS --output-root ABS --app ABS --neptune-root ABS [--resume-package | --resume-app]'
 }

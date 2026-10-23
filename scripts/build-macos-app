@@ -5,6 +5,7 @@
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+python3 "$project_dir/tools/build_checkout.py" "$project_dir"
 destination=${1:-"$project_dir/build/bundles/Limen.app"}
 identity=${LIMEN_CODESIGN_IDENTITY:--}
 test_application_support_root=${LIMEN_TEST_APPLICATION_SUPPORT_ROOT:-}
