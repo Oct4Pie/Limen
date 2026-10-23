@@ -278,7 +278,12 @@ define_class!(
                 NSApplicationTerminateReply::TerminateCancel
             } else if self.vm_is_inactive() {
                 self.end_home_presentation();
-                NSApplicationTerminateReply::TerminateNow
+                if self.ivars().controller.borrow_mut().poll_telemetry_shutdown() {
+                    NSApplicationTerminateReply::TerminateNow
+                } else {
+                    self.ivars().termination_pending.set(true);
+                    NSApplicationTerminateReply::TerminateLater
+                }
             } else if self.ivars().recovery.borrow().is_active() {
                 self.refresh("Disk recovery is still active. Finish it before quitting Limen.");
                 NSApplicationTerminateReply::TerminateCancel
@@ -1237,7 +1242,10 @@ define_class!(
             self.poll_library_launch();
             self.refresh_guest_controls();
 
-            if self.ivars().termination_pending.get() && self.vm_is_inactive() {
+            if self.ivars().termination_pending.get()
+                && self.vm_is_inactive()
+                && self.ivars().controller.borrow_mut().poll_telemetry_shutdown()
+            {
                 self.ivars().termination_pending.set(false);
                 self.end_home_presentation();
                 NSApplication::sharedApplication(self.mtm())
@@ -1756,6 +1764,10 @@ impl AppDelegate {
     fn request_default_vm_start(&self) -> Result<String> {
         self.ivars().home_state.borrow_mut().user_acted();
         self.ensure_recovery_inactive()?;
+        // The native preparation worker precedes VmController's launch guard.
+        // Preserve the typed ConsentRequired error before runtime or disk work.
+        limen_app::telemetry_store::TelemetryStore::open(self.ivars().disks.data_root())?
+            .require_decision()?;
         if self.ivars().storage_worker.borrow().is_some() {
             anyhow::bail!("Wait for storage cleanup to finish before Play.");
         }

@@ -32,6 +32,7 @@ pub mod telemetry;
 mod telemetry_present;
 pub mod telemetry_runtime;
 pub mod telemetry_store;
+mod telemetry_upload;
 pub mod vm_controller;
 mod vm_output;
 mod vm_process;

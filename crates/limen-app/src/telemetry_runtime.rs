@@ -56,6 +56,7 @@ pub struct SessionTelemetry {
     foreground: Option<(String, Duration)>,
     started: Instant,
     pub last_error: Option<String>,
+    upload_wakeup: Option<crate::telemetry_upload::UploadWakeup>,
 }
 
 fn unix_seconds() -> u64 {
@@ -87,6 +88,7 @@ impl SessionTelemetry {
             foreground: None,
             started: Instant::now(),
             last_error: None,
+            upload_wakeup: None,
         };
         // Do not replay records belonging to previous guest boots. Existing
         // unfinished local summaries are separately closed as interrupted.
@@ -110,6 +112,17 @@ impl SessionTelemetry {
                 .save_session(&record, true, unix_seconds())?;
         }
         Ok(telemetry)
+    }
+
+    pub(crate) fn set_upload_wakeup(
+        &mut self,
+        wakeup: Option<crate::telemetry_upload::UploadWakeup>,
+    ) {
+        self.upload_wakeup = wakeup;
+        // Includes unfinished records recovered/finalized by the constructor.
+        if let Some(wakeup) = &self.upload_wakeup {
+            wakeup.notify();
+        }
     }
 
     fn source_files(&self) -> Result<Vec<(String, PathBuf)>> {
@@ -342,6 +355,9 @@ impl SessionTelemetry {
             );
             self.store
                 .save_session(&active.record, true, unix_seconds())?;
+            if let Some(wakeup) = &self.upload_wakeup {
+                wakeup.notify();
+            }
             self.active.remove(name);
         } else {
             self.store
@@ -472,6 +488,9 @@ impl SessionTelemetry {
             );
             self.store
                 .save_session(&active.record, true, unix_seconds())?;
+            if let Some(wakeup) = &self.upload_wakeup {
+                wakeup.notify();
+            }
         }
         Ok(())
     }

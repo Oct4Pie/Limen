@@ -73,6 +73,7 @@ pub struct VmController {
     disk_space: Option<limen_core::DiskSpaceReport>,
     developer_access_error: Option<String>,
     session_telemetry: Option<crate::telemetry_runtime::SessionTelemetry>,
+    telemetry_upload: Option<crate::telemetry_upload::UploadWorker>,
 }
 
 impl VmController {
@@ -701,6 +702,29 @@ impl VmController {
         // Typed ConsentRequired lets the native first-start surface ask an
         // unselected Yes/No question before any disk preparation or VM boot.
         telemetry_store.require_decision()?;
+        // Keep retries alive while the desktop is stopped. Changing data roots
+        // cancels the old worker, retaining it until child cleanup completes.
+        if self
+            .telemetry_upload
+            .as_ref()
+            .is_some_and(|worker| !worker.is_for_store(&telemetry_store))
+        {
+            if !self.poll_telemetry_shutdown() {
+                bail!("Background telemetry is still stopping; retry shortly.");
+            }
+        }
+        if self.telemetry_upload.is_none() {
+            self.telemetry_upload = match crate::telemetry_upload::UploadWorker::start(
+                telemetry_store.clone(),
+                crate::telemetry_upload::APPROVED_SUMMARY_ENDPOINT,
+            ) {
+                Ok(worker) => worker,
+                Err(error) => {
+                    eprintln!("Automatic telemetry scheduler unavailable: {error:#}");
+                    None
+                }
+            };
+        }
         let route = crate::telemetry::RouteSummary {
             requested: std::collections::BTreeMap::from([("stack".into(), stack.id.clone())]),
             ..Default::default()
@@ -711,7 +735,12 @@ impl VmController {
             runtime.version(),
             route,
         ) {
-            Ok(telemetry) => Some(telemetry),
+            Ok(mut telemetry) => {
+                telemetry.set_upload_wakeup(
+                    self.telemetry_upload.as_ref().map(|worker| worker.wakeup()),
+                );
+                Some(telemetry)
+            }
             Err(error) => {
                 eprintln!("Local session telemetry unavailable: {error:#}");
                 None
@@ -1314,6 +1343,28 @@ impl VmController {
         self.session_telemetry
             .as_ref()
             .map_or_else(Vec::new, |telemetry| telemetry.active_records())
+    }
+
+    /// Nonblocking native-termination gate, called after VM/session finalization.
+    /// Return true only after the uploader has cancelled and reaped its child.
+    #[must_use]
+    pub fn poll_telemetry_shutdown(&mut self) -> bool {
+        if let Some(worker) = self.telemetry_upload.as_mut() {
+            worker.request_shutdown();
+            if !worker.shutdown_complete() {
+                return false;
+            }
+        }
+        self.telemetry_upload = None;
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_telemetry_upload_for_test(
+        &mut self,
+        worker: crate::telemetry_upload::UploadWorker,
+    ) {
+        self.telemetry_upload = Some(worker);
     }
 
     fn poll_session_telemetry(&mut self) {

@@ -3,25 +3,101 @@ use crate::telemetry::*;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
-    io::Write,
+    io::{Read, Seek, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 const MAX_JSON: u64 = 256 * 1024;
 const QUEUE_AGE_SECONDS: u64 = 7 * 24 * 60 * 60;
 const MAX_PENDING: usize = 256;
 
+// Separate store instances share these short queue-edit critical sections.
+// No filesystem edit lock is held while transport is running.
+static QUEUE_EDITS: Mutex<()> = Mutex::new(());
+static QUEUE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Default)]
+struct StoreCoordination {
+    upload_active: AtomicBool,
+    consent_generation: AtomicU64,
+}
+
+fn store_coordination(root: &Path) -> Result<Arc<StoreCoordination>> {
+    static STORES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<StoreCoordination>>>> = OnceLock::new();
+    let mut stores = STORES
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .map_err(|_| anyhow::anyhow!("telemetry store registry poisoned"))?;
+    stores.retain(|_, state| state.strong_count() > 0);
+    let state = stores.get(root).and_then(Weak::upgrade).unwrap_or_default();
+    stores.insert(root.to_owned(), Arc::downgrade(&state));
+    Ok(state)
+}
+
+// Resolve accepted OS aliases before selecting the in-process coordinator. The
+// data directory need not exist yet: resolve its deepest existing ancestor and
+// preserve only the missing normal path components. Opening a store stays read-only.
+fn physical_store_root(path: &Path) -> Result<PathBuf> {
+    crate::storage_retention::real_path(path)?;
+    let mut ancestor = path.to_owned();
+    let mut missing = Vec::new();
+    loop {
+        match fs::canonicalize(&ancestor) {
+            Ok(mut root) => {
+                for component in missing.into_iter().rev() {
+                    root.push(component);
+                }
+                crate::storage_retention::real_path(&root)?;
+                return Ok(root);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let component = ancestor
+                    .file_name()
+                    .context("telemetry root has an unresolved parent component")?
+                    .to_owned();
+                missing.push(component);
+                ensure!(ancestor.pop(), "telemetry root has no existing ancestor");
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+struct UploadAttempt<'a>(&'a AtomicBool);
+impl<'a> UploadAttempt<'a> {
+    fn acquire(active: &'a AtomicBool) -> Option<Self> {
+        active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(active))
+    }
+}
+impl Drop for UploadAttempt<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TelemetryStore {
     root: PathBuf,
+    coordination: Arc<StoreCoordination>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct QueuedEvent {
+    #[serde(default)]
+    generation: u64,
     queued_unix_seconds: u64,
     event: UploadEvent,
 }
@@ -30,9 +106,10 @@ impl TelemetryStore {
     /// Does not create directories or contact a server.
     pub fn open(data_root: &Path) -> Result<Self> {
         ensure!(data_root.is_absolute(), "telemetry root must be absolute");
-        crate::storage_retention::real_path(data_root)?;
+        let root = physical_store_root(data_root)?;
         Ok(Self {
-            root: data_root.to_owned(),
+            coordination: store_coordination(&root)?,
+            root,
         })
     }
     #[must_use]
@@ -77,6 +154,9 @@ impl TelemetryStore {
             choice != ConsentChoice::Undecided,
             "consent needs an explicit choice"
         );
+        let _edit = QUEUE_EDITS
+            .lock()
+            .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
         private_dir(&self.root)?;
         atomic_json(
             &self.consent_path(),
@@ -87,8 +167,13 @@ impl TelemetryStore {
                 decided_unix_seconds: now,
             },
         )?;
+        // Cancels even a revoke/regrant within one wall-clock second, including
+        // through a separately opened store in this app process.
+        self.coordination
+            .consent_generation
+            .fetch_add(1, Ordering::AcqRel);
         if choice == ConsentChoice::Declined {
-            self.clear_pending()?;
+            self.clear_pending_locked()?;
         }
         Ok(())
     }
@@ -110,6 +195,9 @@ impl TelemetryStore {
             &saved_record,
             final_record,
         )?;
+        let _edit = QUEUE_EDITS
+            .lock()
+            .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
         let consent = self.consent()?;
         if final_record
             && consent.choice == ConsentChoice::Granted
@@ -117,11 +205,23 @@ impl TelemetryStore {
             && let Some(event) = record.upload_event()
         {
             private_dir(&self.queue_path())?;
+            let path = self
+                .queue_path()
+                .join(format!("{}.json", record.session_id));
+            let previous = if path.try_exists()? {
+                read_json::<QueuedEvent>(&path)?.generation
+            } else {
+                0
+            };
+            let generation = previous
+                .max(QUEUE_GENERATION.load(Ordering::Relaxed))
+                .checked_add(1)
+                .context("telemetry queue generation exhausted")?;
+            QUEUE_GENERATION.store(generation, Ordering::Relaxed);
             atomic_json(
-                &self
-                    .queue_path()
-                    .join(format!("{}.json", record.session_id)),
+                &path,
                 &QueuedEvent {
+                    generation,
                     queued_unix_seconds: now,
                     event,
                 },
@@ -144,10 +244,22 @@ impl TelemetryStore {
         Ok(result)
     }
     pub fn clear_pending(&self) -> Result<()> {
+        let _edit = QUEUE_EDITS
+            .lock()
+            .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
+        self.clear_pending_locked()
+    }
+    fn clear_pending_locked(&self) -> Result<()> {
         for path in json_files(&self.queue_path())? {
             fs::remove_file(path)?;
         }
         Ok(())
+    }
+    pub(crate) fn has_pending(&self) -> Result<bool> {
+        let _edit = QUEUE_EDITS
+            .lock()
+            .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
+        Ok(!json_files(&self.queue_path())?.is_empty())
     }
     fn prune_pending(&self, now: u64) -> Result<()> {
         let mut retained = Vec::new();
@@ -183,32 +295,80 @@ impl TelemetryStore {
         transport: &impl SummaryTransport,
         now: u64,
     ) -> Result<usize> {
-        if self.consent()?.choice != ConsentChoice::Granted {
+        self.upload_pending_controlled(endpoint, transport, now, &|| true)
+    }
+
+    pub(crate) fn upload_pending_controlled(
+        &self,
+        endpoint: &str,
+        transport: &impl SummaryTransport,
+        now: u64,
+        keep_running: &dyn Fn() -> bool,
+    ) -> Result<usize> {
+        let consent = self.consent()?;
+        let consent_generation = self.coordination.consent_generation.load(Ordering::Acquire);
+        let allowed = || {
+            keep_running()
+                && consent.choice == ConsentChoice::Granted
+                && self.coordination.consent_generation.load(Ordering::Acquire)
+                    == consent_generation
+                && self.consent().is_ok_and(|record| record == consent)
+        };
+        if !allowed() {
             return Ok(0);
         }
+        // A second worker/manual retry never overlaps an existing attempt.
+        // This permit does not prevent finalization or consent revocation.
+        let Some(_attempt) = UploadAttempt::acquire(&self.coordination.upload_active) else {
+            return Ok(0);
+        };
         validate_endpoint(endpoint)?;
-        self.prune_pending(now)?;
         let mut sent = 0;
-        let paths = json_files(&self.queue_path())?;
+        let paths = {
+            let _edit = QUEUE_EDITS
+                .lock()
+                .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
+            self.prune_pending(now)?;
+            json_files(&self.queue_path())?
+        };
         for chunk in paths.chunks(32) {
-            // Re-read permission before every batch, including retries.
-            if self.consent()?.choice != ConsentChoice::Granted {
+            if !allowed() {
                 break;
             }
-            let events = chunk
-                .iter()
-                .map(|path| read_json::<QueuedEvent>(path).map(|q| q.event))
-                .collect::<Result<Vec<_>>>()?;
-            if events.is_empty() {
+            let batch = {
+                let _edit = QUEUE_EDITS
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
+                let mut batch = Vec::new();
+                for path in chunk {
+                    if path.try_exists()? {
+                        let queued = read_json::<QueuedEvent>(path)?;
+                        QUEUE_GENERATION.fetch_max(queued.generation, Ordering::Relaxed);
+                        batch.push((path.clone(), queued));
+                    }
+                }
+                batch
+            };
+            if batch.is_empty() {
                 continue;
             }
+            let events: Vec<_> = batch.iter().map(|(_, queued)| &queued.event).collect();
             let body = serde_json::to_vec(
                 &serde_json::json!({"schema_version": SCHEMA_VERSION, "events": events}),
             )?;
-            transport.post(endpoint, &body)?;
-            for path in chunk {
-                fs::remove_file(path)?;
-                sent += 1;
+            // The production transport rechecks permission before spawn/DNS
+            // and while its child runs, as well as at every batch boundary.
+            transport.post_controlled(endpoint, &body, &allowed)?;
+            let _edit = QUEUE_EDITS
+                .lock()
+                .map_err(|_| anyhow::anyhow!("telemetry queue lock poisoned"))?;
+            for (path, uploaded) in batch {
+                if path.try_exists()?
+                    && read_json::<QueuedEvent>(&path)?.generation == uploaded.generation
+                {
+                    fs::remove_file(path)?;
+                    sent += 1;
+                }
             }
         }
         Ok(sent)
@@ -219,18 +379,36 @@ impl TelemetryStore {
 /// required by TelemetryStore before a transport sees any data.
 pub trait SummaryTransport {
     fn post(&self, endpoint: &str, body: &[u8]) -> Result<()>;
+    /// A transport which can block must observe cancellation while in flight.
+    fn post_controlled(
+        &self,
+        endpoint: &str,
+        body: &[u8],
+        keep_running: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        ensure!(keep_running(), "telemetry upload cancelled");
+        self.post(endpoint, body)
+    }
 }
 
 /// macOS ships curl; keep its config, redirects, cookies and credentials out.
 /// Call only on a worker thread. It makes at most one bounded attempt; queue
 /// retention/retry is controlled above rather than by a hidden curl loop.
-struct HttpsSummaryTransport;
+pub(crate) struct HttpsSummaryTransport;
 impl SummaryTransport for HttpsSummaryTransport {
     fn post(&self, endpoint: &str, body: &[u8]) -> Result<()> {
+        self.post_controlled(endpoint, body, &|| true)
+    }
+    fn post_controlled(
+        &self,
+        endpoint: &str,
+        body: &[u8],
+        keep_running: &dyn Fn() -> bool,
+    ) -> Result<()> {
         validate_endpoint(endpoint)?;
         ensure!(body.len() <= 1024 * 1024, "telemetry batch too large");
-        let mut child = Command::new("/usr/bin/curl")
-            .args([
+        run_upload_command(
+            Command::new("/usr/bin/curl").args([
                 "--disable",
                 "--silent",
                 "--show-error",
@@ -254,28 +432,66 @@ impl SummaryTransport for HttpsSummaryTransport {
                 "--write-out",
                 "%{http_code}",
                 endpoint,
-            ])
-            .stdin(Stdio::piped())
+            ]),
+            body,
+            keep_running,
+        )
+    }
+}
+
+struct UploadChild(Child);
+impl Drop for UploadChild {
+    fn drop(&mut self) {
+        // Runs only on the upload worker, never in controller/UI Drop.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn run_upload_command(
+    command: &mut Command,
+    body: &[u8],
+    keep_running: &dyn Fn() -> bool,
+) -> Result<()> {
+    ensure!(keep_running(), "telemetry upload cancelled");
+    // An unlinked private file avoids an uncancellable pipe write when the
+    // child is waiting on DNS/TLS or does not consume its input.
+    let mut input = tempfile::tempfile()?;
+    input.write_all(body)?;
+    input.rewind()?;
+    ensure!(keep_running(), "telemetry upload cancelled");
+    let mut child = UploadChild(
+        command
+            .stdin(Stdio::from(input))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()?;
-        let result = child
-            .stdin
-            .take()
-            .context("upload pipe missing")?
-            .write_all(body);
-        let output = child.wait_with_output()?;
-        result?;
-        let http_status = std::str::from_utf8(&output.stdout)
-            .ok()
-            .and_then(|s| s.parse::<u16>().ok());
-        ensure!(
-            output.status.success()
-                && http_status.is_some_and(|status| (200..300).contains(&status)),
-            "telemetry upload failed; retained for a later retry"
-        );
-        Ok(())
-    }
+            .spawn()?,
+    );
+    let deadline = Instant::now() + Duration::from_secs(16);
+    let status = loop {
+        ensure!(keep_running(), "telemetry upload cancelled");
+        ensure!(Instant::now() < deadline, "telemetry upload timed out");
+        if let Some(status) = child.0.try_wait()? {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut output = Vec::new();
+    child
+        .0
+        .stdout
+        .take()
+        .context("upload result pipe missing")?
+        .take(16)
+        .read_to_end(&mut output)?;
+    let http_status = std::str::from_utf8(&output)
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok());
+    ensure!(
+        status.success() && http_status.is_some_and(|status| (200..300).contains(&status)),
+        "telemetry upload failed; retained for a later retry"
+    );
+    Ok(())
 }
 
 fn validate_endpoint(endpoint: &str) -> Result<()> {
@@ -662,6 +878,207 @@ mod tests {
         assert!(json_files(&store.queue_path()).unwrap().is_empty());
         assert_eq!(store.sessions().unwrap().len(), 1);
     }
+    #[test]
+    fn in_flight_ack_preserves_a_newer_event_from_another_store() {
+        struct Replace<'a> {
+            other: &'a TelemetryStore,
+            regrant: bool,
+        }
+        impl SummaryTransport for Replace<'_> {
+            fn post(&self, _endpoint: &str, _body: &[u8]) -> Result<()> {
+                if self.regrant {
+                    self.other.set_consent(ConsentChoice::Declined, 99)?;
+                    self.other.set_consent(ConsentChoice::Granted, 99)?;
+                }
+                let mut newer = record();
+                newer.duration_ms = 99_000;
+                self.other.save_session(&newer, true, 102)
+            }
+        }
+        for regrant in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let first = TelemetryStore::open(directory.path()).unwrap();
+            let other = TelemetryStore::open(directory.path()).unwrap();
+            first.set_consent(ConsentChoice::Granted, 99).unwrap();
+            first.save_session(&record(), true, 101).unwrap();
+            assert_eq!(
+                first
+                    .upload_pending(
+                        "https://example.invalid/events",
+                        &Replace {
+                            other: &other,
+                            regrant
+                        },
+                        102,
+                    )
+                    .unwrap(),
+                0
+            );
+            let queued: QueuedEvent =
+                read_json(&json_files(&first.queue_path()).unwrap()[0]).unwrap();
+            assert_eq!(queued.event.duration_seconds, 99);
+            let success = Fake {
+                calls: Cell::new(0),
+                fail: false,
+            };
+            assert_eq!(
+                other
+                    .upload_pending("https://example.invalid/events", &success, 103)
+                    .unwrap(),
+                1
+            );
+            assert!(!first.has_pending().unwrap());
+        }
+    }
+
+    #[test]
+    fn same_second_revoke_regrant_invalidates_the_inflight_permission() {
+        struct Regrant<'a>(&'a TelemetryStore);
+        impl SummaryTransport for Regrant<'_> {
+            fn post(&self, _endpoint: &str, _body: &[u8]) -> Result<()> {
+                unreachable!()
+            }
+            fn post_controlled(
+                &self,
+                _endpoint: &str,
+                _body: &[u8],
+                allowed: &dyn Fn() -> bool,
+            ) -> Result<()> {
+                assert!(allowed());
+                self.0.set_consent(ConsentChoice::Declined, 99)?;
+                self.0.set_consent(ConsentChoice::Granted, 99)?;
+                assert!(!allowed());
+                bail!("cancelled");
+            }
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let first = TelemetryStore::open(directory.path()).unwrap();
+        let other = TelemetryStore::open(directory.path()).unwrap();
+        first.set_consent(ConsentChoice::Granted, 99).unwrap();
+        first.save_session(&record(), true, 101).unwrap();
+        assert!(
+            first
+                .upload_pending("https://example.invalid/events", &Regrant(&other), 102)
+                .is_err()
+        );
+        other.set_consent(ConsentChoice::Declined, 102).unwrap();
+        first.save_session(&record(), true, 103).unwrap();
+        assert!(!first.has_pending().unwrap());
+    }
+
+    #[test]
+    fn transport_cancels_and_reaps_a_local_nonreading_child() {
+        let started = Instant::now();
+        let result = run_upload_command(
+            Command::new("/bin/sleep").arg("30"),
+            &vec![b'x'; 1024 * 1024],
+            &|| started.elapsed() < Duration::from_millis(150),
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        run_upload_command(Command::new("/usr/bin/printf").arg("204"), b"{}", &|| true).unwrap();
+    }
+
+    #[test]
+    fn native_termination_gate_waits_for_worker_cleanup_without_blocking() {
+        use crate::{telemetry_upload::UploadWorker, vm_controller::VmController};
+        use std::{
+            sync::mpsc,
+            thread,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        struct LocalChild {
+            pid_path: PathBuf,
+            cleanup_started: mpsc::Sender<()>,
+            cleanup_release: mpsc::Receiver<()>,
+        }
+        impl SummaryTransport for LocalChild {
+            fn post(&self, _endpoint: &str, _body: &[u8]) -> Result<()> {
+                unreachable!()
+            }
+            fn post_controlled(
+                &self,
+                _endpoint: &str,
+                body: &[u8],
+                allowed: &dyn Fn() -> bool,
+            ) -> Result<()> {
+                let result = run_upload_command(
+                    Command::new("/bin/sh")
+                        .args([
+                            "-c",
+                            "printf '%s' \"$$\" > \"$1\"; exec /bin/sleep 30",
+                            "limen-test",
+                        ])
+                        .arg(&self.pid_path),
+                    body,
+                    allowed,
+                );
+                // Hold the worker after actual child reaping to prove that the
+                // native gate waits for completion, not just a stop request.
+                self.cleanup_started.send(())?;
+                self.cleanup_release.recv_timeout(Duration::from_secs(3))?;
+                result
+            }
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(directory.path()).unwrap();
+        store.set_consent(ConsentChoice::Granted, 99).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        store.save_session(&record(), true, now).unwrap();
+        let pid_path = directory.path().join("local-child.pid");
+        let (cleanup_started, cleanup_rx) = mpsc::channel();
+        let (release, cleanup_release) = mpsc::channel();
+        let worker = UploadWorker::with_transport(
+            store.clone(),
+            Some("https://example.invalid/events"),
+            LocalChild {
+                pid_path: pid_path.clone(),
+                cleanup_started,
+                cleanup_release,
+            },
+            Duration::from_secs(60),
+        )
+        .unwrap()
+        .unwrap();
+        let mut controller = VmController::new();
+        controller.set_telemetry_upload_for_test(worker);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let pid = loop {
+            if let Some(pid) = fs::read_to_string(&pid_path)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "local child did not start");
+            thread::sleep(Duration::from_millis(1));
+        };
+        let started = Instant::now();
+        assert!(!controller.poll_telemetry_shutdown());
+        assert!(started.elapsed() < Duration::from_millis(100));
+        cleanup_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(!controller.poll_telemetry_shutdown());
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !controller.poll_telemetry_shutdown() {
+            assert!(Instant::now() < deadline, "worker did not finish cleanup");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(controller.poll_telemetry_shutdown());
+        let status = Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "pid="])
+            .output()
+            .unwrap();
+        assert!(
+            status.stdout.is_empty(),
+            "local child still alive or unreaped"
+        );
+        assert!(store.has_pending().unwrap());
+    }
+
     #[test]
     fn report_preview_scrubs_paths_names_accounts_addresses_and_credentials() {
         let preview = ReportPreview::create(&record(), &[("secret/path.log".into(),
