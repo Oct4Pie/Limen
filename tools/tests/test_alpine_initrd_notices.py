@@ -107,3 +107,42 @@ class AlpineNoticeTests(unittest.TestCase):
         collector = notices.Collector(self.root, self.root / "output", {"components": {}})
         with self.assertRaisesRegex(ValueError, "Git blob"):
             alpine.collect_source(collector, "fixture", commit, source)
+
+    def source_fixture(self):
+        directory = self.root / "source"
+        directory.mkdir()
+        original = b'license="GPL-2.0-only"\n'
+        (directory / "APKBUILD").write_bytes(original)
+        commit = "a" * 40
+        blob = hashlib.sha1(b"blob " + str(len(original)).encode() + b"\0" + original).hexdigest()
+        listing = self.root / "listing.json"
+        listing.write_text(json.dumps([dict(name="APKBUILD", type="file", sha=blob,
+            download_url=f"https://raw.githubusercontent.com/alpinelinux/aports/{commit}/main/fixture/APKBUILD")]))
+        text = self.root / "licence.txt"
+        text.write_bytes(b"Original licence bytes\n")
+        source = dict(aports_commit=commit, aports_listing=str(listing),
+            aports_directory=str(directory), source_archives=[], notice_review_required=True,
+            supplemental_notices=[dict(license="GPL-2.0-only", path=str(text),
+                sha256=hashlib.sha256(text.read_bytes()).hexdigest(),
+                url="https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt",
+                checked_at="2026-10-23", scope="The selected fixture executable")])
+        return source, commit, text
+
+    def test_supplement_preserves_original_bytes_and_requires_scope_review(self):
+        source, commit, original = self.source_fixture()
+        collector = notices.Collector(self.root, self.root / "output", {"components": {}})
+        paths = alpine.collect_source(collector, "fixture", commit, source)
+        self.assertEqual((collector.output / paths[0]).read_bytes(), original.read_bytes())
+        self.assertEqual(collector.gaps[0]["kind"], "inline_notice_applicability_review")
+        source["notice_review"] = dict(checked_at="2026-10-23", scope="Selected member",
+                                     sources=["https://example.test/pinned-source"])
+        second = notices.Collector(self.root, self.root / "reviewed", {"components": {}})
+        alpine.collect_source(second, "fixture", commit, source)
+        self.assertEqual(second.gaps, [])
+
+    def test_supplement_rejects_changed_original_text(self):
+        source, commit, original = self.source_fixture()
+        original.write_bytes(b"replacement text")
+        collector = notices.Collector(self.root, self.root / "output", {"components": {}})
+        with self.assertRaisesRegex(ValueError, "recorded original bytes"):
+            alpine.collect_source(collector, "fixture", commit, source)

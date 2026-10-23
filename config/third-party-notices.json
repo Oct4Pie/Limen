@@ -89,6 +89,21 @@
       "repository": "https://github.com/KhronosGroup/Vulkan-Loader",
       "submodules": true
     },
+    "fossilize-prewarm": {
+      "sources": [
+        "build/upstream/fossilize"
+      ],
+      "repository": "https://github.com/ValveSoftware/Fossilize",
+      "submodules": true,
+      "excluded_submodules": {
+        "rapidjson/thirdparty/gtest": {
+          "revision": "ba96d0b1161f540656efdaed035b3c062b60e006",
+          "reason": "build_prewarm_guest.py exports the six root gitlinks and sets FOSSILIZE_TESTS=OFF. Pinned Fossilize CMakeLists.txt uses rapidjson/include directly; it never builds RapidJSON tests. The producer Ninja dependency graph has no gtest input.",
+          "checked_at": "2026-10-23",
+          "source": "https://github.com/ValveSoftware/Fossilize/blob/556da9ff7d7616704dda515756219ab1dab693ec/CMakeLists.txt"
+        }
+      }
+    },
     "proton": {
       "sources": [
         "build/upstream/proton"

@@ -148,7 +148,24 @@ def collect_source(collector, origin, commit, source):
                     raise ValueError("invalid inline notice member")
                 paths.append(collector.add_text(origin, "inline-source/" + member_name,
                                                 archive.extractfile(member).read()))
-    if source.get("notice_review_required"):
+    # Generic licence text can be separate from an original source header.
+    # Require an explicit, dated artifact-scope record; never invent a copyright
+    # holder or substitute a different project\'s permissive licence notice.
+    supplements = source.get("supplemental_notices", [])
+    for item in supplements:
+        license_id = item["license"]
+        safe_name(license_id)
+        if (not item.get("url", "").startswith("https://") or not item.get("scope")
+                or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", item.get("checked_at", ""))):
+            raise ValueError("supplemental licence requires a dated source and artifact scope")
+        body = Path(item["path"]).read_bytes()
+        if hashlib.sha256(body).hexdigest() != item["sha256"]:
+            raise ValueError("supplemental licence differs from its recorded original bytes")
+        paths.append(collector.add_text(origin, "supplemental-licenses/" + license_id + ".txt", body))
+    review = source.get("notice_review", {})
+    reviewed = bool(supplements and review.get("scope") and review.get("sources")
+                    and re.fullmatch(r"\d{4}-\d{2}-\d{2}", review.get("checked_at", "")))
+    if source.get("notice_review_required") and not reviewed:
         collector.gap(origin, "inline_notice_applicability_review",
                       "Original inline notices are preserved; review complete licence text and applicability before publication.")
     if not paths:

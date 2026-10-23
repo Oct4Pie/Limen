@@ -173,7 +173,8 @@ class Collector:
                 pass
         raise ValueError(f"no source checkout contains the recorded revision {revision}")
 
-    def git_notices(self, name, root, revision, prefixes=(), recurse=False, prefix="", seen=None):
+    def git_notices(self, name, root, revision, prefixes=(), recurse=False, prefix="", seen=None,
+                    exclusions=None):
         seen = seen or set()
         key = (str(root.resolve()), revision)
         if key in seen:
@@ -188,10 +189,16 @@ class Collector:
                     continue
                 paths.append(self.add_text(name, prefix + filename, git_bytes(root, revision, filename)))
             elif kind == "commit" and recurse:
+                exclusion = (exclusions or {}).get(prefix + filename)
+                if exclusion:
+                    if exclusion.get("revision") != oid or not exclusion.get("reason"):
+                        raise ValueError("submodule exclusion does not match the pinned build scope")
+                    continue
                 child = root / filename
                 try:
                     paths += self.git_notices(name, child, oid, recurse=True,
-                                              prefix=prefix + filename + "/", seen=seen)
+                                              prefix=prefix + filename + "/", seen=seen,
+                                              exclusions=exclusions)
                 except (OSError, ValueError, subprocess.CalledProcessError):
                     self.gap(name, "submodule_notices_unavailable",
                              f"{prefix}{filename}@{oid}; its inclusion in this binary needs review")
@@ -216,8 +223,10 @@ class Collector:
         try:
             root = self.source_root(name, revision, spec)
             self.roots[name] = root
+            row["notice_scope_exclusions"] = spec.get("excluded_submodules", {})
             row["notices"] = self.git_notices(name, root, revision, spec.get("prefixes", ()),
-                                             spec.get("submodules", False))
+                                             spec.get("submodules", False),
+                                             exclusions=row["notice_scope_exclusions"])
             # These are separately cloned dependencies, not MoltenVK gitlinks.
             if name == "moltenvk":
                 for child, pin in re.findall(r"^(.+)_repo_revision=([a-f0-9]{40})$",
