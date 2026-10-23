@@ -71,12 +71,6 @@ fn same_app(a: &str, b: &str) -> bool {
 
 impl PresentStreams {
     pub fn wsi(&self) -> Option<WsiObservations> {
-        let source = self
-            .streams
-            .get(self.selected.as_ref()?)?
-            .snapshot
-            .wsi
-            .as_ref()?;
         const MODES: [&str; 8] = [
             "immediate",
             "mailbox",
@@ -87,6 +81,12 @@ impl PresentStreams {
             "fifo-latest-ready",
             "other",
         ];
+        let source = self
+            .streams
+            .get(self.selected.as_ref()?)?
+            .snapshot
+            .wsi
+            .as_ref()?;
         let convert = |counts: [u64; 8]| {
             MODES
                 .iter()

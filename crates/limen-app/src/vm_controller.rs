@@ -685,19 +685,14 @@ impl VmController {
         )
     }
 
-    #[allow(clippy::too_many_arguments)] // Keeps host/runtime/disk ownership explicit at the launch boundary.
-    fn prepare_and_start_with(
+    /// Opens the telemetry store, requires a consent decision, and starts the
+    /// upload worker and local session telemetry for this launch.
+    fn start_session_telemetry(
         &mut self,
-        resources: &BundleResources,
         runtime: &RuntimeResources,
         disks: &DiskStore,
-        preferences: &AppPreferences,
         stack: &GraphicsStack,
-        launch_steam: bool,
-        title_id: Option<&str>,
-        presentation: Option<(&str, &str, &PresentationRelay)>,
-    ) -> Result<PreparedDirectBoot> {
-        self.ensure_stopped()?;
+    ) -> Result<()> {
         let telemetry_store = crate::telemetry_store::TelemetryStore::open(disks.data_root())?;
         // Typed ConsentRequired lets the native first-start surface ask an
         // unselected Yes/No question before any disk preparation or VM boot.
@@ -708,10 +703,9 @@ impl VmController {
             .telemetry_upload
             .as_ref()
             .is_some_and(|worker| !worker.is_for_store(&telemetry_store))
+            && !self.poll_telemetry_shutdown()
         {
-            if !self.poll_telemetry_shutdown() {
-                bail!("Background telemetry is still stopping; retry shortly.");
-            }
+            bail!("Background telemetry is still stopping; retry shortly.");
         }
         if self.telemetry_upload.is_none() {
             self.telemetry_upload = match crate::telemetry_upload::UploadWorker::start(
@@ -737,7 +731,9 @@ impl VmController {
         ) {
             Ok(mut telemetry) => {
                 telemetry.set_upload_wakeup(
-                    self.telemetry_upload.as_ref().map(|worker| worker.wakeup()),
+                    self.telemetry_upload
+                        .as_ref()
+                        .map(crate::telemetry_upload::UploadWorker::wakeup),
                 );
                 Some(telemetry)
             }
@@ -746,6 +742,23 @@ impl VmController {
                 None
             }
         };
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)] // Keeps host/runtime/disk ownership explicit at the launch boundary.
+    fn prepare_and_start_with(
+        &mut self,
+        resources: &BundleResources,
+        runtime: &RuntimeResources,
+        disks: &DiskStore,
+        preferences: &AppPreferences,
+        stack: &GraphicsStack,
+        launch_steam: bool,
+        title_id: Option<&str>,
+        presentation: Option<(&str, &str, &PresentationRelay)>,
+    ) -> Result<PreparedDirectBoot> {
+        self.ensure_stopped()?;
+        self.start_session_telemetry(runtime, disks, stack)?;
         self.set_session_logs_root(disks.session_logs_root())?;
         self.start_session_log();
         self.session_catalogue = Some(limen_core::GraphicsCatalogue::from_toml(

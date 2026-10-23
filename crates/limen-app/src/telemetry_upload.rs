@@ -95,7 +95,7 @@ impl UploadWorker {
     }
 
     /// Poll only; the worker must finish cancelling/reaping its child before
-    /// AppKit accepts termination. Join consumes an already-finished handle.
+    /// `AppKit` accepts termination. Join consumes an already-finished handle.
     pub(crate) fn shutdown_complete(&mut self) -> bool {
         if self
             .thread
@@ -259,7 +259,7 @@ mod tests {
         std::fs::create_dir_all(&source).unwrap();
         let event = serde_json::json!({
             "schema_version":1, "session_id":ID, "started_unix_seconds":100,
-            "started_monotonic_ns":1000, "duration_ms":1234, "steam_app_id":230410,
+            "started_monotonic_ns":1000, "duration_ms":1234, "steam_app_id":230_410,
             "executable_name":"Warframe.exe", "process_role":"game",
             "requested_route":"dxvk-kosmickrisp", "lean":true,
             "graphics_pipeline_library":false, "status":0, "windows_exception":null
@@ -342,7 +342,7 @@ mod tests {
         until(|| !store.has_pending().unwrap());
         assert_eq!(fake.calls.load(Ordering::Acquire), 1);
         let body = fake.bodies.lock().unwrap();
-        assert_eq!(body[0]["events"][0]["steam_app_id"], 230410);
+        assert_eq!(body[0]["events"][0]["steam_app_id"], 230_410);
         assert!(!body[0].to_string().contains("Warframe.exe"));
         drop(body);
         assert!(store.sessions().unwrap()[0].finalized);
@@ -415,10 +415,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn system_aliases_share_inflight_exclusion_and_same_second_revocation() {
-        let directory = tempfile::tempdir().unwrap();
+        // The default macOS TMPDIR is under /var, which "/tmp/../.." reaches
+        // only through another symlink that the store rightly rejects. Keep
+        // the disposable fixture under /private/tmp so both aliases resolve.
+        let directory = tempfile::tempdir_in("/private/tmp").unwrap();
         let root = directory.path().join("not-created/nested");
-        // Traverse the real, accepted OS aliases while keeping all fixture
-        // writes under the caller's disposable TMPDIR, not under /tmp.
         let suffix = root.strip_prefix("/").unwrap();
         let first = TelemetryStore::open(&PathBuf::from("/tmp/../..").join(suffix)).unwrap();
         let other =

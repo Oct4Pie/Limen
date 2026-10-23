@@ -73,7 +73,7 @@ pub struct OutcomeEvent {
 }
 
 /// Aggregate timings, using 32 buckets per power of two (under 3.125% width).
-/// No allocation, clock reading, logging, or I/O in observe().
+/// No allocation, clock reading, logging, or I/O in `observe()`.
 #[derive(Debug, Clone)]
 pub struct TimingHistogram {
     buckets: [u64; 1024],
@@ -112,13 +112,15 @@ pub struct TimingSummary {
 
 impl TimingHistogram {
     fn index(us: u64) -> usize {
-        if us < 32 {
-            return us as usize;
-        }
-        let us = us.min(u64::from(u32::MAX));
-        let power = us.ilog2();
-        let base = 1_u64 << power;
-        ((power as usize) * 32 + (((us - base) * 32) / base) as usize).min(1023)
+        let index = if us < 32 {
+            us
+        } else {
+            let us = us.min(u64::from(u32::MAX));
+            let power = us.ilog2();
+            let base = 1_u64 << power;
+            (u64::from(power) * 32 + ((us - base) * 32) / base).min(1023)
+        };
+        usize::try_from(index).unwrap_or(1023)
     }
     fn representative(index: usize) -> u64 {
         if index < 32 {
@@ -186,6 +188,7 @@ impl TimingHistogram {
         }
         self.maximum_us
     }
+    #[allow(clippy::cast_precision_loss)] // FPS statistic; sub-ulp error is irrelevant.
     fn slow_fps(&self, divisor: u64) -> f64 {
         let needed = self.count.div_ceil(divisor).max(1);
         let mut remaining = needed;
@@ -270,7 +273,7 @@ pub struct Performance {
 #[serde(deny_unknown_fields)]
 pub struct SessionIdentity {
     pub steam_app_id: Option<u32>,
-    /// Local only. Never part of UploadEvent.
+    /// Local only. Never part of `UploadEvent`.
     pub executable_name: Option<String>,
     pub executable_sha256: Option<String>,
     pub process_role: String,
@@ -280,26 +283,26 @@ pub struct SessionIdentity {
 #[serde(deny_unknown_fields)]
 pub struct RouteSummary {
     pub requested: BTreeMap<String, String>,
-    /// Filled only from an observed loader/route report, never copied from requested.
+    /// Filled only from an observed loader/route report, never copied from `requested`.
     pub actual: BTreeMap<String, String>,
     pub spoofs: BTreeMap<String, String>,
     pub lean: Option<bool>,
     pub graphics_pipeline_library: Option<bool>,
 }
 
-/// Local pacing diagnostics, deliberately absent from UploadEvent.
+/// Local pacing diagnostics, deliberately absent from `UploadEvent`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WsiObservations {
     pub swapchains_created: u64,
-    /// Successful creates with oldSwapchain != VK_NULL_HANDLE.
+    /// Successful creates with `oldSwapchain != VK_NULL_HANDLE`.
     pub swapchains_replaced: u64,
     pub swapchains_destroyed: u64,
     /// Created minus destroyed, including retired objects not yet destroyed.
     pub live_swapchain_objects: u64,
     pub last_created_present_mode: String,
     pub created_present_modes: BTreeMap<String, u64>,
-    /// VkSwapchainPresentModeInfoKHR overrides, counted separately from creates.
+    /// `VkSwapchainPresentModeInfoKHR` overrides, counted separately from creates.
     pub dynamic_present_modes: BTreeMap<String, u64>,
 }
 
@@ -483,6 +486,7 @@ impl HangWatchdog {
 mod tests {
     use super::*;
     #[test]
+    #[allow(clippy::cast_precision_loss)] // Error-bound check over values far below 2^52.
     fn histogram_percentiles_merge_and_slowest_fraction_are_bounded() {
         let mut first = TimingHistogram::default();
         let mut second = TimingHistogram::default();

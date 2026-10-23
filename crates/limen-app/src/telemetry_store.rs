@@ -1,5 +1,8 @@
 //! Private telemetry persistence, strict upload consent, and preview-only reports.
-use crate::telemetry::*;
+use crate::telemetry::{
+    ConsentChoice, ConsentRecord, ConsentRequired, PRIVACY_VERSION, SCHEMA_VERSION, SessionRecord,
+    UploadEvent,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -104,6 +107,11 @@ struct QueuedEvent {
 
 impl TelemetryStore {
     /// Does not create directories or contact a server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the root is not absolute or its physical store
+    /// path cannot be resolved.
     pub fn open(data_root: &Path) -> Result<Self> {
         ensure!(data_root.is_absolute(), "telemetry root must be absolute");
         let root = physical_store_root(data_root)?;
@@ -122,6 +130,10 @@ impl TelemetryStore {
     fn queue_path(&self) -> PathBuf {
         self.root.join("TelemetryPending")
     }
+    /// # Errors
+    ///
+    /// Returns an error when the consent file cannot be read or has an
+    /// unsupported format.
     pub fn consent(&self) -> Result<ConsentRecord> {
         let path = self.consent_path();
         if !path.try_exists()? {
@@ -139,6 +151,10 @@ impl TelemetryStore {
         }
         Ok(record)
     }
+    /// # Errors
+    ///
+    /// Returns [`ConsentRequired`] when the player has not decided yet, or
+    /// an error when the consent file cannot be read.
     pub fn require_decision(&self) -> Result<ConsentRecord> {
         let record = self.consent()?;
         if record.choice == ConsentChoice::Undecided {
@@ -149,6 +165,11 @@ impl TelemetryStore {
     /// The caller must obtain an explicit Yes or No from the player.
     /// Revocation deletes unsent automatic summaries; local session history
     /// is retained.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the choice is undecided, the queue lock is
+    /// poisoned, or the consent record or queue cannot be written.
     pub fn set_consent(&self, choice: ConsentChoice, now: u64) -> Result<()> {
         ensure!(
             choice != ConsentChoice::Undecided,
@@ -179,6 +200,11 @@ impl TelemetryStore {
     }
     /// Persist a completed or hang-checkpointed record, and queue only a
     /// finalized known-title session collected after consent was granted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the record identity or schema is invalid, or the
+    /// record or its queued summary cannot be written.
     pub fn save_session(&self, record: &SessionRecord, final_record: bool, now: u64) -> Result<()> {
         ensure!(valid_id(&record.session_id), "invalid session identity");
         ensure!(
@@ -230,6 +256,10 @@ impl TelemetryStore {
         }
         Ok(())
     }
+    /// # Errors
+    ///
+    /// Returns an error when a session record cannot be read or has an
+    /// unsupported schema.
     pub fn sessions(&self) -> Result<Vec<SessionRecord>> {
         let mut result = Vec::new();
         for path in json_files(&self.sessions_path())? {
@@ -243,6 +273,10 @@ impl TelemetryStore {
         result.sort_by_key(|record| std::cmp::Reverse(record.started_unix_seconds));
         Ok(result)
     }
+    /// # Errors
+    ///
+    /// Returns an error when the queue lock is poisoned or a pending summary
+    /// cannot be removed.
     pub fn clear_pending(&self) -> Result<()> {
         let _edit = QUEUE_EDITS
             .lock()
@@ -282,6 +316,10 @@ impl TelemetryStore {
     }
     /// Upload through the bounded system HTTPS transport. The native app calls
     /// this on its worker only after a deployment endpoint has been approved.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error under the same conditions as [`Self::upload_pending`].
     pub fn upload_pending_https(&self, endpoint: &str, now: u64) -> Result<usize> {
         self.upload_pending(endpoint, &HttpsSummaryTransport, now)
     }
@@ -289,6 +327,11 @@ impl TelemetryStore {
     /// Call from a background worker at session end or an explicit retry.
     /// Without current consent this returns before validating the endpoint or
     /// invoking the transport (including DNS). No historical backfill.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when consent cannot be read, the endpoint is invalid,
+    /// or the pending queue or the transport fails.
     pub fn upload_pending(
         &self,
         endpoint: &str,
@@ -376,10 +419,17 @@ impl TelemetryStore {
 }
 
 /// The shipped default is no endpoint. HTTPS and an explicit consent check are
-/// required by TelemetryStore before a transport sees any data.
+/// required by `TelemetryStore` before a transport sees any data.
 pub trait SummaryTransport {
+    /// # Errors
+    ///
+    /// Returns an error when the summary cannot be delivered.
     fn post(&self, endpoint: &str, body: &[u8]) -> Result<()>;
     /// A transport which can block must observe cancellation while in flight.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the upload is cancelled or delivery fails.
     fn post_controlled(
         &self,
         endpoint: &str,
@@ -584,12 +634,16 @@ fn json_files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(result)
 }
 
-/// Immutable exact JSON preview. The caller displays contents(), then saves or
+/// Immutable exact JSON preview. The caller displays `contents()`, then saves or
 /// sends these exact bytes only after a separate user action. No send method.
 pub struct ReportPreview {
     json: String,
 }
 impl ReportPreview {
+    /// # Errors
+    ///
+    /// Returns an error when there are too many log tails or the report cannot
+    /// be serialized.
     pub fn create(
         record: &SessionRecord,
         log_tails: &[(String, String)],
@@ -623,6 +677,10 @@ impl ReportPreview {
     pub fn contents(&self) -> &str {
         &self.json
     }
+    /// # Errors
+    ///
+    /// Returns an error when the path or an ancestor is a symlink, the file
+    /// already exists, or it cannot be written and synced.
     pub fn save(&self, path: &Path) -> Result<()> {
         crate::storage_retention::real_path(path)?;
         let mut file = fs::OpenOptions::new()
@@ -758,6 +816,7 @@ pub fn scrub_text(text: &str, personal_values: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::{Outcome, OutcomeEvent, Performance, RouteSummary, SessionIdentity};
     use std::cell::Cell;
     fn record() -> SessionRecord {
         SessionRecord {
@@ -767,13 +826,13 @@ mod tests {
             started_unix_seconds: 100,
             duration_ms: 9000,
             identity: SessionIdentity {
-                steam_app_id: Some(230410),
+                steam_app_id: Some(230_410),
                 executable_name: Some("/home/limen/alice/Warframe.exe".into()),
                 executable_sha256: None,
                 process_role: "game".into(),
             },
             route: RouteSummary::default(),
-            versions: Default::default(),
+            versions: BTreeMap::default(),
             outcomes: vec![OutcomeEvent {
                 class: Outcome::CleanExit,
                 elapsed_ms: 9000,

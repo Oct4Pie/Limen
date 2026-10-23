@@ -1,6 +1,9 @@
 //! Host-side game lifecycle ingestion; never depends on Steam's stdout routing.
 use crate::{
-    telemetry::*,
+    telemetry::{
+        FrameTimeSource, HangWatchdog, Outcome, Performance, RouteSummary, SCHEMA_VERSION,
+        SessionIdentity, SessionRecord, TimingHistogram,
+    },
     telemetry_present::{PresentSnapshot, PresentStreams},
     telemetry_store::{TelemetryStore, valid_id},
 };
@@ -67,6 +70,11 @@ fn unix_seconds() -> u64 {
 }
 
 impl SessionTelemetry {
+    /// # Errors
+    ///
+    /// Returns an error when the game log path or an ancestor is a symlink, or
+    /// when existing session records or local summaries cannot be read or
+    /// saved.
     pub fn new(
         store: TelemetryStore,
         game_logs: &Path,
@@ -183,6 +191,11 @@ impl SessionTelemetry {
 
     /// Poll at most once per second, outside render/ring threads. Lifecycle
     /// reads are <=16 KiB, present snapshots <=64 KiB, and streams <=16/launch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session directory cannot be listed or a
+    /// session checkpoint cannot be saved.
     pub fn poll(&mut self) -> Result<()> {
         let now = Instant::now();
         if self
@@ -231,10 +244,10 @@ impl SessionTelemetry {
         }
         let elapsed = self.started.elapsed();
         for (name, snapshot) in snapshots {
-            if let Some(active) = self.active.get_mut(&snapshot.session_id) {
-                if let Err(error) = active.present_streams.observe(&name, snapshot, elapsed) {
-                    self.last_error = Some(error.to_string());
-                }
+            if let Some(active) = self.active.get_mut(&snapshot.session_id)
+                && let Err(error) = active.present_streams.observe(&name, snapshot, elapsed)
+            {
+                self.last_error = Some(error.to_string());
             }
         }
         let foreground = self
@@ -256,10 +269,11 @@ impl SessionTelemetry {
             active.record.wsi = active.present_streams.wsi();
             let new_hang = active.watchdog.poll(elapsed);
             if new_hang {
-                active.record.outcome(Outcome::Hang, active.started.elapsed().as_millis() as u64,
+                active.record.outcome(Outcome::Hang, u64::try_from(active.started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     "foreground app matched; fresh Venus worker heartbeats; present-call counter unchanged for at least 10 seconds");
             }
-            active.record.duration_ms = active.started.elapsed().as_millis() as u64;
+            active.record.duration_ms =
+                u64::try_from(active.started.elapsed().as_millis()).unwrap_or(u64::MAX);
             if new_hang || now.duration_since(active.last_checkpoint) >= Duration::from_secs(5) {
                 self.store
                     .save_session(&active.record, false, unix_seconds())?;
@@ -390,7 +404,7 @@ impl SessionTelemetry {
             Some(performance.frames_presented.unwrap_or(0).saturating_add(1));
         performance
             .time_to_first_frame_ms
-            .get_or_insert(active.started.elapsed().as_millis() as u64);
+            .get_or_insert(u64::try_from(active.started.elapsed().as_millis()).unwrap_or(u64::MAX));
         performance.game_frame_times = active.frame_intervals.summary();
         performance.frame_time_source = Some(FrameTimeSource::GamePresent);
         active
@@ -464,19 +478,24 @@ impl SessionTelemetry {
             }
             active.record.outcome(
                 class,
-                active.started.elapsed().as_millis() as u64,
+                u64::try_from(active.started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "host failure marker; game exit tracked independently",
             );
         }
     }
 
+    /// # Errors
+    ///
+    /// Returns an error when the final poll fails or a finished session
+    /// summary cannot be saved.
     pub fn finish_vm(&mut self, clean: bool) -> Result<()> {
         // Capture a final guest exit file even when the last regular poll was
         // less than a second ago.
         self.last_poll = None;
         self.poll()?;
         for (_, mut active) in std::mem::take(&mut self.active) {
-            active.record.duration_ms = active.started.elapsed().as_millis() as u64;
+            active.record.duration_ms =
+                u64::try_from(active.started.elapsed().as_millis()).unwrap_or(u64::MAX);
             active.record.outcome(
                 if clean {
                     Outcome::Interrupted
@@ -504,6 +523,7 @@ impl SessionTelemetry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::ConsentChoice;
     fn event(id: &str, status: Option<i32>, exception: Option<&str>) -> GuestSession {
         GuestSession {
             schema_version: 1,
@@ -511,7 +531,7 @@ mod tests {
             started_unix_seconds: 100,
             started_monotonic_ns: Some(1000),
             duration_ms: 10,
-            steam_app_id: Some(230410),
+            steam_app_id: Some(230_410),
             executable_name: "Warframe.exe".into(),
             process_role: "game".into(),
             requested_route: "dxvk-kosmickrisp".into(),
@@ -534,7 +554,7 @@ mod tests {
         let id = "0123456789abcdef0123456789abcdef";
         let event = serde_json::json!({
             "schema_version":1,"session_id":id,"started_unix_seconds":100,
-            "started_monotonic_ns":1_000_000,"duration_ms":1234,"steam_app_id":230410,
+            "started_monotonic_ns":1_000_000,"duration_ms":1234,"steam_app_id":230_410,
             "executable_name":"Warframe.exe","process_role":"game",
             "requested_route":"dxvk-kosmickrisp","lean":true,
             "graphics_pipeline_library":false,"status":0,"windows_exception":null
