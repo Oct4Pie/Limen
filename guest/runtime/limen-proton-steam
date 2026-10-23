@@ -34,6 +34,43 @@ def reject_route(message):
     raise SystemExit(2)
 
 
+def install_dock_icon():
+    """Give the game's window an icon in the dock before it opens.
+
+    Proton names the window steam_app_<id> and the dock looks for the icon
+    steam_icon_<id>, which Steam installs only with a desktop shortcut. Steam
+    keeps every library game's icon in its library cache as <sha1>.jpg, so
+    convert that one. Best effort: a missing icon must never stop a launch.
+    """
+    appid = os.environ.get('SteamAppId', '')
+    client = os.environ.get('STEAM_COMPAT_CLIENT_INSTALL_PATH', '')
+    if not appid.isdigit() or not client:
+        return
+    target = os.path.join(os.path.expanduser('~'), '.local/share/icons/hicolor/32x32/apps',
+                          f'steam_icon_{appid}.png')
+    cache = os.path.join(client, 'appcache/librarycache', appid)
+    try:
+        if os.path.exists(target):
+            return
+        icons = sorted(name for name in os.listdir(cache)
+                       if len(name) == 44 and name.endswith('.jpg'))
+        if not icons:
+            return
+        subprocess.run(['/usr/bin/python3', '-I', '-c',
+                        'import os, sys, gi\n'
+                        'gi.require_version("GdkPixbuf", "2.0")\n'
+                        'from gi.repository import GdkPixbuf\n'
+                        'image = GdkPixbuf.Pixbuf.new_from_file_at_scale(sys.argv[1], 32, 32, True)\n'
+                        'os.makedirs(os.path.dirname(sys.argv[2]), exist_ok=True)\n'
+                        'image.savev(sys.argv[2] + ".part", "png", [], [])\n'
+                        'os.replace(sys.argv[2] + ".part", sys.argv[2])\n',
+                        os.path.join(cache, icons[0]), target],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 verb = sys.argv[1]
 if verb not in ("run", "waitforexitandrun"):
     raise SystemExit("unsupported routed Steam verb")
@@ -142,6 +179,8 @@ if verb == "waitforexitandrun":
 else:
     proton.setup_game_dir_drive()
     proton.setup_steam_dir_drive()
+if not driver_probe:
+    install_dock_icon()
 watch = diagnostics['CrashWatch'](proton.g_session.env) if os.environ.get('LIMEN_CRASH_DIAGNOSTICS') == '1' else None
 try:
     if driver_probe:
