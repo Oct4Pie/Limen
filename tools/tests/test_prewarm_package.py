@@ -47,7 +47,9 @@ class PrewarmPackageTests(unittest.TestCase):
         original = json.loads(path.read_text())
         for change in ({'fossilize_revision': 'old'}, {'registry_sha256': 'old'},
                        {'compiled': False}, {'compiled': 1}, {'capture_default': 'on'},
-                       {'completion_schema': True}, {'unix_abi': 'x86_64-linux-gnu'}):
+                       {'completion_schema': True}, {'unix_abi': 'x86_64-linux-gnu'},
+                       {'capture_modes': ['pid']}, {'launch_control': 'old'},
+                       {'launch_max_devices': 9}, {'launch_max_profile_bytes_per_device': 1048577}):
             with self.subTest(change=change):
                 path.write_text(json.dumps(original | change))
                 with self.assertRaisesRegex(ValueError, 'pinned prewarm contract'):

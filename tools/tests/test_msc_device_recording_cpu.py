@@ -39,6 +39,7 @@ def main():
     p.add_argument("--source", type=Path, required=True)
     p.add_argument("--build", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--capture", type=Path, required=True, help="prepared paired capture source directory")
     a = p.parse_args()
     if platform.system() != "Linux" or platform.machine() not in ("aarch64", "arm64"):
         raise SystemExit("native AArch64 Linux CPU builder required")
@@ -47,6 +48,15 @@ def main():
         raise SystemExit("output must be under build/results")
     output.mkdir(parents=True, exist_ok=False)
     binary = output / "producer-cpu-test"
+    capture_library = output / "libcapture-cpu.so"
+    capture_command = ["clang", "-std=c11", "-O1", "-fPIC", "-shared", "-Wl,-Bsymbolic",
+                       "-DLIMEN_MSC_PROFILE_CPU_CONTROL=1", "-I" + str(source / "khronos"),
+                       "-I" + str(a.capture.resolve()), str(a.capture.resolve() / "msc_guest_profile_layer.c"),
+                       "-pthread", "-o", str(capture_library)]
+    capture_run = subprocess.run(capture_command, capture_output=True, text=True, timeout=60)
+    (output / "capture-compile.log").write_text(capture_run.stdout + capture_run.stderr)
+    if capture_run.returncode:
+        raise SystemExit(capture_run.stderr)
     command = ["clang++", "-std=c++14", "-O0", "-g", "-I" + str(source), "-I" + str(source / "khronos"),
                str(ROOT / "tools/tests/msc_device_recording_cpu.cpp"), str(build / "libfossilize.a"),
                str(build / "libminiz.a"), "-pthread", "-ldl", "-o", str(binary)]
@@ -73,7 +83,7 @@ def main():
                            LD_DEBUG="libs", **extra)
         for key in ("LD_PRELOAD", "FOSSILIZE_DUMP_SYNC", "FOSSILIZE_DUMP_SIGSEGV", "FOSSILIZE_PRECOMPILE_QA"):
             environment.pop(key, None)
-        run = subprocess.run([str(binary), str(build / "libcapture-cpu.so"),
+        run = subprocess.run([str(binary), str(capture_library),
                               str(build / "layer/libVkLayer_fossilize.so"), name],
                              cwd=case, env=environment, capture_output=True, text=True, timeout=30)
         (case / "run.log").write_text(run.stdout + run.stderr)

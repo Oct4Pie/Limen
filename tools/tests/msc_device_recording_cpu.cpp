@@ -20,6 +20,8 @@
 struct Dispatchable { void *key; unsigned index; };
 static int instance_key;
 static Dispatchable instance_object{&instance_key, 0}, physical_object{&instance_key, 0};
+static VkPhysicalDevice selected_physical = reinterpret_cast<VkPhysicalDevice>(&physical_object);
+static bool loader_mode;
 static Dispatchable device_objects[32];
 static std::atomic<unsigned> created{0}, destroyed{0};
 static std::mutex print_lock;
@@ -79,7 +81,8 @@ static VkDevice make_device(VkInstance instance, unsigned input) {
     link.sType = VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO; link.function = VK_LAYER_LINK_INFO;
     link.u.pLayerInfo = mode == "no-bridge" ? &lower : &upper;
     VkPhysicalDeviceFeatures2 features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    features.features.robustBufferAccess = 1; features.features.geometryShader = input & 1; features.pNext = &link;
+    features.features.robustBufferAccess = 1; features.features.geometryShader = input & 1;
+    features.pNext = loader_mode ? nullptr : &link;
     VkBaseInStructure unknown = {VkStructureType(0x7ffffe00), reinterpret_cast<const VkBaseInStructure *>(&features)};
     float priority = 0.75f;
     VkDeviceQueueCreateInfo q = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -87,9 +90,15 @@ static VkDevice make_device(VkInstance instance, unsigned input) {
     VkDeviceCreateInfo info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.pNext = mode == "unknown-pnext" ? static_cast<const void *>(&unknown) : &features;
     info.queueCreateInfoCount = 1; info.pQueueCreateInfos = &q;
+    std::vector<const char *> extensions;
+    if (mode == "oversized-profile") {
+        extensions.assign(20000, "VK_CPU_fixture_extension_name_that_is_intentionally_oversized_for_profile_capture");
+        info.enabledExtensionCount = unsigned(extensions.size());
+        info.ppEnabledExtensionNames = extensions.data();
+    }
     auto create = reinterpret_cast<PFN_vkCreateDevice>(fossil_gipa(instance, "vkCreateDevice"));
     VkDevice result = VK_NULL_HANDLE;
-    VkResult code = create(reinterpret_cast<VkPhysicalDevice>(&physical_object), &info, nullptr, &result);
+    VkResult code = create(selected_physical, &info, nullptr, &result);
     assert(code == (mode == "failed-create" ? VK_ERROR_FEATURE_NOT_PRESENT : VK_SUCCESS));
     return result;
 }
@@ -113,9 +122,18 @@ static void record(VkDevice device, unsigned input) {
     VkPipeline pipeline;
     auto make_compute = reinterpret_cast<PFN_vkCreateComputePipelines>(fossil_gdpa(device, "vkCreateComputePipelines"));
     assert(make_compute(device, VK_NULL_HANDLE, 1, &p, nullptr, &pipeline) == VK_SUCCESS);
+    if (loader_mode) {
+        auto destroy_pipeline = reinterpret_cast<PFN_vkDestroyPipeline>(fossil_gdpa(device, "vkDestroyPipeline"));
+        auto destroy_layout = reinterpret_cast<PFN_vkDestroyPipelineLayout>(fossil_gdpa(device, "vkDestroyPipelineLayout"));
+        auto destroy_shader = reinterpret_cast<PFN_vkDestroyShaderModule>(fossil_gdpa(device, "vkDestroyShaderModule"));
+        assert(destroy_pipeline && destroy_layout && destroy_shader);
+        destroy_pipeline(device, pipeline, nullptr);
+        destroy_layout(device, pipeline_layout, nullptr);
+        destroy_shader(device, module, nullptr);
+    }
     std::lock_guard<std::mutex> guard(print_lock);
-    printf("CPU_DEVICE {\"input\":%u,\"geometry\":%u,\"module_hash\":\"%016llx\"}\n",
-           input, input & 1, (unsigned long long)expected);
+    printf("CPU_DEVICE {\"pid\":%ld,\"input\":%u,\"geometry\":%u,\"module_hash\":\"%016llx\"}\n",
+           long(getpid()), input, input & 1, (unsigned long long)expected);
     fflush(stdout);
 }
 static void close_device(VkDevice device) {
@@ -124,9 +142,18 @@ static void close_device(VkDevice device) {
 }
 int main(int argc, char **argv) {
     assert(argc == 4); mode = argv[3];
+    loader_mode = mode == "loader";
     char pid[32]; snprintf(pid, sizeof(pid), "%ld", long(getpid()));
-    setenv("LIMEN_FOSSILIZE_CAPTURE_PID", mode == "wrong-pid" ? "0" : pid, 1);
+    const char *selection = getenv("LIMEN_FOSSILIZE_CAPTURE_MODE");
+    if (!selection || strcmp(selection, "application"))
+        setenv("LIMEN_FOSSILIZE_CAPTURE_PID", mode == "wrong-pid" ? "0" : pid, 1);
     setenv("LIMEN_FOSSILIZE_CAPTURE_APPLICATION", mode == "wrong-app" ? "different.exe" : "cpu-fixture.exe", 1);
+    if (loader_mode) {
+        void *loader = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+        if (!loader) { fprintf(stderr, "%s\n", dlerror()); return 2; }
+        fossil_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader, "vkGetInstanceProcAddr"));
+        fossil_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(dlsym(loader, "vkGetDeviceProcAddr"));
+    } else {
     void *capture = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!capture) { fprintf(stderr, "%s\n", dlerror()); return 2; }
     auto negotiate = reinterpret_cast<PFN_vkNegotiateLoaderLayerInterfaceVersion>(dlsym(capture, "vkNegotiateLoaderLayerInterfaceVersion"));
@@ -137,6 +164,7 @@ int main(int argc, char **argv) {
     if (!fossil) { fprintf(stderr, "%s\n", dlerror()); return 2; }
     fossil_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(fossil, "VK_LAYER_fossilize_GetInstanceProcAddr"));
     fossil_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(dlsym(fossil, "VK_LAYER_fossilize_GetDeviceProcAddr"));
+    }
     assert(fossil_gipa && fossil_gdpa);
     VkLayerInstanceLink lower = {}; lower.pfnNextGetInstanceProcAddr = driver_gipa;
     VkLayerInstanceLink upper = {}; upper.pNext = &lower; upper.pfnNextGetInstanceProcAddr = profile_gipa;
@@ -145,10 +173,22 @@ int main(int argc, char **argv) {
     link.u.pLayerInfo = mode == "no-bridge" ? &lower : &upper;
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "cpu-fixture.exe"; app.pEngineName = "DXVK"; app.apiVersion = VK_API_VERSION_1_3;
-    VkInstanceCreateInfo info = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; info.pNext = &link; info.pApplicationInfo = &app;
+    VkInstanceCreateInfo info = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    info.pNext = loader_mode ? nullptr : &link; info.pApplicationInfo = &app;
     auto create = reinterpret_cast<PFN_vkCreateInstance>(fossil_gipa(VK_NULL_HANDLE, "vkCreateInstance"));
     VkInstance instance;
     assert(create(&info, nullptr, &instance) == VK_SUCCESS);
+    if (loader_mode) {
+        auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(fossil_gipa(instance, "vkEnumeratePhysicalDevices"));
+        auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(fossil_gipa(instance, "vkGetPhysicalDeviceProperties"));
+        assert(enumerate && properties);
+        uint32_t count = 1;
+        assert(enumerate(instance, &count, &selected_physical) == VK_SUCCESS && count == 1);
+        VkPhysicalDeviceProperties observed = {};
+        properties(selected_physical, &observed);
+        assert(!strcmp(observed.deviceName, "Limen CPU synthetic ICD; no GPU"));
+        printf("CPU_LOADER_DRIVER %s\n", observed.deviceName);
+    }
     if (mode == "concurrent") {
         std::vector<std::thread> threads;
         for (unsigned i = 0; i < 4; ++i) threads.emplace_back([=] {
@@ -162,7 +202,7 @@ int main(int argc, char **argv) {
     } else {
         VkDevice a = make_device(instance, 0);
         if (a) {
-            VkDevice b = mode == "two-devices" ? make_device(instance, 1) : VK_NULL_HANDLE;
+            VkDevice b = (mode == "two-devices" || loader_mode) ? make_device(instance, 1) : VK_NULL_HANDLE;
             if (b) record(b, 1); // Deliberately record/close in the opposite order.
             record(a, 0);
             if (mode == "abort") _exit(0);

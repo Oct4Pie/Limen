@@ -242,9 +242,34 @@ python3 "$project_dir/tools/steam_arm64_stage.py" \
 # does not enable capture or install a global Vulkan layer.
 prewarm_component_root=${LIMEN_RUNTIME_PREWARM_ROOT:-}
 if test -z "$prewarm_component_root"; then
-    prewarm_component_root="$project_dir/build/results/prewarm-guest-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-    python3 -B "$project_dir/tools/build_prewarm_guest.py" \
-        --output "$prewarm_component_root" --jobs "${LIMEN_BUILD_JOBS:-2}"
+    mkdir -p "$project_dir/build/results"
+    prewarm_work=$(mktemp -d "$project_dir/build/results/prewarm-guest-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+    prewarm_component_root="$prewarm_work/component"
+    prewarm_toolchain="$prewarm_work/toolchain"
+    mkdir "$prewarm_toolchain"
+    # Recreate the pinned compiler recipe; a prior local image ID can disappear
+    # during Docker cleanup. This does not read or modify FEX source.
+    install -m 0644 "$project_dir/tools/fex-builder.Dockerfile" "$prewarm_toolchain/Dockerfile"
+    install -m 0644 "$project_dir/tools/debian-trixie.sources" "$prewarm_toolchain/debian-trixie.sources"
+    (
+        prewarm_image_container=
+        trap 'test -z "$prewarm_image_container" || docker rm "$prewarm_image_container" >/dev/null 2>&1 || true' EXIT
+        trap 'exit 1' HUP INT TERM
+        docker build --platform linux/arm64 \
+            --iidfile "$prewarm_toolchain/image.id" \
+            --file "$prewarm_toolchain/Dockerfile" "$prewarm_toolchain"
+        prewarm_image=$(cat "$prewarm_toolchain/image.id")
+        case "$prewarm_image" in sha256:*) ;; *) echo 'invalid prewarm compiler image ID' >&2; exit 2 ;; esac
+        test "${#prewarm_image}" -eq 71 || { echo 'invalid prewarm compiler image ID' >&2; exit 2; }
+        case "${prewarm_image#sha256:}" in *[!0-9a-f]*) echo 'invalid prewarm compiler image ID' >&2; exit 2 ;; esac
+        # A stopped container keeps this exact image referenced during compile,
+        # without starting a workload or depending on a mutable tag.
+        prewarm_image_container=$(docker create --platform linux/arm64 "$prewarm_image" /bin/true)
+        python3 -B "$project_dir/tools/build_prewarm_guest.py" \
+            --image "$prewarm_image" --output "$prewarm_component_root" --jobs "${LIMEN_BUILD_JOBS:-2}"
+        # Keep the toolchain inputs with a newly built component for reproduction.
+        cp -R "$prewarm_toolchain" "$prewarm_component_root/toolchain"
+    )
 else
     case "$prewarm_component_root" in /*) ;; *) echo 'LIMEN_RUNTIME_PREWARM_ROOT must be absolute' >&2; exit 2 ;; esac
 fi
