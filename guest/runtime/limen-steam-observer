@@ -2,6 +2,7 @@
 """Observe Steam launches without changing Valve's tool list or exit status."""
 import os
 from pathlib import Path
+import pwd
 import selectors
 import subprocess
 import sys
@@ -93,5 +94,79 @@ def observe(command, notice=None, proc=Path('/proc'), rootfs=Path('/usr/share/gu
             child.wait(timeout=5)
 
 
+# Only desktop connection fields are copied from the existing Steam client.
+# Never execute its PATH/loader settings or print its environment.
+SESSION_ENV = {'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR',
+               'DBUS_SESSION_BUS_ADDRESS', 'XAUTHORITY', 'XDG_DATA_HOME'}
+
+
+def steam_clients(uid, proc=Path('/proc')):
+    clients = []
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            if entry.stat().st_uid != uid or (entry / 'comm').read_text().strip() != 'steam':
+                continue
+            state = (entry / 'stat').read_text().rsplit(')', 1)[1].split()[0]
+            if state != 'Z':
+                clients.append(entry)
+        except FileNotFoundError:
+            pass  # The client exited between proc reads.
+    return clients
+
+
+def shutdown_session(user, proc=Path('/proc'), timeout=30):
+    """Ask Steam to finish writes before the desktop/account is terminated."""
+    account = pwd.getpwnam(user)
+    if os.geteuid() not in (0, account.pw_uid):
+        raise PermissionError('cannot stop a different desktop account')
+    deadline = time.monotonic() + timeout
+    clients = steam_clients(account.pw_uid, proc)
+    if not clients:
+        print('LIMEN_STEAM_SHUTDOWN_COMPLETE:already-closed', flush=True)
+        return 0
+    env = dict(HOME=account.pw_dir, USER=user, LOGNAME=user,
+               PATH='/usr/local/bin:/usr/bin:/bin', LANG='C.UTF-8',
+               LIMEN_STEAM_LOG_ACTIVE='1')
+    try:
+        fields = (clients[0] / 'environ').read_bytes().split(b'\0')
+    except FileNotFoundError:
+        fields = []
+    for field in fields:
+        key, separator, value = os.fsdecode(field).partition('=')
+        if separator and key in SESSION_ENV:
+            env[key] = value
+    credentials = {}
+    if os.geteuid() == 0:
+        credentials = dict(user=account.pw_uid, group=account.pw_gid,
+                           extra_groups=os.getgrouplist(user, account.pw_gid))
+    print('LIMEN_STEAM_SHUTDOWN_REQUESTED', flush=True)
+    try:
+        request = subprocess.run(
+            ['/usr/local/bin/limen-steam', '--quit'], env=env, cwd=account.pw_dir,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=max(0.01, deadline - time.monotonic()), check=False, **credentials)
+        if request.returncode:
+            print(f'LIMEN_STEAM_SHUTDOWN_FAILED:request-status={request.returncode}', flush=True)
+            return 1
+    except subprocess.TimeoutExpired:
+        print('LIMEN_STEAM_SHUTDOWN_TIMEOUT:request', flush=True)
+        return 1
+    while steam_clients(account.pw_uid, proc):
+        if time.monotonic() >= deadline:
+            print('LIMEN_STEAM_SHUTDOWN_TIMEOUT:client-still-running', flush=True)
+            return 1
+        time.sleep(0.1)
+    print('LIMEN_STEAM_SHUTDOWN_COMPLETE', flush=True)
+    return 0
+
+
 if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--shutdown-session':
+        try:
+            raise SystemExit(shutdown_session(sys.argv[2]))
+        except (OSError, KeyError, ValueError) as error:
+            print(f'LIMEN_STEAM_SHUTDOWN_FAILED:{type(error).__name__}', file=sys.stderr)
+            raise SystemExit(1) from error
     raise SystemExit(observe(sys.argv[1:]))

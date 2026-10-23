@@ -328,11 +328,23 @@ class QuickSettings(Gtk.Window):
         self.power_button.show()
 
     def shutdown(self, _button: Gtk.Button) -> None:
-        command("/usr/local/bin/limen-shutdown")
+        # Steam may need up to 30 seconds to finish writes. The generic
+        # settings command helper has a three-second timeout.
+        subprocess.Popen(["/usr/local/bin/limen-shutdown"], stdin=subprocess.DEVNULL)
         self.destroy()
 
 
 def main() -> None:
+    if len(sys.argv) == 4 and sys.argv[1] == "--confirm":
+        dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.QUESTION,
+                                   buttons=Gtk.ButtonsType.NONE, text=sys.argv[2])
+        dialog.format_secondary_text(sys.argv[3])
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Restart Steam", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        response = dialog.run()
+        dialog.destroy()
+        raise SystemExit(0 if response == Gtk.ResponseType.OK else 1)
     if len(sys.argv) == 4 and sys.argv[1] in ("--error", "--info"):
         kind = Gtk.MessageType.ERROR if sys.argv[1] == "--error" else Gtk.MessageType.INFO
         dialog = Gtk.MessageDialog(message_type=kind, buttons=Gtk.ButtonsType.CLOSE,
@@ -343,7 +355,7 @@ def main() -> None:
         dialog.destroy()
         return
     if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] != "--window"):
-        raise SystemExit("usage: limen-quick-settings [--window|--error|--info TITLE MESSAGE]")
+        raise SystemExit("usage: limen-quick-settings [--window|--error|--info|--confirm TITLE MESSAGE]")
     standalone = len(sys.argv) == 2
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/limen-{os.getuid()}"))
     runtime.mkdir(mode=0o700, parents=True, exist_ok=True)

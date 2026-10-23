@@ -97,6 +97,8 @@ Limen offers to end the program), **Mouse Capture**, **Full Screen** and
 2. Install a Windows game as usual.
 3. Press **Play**.
 
+Closing Steam's window can leave it running.
+
 Limen sets up Steam so that every installed game runs with **Limen Proton 11
 (per-API routes)**, Limen's ARM64 build of Proton. Windows game code is x86 or
 x64; FEX translates it inside Linux. Steam also lists Valve's own x86-64

@@ -333,6 +333,16 @@ prepare_desktop_home_ownership() {
 # helpers alive and can strand teardown before the root becomes read-only.
 stop_desktop_account() {
     echo LIMEN_DESKTOP_STOP_BEGIN
+    # Steam writes app manifests asynchronously. Ask the running client to
+    # flush/exit while its display and session bus still exist, once per stop.
+    # A stuck client must not prevent the existing bounded account teardown.
+    if test "${steam_shutdown_attempted:-0}" != 1; then
+        steam_shutdown_attempted=1
+        if test -x /usr/local/bin/limen-steam-observer; then
+            /usr/local/bin/limen-steam-observer --shutdown-session "$desktop_user" || \
+                echo LIMEN_DESKTOP_STOP_STEAM_UNCLEAN
+        fi
+    fi
     # Stop compositor restart supervisors before signalling their children.
     test ! -d /run/user/1000 || : > /run/user/1000/limen-desktop.shutdown
     kill "$desktop_session_pid" 2>/dev/null || true
