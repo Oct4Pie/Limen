@@ -18,6 +18,7 @@ use limen_app::{
         RecoveryDestinationPolicy,
     },
     disk_store::{DiskStore, PreparedDisk},
+    guest_controls::GuestControlsModel,
     home_state::HomeState,
     library_model::{LibraryLaunchIntent, LibraryLaunchStep, LibraryModel, LibrarySnapshot},
     library_presentation::{LibraryMenus, LibraryPresentation},
@@ -33,13 +34,14 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
     NSApplicationDelegate, NSApplicationPresentationOptions, NSApplicationTerminateReply,
-    NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSEventModifierFlags, NSFont, NSImage,
-    NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSRunningApplication,
-    NSScreen, NSScrollView, NSTextAlignment, NSTextField, NSTitlePosition, NSToolbar,
-    NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
-    NSToolbarItemIdentifier, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle, NSWorkspace,
-    NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
+    NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSEvent, NSEventModifierFlags, NSFont,
+    NSImage, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton,
+    NSRunningApplication, NSScreen, NSScrollView, NSSlider, NSTextAlignment, NSTextField,
+    NSTitlePosition, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
+    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemIdentifier, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWindowToolbarStyle, NSWorkspace, NSWorkspaceDidWakeNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint,
@@ -54,6 +56,7 @@ use std::{
         mpsc::{Receiver, TryRecvError, sync_channel},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 const HOME_TOOLBAR_INPUT: &str = "limen.home.input";
@@ -64,6 +67,7 @@ const HOME_TOOLBAR_POWER: &str = "limen.home.power";
 const HOME_TOOLBAR_DESKTOP: &str = "limen.home.guest-desktop";
 const HOME_TOOLBAR_WINDOWS: &str = "limen.home.guest-windows";
 const HOME_TOOLBAR_CLOSE_WINDOW: &str = "limen.home.guest-close-window";
+const HOME_TOOLBAR_GUEST_CONTROLS: &str = "limen.home.guest-controls";
 /// Linux input codes for the guest chords bound in labwc-rc.xml and by
 /// limen-desktop-setup for Openbox.
 const KEY_LEFTMETA: u16 = 125;
@@ -116,6 +120,21 @@ struct HomeViews {
     hide_notice_button: Retained<NSButton>,
     display_failed: Cell<bool>,
     setup: SetupView,
+}
+
+struct GuestControlRow {
+    control: limen_protocol::GuestControl,
+    slider: Retained<NSSlider>,
+    value: Retained<NSTextField>,
+    status: Retained<NSTextField>,
+}
+
+struct GuestControlViews {
+    window: Retained<NSWindow>,
+    rows: Vec<GuestControlRow>,
+    model: RefCell<GuestControlsModel>,
+    last_sample: Cell<Option<Instant>>,
+    read_error: RefCell<Option<String>>,
 }
 
 struct RecoveryViews {
@@ -199,6 +218,7 @@ struct AppDelegateIvars {
     home_views: OnceCell<HomeViews>,
     settings_views: OnceCell<SettingsViews>,
     library_views: OnceCell<LibraryViews>,
+    guest_control_views: OnceCell<GuestControlViews>,
     pending_library_launch: RefCell<Option<LibraryLaunchIntent>>,
     dependency_views: OnceCell<DependencyViews>,
     recovery_views: OnceCell<RecoveryViews>,
@@ -546,6 +566,13 @@ define_class!(
                     "Ask the focused guest window to close; offer process termination after five seconds",
                     sel!(guestCloseWindow:),
                 )),
+                HOME_TOOLBAR_GUEST_CONTROLS => Some(self.make_home_toolbar_item(
+                    item_identifier,
+                    "Guest Controls",
+                    "slider.horizontal.3",
+                    "Adjust sound and brightness inside the guest desktop",
+                    sel!(showGuestControls:),
+                )),
                 HOME_TOOLBAR_POWER => Some(self.make_home_toolbar_item(
                     item_identifier,
                     "Power",
@@ -672,6 +699,27 @@ define_class!(
                 self.send_guest_chord(&[KEY_LEFTALT, KEY_F4]);
                 self.refresh("Guest window control unavailable; sent Alt-F4 as a fallback. If the app stays open, use Windows or shut down Limen.");
             }
+        }
+
+        #[unsafe(method(showGuestControls:))]
+        fn show_guest_controls(&self, _sender: &AnyObject) {
+            if let Some(home) = self.ivars().home_views.get() {
+                home.presentation.release_guest_input();
+            }
+            let views = self.ivars().guest_control_views.get_or_init(|| self.create_guest_controls());
+            views.last_sample.set(None);
+            views.window.makeKeyAndOrderFront(None);
+            self.refresh_guest_controls();
+        }
+
+        #[unsafe(method(setGuestVolume:))]
+        fn set_guest_volume(&self, sender: &NSSlider) {
+            self.set_guest_control(limen_protocol::GuestControl::Volume, sender.integerValue());
+        }
+
+        #[unsafe(method(setGuestBrightness:))]
+        fn set_guest_brightness(&self, sender: &NSSlider) {
+            self.set_guest_control(limen_protocol::GuestControl::Brightness, sender.integerValue());
         }
 
         #[unsafe(method(togglePerformanceOverlay:))]
@@ -1187,6 +1235,7 @@ define_class!(
             }
 
             self.poll_library_launch();
+            self.refresh_guest_controls();
 
             if self.ivars().termination_pending.get() && self.vm_is_inactive() {
                 self.ivars().termination_pending.set(false);
@@ -1601,6 +1650,7 @@ impl AppDelegate {
             home_views: OnceCell::new(),
             settings_views: OnceCell::new(),
             library_views: OnceCell::new(),
+            guest_control_views: OnceCell::new(),
             pending_library_launch: RefCell::new(None),
             dependency_views: OnceCell::new(),
             recovery_views: OnceCell::new(),
@@ -2315,11 +2365,184 @@ impl AppDelegate {
         }
     }
 
+    fn create_guest_controls(&self) -> GuestControlViews {
+        let mtm = self.mtm();
+        // SAFETY: This retained secondary window owns its content and closes
+        // independently of Home; the main-thread delegate outlives its actions.
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(420.0, 280.0)),
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(&NSString::from_str("Guest Controls"));
+        window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenAuxiliary);
+        window.center();
+        let content = window.contentView().expect("Guest Controls content view");
+        let mut rows = Vec::new();
+        for (control, title, y, minimum, action) in [
+            (
+                limen_protocol::GuestControl::Volume,
+                "Guest Volume",
+                236.0,
+                0.0,
+                sel!(setGuestVolume:),
+            ),
+            (
+                limen_protocol::GuestControl::Brightness,
+                "Guest Brightness",
+                124.0,
+                20.0,
+                sel!(setGuestBrightness:),
+            ),
+        ] {
+            let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
+            label.setFrame(NSRect::new(NSPoint::new(24.0, y), NSSize::new(270.0, 20.0)));
+            content.addSubview(&label);
+            let value = NSTextField::labelWithString(&NSString::from_str("Unavailable"), mtm);
+            value.setAlignment(NSTextAlignment::Right);
+            value.setFrame(NSRect::new(
+                NSPoint::new(296.0, y),
+                NSSize::new(100.0, 20.0),
+            ));
+            content.addSubview(&value);
+            let slider = NSSlider::initWithFrame(
+                NSSlider::alloc(mtm),
+                NSRect::new(NSPoint::new(24.0, y - 30.0), NSSize::new(372.0, 24.0)),
+            );
+            slider.setMinValue(minimum);
+            slider.setMaxValue(100.0);
+            slider.setContinuous(false);
+            slider.setEnabled(false);
+            slider.setToolTip(Some(&NSString::from_str(title)));
+            // SAFETY: Both selectors above accept this slider on the main thread.
+            unsafe {
+                slider.setTarget(Some(self));
+                slider.setAction(Some(action));
+            }
+            content.addSubview(&slider);
+            let status = NSTextField::wrappingLabelWithString(
+                &NSString::from_str("Reading guest controls…"),
+                mtm,
+            );
+            status.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            status.setFrame(NSRect::new(
+                NSPoint::new(24.0, y - 74.0),
+                NSSize::new(372.0, 40.0),
+            ));
+            content.addSubview(&status);
+            rows.push(GuestControlRow {
+                control,
+                slider,
+                value,
+                status,
+            });
+        }
+        let note = NSTextField::labelWithString(
+            &NSString::from_str("Changes apply only inside the guest desktop."),
+            mtm,
+        );
+        note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        note.setFrame(NSRect::new(
+            NSPoint::new(24.0, 16.0),
+            NSSize::new(372.0, 20.0),
+        ));
+        content.addSubview(&note);
+        GuestControlViews {
+            window,
+            rows,
+            model: RefCell::new(GuestControlsModel::default()),
+            last_sample: Cell::new(None),
+            read_error: RefCell::new(None),
+        }
+    }
+
+    fn set_guest_control(&self, control: limen_protocol::GuestControl, value: isize) {
+        let Some(views) = self.ivars().guest_control_views.get() else {
+            return;
+        };
+        let report = self.ivars().controller.borrow().guest_controls().cloned();
+        let request = u8::try_from(value)
+            .map_err(|_| "Invalid guest control value".to_owned())
+            .and_then(|value| {
+                views
+                    .model
+                    .borrow_mut()
+                    .begin(control, value, report.as_ref(), Instant::now())
+            });
+        let result = request.and_then(|request| {
+            self.ivars()
+                .controller
+                .borrow_mut()
+                .request_window(&request)
+                .map_err(|error| format!("{error:#}"))
+        });
+        if let Err(error) = result {
+            views.model.borrow_mut().failed(control, &error);
+        }
+        views.last_sample.set(None);
+        self.refresh_guest_controls();
+    }
+
+    fn refresh_guest_controls(&self) {
+        let Some(views) = self.ivars().guest_control_views.get() else {
+            return;
+        };
+        if !views.window.isVisible() {
+            return;
+        }
+        let now = Instant::now();
+        let report = self.ivars().controller.borrow().guest_controls().cloned();
+        if report.is_some()
+            && views
+                .last_sample
+                .get()
+                .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
+        {
+            views.last_sample.set(Some(now));
+            *views.read_error.borrow_mut() = self
+                .ivars()
+                .controller
+                .borrow_mut()
+                .request_window(&limen_protocol::WindowRequest::ReadGuestControls)
+                .err()
+                .map(|error| format!("Cannot read guest controls: {error:#}"));
+        } else if report.is_none() {
+            views.read_error.borrow_mut().take();
+        }
+        let mut model = views.model.borrow_mut();
+        model.observe(report.as_ref(), now);
+        let read_error = views.read_error.borrow();
+        // AppKit tracks sliders in common modes. Do not overwrite a drag with a
+        // guest poll before its mouse-up action has submitted the chosen value.
+        let dragging = NSEvent::pressedMouseButtons() != 0;
+        for row in &views.rows {
+            let state = model.view(row.control, report.as_ref());
+            row.slider.setEnabled(state.enabled && read_error.is_none());
+            if !dragging && let Some(value) = state.value {
+                row.slider.setDoubleValue(f64::from(value));
+            }
+            row.value.setStringValue(&NSString::from_str(
+                &state
+                    .value
+                    .map_or_else(|| "Unavailable".into(), |value| format!("{value}%")),
+            ));
+            row.status.setStringValue(&NSString::from_str(
+                read_error.as_ref().unwrap_or(&state.message),
+            ));
+        }
+    }
+
     fn home_toolbar_identifiers() -> Retained<NSArray<NSToolbarItemIdentifier>> {
         let desktop = NSString::from_str(HOME_TOOLBAR_DESKTOP);
         let windows = NSString::from_str(HOME_TOOLBAR_WINDOWS);
         let close_window = NSString::from_str(HOME_TOOLBAR_CLOSE_WINDOW);
         let input = NSString::from_str(HOME_TOOLBAR_INPUT);
+        let controls = NSString::from_str(HOME_TOOLBAR_GUEST_CONTROLS);
         let start = NSString::from_str(HOME_TOOLBAR_START);
         let fullscreen = NSString::from_str(HOME_TOOLBAR_FULLSCREEN);
         let settings = NSString::from_str(HOME_TOOLBAR_SETTINGS);
@@ -2333,6 +2556,7 @@ impl AppDelegate {
             flexible_space,
             &start,
             &input,
+            &controls,
             &fullscreen,
             &settings,
             &power,
@@ -4397,6 +4621,7 @@ impl AppDelegate {
                     HOME_TOOLBAR_DESKTOP,
                     HOME_TOOLBAR_WINDOWS,
                     HOME_TOOLBAR_CLOSE_WINDOW,
+                    HOME_TOOLBAR_GUEST_CONTROLS,
                 ] {
                     Self::set_home_toolbar_item_enabled(&views.toolbar, guest_item, owns_process);
                 }

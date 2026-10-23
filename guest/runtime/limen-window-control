@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import time
+import threading
 import uuid
 
 
@@ -433,6 +434,120 @@ class SteamLauncher:
             self.result['message'] = f'Could not request Steam: {error}. Open Steam in the desktop.'
 
 
+class GuestControls:
+    """Coalesced, bounded work in the full desktop session environment.
+
+    The socket/Wayland loop only queues requests and copies observations. No
+    helpers run while the host panel is closed unless a requested change is
+    still completing.
+    """
+    COMMANDS = {
+        'volume': ('/usr/local/bin/limen-volume', 'get', 'set', 0),
+        'brightness': ('/usr/local/bin/limen-display-dimmer', '--get', '--set', 20),
+    }
+
+    def __init__(self, start_worker=True):
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.pending = {}
+        self.busy = {}
+        self.results = {}
+        self.values = {'volume': None, 'brightness': None}
+        self.sample_at = None
+        self.worker = None
+        self.start_worker = start_worker
+
+    def _notify(self):
+        if self.start_worker and self.worker is None:
+            self.worker = threading.Thread(target=self._run, daemon=True,
+                                           name='guest-controls')
+            self.worker.start()
+        self.wake.set()
+
+    def read(self):
+        self._notify()
+
+    def set(self, request):
+        control, value = request.get('control'), request.get('value')
+        request_id = request.get('request_id')
+        if not isinstance(control, str) or control not in self.COMMANDS:
+            raise ValueError('Unknown guest control')
+        if type(value) is not int or not self.COMMANDS[control][3] <= value <= 100:
+            raise ValueError('Invalid guest control value')
+        if type(request_id) is not int or not 0 < request_id <= 0xffffffffffffffff:
+            raise ValueError('Invalid guest control request identity')
+        if os.getuid() == 0:
+            raise ValueError('Guest controls must run as the desktop user')
+        with self.lock:
+            previous = (self.pending.get(control) or self.busy.get(control)
+                        or self.results.get(control))
+            if previous and previous['request_id'] == request_id:
+                if previous['value'] != value:
+                    raise ValueError('Guest control request identity was reused')
+                return
+            if control in self.pending or control in self.busy:
+                raise ValueError('A guest control change is still running')
+            self.pending[control] = {
+                'request_id': request_id, 'control': control, 'value': value,
+            }
+        self._notify()
+
+    def _run(self):
+        while True:
+            self.wake.wait()
+            self.wake.clear()
+            self.update()
+
+    @staticmethod
+    def _command(arguments):
+        try:
+            result = subprocess.run(
+                arguments, stdin=subprocess.DEVNULL, capture_output=True,
+                text=True, errors='replace', timeout=3, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return None, str(error)[:160]
+        if result.returncode:
+            return None, result.stderr.strip()[:160] or f'Exit {result.returncode}'
+        return result.stdout, None
+
+    def update(self):
+        with self.lock:
+            pending, self.pending = self.pending, {}
+            self.busy.update(pending)
+        completed = {}
+        for control, request in pending.items():
+            helper, _, setter, _ = self.COMMANDS[control]
+            _, error = self._command([helper, setter, str(request['value'])])
+            completed[control] = dict(
+                request, error=error is not None,
+                message=error or 'Guest control accepted the change')
+        values = {}
+        sample_at = time.monotonic()
+        for control, (helper, getter, _, minimum) in self.COMMANDS.items():
+            output, _ = self._command([helper, getter])
+            try:
+                value = int(output.strip()) if output is not None else None
+                values[control] = value if value is not None and minimum <= value <= 100 else None
+            except ValueError:
+                values[control] = None
+            if control in completed and not completed[control]['error'] and values[control] is None:
+                completed[control].update(
+                    error=True, message='The change was sent, but its guest value could not be read back')
+        with self.lock:
+            self.values = values
+            self.sample_at = sample_at
+            self.results.update(completed)
+            for control in pending:
+                self.busy.pop(control, None)
+
+    def snapshot(self):
+        with self.lock:
+            age = None if self.sample_at is None else max(
+                0, min(0xffffffffffffffff, int((time.monotonic() - self.sample_at) * 1000)))
+            return dict(self.values, sample_age_ms=age,
+                        results=[dict(result) for result in self.results.values()])
+
+
 class WindowService:
     """Keep the host endpoint alive across compositor stalls/disconnects.
 
@@ -443,19 +558,24 @@ class WindowService:
     def __init__(self):
         self.bridge = None
         self.steam = SteamLauncher()
+        self.controls = GuestControls()
 
     def request(self, request):
+        control_action = request.get('action') in ('read-guest-controls', 'set-guest-control')
+        if request.get('action') == 'read-guest-controls':
+            self.controls.read()
+        elif request.get('action') == 'set-guest-control':
+            self.controls.set(request)
         try:
             if self.bridge is None:
                 self.bridge = Bridge()
             launching = request.get('action') == 'launch-steam'
-            report = self.bridge.request({'action': 'list'} if launching else request)
+            report = self.bridge.request({'action': 'list'} if launching or control_action else request)
             if launching:
                 self.steam.launch(request)
             self.steam.poll()
             report['steam_launch_supported'] = True
             report['steam_launch_result'] = self.steam.result
-            return report
         except OSError as error:
             if self.bridge is not None:
                 self.bridge.sock.close()
@@ -463,7 +583,9 @@ class WindowService:
             message = (f'Guest window control lost its compositor connection: {error}. '
                        'Refresh to reconnect; the last action may already have been sent.')
             print(message, file=sys.stderr, flush=True)
-            return {'windows': [], 'message': message, 'error': True}
+            report = {'windows': [], 'message': message, 'error': True}
+        report['guest_controls'] = self.controls.snapshot()
+        return report
 
 
 def main():

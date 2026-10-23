@@ -50,6 +50,7 @@ objc2-app-kit = { version = "0.3", features = [
   "NSProgressIndicator",
   "NSResponder",
   "NSSavePanel",
+  "NSSlider",
   "NSText",
   "NSTextField",
   "NSToolbar",

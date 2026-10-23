@@ -82,6 +82,14 @@ impl VmController {
         self.windows.as_ref().filter(|report| !report.error)
     }
 
+    /// Controls are independent of the compositor's window-list health.
+    #[must_use]
+    pub fn guest_controls(&self) -> Option<&limen_protocol::GuestControlsReport> {
+        self.window_report_at
+            .filter(|at| at.elapsed() < Duration::from_secs(5))?;
+        self.windows.as_ref()?.guest_controls.as_ref()
+    }
+
     #[must_use]
     pub fn window_notice(&self) -> Option<&str> {
         self.window_notice.as_deref()
@@ -104,10 +112,36 @@ impl VmController {
     /// # Errors
     /// Returns an error if the guest has no fresh window report or transport.
     pub fn request_window(&mut self, request: &limen_protocol::WindowRequest) -> Result<()> {
-        anyhow::ensure!(
-            self.guest_windows().is_some(),
-            "Guest window control unavailable"
-        );
+        if matches!(
+            request,
+            limen_protocol::WindowRequest::ReadGuestControls
+                | limen_protocol::WindowRequest::SetGuestControl { .. }
+        ) {
+            anyhow::ensure!(
+                self.guest_controls().is_some(),
+                "Guest controls unavailable; start or update the guest runtime"
+            );
+            anyhow::ensure!(
+                self.stop_requested_at.is_none(),
+                "The desktop is shutting down"
+            );
+        } else {
+            anyhow::ensure!(
+                self.guest_windows().is_some(),
+                "Guest window control unavailable"
+            );
+        }
+        if let limen_protocol::WindowRequest::SetGuestControl {
+            control,
+            value,
+            request_id,
+        } = request
+        {
+            anyhow::ensure!(
+                control.accepts(*value) && *request_id != 0,
+                "Invalid guest control request"
+            );
+        }
         if matches!(request, limen_protocol::WindowRequest::RefreshLibrary) {
             anyhow::ensure!(
                 self.guest_windows()
@@ -1533,6 +1567,74 @@ impl VmController {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn guest_controls_require_fresh_capability_before_any_transport() {
+        use limen_protocol::{GuestControl, GuestControlsReport, WindowReport, WindowRequest};
+        let mut controller = super::VmController::new();
+        controller.windows = Some(WindowReport::default());
+        controller.window_report_at = Some(std::time::Instant::now());
+        assert!(
+            controller
+                .request_window(&WindowRequest::ReadGuestControls)
+                .unwrap_err()
+                .to_string()
+                .contains("start or update")
+        );
+        controller.windows.as_mut().unwrap().guest_controls = Some(GuestControlsReport::default());
+        // A compositor-list failure does not turn off independent guest controls.
+        controller.windows.as_mut().unwrap().error = true;
+        assert!(controller.guest_controls().is_some());
+        assert!(controller.guest_windows().is_none());
+        assert!(
+            controller
+                .request_window(&WindowRequest::SetGuestControl {
+                    control: GuestControl::Brightness,
+                    value: 19,
+                    request_id: 1,
+                })
+                .unwrap_err()
+                .to_string()
+                .contains("Invalid guest control")
+        );
+        controller.window_report_at =
+            std::time::Instant::now().checked_sub(std::time::Duration::from_secs(6));
+        assert!(controller.guest_controls().is_none());
+        assert!(
+            controller
+                .request_window(&WindowRequest::ReadGuestControls)
+                .unwrap_err()
+                .to_string()
+                .contains("start or update")
+        );
+    }
+
+    #[test]
+    fn guest_controls_samples_do_not_invalidate_library_menus() {
+        let mut controller = super::VmController::new();
+        let revision = controller.library_revision();
+        for value in [40, 75] {
+            let report = limen_protocol::WindowReport {
+                guest_controls: Some(limen_protocol::GuestControlsReport {
+                    volume: Some(value),
+                    sample_age_ms: Some(0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            controller
+                .apply_log_lines(vec![crate::vm_output::VmLogLine {
+                    stream: crate::vm_output::VmLogStream::StandardError,
+                    line: format!(
+                        "LIMEN_WINDOW_REPORT:{}",
+                        serde_json::to_string(&report).unwrap()
+                    ),
+                }])
+                .unwrap();
+            assert_eq!(controller.guest_controls().unwrap().volume, Some(value));
+            assert_eq!(controller.library_revision(), revision);
+        }
+    }
+
     #[test]
     fn library_lifecycle_only_inventory_and_capabilities_invalidate_menus() {
         let mut controller = super::VmController::new();

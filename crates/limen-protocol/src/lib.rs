@@ -43,6 +43,13 @@ pub enum WindowRequest {
         app_id: u32,
         request_id: u64,
     },
+    /// Send only when a fresh report contains `guest_controls`.
+    ReadGuestControls,
+    SetGuestControl {
+        control: GuestControl,
+        value: u8,
+        request_id: u64,
+    },
     /// Opt-in guest shell client; unavailable on the shipping compositor.
     Overview,
 }
@@ -62,6 +69,8 @@ pub struct WindowReport {
     pub library_refresh_supported: bool,
     #[serde(default)]
     pub steam_library: Option<Box<SteamLibraryReport>>,
+    #[serde(default)]
+    pub guest_controls: Option<GuestControlsReport>,
 }
 
 /// A Steam URI handoff, not evidence that the game started or rendered.
@@ -69,6 +78,39 @@ pub struct WindowReport {
 pub struct SteamLaunchResult {
     pub request_id: u64,
     pub app_id: u32,
+    pub message: String,
+    pub error: bool,
+}
+
+/// Controls of the guest's services, never the host's output devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GuestControl {
+    Volume,
+    Brightness,
+}
+
+impl GuestControl {
+    #[must_use]
+    pub const fn accepts(self, value: u8) -> bool {
+        value <= 100 && (matches!(self, Self::Volume) || value >= 20)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestControlsReport {
+    pub volume: Option<u8>,
+    pub brightness: Option<u8>,
+    /// Age at report time, so a fresh window heartbeat cannot freshen old values.
+    pub sample_age_ms: Option<u64>,
+    pub results: Vec<GuestControlResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestControlResult {
+    pub request_id: u64,
+    pub control: GuestControl,
+    pub value: u8,
     pub message: String,
     pub error: bool,
 }
@@ -369,6 +411,48 @@ mod tests {
     use super::*;
     use limen_core::SteamLibraryReport;
     use std::io::Cursor;
+
+    #[test]
+    fn guest_controls_old_report_does_not_advertise_new_actions() {
+        let report: WindowReport = serde_json::from_str(r#"{"windows":[],"message":""}"#).unwrap();
+        assert!(report.guest_controls.is_none());
+        for (control, value) in [(GuestControl::Volume, 0), (GuestControl::Brightness, 20)] {
+            let request = WindowRequest::SetGuestControl {
+                control,
+                value,
+                request_id: 42,
+            };
+            let json = serde_json::to_value(&request).unwrap();
+            assert_eq!(json["action"], "set-guest-control");
+            assert_eq!(
+                serde_json::from_value::<WindowRequest>(json).unwrap(),
+                request
+            );
+        }
+        assert!(!GuestControl::Brightness.accepts(19));
+        assert!(!GuestControl::Volume.accepts(101));
+    }
+
+    #[test]
+    fn guest_controls_report_preserves_optional_samples_and_correlated_results() {
+        let report = WindowReport {
+            guest_controls: Some(GuestControlsReport {
+                volume: None,
+                brightness: Some(80),
+                sample_age_ms: Some(25),
+                results: vec![GuestControlResult {
+                    request_id: 42,
+                    control: GuestControl::Volume,
+                    value: 50,
+                    message: "No audio sink".into(),
+                    error: true,
+                }],
+            }),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&report).unwrap();
+        assert_eq!(serde_json::from_str::<WindowReport>(&json).unwrap(), report);
+    }
 
     #[test]
     fn overview_uses_window_control_without_input_events() {
