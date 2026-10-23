@@ -18,6 +18,21 @@ LAYERS = {
 }
 GUEST_SETTINGS = "/mnt/mac/Shared/LimenSettings/msc-capture"
 GUEST_LOGS = "/mnt/mac/Shared/LimenLogs/msc-capture"
+# Capture admission is by Steam AppID, never by executable or engine name:
+# launchers and games can create several devices using different translators.
+MULTIGAME_APP_IDS = (
+    "230410",   # Warframe
+    "238960",   # Path of Exile
+    "570",      # Dota 2 (Windows/Proton)
+    "12210",    # Grand Theft Auto IV
+    "5353770",  # CarSim Racing Demo
+    "2938050",  # Real Car Drift Racing
+    "2249600",  # Drag Racing 3D: Streets 2
+    "2231770",  # Resident Evil 4 Chainsaw Demo
+    "2738000",  # Final Fantasy XVI Demo
+    "1224230",  # Detroit: Become Human Demo
+    "754730",   # Wolfenstein II Demo
+)
 
 
 def digest(path):
@@ -88,9 +103,6 @@ capture_error() {
 }
 test "$#" -eq 0 || { echo "This launcher starts only the Steam UI." >&2; exit 2; }
 test "$(id -un)" = limen || { echo "Run in the disposable guest desktop as limen." >&2; exit 2; }
-if pgrep -u "$(id -u)" -x 'steam|steam.sh' >/dev/null; then
-    capture_error "Steam is already running. Quit Steam completely, then open this capture launcher again. Closing its window does not quit Steam."
-fi
 test -r "@SETTINGS@/game-capture.json" || \\
     capture_error "Capture settings are missing or unreadable. Prepare the capture session again before starting Steam."
 records=@LOGS@/@SESSION@
@@ -99,13 +111,41 @@ mkdir -p "$records/proton" || \\
 if ! ( : >> "$records/launcher.log" ); then
     capture_error "The capture log is not writable: $records/launcher.log. Check the shared log folder and try again."
 fi
+test -x /usr/local/bin/limen-steam || \\
+    capture_error "The Steam launcher is missing or cannot be executed. The guest runtime needs repair."
+steam_running() {
+    if pgrep -u "$(id -u)" -x 'steam|steam.sh' >/dev/null 2>&1; then
+        return 0
+    else
+        process_status=$?
+        test "$process_status" -eq 1 || \\
+            capture_error "Could not check whether Steam is running (status $process_status)."
+        return 1
+    fi
+}
+if steam_running; then
+    if test -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" \\
+        || ! test -x /usr/local/bin/limen-quick-settings; then
+        capture_error "Steam is already running. Quit Steam from the desktop, then open this capture launcher again. Closing its window does not quit Steam."
+    fi
+    test -x /usr/local/bin/limen-steam-observer || \\
+        capture_error "The normal Steam shutdown helper is missing. Update the guest runtime before restarting Steam for capture."
+    if /usr/local/bin/limen-quick-settings --confirm 'Restart Steam for capture?' \\
+        'Steam is already running. Restart Steam in capture mode? Finish or save any running game first. Steam will shut down normally; closing its window does not quit it.'; then
+        /usr/local/bin/limen-steam-observer --shutdown-session limen >> "$records/launcher.log" 2>&1 || \\
+            capture_error "Steam did not finish shutting down normally. Finish any Steam confirmation or cloud sync, then try capture again. Steam was not forced to quit. Details are in $records/launcher.log."
+        if steam_running; then
+            capture_error "Steam is running again. Quit Steam from the desktop, then try capture again."
+        fi
+    else
+        exit 0
+    fi
+fi
 export LIMEN_MSC_CAPTURE_SESSION=@SESSION@
 export PRESSURE_VESSEL_FILESYSTEMS_RO="${PRESSURE_VESSEL_FILESYSTEMS_RO:+$PRESSURE_VESSEL_FILESYSTEMS_RO:}@SETTINGS@"
 export PRESSURE_VESSEL_FILESYSTEMS_RW="${PRESSURE_VESSEL_FILESYSTEMS_RW:+$PRESSURE_VESSEL_FILESYSTEMS_RW:}$records"
 export PROTON_LOG=1 PROTON_LOG_DIR="$records/proton"
 export LIMEN_SHADER_PRECOMPILE=off
-test -x /usr/local/bin/limen-steam || \\
-    capture_error "The Steam launcher is missing or cannot be executed. The guest runtime needs repair."
 # A failed exec exits a noninteractive shell. Keep the dialog in the parent so
 # a broken executable or a log redirection failure cannot disappear silently.
 if (exec /usr/local/bin/limen-steam >> "$records/launcher.log" 2>&1); then
@@ -182,14 +222,18 @@ def main():
     prep.add_argument("--source", type=Path, required=True)
     prep.add_argument("--output", type=Path, required=True)
     prep.add_argument("--session", required=True)
-    prep.add_argument("--app-id", action="append", required=True, dest="app_ids")
+    selection = prep.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--app-id", action="append", dest="app_ids")
+    selection.add_argument("--multigame", action="store_true",
+                           help="capture all eleven games in the current test set")
     check = sub.add_parser("validate")
     check.add_argument("--route", type=Path, required=True)
     check.add_argument("--proton-log", type=Path, required=True)
     check.add_argument("--capture-root", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "prepare":
-        value = prepare(args.source, args.output, args.session, args.app_ids)
+        value = prepare(args.source, args.output, args.session,
+                        list(MULTIGAME_APP_IDS) if args.multigame else args.app_ids)
     else:
         value = validate(args.route, args.proton_log, args.capture_root)
     print(json.dumps(value, indent=2))

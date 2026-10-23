@@ -1,6 +1,8 @@
 """Private game-capture regression controls; no Steam account, Wine, VM or GPU."""
 from pathlib import Path
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import runpy
@@ -108,6 +110,32 @@ class MscGameCaptureTests(unittest.TestCase):
         self.assertIsNone(self.configure(env))
         self.assertEqual(env, before)
 
+    def test_multigame_cli_routes_every_app_to_a_separate_device_capture(self):
+        output = self.output.with_name("multigame-capture")
+        argv = ["msc_game_capture", "prepare", "--source", str(self.source),
+                "--output", str(output), "--session", "multigame-01", "--multigame"]
+        with mock.patch.object(TOOL, "ROOT", self.project), \
+                mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+            TOOL.main()
+        configured = json.loads((output / "game-capture.json").read_text())["app_ids"]
+        self.assertEqual(configured, ["230410", "238960", "570", "12210", "5353770",
+                                      "2938050", "2249600", "2231770", "2738000",
+                                      "1224230", "754730"])
+        paths = set()
+        for appid in configured:
+            with self.subTest(appid=appid):
+                env = dict(self.env, STEAM_COMPAT_APP_ID=appid, SteamAppId=appid,
+                           LIMEN_MSC_CAPTURE_SESSION="multigame-01")
+                route = DIAG["configure_msc_capture"](env, settings=output, share=self.share)
+                self.assertTrue(route.is_relative_to(self.share / "msc-capture/multigame-01" / appid))
+                self.assertEqual(env["LIMEN_MSC_DEVICE_CAPTURE_DIR"], str(route / "device"))
+                self.assertTrue((route / "device").is_dir())
+                self.assertIn("VK_LAYER_LIMEN_msc_device_capture", env["VK_LOADER_LAYERS_ENABLE"])
+                self.assertEqual(env["VN_LIMEN_HOST_LANE"], self.env["VN_LIMEN_HOST_LANE"])
+                self.assertEqual(env["LIMEN_API_D3D11_PROFILE"], self.env["LIMEN_API_D3D11_PROFILE"])
+                paths.add(route)
+        self.assertEqual(len(paths), len(configured))
+
     def test_invalid_or_mismatched_session_and_app_ids_fail_without_env_change(self):
         for values in ({"LIMEN_MSC_CAPTURE_SESSION": "../outside"},
                        {"LIMEN_MSC_CAPTURE_SESSION": "wrong-session"},
@@ -193,7 +221,7 @@ class MscGameCaptureTests(unittest.TestCase):
         self.assertNotIn("VK_LOADER_LAYERS_ENABLE=", text)
         self.assertNotIn("STEAM_FOSSILIZE_DUMP_PATH=", text)
 
-    def test_prepared_capture_defers_autostart_and_shows_running_client_error(self):
+    def test_prepared_capture_defers_autostart(self):
         marker = self.output / "defer-steam-autostart"
         self.assertEqual(marker.read_text(), "capture-launcher-v1\n")
         receipt = json.loads((self.output / "preparation.json").read_text())
@@ -213,31 +241,58 @@ class MscGameCaptureTests(unittest.TestCase):
         self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
         self.assertEqual(ordinary.stdout, "steam://rungameid/230410\n")
 
-        # Execute the real generated guard with private command stubs. Never
-        # query host Steam processes or start a client/account/VM.
+    def test_generated_capture_restart_requires_confirmation_and_normal_exit(self):
+        # Execute the real launcher with private command stubs; no host Steam.
         fakebin = self.root / "bin"
         fakebin.mkdir()
         for name, text in {
             "id": '#!/bin/sh\ncase "$1" in -un) echo limen;; -u) echo 1000;; *) exit 2;; esac\n',
-            "pgrep": "#!/bin/sh\nexit 0\n",
-            "notice": '#!/bin/sh\nprintf "%s\\n" "$@" > "$NOTICE_FILE"\n',
+            "pgrep": '#!/bin/sh\ntest "${PROBE_ERROR:-0}" = 0 || exit 2\ntest -f "$RUNNING_FILE"\n',
+            "notice": '#!/bin/sh\nprintf "%s\\n" "$@" >> "$NOTICE_FILE"\n'
+                      'test "$1" != --confirm || exit "${CONFIRM_STATUS:-1}"\n',
+            "steam": '#!/bin/sh\nprintf "start:%s\\n" "$LIMEN_MSC_CAPTURE_SESSION" >> "$ACTIONS_FILE"\n',
+            "observer": '#!/bin/sh\nprintf "shutdown:%s:%s\\n" "$*" "${LIMEN_MSC_CAPTURE_SESSION:-unset}" >> "$ACTIONS_FILE"\n'
+                        'test "${SHUTDOWN_STATUS:-0}" = 0 || exit 1\nrm "$RUNNING_FILE"\n',
         }.items():
             path = fakebin / name
             path.write_text(text)
             path.chmod(0o755)
         notice = self.root / "notice.txt"
+        running = self.root / "running.txt"
+        actions = self.root / "actions.txt"
         launcher = self.root / "capture-launcher"
-        launcher.write_text((self.output / "start-steam-capture.sh").read_text().replace(
-            "/usr/local/bin/limen-quick-settings", str(fakebin / "notice")))
+        launcher.write_text((self.output / "start-steam-capture.sh").read_text()
+                           .replace(TOOL.GUEST_SETTINGS, str(self.output))
+                           .replace(TOOL.GUEST_LOGS, str(self.share))
+                           .replace("/usr/local/bin/limen-quick-settings", str(fakebin / "notice"))
+                           .replace("/usr/local/bin/limen-steam-observer", str(fakebin / "observer"))
+                           .replace("/usr/local/bin/limen-steam", str(fakebin / "steam")))
         env = dict(os.environ, PATH=str(fakebin) + ":/usr/bin:/bin",
-                   DISPLAY=":fixture", WAYLAND_DISPLAY="", NOTICE_FILE=str(notice))
-        refused = subprocess.run(["/bin/sh", str(launcher)], env=env,
-                                 capture_output=True, text=True)
-        self.assertEqual(refused.returncode, 1)
-        self.assertIn("Steam is already running", refused.stderr)
-        self.assertEqual(notice.read_text().splitlines()[:2],
-                         ["--error", "Steam capture could not start"])
-        self.assertIn("Closing its window does not quit Steam", notice.read_text())
+                   DISPLAY=":fixture", WAYLAND_DISPLAY="", NOTICE_FILE=str(notice),
+                   RUNNING_FILE=str(running), ACTIONS_FILE=str(actions))
+        env.pop("LIMEN_MSC_CAPTURE_SESSION", None)
+        for case, options, status, expected_actions, message in (
+            ("cancel", {}, 0, [], "--confirm"),
+            ("restart", {"CONFIRM_STATUS": "0"}, 0,
+             ["shutdown:--shutdown-session limen:unset", "start:future-warframe-01"], "--confirm"),
+            ("shutdown failed or timed out", {"CONFIRM_STATUS": "0", "SHUTDOWN_STATUS": "1"}, 1,
+             ["shutdown:--shutdown-session limen:unset"], "Steam was not forced to quit"),
+            ("process probe failed", {"PROBE_ERROR": "1"}, 1, [], "Could not check"),
+            ("settings missing", {"CONFIRM_STATUS": "0"}, 1, [], "settings are missing"),
+        ):
+            with self.subTest(case=case):
+                running.touch()
+                notice.unlink(missing_ok=True)
+                actions.unlink(missing_ok=True)
+                if case == "settings missing":
+                    (self.output / "game-capture.json").unlink()
+                result = subprocess.run(["/bin/sh", str(launcher)], env=dict(env, **options),
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(actions.read_text().splitlines() if actions.exists() else [], expected_actions)
+                self.assertIn(message, notice.read_text())
+                if case != "restart":
+                    self.assertTrue(running.exists())
 
     def test_generated_launcher_reports_settings_log_and_exec_failures(self):
         # Run the generated script with private process/client/dialog stubs.
