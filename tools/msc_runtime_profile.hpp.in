@@ -307,6 +307,21 @@ public:
         const Value &limits = document["physical_device"]["limits"];
 @LOG_LIMITS@
     }
+    int inspect() const {
+        if (!valid) return EXIT_FAILURE;
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+        writer.StartObject();
+        writer.Key("schema"); writer.Uint(1);
+        writer.Key("validated"); writer.Bool(true);
+        writer.Key("registry_sha256"); writer.String("@REGISTRY_SHA256@");
+        writer.Key("session"); document["session"].Accept(writer);
+        writer.Key("capture_process"); document["process"].Accept(writer);
+        writer.Key("application"); document["application"].Accept(writer);
+        writer.EndObject();
+        printf("%s\n", buffer.GetString());
+        return EXIT_SUCCESS;
+    }
     void success() const {
         if (!valid) return;
         rapidjson::StringBuffer buffer;

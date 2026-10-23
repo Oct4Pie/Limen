@@ -119,6 +119,7 @@ def transform_device(text):
     text = replace_once(text, '#include "logging.hpp"',
         '#include "logging.hpp"\n#include "limen_runtime_profile.hpp"\n'
         'namespace Fossilize {\n'
+        'int limen_runtime_profile_inspect() { return limen_runtime_profile().inspect(); }\n'
         'bool limen_runtime_profile_accept_application(const VkApplicationInfo *app) {\n'
         '    auto &profile = limen_runtime_profile();\n'
         '    return profile.valid && profile.matches_application(app);\n'
@@ -165,6 +166,11 @@ def transform_device(text):
 
 
 def transform_replay(text):
+    text = replace_once(text, "int main(int argc, char *argv[])\n{",
+        "int main(int argc, char *argv[])\n{\n"
+        "\t// Validate runtime data without loading Vulkan or dispatching a wrapper.\n"
+        '\tif (argc == 2 && !strcmp(argv[1], "--limen-profile-check"))\n'
+        "\t\treturn limen_runtime_profile_inspect();")
     anchor = (
         "\t\tif (get_per_thread_data().expected_tag != RESOURCE_APPLICATION_INFO)\n"
         "\t\t\treturn;\n\n\t\tif (!device_was_init)")
@@ -203,7 +209,7 @@ def prepare(source, registry_path, output):
         "cli/limen_runtime_profile.hpp": generate(reg),
         "cli/device.cpp": transform_device(originals["cli/device.cpp"]),
         "cli/device.hpp": originals["cli/device.hpp"] +
-            "\nnamespace Fossilize {\nbool limen_runtime_profile_accept_application(const VkApplicationInfo *app);\n}\n",
+            "\nnamespace Fossilize {\nint limen_runtime_profile_inspect();\nbool limen_runtime_profile_accept_application(const VkApplicationInfo *app);\n}\n",
         "cli/fossilize_replay.cpp": transform_replay(originals["cli/fossilize_replay.cpp"]),
         "cli/CMakeLists.txt": replace_once(originals["cli/CMakeLists.txt"],
             "target_include_directories(cli-utils PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})",
