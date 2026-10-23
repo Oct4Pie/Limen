@@ -177,6 +177,46 @@ class GuestProfileValidation(unittest.TestCase):
         self.assertIn("f0.minLod = 1;", header)
         self.assertIn("missing_extension=%s", header)
         self.assertIn("missing_feature=f0.minLod", header)
+        self.assertNotIn("omitted_platform_extensions", header)
+
+    def test_host_platform_proof_is_never_exact(self):
+        record = dict(schema=1, capture_sha256="a"*64, game="warframe", vkCreateDevice_result=0,
+                      exact_features=True, exact_extensions=False,
+                      variant="host-platform-extensions-omitted",
+                      omitted_platform_extensions=["VK_KHR_external_memory_fd"])
+        line = PROOF_PREFIX + json.dumps(record) + "\n"
+        self.assertFalse(verify_replay_profile(line, "a"*64, "warframe")["verified"])
+        self.assertTrue(verify_replay_profile(line, "a"*64, "warframe",
+                                              allow_host_platform=True)["verified"])
+        for change in (dict(omitted_platform_extensions=["VK_EXT_custom_border_color"]),
+                       dict(omitted_platform_extensions=[]),
+                       dict(omitted_platform_extensions=["VK_KHR_swapchain"]*2),
+                       dict(exact_features=False), dict(variant="other")):
+            text = PROOF_PREFIX + json.dumps(dict(record, **change)) + "\n"
+            self.assertFalse(verify_replay_profile(text, "a"*64, "warframe",
+                                                   allow_host_platform=True)["verified"], change)
+
+    def test_host_platform_header_omits_only_platform_extensions(self):
+        header = replay_header(self.value, self.reg, "warframe", "a"*64, host_platform=True)
+        # The proof is JSON inside a C string literal.
+        self.assertIn('\\"exact_extensions\\":false', header)
+        self.assertIn('\\"variant\\":\\"host-platform-extensions-omitted\\"', header)
+        self.assertNotIn('\\"exact_extensions\\":true', header)
+        # Captured non-platform extensions and every feature stay mandatory.
+        self.assertIn("missing_extension=%s", header)
+        self.assertIn("missing_feature=f0.minLod", header)
+        allowed = header.split("platform |= ")[0].rsplit("std::vector<const char *>{", 1)[1]
+        self.assertNotIn("VK_EXT_image_view_min_lod", allowed)
+        self.assertIn('"VK_KHR_external_memory_fd"', allowed)
+
+    def test_replay_queries_properties_for_all_advertised_extensions(self):
+        root = os.environ.get("LIMEN_MSC_FOSSILIZE_SOURCE")
+        if not root:
+            self.skipTest("reviewed Fossilize source not supplied")
+        source = Path(root) / "cli/device.cpp"
+        text = transform_fossilize(source.read_text(), self.value)
+        self.assertIn("queried_property_extensions.push_back(ext.extensionName)", text)
+        self.assertNotIn("build_pnext_chain(props, api_version, active_device_extensions.data()", text)
 
 
 @unittest.skipUnless(os.environ.get("LIMEN_MSC_GUEST_PROFILE_NATIVE") and

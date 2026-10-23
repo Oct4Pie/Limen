@@ -22,6 +22,12 @@ DEVICE_CPP_SHA256 = "a01031741fe956651e19ba50fb2cac20a53ca957b2b3269056d9809fc31
 GAMES = {"warframe": ("warframe.x64.exe", "DXVK"),
          "re4": ("re4.exe", "vkd3d")}
 PROOF_PREFIX = "LIMEN_MSC_GUEST_PROFILE "
+# Guest-only display and fd-sharing extensions. A native macOS replay may omit
+# these when the host lacks them; they do not change shader compilation.
+HOST_PLATFORM_EXTENSIONS = frozenset((
+    "VK_KHR_external_memory_fd", "VK_KHR_external_semaphore_fd", "VK_KHR_external_semaphore",
+    "VK_KHR_swapchain", "VK_KHR_swapchain_maintenance1", "VK_EXT_swapchain_maintenance1",
+    "VK_KHR_swapchain_mutable_format", "VK_KHR_present_id2", "VK_EXT_hdr_metadata"))
 
 
 def sha256(path):
@@ -176,7 +182,8 @@ def validate_capture(capture, reg, game):
     return capture
 
 
-def verify_replay_profile(text, capture_sha256, game):
+def verify_replay_profile(text, capture_sha256, game, allow_host_platform=False):
+    """Exact proof by default; host-platform omissions only when allowed."""
     rows = []
     malformed = False
     for line in text.splitlines():
@@ -185,10 +192,18 @@ def verify_replay_profile(text, capture_sha256, game):
                 rows.append(json.loads(line[len(PROOF_PREFIX):]))
             except (ValueError, TypeError):
                 malformed = True
-    good = (not malformed and len(rows) == 1
-            and rows[0] == dict(schema=SCHEMA, capture_sha256=capture_sha256,
-                                game=game, vkCreateDevice_result=0,
-                                exact_features=True, exact_extensions=True))
+    exact = dict(schema=SCHEMA, capture_sha256=capture_sha256, game=game,
+                 vkCreateDevice_result=0, exact_features=True, exact_extensions=True)
+    good = not malformed and len(rows) == 1 and rows[0] == exact
+    if not good and allow_host_platform and not malformed and len(rows) == 1:
+        row = dict(rows[0])
+        omitted = row.pop("omitted_platform_extensions", None)
+        good = (isinstance(omitted, list) and bool(omitted)
+                and all(isinstance(x, str) for x in omitted)
+                and len(set(omitted)) == len(omitted)
+                and set(omitted) <= HOST_PLATFORM_EXTENSIONS
+                and row == dict(exact, exact_extensions=False,
+                                variant="host-platform-extensions-omitted"))
     return dict(verified=good, records=rows, malformed=malformed)
 
 
@@ -240,11 +255,16 @@ def capture_header(reg):
     return "\n".join(lines) + "\n"
 
 
-def replay_header(capture, reg, game, digest):
-    """Generate explicit structures; never derive enablement from host queries."""
+def replay_header(capture, reg, game, digest, host_platform=False):
+    """Generate explicit structures; never derive enablement from host queries.
+
+    With host_platform, captured HOST_PLATFORM_EXTENSIONS the host lacks are
+    omitted and named in a non-exact proof; every captured feature remains
+    required."""
     dev, app = capture["device"], capture["application"]
     lines = ["// Private, opt-in profile for the pinned Fossilize source.",
              "#pragma once", "#include <cstdio>", "#include <vector>", "#include <cstring>",
+             "static std::vector<const char *> &limen_guest_omitted() { static std::vector<const char *> v; return v; }",
              "struct LimenGuestProfile {",
              "VkPhysicalDeviceFeatures2 features2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };"]
     for index, item in enumerate(dev["feature_chain"]):
@@ -264,13 +284,29 @@ def replay_header(capture, reg, game, digest):
     for index, item in enumerate(dev["feature_chain"]):
         for name in item["fields"]:
             lines.append(f"f{index}.{name} = VK_FALSE;")
-    lines += ["}", "std::vector<const char *> extensions() const { return {" +
-              ",".join(json.dumps(x) for x in dev["extensions"]) + "}; }",
-              "bool check(VkPhysicalDevice gpu, const std::vector<VkExtensionProperties> &available) {",
-              "for (const char *name : extensions()) { bool found = false;",
-              "for (const auto &ext : available) found |= strcmp(name, ext.extensionName) == 0;",
-              'if (!found) { fprintf(stderr, "LIMEN_MSC_GUEST_PROFILE_ERROR missing_extension=%s\\n", name); return false; } }',
-              "if (!vkGetPhysicalDeviceFeatures2) return false;",
+    captured = "{" + ",".join(json.dumps(x) for x in dev["extensions"]) + "}"
+    if host_platform:
+        allowed = "{" + ",".join(json.dumps(x) for x in sorted(HOST_PLATFORM_EXTENSIONS)) + "}"
+        lines += ["}", "std::vector<const char *> omitted;",
+                  "std::vector<const char *> extensions() const { std::vector<const char *> r;",
+                  "for (const char *name : std::vector<const char *>" + captured + ") { bool skip = false;",
+                  "for (const char *o : omitted) skip |= strcmp(o, name) == 0;",
+                  "if (!skip) r.push_back(name); } return r; }",
+                  "bool check(VkPhysicalDevice gpu, const std::vector<VkExtensionProperties> &available) {",
+                  "omitted.clear(); limen_guest_omitted().clear();",
+                  "for (const char *name : std::vector<const char *>" + captured + ") { bool found = false;",
+                  "for (const auto &ext : available) found |= strcmp(name, ext.extensionName) == 0;",
+                  "bool platform = false;",
+                  "for (const char *a : std::vector<const char *>" + allowed + ") platform |= strcmp(a, name) == 0;",
+                  "if (!found && platform) { omitted.push_back(name); limen_guest_omitted().push_back(name); continue; }",
+                  'if (!found) { fprintf(stderr, "LIMEN_MSC_GUEST_PROFILE_ERROR missing_extension=%s\\n", name); return false; } }']
+    else:
+        lines += ["}", "std::vector<const char *> extensions() const { return " + captured + "; }",
+                  "bool check(VkPhysicalDevice gpu, const std::vector<VkExtensionProperties> &available) {",
+                  "for (const char *name : extensions()) { bool found = false;",
+                  "for (const auto &ext : available) found |= strcmp(name, ext.extensionName) == 0;",
+                  'if (!found) { fprintf(stderr, "LIMEN_MSC_GUEST_PROFILE_ERROR missing_extension=%s\\n", name); return false; } }']
+    lines += ["if (!vkGetPhysicalDeviceFeatures2) return false;",
               "LimenGuestProfile supported; supported.clear_features();",
               "vkGetPhysicalDeviceFeatures2(gpu, &supported.features2);"]
     pairs = [(f"features2.features.{name}", value) for name, value in dev["core_features"].items()]
@@ -289,10 +325,18 @@ def replay_header(capture, reg, game, digest):
               f'app.engineVersion = {app["engine_version"]}u;',
               "return app;", "}",
               "static void limen_guest_profile_success() {"]
-    proof = PROOF_PREFIX + json.dumps(dict(schema=SCHEMA, capture_sha256=digest,
-        game=game, vkCreateDevice_result=0, exact_features=True, exact_extensions=True),
-        separators=(",", ":")) + "\n"
-    lines += [f"fputs({json.dumps(proof)}, stderr);", "}",
+    proof = dict(schema=SCHEMA, capture_sha256=digest, game=game, vkCreateDevice_result=0,
+                 exact_features=True, exact_extensions=not host_platform)
+    if host_platform:
+        proof["variant"] = "host-platform-extensions-omitted"
+        prefix = PROOF_PREFIX + json.dumps(proof, separators=(",", ":"))[:-1] + ',"omitted_platform_extensions":['
+        lines += [f"fputs({json.dumps(prefix)}, stderr);",
+                  "for (size_t i = 0; i < limen_guest_omitted().size(); i++)",
+                  'fprintf(stderr, "%s\\"%s\\"", i ? "," : "", limen_guest_omitted()[i]);',
+                  'fputs("]}\\n", stderr);']
+    else:
+        lines += [f"fputs({json.dumps(PROOF_PREFIX + json.dumps(proof, separators=(',', ':')) + chr(10))}, stderr);"]
+    lines += ["}",
               "static void limen_guest_host_limits(const VkPhysicalDeviceLimits &host) {"]
     # Limits cannot be enabled through vkCreateDevice. Preserve actual host
     # properties and explicitly report differences rather than spoofing them.
@@ -332,8 +376,14 @@ def transform_fossilize(text, capture):
         "\tbool has_device_features2 = true;\n"
         "\tVkPhysicalDeviceFeatures2 &gpu_features2 = guest_profile.features2;\n"
         "\tVkPhysicalDeviceProperties2 gpu_props2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };\n"
-        "\tgpu_props2.pNext = build_pnext_chain(props, api_version, active_device_extensions.data(),\n"
-        "\t                                     uint32_t(active_device_extensions.size()));\n"
+        "\t// Query, never enable, properties for every advertised extension: the\n"
+        "\t// feature filter reads core-promoted limits (float controls, descriptor\n"
+        "\t// indexing) that the capture's enabled list does not name.\n"
+        "\tstd::vector<const char *> queried_property_extensions;\n"
+        "\tfor (auto &ext : device_ext_props)\n"
+        "\t\tqueried_property_extensions.push_back(ext.extensionName);\n"
+        "\tgpu_props2.pNext = build_pnext_chain(props, api_version, queried_property_extensions.data(),\n"
+        "\t                                     uint32_t(queried_property_extensions.size()));\n"
         "\tvkGetPhysicalDeviceProperties2(gpu, &gpu_props2);\n"
         "\tlimen_guest_host_limits(gpu_props2.properties.limits);\n"
     ) + text[end:]
@@ -366,6 +416,8 @@ def main():
         if command == "prepare-replay":
             q.add_argument("--fossilize-source", type=Path, required=True)
             q.add_argument("--output", type=Path, required=True)
+            q.add_argument("--host-platform-extensions", action="store_true",
+                           help="omit missing guest-only display/fd-sharing extensions; proof is not exact")
     a = p.parse_args()
     try:
         reg = registry(a.registry)
@@ -395,7 +447,7 @@ def main():
         source = a.fossilize_source/"cli/device.cpp"
         original = source.read_text()
         modified = transform_fossilize(original, capture)
-        header = replay_header(capture, reg, a.game, digest)
+        header = replay_header(capture, reg, a.game, digest, a.host_platform_extensions)
         a.output.mkdir(parents=True, exist_ok=False)
         (a.output/"limen_guest_profile.hpp").write_text(header)
         (a.output/"device.cpp").write_text(modified)
@@ -405,6 +457,7 @@ def main():
         result = dict(schema=SCHEMA, prepared=True, compiled=False, replay_run=False,
                       game=a.game, capture=str(a.capture.resolve()), capture_sha256=digest,
                       registry_sha256=reg["sha256"], source_sha256=DEVICE_CPP_SHA256,
+                      exact_extensions=not a.host_platform_extensions,
                       generated_sha256={name: sha256(a.output/name) for name in
                           ("limen_guest_profile.hpp", "device.cpp", "device.cpp.patch")},
                       limits_policy="observed guest core limits retained; native host limits remain actual and differences are logged",
