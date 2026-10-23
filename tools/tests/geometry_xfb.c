@@ -35,6 +35,19 @@ static VkShaderModuleCreateInfo load_shader(const char *path) {
         .codeSize = (size_t)size, .pCode = code };
 }
 
+static int has_device_extension(VkPhysicalDevice physical, const char *name) {
+    uint32_t count = 0;
+    CHECK(vkEnumerateDeviceExtensionProperties(physical, NULL, &count, NULL));
+    VkExtensionProperties *extensions = calloc(count ? count : 1, sizeof(*extensions));
+    if (!extensions) exit(2);
+    CHECK(vkEnumerateDeviceExtensionProperties(physical, NULL, &count, extensions));
+    int found = 0;
+    for (uint32_t i = 0; i < count; ++i)
+        found |= !strcmp(extensions[i].extensionName, name);
+    free(extensions);
+    return found;
+}
+
 static uint32_t dense_records = 0;
 static void *buffer(VkPhysicalDevice physical, VkDevice device, VkBufferUsageFlags usage,
                     VkBuffer *buf, VkDeviceMemory *mem) {
@@ -287,10 +300,11 @@ int main(int argc, char **argv) {
     const char *exts[] = { "VK_KHR_portability_subset", VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
         VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME,
         VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME };
+    const uint32_t skip_portability = !has_device_extension(physical, exts[0]);
     VkDeviceCreateInfo di = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = &features, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi,
-        .enabledExtensionCount = dynamic_stride ? 5 : (cache_save || cache_load) ? 4 : 3,
-        .ppEnabledExtensionNames = exts };
+        .enabledExtensionCount = (dynamic_stride ? 5 : (cache_save || cache_load) ? 4 : 3) - skip_portability,
+        .ppEnabledExtensionNames = exts + skip_portability };
     VkDevice device;
     CHECK(vkCreateDevice(physical, &di, NULL, &device));
     VkQueue queue;

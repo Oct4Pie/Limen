@@ -133,6 +133,37 @@ case "$desktop_wsi" in
         ;;
     *) printf '%s\n' 'LIMEN_VENUS_DESKTOP_WSI must be 0 or 1' >&2; exit 2 ;;
 esac
+feedback_tls_patch="$project_dir/patches/mesa/0021-venus-feedback-tls-fixes.patch"
+test "$(shasum -a 256 "$feedback_tls_patch" | awk '{print $1}')" = \
+    28d16a0299421faf363412e474734afe8827c7f12f6549c478c496a4e682df6c || {
+    echo 'Venus upstream !45415 backport hash mismatch' >&2; exit 1
+}
+ring_wait_patch="$project_dir/patches/mesa/0022-venus-ring-wait-fixes.patch"
+test "$(shasum -a 256 "$ring_wait_patch" | awk '{print $1}')" = \
+    f247a00f31e8b15a022544bffa7e09f8e01a27aa75317c08c24a20a1d4888039 || {
+    echo 'Venus upstream !45503 backport hash mismatch' >&2; exit 1
+}
+patches="$patches $feedback_tls_patch $ring_wait_patch"
+expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+    src/virtio/vulkan/vn_buffer.c \
+    src/virtio/vulkan/vn_command_buffer.c \
+    src/virtio/vulkan/vn_common.c \
+    src/virtio/vulkan/vn_device.c \
+    src/virtio/vulkan/vn_device_memory.c \
+    src/virtio/vulkan/vn_feedback.c \
+    src/virtio/vulkan/vn_host_copy.c \
+    src/virtio/vulkan/vn_image.c \
+    src/virtio/vulkan/vn_instance.c \
+    src/virtio/vulkan/vn_instance.h \
+    src/virtio/vulkan/vn_physical_device.c \
+    src/virtio/vulkan/vn_physical_device.h \
+    src/virtio/vulkan/vn_pipeline.c \
+    src/virtio/vulkan/vn_queue.c \
+    src/virtio/vulkan/vn_renderer_sim_syncobj.c \
+    src/virtio/vulkan/vn_renderer_virtgpu.c \
+    src/virtio/vulkan/vn_ring.c \
+    src/virtio/vulkan/vn_sync.c \
+    src/virtio/vulkan/vn_wsi.c | LC_ALL=C sort -u)
 experimental_root=${LIMEN_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")

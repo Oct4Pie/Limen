@@ -86,6 +86,10 @@ msc_worker_pool_patch="$project_dir/patches/kosmickrisp/0131-msc-shared-worker-p
 msc_worker_pool_patch_sha256=5dea7a023d904900f145a411ed3f5b66cdf32c4fb45131b1dea914486011559c
 msc_no_unroll_patch="$project_dir/patches/kosmickrisp/0132-msc-skip-dxil-loop-unroll.patch"
 msc_no_unroll_patch_sha256=cc814ce9650077abafe29bf3b3c1b85d82eb561fa5783047cc1be8230beb1ab1
+msc_xfb_patch="$project_dir/patches/kosmickrisp/0133-msc-preserve-transform-feedback.patch"
+msc_xfb_patch_sha256=8292c7da841a873bec88674222a381aaf55ae3c6a3382778224555f967dd8c06
+msc_key_diagnostics_patch="$project_dir/patches/kosmickrisp/0135-msc-exclude-diagnostics-from-cache-key.patch"
+msc_key_diagnostics_patch_sha256=7337cf454e9296f3787051e045d241178a7db0d184af3207ac2ac1d2d683e701
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -186,6 +190,8 @@ patch77="$project_dir/patches/kosmickrisp/0077-reuse-exact-source-metal-librarie
 patch77_sha256=0da10b6111da910b40c00ea46f23aab73b6a594d7c332bfc18732f54a5ad85a5
 internal_metallib_patch="$project_dir/patches/kosmickrisp/0140-precompile-internal-metal-libraries.patch"
 internal_metallib_patch_sha256=5023a6bb3722464ccd8fd1b5d3327d52ed981538fc193f42fca90a2068deb352
+texture_usage_patch="$project_dir/patches/kosmickrisp/0134-upstream-texture-usage-45226.patch"
+texture_usage_patch_sha256=050fce4a6e149dc418b0b854e77b26050e14547e47eb31c900485001453777ff
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
 patch1_name=0001-mtlbuffer-import-export.patch
 patch1_sha256=f2b22ba36b446febee3dee317564202766d86ee3c51b295f7e7065d8171d76ff
@@ -725,11 +731,18 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_no_unroll_patch" | awk '{print $1}')" = "$msc_no_unroll_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_no_unroll_patch"
     git -C "$build_source_dir" apply "$msc_no_unroll_patch"
+    test "$(shasum -a 256 "$msc_xfb_patch" | awk '{print $1}')" = "$msc_xfb_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_xfb_patch"
+    git -C "$build_source_dir" apply "$msc_xfb_patch"
+    test "$(shasum -a 256 "$msc_key_diagnostics_patch" | awk '{print $1}')" = "$msc_key_diagnostics_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_key_diagnostics_patch"
+    git -C "$build_source_dir" apply "$msc_key_diagnostics_patch"
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
-    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_worker_reuse_patch_sha256" "$msc_gpl_push_patch_sha256" "$msc_shadow_parity_patch_sha256" "$msc_integer_blend_patch_sha256" "$msc_derivative_patch_sha256" "$msc_clip_distance_patch_sha256" "$msc_meta_msl_patch_sha256" "$msc_worker_pool_patch_sha256" "$msc_no_unroll_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_worker_reuse_patch_sha256" "$msc_gpl_push_patch_sha256" "$msc_shadow_parity_patch_sha256" "$msc_integer_blend_patch_sha256" "$msc_derivative_patch_sha256" "$msc_clip_distance_patch_sha256" "$msc_meta_msl_patch_sha256" "$msc_worker_pool_patch_sha256" "$msc_no_unroll_patch_sha256" "$msc_xfb_patch_sha256" "$msc_key_diagnostics_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
+        src/compiler/nir/nir_serialize.h \
         src/vulkan/runtime/vk_nir.c src/kosmickrisp/vulkan/kk_msc_dump.h \
         src/kosmickrisp/vulkan/kk_msc_worker.h src/kosmickrisp/vulkan/kk_msc_push.h \
         src/kosmickrisp/vulkan/kk_msc_worker_transport.h \
@@ -755,6 +768,9 @@ if test -n "$msc_sdk"; then
         src/util/disk_cache.c src/util/disk_cache.h \
         src/util/disk_cache_os.c src/util/disk_cache_os.h | LC_ALL=C sort -u)
 fi
+test "$(shasum -a 256 "$texture_usage_patch" | awk '{print $1}')" = "$texture_usage_patch_sha256"
+git -C "$build_source_dir" apply --check "$texture_usage_patch"
+git -C "$build_source_dir" apply "$texture_usage_patch"
 test "$(shasum -a 256 "$render_restart_patch" | awk '{print $1}')" = "$render_restart_patch_sha256"
 git -C "$build_source_dir" apply --check "$render_restart_patch"
 git -C "$build_source_dir" apply "$render_restart_patch"
@@ -948,6 +964,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
     printf 'gpl_driver_request_logging_patch_sha256=%s\n' "$patch73_sha256"
     printf 'timeline_allocation_failure_patch_sha256=%s\n' "$patch74_sha256"
     printf 'source_library_reuse_patch_sha256=%s\n' "$patch77_sha256"
+    printf 'texture_usage_45226_patch_sha256=%s\n' "$texture_usage_patch_sha256"
     printf 'internal_metallib_patch_sha256=%s\n' "$internal_metallib_patch_sha256"
     printf 'internal_metallib_manifest_sha256=%s\n' "$(shasum -a 256 "$output_dir/libkk-metallib.json" | awk '{print $1}')"
     printf 'internal_metallib_policy=build-time-metal4.0-macos26.0-no-runtime-source-fallback\n'
@@ -988,6 +1005,8 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'msc_meta_msl_patch_sha256=%s\n' "$msc_meta_msl_patch_sha256"
         printf 'msc_worker_pool_patch_sha256=%s\n' "$msc_worker_pool_patch_sha256"
         printf 'msc_no_unroll_patch_sha256=%s\n' "$msc_no_unroll_patch_sha256"
+        printf 'msc_xfb_admission_patch_sha256=%s\n' "$msc_xfb_patch_sha256"
+        printf 'msc_key_diagnostics_patch_sha256=%s\n' "$msc_key_diagnostics_patch_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"
