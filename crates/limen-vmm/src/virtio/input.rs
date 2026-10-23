@@ -26,10 +26,13 @@ const KEY_A: u16 = 30;
 const BTN_LEFT: u16 = 0x110;
 const BTN_RIGHT: u16 = 0x111;
 const BTN_MIDDLE: u16 = 0x112;
+const BTN_SIDE: u16 = 0x113;
+const BTN_EXTRA: u16 = 0x114;
 const BTN_SOUTH: u16 = 0x130;
 const BTN_EAST: u16 = 0x131;
 const REL_X: u16 = 0;
 const REL_Y: u16 = 1;
+const REL_HWHEEL: u16 = 6;
 const REL_WHEEL: u16 = 8;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
@@ -55,7 +58,7 @@ pub(crate) enum HostInputEvent {
     PointerAbsolute { x: u16, y: u16 },
     PointerMode { captured: bool },
     PointerButton { button: u8, pressed: bool },
-    PointerWheel { value: i32 },
+    PointerWheel { value: i32, horizontal: i32 },
 }
 
 impl InputKind {
@@ -136,6 +139,17 @@ pub(crate) struct InputDevice {
 }
 
 impl InputDevice {
+    /// Keep the established MMIO/IRQ slots; the fixture-only gamepad slot is empty
+    /// in ordinary sessions because no physical controller source exists yet.
+    pub(crate) fn for_guest(scripted_smoke: bool) -> [Option<Self>; 4] {
+        [
+            Some(Self::new(InputKind::Keyboard)),
+            Some(Self::new(InputKind::RelativePointer)),
+            scripted_smoke.then(|| Self::new(InputKind::Gamepad)),
+            Some(Self::new(InputKind::AbsolutePointer)),
+        ]
+    }
+
     pub(crate) fn new(kind: InputKind) -> Self {
         Self {
             kind,
@@ -245,18 +259,25 @@ impl InputDevice {
                     0 => BTN_LEFT,
                     1 => BTN_RIGHT,
                     2 => BTN_MIDDLE,
+                    3 => BTN_SIDE,
+                    4 => BTN_EXTRA,
                     _ => return Ok(()),
                 };
                 self.queue_event(InputEvent::new(EV_KEY, code, i32::from(pressed)));
                 queued = true;
             }
-            (kind, HostInputEvent::PointerWheel { value })
-                if value != 0
-                    && ((kind == InputKind::RelativePointer && self.pointer_captured)
-                        || (kind == InputKind::AbsolutePointer && !self.pointer_captured)) =>
+            (kind, HostInputEvent::PointerWheel { value, horizontal })
+                if (kind == InputKind::RelativePointer && self.pointer_captured)
+                    || (kind == InputKind::AbsolutePointer && !self.pointer_captured) =>
             {
-                self.queue_event(InputEvent::new(EV_REL, REL_WHEEL, value));
-                queued = true;
+                if value != 0 {
+                    self.queue_event(InputEvent::new(EV_REL, REL_WHEEL, value));
+                    queued = true;
+                }
+                if horizontal != 0 {
+                    self.queue_event(InputEvent::new(EV_REL, REL_HWHEEL, horizontal));
+                    queued = true;
+                }
             }
             _ => {}
         }
@@ -397,10 +418,10 @@ fn event_bitmap(kind: InputKind, event_type: u8, target: &mut [u8]) -> usize {
     let codes: &[u16] = match (kind, u16::from(event_type)) {
         (_, EV_SYN) => &[SYN_REPORT],
         (InputKind::RelativePointer | InputKind::AbsolutePointer, EV_KEY) => {
-            &[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE]
+            &[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_SIDE, BTN_EXTRA]
         }
-        (InputKind::RelativePointer, EV_REL) => &[REL_X, REL_Y, REL_WHEEL],
-        (InputKind::AbsolutePointer, EV_REL) => &[REL_WHEEL],
+        (InputKind::RelativePointer, EV_REL) => &[REL_X, REL_Y, REL_WHEEL, REL_HWHEEL],
+        (InputKind::AbsolutePointer, EV_REL) => &[REL_WHEEL, REL_HWHEEL],
         (InputKind::AbsolutePointer | InputKind::Gamepad, EV_ABS) => &[ABS_X, ABS_Y],
         (InputKind::Gamepad, EV_KEY) => &[BTN_SOUTH, BTN_EAST],
         _ => &[],
@@ -536,6 +557,96 @@ mod tests {
         assert_eq!(config[2], 2);
         assert_eq!(config[8] & 0b11, 0b11);
         assert_eq!(config[9] & 1, 1);
+    }
+
+    #[test]
+    fn gamepad_is_created_only_for_explicit_device_smoke() {
+        for scripted in [false, true] {
+            let devices = InputDevice::for_guest(scripted);
+            assert_eq!(devices[2].is_some(), scripted);
+            assert_eq!(
+                devices[3].as_ref().unwrap().kind,
+                InputKind::AbsolutePointer
+            );
+            assert_eq!(
+                devices.iter().flatten().count(),
+                if scripted { 4 } else { 3 }
+            );
+        }
+    }
+
+    #[test]
+    fn both_pointers_advertise_side_buttons_and_horizontal_wheel() {
+        for kind in [InputKind::RelativePointer, InputKind::AbsolutePointer] {
+            let mut keys = [0; 128];
+            event_bitmap(kind, u8::try_from(EV_KEY).unwrap(), &mut keys);
+            for code in [BTN_SIDE, BTN_EXTRA] {
+                assert_ne!(keys[usize::from(code / 8)] & (1 << (code % 8)), 0);
+            }
+            let mut axes = [0; 128];
+            event_bitmap(kind, u8::try_from(EV_REL).unwrap(), &mut axes);
+            assert_ne!(
+                axes[usize::from(REL_HWHEEL / 8)] & (1 << (REL_HWHEEL % 8)),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn side_button_edges_and_both_wheel_axes_reach_only_the_active_pointer() {
+        for captured in [false, true] {
+            for kind in [InputKind::RelativePointer, InputKind::AbsolutePointer] {
+                let mut device = InputDevice::new(kind);
+                let mut memory = NoAccessMemory;
+                device
+                    .inject_host_event(HostInputEvent::PointerMode { captured }, &mut memory)
+                    .unwrap();
+                for button in [3, 4] {
+                    for pressed in [true, false] {
+                        device
+                            .inject_host_event(
+                                HostInputEvent::PointerButton { button, pressed },
+                                &mut memory,
+                            )
+                            .unwrap();
+                    }
+                }
+                device
+                    .inject_host_event(
+                        HostInputEvent::PointerWheel {
+                            value: -2,
+                            horizontal: 3,
+                        },
+                        &mut memory,
+                    )
+                    .unwrap();
+                let events: Vec<_> = device
+                    .pending
+                    .iter()
+                    .map(|e| (e.event_type, e.code, e.value))
+                    .collect();
+                if captured == (kind == InputKind::RelativePointer) {
+                    assert_eq!(
+                        events,
+                        [
+                            (EV_KEY, BTN_SIDE, 1),
+                            (EV_SYN, SYN_REPORT, 0),
+                            (EV_KEY, BTN_SIDE, 0),
+                            (EV_SYN, SYN_REPORT, 0),
+                            (EV_KEY, BTN_EXTRA, 1),
+                            (EV_SYN, SYN_REPORT, 0),
+                            (EV_KEY, BTN_EXTRA, 0),
+                            (EV_SYN, SYN_REPORT, 0),
+                            (EV_REL, REL_WHEEL, -2),
+                            (EV_REL, REL_HWHEEL, 3),
+                            (EV_SYN, SYN_REPORT, 0),
+                        ]
+                    );
+                } else {
+                    assert!(events.is_empty());
+                }
+            }
+        }
     }
 
     #[test]

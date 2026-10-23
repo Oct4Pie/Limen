@@ -18,6 +18,8 @@ pub const MAX_SESSION_ID_BYTES: usize = 128;
 pub const MAX_CONFIGURATION_ID_BYTES: usize = 512;
 /// Resolution-independent range of the guest's virtio absolute pointer axes.
 pub const POINTER_AXIS_MAX: u16 = 32_767;
+/// `AppKit` button numbers: left, right, middle, back, and forward.
+pub const POINTER_BUTTON_COUNT: u8 = 5;
 
 const FRAMING: Framing = Framing::new(*b"ASHP", PROTOCOL_VERSION, MAX_PAYLOAD_BYTES);
 
@@ -132,6 +134,9 @@ pub enum InputEvent {
     },
     PointerWheel {
         value: i32,
+        /// Horizontal notches, positive to the right. Older senders omit this.
+        #[serde(default)]
+        horizontal: i32,
     },
 }
 
@@ -254,6 +259,11 @@ pub fn validate_message(message: &Message) -> Result<(), ProtocolError> {
                 return Err(ProtocolError::Invalid(
                     "absolute pointer is outside its axis range",
                 ));
+            }
+            if let InputEvent::PointerButton { button, .. } = event
+                && *button >= POINTER_BUTTON_COUNT
+            {
+                return Err(ProtocolError::Invalid("unsupported pointer button"));
             }
             if let InputEvent::Key { value, .. } = event
                 && !matches!(value, 0..=2)

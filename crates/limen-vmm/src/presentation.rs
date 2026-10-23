@@ -1575,8 +1575,9 @@ fn translate_input_event(event: &NSEvent, output: &mut VecDeque<HostInputEvent>)
 
     if event_type == NSEventType::ScrollWheel {
         let value = quantize_relative(event.scrollingDeltaY());
-        if value != 0 {
-            output.push_back(HostInputEvent::PointerWheel { value });
+        let horizontal = quantize_relative(-event.scrollingDeltaX());
+        if value != 0 || horizontal != 0 {
+            output.push_back(HostInputEvent::PointerWheel { value, horizontal });
         }
     }
 }

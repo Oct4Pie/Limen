@@ -53,7 +53,7 @@ use crate::{
     shutdown::{HostShutdownPolicy, ShutdownCoordinator},
     virtio::{
         BlockDevice, ConsoleDevice, FsDevice, GpuDevice, GuestAddressSpace, HostInputEvent,
-        HostPresentationEvent, InputDevice, InputKind, NetDevice, ShareListWatcher, SoundDevice,
+        HostPresentationEvent, InputDevice, NetDevice, ShareListWatcher, SoundDevice,
     },
 };
 
@@ -409,6 +409,10 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     let advertised_gicr_size = gic.redistributor_size_for(request.cpus)?;
     let kernel_start = kernel_entry(&kernel)?;
     let initrd_end = checked_end(INITRD_START, initrd.len(), "initrd")?;
+    // The gamepad and automatic input have no production source: expose them
+    // only in the existing explicit device-smoke fixture.
+    let inject_scripted_input =
+        command_line_has_flag(&request.command_line, "limen.device_smoke=1");
     let dtb = machine::build_device_tree(&DeviceTree {
         cpu_count: request.cpus,
         memory_size: request.memory_bytes,
@@ -422,6 +426,7 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
             || request.console_socket.is_some(),
         has_gpu_device: request.gpu,
         has_input_devices: request.input,
+        has_gamepad_device: request.input && inject_scripted_input,
         has_network_device: request.network || request.internet,
         has_sound_device: request.audio,
         has_shared_folders_device: !request.shared_folders.is_empty()
@@ -451,14 +456,9 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
     } else {
         None
     };
-    let mut inputs = request.input.then(|| {
-        [
-            InputDevice::new(InputKind::Keyboard),
-            InputDevice::new(InputKind::RelativePointer),
-            InputDevice::new(InputKind::Gamepad),
-            InputDevice::new(InputKind::AbsolutePointer),
-        ]
-    });
+    let mut inputs = request
+        .input
+        .then(|| InputDevice::for_guest(inject_scripted_input));
     let mut network = if request.internet {
         Some(NetDevice::internet(request.ssh_port)?)
     } else {
@@ -493,13 +493,6 @@ pub(crate) fn boot(request: &DirectBootRequest) -> Result<BootReport> {
         vm.ipa_granule_bytes() / 1024,
     );
     let mut serial = SerialOutput::new(&request.success_marker);
-    // Scripted input is a device-level smoke fixture, never a convenience
-    // input source for the normal desktop or a game.  Feeding even one
-    // relative-pointer event into a live desktop makes the guest cursor move
-    // without a user action and can look like a host/guest cursor feedback
-    // loop.
-    let inject_scripted_input =
-        command_line_has_flag(&request.command_line, "limen.device_smoke=1");
     let presentation_stall_timeout = parse_presentation_stall_timeout(&request.command_line)?;
     let run_result = run_vcpus(
         request.cpus,
@@ -1579,7 +1572,7 @@ fn run_vcpus(
     block: &mut Option<BlockDevice>,
     console: &mut Option<ConsoleDevice>,
     gpu: &mut Option<GpuDevice>,
-    inputs: &mut Option<[InputDevice; 4]>,
+    inputs: &mut Option<[Option<InputDevice>; 4]>,
     network: &mut Option<NetDevice>,
     sound: &mut Option<SoundDevice>,
     shares: &mut Option<FsDevice>,
@@ -1890,12 +1883,15 @@ fn run_vcpus(
                 }
                 if let Some(inputs) = inputs.as_mut() {
                     while let Some(host_event) = host_input.pop_front() {
-                        for input in inputs.iter_mut() {
+                        for input in inputs.iter_mut().flatten() {
                             input.inject_host_event(host_event, memory)?;
                         }
                     }
                     for (index, input) in inputs.iter().enumerate() {
-                        set_input_irq(index, input.interrupt_asserted())?;
+                        set_input_irq(
+                            index,
+                            input.as_ref().is_some_and(InputDevice::interrupt_asserted),
+                        )?;
                     }
                 } else {
                     host_input.clear();
@@ -2058,7 +2054,7 @@ fn run_vcpus(
                     && serial.contains(INPUT_READY_MARKER)
                     && let Some(inputs) = inputs.as_mut()
                 {
-                    for input in inputs {
+                    for input in inputs.iter_mut().flatten() {
                         input.inject_scripted_events(memory)?;
                     }
                     inputs_injected = true;
@@ -2071,7 +2067,10 @@ fn run_vcpus(
                 }
                 if let Some(inputs) = inputs.as_ref() {
                     for (index, input) in inputs.iter().enumerate() {
-                        set_input_irq(index, input.interrupt_asserted())?;
+                        set_input_irq(
+                            index,
+                            input.as_ref().is_some_and(InputDevice::interrupt_asserted),
+                        )?;
                     }
                 }
                 if let Some(network) = network.as_ref() {
@@ -2549,7 +2548,7 @@ fn handle_mmio_access(
     block: &mut Option<BlockDevice>,
     console: &mut Option<ConsoleDevice>,
     gpu: &mut Option<GpuDevice>,
-    inputs: &mut Option<[InputDevice; 4]>,
+    inputs: &mut Option<[Option<InputDevice>; 4]>,
     network: &mut Option<NetDevice>,
     sound: &mut Option<SoundDevice>,
     shares: &mut Option<FsDevice>,
@@ -2568,9 +2567,16 @@ fn handle_mmio_access(
         && console.is_some();
     let is_gpu =
         (VIRTIO_GPU_START..VIRTIO_GPU_START + VIRTIO_GPU_SIZE).contains(&address) && gpu.is_some();
-    let input_index = VIRTIO_INPUT_STARTS.iter().position(|start| {
-        (*start..*start + VIRTIO_INPUT_SIZE).contains(&address) && inputs.is_some()
-    });
+    let input_index = VIRTIO_INPUT_STARTS
+        .iter()
+        .enumerate()
+        .find_map(|(index, start)| {
+            ((*start..*start + VIRTIO_INPUT_SIZE).contains(&address)
+                && inputs
+                    .as_ref()
+                    .is_some_and(|devices| devices[index].is_some()))
+            .then_some(index)
+        });
     let is_network = (VIRTIO_NET_START..VIRTIO_NET_START + VIRTIO_NET_SIZE).contains(&address)
         && network.is_some();
     let is_sound = (VIRTIO_SOUND_START..VIRTIO_SOUND_START + VIRTIO_SOUND_SIZE).contains(&address)
@@ -2659,7 +2665,9 @@ fn handle_mmio_access(
         }
         set_gpu_irq(gpu.interrupt_asserted())?;
     } else if let Some(index) = input_index {
-        let input = &mut inputs.as_mut().expect("input address requires devices")[index];
+        let input = inputs.as_mut().expect("input address requires devices")[index]
+            .as_mut()
+            .expect("input address requires an enabled device");
         let offset = address - VIRTIO_INPUT_STARTS[index];
         if is_write {
             input.write(

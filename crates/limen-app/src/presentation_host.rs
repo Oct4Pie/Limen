@@ -22,7 +22,8 @@ use limen_app::desktop_geometry::{
 };
 use limen_core::{ClipboardSharing, DisplayPreferences, ResizePolicy, RetinaScale};
 use limen_xpc::{
-    CursorEvent, InputEvent, PresentationClient, PresentationRelay, PresentationSurface,
+    CursorEvent, InputEvent, POINTER_BUTTON_COUNT, PresentationClient, PresentationRelay,
+    PresentationSurface,
 };
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadOnly, define_class, msg_send,
@@ -187,6 +188,7 @@ struct PresentationViewIvars {
     relative_x: RefCell<RelativeAccumulator>,
     relative_y: RefCell<RelativeAccumulator>,
     wheel: RefCell<RelativeAccumulator>,
+    horizontal_wheel: RefCell<RelativeAccumulator>,
 }
 
 define_class!(
@@ -345,9 +347,13 @@ define_class!(
         fn scroll_wheel(&self,event:&NSEvent) {
             if !self.ivars().pointer_captured.get() && !self.forward_absolute(event,false) { return; }
             // Trackpads supply point deltas, wheels already supply notches.
-            let delta=event.scrollingDeltaY() / if event.hasPreciseScrollingDeltas() { 12.0 } else { 1.0 };
-            let value=self.ivars().wheel.borrow_mut().push(delta);
-            if value != 0 { self.send(InputEvent::PointerWheel { value }); }
+            let scale=if event.hasPreciseScrollingDeltas() { 12.0 } else { 1.0 };
+            let value=self.ivars().wheel.borrow_mut().push(event.scrollingDeltaY() / scale);
+            // AppKit's horizontal direction is opposite Linux REL_HWHEEL.
+            let horizontal=self.ivars().horizontal_wheel.borrow_mut().push(-event.scrollingDeltaX() / scale);
+            if value != 0 || horizontal != 0 {
+                self.send(InputEvent::PointerWheel { value, horizontal });
+            }
         }
     }
 );
@@ -372,6 +378,7 @@ impl PresentationView {
             relative_x: RefCell::new(RelativeAccumulator::default()),
             relative_y: RefCell::new(RelativeAccumulator::default()),
             wheel: RefCell::new(RelativeAccumulator::default()),
+            horizontal_wheel: RefCell::new(RelativeAccumulator::default()),
         });
         unsafe { msg_send![super(allocated),initWithFrame:frame] }
     }
@@ -467,6 +474,7 @@ impl PresentationView {
         self.ivars().relative_x.borrow_mut().reset();
         self.ivars().relative_y.borrow_mut().reset();
         self.ivars().wheel.borrow_mut().reset();
+        self.ivars().horizontal_wheel.borrow_mut().reset();
     }
     fn release_held_input(&self) {
         self.ivars().command_shortcuts.borrow_mut().clear();
@@ -573,7 +581,7 @@ impl PresentationView {
         }
     }
     fn forward_button(&self, event: &NSEvent, button: u8, pressed: bool) {
-        if button > 2 {
+        if button >= POINTER_BUTTON_COUNT {
             return;
         }
         let was_held = self.ivars().held_buttons.borrow().contains(&button);
@@ -2363,10 +2371,10 @@ mod keyboard_tests {
     }
 
     #[test]
-    fn release_drains_w_modifiers_and_left_button_once_before_changing_mode() {
+    fn release_drains_w_modifiers_and_all_buttons_once_before_changing_mode() {
         use super::{InputEvent, take_held_releases};
         let mut keys = BTreeSet::from([17, 29, 54]);
-        let mut buttons = BTreeSet::from([0]);
+        let mut buttons = BTreeSet::from([0, 3, 4]);
         assert_eq!(
             take_held_releases(&mut keys, &mut buttons),
             [
@@ -2375,6 +2383,14 @@ mod keyboard_tests {
                 InputEvent::Key { code: 54, value: 0 },
                 InputEvent::PointerButton {
                     button: 0,
+                    pressed: false
+                },
+                InputEvent::PointerButton {
+                    button: 3,
+                    pressed: false
+                },
+                InputEvent::PointerButton {
+                    button: 4,
                     pressed: false
                 },
             ]

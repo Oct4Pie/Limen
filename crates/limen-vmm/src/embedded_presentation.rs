@@ -688,7 +688,9 @@ impl FrameSink for EmbeddedPresentationSink {
                     InputEvent::PointerButton { button, pressed } => {
                         HostInputEvent::PointerButton { button, pressed }
                     }
-                    InputEvent::PointerWheel { value } => HostInputEvent::PointerWheel { value },
+                    InputEvent::PointerWheel { value, horizontal } => {
+                        HostInputEvent::PointerWheel { value, horizontal }
+                    }
                 }),
                 VmmEvent::FocusChanged {
                     pointer_captured, ..

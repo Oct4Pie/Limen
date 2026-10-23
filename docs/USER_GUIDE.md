@@ -211,6 +211,9 @@ the VM.
 ## Keyboard and mouse
 
 Click inside the Linux desktop to send the mouse and keyboard to Linux.
+Mouse buttons 4 and 5 and horizontal scrolling are forwarded along with the
+usual left, right, middle and vertical-wheel inputs. Releasing guest input or
+switching away releases held mouse buttons.
 
 | Shortcut | What it does |
 | --- | --- |
@@ -396,7 +399,7 @@ and start it again). Graphics routes apply to programs you open next.
 | **Memory (MiB)** | Memory given to Linux. The limit keeps max(4 GiB, 25% of RAM) for macOS. Next VM start. | Raise it for games that run out of memory; lower it if macOS starts swapping. |
 | **Internet access** | Network for Linux (NAT through your Mac). On by default. Next VM start. | Turn off for offline testing. Developer SSH needs it on. |
 | **Sound** | Audio output from Linux to your Mac. On by default. Next VM start. | Turn off to rule out audio problems. |
-| **Keyboard and mouse** | Enables the guest input devices required by the desktop. The currently exposed minimal gamepad does not forward a Mac controller. | Keep On; physical controller forwarding is not implemented. |
+| **Keyboard and mouse** | Enables the guest keyboard and mouse devices. Normal sessions do not expose a gamepad. | Keep On; physical controller forwarding is not implemented. |
 | **Text clipboard** | Shares copied text: Off (default), Mac → Linux, Linux → Mac or Both directions. Applies immediately. | Turn on to paste between Mac and Linux. |
 | **Linux disk size** | Maximum size of the Linux disk: 32 GB to 1 TB. It only grows, at the next VM start, and uses only the space actually written. | When games need more room. You can't shrink it later. |
 | **Keep a backup before updates** | Keeps one pre-update disk copy until an observed boot and verified clean shutdown; an existing valid backup is reused. Off by default. | An additional retained copy, separate from automatic interrupted-update recovery; no normal Restore Backup action is provided yet. |

@@ -4,7 +4,9 @@
 //! Rust-facing calls remain typed with the bounded presentation protocol, so
 //! neither the app nor VMM pass process-local surface IDs or raw Metal objects.
 
-pub use limen_presentation_protocol::{FrameDescription, InputEvent, PixelFormat};
+pub use limen_presentation_protocol::{
+    FrameDescription, InputEvent, POINTER_BUTTON_COUNT, PixelFormat,
+};
 mod event_pump;
 pub use event_pump::VmmEventPump;
 
@@ -1279,7 +1281,9 @@ impl PresentationClient {
             InputEvent::PointerButton { button, pressed } => {
                 (3, i32::from(*button), i32::from(*pressed), 0)
             }
-            InputEvent::PointerWheel { value } => (4, *value, 0, 0),
+            // Preserve kind 4 and its vertical a field; b carries horizontal
+            // notches. The broker already transports/coalesces both fields.
+            InputEvent::PointerWheel { value, horizontal } => (4, *value, *horizontal, 0),
         };
         self.send_event(session_id, kind, a, b, c)
     }
@@ -1469,7 +1473,10 @@ impl PresentationClient {
                     .map_err(|_| "broker returned invalid pointer button")?,
                 pressed: raw.b != 0,
             }),
-            4 => VmmEvent::Input(InputEvent::PointerWheel { value: raw.a }),
+            4 => VmmEvent::Input(InputEvent::PointerWheel {
+                value: raw.a,
+                horizontal: raw.b,
+            }),
             5 => VmmEvent::FocusChanged {
                 focused: raw.a != 0,
                 pointer_captured: raw.b != 0,
@@ -1742,6 +1749,50 @@ pub fn round_trip_test_surface() -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
         Err("Limen's bundled XPC service is available only on macOS".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod pointer_input_tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_wheel_keeps_legacy_vertical_messages_compatible() {
+        let old: InputEvent =
+            serde_json::from_str(r#"{"name":"pointer-wheel","value":-2}"#).unwrap();
+        assert_eq!(
+            old,
+            InputEvent::PointerWheel {
+                value: -2,
+                horizontal: 0
+            }
+        );
+        let new = InputEvent::PointerWheel {
+            value: -2,
+            horizontal: 3,
+        };
+        let bytes = serde_json::to_vec(&new).unwrap();
+        assert_eq!(serde_json::from_slice::<InputEvent>(&bytes).unwrap(), new);
+    }
+
+    #[test]
+    fn pointer_button_validation_accepts_side_buttons_and_rejects_unknown_buttons() {
+        for button in 0..=POINTER_BUTTON_COUNT {
+            let message = Message {
+                sequence: 0,
+                body: MessageBody::Input {
+                    session_id: "input-test".to_owned(),
+                    event: InputEvent::PointerButton {
+                        button,
+                        pressed: true,
+                    },
+                },
+            };
+            assert_eq!(
+                validate_message(&message).is_ok(),
+                button < POINTER_BUTTON_COUNT
+            );
+        }
     }
 }
 

@@ -52,6 +52,7 @@ pub(super) struct DeviceTree<'a> {
     pub(super) has_console_device: bool,
     pub(super) has_gpu_device: bool,
     pub(super) has_input_devices: bool,
+    pub(super) has_gamepad_device: bool,
     pub(super) has_network_device: bool,
     pub(super) has_sound_device: bool,
     pub(super) has_shared_folders_device: bool,
@@ -177,10 +178,14 @@ pub(super) fn build_device_tree(config: &DeviceTree<'_>) -> Result<Vec<u8>> {
     }
 
     if config.has_input_devices {
-        for (start, interrupt) in VIRTIO_INPUT_STARTS
+        for (index, (start, interrupt)) in VIRTIO_INPUT_STARTS
             .into_iter()
             .zip(VIRTIO_INPUT_SPI_OFFSETS)
+            .enumerate()
         {
+            if index == 2 && !config.has_gamepad_device {
+                continue;
+            }
             let input = fdt.begin_node(&format!("virtio_mmio@{start:x}"))?;
             fdt.property_string("compatible", "virtio,mmio")?;
             fdt.property_array_u64("reg", &[start, VIRTIO_INPUT_SIZE])?;
@@ -234,6 +239,7 @@ mod tests {
             has_console_device: true,
             has_gpu_device: true,
             has_input_devices: true,
+            has_gamepad_device: false,
             has_network_device: true,
             has_sound_device: true,
             has_shared_folders_device: true,
@@ -246,6 +252,23 @@ mod tests {
 
         assert_eq!(&tree[..4], &0xd00d_feed_u32.to_be_bytes());
         assert!(tree.len() > 512);
+    }
+
+    #[test]
+    fn ordinary_guest_omits_gamepad_without_moving_other_input_slots() {
+        for scripted in [false, true] {
+            let mut config = configuration();
+            config.has_gamepad_device = scripted;
+            let tree = build_device_tree(&config).unwrap();
+            for (node, present) in [
+                (b"virtio_mmio@c003000\0".as_slice(), true),
+                (b"virtio_mmio@c004000\0".as_slice(), true),
+                (b"virtio_mmio@c005000\0".as_slice(), scripted),
+                (b"virtio_mmio@c008000\0".as_slice(), true),
+            ] {
+                assert_eq!(tree.windows(node.len()).any(|part| part == node), present);
+            }
+        }
     }
 
     #[test]
