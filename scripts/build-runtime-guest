@@ -199,7 +199,9 @@ esac
 if test "$reuse_mesa" = 0; then
     LIMEN_ZINK_DESKTOP="$desktop_zink" LIMEN_ZINK_DESKTOP_SHADOW="$desktop_zink" "$project_dir/scripts/build-zink-guest"
 fi
-"$project_dir/scripts/stage-steam-arm64"
+python3 "$project_dir/tools/steam_arm64_stage.py" \
+    --lock "$project_dir/config/steam-client-linuxarm64.lock.toml" verify-manifest \
+    --manifest "$project_dir/config/steam-client-linuxarm64.manifest.vdf"
 "$project_dir/scripts/build-guest-control"
 "$project_dir/scripts/build-earlyoom"
 if test "$runtime_variant" = vkd3d-3.0.1; then
@@ -223,19 +225,6 @@ else
     runtime_manifest_signing_key=${LIMEN_RUNTIME_MANIFEST_SIGNING_KEY:?missing release runtime-manifest signing key}
 fi
 
-steam_version=$(python3 - "$project_dir/config/steam-client-linuxarm64.lock.toml" <<'PY'
-from pathlib import Path
-import sys
-import tomllib
-with Path(sys.argv[1]).open("rb") as stream:
-    print(tomllib.load(stream)["manifest"]["version"])
-PY
-)
-steam_runtime="$project_dir/build/runtime/steam-linuxarm64/$steam_version"
-test -d "$steam_runtime/steamrtarm64" || {
-    printf '%s\n' "native ARM64 Steam stage is missing: $steam_runtime" >&2
-    exit 1
-}
 
 docker build --platform linux/arm64 \
     --target user \
@@ -333,31 +322,16 @@ install_zink_guest() {
 }
 
 install_steam_client() {
-    # New personal environments already contain the complete pinned ARM64
-    # client in the desktop user's mutable Steam location. Do not make the
-    # first dock click copy ~2.4 GiB before any Steam window can appear.
-    #
-    # Existing personal disks are never rebuilt by this script, so later
-    # Limen releases cannot overwrite client updates, credentials or games.
-    install -d \
-        "$stage/home/limen/.local/share/Steam" \
-        "$stage/opt/limen/steam-client"
-    cp -a "$steam_runtime/." "$stage/home/limen/.local/share/Steam/"
-    rm -f "$stage/home/limen/.local/share/Steam/limen-steam-stage.lock"
+    # Ship the downloader and reviewed metadata only. First launch obtains the
+    # native client directly from Valve; existing personal Steam state survives
+    # runtime upgrades and never enters this immutable runtime payload.
+    install -d "$stage/opt/limen/steam-client"
     install -m 0644 "$project_dir/config/steam-client-linuxarm64.lock.toml" \
         "$stage/opt/limen/steam-client/manifest.lock.toml"
-    install -m 0644 "$steam_runtime/limen-steam-stage.lock" \
-        "$stage/opt/limen/steam-client/stage.lock"
-    (
-        cd "$stage"
-        shasum -a 256 \
-            home/limen/.local/share/Steam/steamrtarm64/steam \
-            home/limen/.local/share/Steam/package/steam_client_publicbeta_linuxarm64.installed \
-            home/limen/.local/share/Steam/package/steam_client_publicbeta_linuxarm64.manifest \
-            opt/limen/steam-client/stage.lock \
-            opt/limen/steam-client/manifest.lock.toml \
-            > opt/limen/steam-client/preinstalled-client.sha256
-    )
+    install -m 0644 "$project_dir/config/steam-client-linuxarm64.manifest.vdf" \
+        "$stage/opt/limen/steam-client/manifest.vdf"
+    install -m 0644 "$project_dir/tools/steam_arm64_stage.py" \
+        "$stage/opt/limen/steam-client/steam_arm64_stage.py"
 }
 
 apply_container_metadata() {
@@ -1215,11 +1189,11 @@ docker run --rm --platform linux/amd64 "$x86_image" \
     sed -n 's/^cache_recovery_patch_sha256=/fex_cache_recovery_patch_sha256=/p' "$fex_runtime/build.lock"
     printf 'proton_revision=%s\n' "$proton_revision"
     sed -n 's/^sdk_image=/proton_sdk=/p' "$proton_build_lock"
-    printf 'steam_client_seed:\n'
+    printf 'steam_client_first_use_download:\n'
     shasum -a 256 \
         "$project_dir/config/steam-client-linuxarm64.lock.toml" \
-        "$steam_runtime/limen-steam-stage.lock" \
-        "$steam_runtime/steamrtarm64/steam"
+        "$project_dir/config/steam-client-linuxarm64.manifest.vdf" \
+        "$project_dir/tools/steam_arm64_stage.py"
     printf 'dxvk_compat_version=%s\n' "$(awk -F= '$1 == "dxvk_version" { print $2; exit }' "$project_dir/build/runtime/dxvk-compat/build.lock")"
     printf 'dxvk_compat_revision=%s\n' "$(awk -F= '$1 == "dxvk_revision" { print $2; exit }' "$project_dir/build/runtime/dxvk-compat/build.lock")"
     printf 'dxvk_compat_build_lock_sha256=%s\n' "$(shasum -a 256 "$project_dir/build/runtime/dxvk-compat/build.lock" | awk '{print $1}')"

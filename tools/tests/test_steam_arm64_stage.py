@@ -166,5 +166,136 @@ class SteamArm64StageTests(unittest.TestCase):
                 )
 
 
+
+class SteamFirstUseTests(unittest.TestCase):
+    """Downloader and immutable-runtime delivery regressions."""
+
+    make_package = SteamArm64StageTests.make_package
+    make_snapshot = SteamArm64StageTests.make_snapshot
+
+    def test_verified_package_never_contacts_network(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self.make_package(root)
+            snapshot = self.make_snapshot(root, archive)
+            def unexpected(*args, **kwargs):
+                self.fail("verified package should be reused")
+            MODULE.download_archive(snapshot.packages[0], root, unexpected)
+
+    def test_interrupted_download_resumes_and_verifies_before_publish(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self.make_package(root)
+            snapshot = self.make_snapshot(root, archive)
+            body = archive.read_bytes()
+            cache = root / "cache"
+            cache.mkdir()
+            partial = cache / (archive.name + ".partial")
+            partial.write_bytes(body[:17])
+            def resume(command, check):
+                self.assertEqual(command[command.index("--continue-at") + 1], "-")
+                self.assertEqual(command[command.index("--proto-redir") + 1], "=https")
+                self.assertEqual(command[command.index("--max-filesize") + 1], str(len(body)))
+                self.assertEqual(partial.read_bytes(), body[:17])
+                with partial.open("ab") as stream:
+                    stream.write(body[17:])
+                return type("Result", (), {"returncode": 0})()
+            MODULE.download_archive(snapshot.packages[0], cache, resume)
+            self.assertEqual((cache / archive.name).read_bytes(), body)
+            self.assertFalse(partial.exists())
+
+    def test_unsupported_range_restarts_only_incomplete_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self.make_package(root)
+            snapshot = self.make_snapshot(root, archive)
+            body = archive.read_bytes()
+            cache = root / "cache"
+            cache.mkdir()
+            partial = cache / (archive.name + ".partial")
+            partial.write_bytes(body[:9])
+            calls = []
+            def download(command, check):
+                calls.append(command)
+                if len(calls) == 1:
+                    return type("Result", (), {"returncode": 33})()
+                self.assertFalse(partial.exists())
+                partial.write_bytes(body)
+                return type("Result", (), {"returncode": 0})()
+            MODULE.download_archive(snapshot.packages[0], cache, download)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual((cache / archive.name).read_bytes(), body)
+
+    def test_bad_complete_body_is_rejected_before_client_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self.make_package(root)
+            snapshot = self.make_snapshot(root, archive)
+            cache = root / "cache"
+            def bad_body(command, check):
+                Path(command[command.index("--output") + 1]).write_bytes(b"x" * archive.stat().st_size)
+                return type("Result", (), {"returncode": 0})()
+            with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                MODULE.download_client(snapshot, cache, root / "manifest.vdf", root / "Steam", bad_body)
+            self.assertFalse((root / "Steam").exists())
+            self.assertFalse((cache / archive.name).exists())
+            self.assertFalse((cache / (archive.name + ".partial")).exists())
+
+    def test_network_failure_retains_partial_for_next_click(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self.make_package(root)
+            snapshot = self.make_snapshot(root, archive)
+            cache = root / "cache"
+            def interrupted(command, check):
+                Path(command[command.index("--output") + 1]).write_bytes(b"partial")
+                return type("Result", (), {"returncode": 18})()
+            with self.assertRaisesRegex(RuntimeError, "retry Steam"):
+                MODULE.download_client(snapshot, cache, root / "manifest.vdf", root / "Steam", interrupted)
+            self.assertFalse((root / "Steam").exists())
+            self.assertEqual((cache / (archive.name + ".partial")).read_bytes(), b"partial")
+
+    def test_first_use_refuses_existing_games_without_fetching(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self.make_package(root)
+            snapshot = self.make_snapshot(root, archive)
+            game = root / "Steam/steamapps/keep.txt"
+            game.parent.mkdir(parents=True)
+            game.write_text("saved game")
+            def unexpected(*args, **kwargs):
+                self.fail("existing user directory must not start a download")
+            with self.assertRaisesRegex(RuntimeError, "existing client"):
+                MODULE.download_client(snapshot, root, root / "manifest.vdf", root / "Steam", unexpected)
+            self.assertEqual(game.read_text(), "saved game")
+
+    def test_complete_first_use_installs_the_verified_arm64_client(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self.make_package(root)
+            snapshot = self.make_snapshot(root, archive)
+            def unexpected(*args, **kwargs):
+                self.fail("local verified fixture should not contact Valve")
+            MODULE.download_client(snapshot, root, root / "manifest.vdf", root / "Steam", unexpected)
+            self.assertTrue(MODULE.is_aarch64_elf(root / "Steam/steamrtarm64/steam"))
+
+    def test_runtime_stage_contains_installer_metadata_without_client(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = Path(__file__).resolve().parents[2]
+            builder = (project / "scripts/build-runtime-guest").read_text()
+            function = builder.split("install_steam_client() {", 1)[1].split("\n}\n", 1)[0]
+            environment = dict(__import__("os").environ, stage=str(root), project_dir=str(project))
+            subprocess.run(["sh", "-eu", "-c", function], env=environment, check=True)
+            installed = sorted(p.name for p in (root / "opt/limen/steam-client").iterdir())
+            self.assertEqual(installed, ["manifest.lock.toml", "manifest.vdf", "steam_arm64_stage.py"])
+            self.assertFalse((root / "home/limen/.local/share/Steam").exists())
+            MODULE.verify_manifest_snapshot(
+                MODULE.load_snapshot(root / "opt/limen/steam-client/manifest.lock.toml"),
+                root / "opt/limen/steam-client/manifest.vdf",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,9 +3,10 @@
 
 Valve's public-beta endpoint is deliberately not consulted during a normal
 build: it moves. The committed lock mirrors one reviewed manifest and every
-package selected by that ARM64 manifest. Staging the complete client avoids a
-~650 MiB first-click updater download in a fresh Limen guest while keeping
-the build reproducible and independent of mutable Steam account state.
+package selected by that ARM64 manifest. Production guests download these
+packages directly from Valve on first use. Offline staging remains available
+for developer fixtures; distributable images contain only this installer and
+its reviewed package metadata, not Steam client binaries.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import tomllib
 import zipfile
@@ -216,7 +218,8 @@ def safe_link_target(member: PurePosixPath, value: bytes) -> str:
 
 
 def is_aarch64_elf(path: Path) -> bool:
-    header = path.read_bytes()[:20]
+    with path.open("rb") as stream:
+        header = stream.read(20)
     return (
         len(header) >= 20
         and header[:4] == ELF_MAGIC
@@ -357,6 +360,72 @@ def stage_metadata(snapshot: SteamSnapshot) -> str:
     return "".join(lines)
 
 
+def download_archive(package: SteamPackage, cache_dir: Path, run=None) -> None:
+    """Resume one public, content-addressed package and verify before staging."""
+    if run is None:
+        run = subprocess.run
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    archive = cache_dir / package.file
+    partial = archive.with_name(archive.name + ".partial")
+    if archive.is_symlink() or partial.is_symlink():
+        raise RuntimeError("Steam download cache must not contain symlink packages")
+    if archive.exists():
+        try:
+            verify_archive(package, archive)
+            return
+        except RuntimeError:
+            archive.unlink()
+    if partial.exists() and partial.stat().st_size >= package.size:
+        try:
+            verify_archive(package, partial)
+            partial.replace(archive)
+            return
+        except RuntimeError:
+            partial.unlink()
+    command = [
+        "curl", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
+        "--retry", "3", "--retry-delay", "1", "--connect-timeout", "20",
+        "--max-time", "900", "--max-filesize", str(package.size),
+        "--continue-at", "-", "--output", str(partial),
+        "https://client-update.steamstatic.com/" + package.file,
+    ]
+    result = run(command, check=False)
+    if result.returncode == 33 and partial.exists():
+        # Some CDN responses do not support Range. Restart only this incomplete
+        # package; the previously verified packages remain available.
+        partial.unlink()
+        result = run(command, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Steam package download failed ({result.returncode}); "
+            "retry Steam to resume the download"
+        )
+    try:
+        verify_archive(package, partial)
+    except RuntimeError:
+        # A complete but wrong body cannot be repaired by appending a range.
+        partial.unlink(missing_ok=True)
+        raise
+    partial.replace(archive)
+
+
+def download_client(
+    snapshot: SteamSnapshot, cache_dir: Path, manifest: Path, output: Path, run=None
+) -> None:
+    """First-use installation only; never update or replace an existing client."""
+    if output.exists() or output.is_symlink():
+        raise RuntimeError("Steam first-use download refuses an existing client directory")
+    verify_manifest_snapshot(snapshot, manifest)
+    for number, package in enumerate(snapshot.packages, 1):
+        print(
+            f"LIMEN_STEAM_DOWNLOAD:package={number}/{len(snapshot.packages)}:"
+            f"bytes={package.size}", flush=True,
+        )
+        download_archive(package, cache_dir, run)
+    stage_packages(snapshot, cache_dir, manifest, output)
+    print("LIMEN_STEAM_DOWNLOAD:complete", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lock", type=Path, required=True)
@@ -371,6 +440,10 @@ def main() -> None:
     stage_command.add_argument("--manifest", type=Path, required=True)
     stage_command.add_argument("--output", type=Path, required=True)
     stage_command.add_argument("--verify-only", action="store_true")
+    download_command = commands.add_parser("download")
+    download_command.add_argument("--cache-dir", type=Path, required=True)
+    download_command.add_argument("--manifest", type=Path, required=True)
+    download_command.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args()
 
     snapshot = load_snapshot(arguments.lock)
@@ -381,6 +454,9 @@ def main() -> None:
         return
     if arguments.command == "verify-cache":
         verify_cache(snapshot, arguments.cache_dir)
+        return
+    if arguments.command == "download":
+        download_client(snapshot, arguments.cache_dir, arguments.manifest, arguments.output)
         return
     if arguments.verify_only:
         verify_stage(snapshot, arguments.output, arguments.cache_dir, arguments.manifest)

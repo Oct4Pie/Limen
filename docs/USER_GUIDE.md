@@ -91,9 +91,12 @@ Limen offers to end the program), **Mouse Capture**, **Full Screen** and
 
 ## Playing games with Steam
 
-1. Click **Steam** in the dock and sign in. Steam's own window is drawn on the
-   CPU, so it can feel a little slow. Game rendering uses the selected graphics
-   route; Steam's CPU use can still compete with other work.
+1. Click **Steam** in the dock and sign in. Updated runtime builds download
+   the native Steam client directly from Valve on its first launch (about
+   1 GB), so a new environment needs an internet connection. If interrupted,
+   launch Steam again to resume. Existing Steam installations and games stay
+   in place across runtime updates. Steam's own window is drawn on the CPU,
+   so it can feel a little slow; games use the selected graphics route.
 2. Install a Windows game as usual.
 3. Press **Play**.
 

@@ -101,11 +101,9 @@ mkdir -p "$data_home" "$user_home/.steam"
 exec 9>"$data_home/.limen-steam-bootstrap.lock"
 flock 9
 
-# Current images preinstall the complete pinned client directly in mutable user
-# state, so a normal first dock click performs no multi-gigabyte copy. Keep the
-# older immutable-seed layout as an explicit compatibility path for personal
-# disks created by earlier Limen builds; never replace an incomplete or
-# user-managed Steam directory.
+# Current images carry a pinned first-use downloader. Existing client installs
+# and the older immutable-seed layout remain compatible; never replace an
+# incomplete or user-managed Steam directory.
 if ! test -e "$native_steam"; then
     if test -e "$steam_root"; then
         echo "LIMEN_STEAM_NATIVE_CLIENT_REJECTED:incomplete user-managed $steam_root" >&2
@@ -127,8 +125,11 @@ if ! test -e "$native_steam"; then
         mv -T "$temporary" "$steam_root"
         temporary=
     else
-        echo "LIMEN_STEAM_NATIVE_CLIENT_MISSING:preinstalled client is absent" >&2
-        exit 1
+        echo "LIMEN_STEAM_FIRST_USE:downloading the native Steam client from Valve" >&2
+        python3 -I "$steam_seed/steam_arm64_stage.py" \
+            --lock "$steam_seed/manifest.lock.toml" download \
+            --cache-dir "${XDG_CACHE_HOME:-$user_home/.cache}/limen/steam-client" \
+            --manifest "$steam_seed/manifest.vdf" --output "$steam_root"
     fi
 fi
 
@@ -237,9 +238,9 @@ cd "$steam_root"
 native_library_path="$steam_root/steamrtarm64"
 export LD_LIBRARY_PATH="$native_library_path${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-# Limen seeds one complete, pinned ARM64 client, so a fresh guest should not
-# need the old full-client bootstrap download. Valve may still legitimately
-# update that client later. Coalesce repeated dock clicks during any such update
+# The first-use installer downloaded the pinned ARM64 client. Valve may
+# legitimately update that client later. Coalesce repeated dock clicks during
+# any such update
 # so they cannot start competing updater processes; once Steam is running, the
 # dock/window manager owns normal activation.
 exec 8>"$data_home/.limen-steam-launch.lock"
