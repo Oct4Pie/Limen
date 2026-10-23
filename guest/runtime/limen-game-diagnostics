@@ -18,6 +18,9 @@ import threading
 import time
 import atexit
 import signal
+import re
+import stat
+import uuid
 
 SHARE = Path('/mnt/mac/Shared/LimenLogs')
 # Steam Runtime shares the account's home; arbitrary /run directories
@@ -28,6 +31,183 @@ LOG_BYTES = 16 * 1024 * 1024
 DUMP_BYTES = 64 * 1024 * 1024
 RECORDS = 4
 ROUTE_BYTES = 64 * 1024
+ROUTE_NOTICE_KEYS = ('LIMEN_STEAM_ROUTE_NOTICE_ID', 'LIMEN_STEAM_ROUTE_NOTICE_APPID',
+                     'LIMEN_STEAM_ROUTE_NOTICE_PROGRAM')
+ROUTE_NOTICE_RECORDS = 16
+ROUTE_NOTICE_TTL_NS = 300 * 1_000_000_000
+ROUTE_REJECTIONS = ('LIMEN_GRAPHICS_PROFILE_REJECTED:', 'LIMEN_GRAPHICS_ROUTE_REJECTED:',
+                    'LIMEN_GAME_PROFILE_REJECTED:', 'LIMEN_DXMT_PREFIX_REJECTED:',
+                    'LIMEN_PROCESS_ROUTE_REJECTED:', 'LIMEN_STEAM_POLICY_REJECTED:')
+ROUTE_ADJUSTMENTS = ('LIMEN_GRAPHICS_ROUTE_ADJUSTED:', 'LIMEN_GRAPHICS_ROUTE_CONSTRAINT:')
+
+
+def route_notification_environment(verb, program, env):
+    """Give only a real, interactive Steam game launch a new notice identity."""
+    appid = env.get('STEAM_COMPAT_APP_ID') or env.get('SteamAppId', '')
+    name = str(program).replace('\\', '/').rsplit('/', 1)[-1]
+    lower = name.lower()
+    if (verb not in ('run', 'waitforexitandrun') or
+            not re.fullmatch(r'[1-9][0-9]{0,9}', appid) or int(appid) > 0xffffffff or
+            any(env.get(key) not in (None, '', appid) for key in ('SteamAppId', 'STEAM_COMPAT_APP_ID')) or
+            not (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')) or
+            env.get('LIMEN_STEAM_DRIVER_PROBE') == '1' or
+            not lower.endswith('.exe') or
+            lower in ('steam.exe', 'wineboot.exe', 'winedbg.exe', 'services.exe',
+                      'explorer.exe', 'rundll32.exe', 'msiexec.exe', 'iscriptevaluator.exe') or
+            lower.startswith('d3ddriverquery') or 'setup' in lower or 'install' in lower):
+        return {}
+    name = ''.join(char if char.isprintable() else ' ' for char in name)[:120]
+    return dict(zip(ROUTE_NOTICE_KEYS, (uuid.uuid4().hex, appid, name)))
+
+
+def _route_notice_records(share):
+    """Read only the bounded, versioned queue; its contents are untrusted."""
+    try:
+        descriptor = os.open(share / 'route-notifications.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError('route notification queue is not a regular file')
+        raw = stream.read(ROUTE_BYTES + 1)
+    if len(raw) > ROUTE_BYTES:
+        raise ValueError('route notification queue exceeds 64 KiB')
+    value = json.loads(raw)
+    if (not isinstance(value, dict) or set(value) != {'version', 'notices'} or
+            type(value['version']) is not int or value['version'] != 1 or
+            not isinstance(value['notices'], list) or len(value['notices']) > ROUTE_NOTICE_RECORDS):
+        raise ValueError('invalid route notification queue')
+    for item in value['notices']:
+        if (not isinstance(item, dict) or
+                set(item) != {'id', 'created_ns', 'appid', 'program', 'kind', 'message'} or
+                not isinstance(item['id'], str) or not re.fullmatch('[0-9a-f]{32}', item['id']) or
+                type(item['created_ns']) is not int or not 0 < item['created_ns'] < 2**63 or
+                not isinstance(item['appid'], str) or
+                not re.fullmatch(r'[1-9][0-9]{0,9}', item['appid']) or int(item['appid']) > 0xffffffff or
+                item['kind'] not in ('info', 'error') or
+                not isinstance(item['program'], str) or not 1 <= len(item['program']) <= 120 or
+                not all(char.isprintable() for char in item['program']) or
+                not isinstance(item['message'], str) or not 1 <= len(item['message']) <= 2048 or
+                any(ord(char) < 32 and char != '\n' for char in item['message'])):
+            raise ValueError('invalid route notification record')
+    return value['notices']
+
+
+def publish_route_notification(env=None, share=SHARE, *, rejected=False, message=None):
+    """Best-effort UI delivery through the share, independent of Steam stdout."""
+    env = os.environ if env is None else env
+    identity, appid, program = (env.get(key, '') for key in ROUTE_NOTICE_KEYS)
+    if (not re.fullmatch('[0-9a-f]{32}', identity) or
+            not re.fullmatch(r'[1-9][0-9]{0,9}', appid) or
+            int(appid) > 0xffffffff or not 1 <= len(program) <= 120 or
+            not all(char.isprintable() for char in program) or
+            not (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')) or
+            env.get('LIMEN_STEAM_DRIVER_PROBE') == '1'):
+        return False
+    lines = env.get('LIMEN_GRAPHICS_ROUTE_NOTICES', '')[-ROUTE_BYTES:].splitlines()
+    if message:
+        lines.insert(0, message)
+    prefixes = ROUTE_REJECTIONS if rejected else ROUTE_ADJUSTMENTS
+    details = list(dict.fromkeys(line for line in lines if line.startswith(prefixes)))
+    if not details:
+        return False
+    text = '\n'.join(details)[:2048]
+    text = ''.join(char if char.isprintable() or char == '\n' else ' ' for char in text)
+    now = time.time_ns()
+    item = dict(id=identity, created_ns=now, appid=appid, program=program,
+                kind='error' if rejected else 'info', message=text)
+    try:
+        if share == SHARE and not os.path.ismount(share.parent):
+            return False
+        share.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(share / '.route-notifications.lock',
+                             os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(descriptor, 'r+b') as lock:
+            if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+                raise ValueError('route notification lock is not a regular file')
+            # A notification must never stall a route decision on another writer.
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            records = [record for record in _route_notice_records(share)
+                       if 0 <= now - record['created_ns'] <= ROUTE_NOTICE_TTL_NS]
+            if any((record['id'], record['kind']) == (identity, item['kind']) for record in records):
+                return True
+            records = (records + [item])[-ROUTE_NOTICE_RECORDS:]
+            raw = json.dumps(dict(version=1, notices=records)).encode()
+            while len(raw) > ROUTE_BYTES:
+                records.pop(0)
+                raw = json.dumps(dict(version=1, notices=records)).encode()
+            descriptor, temporary = tempfile.mkstemp(prefix='.route-notifications-', dir=share)
+            try:
+                with os.fdopen(descriptor, 'wb') as output:
+                    output.write(raw)
+                os.replace(temporary, share / 'route-notifications.json')
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+        return True
+    except Exception as error:
+        print(f'LIMEN_ROUTE_NOTIFICATION_UNAVAILABLE:{error}', file=sys.stderr, flush=True)
+        return False
+
+
+class RouteNotificationMonitor:
+    """The native Steam observer owns dialogs outside the Steam Runtime /usr."""
+    def __init__(self, share=SHARE, *, env=None, since_ns=None, notify=None):
+        self.share = share
+        self.env = os.environ if env is None else env
+        self.since_ns = time.time_ns() if since_ns is None else since_ns
+        self.seen = {}
+        self.dialog = None
+        self.notify = notify or self.show
+
+    @staticmethod
+    def show(item):
+        rejected = item['kind'] == 'error'
+        title = 'Graphics route unavailable' if rejected else 'Graphics route adjusted'
+        lead = ('Could not use the selected graphics routes for' if rejected else
+                'Limen adjusted the graphics route for')
+        message = (f"{lead} {item['program']} (Steam {item['appid']}).\n\n"
+                   f"{item['message']}\n\nFull routing details are in the game logs.")
+        return subprocess.Popen(['/usr/local/bin/limen-quick-settings',
+                          '--error' if rejected else '--info', title, message],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def poll(self):
+        # Keep at most one live GTK child. Later decisions remain in the bounded
+        # shared queue; never wait for acknowledgement in Steam's supervision loop.
+        if self.dialog is not None:
+            if self.dialog.poll() is None:
+                return 0
+            self.dialog = None
+        if not (self.env.get('DISPLAY') or self.env.get('WAYLAND_DISPLAY')):
+            return 0
+        if self.share == SHARE and not os.path.ismount(self.share.parent):
+            return 0
+        try:
+            records = _route_notice_records(self.share)
+        except (OSError, ValueError, TypeError):
+            return 0
+        now = time.time_ns()
+        self.seen = {key: created for key, created in self.seen.items()
+                     if now - created <= ROUTE_NOTICE_TTL_NS}
+        shown = 0
+        for item in records:
+            key = (item['id'], item['kind'])
+            if (key in self.seen or item['created_ns'] < self.since_ns or
+                    not 0 <= now - item['created_ns'] <= ROUTE_NOTICE_TTL_NS):
+                continue
+            self.seen[key] = item['created_ns']
+            while len(self.seen) > 128:
+                self.seen.pop(next(iter(self.seen)))
+            try:
+                self.dialog = self.notify(item)
+                shown += 1
+                if self.dialog is not None:
+                    break
+            except Exception as error:
+                # A failed dialog cannot change Steam/game status or retry forever.
+                print(f'LIMEN_ROUTE_NOTIFICATION_UNAVAILABLE:{error}', file=sys.stderr, flush=True)
+        return shown
 
 
 def route_notice(message, env=None, share=SHARE, *, emit=True, remember=True):
@@ -43,6 +223,8 @@ def route_notice(message, env=None, share=SHARE, *, emit=True, remember=True):
         print(message, file=sys.stderr, flush=True)
     if remember:
         env['LIMEN_GRAPHICS_ROUTE_NOTICES'] = (env.get('LIMEN_GRAPHICS_ROUTE_NOTICES', '') + message + '\n')[-ROUTE_BYTES:]
+    if message.startswith(ROUTE_REJECTIONS):
+        publish_route_notification(env, share, rejected=True, message=message)
     try:
         if share == SHARE and not os.path.ismount(share.parent):
             # Never leave guest-only logs behind an unmounted Mac share.

@@ -25,13 +25,13 @@ loader.exec_module(proton)
 diagnostics['install_logging'](proton.Session)
 
 
-def reject_route(message):
+def reject_route(message, status=2):
     diagnostics['route_notice'](message)
     log = getattr(proton.g_session, 'log_file', None)
     if log:
         log.write(message + '\n')
         log.flush()
-    raise SystemExit(2)
+    raise SystemExit(status)
 
 
 def install_dock_icon():
@@ -163,9 +163,14 @@ if os.environ.get("LIMEN_COMPOSED_D3D11") == "dxmt" or os.environ.get("LIMEN_GRA
     proton.g_session.env["WINEDLLOVERRIDES"] = ";".join(preserved + [dxmt_overrides])
 if os.environ.get('LIMEN_D3D11_ROUTE'):
     profile = os.path.join(os.environ['LIMEN_STEAM_TOOL_ROOT'], 'graphics-profile-env') if os.environ.get('LIMEN_STEAM_TOOL_ROOT') else '/usr/local/lib/limen/graphics-profile-env'
-    subprocess.run(['/bin/sh', '-ec', '. "$1"; limen_install_d3d_routes',
-                    'limen-route-install', profile], check=True,
-                   stdout=sys.stderr if driver_probe else None)
+    try:
+        subprocess.run(['/bin/sh', '-ec', '. "$1"; limen_install_d3d_routes',
+                        'limen-route-install', profile], check=True,
+                       stdout=sys.stderr if driver_probe else None)
+    except subprocess.CalledProcessError:
+        # Preserve the prior uncaught subprocess failure status, while publishing
+        # a route reason even when Steam redirects all prefix-helper output.
+        reject_route('LIMEN_GRAPHICS_ROUTE_REJECTED:requested=composed:actual=none:reason=graphics-prefix-install-failed', status=1)
 proton.g_session.env.update(diagnostics['environment'](proton.g_session.env))
 try:
     if (proton.g_session.env.get('LIMEN_SHADER_CAPTURE_APPLICATION') and
@@ -208,6 +213,9 @@ try:
         # of Steam's discovery job. Keep the query attached to the caller.
         status = proton.g_session.run_proc([proton.g_proton.wine_bin, *sys.argv[2:]])
     else:
+        # Prefix helpers may repeat profile evaluation. Publish one summary only
+        # at the actual game boundary; the native observer owns its guest dialog.
+        diagnostics['publish_route_notification'](os.environ)
         status = proton.g_session.run()
 finally:
     if watch:

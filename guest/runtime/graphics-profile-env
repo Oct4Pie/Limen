@@ -490,7 +490,14 @@ limen_compose_profiles() {
     esac
     limen_require_gl_sharing "$process_gl" || return $?
     case "$process_gl" in
-        *zink*) limen_select_zink || return $? ;;
+        *zink*)
+            # Wine helpers use GL even when the title's PE imports do not list it.
+            # The selected process Vulkan device also owns these Zink helpers.
+            requested_gl_device=$(limen_profile_device "$process_gl")
+            if test -n "$requested_gl_device" && test "$requested_gl_device" != "$process_device"; then
+                limen_route_notice "LIMEN_GRAPHICS_ROUTE_ADJUSTED:opengl-helper:vulkan-device=$requested_gl_device->$process_device:reason=composed-profile-one-vulkan-device-per-process"
+            fi
+            limen_select_zink || return $? ;;
         wined3d-gl|opengl-virgl|virgl-cgl)
             export MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
             export GALLIUM_DRIVER=virgl

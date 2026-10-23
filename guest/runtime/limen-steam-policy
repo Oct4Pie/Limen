@@ -250,7 +250,7 @@ def sanitize(environment):
     exact.update(('LIMEN_STEAM_TOOL_ROOT', 'LIMEN_STEAM_DRIVER_PROBE'))
     if environment.get('LIMEN_CRASH_DIAGNOSTICS') != '1' and not environment.get('LIMEN_MSC_CAPTURE_SESSION'):
         exact.add('LIMEN_KK_MSC_DUMP_DIR')
-    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'VN_LIMEN_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_', 'LIMEN_D3D')
+    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'VN_LIMEN_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_', 'LIMEN_D3D', 'LIMEN_STEAM_ROUTE_NOTICE_')
     tuning = ('DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_')
     # A launcher must not spoof a previous route's notices in the Proton log.
     environment.pop('LIMEN_GRAPHICS_ROUTE_NOTICES', None)
@@ -356,6 +356,12 @@ def main():
                 print('export ' + key + '=' + shlex.quote(environment[key]))
     elif sys.argv[1] in ('run', 'replay'):
         environment = sanitize(dict(os.environ))
+        if sys.argv[1] == 'run' and len(sys.argv) >= 4:
+            try:
+                diagnostics = runpy.run_path(str(Path(__file__).with_name('limen-game-diagnostics')))
+                environment.update(diagnostics['route_notification_environment'](sys.argv[2], sys.argv[3], environment))
+            except Exception as notice_error:
+                print(f'LIMEN_ROUTE_NOTIFICATION_UNAVAILABLE:{notice_error}', file=sys.stderr)
         environment['PATH'] = '/usr/local/bin:/usr/bin:/bin'
         tool = Path(__file__).resolve().parent
         environment['LIMEN_STEAM_TOOL_ROOT'] = str(tool)
@@ -395,5 +401,15 @@ if __name__ == '__main__':
     try:
         main()
     except (ValueError, OSError) as error:
-        print(f'LIMEN_STEAM_POLICY_REJECTED:{error}', file=sys.stderr)
+        message = f'LIMEN_STEAM_POLICY_REJECTED:{error}'
+        print(message, file=sys.stderr)
+        if len(sys.argv) >= 4 and sys.argv[1] == 'run':
+            try:
+                diagnostics = runpy.run_path(str(Path(__file__).with_name('limen-game-diagnostics')))
+                environment = {key: value for key, value in os.environ.items()
+                               if not key.startswith('LIMEN_STEAM_ROUTE_NOTICE_')}
+                environment.update(diagnostics['route_notification_environment'](sys.argv[2], sys.argv[3], environment))
+                diagnostics['publish_route_notification'](environment, rejected=True, message=message)
+            except Exception as notice_error:
+                print(f'LIMEN_ROUTE_NOTIFICATION_UNAVAILABLE:{notice_error}', file=sys.stderr)
         raise SystemExit(1)
