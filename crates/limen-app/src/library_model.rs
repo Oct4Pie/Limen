@@ -10,7 +10,7 @@ use limen_core::{
     AppPreferences, GraphicsCatalogue, GraphicsOption, GraphicsOptionValue, GraphicsStack,
     GraphicsStackStatus, PreferencesStore, ResolvedGraphicsPreferences, RuntimeCapabilities,
     SteamClientEvidence, SteamLibraryReport, TitleGraphicsOverrides, TitlePreferences,
-    resolve_graphics_preferences,
+    resolve_graphics_preferences, resolve_session_host_vulkan_lane,
 };
 use std::path::{Path, PathBuf};
 
@@ -71,7 +71,7 @@ pub struct LibraryGraphicsStack {
     pub reasons: Vec<String>,
 }
 
-/// One guest-installed title and its exact launch choice or actionable error.
+/// One guest-installed title and its saved policy; no process route is inferred.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryTitle {
     pub title_id: String,
@@ -80,6 +80,63 @@ pub struct LibraryTitle {
     /// A failed record has no graphics route; other titles remain resolvable.
     pub graphics: std::result::Result<ResolvedGraphicsPreferences, String>,
     pub uses_title_override: bool,
+    /// Only an explicit title stack, never the representative D3D11 default.
+    pub requested_stack: Option<String>,
+    pub api_routes: Vec<LibraryApiRoute>,
+}
+
+/// A preview of the saved policy, not evidence of a running process's route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryApiRoute {
+    pub api: String,
+    pub stack: Option<String>,
+    pub title_override: bool,
+}
+
+/// Native popup rows retain an unavailable saved choice and explicit inheritance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryStackChoice {
+    pub id: Option<String>,
+    pub label: String,
+    pub enabled: bool,
+    pub selected: bool,
+}
+
+impl LibraryReport {
+    #[must_use]
+    pub fn stack_choices(&self, title: &LibraryTitle) -> Vec<LibraryStackChoice> {
+        let saved = title.requested_stack.as_deref();
+        let mut rows = Vec::new();
+        if saved.is_none() {
+            rows.push(LibraryStackChoice {
+                id: None,
+                label: "Uses app settings for each API".into(),
+                enabled: false,
+                selected: true,
+            });
+        }
+        for stack in &self.graphics_stacks {
+            let selected = saved == Some(stack.id.as_str());
+            if !stack.selectable && !selected {
+                continue;
+            }
+            rows.push(LibraryStackChoice {
+                id: Some(stack.id.clone()),
+                label: if selected && !stack.selectable {
+                    format!(
+                        "Saved: {} — unavailable: {}",
+                        stack.label,
+                        stack.reasons.join("; ")
+                    )
+                } else {
+                    stack.label.clone()
+                },
+                enabled: stack.selectable,
+                selected,
+            });
+        }
+        rows
+    }
 }
 
 /// The complete, checked configuration for a new VM session dedicated to one
@@ -142,11 +199,18 @@ impl LibraryModel {
         };
         let app = self.store.load_app()?;
         // A title override must not hide an invalid global configuration.
-        resolve_graphics_preferences(&self.catalogue, &app, None)?;
+        let global = resolve_graphics_preferences(&self.catalogue, &app, None)?;
+        let stack = self
+            .catalogue
+            .stacks
+            .iter()
+            .find(|stack| stack.id == global.stack)
+            .context("unknown global graphics stack")?;
+        let lane = resolve_session_host_vulkan_lane(&self.catalogue, &app, stack)?;
         let titles = guest
             .titles
             .iter()
-            .map(|title| self.resolve_title(&app, &title.title_id, title))
+            .map(|title| self.resolve_title(&app, &title.title_id, title, &lane))
             .collect();
         Ok(LibrarySnapshot::Reported(LibraryReport {
             client: guest.client.clone(),
@@ -438,6 +502,7 @@ impl LibraryModel {
         app: &AppPreferences,
         title_id: &str,
         title: &limen_core::SteamInstalledTitle,
+        lane: &str,
     ) -> LibraryTitle {
         let resolved = (|| -> Result<_> {
             let preferences = self.store.load_title(title_id)?;
@@ -448,11 +513,41 @@ impl LibraryModel {
             }
             let graphics =
                 resolve_graphics_preferences(&self.catalogue, app, preferences.as_ref())?;
-            Ok((graphics, preferences.is_some()))
+            let requested_stack = preferences
+                .as_ref()
+                .and_then(|preferences| preferences.graphics.stack.clone());
+            let mut effective = app.clone();
+            if requested_stack.is_some() {
+                effective
+                    .graphics
+                    .launch_override
+                    .clone_from(&requested_stack);
+            }
+            let api_routes = crate::vm_service::api_profiles(&self.catalogue, &effective, lane)
+                .into_iter()
+                .map(|(api, stack)| LibraryApiRoute {
+                    api: if api == "opengl" {
+                        "OpenGL".into()
+                    } else if api == "vulkan" {
+                        "Vulkan".into()
+                    } else {
+                        api.to_ascii_uppercase()
+                    },
+                    title_override: stack
+                        .is_some_and(|stack| requested_stack.as_deref() == Some(stack.id.as_str())),
+                    stack: stack.map(|stack| stack.id.clone()),
+                })
+                .collect();
+            Ok((graphics, preferences.is_some(), requested_stack, api_routes))
         })();
-        let (graphics, uses_title_override) = match resolved {
-            Ok((graphics, uses_title_override)) => (Ok(graphics), uses_title_override),
-            Err(error) => (Err(format!("{error:#}")), true),
+        let (graphics, uses_title_override, requested_stack, api_routes) = match resolved {
+            Ok((graphics, uses_title_override, requested_stack, api_routes)) => (
+                Ok(graphics),
+                uses_title_override,
+                requested_stack,
+                api_routes,
+            ),
+            Err(error) => (Err(format!("{error:#}")), true, None, Vec::new()),
         };
         LibraryTitle {
             title_id: title.title_id.clone(),
@@ -460,6 +555,8 @@ impl LibraryModel {
             installed_bytes: title.installed_bytes,
             graphics,
             uses_title_override,
+            requested_stack,
+            api_routes,
         }
     }
 }
@@ -511,6 +608,129 @@ mod tests {
             .features
             .push("arm64ec".to_owned());
         capabilities
+    }
+
+    #[test]
+    fn per_api_saved_routes_do_not_infer_the_game_api_from_d3d11() {
+        let temporary = tempdir().unwrap();
+        let root = temporary.path().to_path_buf();
+        let store = PreferencesStore::new(root.clone()).unwrap();
+        let mut app = AppPreferences::default();
+        app.graphics.api_stacks.insert(
+            limen_core::GraphicsApiFamily::D3d11,
+            "dxvk-kosmickrisp".into(),
+        );
+        app.graphics.api_stacks.insert(
+            limen_core::GraphicsApiFamily::Vulkan,
+            "venus-moltenvk".into(),
+        );
+        store.save_app(&app).unwrap();
+        let model = model(root);
+        let LibrarySnapshot::Reported(inherited) = model.snapshot(Some(&report())).unwrap() else {
+            panic!("expected report");
+        };
+        let title = &inherited.titles[0];
+        assert!(title.requested_stack.is_none());
+        let rows = inherited.stack_choices(title);
+        assert!(rows[0].selected && !rows[0].enabled && rows[0].id.is_none());
+        let details = crate::library_presentation::title_route_details(title);
+        assert!(details.contains("D3D11: dxvk-kosmickrisp (app settings)"));
+        assert!(details.contains("Vulkan: venus-moltenvk (app settings)"));
+        assert!(details.contains("process route has not been observed"));
+        let presentation = crate::library_presentation::LibraryPresentation::from_snapshot(
+            &LibrarySnapshot::Reported(inherited),
+        );
+        assert!(presentation.titles[0].contains("per-API app settings"));
+        assert!(!presentation.titles[0].contains("dxvk-kosmickrisp"));
+
+        store
+            .save_title(&TitlePreferences {
+                schema_version: 1,
+                title_id: "steam-480".into(),
+                graphics: TitleGraphicsOverrides {
+                    stack: Some("dxmt".into()),
+                    ..TitleGraphicsOverrides::default()
+                },
+            })
+            .unwrap();
+        let LibrarySnapshot::Reported(explicit) = model
+            .snapshot_with_capabilities(Some(&report()), Some(&capabilities_with_dxmt_abi()))
+            .unwrap()
+        else {
+            panic!("expected report");
+        };
+        let title = &explicit.titles[0];
+        let details = crate::library_presentation::title_route_details(title);
+        assert!(details.contains("D3D11: dxmt (title choice)"));
+        assert!(details.contains("Vulkan: venus-moltenvk (app settings)"));
+        let rows = explicit.stack_choices(title);
+        assert!(
+            rows.iter()
+                .any(|row| row.id.as_deref() == Some("dxmt") && row.selected && row.enabled)
+        );
+        let presentation = crate::library_presentation::LibraryPresentation::from_snapshot(
+            &LibrarySnapshot::Reported(explicit),
+        );
+        assert!(
+            presentation
+                .graphics_stacks
+                .iter()
+                .any(|line| line.contains("gameplay not verified"))
+        );
+        assert!(
+            presentation
+                .graphics_stacks
+                .iter()
+                .all(|line| !line.starts_with("Ready"))
+        );
+    }
+
+    #[test]
+    fn unavailable_saved_stack_stays_selected_and_disabled() {
+        let temporary = tempdir().unwrap();
+        let root = temporary.path().to_path_buf();
+        PreferencesStore::new(root.clone())
+            .unwrap()
+            .save_title(&TitlePreferences {
+                schema_version: 1,
+                title_id: "steam-480".into(),
+                graphics: TitleGraphicsOverrides {
+                    stack: Some("dxmt".into()),
+                    ..TitleGraphicsOverrides::default()
+                },
+            })
+            .unwrap();
+        let LibrarySnapshot::Reported(report) = model(root).snapshot(Some(&report())).unwrap()
+        else {
+            panic!("expected report");
+        };
+        let rows = report.stack_choices(&report.titles[0]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id.as_deref(), Some("dxmt"));
+        assert!(rows[0].selected && !rows[0].enabled);
+        assert!(rows[0].label.starts_with("Saved:"));
+        assert!(rows[0].label.contains("unavailable"));
+        assert!(rows[0].label.contains("has not reported capabilities"));
+    }
+
+    #[test]
+    fn option_only_title_record_displays_inherited_api_routes() {
+        let temporary = tempdir().unwrap();
+        let root = temporary.path().to_path_buf();
+        let model = model(root.clone());
+        let LibrarySnapshot::Reported(before) = model.snapshot(Some(&report())).unwrap() else {
+            panic!("expected report");
+        };
+        model
+            .set_title_compatibility_option("steam-480", "reported-gpu", 1)
+            .unwrap();
+        let LibrarySnapshot::Reported(after) = model.snapshot(Some(&report())).unwrap() else {
+            panic!("expected report");
+        };
+        assert!(after.titles[0].uses_title_override);
+        assert!(after.titles[0].requested_stack.is_none());
+        assert_eq!(before.titles[0].api_routes, after.titles[0].api_routes);
+        assert!(after.stack_choices(&after.titles[0])[0].selected);
     }
 
     #[test]

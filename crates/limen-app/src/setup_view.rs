@@ -163,18 +163,15 @@ impl SetupView {
             "Setup could not finish"
         }));
         self.detail.setStringValue(&NSString::from_str(if cancelled {
-            "Your downloaded data is kept so setup can resume. Your existing games and files have not been changed."
+            "Some preparation may already be saved. Resume checks interrupted work before starting your environment."
         } else {
-            "Your existing environment has not been replaced. Check the connection and available storage, then try again."
+            "Some preparation may already be saved. Read Details for the last phase and error, then retry or use disk recovery if requested."
         }));
         message.clone_into(&mut self.report.borrow_mut());
-        self.details.setHidden(cancelled);
-        self.status
-            .setStringValue(&NSString::from_str(if cancelled {
-                message
-            } else {
-                "The update failed. Choose Details to read and copy the error."
-            }));
+        self.details.setHidden(false);
+        self.status.setStringValue(&NSString::from_str(
+            "Choose Details to read and copy the last phase and error.",
+        ));
         // SAFETY: main-thread animation stop with no sender.
         unsafe {
             self.progress.stopAnimation(None);
@@ -186,6 +183,25 @@ impl SetupView {
         } else {
             "Try Again"
         }));
+    }
+
+    pub fn show_complete(&self) {
+        self.started.set(None);
+        self.view.setHidden(false);
+        self.title
+            .setStringValue(&NSString::from_str("Setup complete"));
+        self.detail.setStringValue(&NSString::from_str(
+            "Your environment is ready. Choose Start to open the desktop.",
+        ));
+        self.status.setStringValue(&NSString::from_str(""));
+        self.details.setHidden(true);
+        // SAFETY: main-thread animation stop with no sender.
+        unsafe {
+            self.progress.stopAnimation(None);
+        }
+        self.progress.setHidden(true);
+        self.action.setEnabled(true);
+        self.action.setTitle(&NSString::from_str("Start"));
     }
 
     pub fn hide(&self) {

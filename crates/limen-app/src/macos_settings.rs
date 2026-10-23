@@ -8,7 +8,7 @@ use crate::settings_form::{ChoiceRow, SettingsForm};
 use crate::setup_view::SetupView;
 use anyhow::{Context, Result};
 use limen_app::settings_model::{SettingsModel, default_application_support};
-use limen_app::setup_control::{SetupAction, SetupControl, SetupProgress};
+use limen_app::setup_control::{SetupAction, SetupControl, SetupFailure, SetupProgress};
 use limen_app::single_instance::{InstanceLaunch, SingleInstance};
 use limen_app::{
     bundle_resources::BundleResources,
@@ -127,7 +127,7 @@ struct RecoveryViews {
 }
 
 /// Native Home/Library controls. The title picker only contains guest-observed
-/// titles, and its stack picker only contains guest-qualified stacks.
+/// titles; its stack picker distinguishes saved choices from guest eligibility.
 struct LibraryViews {
     window: Retained<NSWindow>,
     summary: Retained<NSTextField>,
@@ -184,7 +184,7 @@ struct GraphicsOptionPicker {
 }
 
 struct BootPreparation {
-    receiver: Receiver<std::result::Result<(PreparedDisk, StorageMaintenance), String>>,
+    receiver: Receiver<std::result::Result<(PreparedDisk, StorageMaintenance), SetupFailure>>,
     control: SetupControl,
     last_progress: Option<SetupProgress>,
 }
@@ -1156,11 +1156,11 @@ define_class!(
 
         #[unsafe(method(pollRecoveryTimer:))]
         fn poll_recovery_timer(&self, _sender: &AnyObject) {
-            let storage_result = self.ivars().storage_worker.borrow().as_ref()
-                .and_then(|receiver| receiver.try_recv().ok());
+            let storage_result = poll_storage_result(&mut self.ivars().storage_worker.borrow_mut());
             if let Some(result) = storage_result {
-                self.ivars().storage_worker.borrow_mut().take();
-                self.refresh(&result.unwrap_or_else(|error| format!("Storage cleanup failed: {error}")));
+                let message = result.unwrap_or_else(|error| format!("Storage cleanup failed: {error}"));
+                let message = with_session_failure(self.ivars().controller.borrow().lifecycle(), &message);
+                self.refresh(&message);
             }
             if let Some(instance) = self.ivars().instance.get() {
                 match instance.take_activation() {
@@ -1324,19 +1324,21 @@ define_class!(
                 let title_id = self.selected_library_title_id(report)?;
                 let index = usize::try_from(views.stack_picker.indexOfSelectedItem())
                     .context("no graphics stack was selected")?;
-                let stack = report
-                    .graphics_stacks
-                    .iter()
-                    .filter(|stack| stack.selectable)
-                    .nth(index)
-                    .context("selected graphics stack disappeared from the guest report")?;
+                let title = report.titles.iter().find(|title| title.title_id == title_id)
+                    .context("selected title disappeared from the guest report")?;
+                let choices = report.stack_choices(title);
+                let choice = choices.get(index)
+                    .filter(|choice| choice.enabled)
+                    .context("the saved graphics choice is unavailable; select an enabled route")?;
+                let id = choice.id.as_deref().context("no explicit graphics route was selected")?;
                 self.library_model()?.set_title_graphics_stack(
                     &title_id,
-                    &stack.id,
+                    id,
                     self.ivars().controller.borrow().capabilities(),
                 )?;
-                let delivery = limen_app::title_routes::publish_selected(&self.ivars().application_support, &self.ivars().disks.default_disk_path(), &title_id)?;
-                Ok(format!("Saved {} for {title_id}. {}", stack.label, if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this choice." } else { "Later launches through Limen Proton use this choice; open games keep their route." }))
+                let delivery = limen_app::title_routes::publish_selected(&self.ivars().application_support, &self.ivars().disks.default_disk_path(), &title_id)
+                    .context("The choice was saved, but delivery failed")?;
+                Ok(format!("Saved {} for {title_id}'s supported APIs; other APIs inherit app settings. {}", choice.label, if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this choice." } else { "Later launches through Limen Proton use this policy; open games keep their route." }))
             })();
             match result {
                 Ok(message) => {
@@ -1346,6 +1348,29 @@ define_class!(
                 Err(error) => self.set_library_message(&format!(
                     "Could not save title graphics choice: {error:#}"
                 )),
+            }
+        }
+
+        #[unsafe(method(showLibraryRoutes:))]
+        fn show_library_routes(&self, _sender: &AnyObject) {
+            let result = (|| -> Result<String> {
+                let LibrarySnapshot::Reported(report) = self.library_snapshot()? else {
+                    anyhow::bail!("the guest has not reported a Steam library yet");
+                };
+                let id = self.selected_library_title_id(&report)?;
+                let title = report.titles.iter().find(|title| title.title_id == id)
+                    .context("selected title disappeared from the guest report")?;
+                Ok(limen_app::library_presentation::title_route_details(title))
+            })();
+            match result {
+                Ok(message) => {
+                    let alert = objc2_app_kit::NSAlert::new(self.mtm());
+                    alert.setMessageText(&NSString::from_str("Saved title routes"));
+                    alert.setInformativeText(&NSString::from_str(&message));
+                    alert.addButtonWithTitle(&NSString::from_str("OK"));
+                    alert.runModal();
+                }
+                Err(error) => self.set_library_message(&format!("Could not read saved routes: {error:#}")),
             }
         }
 
@@ -1750,14 +1775,7 @@ impl AppDelegate {
                     }
                     Ok((prepared, maintenance))
                 })()
-                .map_err(|error: anyhow::Error| {
-                    let message = format!("{}\n{error:#}", worker_control.progress().message());
-                    worker_control.log(&format!("Preparation failed: {message}"));
-                    worker_control.log_path().map_or_else(
-                        || message.clone(),
-                        |path| format!("{message}\nSetup log: {}", path.display()),
-                    )
-                });
+                .map_err(|error: anyhow::Error| worker_control.failure(&error));
                 let _ = sender.send(result);
             });
             *self.ivars().boot_preparation.borrow_mut() = Some(BootPreparation {
@@ -1803,10 +1821,11 @@ impl AppDelegate {
                 }
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => {
+                    let failure = preparation.control.failure(&anyhow::anyhow!(
+                        "guest environment preparation stopped unexpectedly"
+                    ));
                     worker.take();
-                    Some(Err(
-                        "guest environment preparation stopped unexpectedly".to_owned()
-                    ))
+                    Some(Err(failure))
                 }
             };
             (completed, progress, cancelled)
@@ -1845,26 +1864,20 @@ impl AppDelegate {
                 ));
                 if let Some(home) = self.ivars().home_views.get() {
                     if cancelled {
-                        home.setup
-                            .show_problem("Setup is complete. Choose Resume to start.", true);
+                        home.setup.show_complete();
                     } else {
                         home.setup.hide();
                     }
                 }
             }
-            Err(error) => {
-                let message = if cancelled {
-                    "Setup cancelled. Resume when you are ready.".to_owned()
-                } else {
-                    format!("Could not prepare Limen: {error}")
-                };
-                self.refresh(if cancelled {
+            Err(failure) => {
+                self.refresh(if failure.cancelled {
                     "Setup paused."
                 } else {
                     "Setup could not finish."
                 });
                 if let Some(home) = self.ivars().home_views.get() {
-                    home.setup.show_problem(&message, cancelled);
+                    home.setup.show_problem(&failure.message, failure.cancelled);
                 }
             }
         }
@@ -2125,21 +2138,30 @@ impl AppDelegate {
                 }
                 .to_owned())
             }
-            VmProcessObservation::Exited(status) if status.success() => {
-                if self.ivars().update_boot_seen.replace(false) {
-                    limen_app::machine_storage::after_clean_shutdown(&self.ivars().disks)?;
-                }
-                self.start_automatic_storage_cleanup();
-                Ok("Limen shut down cleanly.".to_owned())
-            }
             VmProcessObservation::Exited(status) => {
-                let controller = self.ivars().controller.borrow();
-                if let limen_core::VmLifecycleState::Failed { message, .. } = controller.lifecycle()
-                {
-                    Ok(format!("Limen stopped unexpectedly: {message}"))
+                let lifecycle = self.ivars().controller.borrow().lifecycle().clone();
+                let boot_seen = self.ivars().update_boot_seen.replace(false);
+                let warning = if status.success() && boot_seen {
+                    limen_app::machine_storage::after_clean_shutdown(&self.ivars().disks)
+                        .err()
+                        .map(|error| format!("{error:#}"))
                 } else {
-                    Ok(format!("Limen stopped unexpectedly: {status}"))
+                    None
+                };
+                if let Some(warning) = &warning {
+                    self.ivars()
+                        .controller
+                        .borrow()
+                        .record_session_diagnostic(warning);
                 }
+                if status.success() {
+                    self.start_automatic_storage_cleanup();
+                }
+                Ok(stopped_session_message(
+                    &lifecycle,
+                    status,
+                    warning.as_deref(),
+                ))
             }
         }
     }
@@ -3594,7 +3616,7 @@ impl AppDelegate {
             Self::add_label(
                 &content,
                 mtm,
-                "Installed titles and their next-launch stack",
+                "Installed titles and saved graphics choices",
                 430.0,
             );
             let titles = Self::add_multiline_label(&content, mtm, "", 368.0, 54.0);
@@ -3664,6 +3686,10 @@ impl AppDelegate {
                 76.0,
                 sel!(revertLibraryGraphicsStack:),
             );
+            let routes = Self::make_button_at(
+                self, &content, mtm, "Saved Routes…", 540.0, 76.0, sel!(showLibraryRoutes:),
+            );
+            routes.setFrameSize(NSSize::new(148.0, 28.0));
             let selection_message = Self::add_multiline_label(&content, mtm, "", 4.0, 32.0);
             LibraryViews {
                 window,
@@ -4576,26 +4602,25 @@ impl AppDelegate {
                 .setToolTip(Some(&NSString::from_str(error)));
             return;
         }
-        let selectable_stacks = report
-            .graphics_stacks
-            .iter()
-            .filter(|stack| stack.selectable)
-            .collect::<Vec<_>>();
-        for stack in &selectable_stacks {
+        let choices = selected_title.map_or_else(Vec::new, |title| report.stack_choices(title));
+        views.stack_picker.setAutoenablesItems(false);
+        for (index, choice) in choices.iter().enumerate() {
             views
                 .stack_picker
-                .addItemWithTitle(&NSString::from_str(&stack.label));
-        }
-        if let Some(Ok(graphics)) = selected_title.map(|title| &title.graphics)
-            && let Some(index) = selectable_stacks
-                .iter()
-                .position(|stack| stack.id == graphics.stack)
-        {
-            Self::select_picker(&views.stack_picker, index);
+                .addItemWithTitle(&NSString::from_str(&choice.label));
+            if let Some(item) = views
+                .stack_picker
+                .itemAtIndex(isize::try_from(index).expect("catalogue-sized picker index fits"))
+            {
+                item.setEnabled(choice.enabled);
+            }
+            if choice.selected {
+                Self::select_picker(&views.stack_picker, index);
+            }
         }
         views
             .stack_picker
-            .setEnabled(!report.titles.is_empty() && !selectable_stacks.is_empty());
+            .setEnabled(choices.iter().any(|choice| choice.enabled));
         match self
             .library_model()
             .and_then(|model| model.title_compatibility_settings(selected_title_id.as_deref()))
@@ -4630,6 +4655,50 @@ impl AppDelegate {
                 .setStringValue(&NSString::from_str(message));
         }
     }
+}
+
+fn poll_storage_result(
+    worker: &mut Option<Receiver<std::result::Result<String, String>>>,
+) -> Option<std::result::Result<String, String>> {
+    let result = match worker.as_ref()?.try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => {
+            Err("The storage worker stopped unexpectedly. Retry Cleanup in Settings.".into())
+        }
+    };
+    worker.take();
+    Some(result)
+}
+
+fn with_session_failure(lifecycle: &limen_core::VmLifecycleState, message: &str) -> String {
+    if let limen_core::VmLifecycleState::Failed {
+        message: failure, ..
+    } = lifecycle
+    {
+        format!("Limen stopped after an error: {failure}\n{message}")
+    } else {
+        message.to_owned()
+    }
+}
+
+fn stopped_session_message(
+    lifecycle: &limen_core::VmLifecycleState,
+    status: std::process::ExitStatus,
+    cleanup_warning: Option<&str>,
+) -> String {
+    let mut message = if let limen_core::VmLifecycleState::Failed { message, .. } = lifecycle {
+        format!("Limen stopped after an error: {message}")
+    } else if status.success() {
+        "Limen shut down cleanly.".to_owned()
+    } else {
+        format!("Limen stopped unexpectedly: {status}")
+    };
+    if let Some(warning) = cleanup_warning {
+        use std::fmt::Write;
+        let _ = write!(message, "\nStorage cleanup needs attention: {warning}");
+    }
+    message
 }
 
 fn display_lines(lines: &[String], empty: &str) -> String {
@@ -5104,7 +5173,10 @@ fn validated_application_support_root(root: PathBuf, source: &str) -> Result<Pat
 
 #[cfg(test)]
 mod application_support_root_tests {
-    use super::{application_support_root_argument, recovery_ui_state};
+    use super::{
+        application_support_root_argument, poll_storage_result, recovery_ui_state,
+        stopped_session_message, with_session_failure,
+    };
     use limen_app::{
         disk_recovery::VmDiskState,
         disk_recovery_service::{
@@ -5112,6 +5184,68 @@ mod application_support_root_tests {
         },
     };
     use std::{ffi::OsString, path::PathBuf};
+
+    #[test]
+    fn visible_state_storage_worker_disconnect_and_completion_are_terminal() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let mut worker = Some(receiver);
+        assert!(poll_storage_result(&mut worker).is_none());
+        assert!(worker.is_some());
+        drop(sender);
+        assert!(
+            poll_storage_result(&mut worker)
+                .unwrap()
+                .unwrap_err()
+                .contains("stopped unexpectedly")
+        );
+        assert!(worker.is_none());
+
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        sender.send(Ok("cleanup complete".into())).unwrap();
+        drop(sender);
+        let mut worker = Some(receiver);
+        assert_eq!(
+            poll_storage_result(&mut worker),
+            Some(Ok("cleanup complete".into()))
+        );
+        assert!(worker.is_none());
+    }
+
+    #[test]
+    fn visible_state_recorded_failure_beats_zero_exit_and_cleanup_warning() {
+        use std::os::unix::process::ExitStatusExt;
+        let lifecycle = limen_core::VmLifecycleState::Failed {
+            stage: limen_core::FailureStage::Renderer,
+            message: "game renderer stopped".into(),
+        };
+        let message = stopped_session_message(
+            &lifecycle,
+            std::process::ExitStatus::from_raw(0),
+            Some("backup retained"),
+        );
+        assert!(message.starts_with("Limen stopped after an error: game renderer stopped"));
+        assert!(message.contains("backup retained"));
+        assert!(!message.contains("shut down cleanly"));
+        assert!(
+            with_session_failure(&lifecycle, "Cleanup completed").contains("game renderer stopped")
+        );
+        assert_eq!(
+            stopped_session_message(
+                &limen_core::VmLifecycleState::Stopped,
+                std::process::ExitStatus::from_raw(0),
+                None
+            ),
+            "Limen shut down cleanly.",
+        );
+        assert!(
+            stopped_session_message(
+                &limen_core::VmLifecycleState::Stopped,
+                std::process::ExitStatus::from_raw(1 << 8),
+                None
+            )
+            .contains("unexpectedly")
+        );
+    }
 
     #[test]
     fn accepts_one_absolute_automation_root() {

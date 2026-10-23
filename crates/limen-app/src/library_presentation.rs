@@ -67,7 +67,7 @@ fn library_summary(
 
 fn graphics_stack_line(stack: &LibraryGraphicsStack) -> String {
     let state = if stack.selectable {
-        "Ready"
+        "Selectable (capabilities only; gameplay not verified)"
     } else {
         "Unavailable"
     };
@@ -80,32 +80,53 @@ fn graphics_stack_line(stack: &LibraryGraphicsStack) -> String {
 }
 
 fn title_line(title: &LibraryTitle) -> String {
-    let graphics = match &title.graphics {
-        Ok(graphics) => graphics,
-        Err(error) => {
-            return format!(
-                "{} · {} · {}. Choose Use App Default to reset this title.",
-                title.display_name,
-                byte_count_label(title.installed_bytes),
-                error
-                    .lines()
-                    .next()
-                    .unwrap_or("Invalid title graphics settings"),
-            );
-        }
-    };
-    let source = if title.uses_title_override {
-        "title choice"
-    } else {
-        "app default"
-    };
+    if let Err(error) = &title.graphics {
+        return format!(
+            "{} · {} · {}. Choose Use App Default to reset this title.",
+            title.display_name,
+            byte_count_label(title.installed_bytes),
+            error
+                .lines()
+                .next()
+                .unwrap_or("Invalid title graphics settings"),
+        );
+    }
+    let policy = title.requested_stack.as_ref().map_or_else(
+        || "Uses per-API app settings".to_owned(),
+        |stack| format!("Saved title choice: {stack}; applies only to supported APIs"),
+    );
     format!(
-        "{} · {} · {} · {}",
+        "{} · {} · {policy}",
         title.display_name,
-        byte_count_label(title.installed_bytes),
-        graphics.stack,
-        source,
+        byte_count_label(title.installed_bytes)
     )
+}
+
+/// Complete saved policy for the Library's selected-title details dialog.
+#[must_use]
+pub fn title_route_details(title: &LibraryTitle) -> String {
+    if let Err(error) = &title.graphics {
+        return format!("{error}\nUse App Default to reset only this title.");
+    }
+    let mut lines = vec![
+        title_line(title),
+        String::new(),
+        "Saved routes for later launches:".into(),
+    ];
+    lines.extend(title.api_routes.iter().map(|route| {
+        format!(
+            "{}: {} ({})",
+            route.api,
+            route.stack.as_deref().unwrap_or("unavailable"),
+            if route.title_override {
+                "title choice"
+            } else {
+                "app settings"
+            },
+        )
+    }));
+    lines.push("\nThe running process route has not been observed here. Open games keep their route; selectable does not mean gameplay tested.".into());
+    lines.join("\n")
 }
 
 fn byte_count_label(bytes: u64) -> String {
@@ -167,6 +188,8 @@ mod tests {
                     option_values: BTreeMap::default(),
                 }),
                 uses_title_override: true,
+                requested_stack: Some("neptune-dxmt".into()),
+                api_routes: vec![],
             }],
         });
 

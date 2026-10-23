@@ -17,7 +17,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver},
+        mpsc::{self, Receiver, TryRecvError},
     },
     thread,
     time::{SystemTime, UNIX_EPOCH},
@@ -176,6 +176,10 @@ pub enum AsyncDiskRecoveryState {
         stage: DiskRecoveryStage,
     },
     Succeeded(DiskRecoveryResult),
+    Interrupted {
+        operation: DiskRecoveryOperation,
+        stage: DiskRecoveryStage,
+    },
     Failed {
         operation: DiskRecoveryOperation,
         message: String,
@@ -222,6 +226,11 @@ impl AsyncDiskRecoveryState {
                     if result.repair_ran { "yes" } else { "no" }
                 ),
             },
+            Self::Interrupted { operation, stage } => format!(
+                "{} stopped unexpectedly while {}. Check Disk again to establish its recovery status.",
+                operation_label(*operation),
+                stage_label(*stage)
+            ),
             Self::Failed {
                 operation,
                 message,
@@ -879,17 +888,16 @@ impl AsyncDiskRecovery {
         let Some(receiver) = &self.receiver else {
             return;
         };
-        let mut finished = false;
-        while let Ok(event) = receiver.try_recv() {
-            match event {
-                WorkerEvent::Progress { operation, stage } => {
+        loop {
+            match receiver.try_recv() {
+                Ok(WorkerEvent::Progress { operation, stage }) => {
                     self.state = AsyncDiskRecoveryState::Running { operation, stage };
                 }
-                WorkerEvent::Finished(Ok(result)) => {
+                Ok(WorkerEvent::Finished(Ok(result))) => {
                     self.state = AsyncDiskRecoveryState::Succeeded(result);
-                    finished = true;
+                    break;
                 }
-                WorkerEvent::Finished(Err(failure)) => {
+                Ok(WorkerEvent::Finished(Err(failure))) => {
                     self.state = AsyncDiskRecoveryState::Failed {
                         operation: failure.operation,
                         remains_quarantined: matches!(
@@ -898,13 +906,18 @@ impl AsyncDiskRecovery {
                         ),
                         message: failure.message,
                     };
-                    finished = true;
+                    break;
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    if let AsyncDiskRecoveryState::Running { operation, stage } = self.state {
+                        self.state = AsyncDiskRecoveryState::Interrupted { operation, stage };
+                    }
+                    break;
                 }
             }
         }
-        if finished {
-            self.receiver = None;
-        }
+        self.receiver = None;
     }
 }
 
@@ -1095,6 +1108,75 @@ fn write_process_log(path: &Path, output: &Output) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_state_recovery_disconnect_completes_without_claiming_disk_health() {
+        let (sender, receiver) = mpsc::channel();
+        let operation = DiskRecoveryOperation::Recover;
+        let mut recovery = AsyncDiskRecovery {
+            state: AsyncDiskRecoveryState::Running {
+                operation,
+                stage: DiskRecoveryStage::AcquiringLease,
+            },
+            receiver: Some(receiver),
+        };
+        recovery.poll();
+        assert!(
+            recovery.is_active(),
+            "an empty live channel is still running"
+        );
+        sender
+            .send(WorkerEvent::Progress {
+                operation,
+                stage: DiskRecoveryStage::RepairingFilesystem,
+            })
+            .unwrap();
+        drop(sender);
+        recovery.poll();
+        assert!(!recovery.is_active());
+        assert!(recovery.receiver.is_none());
+        assert_eq!(
+            recovery.state(),
+            &AsyncDiskRecoveryState::Interrupted {
+                operation,
+                stage: DiskRecoveryStage::RepairingFilesystem,
+            }
+        );
+        assert!(recovery.state().summary().contains("Check Disk again"));
+    }
+
+    #[test]
+    fn visible_state_completed_recovery_survives_sender_disconnection() {
+        let (sender, receiver) = mpsc::channel();
+        let result = DiskRecoveryResult {
+            operation: DiskRecoveryOperation::Inspect,
+            source_disk: PathBuf::from("/synthetic/not-opened.ext4"),
+            recovery_copy: None,
+            metadata_backup: None,
+            record_path: None,
+            pre_check_status: Some(0),
+            repair_required: Some(false),
+            repair_ran: false,
+            repair_status: None,
+            post_check_status: None,
+            quarantine_cleared: false,
+            remains_quarantined: true,
+        };
+        sender
+            .send(WorkerEvent::Finished(Ok(result.clone())))
+            .unwrap();
+        drop(sender);
+        let mut recovery = AsyncDiskRecovery {
+            state: AsyncDiskRecoveryState::Running {
+                operation: DiskRecoveryOperation::Inspect,
+                stage: DiskRecoveryStage::InspectingFilesystem,
+            },
+            receiver: Some(receiver),
+        };
+        recovery.poll();
+        assert_eq!(recovery.state(), &AsyncDiskRecoveryState::Succeeded(result));
+        assert!(recovery.receiver.is_none());
+    }
     use crate::disk_recovery::VmDiskRecoveryTarget;
     use limen_disk_lease::{DiskAccess, DiskSession};
     use std::os::unix::fs::PermissionsExt;

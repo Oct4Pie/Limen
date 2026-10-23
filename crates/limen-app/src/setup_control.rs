@@ -118,10 +118,30 @@ impl SetupProgress {
     }
 }
 
+/// An acknowledged worker cancellation, distinct from a late Cancel request.
+#[derive(Debug)]
+pub struct SetupCancelled;
+
+impl std::fmt::Display for SetupCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Limen setup was cancelled")
+    }
+}
+
+impl std::error::Error for SetupCancelled {}
+
+/// Preserve the worker's actual cause and last phase across the UI channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupFailure {
+    pub message: String,
+    pub cancelled: bool,
+}
+
 #[derive(Debug, Default)]
 struct SetupState {
     cancelled: AtomicBool,
     progress: Mutex<SetupProgress>,
+    work_progress: Mutex<SetupProgress>,
     log: Mutex<Option<crate::session_log::SessionLog>>,
     started: Option<std::time::Instant>,
     child_lease: Mutex<Option<limen_disk_lease::ChildLeaseInheritance>>,
@@ -295,6 +315,13 @@ impl SetupControl {
     }
 
     pub fn set_progress(&self, progress: SetupProgress) {
+        if !matches!(progress, SetupProgress::Cancelling) {
+            *self
+                .0
+                .work_progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = progress.clone();
+        }
         // Once cancelled, a late worker update must not replace the UI notice.
         let mut status = self
             .0
@@ -321,9 +348,29 @@ impl SetupControl {
 
     pub fn check_cancelled(&self) -> Result<()> {
         if self.is_cancelled() {
-            bail!("Limen setup was cancelled");
+            return Err(SetupCancelled.into());
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub fn failure(&self, error: &anyhow::Error) -> SetupFailure {
+        let phase = self
+            .0
+            .work_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .message();
+        let mut message = format!("{phase}\n{error:#}");
+        if let Some(path) = self.log_path() {
+            use std::fmt::Write;
+            let _ = write!(message, "\nSetup log: {}", path.display());
+        }
+        self.log(&format!("Preparation stopped: {message}"));
+        SetupFailure {
+            message,
+            cancelled: error.is::<SetupCancelled>(),
+        }
     }
 
     /// Execute a preparation utility, polling only on the worker thread.
@@ -657,6 +704,40 @@ mod tests {
         assert_eq!(
             SetupAction::resolve(false, false, true, false),
             SetupAction::Ignore
+        );
+    }
+
+    #[test]
+    fn visible_state_late_cancel_keeps_the_original_failure_and_phase() {
+        let control = SetupControl::default();
+        control.phase("Writing system blocks", 10, true);
+        let failure = anyhow::anyhow!("source read failed");
+        control.cancel();
+        let outcome = control.failure(&failure);
+        assert!(!outcome.cancelled);
+        assert!(outcome.message.contains("source read failed"));
+        assert!(outcome.message.contains("Writing system blocks"));
+        assert_eq!(control.progress(), SetupProgress::Cancelling);
+    }
+
+    #[test]
+    fn visible_state_acknowledged_cancellation_preserves_context_and_phase() {
+        let control = SetupControl::default();
+        control.set_progress(SetupProgress::Verifying);
+        control.cancel();
+        let error = control
+            .check_cancelled()
+            .context("checking the downloaded archive")
+            .unwrap_err();
+        let outcome = control.failure(&error);
+        assert!(outcome.cancelled);
+        assert!(outcome.message.contains("checking the downloaded archive"));
+        assert!(outcome.message.contains("Verifying Limen Runtime"));
+        assert!(outcome.message.contains("Limen setup was cancelled"));
+        let unrelated = control.failure(&anyhow::anyhow!("Limen setup was cancelled"));
+        assert!(
+            !unrelated.cancelled,
+            "display text alone is not a cancellation outcome"
         );
     }
 
