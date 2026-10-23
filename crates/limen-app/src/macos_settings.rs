@@ -1310,7 +1310,7 @@ define_class!(
                 Ok(())
             })();
             // Explicit Library actions never depend on Settings visibility.
-            self.refresh_library();
+            self.refresh_library_contents();
             if let Err(error) = result {
                 self.set_library_message(&format!("Could not refresh guest reports: {error:#}"));
             }
@@ -1318,11 +1318,8 @@ define_class!(
 
         #[unsafe(method(showLibrary:))]
         fn show_library(&self, _sender: &AnyObject) {
-            let views = self.create_library_window(self.mtm());
+            let views = self.prepare_library_window(self.mtm());
             views.window.makeKeyAndOrderFront(None);
-            // Refresh skips hidden windows; populate the selected title's
-            // controls on the first opening as well as subsequent changes.
-            self.refresh_library();
         }
 
         #[unsafe(method(showSettings:))]
@@ -3793,6 +3790,12 @@ impl AppDelegate {
         }
     }
 
+    fn prepare_library_window(&self, mtm: MainThreadMarker) -> &LibraryViews {
+        let views = self.create_library_window(mtm);
+        self.refresh_library_contents();
+        views
+    }
+
     #[allow(clippy::too_many_lines)] // One native factory owns the Library controls and their lifetimes.
     fn create_library_window(&self, mtm: MainThreadMarker) -> &LibraryViews {
         self.ivars().library_views.get_or_init(|| {
@@ -4697,6 +4700,13 @@ impl AppDelegate {
         if !views.window.isVisible() {
             return;
         }
+        self.refresh_library_contents();
+    }
+
+    fn refresh_library_contents(&self) {
+        let Some(views) = self.ivars().library_views.get() else {
+            return;
+        };
         views
             .last_guest_revision
             .set(self.ivars().controller.borrow().library_revision());
@@ -5128,8 +5138,15 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     let root = tempfile::tempdir()?;
     let resources = BundleResources::from_executable(bundle_executable)?;
+    anyhow::ensure!(
+        std::fs::read_to_string(resources.graphics_catalogue())?
+            == include_str!("../../../config/graphics-catalogue.toml"),
+        "bundled and compiled graphics catalogues differ"
+    );
     let requirement = RuntimeRequirement::load_bundle(&resources.runtime_requirement())?;
     let model = SettingsModel::open(root.path().to_owned(), &resources.graphics_catalogue())?;
+    let default_cpu = model.preferences().vm.cpus.to_string();
+    let default_memory = model.preferences().vm.memory_mib.to_string();
     let runtime = RuntimeStore::new(root.path(), &root.path().join("cache"), requirement)?;
     let disks = DiskStore::new(root.path().to_owned())?;
     let recovery = Arc::new(DiskRecoveryService::new(
@@ -5146,8 +5163,23 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         recovery,
     );
     let home = delegate.create_home_window(mtm);
+    let library = delegate.prepare_library_window(mtm);
+    let unreported = LibraryPresentation::from_snapshot(&LibrarySnapshot::NotReported).summary;
+    anyhow::ensure!(
+        delegate.ivars().settings_views.get().is_none()
+            && library.summary.stringValue().to_string() == unreported
+            && !library.title_picker.isEnabled()
+            && !library.play.isEnabled(),
+        "Library before Settings did not populate its unavailable state"
+    );
+    library.summary.setStringValue(&NSString::from_str("stale"));
+    delegate.refresh_library_action(sel!(refreshLibrary:), &library.window);
+    anyhow::ensure!(
+        delegate.ivars().settings_views.get().is_none()
+            && library.summary.stringValue().to_string() == unreported,
+        "explicit Library refresh depends on Settings or window visibility"
+    );
     let settings = delegate.create_settings_window(mtm);
-    let library = delegate.create_library_window(mtm);
     let components = delegate.create_dependency_window(mtm);
     anyhow::ensure!(
         std::ptr::eq(home, delegate.create_home_window(mtm)),
@@ -5222,11 +5254,11 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         pickers
             .cpu_cores
             .titleOfSelectedItem()
-            .is_some_and(|title| title.to_string() == "4")
+            .is_some_and(|title| title.to_string() == default_cpu)
             && pickers
                 .memory
                 .titleOfSelectedItem()
-                .is_some_and(|title| title.to_string() == "8192"),
+                .is_some_and(|title| title.to_string() == default_memory),
         "independent resource pickers lost their defaults"
     );
     anyhow::ensure!(
@@ -5257,10 +5289,13 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     );
     // Exercise warning rendering with production controls, using only the
     // isolated temp root. No action/event dispatch or visible window is needed.
-    let source = toml::to_string(&limen_core::AppPreferences::default())?
-        .replace("cpus = 4", "cpus = -1")
-        .replace("memory_mib = 8192", "memory_mib = 0");
-    std::fs::write(root.path().join("preferences.toml"), source)?;
+    let mut invalid_preferences = toml::Value::try_from(limen_core::AppPreferences::default())?;
+    invalid_preferences["vm"]["cpus"] = toml::Value::Integer(-1);
+    invalid_preferences["vm"]["memory_mib"] = toml::Value::Integer(0);
+    std::fs::write(
+        root.path().join("preferences.toml"),
+        toml::to_string(&invalid_preferences)?,
+    )?;
     let mut invalid = SettingsModel::open(
         root.path().to_owned(),
         &delegate.ivars().resources.graphics_catalogue(),
@@ -5282,15 +5317,29 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
                 .contains("not saved"),
         "invalid resource warnings are hidden"
     );
-    invalid.change_and_save(|model| model.select_cpu_cores(3))?;
-    invalid.change_and_save(|model| model.select_memory(7))?;
+    let cpu_index = invalid
+        .cpu_labels()
+        .iter()
+        .position(|label| label == &default_cpu)
+        .context("host CPU default is absent from the picker")?;
+    let memory_index = invalid
+        .memory_labels()
+        .iter()
+        .position(|label| label == &default_memory)
+        .context("host memory default is absent from the picker")?;
+    invalid.change_and_save(|model| model.select_cpu_cores(cpu_index))?;
+    invalid.change_and_save(|model| model.select_memory(memory_index))?;
     AppDelegate::refresh_resource_pickers(&invalid, pickers);
     anyhow::ensure!(
         pickers.cpu_cores.numberOfItems() == isize::try_from(invalid.cpu_labels().len())?
             && pickers
+                .cpu_cores
+                .titleOfSelectedItem()
+                .is_some_and(|title| title.to_string() == default_cpu)
+            && pickers
                 .memory
                 .titleOfSelectedItem()
-                .is_some_and(|title| title.to_string() == "8192")
+                .is_some_and(|title| title.to_string() == default_memory)
             && !pickers
                 .resource_notice
                 .stringValue()
@@ -5308,7 +5357,7 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         "Settings doesn't show Mac free space"
     );
     println!(
-        "Home embeds its presentation layer; Settings and Library reuse one window each; independent CPU/memory defaults, actions, layout, invalid warnings and correction pass; Library menu is reachable; no windows ordered and no VM/disk created"
+        "Home embeds its presentation layer; Library preparation and explicit refresh work before Settings; Settings and Library reuse one window each; host-derived CPU/memory defaults, actions, layout, invalid warnings and correction pass; compiled and bundled catalogues agree; no windows ordered and no VM/disk created"
     );
     Ok(())
 }

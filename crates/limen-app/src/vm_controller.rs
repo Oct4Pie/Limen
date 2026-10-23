@@ -204,7 +204,7 @@ impl VmController {
     /// Request Steam in the existing desktop without restarting presentation.
     ///
     /// # Errors
-    /// Requires fresh negotiated support, an installed AppID and a live pipe.
+    /// Requires fresh negotiated support, an installed `AppID` and a live pipe.
     pub fn request_steam_launch(&mut self, app_id: u32) -> Result<u64> {
         self.steam_launch_sequence = self.steam_launch_sequence.wrapping_add(1).max(1);
         let request_id = self.steam_launch_sequence;
@@ -1335,6 +1335,36 @@ impl VmController {
         false
     }
 
+    fn observe_window_report(&mut self, line: &VmLogLine) -> bool {
+        if line.stream != VmLogStream::StandardError {
+            return false;
+        }
+        let Some(report) = line
+            .line
+            .strip_prefix("LIMEN_WINDOW_REPORT:")
+            .and_then(|source| serde_json::from_str::<limen_protocol::WindowReport>(source).ok())
+        else {
+            return false;
+        };
+        if report.error {
+            self.window_notice = Some(report.message.clone());
+        }
+        if let Some(result) = &report.steam_launch_result
+            && result.error
+        {
+            self.window_notice = Some(result.message.clone());
+        }
+        if let Some(library) = &report.steam_library {
+            if self.steam_library.as_ref() != Some(library.as_ref()) {
+                self.library_revision = self.library_revision.wrapping_add(1);
+            }
+            self.steam_library = Some(library.as_ref().clone());
+        }
+        self.windows = Some(report);
+        self.window_report_at = Some(Instant::now());
+        true
+    }
+
     fn apply_log_lines(&mut self, lines: Vec<VmLogLine>) -> Result<()> {
         for line in lines {
             let mut visible_change = self.observe_host_context_event(&line);
@@ -1386,28 +1416,7 @@ impl VmController {
                 })?;
                 visible_change = true;
             }
-            if line.stream == VmLogStream::StandardError
-                && let Some(source) = line.line.strip_prefix("LIMEN_WINDOW_REPORT:")
-                && let Ok(report) = serde_json::from_str::<limen_protocol::WindowReport>(source)
-            {
-                if report.error {
-                    self.window_notice = Some(report.message.clone());
-                }
-                if let Some(result) = &report.steam_launch_result
-                    && result.error
-                {
-                    self.window_notice = Some(result.message.clone());
-                }
-                if let Some(library) = &report.steam_library {
-                    if self.steam_library.as_ref() != Some(library.as_ref()) {
-                        self.library_revision = self.library_revision.wrapping_add(1);
-                    }
-                    self.steam_library = Some(library.as_ref().clone());
-                }
-                self.windows = Some(report);
-                self.window_report_at = Some(Instant::now());
-                visible_change = true;
-            }
+            visible_change |= self.observe_window_report(&line);
             if let Some(source) = line.line.strip_prefix("LIMEN_DISPLAY_REPORT:")
                 && let Ok(report) =
                     serde_json::from_str::<Option<limen_core::GuestDisplayReport>>(source)

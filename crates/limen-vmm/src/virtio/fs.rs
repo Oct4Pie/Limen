@@ -1768,7 +1768,7 @@ fn fuse_timestamp(seconds: u64, nanos: u32, now: bool) -> std::result::Result<Sy
     time.ok_or(EOVERFLOW)
 }
 
-/// Darwin can report pre-epoch fractions with negative tv_nsec. Normalize to
+/// Darwin can report pre-epoch fractions with negative `tv_nsec`. Normalize to
 /// FUSE's floor seconds and positive nanoseconds without clamping negative dates.
 fn fuse_timestamp_fields(seconds: i64, nanos: i64) -> (u64, u32) {
     let seconds = i128::from(seconds) + i128::from(nanos.div_euclid(1_000_000_000));
@@ -2295,8 +2295,73 @@ mod tests {
         assert!(!root.join("regular").exists());
     }
 
-    #[test]
+    fn create_body_with_flags(flags: u32, filename: &str) -> Vec<u8> {
+        let mut body = Vec::new();
+        for value in [flags, 0o644, 0o022, 0] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        body.extend_from_slice(&name(filename));
+        body
+    }
+
     #[allow(unsafe_code)]
+    fn assert_regular_file_behavior(server: &mut FuseServer, share: u64, root: &Path) {
+        let (node, handle) = create(server, share, "ordinary");
+        // SAFETY: the server owns this live regular-file descriptor.
+        let flags = unsafe {
+            libc::fcntl(
+                server.file_handle(handle).unwrap().as_raw_fd(),
+                libc::F_GETFL,
+            )
+        };
+        assert!(flags >= 0);
+        assert_eq!(flags & libc::O_NONBLOCK, 0);
+        let mut write = io_body(handle, 0, 4);
+        write.extend_from_slice(b"data");
+        call(server, WRITE, node, &write).unwrap();
+        let opened = call(server, OPEN, node, &0_u32.to_le_bytes()).unwrap();
+        assert_eq!(
+            call(server, READ, node, &io_body(u64_at(&opened, 0), 0, 4)).unwrap(),
+            b"data",
+        );
+        std::os::unix::fs::symlink("ordinary", root.join("link")).unwrap();
+        let link = u64_at(&call(server, LOOKUP, share, &name("link")).unwrap(), 0);
+        assert_eq!(call(server, OPEN, link, &0_u32.to_le_bytes()), Err(40));
+        assert_eq!(
+            call(
+                server,
+                CREATE,
+                share,
+                &create_body_with_flags(LINUX_O_RDWR | LINUX_O_TRUNC, "link")
+            ),
+            Err(40)
+        );
+        assert_eq!(fs::read(root.join("ordinary")).unwrap(), b"data");
+
+        call(
+            server,
+            CREATE,
+            share,
+            &create_body_with_flags(LINUX_O_RDWR | LINUX_O_TRUNC, "ordinary"),
+        )
+        .unwrap();
+        assert_eq!(fs::metadata(root.join("ordinary")).unwrap().len(), 0);
+        fs::create_dir(root.join("directory")).unwrap();
+        let directory = u64_at(&call(server, LOOKUP, share, &name("directory")).unwrap(), 0);
+        assert_eq!(list(server, directory), [".", ".."]);
+        let mut body = vec![0; 88];
+        body[0..4].copy_from_slice(&FATTR_MTIME.to_le_bytes());
+        call(server, SETATTR, directory, &body).unwrap();
+        assert_eq!(
+            fs::metadata(root.join("directory"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            UNIX_EPOCH
+        );
+    }
+
+    #[test]
     fn special_file_opens_return_promptly_without_changing_regular_file_behavior() {
         let (_directory, mut server, share, root) = server(false);
         let fifo = root.join("pipe");
@@ -2310,14 +2375,6 @@ mod tests {
         let _socket = std::os::unix::net::UnixListener::bind(root.join("socket")).unwrap();
         let (completed, completion) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let create_body = |flags: u32, filename: &str| {
-                let mut body = Vec::new();
-                for value in [flags, 0o644, 0o022, 0] {
-                    body.extend_from_slice(&value.to_le_bytes());
-                }
-                body.extend_from_slice(&name(filename));
-                body
-            };
             for filename in ["pipe", "socket"] {
                 let node = u64_at(
                     &call(&mut server, LOOKUP, share, &name(filename)).unwrap(),
@@ -2335,7 +2392,12 @@ mod tests {
                         Err(ENXIO)
                     );
                     assert_eq!(
-                        call(&mut server, CREATE, share, &create_body(flags, filename)),
+                        call(
+                            &mut server,
+                            CREATE,
+                            share,
+                            &create_body_with_flags(flags, filename)
+                        ),
                         Err(ENXIO)
                     );
                 }
@@ -2347,62 +2409,7 @@ mod tests {
                 assert_eq!(server.handles.len(), handles);
             }
 
-            let (node, handle) = create(&mut server, share, "ordinary");
-            // SAFETY: the server owns this live regular-file descriptor.
-            let flags = unsafe {
-                libc::fcntl(
-                    server.file_handle(handle).unwrap().as_raw_fd(),
-                    libc::F_GETFL,
-                )
-            };
-            assert!(flags >= 0);
-            assert_eq!(flags & libc::O_NONBLOCK, 0);
-            let mut write = io_body(handle, 0, 4);
-            write.extend_from_slice(b"data");
-            call(&mut server, WRITE, node, &write).unwrap();
-            let opened = call(&mut server, OPEN, node, &0_u32.to_le_bytes()).unwrap();
-            assert_eq!(
-                call(&mut server, READ, node, &io_body(u64_at(&opened, 0), 0, 4)).unwrap(),
-                b"data",
-            );
-            std::os::unix::fs::symlink("ordinary", root.join("link")).unwrap();
-            let link = u64_at(&call(&mut server, LOOKUP, share, &name("link")).unwrap(), 0);
-            assert_eq!(call(&mut server, OPEN, link, &0_u32.to_le_bytes()), Err(40));
-            assert_eq!(
-                call(
-                    &mut server,
-                    CREATE,
-                    share,
-                    &create_body(LINUX_O_RDWR | LINUX_O_TRUNC, "link")
-                ),
-                Err(40)
-            );
-            assert_eq!(fs::read(root.join("ordinary")).unwrap(), b"data");
-
-            call(
-                &mut server,
-                CREATE,
-                share,
-                &create_body(LINUX_O_RDWR | LINUX_O_TRUNC, "ordinary"),
-            )
-            .unwrap();
-            assert_eq!(fs::metadata(root.join("ordinary")).unwrap().len(), 0);
-            fs::create_dir(root.join("directory")).unwrap();
-            let directory = u64_at(
-                &call(&mut server, LOOKUP, share, &name("directory")).unwrap(),
-                0,
-            );
-            assert_eq!(list(&mut server, directory), [".", ".."]);
-            let mut body = vec![0; 88];
-            body[0..4].copy_from_slice(&FATTR_MTIME.to_le_bytes());
-            call(&mut server, SETATTR, directory, &body).unwrap();
-            assert_eq!(
-                fs::metadata(root.join("directory"))
-                    .unwrap()
-                    .modified()
-                    .unwrap(),
-                UNIX_EPOCH
-            );
+            assert_regular_file_behavior(&mut server, share, &root);
             completed.send(()).unwrap();
         });
         let result = completion.recv_timeout(Duration::from_secs(2));
@@ -2427,106 +2434,50 @@ mod tests {
         );
     }
 
-    #[test]
-    fn setattr_timestamps_preserve_signed_values_flags_and_reject_invalid_fields() {
-        let (_directory, mut server, share, root) = server(false);
-        let (node, _) = create(&mut server, share, "timestamps");
-        let host = root.join("timestamps");
-        fs::write(&host, b"unchanged").unwrap();
-        let body = |valid: u32, seconds: i64, nanos: u32| {
-            let mut body = vec![0; 88];
-            body[0..4].copy_from_slice(&valid.to_le_bytes());
-            body[32..40].copy_from_slice(&seconds.to_le_bytes());
-            body[40..48].copy_from_slice(&seconds.to_le_bytes());
-            body[56..60].copy_from_slice(&nanos.to_le_bytes());
-            body[60..64].copy_from_slice(&nanos.to_le_bytes());
-            body[68..72].copy_from_slice(&0o777_u32.to_le_bytes());
-            body
-        };
-        for (seconds, nanos, expected) in [
-            (0, 0, UNIX_EPOCH),
-            (
-                1_000_000_000,
-                999_999_999,
-                UNIX_EPOCH + Duration::new(1_000_000_000, 999_999_999),
-            ),
-            (-1, 0, UNIX_EPOCH - Duration::from_secs(1)),
-            (-1, 250_000_000, UNIX_EPOCH - Duration::from_millis(750)),
-            (
-                -31_536_000,
-                125_000_000,
-                UNIX_EPOCH - Duration::new(31_535_999, 875_000_000),
-            ),
-        ] {
-            let out = call(
-                &mut server,
-                SETATTR,
-                node,
-                &body(FATTR_ATIME | FATTR_MTIME, seconds, nanos),
-            )
-            .unwrap();
-            let metadata = fs::metadata(&host).unwrap();
-            assert_eq!(metadata.accessed().unwrap(), expected);
-            assert_eq!(metadata.modified().unwrap(), expected);
-            for offset in [40, 48] {
-                assert_eq!(
-                    u64_at(&out, offset),
-                    u64::from_ne_bytes(seconds.to_ne_bytes())
-                );
-            }
-            for offset in [64, 68] {
-                assert_eq!(
-                    u32::from_le_bytes(out[offset..offset + 4].try_into().unwrap()),
-                    nanos
-                );
-            }
-        }
+    fn timestamp_setattr_body(valid: u32, seconds: i64, nanos: u32) -> Vec<u8> {
+        let mut body = vec![0; 88];
+        body[0..4].copy_from_slice(&valid.to_le_bytes());
+        body[32..40].copy_from_slice(&seconds.to_le_bytes());
+        body[40..48].copy_from_slice(&seconds.to_le_bytes());
+        body[56..60].copy_from_slice(&nanos.to_le_bytes());
+        body[60..64].copy_from_slice(&nanos.to_le_bytes());
+        body[68..72].copy_from_slice(&0o777_u32.to_le_bytes());
+        body
+    }
 
-        let unchanged = fs::metadata(&host).unwrap();
-        for flag in [FATTR_ATIME, FATTR_MTIME] {
-            for (seconds, nanos) in [
-                (-1, 1_000_000_000),
-                (i64::MAX, 1_000_000_000),
-                (i64::MIN, u32::MAX),
-                (-1, u32::MAX),
-            ] {
-                assert_eq!(
-                    call(
-                        &mut server,
-                        SETATTR,
-                        node,
-                        &body(flag | FATTR_SIZE | FATTR_MODE, seconds, nanos)
-                    ),
-                    Err(EINVAL),
-                );
-                let metadata = fs::metadata(&host).unwrap();
-                assert_eq!(metadata.len(), unchanged.len());
-                assert_eq!(metadata.mode(), unchanged.mode());
-                assert_eq!(metadata.accessed().unwrap(), unchanged.accessed().unwrap());
-                assert_eq!(metadata.modified().unwrap(), unchanged.modified().unwrap());
-            }
-        }
+    fn assert_timestamp_flags(
+        server: &mut FuseServer,
+        node: u64,
+        host: &Path,
+        unchanged: &fs::Metadata,
+    ) {
         // An omitted field is not validated or written, and NOW ignores its payload.
-        call(&mut server, SETATTR, node, &body(0, i64::MIN, u32::MAX)).unwrap();
+        call(
+            server,
+            SETATTR,
+            node,
+            &timestamp_setattr_body(0, i64::MIN, u32::MAX),
+        )
+        .unwrap();
         assert_eq!(
-            fs::metadata(&host).unwrap().modified().unwrap(),
+            fs::metadata(host).unwrap().modified().unwrap(),
             unchanged.modified().unwrap()
         );
         for (flag, now) in [
             (FATTR_ATIME, FATTR_ATIME_NOW),
             (FATTR_MTIME, FATTR_MTIME_NOW),
         ] {
-            let previous = fs::metadata(&host).unwrap();
+            let previous = fs::metadata(host).unwrap();
             let before = SystemTime::now();
             call(
-                &mut server,
+                server,
                 SETATTR,
                 node,
-                &body(flag | now, i64::MIN, u32::MAX),
+                &timestamp_setattr_body(flag | now, i64::MIN, u32::MAX),
             )
             .unwrap();
             let after = SystemTime::now();
-            let metadata = fs::metadata(&host).unwrap();
+            let metadata = fs::metadata(host).unwrap();
             let (changed, omitted) = if flag == FATTR_ATIME {
                 (metadata.accessed().unwrap(), metadata.modified().unwrap())
             } else {
@@ -2542,7 +2493,9 @@ mod tests {
                 }
             );
         }
+    }
 
+    fn assert_timestamp_endpoints(server: &mut FuseServer, node: u64, root: &Path, host: &Path) {
         // Signed endpoints must not overflow while converting. A filesystem may
         // clamp or reject dates beyond its own range; forward its real errno.
         let control = File::create(root.join("timestamp-control")).unwrap();
@@ -2580,21 +2533,95 @@ mod tests {
             });
             assert_eq!(
                 call(
-                    &mut server,
+                    server,
                     SETATTR,
                     node,
-                    &body(FATTR_MTIME, seconds, nanos)
+                    &timestamp_setattr_body(FATTR_MTIME, seconds, nanos)
                 )
                 .map(|_| ()),
                 expected_result,
             );
             if expected_result.is_ok() {
                 assert_eq!(
-                    fs::metadata(&host).unwrap().modified().unwrap(),
+                    fs::metadata(host).unwrap().modified().unwrap(),
                     control.metadata().unwrap().modified().unwrap(),
                 );
             }
         }
+    }
+
+    #[test]
+    fn setattr_timestamps_preserve_signed_values_flags_and_reject_invalid_fields() {
+        let (_directory, mut server, share, root) = server(false);
+        let (node, _) = create(&mut server, share, "timestamps");
+        let host = root.join("timestamps");
+        fs::write(&host, b"unchanged").unwrap();
+        for (seconds, nanos, expected) in [
+            (0, 0, UNIX_EPOCH),
+            (
+                1_000_000_000,
+                999_999_999,
+                UNIX_EPOCH + Duration::new(1_000_000_000, 999_999_999),
+            ),
+            (-1, 0, UNIX_EPOCH - Duration::from_secs(1)),
+            (-1, 250_000_000, UNIX_EPOCH - Duration::from_millis(750)),
+            (
+                -31_536_000,
+                125_000_000,
+                UNIX_EPOCH - Duration::new(31_535_999, 875_000_000),
+            ),
+        ] {
+            let out = call(
+                &mut server,
+                SETATTR,
+                node,
+                &timestamp_setattr_body(FATTR_ATIME | FATTR_MTIME, seconds, nanos),
+            )
+            .unwrap();
+            let metadata = fs::metadata(&host).unwrap();
+            assert_eq!(metadata.accessed().unwrap(), expected);
+            assert_eq!(metadata.modified().unwrap(), expected);
+            for offset in [40, 48] {
+                assert_eq!(
+                    u64_at(&out, offset),
+                    u64::from_ne_bytes(seconds.to_ne_bytes())
+                );
+            }
+            for offset in [64, 68] {
+                assert_eq!(
+                    u32::from_le_bytes(out[offset..offset + 4].try_into().unwrap()),
+                    nanos
+                );
+            }
+        }
+
+        let unchanged = fs::metadata(&host).unwrap();
+        for flag in [FATTR_ATIME, FATTR_MTIME] {
+            for (seconds, nanos) in [
+                (-1, 1_000_000_000),
+                (i64::MAX, 1_000_000_000),
+                (i64::MIN, u32::MAX),
+                (-1, u32::MAX),
+            ] {
+                assert_eq!(
+                    call(
+                        &mut server,
+                        SETATTR,
+                        node,
+                        &timestamp_setattr_body(flag | FATTR_SIZE | FATTR_MODE, seconds, nanos)
+                    ),
+                    Err(EINVAL),
+                );
+                let metadata = fs::metadata(&host).unwrap();
+                assert_eq!(metadata.len(), unchanged.len());
+                assert_eq!(metadata.mode(), unchanged.mode());
+                assert_eq!(metadata.accessed().unwrap(), unchanged.accessed().unwrap());
+                assert_eq!(metadata.modified().unwrap(), unchanged.modified().unwrap());
+            }
+        }
+        assert_timestamp_flags(&mut server, node, &host, &unchanged);
+
+        assert_timestamp_endpoints(&mut server, node, &root, &host);
     }
 
     #[test]

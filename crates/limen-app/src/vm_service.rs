@@ -1621,7 +1621,12 @@ mod tests {
 
         let error = validate_desktop_stack(&preferences, stack, &catalogue).unwrap_err();
 
-        assert!(error.to_string().contains("no VirGL renderer"));
+        assert!(
+            error
+                .to_string()
+                .contains("wined3d-gl needs a matching VirGL desktop"),
+            "{error:#}"
+        );
         assert_eq!(
             preferences
                 .graphics

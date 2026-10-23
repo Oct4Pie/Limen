@@ -112,6 +112,47 @@ fn title_route(
     }))
 }
 
+fn title_overrides(
+    store: &PreferencesStore,
+    catalogue: &GraphicsCatalogue,
+    app: &limen_core::AppPreferences,
+    lane: &str,
+) -> Result<BTreeMap<String, TitleRoute>> {
+    let mut titles = BTreeMap::new();
+    let games = store.titles_directory();
+    if games.exists() {
+        anyhow::ensure!(
+            fs::symlink_metadata(&games)?.file_type().is_dir(),
+            "title preference root isn't a regular directory"
+        );
+        for entry in fs::read_dir(games)? {
+            let entry = entry?;
+            let title = entry.file_name();
+            let Some(title) = title.to_str() else {
+                continue;
+            };
+            let Some(app_id) = canonical_app_id(title) else {
+                continue;
+            };
+            let route = if entry.file_type()?.is_dir() {
+                match title_route(store, title, catalogue, app, lane) {
+                    Ok(Some(route)) => route,
+                    Ok(None) => continue,
+                    Err(error) => TitleRoute::Rejected {
+                        error: format!("{error:#}"),
+                    },
+                }
+            } else {
+                TitleRoute::Rejected {
+                    error: "title preference directory isn't a regular directory".into(),
+                }
+            };
+            titles.insert(app_id.into(), route);
+        }
+    }
+    Ok(titles)
+}
+
 /// Publish global routes plus all saved Steam overrides as one complete file.
 /// Invalid title records reject that title's launch, never select another route.
 ///
@@ -187,37 +228,7 @@ pub fn publish(data_root: &Path, disk: &Path) -> Result<crate::vm_service::LiveR
         compatibility_options,
         titles: BTreeMap::new(),
     };
-    let games = store.titles_directory();
-    if games.exists() {
-        anyhow::ensure!(
-            fs::symlink_metadata(&games)?.file_type().is_dir(),
-            "title preference root isn't a regular directory"
-        );
-        for entry in fs::read_dir(games)? {
-            let entry = entry?;
-            let title = entry.file_name();
-            let Some(title) = title.to_str() else {
-                continue;
-            };
-            let Some(app_id) = canonical_app_id(title) else {
-                continue;
-            };
-            let route = if entry.file_type()?.is_dir() {
-                match title_route(&store, title, &catalogue, &app, lane) {
-                    Ok(Some(route)) => route,
-                    Ok(None) => continue,
-                    Err(error) => TitleRoute::Rejected {
-                        error: format!("{error:#}"),
-                    },
-                }
-            } else {
-                TitleRoute::Rejected {
-                    error: "title preference directory isn't a regular directory".into(),
-                }
-            };
-            snapshot.titles.insert(app_id.into(), route);
-        }
-    }
+    snapshot.titles = title_overrides(&store, &catalogue, &app, lane)?;
     if current_snapshot
         .as_ref()
         .is_some_and(|old| serde_json::to_vec_pretty(&snapshot).is_ok_and(|source| *old == source))

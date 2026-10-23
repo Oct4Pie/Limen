@@ -280,7 +280,7 @@ impl SettingsModel {
         Ok(())
     }
 
-    /// Change only routes whose VirGL host cannot serve the new desktop.
+    /// Change only routes whose `VirGL` host cannot serve the new desktop.
     /// Independent API choices and compatibility options remain intact.
     ///
     /// # Errors
@@ -306,12 +306,12 @@ impl SettingsModel {
                 .find(|stack| stack.id == *id)
                 .with_context(|| format!("Unknown saved route {id}"))?;
             if !crate::vm_service::desktop_route_compatible(desktop, stack) {
-                *id = if *api == GraphicsApiFamily::OpenGl {
+                if *api == GraphicsApiFamily::OpenGl {
                     gl
                 } else {
                     "dxvk-kosmickrisp"
                 }
-                .to_owned();
+                .clone_into(id);
             }
         }
         crate::vm_service::validate_desktop_stack(

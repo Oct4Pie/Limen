@@ -80,12 +80,9 @@ impl Quota {
         self.last_inventory = Instant::now();
         let mut pending = vec![PathBuf::new()];
         while let Some(relative) = pending.pop() {
-            let entries = match fs::read_dir(self.root.join(&relative)) {
-                Ok(entries) => entries,
-                Err(_) => {
-                    self.incomplete = true;
-                    break;
-                }
+            let Ok(entries) = fs::read_dir(self.root.join(&relative)) else {
+                self.incomplete = true;
+                break;
             };
             for entry in entries {
                 let Ok(entry) = entry else {
@@ -350,7 +347,7 @@ mod tests {
         for index in 1..32 {
             fs::remove_file(root.join(index.to_string())).unwrap();
         }
-        quota.last_inventory = Instant::now() - Duration::from_secs(2);
+        quota.last_inventory = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
         assert!(quota.check_create(Path::new("new"), None, 0).is_ok());
         assert!(!quota.incomplete);
         assert_eq!(quota.bytes, 1);
