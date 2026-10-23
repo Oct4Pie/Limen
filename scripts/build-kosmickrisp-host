@@ -68,6 +68,18 @@ msc_worker_profile_patch="$project_dir/patches/kosmickrisp/0122-msc-worker-qos-a
 msc_worker_profile_patch_sha256=b3f78d1de434297221e772cea248d50daf927bba7dec45f1d8d89164cf796ec9
 msc_vertex_recording_patch="$project_dir/patches/kosmickrisp/0123-msc-retain-vertex-layout-metadata.patch"
 msc_vertex_recording_patch_sha256=75149aa23962e101ad394aea46211ae55cd8753c3608eb59bc77756ee43f5b2e
+msc_worker_reuse_patch="$project_dir/patches/kosmickrisp/0124-msc-keep-worker-after-rejection.patch"
+msc_worker_reuse_patch_sha256=bdf6f9cba438add78b112dc030e283a454a27069b7e3819b8e5f4593c16927f8
+msc_gpl_push_patch="$project_dir/patches/kosmickrisp/0125-gpl-library-push-constant-ranges.patch"
+msc_gpl_push_patch_sha256=af2d56257d90098f4217080c1e1586ae2bbc4a8e3d537cb9d50f3acd63ccdfa6
+msc_shadow_parity_patch="$project_dir/patches/kosmickrisp/0126-msc-custom-border-shadow-parity.patch"
+msc_shadow_parity_patch_sha256=6ecbf1a14b884557ff5e71bd08b0a93f92b71538acd577c4d4b057ed0fb39520
+msc_integer_blend_patch="$project_dir/patches/kosmickrisp/0127-msc-no-blend-on-integer-targets.patch"
+msc_integer_blend_patch_sha256=874d391199ae406b3196d724ced823eb10d26a4f907cc3b4e19f5b5cd897b5de
+msc_derivative_patch="$project_dir/patches/kosmickrisp/0128-msc-scalarize-derivatives.patch"
+msc_derivative_patch_sha256=e2c34dabd321d49a694a884d9c6e07f22d557f4c426227bed5e6cd0bbf0ad2e2
+msc_clip_distance_patch="$project_dir/patches/kosmickrisp/0129-msc-vertex-clip-distances.patch"
+msc_clip_distance_patch_sha256=3e37b6c9cfc1f99edd902f9cb90993b33d74046ead63d15be6729d3d97f82b6e
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -672,14 +684,32 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_vertex_recording_patch" | awk '{print $1}')" = "$msc_vertex_recording_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_vertex_recording_patch"
     git -C "$build_source_dir" apply "$msc_vertex_recording_patch"
+    test "$(shasum -a 256 "$msc_worker_reuse_patch" | awk '{print $1}')" = "$msc_worker_reuse_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_worker_reuse_patch"
+    git -C "$build_source_dir" apply "$msc_worker_reuse_patch"
+    test "$(shasum -a 256 "$msc_gpl_push_patch" | awk '{print $1}')" = "$msc_gpl_push_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_gpl_push_patch"
+    git -C "$build_source_dir" apply "$msc_gpl_push_patch"
     test "$(shasum -a 256 "$msc_bundle_patch" | awk '{print $1}')" = "$msc_bundle_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_bundle_patch"
     git -C "$build_source_dir" apply "$msc_bundle_patch"
     test "$(shasum -a 256 "$msc_custom_border_patch" | awk '{print $1}')" = "$msc_custom_border_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_custom_border_patch"
     git -C "$build_source_dir" apply "$msc_custom_border_patch"
+    test "$(shasum -a 256 "$msc_shadow_parity_patch" | awk '{print $1}')" = "$msc_shadow_parity_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_shadow_parity_patch"
+    git -C "$build_source_dir" apply "$msc_shadow_parity_patch"
+    test "$(shasum -a 256 "$msc_integer_blend_patch" | awk '{print $1}')" = "$msc_integer_blend_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_integer_blend_patch"
+    git -C "$build_source_dir" apply "$msc_integer_blend_patch"
+    test "$(shasum -a 256 "$msc_derivative_patch" | awk '{print $1}')" = "$msc_derivative_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_derivative_patch"
+    git -C "$build_source_dir" apply "$msc_derivative_patch"
+    test "$(shasum -a 256 "$msc_clip_distance_patch" | awk '{print $1}')" = "$msc_clip_distance_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_clip_distance_patch"
+    git -C "$build_source_dir" apply "$msc_clip_distance_patch"
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
-    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_worker_reuse_patch_sha256" "$msc_gpl_push_patch_sha256" "$msc_shadow_parity_patch_sha256" "$msc_integer_blend_patch_sha256" "$msc_derivative_patch_sha256" "$msc_clip_distance_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
@@ -928,6 +958,12 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'msc_worker_rejection_validation_patch_sha256=%s\n' "$msc_worker_rejection_patch_sha256"
         printf 'msc_worker_qos_profile_patch_sha256=%s\n' "$msc_worker_profile_patch_sha256"
         printf 'msc_vertex_recording_patch_sha256=%s\n' "$msc_vertex_recording_patch_sha256"
+        printf 'msc_worker_reuse_patch_sha256=%s\n' "$msc_worker_reuse_patch_sha256"
+        printf 'msc_gpl_push_patch_sha256=%s\n' "$msc_gpl_push_patch_sha256"
+        printf 'msc_shadow_parity_patch_sha256=%s\n' "$msc_shadow_parity_patch_sha256"
+        printf 'msc_integer_blend_patch_sha256=%s\n' "$msc_integer_blend_patch_sha256"
+        printf 'msc_derivative_patch_sha256=%s\n' "$msc_derivative_patch_sha256"
+        printf 'msc_clip_distance_patch_sha256=%s\n' "$msc_clip_distance_patch_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"

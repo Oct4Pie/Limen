@@ -15,6 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from msc_host_common import verify_loaded_libraries
 
 
+CLEAN_REJECTIONS = {"bad-dxil", "nir-error", "converter-error"}
+
+
 def require(value, context):
     if not value:
         raise RuntimeError(str(context))
@@ -151,7 +154,13 @@ def main():
             require(len(requests) == threads * phases and set(requests) <= retired,
                     (tag, requests, retired))
             if first_path != "msc" and not teardown:
-                require(set(requests[:threads]).isdisjoint(requests[threads:]), (tag, requests))
+                first, later = set(requests[:threads]), set(requests[threads:])
+                # A well-formed rejection keeps its worker; crashes, timeouts,
+                # malformed frames and unusable payloads must replace it.
+                if tag.rsplit("-", 1)[0] in CLEAN_REJECTIONS and "worker_failed" not in proc.stderr:
+                    require(first == later, (tag, requests))
+                else:
+                    require(first.isdisjoint(later), (tag, requests))
         cache_keys = []
         if same_key:
             phase_records = sorted((r for r in records if r["kind"] == "phase"), key=lambda r: r["phase"])
