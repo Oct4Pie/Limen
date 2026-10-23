@@ -434,8 +434,24 @@ impl AgentSession {
                 "send hello before managing windows".into(),
                 false,
             ),
+            RequestCommand::WindowControl {
+                request: limen_protocol::WindowRequest::RefreshLibrary,
+            } => match libraries.load() {
+                Ok(library) => {
+                    let mut report =
+                        window_control(&limen_protocol::WindowRequest::List).unwrap_or_default();
+                    report.library_refresh_supported = true;
+                    report.steam_library = Some(Box::new(library));
+                    report.message = "Steam library refreshed.".into();
+                    success(ResponsePayload::WindowControl { report })
+                }
+                Err(message) => error("steam-library-failed", message, true),
+            },
             RequestCommand::WindowControl { request } => match window_control(request) {
-                Ok(report) => success(ResponsePayload::WindowControl { report }),
+                Ok(mut report) => {
+                    report.library_refresh_supported = true;
+                    success(ResponsePayload::WindowControl { report })
+                }
                 Err(message) => error("window-control-unavailable", message, true),
             },
             RequestCommand::GetCapabilities if !self.handshake_complete => error(
@@ -679,6 +695,40 @@ mod tests {
 
     fn request(id: u64, command: RequestCommand) -> Request {
         Request { id, command }
+    }
+
+    #[test]
+    fn library_lifecycle_refresh_requires_handshake_and_reads_a_new_inventory() {
+        let mut session = AgentSession::default();
+        let mut source = FakeSource { calls: 0 };
+        let mut libraries = FakeLibrarySource::default();
+        let command = || {
+            request(
+                7,
+                RequestCommand::WindowControl {
+                    request: limen_protocol::WindowRequest::RefreshLibrary,
+                },
+            )
+        };
+        let response = session.handle(&command(), &mut source, &mut libraries);
+        assert!(matches!(response.body, ResponseBody::Error { .. }));
+        assert_eq!(libraries.calls, 0);
+        session.handshake_complete = true;
+        for expected_calls in [1, 2] {
+            let response = session.handle(&command(), &mut source, &mut libraries);
+            let ResponseBody::Success {
+                payload: ResponsePayload::WindowControl { report },
+            } = response.body
+            else {
+                panic!("expected refreshed inventory");
+            };
+            assert!(report.library_refresh_supported);
+            assert_eq!(
+                report.steam_library.as_deref(),
+                Some(&SteamLibraryReport::unavailable())
+            );
+            assert_eq!(libraries.calls, expected_calls);
+        }
     }
 
     fn write_manifest(path: &Path, app_id: &str, name: &str, size: &str) {

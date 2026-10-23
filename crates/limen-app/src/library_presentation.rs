@@ -6,6 +6,54 @@
 use crate::library_model::{LibraryGraphicsStack, LibrarySnapshot, LibraryTitle};
 use limen_core::SteamClientEvidence;
 
+/// IDs and labels actually displayed by the native popups. Callbacks use this
+/// snapshot, never an index into a newer guest report.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryMenus {
+    pub titles: Vec<(String, String)>,
+    pub selected_title_id: Option<String>,
+    pub stacks: Vec<crate::library_model::LibraryStackChoice>,
+}
+
+impl LibraryMenus {
+    #[must_use]
+    pub fn from_snapshot(snapshot: &LibrarySnapshot, selected: Option<&str>) -> Self {
+        let LibrarySnapshot::Reported(report) = snapshot else {
+            return Self::default();
+        };
+        let title = selected
+            .and_then(|id| report.titles.iter().find(|title| title.title_id == id))
+            .or_else(|| report.titles.first());
+        Self {
+            titles: report
+                .titles
+                .iter()
+                .map(|title| {
+                    let label = if title.graphics.is_err() {
+                        format!("{} — settings need reset", title.display_name)
+                    } else {
+                        title.display_name.clone()
+                    };
+                    (title.title_id.clone(), label)
+                })
+                .collect(),
+            selected_title_id: title.map(|title| title.title_id.clone()),
+            stacks: title.map_or_else(Vec::new, |title| {
+                if title.graphics.is_err() {
+                    vec![crate::library_model::LibraryStackChoice {
+                        id: None,
+                        label: "Saved settings are invalid".into(),
+                        enabled: false,
+                        selected: true,
+                    }]
+                } else {
+                    report.stack_choices(title)
+                }
+            }),
+        }
+    }
+}
+
 /// The complete text needed by the small native Library window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryPresentation {
@@ -21,7 +69,7 @@ impl LibraryPresentation {
     pub fn from_snapshot(snapshot: &LibrarySnapshot) -> Self {
         match snapshot {
             LibrarySnapshot::NotReported => Self {
-                summary: "Start Limen, wait for the desktop, then choose Refresh Library. Stop the desktop before launching a title with its selected stack."
+                summary: "Start Limen and wait for the guest's Steam library report, then choose Refresh Library. Play opens a selected title in the current desktop and starts the desktop if needed."
                     .to_owned(),
                 graphics_stacks: Vec::new(),
                 titles: Vec::new(),
@@ -160,7 +208,7 @@ mod tests {
     fn reports_guest_readiness_instead_of_claiming_an_unreported_library_is_empty() {
         assert_eq!(
             LibraryPresentation::from_snapshot(&LibrarySnapshot::NotReported).summary,
-            "Start Limen, wait for the desktop, then choose Refresh Library. Stop the desktop before launching a title with its selected stack."
+            "Start Limen and wait for the guest's Steam library report, then choose Refresh Library. Play opens a selected title in the current desktop and starts the desktop if needed."
         );
     }
 

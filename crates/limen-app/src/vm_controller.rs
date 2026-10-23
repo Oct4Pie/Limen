@@ -57,6 +57,9 @@ pub struct VmController {
     window_close: Option<(String, Instant)>,
     window_notice: Option<String>,
     revision: u64,
+    library_revision: u64,
+    steam_launch_sequence: u64,
+    last_steam_launch: Option<(u32, Instant)>,
     session_logs_root: Option<PathBuf>,
     session_log: Option<crate::session_log::SessionLog>,
     session_selection: String,
@@ -105,6 +108,41 @@ impl VmController {
             self.guest_windows().is_some(),
             "Guest window control unavailable"
         );
+        if matches!(request, limen_protocol::WindowRequest::RefreshLibrary) {
+            anyhow::ensure!(
+                self.guest_windows()
+                    .is_some_and(|report| report.library_refresh_supported),
+                "This guest cannot refresh Library yet; update its runtime or reopen the desktop"
+            );
+        }
+        if let limen_protocol::WindowRequest::LaunchSteam { app_id, request_id } = request {
+            anyhow::ensure!(
+                *app_id != 0 && *request_id != 0,
+                "Invalid Steam launch identity"
+            );
+            anyhow::ensure!(
+                self.guest_windows()
+                    .is_some_and(|report| report.steam_launch_supported),
+                "This guest cannot accept Library launches; update its runtime or use Steam in the desktop"
+            );
+            anyhow::ensure!(
+                self.steam_library.as_ref().is_some_and(|library| library
+                    .titles
+                    .iter()
+                    .any(|title| title.title_id == format!("steam-{app_id}"))),
+                "The selected title is no longer installed in the guest report"
+            );
+            anyhow::ensure!(
+                self.stop_requested_at.is_none(),
+                "The desktop is shutting down"
+            );
+            anyhow::ensure!(
+                self.last_steam_launch
+                    .is_none_or(|(previous, at)| previous != *app_id
+                        || at.elapsed() >= Duration::from_secs(5)),
+                "A launch request for this title was just sent; check Steam in the desktop"
+            );
+        }
         if let limen_protocol::WindowRequest::Terminate { id } = request {
             anyhow::ensure!(
                 self.window_terminate_available() == Some(id.as_str()),
@@ -115,6 +153,9 @@ impl VmController {
             .as_mut()
             .context("VM is not running")?
             .window_request(request)?;
+        if let limen_protocol::WindowRequest::LaunchSteam { app_id, .. } = request {
+            self.last_steam_launch = Some((*app_id, Instant::now()));
+        }
         if let limen_protocol::WindowRequest::Close { id } = request
             && self
                 .window_close
@@ -126,6 +167,23 @@ impl VmController {
         }
         Ok(())
     }
+    /// Request Steam in the existing desktop without restarting presentation.
+    ///
+    /// # Errors
+    /// Requires fresh negotiated support, an installed AppID and a live pipe.
+    pub fn request_steam_launch(&mut self, app_id: u32) -> Result<u64> {
+        self.steam_launch_sequence = self.steam_launch_sequence.wrapping_add(1).max(1);
+        let request_id = self.steam_launch_sequence;
+        self.request_window(&limen_protocol::WindowRequest::LaunchSteam { app_id, request_id })?;
+        Ok(request_id)
+    }
+
+    /// Only inventory/capability changes invalidate Library menus.
+    #[must_use]
+    pub const fn library_revision(&self) -> u64 {
+        self.library_revision
+    }
+
     #[must_use]
     pub fn developer_access_error(&self) -> Option<&str> {
         self.developer_access_error.as_deref()
@@ -890,6 +948,8 @@ impl VmController {
         self.window_notice = None;
         self.capabilities = None;
         self.steam_library = None;
+        self.last_steam_launch = None;
+        self.library_revision = self.library_revision.wrapping_add(1);
         self.display_report = None;
     }
 
@@ -1299,6 +1359,17 @@ impl VmController {
                 if report.error {
                     self.window_notice = Some(report.message.clone());
                 }
+                if let Some(result) = &report.steam_launch_result
+                    && result.error
+                {
+                    self.window_notice = Some(result.message.clone());
+                }
+                if let Some(library) = &report.steam_library {
+                    if self.steam_library.as_ref() != Some(library.as_ref()) {
+                        self.library_revision = self.library_revision.wrapping_add(1);
+                    }
+                    self.steam_library = Some(library.as_ref().clone());
+                }
                 self.windows = Some(report);
                 self.window_report_at = Some(Instant::now());
                 visible_change = true;
@@ -1314,6 +1385,9 @@ impl VmController {
                 .strip_prefix("LIMEN_STEAM_LIBRARY_REPORT:")
                 .and_then(|source| serde_json::from_str::<SteamLibraryReport>(source).ok())
             {
+                if self.steam_library.as_ref() != Some(&report) {
+                    self.library_revision = self.library_revision.wrapping_add(1);
+                }
                 self.steam_library = Some(report);
                 visible_change = true;
             }
@@ -1328,6 +1402,9 @@ impl VmController {
                     .unwrap_or_else(|error| {
                         eprintln!("Could not save session capabilities: {error:#}");
                     });
+                if self.capabilities.as_ref() != Some(&capabilities) {
+                    self.library_revision = self.library_revision.wrapping_add(1);
+                }
                 self.capabilities = Some(capabilities);
                 visible_change = true;
             }
@@ -1456,6 +1533,99 @@ impl VmController {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn library_lifecycle_only_inventory_and_capabilities_invalidate_menus() {
+        let mut controller = super::VmController::new();
+        let mut library = limen_core::SteamLibraryReport::unavailable();
+        let inventory = |report: &limen_core::SteamLibraryReport| crate::vm_output::VmLogLine {
+            stream: crate::vm_output::VmLogStream::StandardError,
+            line: format!(
+                "LIMEN_STEAM_LIBRARY_REPORT:{}",
+                serde_json::to_string(report).unwrap()
+            ),
+        };
+        controller
+            .apply_log_lines(vec![inventory(&library)])
+            .unwrap();
+        let first = controller.library_revision();
+        controller
+            .apply_log_lines(vec![inventory(&library)])
+            .unwrap();
+        controller
+            .apply_log_lines(vec![crate::vm_output::VmLogLine {
+                stream: crate::vm_output::VmLogStream::StandardError,
+                line: r#"LIMEN_WINDOW_REPORT:{"windows":[],"message":"progress"}"#.into(),
+            }])
+            .unwrap();
+        assert_eq!(controller.library_revision(), first);
+        library.titles.push(limen_core::SteamInstalledTitle {
+            title_id: "steam-480".into(),
+            display_name: "Spacewar".into(),
+            installed_bytes: 1,
+        });
+        let report = limen_protocol::WindowReport {
+            steam_library: Some(Box::new(library.clone())),
+            library_refresh_supported: true,
+            ..Default::default()
+        };
+        controller
+            .apply_log_lines(vec![crate::vm_output::VmLogLine {
+                stream: crate::vm_output::VmLogStream::StandardError,
+                line: format!(
+                    "LIMEN_WINDOW_REPORT:{}",
+                    serde_json::to_string(&report).unwrap()
+                ),
+            }])
+            .unwrap();
+        assert_eq!(controller.library_revision(), first + 1);
+        assert_eq!(controller.steam_library(), Some(&library));
+    }
+
+    #[test]
+    fn library_lifecycle_old_guest_and_duplicate_requests_refuse_before_transport() {
+        let mut controller = super::VmController::new();
+        controller.windows = Some(limen_protocol::WindowReport::default());
+        controller.window_report_at = Some(std::time::Instant::now());
+        assert!(
+            controller
+                .request_steam_launch(480)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot accept")
+        );
+        assert!(
+            controller
+                .request_window(&limen_protocol::WindowRequest::RefreshLibrary)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot refresh")
+        );
+        controller.windows.as_mut().unwrap().steam_launch_supported = true;
+        let mut library = limen_core::SteamLibraryReport::unavailable();
+        library.titles.push(limen_core::SteamInstalledTitle {
+            title_id: "steam-480".into(),
+            display_name: "Spacewar".into(),
+            installed_bytes: 1,
+        });
+        controller.steam_library = Some(library);
+        controller.last_steam_launch = Some((480, std::time::Instant::now()));
+        assert!(
+            controller
+                .request_steam_launch(480)
+                .unwrap_err()
+                .to_string()
+                .contains("just sent")
+        );
+        assert!(
+            controller
+                .request_steam_launch(20)
+                .unwrap_err()
+                .to_string()
+                .contains("no longer installed")
+        );
+        assert!(!controller.owns_process());
+    }
+
     #[test]
     fn termination_requires_fresh_report_same_handle_and_elapsed_close() {
         use limen_protocol::{GuestWindow, WindowReport};

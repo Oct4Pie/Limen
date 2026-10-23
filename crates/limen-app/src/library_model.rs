@@ -139,6 +139,97 @@ impl LibraryReport {
     }
 }
 
+/// One user Play intent, retained across ordinary asynchronous desktop setup.
+#[derive(Debug)]
+pub struct LibraryLaunchIntent {
+    pub title_id: String,
+    pub display_name: String,
+    app_id: u32,
+    waiting_since: Option<std::time::Instant>,
+    request_id: Option<u64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LibraryLaunchStep {
+    Wait,
+    SendSteam(u32),
+    Finished(String),
+}
+
+impl LibraryLaunchIntent {
+    /// # Errors
+    /// Rejects noncanonical or out-of-range Steam identities.
+    pub fn new(title_id: String, display_name: String) -> Result<Self> {
+        Ok(Self {
+            app_id: crate::vm_service::steam_app_id(&title_id)?,
+            title_id,
+            display_name,
+            waiting_since: None,
+            request_id: None,
+        })
+    }
+
+    pub fn sent(&mut self, request_id: u64) {
+        self.request_id = Some(request_id);
+    }
+
+    /// Poll without launching or retrying a possibly delivered request.
+    ///
+    /// # Errors
+    /// Refuses a stopped session, removed title, old guest, or bounded wait.
+    #[allow(clippy::fn_params_excessive_bools)]
+    pub fn advance(
+        &mut self,
+        now: std::time::Instant,
+        preparing: bool,
+        owns_process: bool,
+        library: Option<&SteamLibraryReport>,
+        desktop: Option<&limen_protocol::WindowReport>,
+    ) -> Result<LibraryLaunchStep> {
+        if preparing && !owns_process {
+            return Ok(LibraryLaunchStep::Wait);
+        }
+        anyhow::ensure!(
+            owns_process,
+            "The desktop stopped before the launch request completed. Choose Play to try again."
+        );
+        let since = self.waiting_since.get_or_insert(now);
+        if let Some(request_id) = self.request_id {
+            if let Some(result) = desktop.and_then(|report| report.steam_launch_result.as_ref())
+                && result.request_id == request_id
+                && result.app_id == self.app_id
+            {
+                anyhow::ensure!(!result.error, "{}", result.message);
+                return Ok(LibraryLaunchStep::Finished(result.message.clone()));
+            }
+        } else {
+            if let Some(library) = library {
+                anyhow::ensure!(
+                    library
+                        .titles
+                        .iter()
+                        .any(|title| title.title_id == self.title_id),
+                    "This title is no longer installed in the active guest report."
+                );
+            }
+            if let Some(desktop) = desktop {
+                anyhow::ensure!(
+                    desktop.steam_launch_supported,
+                    "This guest cannot accept Library launches. Update the guest runtime, or launch from Steam in the desktop."
+                );
+                if library.is_some() {
+                    return Ok(LibraryLaunchStep::SendSteam(self.app_id));
+                }
+            }
+        }
+        anyhow::ensure!(
+            now.saturating_duration_since(*since) < std::time::Duration::from_secs(60),
+            "Steam launch was not confirmed within 60 seconds. Check Steam in the desktop before trying again; the request may already have arrived."
+        );
+        Ok(LibraryLaunchStep::Wait)
+    }
+}
+
 /// The complete, checked configuration for a new VM session dedicated to one
 /// installed Steam title.  A renderer belongs to a VM session, so this is not
 /// a request to mutate a running Steam process or game's prefix.

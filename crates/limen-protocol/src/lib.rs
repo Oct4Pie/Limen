@@ -36,6 +36,13 @@ pub enum WindowRequest {
         id: String,
     },
     ShowDesktop,
+    /// Refresh the bounded guest inventory without restarting the VM.
+    RefreshLibrary,
+    /// Send only after a fresh report advertises `steam_launch_supported`.
+    LaunchSteam {
+        app_id: u32,
+        request_id: u64,
+    },
     /// Opt-in guest shell client; unavailable on the shipping compositor.
     Overview,
 }
@@ -45,6 +52,24 @@ pub struct WindowReport {
     pub windows: Vec<GuestWindow>,
     pub message: String,
     #[serde(default)]
+    pub error: bool,
+    /// Older agents drop these fields, keeping new actions off their wire.
+    #[serde(default)]
+    pub steam_launch_supported: bool,
+    #[serde(default)]
+    pub steam_launch_result: Option<SteamLaunchResult>,
+    #[serde(default)]
+    pub library_refresh_supported: bool,
+    #[serde(default)]
+    pub steam_library: Option<Box<SteamLibraryReport>>,
+}
+
+/// A Steam URI handoff, not evidence that the game started or rendered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteamLaunchResult {
+    pub request_id: u64,
+    pub app_id: u32,
+    pub message: String,
     pub error: bool,
 }
 

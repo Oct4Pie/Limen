@@ -19,8 +19,8 @@ use limen_app::{
     },
     disk_store::{DiskStore, PreparedDisk},
     home_state::HomeState,
-    library_model::{LibraryModel, LibrarySnapshot},
-    library_presentation::LibraryPresentation,
+    library_model::{LibraryLaunchIntent, LibraryLaunchStep, LibraryModel, LibrarySnapshot},
+    library_presentation::{LibraryMenus, LibraryPresentation},
     runtime_store::{RuntimeRequirement, RuntimeStore, StorageMaintenance},
     vm_controller::{VmController, VmProcessObservation},
     vm_service::presentation_configuration_identity,
@@ -138,6 +138,10 @@ struct LibraryViews {
     compatibility_options: Vec<GraphicsOptionPicker>,
     selection_message: Retained<NSTextField>,
     selected_title_id: RefCell<Option<String>>,
+    menus: RefCell<LibraryMenus>,
+    last_guest_revision: Cell<u64>,
+    last_launch_result: RefCell<Option<limen_protocol::SteamLaunchResult>>,
+    play: Retained<NSButton>,
 }
 
 struct DependencyViews {
@@ -195,6 +199,7 @@ struct AppDelegateIvars {
     home_views: OnceCell<HomeViews>,
     settings_views: OnceCell<SettingsViews>,
     library_views: OnceCell<LibraryViews>,
+    pending_library_launch: RefCell<Option<LibraryLaunchIntent>>,
     dependency_views: OnceCell<DependencyViews>,
     recovery_views: OnceCell<RecoveryViews>,
     resources: BundleResources,
@@ -1046,47 +1051,34 @@ define_class!(
         fn start_selected_game(&self, _sender: &AnyObject) {
             let result = (|| -> Result<String> {
                 self.ensure_recovery_inactive()?;
-                let snapshot = self.library_snapshot()?;
-                let LibrarySnapshot::Reported(report) = &snapshot else {
-                    anyhow::bail!("the guest has not reported an installed Steam library yet");
+                anyhow::ensure!(self.ivars().pending_library_launch.borrow().is_none(),
+                    "A title launch is already pending. Check Steam in the desktop.");
+                anyhow::ensure!(!self.ivars().termination_pending.get(),
+                    "Limen is shutting down.");
+                let LibrarySnapshot::Reported(report) = self.library_snapshot()? else {
+                    anyhow::bail!("The guest has not reported an installed Steam library yet.");
                 };
-                let title_id = self.selected_library_title_id(report)?;
-                let launch = {
-                    let controller = self.ivars().controller.borrow();
-                    self.library_model()?.launch_configuration(
-                        controller.steam_library(),
-                        controller.capabilities(),
-                        &title_id,
-                    )?
-                };
-                let runtime = self
-                    .ivars()
-                    .runtime_store
-                    .installed()?
-                    .context("Limen Runtime is not installed")?;
-                let prepared = self.start_embedded_session(
-                    &runtime,
-                    &launch.preferences,
-                    &launch.stack,
-                    Some(&launch.title_id),
-                )?;
-                let disk = match prepared.disk {
-                    PreparedDisk::Created(_) => "created a new private guest disk",
-                    PreparedDisk::Existing(_) => "reopened the existing private guest disk",
-                };
-                Ok(format!(
-                    "Requesting {} in Steam with {}. Steam may ask for sign-in or compatibility setup. Limen {disk}.",
-                    launch.display_name, launch.stack.label
-                ))
+                let title_id = self.selected_library_title_id(&report)?;
+                let title = report.titles.iter().find(|title| title.title_id == title_id)
+                    .context("The selected title disappeared; refresh Library.")?;
+                if let Err(error) = &title.graphics {
+                    anyhow::bail!("This title's saved settings need repair: {error}");
+                }
+                let intent = LibraryLaunchIntent::new(title_id, title.display_name.clone())?;
+                let message = format!("Waiting to request {} in Steam…", intent.display_name);
+                *self.ivars().pending_library_launch.borrow_mut() = Some(intent);
+                if !self.ivars().controller.borrow().owns_process()
+                    && let Err(error) = self.request_default_vm_start()
+                {
+                    self.ivars().pending_library_launch.borrow_mut().take();
+                    return Err(error);
+                }
+                Ok(message)
             })();
-            match result {
-                Ok(message) => self.refresh(&message),
-                Err(error) => {
-                    let message = self.vm_start_error_message(&error);
-                    self.set_library_message(&message);
-                    self.refresh(&message);
-                },
-            }
+            let message = result.unwrap_or_else(|error| format!("Could not launch title: {error:#}"));
+            self.refresh_library();
+            self.set_library_message(&message);
+            self.poll_library_launch();
         }
 
         #[unsafe(method(stopVm:))]
@@ -1194,6 +1186,8 @@ define_class!(
                 }
             }
 
+            self.poll_library_launch();
+
             if self.ivars().termination_pending.get() && self.vm_is_inactive() {
                 self.ivars().termination_pending.set(false);
                 self.end_home_presentation();
@@ -1258,11 +1252,18 @@ define_class!(
 
         #[unsafe(method(refreshLibrary:))]
         fn refresh_library_action(&self, _sender: &AnyObject) {
-            match self.poll_vm_status_message() {
-                Ok(message) => self.refresh(&message),
-                Err(error) => self.set_library_message(&format!(
-                    "Could not refresh guest reports: {error:#}"
-                )),
+            let result = (|| -> Result<()> {
+                self.ivars().controller.borrow_mut().poll()?;
+                if self.ivars().controller.borrow().owns_process() {
+                    self.ivars().controller.borrow_mut()
+                        .request_window(&limen_protocol::WindowRequest::RefreshLibrary)?;
+                }
+                Ok(())
+            })();
+            // Explicit Library actions never depend on Settings visibility.
+            self.refresh_library();
+            if let Err(error) = result {
+                self.set_library_message(&format!("Could not refresh guest reports: {error:#}"));
             }
         }
 
@@ -1296,11 +1297,11 @@ define_class!(
                     .context("library window is not open")?;
                 let index = usize::try_from(views.title_picker.indexOfSelectedItem())
                     .context("no installed title was selected")?;
-                let title = report
-                    .titles
-                    .get(index)
-                    .context("selected title disappeared from the guest report")?;
-                *views.selected_title_id.borrow_mut() = Some(title.title_id.clone());
+                let title_id = views.menus.borrow().titles.get(index)
+                    .map(|(id, _)| id.clone()).context("selected title is no longer displayed")?;
+                anyhow::ensure!(report.titles.iter().any(|title| title.title_id == title_id),
+                    "selected title disappeared from the guest report; refresh Library");
+                *views.selected_title_id.borrow_mut() = Some(title_id);
                 Ok(())
             })();
             match result {
@@ -1324,12 +1325,14 @@ define_class!(
                 let title_id = self.selected_library_title_id(report)?;
                 let index = usize::try_from(views.stack_picker.indexOfSelectedItem())
                     .context("no graphics stack was selected")?;
-                let title = report.titles.iter().find(|title| title.title_id == title_id)
-                    .context("selected title disappeared from the guest report")?;
-                let choices = report.stack_choices(title);
-                let choice = choices.get(index)
+                let menus = views.menus.borrow();
+                anyhow::ensure!(menus.selected_title_id.as_deref() == Some(title_id.as_str()),
+                    "the displayed title changed; select its route again");
+                let choice = menus.stacks.get(index)
                     .filter(|choice| choice.enabled)
+                    .cloned()
                     .context("the saved graphics choice is unavailable; select an enabled route")?;
+                drop(menus);
                 let id = choice.id.as_deref().context("no explicit graphics route was selected")?;
                 self.library_model()?.set_title_graphics_stack(
                     &title_id,
@@ -1598,6 +1601,7 @@ impl AppDelegate {
             home_views: OnceCell::new(),
             settings_views: OnceCell::new(),
             library_views: OnceCell::new(),
+            pending_library_launch: RefCell::new(None),
             dependency_views: OnceCell::new(),
             recovery_views: OnceCell::new(),
             resources,
@@ -3654,12 +3658,8 @@ impl AppDelegate {
                     hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
                     GraphicsOptionPicker { id: option.id, picker, hint }
                 }).collect();
-            Self::add_button(
-                self,
-                &content,
-                mtm,
-                "Launch Selected Game",
-                76.0,
+            let play = Self::make_button_at(
+                self, &content, mtm, "Launch Selected Game", 28.0, 76.0,
                 sel!(startSelectedGame:),
             );
             Self::add_button(
@@ -3701,6 +3701,10 @@ impl AppDelegate {
                 compatibility_options,
                 selection_message,
                 selected_title_id: RefCell::new(None),
+                menus: RefCell::new(LibraryMenus::default()),
+                last_guest_revision: Cell::new(u64::MAX),
+                last_launch_result: RefCell::new(None),
+                play,
             }
         })
     }
@@ -4261,12 +4265,11 @@ impl AppDelegate {
                     .setStringValue(&NSString::from_str(&format!("Settings error: {error:#}"))),
             }
         }
-        if self
-            .ivars()
-            .library_views
-            .get()
-            .is_some_and(|views| views.window.isVisible())
-        {
+        if self.ivars().library_views.get().is_some_and(|views| {
+            views.window.isVisible()
+                && views.last_guest_revision.get()
+                    != self.ivars().controller.borrow().library_revision()
+        }) {
             self.refresh_library();
         }
     }
@@ -4469,6 +4472,9 @@ impl AppDelegate {
         if !views.window.isVisible() {
             return;
         }
+        views
+            .last_guest_revision
+            .set(self.ivars().controller.borrow().library_revision());
         let snapshot = self.library_snapshot();
         match snapshot {
             Ok(snapshot) => {
@@ -4498,14 +4504,91 @@ impl AppDelegate {
                     .graphics_stacks
                     .setStringValue(&NSString::from_str(""));
                 views.titles.setStringValue(&NSString::from_str(""));
+                *views.menus.borrow_mut() = LibraryMenus::default();
                 views.title_picker.removeAllItems();
                 views.title_picker.setEnabled(false);
                 views.stack_picker.removeAllItems();
                 views.stack_picker.setEnabled(false);
+                views.play.setEnabled(false);
                 for option in &views.compatibility_options {
                     option.picker.setEnabled(false);
                 }
             }
+        }
+    }
+
+    fn poll_library_launch(&self) {
+        let result = (|| -> Result<Option<(String, bool)>> {
+            let mut pending = self.ivars().pending_library_launch.borrow_mut();
+            let Some(intent) = pending.as_mut() else {
+                return Ok(None);
+            };
+            let step = {
+                let controller = self.ivars().controller.borrow();
+                intent.advance(
+                    std::time::Instant::now(),
+                    self.ivars().boot_preparation.borrow().is_some(),
+                    controller.owns_process(),
+                    controller.steam_library(),
+                    controller.guest_windows(),
+                )?
+            };
+            match step {
+                LibraryLaunchStep::Wait => Ok(None),
+                LibraryLaunchStep::Finished(message) => Ok(Some((message, true))),
+                LibraryLaunchStep::SendSteam(app_id) => {
+                    let delivery = limen_app::title_routes::publish_selected(
+                        &self.ivars().application_support,
+                        &self.ivars().disks.default_disk_path(),
+                        &intent.title_id,
+                    )?;
+                    anyhow::ensure!(
+                        delivery != limen_app::vm_service::LiveRoutes::NeedsRestart,
+                        "Saved settings need a new desktop session. Shut down and start Limen, then choose Play again."
+                    );
+                    let request_id = self
+                        .ivars()
+                        .controller
+                        .borrow_mut()
+                        .request_steam_launch(app_id)?;
+                    intent.sent(request_id);
+                    Ok(Some((
+                        format!("Requesting {} in Steam…", intent.display_name),
+                        false,
+                    )))
+                }
+            }
+        })();
+        match result {
+            Ok(Some((message, complete))) => {
+                if complete {
+                    self.ivars().pending_library_launch.borrow_mut().take();
+                }
+                self.refresh_library();
+                self.set_library_message(&message);
+            }
+            Err(error) => {
+                self.ivars().pending_library_launch.borrow_mut().take();
+                self.refresh_library();
+                self.set_library_message(&format!("Could not launch title: {error:#}"));
+            }
+            Ok(None) => {}
+        }
+        // A launcher can fail after its URI handoff was accepted. Preserve that
+        // result independently of the completed host request.
+        if self.ivars().pending_library_launch.borrow().is_none()
+            && let Some(views) = self.ivars().library_views.get()
+            && let Some(result) = self
+                .ivars()
+                .controller
+                .borrow()
+                .guest_windows()
+                .and_then(|report| report.steam_launch_result.as_ref())
+                .cloned()
+            && views.last_launch_result.borrow().as_ref() != Some(&result)
+        {
+            *views.last_launch_result.borrow_mut() = Some(result.clone());
+            self.set_library_message(&result.message);
         }
     }
 
@@ -4537,62 +4620,79 @@ impl AppDelegate {
             .as_ref()
             .filter(|id| report.titles.iter().any(|title| &title.title_id == *id))
             .cloned()
-            .or_else(|| report.titles.first().map(|title| title.title_id.clone()))
-            .context("the guest has no installed Steam titles")
+            .context("select an installed title from the current Library report")
     }
 
     fn refresh_library_selection(&self, snapshot: &LibrarySnapshot) {
         let Some(views) = self.ivars().library_views.get() else {
             return;
         };
-        // A record error belongs to its selected title, not the next selection.
         if views.selection_message.toolTip().is_some() {
             views.selection_message.setToolTip(None);
             views
                 .selection_message
                 .setStringValue(&NSString::from_str(""));
         }
-        let LibrarySnapshot::Reported(report) = snapshot else {
-            views.title_picker.removeAllItems();
-            views.title_picker.setEnabled(false);
-            views.stack_picker.removeAllItems();
-            views.stack_picker.setEnabled(false);
-            for option in &views.compatibility_options {
-                option.picker.setEnabled(false);
-            }
-            return;
-        };
-        let selected_title_id = self.selected_library_title_id(report).ok();
+        let menus =
+            LibraryMenus::from_snapshot(snapshot, views.selected_title_id.borrow().as_deref());
+        let previous = views.menus.replace(menus.clone());
         views
             .selected_title_id
             .borrow_mut()
-            .clone_from(&selected_title_id);
-        views.title_picker.removeAllItems();
-        for title in &report.titles {
-            let label = if title.graphics.is_err() {
-                format!("{} — settings need reset", title.display_name)
-            } else {
-                title.display_name.clone()
-            };
-            views
-                .title_picker
-                .addItemWithTitle(&NSString::from_str(&label));
+            .clone_from(&menus.selected_title_id);
+
+        if previous.titles != menus.titles {
+            views.title_picker.removeAllItems();
+            for (_, label) in &menus.titles {
+                views
+                    .title_picker
+                    .addItemWithTitle(&NSString::from_str(label));
+            }
         }
-        let selected_title_index = selected_title_id
-            .as_ref()
-            .and_then(|id| report.titles.iter().position(|title| &title.title_id == id));
-        if let Some(index) = selected_title_index {
+        if let Some(index) = menus
+            .titles
+            .iter()
+            .position(|(id, _)| Some(id) == menus.selected_title_id.as_ref())
+        {
             Self::select_picker(&views.title_picker, index);
         }
-        views.title_picker.setEnabled(!report.titles.is_empty());
+        views.title_picker.setEnabled(!menus.titles.is_empty());
 
-        views.stack_picker.removeAllItems();
-        let selected_title = selected_title_index.and_then(|index| report.titles.get(index));
-        if let Some(Err(error)) = selected_title.map(|title| &title.graphics) {
-            views
-                .stack_picker
-                .addItemWithTitle(&NSString::from_str("Saved settings are invalid"));
-            views.stack_picker.setEnabled(false);
+        if previous.stacks != menus.stacks {
+            views.stack_picker.removeAllItems();
+            views.stack_picker.setAutoenablesItems(false);
+            for (index, choice) in menus.stacks.iter().enumerate() {
+                views
+                    .stack_picker
+                    .addItemWithTitle(&NSString::from_str(&choice.label));
+                if let Some(item) = views
+                    .stack_picker
+                    .itemAtIndex(isize::try_from(index).expect("catalogue-sized picker index fits"))
+                {
+                    item.setEnabled(choice.enabled);
+                }
+            }
+        }
+        if let Some(index) = menus.stacks.iter().position(|choice| choice.selected) {
+            Self::select_picker(&views.stack_picker, index);
+        }
+        views
+            .stack_picker
+            .setEnabled(menus.stacks.iter().any(|choice| choice.enabled));
+
+        let selected = match snapshot {
+            LibrarySnapshot::Reported(report) => report
+                .titles
+                .iter()
+                .find(|title| Some(&title.title_id) == menus.selected_title_id.as_ref()),
+            LibrarySnapshot::NotReported => None,
+        };
+        views.play.setEnabled(
+            selected.is_some_and(|title| title.graphics.is_ok())
+                && self.ivars().pending_library_launch.borrow().is_none()
+                && !self.ivars().termination_pending.get(),
+        );
+        if let Some(Err(error)) = selected.map(|title| &title.graphics) {
             for option in &views.compatibility_options {
                 option.picker.setEnabled(false);
             }
@@ -4602,29 +4702,9 @@ impl AppDelegate {
                 .setToolTip(Some(&NSString::from_str(error)));
             return;
         }
-        let choices = selected_title.map_or_else(Vec::new, |title| report.stack_choices(title));
-        views.stack_picker.setAutoenablesItems(false);
-        for (index, choice) in choices.iter().enumerate() {
-            views
-                .stack_picker
-                .addItemWithTitle(&NSString::from_str(&choice.label));
-            if let Some(item) = views
-                .stack_picker
-                .itemAtIndex(isize::try_from(index).expect("catalogue-sized picker index fits"))
-            {
-                item.setEnabled(choice.enabled);
-            }
-            if choice.selected {
-                Self::select_picker(&views.stack_picker, index);
-            }
-        }
-        views
-            .stack_picker
-            .setEnabled(choices.iter().any(|choice| choice.enabled));
-        match self
-            .library_model()
-            .and_then(|model| model.title_compatibility_settings(selected_title_id.as_deref()))
-        {
+        match self.library_model().and_then(|model| {
+            model.title_compatibility_settings(menus.selected_title_id.as_deref())
+        }) {
             Ok(options) => {
                 for option in options {
                     if let Some(view) = views
@@ -4634,7 +4714,7 @@ impl AppDelegate {
                     {
                         Self::select_picker(&view.picker, option.selected_index);
                         view.picker
-                            .setEnabled(selected_title_id.is_some() && option.supported);
+                            .setEnabled(menus.selected_title_id.is_some() && option.supported);
                     }
                 }
             }

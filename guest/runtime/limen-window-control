@@ -381,6 +381,58 @@ class Bridge:
         return {'windows': list(self.windows.values())[:128], 'message': 'Request sent'}
 
 
+class SteamLauncher:
+    """Bounded, nonblocking URI handoffs in the desktop's own environment."""
+    def __init__(self):
+        self.children = []
+        self.result = None
+
+    def poll(self):
+        active = []
+        for child, request_id, app_id in self.children:
+            status = child.poll()
+            if status is None:
+                active.append((child, request_id, app_id))
+            elif status and self.result and self.result['request_id'] == request_id:
+                self.result = {
+                    'request_id': request_id, 'app_id': app_id, 'error': True,
+                    'message': f'Steam launch failed (exit {status}). Open Steam in the desktop and check limen-steam-launch.log.',
+                }
+        self.children = active
+
+    def launch(self, request):
+        app_id, request_id = request.get('app_id'), request.get('request_id')
+        if type(app_id) is not int or not 0 < app_id <= 0xffffffff:
+            raise ValueError('Steam AppID must be a nonzero 32-bit integer')
+        if type(request_id) is not int or not 0 < request_id <= 0xffffffffffffffff:
+            raise ValueError('Invalid Steam launch request identity')
+        if os.getuid() == 0:
+            raise ValueError('Steam must run as the desktop user')
+        self.poll()
+        if self.result and self.result['request_id'] == request_id:
+            if self.result['app_id'] != app_id:
+                raise ValueError('Steam launch request identity was reused')
+            return
+        if len(self.children) >= 8:
+            raise ValueError('Previous Steam requests are still running; check Steam in the desktop')
+        self.result = {
+            'request_id': request_id, 'app_id': app_id, 'error': False,
+            'message': f'Requested Steam AppID {app_id}. Sign in or finish compatibility setup in the desktop; game launch is not yet confirmed.',
+        }
+        try:
+            log = Path(os.environ['XDG_RUNTIME_DIR']) / 'limen-steam-launch.log'
+            with log.open('a') as stream:
+                child = subprocess.Popen(
+                    ['/usr/local/bin/limen-steam', f'steam://rungameid/{app_id}'],
+                    stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                    start_new_session=True)
+            self.children.append((child, request_id, app_id))
+            self.poll()
+        except OSError as error:
+            self.result['error'] = True
+            self.result['message'] = f'Could not request Steam: {error}. Open Steam in the desktop.'
+
+
 class WindowService:
     """Keep the host endpoint alive across compositor stalls/disconnects.
 
@@ -390,12 +442,20 @@ class WindowService:
     """
     def __init__(self):
         self.bridge = None
+        self.steam = SteamLauncher()
 
     def request(self, request):
         try:
             if self.bridge is None:
                 self.bridge = Bridge()
-            return self.bridge.request(request)
+            launching = request.get('action') == 'launch-steam'
+            report = self.bridge.request({'action': 'list'} if launching else request)
+            if launching:
+                self.steam.launch(request)
+            self.steam.poll()
+            report['steam_launch_supported'] = True
+            report['steam_launch_result'] = self.steam.result
+            return report
         except OSError as error:
             if self.bridge is not None:
                 self.bridge.sock.close()
