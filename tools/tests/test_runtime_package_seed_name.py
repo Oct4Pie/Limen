@@ -93,6 +93,23 @@ class RuntimeSeedArchiveTests(unittest.TestCase):
         self.assertIn(manifest["files"]["kernel"], kernel["artifacts"])
         self.assertFalse(payload["notices_complete"])
         self.assertFalse(payload["initrd"]["notices_complete"])
+        initrd_collection = self.root / "initrd-notices"
+        initrd_collector = notices.Collector(ROOT, initrd_collection, {"components": {}})
+        initrd_text = b"Exact Alpine notice\r\n\xff\n"
+        initrd_notice = initrd_collector.add_text("fixture", "COPYING", initrd_text)
+        initrd_collector.gap("fixture", "source_review", "pending source review")
+        inventory = initrd_collector.finish("alpine-initrd")
+        inventory["artifacts"] = [manifest["files"]["initrd"]]
+        (initrd_collection / "inventory.json").write_text(json.dumps(inventory))
+        subprocess.run([sys.executable, "-B", "-c", block, str(self.stage), "notices-fixture",
+                        str(graphics), str(ROOT), str(collection), "alpine-fixture/initramfs-limen",
+                        str(initrd_collection)], check=True, capture_output=True)
+        package = self.root / "with-alpine-notices.tar.zst"
+        gate.pack_stage(self.stage, package)
+        payload = json.loads(subprocess.check_output(["tar", "-xOf", str(package), gate.NOTICES_PATH]))
+        self.assertEqual(base64.b64decode(payload["initrd"]["original_files"][initrd_notice]["data"]), initrd_text)
+        self.assertIn("source_review", {item["kind"] for item in payload["gaps"]})
+        self.assertFalse(payload["corresponding_source_delivery_complete"])
 
     def test_a_noncanonical_seed_cache_is_not_reused(self):
         self.seed.with_suffix('.ext4.tar.zst').write_bytes(b'old noncanonical archive')

@@ -687,27 +687,40 @@ def kernel(collector, arguments):
                                  sha256=digest(selected_image))]
 
 
-def runtime_package_payload(kernel_notices, records, initrd_origin):
-    """Bind the original kernel notice files to the selected package bytes.
-
-    Base64 preserves text encodings and line endings exactly. These JSON paths
-    are data, never additional archive members or extraction destinations.
-    """
-    inventory = json.loads((kernel_notices / "inventory.json").read_text())
-    linux = next((row for row in inventory["components"] if row["id"] == "linux"), None)
-    if not linux or records["kernel"] not in linux.get("artifacts", []):
-        raise ValueError("kernel notice inventory does not match the selected package Image")
+def notice_collection_payload(root):
+    """Preserve bytes as JSON data, never as extra extraction destinations."""
+    if root.is_symlink():
+        raise ValueError("notice collection contains a symlink")
     original_files = {}
-    for path in sorted(kernel_notices.rglob("*")):
+    total = 0
+    for path in sorted(root.rglob("*")):
         if path.is_symlink():
             raise ValueError("notice collection contains a symlink")
         if path.is_file():
+            total += path.stat().st_size
+            if total > MAX_NOTICE:
+                raise ValueError("notice collection exceeds the package limit")
             data = path.read_bytes()
-            original_files[path.relative_to(kernel_notices).as_posix()] = {
+            original_files[path.relative_to(root).as_posix()] = {
                 "encoding": "base64", "size": len(data), "data": base64.b64encode(data).decode("ascii")}
-    return dict(schema_version=1, notices_complete=False,
+    inventory = json.loads((root / "inventory.json").read_text())
+    return dict(inventory=inventory, original_files=original_files)
+
+
+def runtime_package_payload(kernel_notices, records, initrd_origin, initrd_notices=None):
+    """Bind original notice texts and qualified inventory to selected bytes.
+
+    Prepared initrd input is optional. Missing or incomplete inputs remain
+    explicit gaps; a matching artifact record is necessary even for a partial
+    inventory. No collection asserts that corresponding source was delivered.
+    """
+    kernel_payload = notice_collection_payload(kernel_notices)
+    linux = next((row for row in kernel_payload["inventory"]["components"] if row["id"] == "linux"), None)
+    if not linux or records["kernel"] not in linux.get("artifacts", []):
+        raise ValueError("kernel notice inventory does not match the selected package Image")
+    payload = dict(schema_version=1, notices_complete=False,
         corresponding_source_delivery_complete=False,
-        kernel=dict(inventory=inventory, original_files=original_files),
+        kernel=kernel_payload,
         initrd=dict(id="alpine-initramfs", selected_origin=initrd_origin,
                     artifact=records["initrd"], notices_complete=False,
                     source_delivery="matching Alpine inputs, notices and local initramfs modifications not collected"),
@@ -718,6 +731,17 @@ def runtime_package_payload(kernel_notices, records, initrd_origin):
                    detail="Selected initrd is outside the Debian guest-stage inventory; collect its exact Alpine/BusyBox/package and local build inputs before publication."),
               dict(component="guest", kind="separate_guest_inventory",
                    detail="Retain and review the guest-stage inventory alongside this package record.")])
+    if initrd_notices is not None:
+        prepared = notice_collection_payload(initrd_notices)
+        inventory = prepared["inventory"]
+        if inventory.get("kind") != "alpine-initrd" or records["initrd"] not in inventory.get("artifacts", []):
+            raise ValueError("initrd notice inventory does not match the selected package initrd")
+        payload["initrd"].update(prepared)
+        payload["initrd"]["notices_complete"] = inventory.get("notices_complete") is True
+        payload["initrd"]["source_delivery"] = "local source preparation only; review inventory gaps before publication"
+        payload["gaps"] = [gap for gap in payload["gaps"] if gap["component"] != "alpine-initramfs"]
+        payload["gaps"].extend(inventory.get("gaps", []))
+    return payload
 
 
 def parse_overrides(values):

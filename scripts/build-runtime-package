@@ -83,7 +83,8 @@ else
 fi
 
 python3 - "$stage" "$runtime_version" "$temporary/graphics-provenance.json" \
-    "$project_dir" "$temporary/kernel-notices" "$(basename -- "$(dirname -- "$initrd")")/$(basename -- "$initrd")" <<'PY'
+    "$project_dir" "$temporary/kernel-notices" "$(basename -- "$(dirname -- "$initrd")")/$(basename -- "$initrd")" \
+    "${LIMEN_INITRD_NOTICES:-}" <<'PY'
 from __future__ import annotations
 import hashlib
 import json
@@ -113,7 +114,8 @@ for key, relative in (
         "size": path.stat().st_size,
     }
 
-notices = runtime_package_payload(Path(sys.argv[5]), records, sys.argv[6])
+initrd_notices = Path(sys.argv[7]) if len(sys.argv) > 7 and sys.argv[7] else None
+notices = runtime_package_payload(Path(sys.argv[5]), records, sys.argv[6], initrd_notices)
 notice_bytes = (json.dumps(notices, indent=2, sort_keys=True) + "\n").encode("utf-8")
 if len(notice_bytes) > MAX_NOTICES_BYTES:
     raise SystemExit("runtime notice payload exceeds the 16 MiB limit")
