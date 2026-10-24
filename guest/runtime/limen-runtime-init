@@ -143,6 +143,13 @@ memory_guard_pid=$!
 # UI/backend transport and other desktop applications.
 ip link set dev lo up
 hostname limen
+# The Mac passes its time zone as TZ; programs that read /etc/localtime
+# instead (the top bar clock, Wine) should agree with it.
+case "${TZ:-}" in
+    ''|*..*|/*) ;;
+    *) test ! -f "/usr/share/zoneinfo/$TZ" ||
+        ln -sfn "/usr/share/zoneinfo/$TZ" /etc/localtime || true ;;
+esac
 # Limen enlarges the disk file only while the VM is off (Settings > Disk
 # size); grow the mounted root to match. A failure keeps the old size.
 test ! -b /dev/vda || python3 -I /usr/local/bin/limen-grow-root \

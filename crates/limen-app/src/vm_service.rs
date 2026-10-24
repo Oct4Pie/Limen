@@ -701,6 +701,15 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
     // 4x at the 2x desktop. Runtime 4 sessions predate the guest-side fix in
     // limen-desktop-session, so the host supplies it; 96 is right at 1x too.
     command_line.push_str(" QT_FONT_DPI=96");
+    // Show the Mac's local time on the desktop clock and to games; without
+    // TZ the guest uses UTC.
+    if let Some(zone) = std::fs::read_link("/etc/localtime")
+        .ok()
+        .and_then(|target| time_zone_name(&target))
+    {
+        command_line.push_str(" TZ=");
+        command_line.push_str(&zone);
+    }
     // A directory alone doesn't enable Proton logging. Expose the Mac sink
     // even with Minimal logs, including Steam tools that bypass our wrapper.
     command_line.push_str(" PROTON_LOG_DIR=");
@@ -1224,6 +1233,20 @@ pub fn shared_folders_file(disk: &std::path::Path) -> std::path::PathBuf {
     disk.with_file_name("shared-folders.toml")
 }
 
+/// The IANA zone name from a `/etc/localtime` link target, if it is a plain
+/// name that is safe on the kernel command line.
+fn time_zone_name(target: &std::path::Path) -> Option<String> {
+    let target = target.to_str()?;
+    let (_, zone) = target.split_once("/zoneinfo/")?;
+    (!zone.is_empty()
+        && !zone.starts_with('/')
+        && !zone.contains("..")
+        && zone
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/_+-".contains(&byte)))
+    .then(|| zone.to_owned())
+}
+
 fn boot_local_cache_key(preferences: &AppPreferences, stack: &GraphicsStack) -> Result<String> {
     let preferences = toml::to_string(&identity_preferences(preferences))
         .context("could not serialize cache identity")?;
@@ -1261,6 +1284,25 @@ pub fn presentation_configuration_identity(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn time_zone_name_accepts_only_plain_zone_names() {
+        use std::path::Path;
+        assert_eq!(
+            time_zone_name(Path::new("/var/db/timezone/zoneinfo/America/Los_Angeles")).as_deref(),
+            Some("America/Los_Angeles")
+        );
+        assert_eq!(
+            time_zone_name(Path::new("/usr/share/zoneinfo/Etc/GMT+8")).as_deref(),
+            Some("Etc/GMT+8")
+        );
+        assert_eq!(time_zone_name(Path::new("/etc/localtime.custom")), None);
+        assert_eq!(
+            time_zone_name(Path::new("/zoneinfo/../../etc/passwd")),
+            None
+        );
+        assert_eq!(time_zone_name(Path::new("/zoneinfo/A B")), None);
+    }
     #[test]
     fn isolated_cgl_launch_does_not_require_a_vulkan_manifest() {
         let root = tempfile::tempdir().unwrap();
