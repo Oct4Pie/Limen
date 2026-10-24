@@ -151,17 +151,12 @@ def trim(root: Path, symbols: Path, objcopy: str, preserve_index: bool = False) 
         raise ValueError("need a staging directory and a new symbols directory")
     symbols.mkdir(parents=True)
     removed = []
-    # Docker's ARM64 export may leave its host Rosetta-cache alias in the x86
-    # root. FEX never uses it; don't ship or follow a host-emulation reference.
-    rosetta = root / "opt/limen/x86-rootfs/root/build/rosetta"
-    if rosetta.is_symlink():
-        removed.append({"path": rosetta.relative_to(root).as_posix(), "bytes": 0})
-        rosetta.unlink()
     # The app only launches native Proton. FEX still needs this root's ELF
-    # loader/shared libraries, but never Debian's parallel Wine installation.
+    # loader/shared libraries, never its root login or parallel Wine. The
+    # Docker-exported root home can contain an unused host-emulation alias.
     unused = ["opt/limen/x86-rootfs/usr/lib/x86_64-linux-gnu/wine",
               "opt/limen/x86-rootfs/usr/lib/wine",
-              "opt/limen/x86-rootfs/root/build/rosetta",
+              "opt/limen/x86-rootfs/root",
               "opt/limen/proton/proton.orig"]
     # This VMM exposes virtio-gpu, never PCI/platform hardware. Keep Venus and
     # Lavapipe, including diagnostic menu rows; gfxstream isn't shipped.

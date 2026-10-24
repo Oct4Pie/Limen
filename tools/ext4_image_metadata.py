@@ -21,6 +21,8 @@ that wants a subtree left alone passes it to `--preserve`.
 """
 import argparse
 import json
+import os
+from pathlib import Path, PurePosixPath
 import random
 import re
 import subprocess
@@ -102,7 +104,25 @@ def used_inodes(dumpe2fs, image):
     return [number for number in range(1, int(total.group(1)) + 1) if number not in free]
 
 
-def load(metadata, preserve):
+def beneath_removed(name, removed):
+    while name:
+        if name in removed:
+            return True
+        name = name.rpartition('/')[0]
+    return False
+
+
+def load(metadata, preserve, removed_index=None, stage_root=None, excluded=None):
+    removed = set()
+    if removed_index:
+        if not stage_root:
+            raise ValueError('trim metadata requires its staged root')
+        for row in json.loads(Path(removed_index).read_text())['removed']:
+            name = row['path']
+            path = PurePosixPath(name)
+            if not name or path.is_absolute() or '..' in path.parts:
+                raise ValueError('invalid trimmed metadata path')
+            removed.add('/' + name)
     intended = {}
     for path in metadata:
         with open(path, encoding='utf-8') as handle:
@@ -111,6 +131,14 @@ def load(metadata, preserve):
                     continue
                 name, uid, gid, mode = line.rstrip('\n').split('\t')
                 if any(name == root or name.startswith(root.rstrip('/') + '/') for root in preserve):
+                    continue
+                # Developer overlays can restore player headers/manuals. Only
+                # skip a recorded removal while it is still absent; unrelated
+                # missing paths must keep failing the normal consistency check.
+                if (beneath_removed(name, removed)
+                        and not os.path.lexists(Path(stage_root) / name.lstrip('/'))):
+                    if excluded is not None:
+                        excluded.append(name)
                     continue
                 intended[name] = (int(uid), int(gid), int(mode))
     return intended
@@ -151,7 +179,8 @@ def address(debugfs, image, path, cache):
 
 
 def apply_metadata(args):
-    intended = load(args.metadata, args.preserve)
+    excluded = []
+    intended = load(args.metadata, args.preserve, args.removed_index, args.stage_root, excluded)
     script, unresolved, cache = [], [], {}
     defaulted = 0
     if args.default_owner:
@@ -190,6 +219,7 @@ def apply_metadata(args):
     report = {
         'image': args.image,
         'entries': len(intended),
+        'trimmed_entries': len(excluded),
         'inodes_defaulted': defaulted,
         'commands': len(script),
         'missing_in_image': len(missing),
@@ -213,7 +243,7 @@ def apply_metadata(args):
 
 
 def verify(args):
-    intended = load(args.metadata, args.preserve)
+    intended = load(args.metadata, args.preserve, args.removed_index, args.stage_root)
     names = sorted(path for path, value in intended.items() if value[2] > 0 and value[2] & 0o6000)
     names += sorted(path for path, value in intended.items() if value[0] or value[1])
     remaining = sorted(set(intended) - set(names))
@@ -290,6 +320,8 @@ def main():
         action.add_argument('--debugfs', default='/opt/homebrew/opt/e2fsprogs/sbin/debugfs')
         action.add_argument('--preserve', nargs='*', default=[],
                             help='subtrees to leave exactly as the image has them')
+        action.add_argument('--removed-index', help='exact player trim ledger')
+        action.add_argument('--stage-root', help='staged tree, including any developer overlay')
         action.add_argument('--report')
         action.add_argument('--dumpe2fs', default='/opt/homebrew/opt/e2fsprogs/sbin/dumpe2fs')
         action.add_argument('--default-owner',

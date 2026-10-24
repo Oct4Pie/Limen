@@ -4,6 +4,7 @@ set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 . "$project_dir/scripts/lib/public-build-env"
+. "$project_dir/scripts/lib/neutral-native-workspace"
 source_dir="$project_dir/build/upstream/WebKit-angle"
 angle_dir="$source_dir/Source/ThirdParty/ANGLE"
 output_dir="$project_dir/build/runtime/angle"
@@ -51,7 +52,8 @@ inputs=$(
         xcodebuild -version
         xcrun --sdk macosx --show-sdk-version
         printf '%s\n' "arm64 Release deployment=26.0 jobs=$jobs"
-        shasum -a 256 "$0" | awk '{print $1}'
+        shasum -a 256 "$0" "$project_dir/scripts/lib/public-build-env" \
+            "$project_dir/scripts/lib/neutral-native-workspace" | awk '{print $1}'
     } | shasum -a 256 | awk '{print $1}'
 )
 if test -f "$output_dir/build.inputs" &&
@@ -67,15 +69,17 @@ git -C "$source_dir" apply --check "$stride_patch"
 git -C "$source_dir" apply "$stride_patch"
 cleanup_patch() {
     git -C "$source_dir" apply --reverse "$stride_patch"
+    limen_remove_neutral_workspace
 }
 trap cleanup_patch EXIT
 trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 
-rm -rf "$angle_dir/ANGLE.xcarchive"
+limen_prepare_neutral_workspace angle "$inputs" "$source_dir"
+angle_dir="$limen_neutral_workspace/source/Source/ThirdParty/ANGLE"
 (
     cd "$angle_dir"
-    xcodebuild archive -jobs "$jobs"         -archivePath ANGLE         -scheme ANGLE         -sdk macosx         -arch arm64         -configuration Release         WEBCORE_LIBRARY_DIR=/usr/local/lib         NORMAL_UMBRELLA_FRAMEWORKS_DIR=         CODE_SIGNING_ALLOWED=NO         IPHONEOS_DEPLOYMENT_TARGET=14.0         MACOSX_DEPLOYMENT_TARGET=26.0         XROS_DEPLOYMENT_TARGET=1.0         COMPILER_INDEX_STORE_ENABLE=NO         "OTHER_CFLAGS=\$(inherited) $CFLAGS -Wno-unnecessary-virtual-specifier -Wno-nontrivial-memcall"         "OTHER_CPLUSPLUSFLAGS=\$(inherited) $CXXFLAGS -U_LIBCPP_ENABLE_ASSERTIONS -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE -Wno-unnecessary-virtual-specifier -Wno-nontrivial-memcall"
+    xcodebuild archive -jobs "$jobs" -derivedDataPath "$limen_neutral_workspace/DerivedData" -archivePath ANGLE -scheme ANGLE -sdk macosx -arch arm64 -configuration Release MTL_ENABLE_DEBUG_INFO=NO WEBCORE_LIBRARY_DIR=/usr/local/lib NORMAL_UMBRELLA_FRAMEWORKS_DIR= CODE_SIGNING_ALLOWED=NO IPHONEOS_DEPLOYMENT_TARGET=14.0 MACOSX_DEPLOYMENT_TARGET=26.0 XROS_DEPLOYMENT_TARGET=1.0 COMPILER_INDEX_STORE_ENABLE=NO "OTHER_CFLAGS=\$(inherited) $CFLAGS -Wno-unnecessary-virtual-specifier -Wno-nontrivial-memcall" "OTHER_CPLUSPLUSFLAGS=\$(inherited) $CXXFLAGS -U_LIBCPP_ENABLE_ASSERTIONS -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE -Wno-unnecessary-virtual-specifier -Wno-nontrivial-memcall"
 ) > "$project_dir/build/build-angle-host.log" 2>&1 || {
     tail -n 80 "$project_dir/build/build-angle-host.log" >&2
     exit 1

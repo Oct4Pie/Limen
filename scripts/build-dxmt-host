@@ -3,6 +3,7 @@ set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$project_dir/scripts/lib/public-build-env"
+. "$project_dir/scripts/lib/neutral-native-workspace"
 source_dir="$project_dir/build/upstream/dxmt"
 build_dir="$source_dir/build-limen"
 install_dir="$project_dir/build/runtime/dxmt"
@@ -67,6 +68,18 @@ test -z "$(git -C "$source_dir" status --short)" || {
 }
 git -C "$source_dir" apply --check "$staging_patch"
 git -C "$source_dir" apply "$staging_patch"
+neutral_identity=$({
+    printf '%s\n' "$revision" "$llvm_version"
+    xcrun --sdk macosx --show-sdk-version
+    shasum -a 256 "$0" "$staging_patch" "$project_dir/scripts/lib/public-build-env" \
+        "$project_dir/scripts/lib/neutral-native-workspace" | awk '{print $1}'
+} | shasum -a 256 | awk '{print $1}')
+trap limen_remove_neutral_workspace EXIT
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
+limen_prepare_neutral_workspace dxmt "$neutral_identity" "$source_dir"
+source_dir="$limen_neutral_workspace/source"
+build_dir="$source_dir/build-limen"
 
 if test ! -x "$tool_dir/bin/meson"; then
     python3 -m venv "$tool_dir"

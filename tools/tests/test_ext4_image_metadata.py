@@ -22,6 +22,29 @@ TOOL = ROOT / 'tools/ext4_image_metadata.py'
 E2FS = Path('/opt/homebrew/opt/e2fsprogs/sbin')
 PAYLOAD = b'#!/bin/true\n' + b'x' * 64
 
+
+class TrimMetadataTests(unittest.TestCase):
+    def test_only_recorded_absent_paths_are_excluded_and_restored_headers_keep_owners(self):
+        from tools.ext4_image_metadata import load
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stage = root / 'stage'
+            stage.mkdir()
+            metadata = root / 'metadata.tsv'
+            metadata.write_text('/usr/include/header.h\t0\t0\t33188\n'
+                                '/usr/bin/unexplained\t0\t0\t33261\n')
+            index = root / 'trim.json'
+            index.write_text(json.dumps({'removed': [{'path': 'usr/include', 'bytes': 1}]}))
+            excluded = []
+            self.assertEqual(set(load([metadata], [], index, stage, excluded)), {'/usr/bin/unexplained'})
+            self.assertEqual(excluded, ['/usr/include/header.h'])
+            (stage / 'usr/include').mkdir(parents=True)
+            (stage / 'usr/include/header.h').touch()
+            self.assertEqual(len(load([metadata], [], index, stage)), 2)
+            index.write_text(json.dumps({'removed': [{'path': '../outside', 'bytes': 1}]}))
+            with self.assertRaises(ValueError):
+                load([metadata], [], index, stage)
+
 # path, mode, uid, gid, tar type, link target
 ENTRIES = [
     ('usr/bin/', 0o755, 0, 0, tarfile.DIRTYPE, ''),

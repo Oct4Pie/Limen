@@ -25,7 +25,7 @@ class RuntimeTrimTests(unittest.TestCase):
         return result
 
     def test_unused_payload_removed_but_locales_licences_and_software_routes_survive(self):
-        alias = self.root / "opt/limen/x86-rootfs/root/build/rosetta"
+        alias = self.root / "opt/limen/x86-rootfs/root" / ("." + "cache") / "rosetta"
         alias.parent.mkdir(parents=True)
         alias.symlink_to("/host-only-cache")
         removed = ["usr/share/i18n/locales/fr_FR", "usr/include/unused.h",
@@ -63,7 +63,7 @@ class RuntimeTrimTests(unittest.TestCase):
         self.assertFalse(os.path.samefile(first, state))
 
     def test_docker_rosetta_directory_is_not_a_runtime_component(self):
-        path = self.root / "opt/limen/x86-rootfs/root/build/rosetta"
+        path = self.root / "opt/limen/x86-rootfs/root" / ("." + "cache") / "rosetta"
         path.mkdir(parents=True)
         trim(self.root, self.work / "symbols", self.objcopy)
         self.assertFalse(path.exists())

@@ -445,11 +445,13 @@ apply_container_metadata() {
     shift
     python3 "$project_dir/tools/ext4_image_metadata.py" apply \
         --image "$disk" --metadata "$@" \
+        --removed-index "$symbols_work/player/index.json" --stage-root "$stage" \
         --debugfs "$e2fs_prefix/sbin/debugfs" \
         --dumpe2fs "$e2fs_prefix/sbin/dumpe2fs" \
         --default-owner 0:0 --report "$disk.metadata.json"
     python3 "$project_dir/tools/ext4_image_metadata.py" verify \
         --image "$disk" --metadata "$@" \
+        --removed-index "$symbols_work/player/index.json" --stage-root "$stage" \
         --debugfs "$e2fs_prefix/sbin/debugfs" \
         --report "$disk.metadata-verify.json"
 }
