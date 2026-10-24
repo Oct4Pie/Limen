@@ -162,11 +162,12 @@ class RouteNotificationMonitor:
     @staticmethod
     def show(item):
         rejected = item['kind'] == 'error'
-        title = 'Graphics route unavailable' if rejected else 'Graphics route adjusted'
-        lead = ('Could not use the selected graphics routes for' if rejected else
-                'Limen adjusted the graphics route for')
-        message = (f"{lead} {item['program']} (Steam {item['appid']}).\n\n"
-                   f"{item['message']}\n\nFull routing details are in the game logs.")
+        # The raw LIMEN_* route records stay in the queue and the game logs;
+        # the dialog says what happened in plain words.
+        title = 'Graphics Setting Unavailable' if rejected else 'Graphics Setting Changed'
+        message = (f"{item['program']} couldn’t use the graphics setting you chose. "
+                   "Details are in the game log." if rejected else
+                   f"Limen adjusted the graphics setting for {item['program']} so it can run.")
         return subprocess.Popen(['/usr/local/bin/limen-quick-settings',
                           '--error' if rejected else '--info', title, message],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

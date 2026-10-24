@@ -2,7 +2,7 @@
 Type=Application
 Version=1.0
 Name=Terminal
-Comment=Command line access to the Limen Linux runtime
+Comment=Use the Linux command line
 Exec=/usr/local/bin/limen-terminal
 Icon=utilities-terminal
 Terminal=false

@@ -61,8 +61,8 @@ def run(path, command, limit=LOG_BYTES, startup_error_argv=None):
             # No child exists yet, so its normal failure-dialog trap cannot run.
             # Detach the existing dialog with no inherited output pipes: waiting
             # for acknowledgement must not hold the failed launcher open.
-            message = (f'The launcher could not begin: {error}. Launch log: {path}. '
-                       'Your environment has not been reset.')
+            # The exception itself stays on stderr; the dialog stays short.
+            message = f'Try again. If it keeps happening, include this log in a bug report: {path}'
             try:
                 subprocess.Popen([*startup_error_argv, message], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

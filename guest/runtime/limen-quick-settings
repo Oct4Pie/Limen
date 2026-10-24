@@ -42,7 +42,7 @@ def brightness_level() -> int | None:
 
 class QuickSettings(Gtk.Window):
     def __init__(self, standalone: bool = False) -> None:
-        super().__init__(title="Settings" if standalone else "Quick settings")
+        super().__init__(title="Settings" if standalone else "Quick Settings")
         self.standalone = standalone
         screen = Gdk.Screen.get_default()
         visual = screen.get_rgba_visual()
@@ -188,13 +188,13 @@ class QuickSettings(Gtk.Window):
         self.mute = Gtk.ToggleButton()
         self.mute.get_style_context().add_class("icon")
         self.mute.set_relief(Gtk.ReliefStyle.NONE)
-        self.mute.get_accessible().set_name("Mute guest sound")
+        self.mute.get_accessible().set_name("Mute")
         self.mute.set_tooltip_text("Mute")
         self.mute_icon = Gtk.Image.new_from_icon_name("audio-volume-high-symbolic",
                                                       Gtk.IconSize.BUTTON)
         self.mute.add(self.mute_icon)
         self.volume_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
-        self.volume_value = self.slider_row(sound, self.mute, self.volume_scale, "Guest volume")
+        self.volume_value = self.slider_row(sound, self.mute, self.volume_scale, "Volume")
         level = mixer_level()
         self.volume_scale.set_sensitive(level is not None)
         self.mute.set_sensitive(level is not None)
@@ -215,7 +215,7 @@ class QuickSettings(Gtk.Window):
         sun.set_size_request(34, -1)
         self.brightness_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 20, 100, 1)
         self.brightness_value = self.slider_row(display, sun, self.brightness_scale,
-                                                "Guest brightness")
+                                                "Brightness")
         brightness = brightness_level()
         self.brightness_scale.set_sensitive(brightness is not None)
         self.brightness_scale.set_value(brightness if brightness is not None else 100)
@@ -227,16 +227,13 @@ class QuickSettings(Gtk.Window):
         # Power stays last and asks once, in place.
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         body.pack_start(footer, False, False, 0)
-        hint = Gtk.Label(label="Linux desktop controls", xalign=0)
-        hint.get_style_context().add_class("secondary")
-        footer.pack_start(hint, True, True, 0)
         power = Gtk.Button()
         power_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         power_box.pack_start(Gtk.Image.new_from_icon_name("system-shutdown-symbolic",
                                                           Gtk.IconSize.BUTTON), False, False, 0)
         power_box.pack_start(Gtk.Label(label="Shut Down…"), False, False, 0)
         power.add(power_box)
-        power.set_tooltip_text("Shut down Limen")
+        power.set_tooltip_text("Shut Down Limen")
         power.connect("clicked", self.confirm_shutdown)
         footer.pack_end(power, False, False, 0)
         self.power_button = power
@@ -245,7 +242,7 @@ class QuickSettings(Gtk.Window):
         self.shutdown_confirmation.set_no_show_all(True)
         self.shutdown_confirmation.pack_start(Gtk.Label(label="Shut down Limen?", xalign=0),
                                               False, False, 0)
-        warning = Gtk.Label(label="Open games and apps are closed first.", xalign=0)
+        warning = Gtk.Label(label="Open games and apps will quit.", xalign=0)
         warning.get_style_context().add_class("secondary")
         self.shutdown_confirmation.pack_start(warning, False, False, 0)
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)

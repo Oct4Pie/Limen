@@ -349,9 +349,8 @@ class Overview(bridge.Bridge):
         c.rect(0, 0, self.width, self.height, (.055, .063, .08, .97))
         margin = max(24, min(64, self.width * .05))
         c.text(margin, 57, 'Windows', 28)
-        c.text(margin, 83, 'Choose a window to return to', 14, (.62, .66, .73, 1))
-        c.text(margin, self.height - 24, 'Arrows / Tab to choose     Enter to open     Esc to return', 13, (.62, .66, .73, 1))
-        c.text(max(margin, self.width - 235), 54, 'CAPTURE LANE · PREVIEW', 12, (.72, .66, .51, 1))
+        c.text(margin, 83, 'Choose a window', 14, (.62, .66, .73, 1))
+        c.text(margin, self.height - 24, 'Arrow keys or Tab to choose  ·  Return to open  ·  Esc to close', 13, (.62, .66, .73, 1))
         items = list(self.windows.items())
         self.selected = min(self.selected, max(0, len(items) - 1))
         self.page = self.selected // 12

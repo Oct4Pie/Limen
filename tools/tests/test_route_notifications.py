@@ -77,10 +77,11 @@ class RouteNotificationTests(unittest.TestCase):
                     D['RouteNotificationMonitor'].show(item)
             self.assertEqual(spawn.call_count, 2)
             self.assertEqual(spawn.call_args_list[0].args[0][:3],
-                             ['/usr/local/bin/limen-quick-settings', '--info', 'Graphics route adjusted'])
+                             ['/usr/local/bin/limen-quick-settings', '--info', 'Graphics Setting Changed'])
             self.assertEqual(spawn.call_args_list[1].args[0][:3],
-                             ['/usr/local/bin/limen-quick-settings', '--error', 'Graphics route unavailable'])
-            self.assertIn(REJECTED, spawn.call_args_list[1].args[0][3])
+                             ['/usr/local/bin/limen-quick-settings', '--error', 'Graphics Setting Unavailable'])
+            self.assertIn(shown[1]['program'], spawn.call_args_list[1].args[0][3])
+            self.assertNotIn('LIMEN_', spawn.call_args_list[1].args[0][3])
             self.assertEqual(spawn.call_args.kwargs, dict(stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
 

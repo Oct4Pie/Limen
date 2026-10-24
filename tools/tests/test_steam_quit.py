@@ -55,7 +55,7 @@ class SteamQuitTests(unittest.TestCase):
                 self.assertTrue(notice.is_file(), 'logger startup failure lost the launcher dialog')
                 fields = notice.read_text().splitlines()
                 self.assertEqual(len(fields), 3, 'failure should show exactly one existing dialog')
-                self.assertEqual(fields[:2], ['--error', 'Steam could not ' + operation])
+                self.assertEqual(fields[:2], ['--error', 'Steam Couldn’t ' + operation.capitalize()])
                 self.assertIn(str(log), fields[2])
                 self.assertFalse((home / '.local/share/Steam').exists())
 
@@ -196,7 +196,7 @@ class SteamQuitTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 17, result.stderr)
                 self.assertNotIn("LIMEN_STEAM_QUIT_REQUESTED", result.stderr)
                 self.assertEqual(notice.read_text().splitlines()[:2],
-                                 ["--error", "Steam could not quit"])
+                                 ["--error", "Steam Couldn’t Quit"])
                 self.assertIn(str(fixture / 'custom cache/limen/log/steam-quit.log'), notice.read_text())
                 self.assertNotIn('~/.cache', notice.read_text())
                 self.assertFalse(forbidden.exists())

@@ -173,8 +173,8 @@ for _attempt in $(seq 1 50); do
 done
 if test "$ready" != 1 || ! kill -0 "$openbox_pid" "$tint2_pid" "$desktop_pid" "$plank_pid" "$display_follow_pid" 2>/dev/null; then
     echo LIMEN_DESKTOP_FAILED:component-startup >&2
-    /usr/local/bin/limen-quick-settings --error 'Limen could not start' \
-        'The desktop could not finish starting. Open Terminal from the desktop menu to inspect ~/build/limen/log.' || true
+    /usr/local/bin/limen-quick-settings --error 'Limen Couldn’t Start' \
+        'The desktop didn’t finish starting. Quit Limen and open it again.' || true
     exit 1
 fi
 # The mode follower may have written compact settings while tint2 started.

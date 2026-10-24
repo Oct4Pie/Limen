@@ -43,7 +43,7 @@ class LibrarySteamLaunchTests(unittest.TestCase):
         self.assertNotIn('shell', kwargs)
         self.assertNotIn('env', kwargs)
         self.assertTrue(kwargs['start_new_session'])
-        self.assertIn('not yet confirmed', self.launcher.result['message'])
+        self.assertIn('Opening the game in Steam', self.launcher.result['message'])
         self.child.kill.assert_not_called()
         self.child.terminate.assert_not_called()
         self.child.wait.assert_not_called()
@@ -77,7 +77,7 @@ class LibrarySteamLaunchTests(unittest.TestCase):
         self.launcher.poll()
         self.assertEqual(self.launcher.children, [])
         self.assertTrue(self.launcher.result['error'])
-        self.assertIn('exit 7', self.launcher.result['message'])
+        self.assertIn('error 7', self.launcher.result['message'])
 
     def test_outstanding_children_are_bounded_without_termination(self):
         for number in range(1, 9):

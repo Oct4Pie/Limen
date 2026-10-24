@@ -201,7 +201,7 @@ def request_action(prefix, appid):
             # The Mac queued a request; this offer still shows the complete
             # pinned prerequisite plan before any installation happens.
             accepted = install(prefix, data['verbs'])
-            publish(prefix, appid, 'Installed requested components' if accepted else 'Installation declined')
+            publish(prefix, appid, 'Components installed' if accepted else 'Installation canceled')
         else:
             if data['verbs']:
                 raise ValueError('reset request must not contain components')
@@ -216,7 +216,7 @@ def request_action(prefix, appid):
                 if pfx.exists():
                     pfx.rename(backup)
                     record(prefix, 'reset', backup=str(backup), saves='preserved in backup')
-                publish(prefix, appid, 'Prefix reset; old prefix and saves retained in guest backup')
+                publish(prefix, appid, 'Game settings reset; saves kept in a backup')
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         publish(prefix, appid, 'Request failed: ' + str(error).replace('\n', ' ')[:400])
         raise
@@ -280,7 +280,30 @@ def record(prefix, event, **fields):
         output.write(line + '\n')
 
 
-def confirm(message, notice_only=False):
+FRIENDLY_NAMES = {
+    'd3dx9': 'DirectX 9', 'd3dcompiler_43': 'DirectX Shader Compiler',
+    'd3dcompiler_47': 'DirectX Shader Compiler', 'dotnet40': '.NET Framework 4.0',
+    'dotnet48': '.NET Framework 4.8', 'xna40': 'XNA Framework 4.0', 'physx': 'NVIDIA PhysX',
+    'openal': 'OpenAL', 'xact': 'DirectX Audio (XACT)', 'xact_x64': 'DirectX Audio (XACT)',
+}
+
+
+def friendly_names(verbs):
+    """Product names a player recognises, in order and without duplicates."""
+    result = []
+    for verb in verbs:
+        if verb.startswith('vcrun'):
+            name = 'Microsoft Visual C++ ' + verb[5:]
+        elif verb.startswith('d3dx9_'):
+            name = 'DirectX 9'
+        else:
+            name = FRIENDLY_NAMES.get(verb, verb)
+        if name not in result:
+            result.append(name)
+    return ', '.join(result)
+
+
+def confirm(message, notice_only=False, title='Install Missing Components?'):
     # GTK is already shipped. Headless launches never consent on behalf of a
     # user. The CLI has explicit --yes for unattended disposable-prefix checks.
     if os.environ.get('LIMEN_DEPS_INTERACTIVE', '1') == '0' or (not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY')):
@@ -291,11 +314,12 @@ def confirm(message, notice_only=False):
         from gi.repository import Gtk
         if not Gtk.init_check()[0]:
             return False
-        dialog = Gtk.MessageDialog(text='Limen — Windows dependencies',
+        dialog = Gtk.MessageDialog(text=title,
                                    secondary_text=message, message_type=Gtk.MessageType.INFO if notice_only else Gtk.MessageType.QUESTION)
-        dialog.add_button('Continue without installing', Gtk.ResponseType.CANCEL)
+        dialog.add_button('OK' if notice_only else 'Not Now', Gtk.ResponseType.CANCEL)
         if not notice_only:
             dialog.add_button('Install', Gtk.ResponseType.OK)
+            dialog.set_default_response(Gtk.ResponseType.OK)
         answer = dialog.run() == Gtk.ResponseType.OK
         dialog.destroy()
         return answer
@@ -411,8 +435,9 @@ def install(prefix, verbs, yes=False):
         raise ValueError('unsupported dependency verb; no graphics/settings verbs accepted')
     prerequisites = details(verbs, table)
     record(prefix, 'requested', verbs=verbs, may_also_run=prerequisites)
-    warning = 'Install into ' + str(prefix) + ':\n' + ', '.join(verbs) + '\n\nDownloads are checksum-checked. Installers change this prefix. .NET can replace Wine-Mono. Individual removal is not supported; keep a prefix backup.'
-    warning += '\nMay also run prerequisites/settings: ' + json.dumps(prerequisites)
+    # The 'requested' record above keeps the prefix and prerequisite plan.
+    warning = ('Limen will install ' + friendly_names(verbs) + ' for this game. '
+               'Installed components can’t be removed later.')
     if not yes and not confirm(warning):
         record(prefix, 'declined', verbs=verbs)
         return False
@@ -472,22 +497,27 @@ def offer(prefix, program, log=None, appid=None):
     publish(prefix, appid)
     plan = selection(prefix, program, log, appid)
     record(prefix, 'selection', **{key: value for key, value in plan.items() if key != 'prefix'})
+    # The full plan, reasons and prerequisites are in the 'selection' record
+    # above; the dialog names only what the player is agreeing to.
+    game = program.stem
     if not plan['proposals']:
         if plan['unavailable']:
-            confirm('Unavailable on this runtime; no installer will run:\n' +
-                    '\n'.join(verb + ': ' + reason for verb, reason in plan['unavailable'].items()), notice_only=True)
+            confirm(friendly_names(plan['unavailable']) + ' can’t be installed on this Mac, so '
+                    + game + ' may not run correctly.', notice_only=True,
+                    title='Component Not Available')
         return False
-    message = '\n'.join(verb + ': ' + reason for verb, reason in plan['proposals'].items())
-    message += '\n\nPrefix: ' + str(prefix) + '\nInstall and ' + ('relaunch once?' if log else 'continue launch?')
-    message += '\nInstallers change this prefix; .NET can replace Wine-Mono. Keep a backup. No individual uninstall.'
-    message += '\nMay also run prerequisites/settings: ' + json.dumps(plan['may_also_run'])
+    needed = friendly_names(plan['proposals'])
+    them = 'them' if ', ' in needed else 'it'
+    message = (game + ' needs ' + needed + '. Limen can install ' + them
+               + (' and restart the game.' if log else ' before the game starts.')
+               + ' Installed components can’t be removed later.')
     if plan['unavailable']:
-        message += '\nUnavailable; not installed: ' + json.dumps(plan['unavailable'])
+        message += ' ' + friendly_names(plan['unavailable']) + ' isn’t available on this Mac.'
     if not confirm(message):
         record(prefix, 'declined', proposals=plan['proposals'])
         return False
     accepted = install(prefix, list(plan['proposals']), yes=True)
-    publish(prefix, appid, 'Installed selected components' if accepted else 'Installation declined')
+    publish(prefix, appid, 'Components installed' if accepted else 'Installation canceled')
     return accepted
 
 

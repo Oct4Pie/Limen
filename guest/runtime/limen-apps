@@ -18,7 +18,7 @@ INTERNAL_LAUNCHERS = {
     "pcmanfm-qt-desktop-pref.desktop", "picom.desktop", "plank.desktop",
     "tint2.desktop", "tint2conf.desktop",
 }
-CATEGORIES = ("All apps", "Games", "Internet", "Work", "Utilities", "Other")
+CATEGORIES = ("All", "Games", "Internet", "Work", "Utilities", "Other")
 CATEGORY_KEYS = (
     ("Games", {"Game"}),
     ("Internet", {"Network", "WebBrowser", "Email"}),
@@ -52,7 +52,7 @@ def matching_apps(apps, query: str, category: str) -> list:
     words = query.casefold().split()
     matches = []
     for app in apps:
-        if category != "All apps" and app_category(app) != category:
+        if category != "All" and app_category(app) != category:
             continue
         keywords = getattr(app, "get_keywords", lambda: [])() or []
         text = " ".join((app.get_display_name(), app.get_description() or "",
@@ -111,7 +111,7 @@ class AppCatalog(Gtk.ApplicationWindow):
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Search apps")
-        self.search.get_accessible().set_name("Search installed guest apps")
+        self.search.get_accessible().set_name("Search apps")
         self.search.connect("search-changed", self.refresh)
         self.search.connect("activate", self.activate_selected)
         self.search.connect("key-press-event", self.search_key)
@@ -154,7 +154,7 @@ class AppCatalog(Gtk.ApplicationWindow):
         self.rows.set_column_spacing(6)
         self.rows.connect("child-activated", self.launch)
         stack.pack_start(self.rows, False, False, 0)
-        self.empty = Gtk.Label(label="No apps found. Try another search or category.")
+        self.empty = Gtk.Label(label="No matching apps.")
         self.empty.set_line_wrap(True)
         self.empty.set_margin_top(32)
         self.empty.set_no_show_all(True)
@@ -236,7 +236,7 @@ class AppCatalog(Gtk.ApplicationWindow):
         except GLib.Error as error:
             dialog = Gtk.MessageDialog(
                 transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
-                buttons=Gtk.ButtonsType.CLOSE, text=f"Could not open {app.get_display_name()}",
+                buttons=Gtk.ButtonsType.CLOSE, text=f"Couldn’t open {app.get_display_name()}",
             )
             dialog.format_secondary_text(error.message)
             dialog.run()

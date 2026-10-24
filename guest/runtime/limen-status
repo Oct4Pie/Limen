@@ -21,11 +21,11 @@ def network() -> None:
     if connected and routed:
         print("/usr/share/icons/Papirus/24x24/panel/network-wired-activated.svg")
         print("Ethernet")
-        print("Ethernet connected", file=sys.stderr)
+        print("Connected to the internet", file=sys.stderr)
     else:
         print("/usr/share/icons/Papirus/24x24/panel/network-wired-offline.svg")
         print("Offline")
-        print("Guest network is unavailable", file=sys.stderr)
+        print("No network connection", file=sys.stderr)
 
 
 def mixer() -> subprocess.CompletedProcess[str]:
@@ -40,11 +40,11 @@ def volume() -> None:
                 else "audio-volume-medium" if level < 70 else "audio-volume-high")
         print(f"/usr/share/icons/Papirus/24x24/panel/{name}-panel.svg")
         print(f"{level}%")
-        print("Guest volume · scroll to adjust", file=sys.stderr)
+        print("Volume · Scroll to adjust", file=sys.stderr)
     else:
         print("/usr/share/icons/Papirus/24x24/panel/audio-volume-muted-panel.svg")
         print("Audio off")
-        print("Guest audio is unavailable", file=sys.stderr)
+        print("Sound unavailable", file=sys.stderr)
 
 
 def change_volume(change: str) -> None:

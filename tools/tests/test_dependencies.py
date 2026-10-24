@@ -203,7 +203,7 @@ class DependenciesTests(unittest.TestCase):
                 report = json.loads((cache / 'titles/123.json').read_text())
                 self.assertNotIn('prefix', report)
                 self.assertEqual(report['installed'], [])
-                self.assertIn('retained', report['last_result'])
+                self.assertIn('saves kept', report['last_result'])
 
     def test_mac_report_records_steam_redists_without_exporting_registry(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -194,14 +194,14 @@ def menu(app_id: str) -> str:
             item(label, f'Exec("{HELPER} activate {window["id"]}")')
         lines.append("  separator")
     if entry is not None:
-        item("New window" if open_windows else "Open",
+        item("New Window" if open_windows else "Open",
              f'Exec("{HELPER} new {app_id}")')
     if open_windows:
         if entry is not None:
             lines.append("  separator")
         if len(open_windows) > 1:
             for label, command, group_label, group_command in (
-                ("Hide", "hide-window", "All windows", "hide"),
+                ("Hide", "hide-window", "All Windows", "hide"),
                 ("Close", "close-window", "Quit", "quit"),
             ):
                 lines.append(f"  submenu({quote(label)}) {{")
@@ -222,7 +222,7 @@ def menu(app_id: str) -> str:
     if len(lines) == 1:
         # Nothing is running and nothing can be launched: an empty menu would
         # pop up as a stray empty frame, so offer the one honest entry.
-        item("No windows", 'Exec("/bin/true")')
+        item("No Windows", 'Exec("/bin/true")')
     lines.append("}")
     return "\n".join(lines) + "\n"
 

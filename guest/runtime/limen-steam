@@ -8,9 +8,11 @@ export LANG=${LANG:-C.UTF-8}
 logged=${LIMEN_STEAM_LOG_ACTIVE:-0}
 unset LIMEN_STEAM_LOG_ACTIVE
 operation=start
+failure_title='Steam Couldn’t Start'
 log_name=steam-launch.log
 if test "${1:-}" = --quit; then
     operation=quit
+    failure_title='Steam Couldn’t Quit'
     log_name=steam-quit.log
 fi
 user_home=${HOME:?HOME must name the desktop user home}
@@ -27,8 +29,8 @@ finish_launch() {
     fi
     if test "$launch_status" -ne 0 && test "$launch_status" -ne 130 \
         && test "$launch_status" -ne 143 && test -n "${DISPLAY:-}"; then
-        /usr/local/bin/limen-quick-settings --error "Steam could not $operation" \
-            "Steam could not $operation (status $launch_status). Your environment has not been reset. Details are in $log_path." || true
+        /usr/local/bin/limen-quick-settings --error "$failure_title" \
+            "Try again. If it keeps happening, include this log in a bug report: $log_path (error $launch_status)" || true
     fi
     exit "$launch_status"
 }
@@ -55,7 +57,7 @@ if test -n "${DISPLAY:-}"; then
     mkdir -p "$log_dir"
     if test "$logged" != 1; then
         exec env LIMEN_STEAM_LOG_ACTIVE=1 python3 -I /usr/local/bin/limen-run-logged \
-            --startup-error-dialog /usr/local/bin/limen-quick-settings "Steam could not $operation" \
+            --startup-error-dialog /usr/local/bin/limen-quick-settings "$failure_title" \
             "$log_path" /bin/sh "$0" "$@"
     fi
 fi

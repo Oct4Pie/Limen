@@ -5,7 +5,7 @@
     "limen-proton-11.0-2c-diagnostics"
     {
       "install_path" "."
-      "display_name" "Limen Proton 11 (diagnostics)"
+      "display_name" "Limen Proton 11 (Diagnostics)"
       "from_oslist" "windows"
       "to_oslist" "linux"
     }

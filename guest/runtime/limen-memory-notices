@@ -37,15 +37,15 @@ def poll():
         if not events:
             return True
         for event in events:
-            messages.append(f"{event.get('actor', 'Limen')} {event['action']} {event['program']} (PID {event['pid']}).")
+            verb = 'was asked to quit' if event['action'] == 'asked to stop' else 'was closed'
+            messages.append(f"{event['program']} {verb} to free memory.")
         del messages[:-8]
-        # The persistent log contains every event, including older notices.
-        message = ('\n'.join(messages) + '\n\n' + events[-1]['reason'] + '\n\n'
-                   'You can keep using the desktop. '
-                   'Close other programs before trying again.\nLog: /var/log/limen/memory.log')
+        # The persistent log (/var/log/limen/memory.log) keeps every event,
+        # including the PID and reason; the dialog stays short.
+        message = '\n'.join(messages) + '\n\nClose other apps before trying again.'
         if dialog is not None:
             dialog.destroy()
-        dialog = Gtk.MessageDialog(text='Limen — Low guest memory', secondary_text=message,
+        dialog = Gtk.MessageDialog(text='Running Low on Memory', secondary_text=message,
                                    message_type=Gtk.MessageType.WARNING,
                                    buttons=Gtk.ButtonsType.CLOSE)
         dialog.set_focus_on_map(False)

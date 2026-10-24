@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Steam
-Comment=Sign in, download games, and select Limen Proton
+Comment=Play and download your Steam games
 Exec=/usr/local/bin/limen-steam
 Icon=/usr/share/icons/Papirus/48x48/apps/steam.svg
 Terminal=false

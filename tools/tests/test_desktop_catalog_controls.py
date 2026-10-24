@@ -236,14 +236,14 @@ class CatalogTests(unittest.TestCase):
         browser = App("limen-browser.desktop", "Chromium", "Network;", "Browse the web",
                       ["Internet", "WWW"])
         other = App("game.desktop", "Internet Game", "Game;")
-        self.assertEqual(APPS.matching_apps([browser, other], "WEB internet", "All apps"), [browser])
+        self.assertEqual(APPS.matching_apps([browser, other], "WEB internet", "All"), [browser])
         self.assertEqual(APPS.matching_apps([browser], "LIMEN-BROWSER", "Internet"), [browser])
 
     def test_category_and_search_empty_results_are_explicit(self):
         browser = App("browser.desktop", "Browser", "Network;")
-        self.assertEqual(APPS.matching_apps([browser], "  ", "All apps"), [browser])
+        self.assertEqual(APPS.matching_apps([browser], "  ", "All"), [browser])
         self.assertEqual(APPS.matching_apps([browser], "", "Games"), [])
-        self.assertEqual(APPS.matching_apps([], "", "All apps"), [])
+        self.assertEqual(APPS.matching_apps([], "", "All"), [])
 
     def test_catalog_size_fits_small_and_retina_workareas(self):
         self.assertEqual(APPS.catalog_size(1280, 720), (820, 620))

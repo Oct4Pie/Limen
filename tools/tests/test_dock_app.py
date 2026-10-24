@@ -64,9 +64,9 @@ class MenuTests(unittest.TestCase):
         self.assertIn(f'value = "Second window"; action = Exec("{DOCK.HELPER} activate {IDS[1]}")', menu)
         self.assertIn(f'value = "First window"; action = Exec("{DOCK.HELPER} activate {IDS[0]}")', menu)
         self.assertLess(menu.index("Second window"), menu.index("First window"))
-        self.assertIn(f'value = "New window"; action = Exec("{DOCK.HELPER} new foot")', menu)
+        self.assertIn(f'value = "New Window"; action = Exec("{DOCK.HELPER} new foot")', menu)
         # The whole-application actions sit at the foot of their own submenu.
-        self.assertIn(f'value = "All windows"; action = Exec("{DOCK.HELPER} hide foot")', menu)
+        self.assertIn(f'value = "All Windows"; action = Exec("{DOCK.HELPER} hide foot")', menu)
         self.assertIn(f'value = "Quit"; action = Exec("{DOCK.HELPER} quit foot")', menu)
         self.assertTrue(menu.startswith('menu("limen-app") {'))
         self.assertTrue(menu.rstrip().endswith("}"))
@@ -104,7 +104,7 @@ class MenuTests(unittest.TestCase):
         self.assertNotIn("activate", menu)
         self.assertIn('value = "Hide"; action = Minimize()', menu)
         self.assertIn('value = "Close"; action = Close()', menu)
-        self.assertIn("New window", menu)
+        self.assertIn("New Window", menu)
         self.assertNotIn("Quit", menu)
 
     def test_pinned_application_that_is_not_running_offers_only_open(self):
@@ -118,7 +118,7 @@ class MenuTests(unittest.TestCase):
         DOCK.desktop_entry = lambda app_id: None
         DOCK.request = FakeBridge([window(IDS[0], "Only window")])
         menu = DOCK.menu("foot")
-        self.assertNotIn("New window", menu)
+        self.assertNotIn("New Window", menu)
         self.assertIn('action = Close()', menu)
 
     def test_unknown_application_id_still_reaches_the_clicked_window(self):
@@ -132,7 +132,7 @@ class MenuTests(unittest.TestCase):
         DOCK.desktop_entry = lambda app_id: None
         DOCK.request = FakeBridge([])
         menu = DOCK.menu("steam")
-        self.assertIn('value = "No windows"', menu)
+        self.assertIn('value = "No Windows"', menu)
         self.assertEqual(menu.count("item {"), 1)
 
     def test_window_ids_from_the_bridge_are_checked_before_they_reach_a_menu(self):

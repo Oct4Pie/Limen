@@ -10,8 +10,8 @@ import time
 import re
 import runpy
 
-MESSAGE = ("This Proton version needs the x86-64 runtime, which Limen doesn't include. "
-           "In Steam > Properties > Compatibility, use Limen Proton 11 or a Proton entry marked (ARM64).")
+MESSAGE = ("This version of Proton doesn’t run on Limen. In the game’s Properties > Compatibility, "
+           "choose Limen Proton 11 or a version marked (ARM64).")
 
 
 def needs_rootfs(command, rootfs=Path('/usr/share/guestos/fex-mesa')):
@@ -43,7 +43,7 @@ def active_tools(proc=Path('/proc')):
 
 def observe(command, notice=None, proc=Path('/proc'), rootfs=Path('/usr/share/guestos/fex-mesa'), route_notifications=None):
     notice = notice or (lambda: subprocess.Popen(
-        ['/usr/local/bin/limen-quick-settings', '--info', 'Choose an ARM64 Proton version', MESSAGE],
+        ['/usr/local/bin/limen-quick-settings', '--info', 'Choose Another Proton Version', MESSAGE],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     if route_notifications is None:
         try:
