@@ -697,7 +697,12 @@ def kernel(collector, arguments):
 
 
 def notice_collection_payload(root):
-    """Preserve bytes as JSON data, never as extra extraction destinations."""
+    """Preserve notice bytes; publish portable preparation metadata.
+
+    Inventory locators describe the builder, not corresponding-source delivery.
+    Keep their original digest while removing local preparation directories.
+    License texts and recipes are never rewritten.
+    """
     if root.is_symlink():
         raise ValueError("notice collection contains a symlink")
     original_files = {}
@@ -710,10 +715,24 @@ def notice_collection_payload(root):
             if total > MAX_NOTICE:
                 raise ValueError("notice collection exceeds the package limit")
             data = path.read_bytes()
+            if path == root / "inventory.json":
+                original_inventory_sha256 = hashlib.sha256(data).hexdigest()
+
+                def portable(value):
+                    if isinstance(value, dict):
+                        return {key: portable(item) for key, item in value.items()}
+                    if isinstance(value, list):
+                        return [portable(item) for item in value]
+                    if isinstance(value, str) and value.startswith(("$PROJECT/", "$HOME/")):
+                        return "build/input/" + PurePosixPath(value).name
+                    return value
+
+                inventory = portable(json.loads(data))
+                data = (json.dumps(inventory, indent=2, sort_keys=True) + "\n").encode()
             original_files[path.relative_to(root).as_posix()] = {
                 "encoding": "base64", "size": len(data), "data": base64.b64encode(data).decode("ascii")}
-    inventory = json.loads((root / "inventory.json").read_text())
-    return dict(inventory=inventory, original_files=original_files)
+    return dict(inventory=inventory, original_files=original_files,
+                source_inventory_sha256=original_inventory_sha256)
 
 
 def runtime_package_payload(kernel_notices, records, initrd_origin, initrd_notices=None):
