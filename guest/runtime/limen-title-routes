@@ -138,6 +138,7 @@ def observe(program, title_id, share=Path('/mnt/mac/Shared/LimenLogs')):
     if not share.is_dir():
         return
     apis = []  # Filled from per-launch loader decisions, not guessed from a file.
+    process_apis = []
     directory = share / 'titles'
     directory.mkdir(exist_ok=True)
     destination = directory / (title_id + '.json')
@@ -147,10 +148,11 @@ def observe(program, title_id, share=Path('/mnt/mac/Shared/LimenLogs')):
     try:
         previous = json.loads(destination.read_text())
         apis = sorted(set(apis) | set(previous['apis']))
+        process_apis = previous.get('process_apis', [])[-16:]
     except (OSError, ValueError, KeyError, TypeError):
         pass
     temporary = directory / ('.' + uuid.uuid4().hex)
-    temporary.write_text(json.dumps(dict(title_id=title_id, name=name, apis=apis)))
+    temporary.write_text(json.dumps(dict(title_id=title_id, name=name, apis=apis, process_apis=process_apis)))
     temporary.replace(destination)
     try:
         icon_helper = runpy.run_path(str(Path(__file__).with_name('limen-exe-icon')))

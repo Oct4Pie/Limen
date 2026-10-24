@@ -14,6 +14,8 @@ pub struct ObservedTitle {
     pub title_id: String,
     pub name: String,
     pub apis: Vec<String>,
+    #[serde(default)]
+    pub process_apis: Vec<Vec<String>>,
 }
 
 #[must_use]
@@ -57,6 +59,11 @@ pub fn observations(disk: &Path) -> Result<Vec<ObservedTitle>> {
                     "d3d8" | "d3d9" | "d3d10" | "d3d11" | "d3d12" | "opengl" | "vulkan"
                 )
             })
+            && title.process_apis.len() <= 16
+            && title
+                .process_apis
+                .iter()
+                .all(|group| group.len() <= 7 && group.iter().all(|api| api_family(api).is_some()))
         {
             titles.push(title);
         }
@@ -113,6 +120,31 @@ pub struct PendingPrompt {
     pub token: String,
     pub request: RoutePrompt,
     pub response: PathBuf,
+}
+
+/// Unioned title APIs don't imply a shared process (a launcher may use D3D12).
+#[must_use]
+pub fn conflicting_shared_stack(
+    groups: &[Vec<String>],
+    api: limen_core::GraphicsApiFamily,
+    current: &str,
+    p10: &str,
+    p11: &str,
+    p12: &str,
+) -> Option<String> {
+    if !matches!(
+        api,
+        limen_core::GraphicsApiFamily::D3d10 | limen_core::GraphicsApiFamily::D3d11
+    ) {
+        return None;
+    }
+    let name = format!("{api:?}").to_ascii_lowercase();
+    groups
+        .iter()
+        .filter(|group| group.contains(&name))
+        .find_map(|group| {
+            coherent_shared_stack(group, p10, p11, p12).filter(|required| required != current)
+        })
 }
 
 /// A failed route is a reason to ask, never evidence that another route works.
@@ -346,6 +378,32 @@ mod tests {
     use super::*;
     #[test]
     fn mixed_api_recommendations_keep_the_selected_d3d12_family_and_driver() {
+        use limen_core::GraphicsApiFamily::D3d11;
+        let separate = vec![vec!["d3d11".into()], vec!["d3d12".into()]];
+        assert!(
+            conflicting_shared_stack(
+                &separate,
+                D3d11,
+                "dxmt",
+                "dxvk-kosmickrisp",
+                "dxmt",
+                "vkd3d-proton-kosmickrisp"
+            )
+            .is_none()
+        );
+        let mixed = vec![vec!["d3d11".into(), "d3d12".into()]];
+        assert_eq!(
+            conflicting_shared_stack(
+                &mixed,
+                D3d11,
+                "dxmt",
+                "dxvk-kosmickrisp",
+                "dxmt",
+                "vkd3d-proton-kosmickrisp"
+            )
+            .as_deref(),
+            Some("dxvk-kosmickrisp")
+        );
         let apis = vec!["d3d11".into(), "d3d12".into()];
         assert_eq!(
             coherent_shared_stack(&apis, "dxvk-kosmickrisp", "dxmt", "wine-vkd3d-kosmickrisp")

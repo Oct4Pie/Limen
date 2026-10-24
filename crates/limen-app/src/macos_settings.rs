@@ -5590,14 +5590,6 @@ impl AppDelegate {
                 .and_then(|r| r.stack.as_deref())
                 .unwrap_or_default()
         };
-        let shared = observed.and_then(|t| {
-            limen_app::game_settings::coherent_shared_stack(
-                &t.apis,
-                stack("d3d10"),
-                stack("d3d11"),
-                stack("d3d12"),
-            )
-        });
         for (api, choices, _) in rows {
             let Some(route) = title
                 .api_routes
@@ -5621,16 +5613,15 @@ impl AppDelegate {
             {
                 continue;
             }
-            let coherent = shared.as_ref().filter(|required| {
-                matches!(
+            let coherent = observed.and_then(|t| {
+                limen_app::game_settings::conflicting_shared_stack(
+                    &t.process_apis,
                     api,
-                    limen_core::GraphicsApiFamily::D3d10 | limen_core::GraphicsApiFamily::D3d11
-                ) && *required != current
-                    && observed.is_some_and(|t| {
-                        t.apis
-                            .iter()
-                            .any(|s| s.eq_ignore_ascii_case(&format!("{api:?}")))
-                    })
+                    current,
+                    stack("d3d10"),
+                    stack("d3d11"),
+                    stack("d3d12"),
+                )
             });
             let failed =
                 limen_app::game_settings::failed_on_route(&sessions, &title.title_id, current, api);
@@ -5640,7 +5631,7 @@ impl AppDelegate {
             if coherent.is_none() && !failed && !unavailable {
                 continue;
             }
-            let alternative = if let Some(required) = coherent {
+            let alternative = if let Some(required) = coherent.as_ref() {
                 choices
                     .iter()
                     .find(|(id, label)| id == required && label != "Saved Choice Unavailable")
@@ -6289,6 +6280,7 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
             title_id: standalone,
             name: "Example App".into(),
             apis: vec!["d3d11".into()],
+            process_apis: vec![vec!["d3d11".into()]],
         })?,
     )?;
     delegate.refresh_library_contents();

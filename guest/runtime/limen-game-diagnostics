@@ -768,6 +768,7 @@ class GameSessionRecord:
             return []
         result = {}
         observed_apis = set()
+        process_apis = []
         for line in lines:
             if not line.startswith('LIMEN_PROCESS_ROUTE:'):
                 continue
@@ -787,6 +788,9 @@ class GameSessionRecord:
                                    'mixed-apis-d3d11-route-supports-d3d10')):
                 continue
             observed_apis.update(api for api in apis.split(',') if api in ('d3d8', 'd3d9', 'd3d10', 'd3d11', 'd3d12'))
+            group = sorted(api for api in apis.split(',') if api in ('d3d8', 'd3d9', 'd3d10', 'd3d11', 'd3d12'))
+            if group and group not in process_apis:
+                process_apis.append(group)
             # D3D8/9 have independent standalone DLLs. A shared-family decision
             # isn't evidence that those APIs loaded that D3D11 implementation.
             if not any(api in apis.split(',') for api in ('d3d10', 'd3d11', 'd3d12')):
@@ -799,8 +803,14 @@ class GameSessionRecord:
                 if path.stat().st_size <= 16384:
                     title = json.loads(path.read_text())
                     combined = sorted(set(title['apis']) | observed_apis)
-                    if title['apis'] != combined:
+                    groups = list(title.get('process_apis', []))
+                    for group in process_apis:
+                        if group not in groups:
+                            groups.append(group)
+                    groups = groups[-16:]
+                    if title['apis'] != combined or title.get('process_apis') != groups:
                         title['apis'] = combined
+                        title['process_apis'] = groups
                         temporary = path.with_name('.' + uuid.uuid4().hex)
                         temporary.write_text(json.dumps(title))
                         temporary.replace(path)
