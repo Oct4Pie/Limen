@@ -828,6 +828,17 @@ pub(crate) fn desktop_route_compatible(
             && (desktop == limen_core::DesktopProfile::VirglCgl) == (stack.host_target == "cgl"))
 }
 
+pub(crate) fn desktop_api_route_compatible(
+    desktop: limen_core::DesktopProfile,
+    api: limen_core::GraphicsApiFamily,
+    stack: &GraphicsStack,
+) -> bool {
+    desktop_route_compatible(desktop, stack)
+        && !(desktop == limen_core::DesktopProfile::VirglAngle
+            && api == limen_core::GraphicsApiFamily::D3d9
+            && stack.id == "wined3d-llvmpipe")
+}
+
 pub(crate) fn validate_desktop_stack(
     preferences: &AppPreferences,
     stack: &GraphicsStack,
@@ -841,18 +852,22 @@ pub(crate) fn validate_desktop_stack(
         preferences.graphics.desktop != limen_core::DesktopProfile::Unselected,
         "Choose a desktop profile in Settings › Graphics, then start Limen."
     );
-    for route in
-        std::iter::once(Ok(stack)).chain(preferences.graphics.api_stacks.values().map(|id| {
+    for route in std::iter::once(Ok((None, stack))).chain(
+        preferences.graphics.api_stacks.iter().map(|(api, id)| {
             catalogue
                 .stacks
                 .iter()
                 .find(|route| route.id == *id)
+                .map(|route| (Some(*api), route))
                 .with_context(|| format!("Unknown saved route {id}"))
-        }))
-    {
-        let route = route?;
+        }),
+    ) {
+        let (api, route) = route?;
         anyhow::ensure!(
-            desktop_route_compatible(preferences.graphics.desktop, route),
+            api.map_or_else(
+                || desktop_route_compatible(preferences.graphics.desktop, route),
+                |api| desktop_api_route_compatible(preferences.graphics.desktop, api, route),
+            ),
             "{} needs a compatible desktop profile. Choose another graphics option or desktop profile in Settings.",
             route.label
         );

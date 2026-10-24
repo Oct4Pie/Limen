@@ -180,7 +180,7 @@ impl SettingsModel {
         // A VirGL route needs its own desktop's host GL. Neptune currently
         // passes the live input/resize check on Zink; Venus can use either desktop.
         if desktop != DesktopProfile::Unselected
-            && !crate::vm_service::desktop_route_compatible(desktop, stack)
+            && !crate::vm_service::desktop_api_route_compatible(desktop, api, stack)
         {
             return false;
         }
@@ -400,7 +400,7 @@ impl SettingsModel {
                 .iter()
                 .find(|stack| stack.id == *id)
                 .with_context(|| format!("Unknown saved route {id}"))?;
-            if !crate::vm_service::desktop_route_compatible(desktop, stack) {
+            if !crate::vm_service::desktop_api_route_compatible(desktop, *api, stack) {
                 if *api == GraphicsApiFamily::OpenGl {
                     gl
                 } else {
@@ -3155,6 +3155,11 @@ mod tests {
             .graphics
             .api_stacks
             .insert(GraphicsApiFamily::D3d11, "dxmt".into());
+        model
+            .preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d9, "wined3d-llvmpipe".into());
         model.switch_desktop_profile(1).unwrap();
         assert_eq!(
             model.preferences.graphics.api_stacks[&GraphicsApiFamily::D3d11],
@@ -3172,7 +3177,37 @@ mod tests {
                 .iter()
                 .any(|s| s.id == "wined3d-gl")
         );
+        assert_eq!(
+            model.preferences.graphics.api_stacks[&GraphicsApiFamily::D3d9],
+            "dxvk-kosmickrisp"
+        );
+        assert!(
+            !model
+                .api_stack_choices(GraphicsApiFamily::D3d9)
+                .iter()
+                .any(|s| s.id == "wined3d-llvmpipe")
+        );
+        model
+            .preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d9, "wined3d-llvmpipe".into());
+        assert!(
+            model.save().is_err(),
+            "save accepted the quarantined ANGLE pairing"
+        );
+        model
+            .preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d9, "dxvk-kosmickrisp".into());
         model.switch_desktop_profile(3).unwrap();
+        assert!(
+            model
+                .api_stack_choices(GraphicsApiFamily::D3d9)
+                .iter()
+                .any(|s| s.id == "wined3d-llvmpipe")
+        );
         assert!(
             model
                 .api_stack_choices(GraphicsApiFamily::D3d11)
