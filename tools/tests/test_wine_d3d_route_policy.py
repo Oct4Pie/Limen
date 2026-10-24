@@ -46,9 +46,12 @@ static struct { struct { unsigned long UniqueProcess; } ClientId; } teb = {{42}}
 #define NtCurrentTeb() (&teb)
 static char reply, request[512];
 static int waits, invalid, kept;
+static const WCHAR *selected11 = L"dxmt", *selected10 = L"wined3d-zink-kosmickrisp";
 static int get_env(const WCHAR *name, WCHAR *value, unsigned int size) {
     (void)size;
-    if (!wcscmp(name, L"LIMEN_ROUTE_KEEP_DXMT")) { if (!kept) return 0; wcscpy(value, L"1"); return 1; }
+    if (!wcscmp(name, L"LIMEN_ROUTE_KEEP_D3D11") || !wcscmp(name, L"LIMEN_ROUTE_KEEP_D3D10")) { if (!kept) return 0; wcscpy(value, L"1"); return 1; }
+    if (!wcscmp(name, L"LIMEN_API_D3D11_PROFILE")) { wcscpy(value, selected11); return 1; }
+    if (!wcscmp(name, L"LIMEN_API_D3D10_PROFILE")) { wcscpy(value, selected10); return 1; }
     wcscpy(value, !wcscmp(name,L"LIMEN_ROUTE_TITLE_ID") ? L"steam-480" :
                     invalid ? L"../../bad" : L"0123456789abcdef01234567");
     return 1;
@@ -74,15 +77,29 @@ static void NtDelayExecution(int a, LARGE_INTEGER *b) { (void)a;(void)b; waits++
 """
         harness = r"""
 int main(void) {
+    WCHAR approved[96];
     reply='S';
-    assert(limen_route_consent(L"C:\\windows\\limen\\dxvk", L"kosmickrisp"));
+    assert(limen_route_consent(L"C:\\windows\\limen\\dxvk", L"kosmickrisp", FALSE, L"LIMEN_API_D3D10_PROFILE", TRUE, approved));
     assert(strstr(request,"\"title_id\":\"steam-480\""));
     assert(strstr(request,"\"alternative\":\"dxvk-kosmickrisp\""));
-    reply='K'; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp"));
-    reply=0; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp"));
+    assert(strstr(request,"\"requested\":\"dxmt\""));
+    assert(!wcscmp(approved, L"dxvk-kosmickrisp"));
+    reply='K'; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp", FALSE, L"LIMEN_API_D3D10_PROFILE", TRUE, approved));
+    reply=0; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp", FALSE, L"LIMEN_API_D3D10_PROFILE", TRUE, approved));
     assert(waits==120);
-    invalid=1; reply='S'; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp"));
-    invalid=0; kept=1; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp"));
+    invalid=1; reply='S'; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp", FALSE, L"LIMEN_API_D3D10_PROFILE", TRUE, approved));
+    invalid=0; reply='S'; selected11=L"dxvk-moltenvk";
+    assert(limen_route_consent(L"C:\\windows\\limen\\wined3d",L"kosmickrisp", TRUE, L"LIMEN_API_D3D10_PROFILE", TRUE, approved));
+    assert(strstr(request,"\"alternative\":\"wined3d-zink-kosmickrisp\""));
+    assert(strstr(request,"\"requested\":\"dxvk-moltenvk\""));
+    assert(strstr(request,"\"api\":\"d3d11\""));
+    selected11=L"wined3d-llvmpipe";
+    assert(limen_route_consent(L"C:\\windows\\limen\\wined3d",L"lavapipe", FALSE, L"LIMEN_API_D3D11_PROFILE", FALSE, approved));
+    assert(strstr(request,"\"alternative\":\"wined3d-llvmpipe\""));
+    assert(strstr(request,"\"api\":\"d3d10\""));
+    assert(limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp", TRUE, L"LIMEN_API_D3D10_PROFILE", TRUE, approved));
+    assert(strstr(request,"\"alternative\":\"dxvk-kosmickrisp\""));
+    invalid=0; kept=1; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp", FALSE, L"LIMEN_API_D3D10_PROFILE", TRUE, approved));
     return 0;
 }
 """

@@ -4285,8 +4285,8 @@ impl AppDelegate {
                         })
                     });
             let Some((alternative, _)) = alternative else {
-                prompt.answer(false)?;
-                return Ok(());
+                self.ivars().route_prompt_open.set(true);
+                return self.handle_unavailable_route(&prompt);
             };
             let name = match self.library_snapshot()? {
                 LibrarySnapshot::Reported(report) => report
@@ -4298,7 +4298,7 @@ impl AppDelegate {
             }
             .unwrap_or_else(|| "This game".into());
             self.ivars().route_prompt_open.set(true);
-            let (switch, remember) = self.ask_route_change(&name, &requested, alternative);
+            let (switch, remember) = self.ask_route_change(&name, &requested, alternative, api);
             let saved = if remember && !switch {
                 self.library_model()?
                     .acknowledge_route(&prompt.request.title_id, api, &requested)
@@ -4338,10 +4338,73 @@ impl AppDelegate {
         }
     }
 
-    fn ask_route_change(&self, name: &str, requested: &str, alternative: &str) -> (bool, bool) {
-        let (alert, remember) = self.route_change_alert(name, requested, alternative);
+    fn ask_route_change(
+        &self,
+        name: &str,
+        requested: &str,
+        alternative: &str,
+        api: limen_core::GraphicsApiFamily,
+    ) -> (bool, bool) {
+        let (alert, remember) = self.route_change_alert(name, requested, alternative, api);
         let switch = alert.runModal() == 1000;
         (switch, remember.state() != 0)
+    }
+
+    fn game_alert(
+        &self,
+        title: &str,
+        body: &str,
+        buttons: &[&str],
+    ) -> Retained<objc2_app_kit::NSAlert> {
+        use objc2::AnyThread;
+        let alert = objc2_app_kit::NSAlert::new(self.mtm());
+        let catalogue = self.ivars().resources.graphics_catalogue();
+        if let Some(dir) = catalogue.parent().and_then(Path::parent)
+            && let Some(icon) = NSImage::initWithContentsOfFile(
+                NSImage::alloc(),
+                &NSString::from_str(&dir.join("Limen.icns").to_string_lossy()),
+            )
+        {
+            // SAFETY: the bundle image and alert remain on this main thread.
+            unsafe { alert.setIcon(Some(&icon)) };
+        }
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(body));
+        for title in buttons {
+            let button = alert.addButtonWithTitle(&NSString::from_str(title));
+            button.setBezelStyle(objc2_app_kit::NSBezelStyle::Push);
+            button.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        }
+        alert
+    }
+
+    fn unavailable_route_alert(&self, name: &str) -> Retained<objc2_app_kit::NSAlert> {
+        self.game_alert(
+            &format!("{name} Needs Another Setting"),
+            "This game can’t use the selected graphics settings. Change them, then try again.",
+            &["Open Settings…", "Keep Settings"],
+        )
+    }
+
+    fn handle_unavailable_route(
+        &self,
+        prompt: &limen_app::game_settings::PendingPrompt,
+    ) -> Result<()> {
+        let name = match self.library_snapshot()? {
+            LibrarySnapshot::Reported(report) => report
+                .titles
+                .into_iter()
+                .find(|t| t.title_id == prompt.request.title_id)
+                .map(|t| t.display_name),
+            LibrarySnapshot::NotReported => None,
+        }
+        .unwrap_or_else(|| "This Game".into());
+        let open = self.unavailable_route_alert(&name).runModal() == 1000;
+        prompt.answer(false)?;
+        if open {
+            self.open_title_settings_from_history(&prompt.request.title_id);
+        }
+        Ok(())
     }
 
     fn route_change_alert(
@@ -4349,8 +4412,8 @@ impl AppDelegate {
         name: &str,
         requested: &str,
         alternative: &str,
+        api: limen_core::GraphicsApiFamily,
     ) -> (Retained<objc2_app_kit::NSAlert>, Retained<NSButton>) {
-        use objc2::AnyThread;
         fn label(id: &str) -> &str {
             if id.starts_with("dxvk") {
                 "DXVK"
@@ -4360,7 +4423,7 @@ impl AppDelegate {
                 "WineD3D"
             } else if id.starts_with("vkd3d-proton") {
                 "VKD3D-Proton"
-            } else if id.starts_with("vkd3d") {
+            } else if id.starts_with("vkd3d") || id.starts_with("wine-vkd3d") {
                 "Wine vkd3d"
             } else if id.starts_with("opengl") || id.starts_with("virgl") {
                 "OpenGL"
@@ -4390,29 +4453,14 @@ impl AppDelegate {
         let selected = describe(requested, alternative);
         let alternative = describe(alternative, requested);
         let requested = selected;
-        let alert = objc2_app_kit::NSAlert::new(self.mtm());
-        let catalogue = self.ivars().resources.graphics_catalogue();
-        if let Some(dir) = catalogue.parent().and_then(Path::parent)
-            && let Some(icon) = NSImage::initWithContentsOfFile(
-                NSImage::alloc(),
-                &NSString::from_str(&dir.join("Limen.icns").to_string_lossy()),
-            )
-        {
-            // SAFETY: the decoded bundle image and alert stay on this main thread.
-            unsafe { alert.setIcon(Some(&icon)) };
-        }
-        alert.setMessageText(&NSString::from_str(&format!(
-            "{name} May Not Run with {requested}"
-        )));
-        alert.setInformativeText(&NSString::from_str(&format!(
-            "Use {alternative} for this game instead?"
-        )));
-        alert.addButtonWithTitle(&NSString::from_str(&format!("Use {alternative}")));
-        alert.addButtonWithTitle(&NSString::from_str(&format!("Keep {requested}")));
-        for button in &alert.buttons() {
-            button.setBezelStyle(objc2_app_kit::NSBezelStyle::Push);
-            button.setFont(Some(&NSFont::systemFontOfSize(12.0)));
-        }
+        let alert = self.game_alert(
+            &format!("{name} May Not Run with {requested}"),
+            &format!(
+                "Use {alternative} for this game instead? Applies to {}.",
+                limen_app::settings_model::api_display_name(api)
+            ),
+            &[&format!("Use {alternative}"), &format!("Keep {requested}")],
+        );
         let remember = unsafe {
             NSButton::checkboxWithTitle_target_action(
                 &NSString::from_str("Remember for this game"),
@@ -5516,6 +5564,7 @@ impl AppDelegate {
         Ok(message)
     }
 
+    #[allow(clippy::too_many_lines)] // One launch decision, preference save and expiring answer transaction.
     fn check_title_launch_settings(
         &self,
         title: &limen_app::library_model::LibraryTitle,
@@ -5532,6 +5581,23 @@ impl AppDelegate {
             limen_app::game_settings::observations(&self.ivars().disks.default_disk_path())?;
         let store = limen_core::PreferencesStore::new(self.ivars().application_support.clone())?;
         let saved = store.load_title(&title.title_id)?;
+        let observed = observations.iter().find(|t| t.title_id == title.title_id);
+        let stack = |api| {
+            title
+                .api_routes
+                .iter()
+                .find(|r| r.api.eq_ignore_ascii_case(api))
+                .and_then(|r| r.stack.as_deref())
+                .unwrap_or_default()
+        };
+        let shared = observed.and_then(|t| {
+            limen_app::game_settings::coherent_shared_stack(
+                &t.apis,
+                stack("d3d10"),
+                stack("d3d11"),
+                stack("d3d12"),
+            )
+        });
         for (api, choices, _) in rows {
             let Some(route) = title
                 .api_routes
@@ -5555,31 +5621,47 @@ impl AppDelegate {
             {
                 continue;
             }
-            let mixed_dxmt = current == "dxmt"
-                && observations
-                    .iter()
-                    .any(|t| t.title_id == title.title_id && t.apis.iter().any(|s| s == "d3d12"));
+            let coherent = shared.as_ref().filter(|required| {
+                matches!(
+                    api,
+                    limen_core::GraphicsApiFamily::D3d10 | limen_core::GraphicsApiFamily::D3d11
+                ) && *required != current
+                    && observed.is_some_and(|t| {
+                        t.apis
+                            .iter()
+                            .any(|s| s.eq_ignore_ascii_case(&format!("{api:?}")))
+                    })
+            });
             let failed =
                 limen_app::game_settings::failed_on_route(&sessions, &title.title_id, current, api);
             let unavailable = !choices
                 .iter()
                 .any(|(id, label)| id == current && label != "Saved Choice Unavailable");
-            if !mixed_dxmt && !failed && !unavailable {
+            if coherent.is_none() && !failed && !unavailable {
                 continue;
             }
-            let Some((alternative, _)) = choices
-                .iter()
-                .find(|(id, _)| id.starts_with("dxvk") && id != current)
-                .or_else(|| {
-                    choices.iter().find(|(id, label)| {
-                        !id.is_empty() && id != current && label != "Saved Choice Unavailable"
+            let alternative = if let Some(required) = coherent {
+                choices
+                    .iter()
+                    .find(|(id, label)| id == required && label != "Saved Choice Unavailable")
+            } else {
+                choices
+                    .iter()
+                    .find(|(id, _)| id.starts_with("dxvk") && id != current)
+                    .or_else(|| {
+                        choices.iter().find(|(id, label)| {
+                            !id.is_empty() && id != current && label != "Saved Choice Unavailable"
+                        })
                     })
-                })
-            else {
-                continue;
+            };
+            let Some((alternative, _)) = alternative else {
+                if self.unavailable_route_alert(&title.display_name).runModal() == 1000 {
+                    self.open_title_settings_from_history(&title.title_id);
+                }
+                anyhow::bail!("Change this game’s graphics settings, then try again.");
             };
             let (switch, remember) =
-                self.ask_route_change(&title.display_name, current, alternative);
+                self.ask_route_change(&title.display_name, current, alternative, api);
             if remember && switch {
                 model.set_title_api(
                     &title.title_id,
@@ -6116,6 +6198,7 @@ fn snapshot_native_view(view: &NSView, name: &str) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)] // One fixture owns its private records and native views.
 fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
     use std::collections::BTreeMap;
     let store = limen_core::PreferencesStore::new(delegate.ivars().application_support.clone())?;
@@ -6151,7 +6234,12 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
         "title controls missing or sheet ordered"
     );
     snapshot_native_view(content, "game-settings-custom")?;
-    let (alert, remember) = delegate.route_change_alert("Warframe", "dxmt", "dxvk-kosmickrisp");
+    let (alert, remember) = delegate.route_change_alert(
+        "Warframe",
+        "dxmt",
+        "dxvk-kosmickrisp",
+        limen_core::GraphicsApiFamily::D3d11,
+    );
     alert.layout();
     anyhow::ensure!(
         remember.state() == 0 && alert.buttons().len() == 2,
@@ -6162,6 +6250,13 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
         .contentView()
         .context("alert content absent")?;
     snapshot_native_view(&alert_content, "game-route-question")?;
+    let unavailable = delegate.unavailable_route_alert("Example App");
+    unavailable.layout();
+    let unavailable_content = unavailable
+        .window()
+        .contentView()
+        .context("alert content absent")?;
+    snapshot_native_view(&unavailable_content, "game-route-unavailable")?;
     delegate.reset_title_settings(sel!(resetTitleSettings:), &views.window);
     anyhow::ensure!(
         store.load_title("steam-230410")?.is_none() && views.mode.indexOfSelectedItem() == 0,

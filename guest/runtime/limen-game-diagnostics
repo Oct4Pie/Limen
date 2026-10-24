@@ -40,7 +40,7 @@ ROUTE_REJECTIONS = ('LIMEN_GRAPHICS_PROFILE_REJECTED:', 'LIMEN_GRAPHICS_ROUTE_RE
                     'LIMEN_GAME_PROFILE_REJECTED:', 'LIMEN_DXMT_PREFIX_REJECTED:',
                     'LIMEN_PROCESS_ROUTE_REJECTED:', 'LIMEN_STEAM_POLICY_REJECTED:')
 ROUTE_ADJUSTMENTS = ('LIMEN_GRAPHICS_ROUTE_ADJUSTED:', 'LIMEN_GRAPHICS_ROUTE_CONSTRAINT:')
-# An adjustment lets the game start, so it is told once per game and setting.
+# Route changes require host consent; only rejected launches need an error notice.
 # A rejection (the game can't start) is always shown.
 ROUTE_NOTICE_STATE = Path.home() / '.local/state/limen/graphics-notices.json'
 ROUTE_NOTICE_STATE_RECORDS = 256

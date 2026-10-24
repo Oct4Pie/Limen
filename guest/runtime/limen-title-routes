@@ -121,8 +121,8 @@ def selection(path, app_id):
         requested = states[key].get('requested') if snapshot['schema_version'] == 3 else profiles[key]
         if requested == profile:
             exports['LIMEN_ACK_' + api.upper()] = profiles[key] or profile
-            if api == 'd3d11' and profile == 'dxmt':
-                exports['LIMEN_ROUTE_KEEP_DXMT'] = '1'
+            if api in ('d3d10', 'd3d11'):
+                exports['LIMEN_ROUTE_KEEP_' + api.upper()] = '1'
     print(f'LIMEN_TITLE_ROUTE:app_id={app_id}:source={"title" if title is not None else "global"}', file=sys.stderr)
     return profiles | exports
 
@@ -187,11 +187,12 @@ def once(profiles, snapshot, title_id):
         api = choice['api']
         if 'LIMEN_API_' + api + '_PROFILE' not in KEYS:
             raise ValueError('invalid one-launch API')
+        previous = profiles.get('LIMEN_API_' + api + '_PROFILE')
         profiles['LIMEN_API_' + api + '_PROFILE'] = profile
         profiles['LIMEN_API_' + api + '_STATE'] = 'selected'
-        if api == 'D3D11' and profile == 'dxmt':
-            profiles['LIMEN_ROUTE_KEEP_DXMT'] = '1'
-        return True
+        if api in ('D3D10', 'D3D11') and previous == profile:
+            profiles['LIMEN_ROUTE_KEEP_' + api] = '1'
+        return api
     except FileNotFoundError:
         return False
 
@@ -204,24 +205,74 @@ def launch_gate(profiles, program, title_id, share=Path('/mnt/mac/Shared/LimenLo
     """
     helper = runpy.run_path(str(Path(__file__).with_name('limen-pe-apis')))
     apis = helper['detect'](program, [])
-    if profiles.get('LIMEN_API_D3D11_PROFILE') != 'dxmt' or 'd3d11' not in apis:
-        return
     if 'd3d12' in apis:
-        alternate = profiles.get('LIMEN_API_D3D12_PROFILE', '').replace('vkd3d-proton', 'dxvk')
-    elif 'd3d10' in apis:
+        selected = profiles.get('LIMEN_API_D3D12_PROFILE', '')
+        if selected.startswith('vkd3d-proton-'):
+            alternate = selected.replace('vkd3d-proton-', 'dxvk-', 1)
+            if alternate == 'dxvk-lavapipe':
+                alternate = 'vulkan-software'
+        elif selected.startswith('wine-vkd3d-'):
+            lane = selected.rsplit('-', 1)[-1]
+            alternate = 'wined3d-llvmpipe' if lane == 'lavapipe' else 'wined3d-zink-' + lane
+        else:
+            alternate = ''
+    elif {'d3d10', 'd3d11'} <= apis and profiles.get('LIMEN_API_D3D11_PROFILE') == 'dxmt':
         alternate = profiles.get('LIMEN_API_D3D10_PROFILE', '')
+    elif {'d3d10', 'd3d11'} <= apis:
+        alternate = profiles.get('LIMEN_API_D3D11_PROFILE', '')
     else:
-        return
-    if not alternate or not re.fullmatch(r'[a-z0-9-]{1,80}', alternate):
+        alternate = None
+    if alternate is not None and (not alternate or not re.fullmatch(r'[a-z0-9-]{1,80}', alternate)):
         raise ValueError('No compatible graphics setting is available. Choose Report a Problem in Limen.')
-    if profiles.get('LIMEN_ROUTE_KEEP_DXMT') == '1':
-        raise ValueError('The selected graphics setting cannot run this program. Choose Report a Problem in Limen.')
-    chosen = request_choice(title_id, 'dxmt', alternate, 'd3d11', share, settings,
-                            wait_seconds=wait_seconds, sleep=sleep)
-    if not chosen:
-        raise ValueError('The selected graphics setting cannot run this program. Choose Report a Problem in Limen.')
-    profiles['LIMEN_API_D3D11_PROFILE'] = chosen
-    profiles['LIMEN_API_D3D11_STATE'] = 'selected'
+    for api in ('d3d11', 'd3d10'):
+        key = 'LIMEN_API_' + api.upper()
+        current = profiles.get(key + '_PROFILE', '')
+        if alternate is None or api not in apis or current == alternate:
+            continue
+        if profiles.get('LIMEN_ROUTE_KEEP_' + api.upper()) == '1':
+            raise ValueError('The selected graphics setting cannot run this program. Choose Report a Problem in Limen.')
+        chosen = request_choice(title_id, current, alternate, api, share, settings,
+                                wait_seconds=wait_seconds, sleep=sleep)
+        if not chosen or chosen != alternate:
+            raise ValueError('The selected graphics setting cannot run this program. Choose Report a Problem in Limen.')
+        profiles[key + '_PROFILE'] = chosen
+        profiles[key + '_STATE'] = 'selected'
+
+    # A process has one Vulkan device. Ask about every observed consumer
+    # whose driver would otherwise be replaced by graphics-profile-env.
+    def device(profile):
+        if profile == 'vulkan-software' or profile.endswith('-lavapipe'):
+            return 'lavapipe'
+        return next((lane for lane in ('kosmickrisp', 'moltenvk') if profile.endswith('-' + lane)), None)
+    ordered = [api for api in ('d3d12', 'd3d11', 'd3d10', 'd3d9', 'd3d8', 'vulkan', 'opengl') if api in apis]
+    lane = next((value for api in ordered if (value := device(profiles.get('LIMEN_API_' + api.upper() + '_PROFILE', '')))), None)
+    for api in ordered:
+        key = 'LIMEN_API_' + api.upper()
+        current = profiles.get(key + '_PROFILE', '')
+        old = device(current)
+        if not old or not lane or old == lane:
+            continue
+        alternate = current.removesuffix('-' + old) + '-' + lane
+        if lane == 'lavapipe':
+            if current.startswith(('dxvk-', 'venus-')):
+                alternate = 'vulkan-software'
+            elif current.startswith('wined3d-zink-'):
+                alternate = 'wined3d-llvmpipe'
+            elif current.startswith('opengl-zink-'):
+                alternate = 'opengl-software'
+        elif old == 'lavapipe':
+            if current == 'vulkan-software':
+                alternate = ('venus-' if api == 'vulkan' else 'dxvk-') + lane
+            elif current in ('opengl-software', 'wined3d-llvmpipe'):
+                alternate = ('opengl-zink-' if api == 'opengl' else 'wined3d-zink-') + lane
+        if profiles.get('LIMEN_ACK_' + api.upper()) == current or profiles.get('LIMEN_ROUTE_KEEP_' + api.upper()) == '1':
+            raise ValueError('The selected graphics settings cannot run together. Choose Report a Problem in Limen.')
+        chosen = request_choice(title_id, current, alternate, api, share, settings,
+                                wait_seconds=wait_seconds, sleep=sleep)
+        if chosen != alternate:
+            raise ValueError('The selected graphics settings cannot run together. Choose Report a Problem in Limen.')
+        profiles[key + '_PROFILE'] = chosen
+        profiles[key + '_STATE'] = 'selected'
 
 
 def request_choice(title_id, current, alternate, api, share, settings, *, wait_seconds=120, sleep=time.sleep):
@@ -252,9 +303,11 @@ def request_choice(title_id, current, alternate, api, share, settings, *, wait_s
     raise ValueError('No answer received. Your graphics setting was kept. Choose Report a Problem in Limen.')
 
 
-def failed_route_gate(profiles, snapshot, title_id):
+def failed_route_gate(profiles, snapshot, title_id, approved_api=None):
     failed = json.loads(Path(snapshot).read_bytes()).get('failed_routes', {}).get(title_id, {})
     for api in ('D3D8', 'D3D9', 'D3D10', 'D3D11', 'D3D12', 'VULKAN', 'OPENGL'):
+        if api == approved_api:
+            continue
         key = 'LIMEN_API_' + api + '_PROFILE'
         if profiles.get(key) not in failed.get(api, []):
             continue
@@ -265,7 +318,6 @@ def failed_route_gate(profiles, snapshot, title_id):
         if chosen:
             profiles[key] = chosen
             profiles['LIMEN_API_' + api + '_STATE'] = 'selected'
-        break
 
 
 def unavailable_route_gate(profiles, title_id):
@@ -291,10 +343,10 @@ if __name__ == '__main__':
             if title_id.startswith('exe-'):
                 profiles = selection(sys.argv[1], title_id)
             observe(sys.argv[3], title_id)
-            if not once(profiles, sys.argv[1], title_id):
-                unavailable_route_gate(profiles, title_id)
-                failed_route_gate(profiles, sys.argv[1], title_id)
-                launch_gate(profiles, sys.argv[3], title_id)
+            approved_api = once(profiles, sys.argv[1], title_id)
+            unavailable_route_gate(profiles, title_id)
+            failed_route_gate(profiles, sys.argv[1], title_id, approved_api)
+            launch_gate(profiles, sys.argv[3], title_id)
             profiles['LIMEN_ROUTE_TITLE_ID'] = title_id
             profiles['LIMEN_ROUTE_LAUNCH_TOKEN'] = uuid.uuid4().hex[:24]
             share = Path('/mnt/mac/Shared/LimenLogs')

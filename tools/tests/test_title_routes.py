@@ -34,6 +34,38 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_shared_vulkan_device_changes_ask_each_observed_api(self):
+        profiles = dict(LIMEN_API_D3D11_PROFILE='dxvk-kosmickrisp', LIMEN_API_D3D9_PROFILE='dxvk-moltenvk', LIMEN_API_VULKAN_PROFILE='vulkan-software')
+        choose = mock.Mock(side_effect=lambda _title, _current, alternate, *_args, **_kwargs: alternate)
+        with mock.patch('runpy.run_path', return_value={'detect': lambda *_: {'d3d11', 'd3d9', 'vulkan'}}), mock.patch.dict(MODULE['launch_gate'].__globals__, {'request_choice': choose}):
+            MODULE['launch_gate'](profiles, 'game.exe', 'steam-480')
+        self.assertEqual([(call.args[3], call.args[2]) for call in choose.call_args_list], [('d3d9', 'dxvk-kosmickrisp'), ('vulkan', 'venus-kosmickrisp')])
+
+    def test_every_affected_shared_api_requires_its_own_consent(self):
+        cases = [
+            ({'d3d11', 'd3d12'}, 'dxvk-moltenvk', 'dxvk-kosmickrisp', 'vkd3d-proton-kosmickrisp', [('d3d11', 'dxvk-kosmickrisp')]),
+            ({'d3d10', 'd3d11'}, 'dxvk-kosmickrisp', 'wined3d-llvmpipe', '', [('d3d10', 'dxvk-kosmickrisp')]),
+            ({'d3d10', 'd3d11', 'd3d12'}, 'dxmt', 'wined3d-llvmpipe', 'vkd3d-proton-kosmickrisp', [('d3d11', 'dxvk-kosmickrisp'), ('d3d10', 'dxvk-kosmickrisp')]),
+            ({'d3d11', 'd3d12'}, 'dxvk-kosmickrisp', '', 'vkd3d-proton-kosmickrisp', []),
+        ]
+        for apis, p11, p10, p12, expected in cases:
+            with self.subTest(apis=apis, p11=p11, p10=p10):
+                profiles = dict(LIMEN_API_D3D11_PROFILE=p11, LIMEN_API_D3D10_PROFILE=p10, LIMEN_API_D3D12_PROFILE=p12)
+                choose = mock.Mock(side_effect=lambda _title, _current, alternate, *_args, **_kwargs: alternate)
+                with mock.patch('runpy.run_path', return_value={'detect': lambda *_: apis}), mock.patch.dict(MODULE['launch_gate'].__globals__, {'request_choice': choose}):
+                    MODULE['launch_gate'](profiles, 'game.exe', 'steam-480')
+                self.assertEqual([(call.args[3], call.args[2]) for call in choose.call_args_list], expected)
+
+    def test_native_wine_d3d12_requires_a_wined3d_alternative(self):
+        for lane in ('kosmickrisp', 'moltenvk', 'lavapipe'):
+            profiles = dict(LIMEN_API_D3D11_PROFILE='dxmt', LIMEN_API_D3D12_PROFILE='wine-vkd3d-' + lane)
+            expected = 'wined3d-llvmpipe' if lane == 'lavapipe' else 'wined3d-zink-' + lane
+            choose = mock.Mock(side_effect=lambda _title, _current, alternate, *_args, **_kwargs: alternate)
+            with mock.patch('runpy.run_path', return_value={'detect': lambda *_: {'d3d11', 'd3d12'}}), mock.patch.dict(MODULE['launch_gate'].__globals__, {'request_choice': choose}):
+                MODULE['launch_gate'](profiles, 'game.exe', 'steam-480')
+            self.assertEqual(choose.call_args.args[2], expected)
+            self.assertEqual(profiles['LIMEN_API_D3D11_PROFILE'], expected)
+
     def test_unavailable_route_asks_and_never_substitutes_on_keep(self):
         for answer in ('dxvk-kosmickrisp', ''):
             profiles = dict(LIMEN_API_D3D11_PROFILE='', LIMEN_API_D3D11_STATE='unavailable', LIMEN_API_D3D11_REQUESTED='dxmt')

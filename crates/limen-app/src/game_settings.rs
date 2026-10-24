@@ -85,6 +85,30 @@ pub fn api_family(name: &str) -> Option<limen_core::GraphicsApiFamily> {
         .find(|api| format!("{api:?}").eq_ignore_ascii_case(name))
 }
 
+/// Shared D3D10/11 DLL family required by an observed mixed-API title.
+/// This recommends a choice; it never applies one or claims it works.
+#[must_use]
+pub fn coherent_shared_stack(apis: &[String], p10: &str, p11: &str, p12: &str) -> Option<String> {
+    let uses = |api| apis.iter().any(|s| s == api);
+    if uses("d3d12") {
+        if let Some(lane) = p12.strip_prefix("vkd3d-proton-") {
+            Some(format!("dxvk-{lane}"))
+        } else {
+            p12.strip_prefix("wine-vkd3d-").map(|lane| {
+                if lane == "lavapipe" {
+                    "wined3d-llvmpipe".into()
+                } else {
+                    format!("wined3d-zink-{lane}")
+                }
+            })
+        }
+    } else if uses("d3d10") && uses("d3d11") {
+        Some(if p11 == "dxmt" { p10 } else { p11 }.into())
+    } else {
+        None
+    }
+}
+
 pub struct PendingPrompt {
     pub token: String,
     pub request: RoutePrompt,
@@ -317,6 +341,30 @@ impl PendingPrompt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_api_recommendations_keep_the_selected_d3d12_family_and_driver() {
+        let apis = vec!["d3d11".into(), "d3d12".into()];
+        assert_eq!(
+            coherent_shared_stack(&apis, "dxvk-kosmickrisp", "dxmt", "wine-vkd3d-kosmickrisp")
+                .as_deref(),
+            Some("wined3d-zink-kosmickrisp")
+        );
+        assert_eq!(
+            coherent_shared_stack(
+                &apis,
+                "dxvk-kosmickrisp",
+                "dxvk-kosmickrisp",
+                "vkd3d-proton-moltenvk"
+            )
+            .as_deref(),
+            Some("dxvk-moltenvk")
+        );
+        assert_eq!(
+            coherent_shared_stack(&apis, "dxvk-kosmickrisp", "dxmt", "wine-vkd3d-lavapipe")
+                .as_deref(),
+            Some("wined3d-llvmpipe")
+        );
+    }
     #[test]
     fn a_requested_route_never_counts_as_a_failed_actual_route() {
         use crate::telemetry::{

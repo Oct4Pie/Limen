@@ -445,7 +445,7 @@ impl AppDelegate {
             .collect())
     }
 
-    fn open_title_settings_from_history(&self, title_id: &str) {
+    pub(super) fn open_title_settings_from_history(&self, title_id: &str) {
         let views = self.prepare_library_window(self.mtm());
         *views.selected_title_id.borrow_mut() = Some(title_id.into());
         self.refresh_library_contents();

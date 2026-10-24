@@ -65,7 +65,7 @@ rewrites/submits; no upstream contribution by this agent.
          else
 --- /dev/null
 +++ b/dlls/ntdll/limen_d3d_routes.h
-@@ -0,0 +1,313 @@
+@@ -0,0 +1,343 @@
 +/* Limen process-local graphics policy. Included after find_dll_file().
 + * No DLL entrypoints or imports are executed by the classification pass. */
 +static WCHAR limen_route[1024];
@@ -227,12 +227,13 @@ rewrites/submits; no upstream contribution by this agent.
 +    __ENDTRY
 +}
 +
-+/* Ask before replacing DXMT for a mixed-API process. No host reply means
++/* Ask before changing either shared API route for a mixed-API process. No reply means
 + * failure, never consent. Only data crosses the existing mounted shares.
 + * Added 2026-10-24; Wine PR 266 still has no process-route prompt policy. */
-+static BOOL limen_route_consent( const WCHAR *alternative, const WCHAR *device )
++static BOOL limen_route_consent( const WCHAR *alternative, const WCHAR *device, BOOL d3d12,
++                                 const WCHAR *source_profile, BOOL api11, WCHAR *approved )
 +{
-+    WCHAR token[64], title[96], path[1024], profile[96];
++    WCHAR token[64], title[96], path[1024], profile[96], requested[96];
 +    UNICODE_STRING ntpath;
 +    OBJECT_ATTRIBUTES attr;
 +    IO_STATUS_BLOCK io;
@@ -241,31 +242,45 @@ rewrites/submits; no upstream contribution by this agent.
 +    char record[512], answer = 0;
 +    unsigned int i, tries;
 +    int len;
-+    if (get_env(L"LIMEN_ROUTE_KEEP_DXMT", profile, sizeof(profile)) && !wcscmp(profile, L"1")) return FALSE;
++    if (get_env(api11 ? L"LIMEN_ROUTE_KEEP_D3D11" : L"LIMEN_ROUTE_KEEP_D3D10", profile, sizeof(profile)) && !wcscmp(profile, L"1")) return FALSE;
++    if (!get_env(api11 ? L"LIMEN_API_D3D11_PROFILE" : L"LIMEN_API_D3D10_PROFILE", requested, sizeof(requested))) return FALSE;
 +    if (!get_env(L"LIMEN_ROUTE_TITLE_ID", title, sizeof(title)) ||
 +        !get_env(L"LIMEN_ROUTE_LAUNCH_TOKEN", token, sizeof(token))) return FALSE;
 +    if (wcslen(token) != 24 || wcslen(title) > 80) return FALSE;
 +    for (i = 0; token[i]; i++) if (!wcschr(L"0123456789abcdef", token[i])) return FALSE;
 +    for (i = 0; title[i]; i++) if (!wcschr(L"0123456789abcdefstmx-", title[i])) return FALSE;
++    /* Each affected API has its own answer; one switch cannot approve two. */
++    token[22] = L'a'; token[23] = api11 ? L'1' : L'0';
 +    swprintf(token + 24, 40, L"%08lx", HandleToULong(NtCurrentTeb()->ClientId.UniqueProcess));
 +    if (wcsstr(alternative, L"\\dxvk"))
-+        swprintf(profile, ARRAY_SIZE(profile), L"dxvk-%ls", device);
++    {
++        if (!wcscmp(device, L"lavapipe")) wcscpy(profile, L"vulkan-software");
++        else swprintf(profile, ARRAY_SIZE(profile), L"dxvk-%ls", device);
++    }
 +    else if (wcsstr(alternative, L"\\wined3d"))
 +    {
-+        if (!get_env(L"LIMEN_API_D3D10_PROFILE", profile, sizeof(profile))) return FALSE;
++        if (d3d12 && (!wcscmp(device, L"kosmickrisp") || !wcscmp(device, L"moltenvk")))
++            swprintf(profile, ARRAY_SIZE(profile), L"wined3d-zink-%ls", device);
++        else if (d3d12 && !wcscmp(device, L"lavapipe"))
++            wcscpy(profile, L"wined3d-llvmpipe");
++        else if (d3d12 || !get_env(source_profile, profile, sizeof(profile))) return FALSE;
 +    }
-+    else return FALSE;
++    else wcscpy(profile, L"unavailable");
++    for (i = 0; profile[i]; i++) if (!wcschr(L"abcdefghijklmnopqrstuvwxyz0123456789-", profile[i])) return FALSE;
++    for (i = 0; requested[i]; i++) if (!wcschr(L"abcdefghijklmnopqrstuvwxyz0123456789-", requested[i])) return FALSE;
 +    swprintf(path, ARRAY_SIZE(path), L"Z:\\mnt\\mac\\Shared\\LimenLogs\\route-prompts\\%ls.json", token);
 +    if (RtlDosPathNameToNtPathName_U_WithStatus(path, &ntpath, NULL, NULL)) return FALSE;
 +    InitializeObjectAttributes(&attr, &ntpath, OBJ_CASE_INSENSITIVE, NULL, NULL);
 +    /* Serialize only validated ASCII identifiers, never an image path. */
 +    {
-+        char narrow_title[96], narrow_profile[96];
++        char narrow_title[96], narrow_profile[96], narrow_requested[96];
 +        for (i = 0; title[i]; i++) narrow_title[i] = title[i];
 +        narrow_title[i] = 0;
 +        for (i = 0; profile[i] && i < 95; i++) narrow_profile[i] = profile[i];
 +        narrow_profile[i] = 0;
-+        len = snprintf(record, sizeof(record), "{\"title_id\":\"%s\",\"requested\":\"dxmt\",\"alternative\":\"%s\"}", narrow_title, narrow_profile);
++        for (i = 0; requested[i] && i < 95; i++) narrow_requested[i] = requested[i];
++        narrow_requested[i] = 0;
++        len = snprintf(record, sizeof(record), "{\"title_id\":\"%s\",\"requested\":\"%s\",\"alternative\":\"%s\",\"api\":\"%s\"}", narrow_title, narrow_requested, narrow_profile, api11 ? "d3d11" : "d3d10");
 +    }
 +    if (NtCreateFile(&file, FILE_WRITE_DATA | SYNCHRONIZE, &attr, &io, NULL, 0,
 +                     FILE_SHARE_READ, FILE_OVERWRITE_IF, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))
@@ -291,6 +306,7 @@ rewrites/submits; no upstream contribution by this agent.
 +        NtDelayExecution(FALSE, &delay);
 +    }
 +    RtlFreeUnicodeString(&ntpath);
++    if (answer == 'S') wcscpy(approved, profile);
 +    return answer == 'S';
 +}
 +
@@ -298,7 +314,7 @@ rewrites/submits; no upstream contribution by this agent.
 +{
 +    WCHAR route10[900], route11[900], route12[900];
 +    WCHAR logpath[1024];
-+    WCHAR device[32];
++    WCHAR device[32], requested_device[32], approved[96];
 +    WCHAR icd[1024];
 +    char unix_icd[1024];
 +    const WCHAR *chosen, *reason;
@@ -308,7 +324,7 @@ rewrites/submits; no upstream contribution by this agent.
 +    HANDLE log;
 +    LARGE_INTEGER end;
 +    char record[4096];
-+    unsigned int i;
++    unsigned int i, api;
 +    int len;
 +
 +    if (!get_env(L"LIMEN_D3D10_ROUTE", route10, sizeof(route10)) ||
@@ -323,21 +339,35 @@ rewrites/submits; no upstream contribution by this agent.
 +        get_env(!(limen_apis & 7) ? (limen_apis & 8 ? L"LIMEN_D3D9_DEVICE" : L"LIMEN_D3D8_DEVICE") :
 +                chosen == route12 ? L"LIMEN_D3D12_DEVICE" : chosen == route10 ?
 +                L"LIMEN_D3D10_DEVICE" : L"LIMEN_D3D11_DEVICE", device, sizeof(device));
-+    if ((limen_apis & 2) && wcsstr(route11, L"\\dxmt") && chosen != route11)
++    for (api = 2; api; api >>= 1)
 +    {
-+        if (!limen_route_consent(chosen, device))
++        const WCHAR *route_key = api == 2 ? L"LIMEN_D3D11_ROUTE" : L"LIMEN_D3D10_ROUTE";
++        const WCHAR *device_key = api == 2 ? L"LIMEN_D3D11_DEVICE" : L"LIMEN_D3D10_DEVICE";
++        const WCHAR *profile_key = api == 2 ? L"LIMEN_API_D3D11_PROFILE" : L"LIMEN_API_D3D10_PROFILE";
++        const WCHAR *source_profile = chosen == route10 ? L"LIMEN_API_D3D10_PROFILE" : L"LIMEN_API_D3D11_PROFILE";
++        const char *unix_route_key = api == 2 ? "LIMEN_D3D11_ROUTE" : "LIMEN_D3D10_ROUTE";
++        const char *unix_device_key = api == 2 ? "LIMEN_D3D11_DEVICE" : "LIMEN_D3D10_DEVICE";
++        const char *unix_profile_key = api == 2 ? "LIMEN_API_D3D11_PROFILE" : "LIMEN_API_D3D10_PROFILE";
++        if (!(limen_apis & api)) continue;
++        requested_device[0] = 0;
++        get_env(device_key, requested_device, sizeof(requested_device));
++        if (!wcscmp(api == 2 ? route11 : route10, chosen) && !wcscmp(requested_device, device)) continue;
++        if (!limen_route_consent(chosen, device, chosen == route12, source_profile, api == 2, approved))
 +        {
 +            MESSAGE("LIMEN_PROCESS_ROUTE_REJECTED:reason=route-change-not-approved:report-a-problem\n");
 +            NtTerminateProcess(GetCurrentProcess(), STATUS_DLL_NOT_FOUND);
 +        }
-+        /* The answer changes this launch's D3D11 preference too. Children
++        /* The answer changes this launch's affected preference too. Children
 +         * still classify themselves, but don't ask again for the same swap. */
 +        for (i = 0; chosen[i] && i < ARRAY_SIZE(unix_icd) - 1; i++) unix_icd[i] = chosen[i];
 +        unix_icd[i] = 0;
-+        limen_set_env(L"LIMEN_D3D11_ROUTE", chosen, "LIMEN_D3D11_ROUTE", unix_icd);
++        limen_set_env(route_key, chosen, unix_route_key, unix_icd);
 +        for (i = 0; device[i] && i < ARRAY_SIZE(unix_icd) - 1; i++) unix_icd[i] = device[i];
 +        unix_icd[i] = 0;
-+        limen_set_env(L"LIMEN_D3D11_DEVICE", device, "LIMEN_D3D11_DEVICE", unix_icd);
++        limen_set_env(device_key, device, unix_device_key, unix_icd);
++        for (i = 0; approved[i] && i < ARRAY_SIZE(unix_icd) - 1; i++) unix_icd[i] = approved[i];
++        unix_icd[i] = 0;
++        limen_set_env(profile_key, approved, unix_profile_key, unix_icd);
 +    }
 +    if (!wcscmp(device, L"moltenvk") || !wcscmp(device, L"kosmickrisp"))
 +    {
