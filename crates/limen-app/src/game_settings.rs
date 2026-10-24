@@ -128,7 +128,8 @@ pub fn failed_on_route(
         "dxvk"
     } else if stack == "dxmt" {
         "dxmt"
-    } else if stack.starts_with("wined3d") || stack == "llvmpipe" {
+    } else if stack.starts_with("wined3d") || stack.starts_with("wine-vkd3d") || stack == "llvmpipe"
+    {
         "wined3d"
     } else {
         "unknown"
@@ -137,6 +138,8 @@ pub fn failed_on_route(
         "kosmickrisp"
     } else if stack.contains("moltenvk") {
         "moltenvk"
+    } else if stack.ends_with("-lavapipe") {
+        "lavapipe"
     } else {
         ""
     };
@@ -427,6 +430,35 @@ mod tests {
             "vkd3d-proton-kosmickrisp",
             GraphicsApiFamily::D3d12
         ));
+        for (actual, stack, api) in [
+            (
+                "wined3d|kosmickrisp|d3d12-dxgi-rule",
+                "wine-vkd3d-kosmickrisp",
+                GraphicsApiFamily::D3d12,
+            ),
+            (
+                "wined3d|lavapipe|d3d12-dxgi-rule",
+                "wine-vkd3d-lavapipe",
+                GraphicsApiFamily::D3d12,
+            ),
+            (
+                "dxvk|lavapipe|d3d11-selection",
+                "dxvk-lavapipe",
+                GraphicsApiFamily::D3d11,
+            ),
+        ] {
+            record
+                .route
+                .actual
+                .insert("process:game.exe".into(), actual.into());
+            assert!(failed_on_route(&[record.clone()], "steam-480", stack, api));
+            assert!(!failed_on_route(
+                &[record.clone()],
+                "steam-480",
+                "dxvk-moltenvk",
+                api
+            ));
+        }
         record.outcomes[0].class = Outcome::CleanExit;
         assert!(!failed_on_route(
             &[record],
