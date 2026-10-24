@@ -1159,7 +1159,7 @@ define_class!(
         #[unsafe(method(startSelectedGame:))]
         fn start_selected_game(&self, _sender: &AnyObject) {
             let result = self.queue_library_game(false);
-            let message = result.unwrap_or_else(|error| format!("Couldn't start the game: {error:#}"));
+            let message = result.unwrap_or_else(|error| { eprintln!("Library launch: {error:#}"); "Couldn’t start the game. Choose Report a Problem for help.".into() });
             self.refresh_library();
             self.set_library_message(&message);
             self.poll_library_launch();
@@ -1359,6 +1359,11 @@ define_class!(
 
         #[unsafe(method(refreshLibrary:))]
         fn refresh_library_action(&self, _sender: &AnyObject) {
+            if !self.ivars().controller.borrow().owns_process() {
+                self.refresh_library_contents();
+                self.set_library_message("Start Limen to look for installed games and apps.");
+                return;
+            }
             let result = (|| -> Result<()> {
                 self.ivars().controller.borrow_mut().poll()?;
                 if self.ivars().controller.borrow().owns_process() {
@@ -1370,7 +1375,8 @@ define_class!(
             // Explicit Library actions never depend on Settings visibility.
             self.refresh_library_contents();
             if let Err(error) = result {
-                self.set_library_message(&format!("Couldn't refresh the library: {error:#}"));
+                eprintln!("Library refresh: {error:#}");
+                self.set_library_message("Couldn’t refresh the Library. Try again.");
             }
         }
 
@@ -1438,7 +1444,7 @@ define_class!(
             })();
             match result {
                 Ok(()) => self.refresh_library(),
-                Err(error) => self.set_library_message(&format!("Couldn't select the game: {error:#}")),
+                Err(error) => { eprintln!("Library selection: {error:#}"); self.set_library_message("Couldn’t select this app. Refresh the Library and try again."); },
             }
         }
 
@@ -5452,9 +5458,10 @@ impl AppDelegate {
                 self.refresh_library_selection(&snapshot);
             }
             Err(error) => {
-                views.summary.setStringValue(&NSString::from_str(&format!(
-                    "Couldn't read the library: {error:#}"
-                )));
+                eprintln!("Library: {error:#}");
+                views.summary.setStringValue(&NSString::from_str(
+                    "Couldn’t read your Library. Try again.",
+                ));
                 views
                     .graphics_stacks
                     .setStringValue(&NSString::from_str(""));
@@ -5672,7 +5679,10 @@ impl AppDelegate {
             Err(error) => {
                 self.ivars().pending_library_launch.borrow_mut().take();
                 self.refresh_library();
-                self.set_library_message(&format!("Couldn't start the game: {error:#}"));
+                eprintln!("Library launch: {error:#}");
+                self.set_library_message(
+                    "Couldn’t start the game. Choose Report a Problem for help.",
+                );
             }
             Ok(None) => {}
         }
