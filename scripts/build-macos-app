@@ -488,7 +488,7 @@ sign_artifact() {
     else
         # Developer ID distribution requires the hardened runtime. codesign
         # supplies a secure timestamp by default for Developer ID identities.
-        codesign --force --options runtime --sign "$identity" "$@" "$artifact" >/dev/null
+        codesign --force --options runtime --timestamp --sign "$identity" "$@" "$artifact" >/dev/null
     fi
 }
 find -L "$contents" -type f -print | while IFS= read -r artifact; do
@@ -504,9 +504,16 @@ find -L "$contents" -type f -print | while IFS= read -r artifact; do
         sign_artifact "$artifact"
     fi
 done
+# Seal framework bundles after their versioned binaries, then the XPC and app.
+find "$frameworks" -type d -name '*.framework' -print | sort -r | while IFS= read -r framework; do
+    sign_artifact "$framework"
+done
 sign_artifact "$vmm_service_bundle"
 sign_artifact "$bundle"
-codesign --verify --strict --verbose=2 "$bundle"
+codesign --verify --deep --strict --verbose=2 "$bundle"
+if test "$identity" != -; then
+    python3 "$project_dir/tools/macos_distribution.py" audit "$bundle"
+fi
 if test "$bundle_msc" = 1; then
     # Outer signing must leave Apple's bytes and signature unchanged.
     python3 "$project_dir/tools/msc_bundle.py" verify --layout app --root "$bundle" >/dev/null
