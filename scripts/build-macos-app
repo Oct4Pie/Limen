@@ -26,7 +26,7 @@ cgl_dir=${LIMEN_CGL_RENDERER_BUILD_DIR:-"$project_dir/build/build/virgl-cgl"}
 cgl_runtime=${LIMEN_CGL_RENDERER_OUTPUT_DIR:-"$project_dir/build/runtime/virgl-cgl"}
 cgl_bundle_vmm="$project_dir/build/build/cgl-bundle/limen-vmm"
 runtime_version=${LIMEN_RUNTIME_VERSION:-$(tr -d '[:space:]' < "$project_dir/config/runtime-version")}
-runtime_package=${LIMEN_RUNTIME_PACKAGE:-"$project_dir/build/runtime-package/LimenRuntime-$runtime_version.tar.zst"}
+runtime_package=${LIMEN_RUNTIME_PACKAGE:-${LIMEN_RUNTIME_VERIFY_PACKAGE:-"$project_dir/build/runtime-package/LimenRuntime-$runtime_version.tar.zst"}}
 runtime_package_url=${LIMEN_RUNTIME_PACKAGE_URL:-}
 embed_runtime=${LIMEN_EMBED_RUNTIME_PACKAGE:-0}
 case "$embed_runtime" in 0|1) ;; *) echo 'LIMEN_EMBED_RUNTIME_PACKAGE must be 0 or 1' >&2; exit 2 ;; esac
@@ -34,6 +34,15 @@ runtime_requirement=${LIMEN_RUNTIME_REQUIREMENT:-}
 if test -z "$runtime_requirement" && test -z "${LIMEN_RUNTIME_PACKAGE:-}" && \
     test -z "$runtime_package_url" && test -f "$project_dir/config/runtime-requirement-$runtime_version.json"; then
     runtime_requirement="$project_dir/config/runtime-requirement-$runtime_version.json"
+fi
+if test -n "${LIMEN_RUNTIME_VERIFY_PACKAGE:-}"; then
+    if test -z "$runtime_requirement" || test -n "${LIMEN_RUNTIME_PACKAGE:-}"; then
+        echo 'LIMEN_RUNTIME_VERIFY_PACKAGE requires a reviewed requirement and no package input' >&2
+        exit 2
+    fi
+    case "$runtime_package" in /*) ;; *)
+        echo 'LIMEN_RUNTIME_VERIFY_PACKAGE must be absolute' >&2; exit 2 ;;
+    esac
 fi
 ext4_tools="$project_dir/build/runtime/ext4-tools"
 e2fsck="$ext4_tools/bin/e2fsck"

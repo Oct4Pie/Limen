@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(sys.platform == "darwin", "requires macOS builder commands")
 class ReleaseBuilderConfigTests(unittest.TestCase):
-    def run_guard(self, identity, support="", cache=""):
+    def run_guard(self, identity, support="", cache="", overrides=None):
         with tempfile.TemporaryDirectory(prefix="limen-release-guard-") as temporary:
             root = Path(temporary)
             requirement = root / "requirement.json"
@@ -25,8 +25,9 @@ class ReleaseBuilderConfigTests(unittest.TestCase):
                 "package_url": "https://releases.example.com/runtime.tar.zst",
             }))
             env = os.environ.copy()
-            for name in ("LIMEN_RUNTIME_PACKAGE", "LIMEN_RUNTIME_PACKAGE_URL"):
+            for name in ("LIMEN_RUNTIME_PACKAGE", "LIMEN_RUNTIME_PACKAGE_URL", "LIMEN_RUNTIME_VERIFY_PACKAGE"):
                 env.pop(name, None)
+            env.pop("DISPLAY", None)
             env.update({
                 "LIMEN_RELEASE_BUILD": "1",
                 "LIMEN_RUNTIME_REQUIREMENT": str(requirement),
@@ -35,6 +36,7 @@ class ReleaseBuilderConfigTests(unittest.TestCase):
                 "LIMEN_TEST_APPLICATION_SUPPORT_ROOT": support,
                 "LIMEN_TEST_CACHE_ROOT": cache,
             })
+            env.update(overrides or {})
             app = root / "Limen.app"
             result = subprocess.run([str(ROOT / "scripts/build-macos-app"), str(app)],
                                     cwd=ROOT, env=env, text=True, capture_output=True,
@@ -50,6 +52,16 @@ class ReleaseBuilderConfigTests(unittest.TestCase):
         # A label is sufficient here: this must fail before codesign is called.
         result = self.run_guard("Developer ID Application: Guard Fixture", support="/tmp/test-support")
         self.assertIn("test", result.lower())
+
+    def test_verification_package_cannot_replace_a_package_input(self):
+        result = self.run_guard("-", overrides={
+            "LIMEN_RUNTIME_PACKAGE": "/unused/full.tar.zst",
+            "LIMEN_RUNTIME_VERIFY_PACKAGE": "/unused/other.tar.zst"})
+        self.assertIn("requires a reviewed requirement and no package input", result)
+
+    def test_verification_package_requires_an_absolute_path(self):
+        result = self.run_guard("-", overrides={"LIMEN_RUNTIME_VERIFY_PACKAGE": "relative.tar.zst"})
+        self.assertIn("LIMEN_RUNTIME_VERIFY_PACKAGE must be absolute", result)
 
 
 if __name__ == "__main__":
