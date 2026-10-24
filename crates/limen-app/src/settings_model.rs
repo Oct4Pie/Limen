@@ -41,6 +41,7 @@ pub struct SettingsModel {
     // Invalid resource fields are displayed verbatim. Valid placeholders used
     // by the graphics resolver cannot be saved/launched until corrected.
     invalid_resources: [Option<String>; 2],
+    bundled_cgl: bool,
 }
 
 impl SettingsModel {
@@ -119,6 +120,9 @@ impl SettingsModel {
     ) -> Option<String> {
         if let Some(reason) = self.api_unavailable_reason(api) {
             return Some(reason.to_owned());
+        }
+        if stack.host_target == "cgl" && !self.bundled_cgl {
+            return Some("not included in this app".into());
         }
         if !stack.requirements.api_families.contains(&api) {
             return Some("doesn’t support this API".to_owned());
@@ -251,7 +255,8 @@ impl SettingsModel {
         ]
         .into_iter()
         .filter(|(index, id)| {
-            self.choice_unavailable_reason("desktop", *index).is_none()
+            (*index != 2 || self.bundled_cgl)
+                && self.choice_unavailable_reason("desktop", *index).is_none()
                 && self
                     .catalogue
                     .stacks
@@ -539,6 +544,14 @@ impl SettingsModel {
             )
         })?;
         let catalogue = GraphicsCatalogue::from_toml(&catalogue_source)?;
+        let bundled_cgl = catalogue_path
+            .ancestors()
+            .nth(3)
+            .filter(|contents| contents.join("MacOS/Limen").is_file())
+            .is_none_or(|contents| {
+                BundleResources::from_executable(&contents.join("MacOS/Limen"))
+                    .is_ok_and(|resources| resources.cgl_launch_artifacts().is_ok())
+            });
         let policy_path = catalogue_path.with_file_name("prerelease-settings.json");
         let prerelease = if policy_path.is_file() {
             Some(serde_json::from_slice::<serde_json::Value>(
@@ -561,6 +574,7 @@ impl SettingsModel {
             prerelease,
             host,
             invalid_resources,
+            bundled_cgl,
         })
     }
 

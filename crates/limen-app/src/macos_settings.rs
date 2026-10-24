@@ -5587,6 +5587,11 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     delegate.refresh_settings_contents(true);
     let model = delegate.ivars().model.borrow();
     let model = model.as_ref().context("settings model absent")?;
+    anyhow::ensure!(
+        model.desktop_choices().contains(&2)
+            == delegate.ivars().resources.cgl_launch_artifacts().is_ok(),
+        "desktop picker disagrees with bundled CGL artifacts"
+    );
     for (api, picker) in std::iter::once(&(
         limen_core::GraphicsApiFamily::D3d11,
         pickers.graphics_stack.clone(),
