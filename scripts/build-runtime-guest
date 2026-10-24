@@ -829,6 +829,7 @@ write_runtime_manifest() {
         /usr/bin/ssh-keygen /etc/pam.d/sshd /usr/share/limen-openssh-package.lock \
         /usr/local/bin/proton-run \
         /usr/local/bin/limen-proton-steam \
+        /usr/local/bin/limen-exe-icon \
         /usr/local/bin/limen-game-diagnostics \
         /usr/local/bin/limen-run-logged \
         /usr/local/bin/limen-steam-observer \
@@ -1002,6 +1003,7 @@ install -m 0644 "$project_dir/guest/runtime/picom.conf" \
 install -m 0755 "$project_dir/guest/runtime/proton-run" \
     "$stage/usr/local/bin/proton-run"
 install -m 0755 "$project_dir/guest/runtime/limen-proton-steam" "$stage/usr/local/bin/limen-proton-steam"
+install -m 0755 "$project_dir/guest/runtime/limen-exe-icon" "$stage/usr/local/bin/limen-exe-icon"
 install -m 0755 "$project_dir/guest/runtime/limen-game-diagnostics" "$stage/usr/local/bin/limen-game-diagnostics"
 install -m 0755 "$project_dir/guest/runtime/limen-run-logged" "$stage/usr/local/bin/limen-run-logged"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-policy" "$stage/usr/local/bin/limen-steam-policy"
@@ -1386,6 +1388,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/graphics-profile-env" \
         "$project_dir/guest/runtime/proton-run" \
         "$project_dir/guest/runtime/limen-proton-steam" \
+        "$project_dir/guest/runtime/limen-exe-icon" \
         "$project_dir/guest/runtime/limen-game-diagnostics" \
         "$project_dir/guest/runtime/limen-run-logged" \
         "$project_dir/guest/runtime/limen-steam-policy" \

@@ -97,6 +97,10 @@ class DesktopGameProfileTests(unittest.TestCase):
             dxvk.touch()
             (config / 'graphics.json').write_text(json.dumps(dict(
                 schema_version=1, dxvk_config_file=dxvk.name, vkd3d_config='dxr')))
+            icon_calls = root / 'icon-calls'
+            (root / 'helpers/limen-exe-icon').write_text(
+                'import pathlib,sys\npathlib.Path(' + repr(str(icon_calls)) +
+                ').write_text("\\n".join(sys.argv[1:]))\n')
             for route in ('dxvk-kosmickrisp', 'dxmt'):
                 with self.subTest(route=route):
                     result = subprocess.run(
@@ -104,13 +108,14 @@ class DesktopGameProfileTests(unittest.TestCase):
                         env=dict(PATH=self.fixture_path(root), HOME=temporary, SteamAppId='230410',
                                  LIMEN_VULKAN_LANE='kosmickrisp', LIMEN_GAME_API='d3d11',
                                  LIMEN_API_D3D11_PROFILE=route,
-                                 STEAM_COMPAT_DATA_PATH=str(root / 'prefix'),
+                                 DISPLAY=':fixture', STEAM_COMPAT_DATA_PATH=str(root / 'prefix'),
                                  STEAM_COMPAT_CLIENT_INSTALL_PATH=str(root / 'steam')),
                         capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     child = json.loads(next(line.removeprefix('CONFIG:') for line in result.stdout.splitlines()
                                             if line.startswith('CONFIG:')))
                     self.assertEqual(child, dict(DXVK_CONFIG_FILE=str(dxvk.resolve()), VKD3D_CONFIG='dxr'))
+                    self.assertEqual(icon_calls.read_text().splitlines(), [str(program), 'steam_app_230410'])
 
     def test_recovery_logging_silences_fex_and_preserves_explicit_diagnostics(self):
         with tempfile.TemporaryDirectory() as temporary:

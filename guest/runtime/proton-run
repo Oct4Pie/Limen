@@ -370,6 +370,14 @@ case "$heaven_gl:$(basename "$program")" in
 esac
 mkdir -p "$STEAM_COMPAT_DATA_PATH" "$STEAM_COMPAT_CLIENT_INSTALL_PATH" "$XDG_CACHE_HOME"
 
+# Pinned Proton uses steam_app_<SteamAppId> for WM_CLASS, including the
+# standalone fallback 480. Install by that exact name, ahead of desktop-entry
+# lookup; NoDisplay entries do not supply sfwbar icons.
+if test -z "$steam_verb" && test -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" \
+    && test -f "$launcher_dir/limen-exe-icon"; then
+    python3 -I "$launcher_dir/limen-exe-icon" "$program" "steam_app_$SteamAppId" || true
+fi
+
 # Steam's iscriptevaluator and tool probes retain Valve's own install-script
 # path. Only game EXEs are scanned; never select dependencies for an installer.
 case "$(basename "$program" | tr '[:upper:]' '[:lower:]')" in
