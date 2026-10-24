@@ -4630,10 +4630,16 @@ impl AppDelegate {
             }
             Self::select_picker(picker, *selected);
             picker.setEnabled(custom && choices.len() > 1);
-            if !picker.isEnabled() {
+            if !custom {
                 picker.setToolTip(Some(&NSString::from_str(
                     "Choose Customize to change this game’s settings.",
                 )));
+            } else if !picker.isEnabled() {
+                picker.setToolTip(Some(&NSString::from_str(
+                    "No graphics setting is available for this game.",
+                )));
+            } else {
+                picker.setToolTip(None);
             }
             values.push(choices.iter().map(|(id, _)| id.clone()).collect());
         }
