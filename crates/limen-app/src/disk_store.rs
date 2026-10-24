@@ -219,8 +219,8 @@ impl DiskStore {
     /// Materialize the app's signed sparse seed archive once, or preserve an
     /// existing personal disk unchanged.
     ///
-    /// The versioned runtime stores the immutable ext4 seed as a sparse-aware
-    /// tar archive outside `Limen.app`. BSD tar restores the sparse file
+    /// The versioned runtime stores the immutable ext4 seed as a canonical
+    /// tar archive outside `Limen.app`. BSD tar restores zero blocks as holes
     /// inside a temporary directory on the same filesystem; an atomic hard-link
     /// install then preserves the original no-clobber first-launch contract.
     ///
@@ -308,6 +308,7 @@ impl DiskStore {
         let output = control
             .run_tracking_file(
                 tar_command()?
+                    .arg("-S")
                     .arg("-xf")
                     .arg(archive)
                     .arg("-C")
@@ -1037,6 +1038,43 @@ mod tests {
         );
         assert_eq!(fs::read(&disk).unwrap(), vec![9; 512]);
         assert_eq!(fs::read(seed).unwrap(), vec![7; 512]);
+    }
+
+    #[test]
+    fn ordinary_tar_seed_preserves_bytes_without_allocating_zero_blocks() {
+        let directory = tempdir().unwrap();
+        let source_directory = tempdir().unwrap();
+        // APFS can fully allocate small files despite sparse seeks. Use a
+        // large enough ordinary member to expose the zero-block regression.
+        let mut bytes = vec![0_u8; 64 * 1024 * 1024];
+        bytes[4 * 1024 * 1024..4 * 1024 * 1024 + 5].copy_from_slice(b"LIMEN");
+        fs::write(source_directory.path().join("runtime-root.ext4"), &bytes).unwrap();
+        // USTAR has no sparse map. This reproduces the canonical seed's
+        // ordinary member rather than relying on tar's sparse-input detection.
+        let archive = directory.path().join("ordinary.tar");
+        assert!(
+            Command::new("/usr/bin/tar")
+                .arg("--format=ustar")
+                .arg("-cf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(source_directory.path())
+                .arg("runtime-root.ext4")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let store = DiskStore::new(directory.path().join("state")).unwrap();
+        store
+            .prepare_default_disk_from_archive(&archive, "runtime-1")
+            .unwrap();
+        let disk = store.default_disk_path();
+        assert_eq!(fs::read(&disk).unwrap(), bytes);
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert!(fs::metadata(disk).unwrap().blocks() * 512 < 16 * 1024 * 1024);
+        }
     }
 
     #[test]
