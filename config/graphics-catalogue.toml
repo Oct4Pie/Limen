@@ -27,8 +27,8 @@ default = false
 restart_required = true
 
 [options.d3d12-feature-level-12]
-label = "D3D12 feature level 12_0 (experimental)"
-description = "Lets more Direct3D 12 games start on KosmicKrisp. Some may still have problems."
+label = "Direct3D 12 compatibility (experimental)"
+description = "Helps some Direct3D 12 games start. Some may still have problems."
 kind = "boolean"
 default = false
 restart_required = true

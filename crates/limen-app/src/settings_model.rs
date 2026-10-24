@@ -1865,7 +1865,22 @@ fn option_values(option: &GraphicsOption) -> Vec<String> {
     match option {
         GraphicsOption::Integer { values, .. } => values.iter().map(ToString::to_string).collect(),
         GraphicsOption::Boolean { .. } => vec!["Off".to_owned(), "On".to_owned()],
-        GraphicsOption::Choice { values, .. } => values.clone(),
+        GraphicsOption::Choice { values, .. } => values
+            .iter()
+            .map(|value| {
+                match value.as_str() {
+                    "actual" if values.iter().any(|value| value == "amd-rx-6800") => "This Mac",
+                    "actual" => "Use Available Features",
+                    "12_0" => "12.0",
+                    "12_1" => "12.1",
+                    "amd-rx-6800" => "AMD Radeon RX 6800",
+                    "nvidia-rtx-3070" => "NVIDIA GeForce RTX 3070",
+                    "intel-arc-a770" => "Intel Arc A770",
+                    _ => value,
+                }
+                .to_owned()
+            })
+            .collect(),
     }
 }
 
@@ -3370,17 +3385,25 @@ mod tests {
         );
         assert!(options.iter().all(|option| option.supported));
         // A claimed level is a spoof, so it defaults to the honest answer.
-        assert_eq!(options[0].values, ["actual", "12_0", "12_1"]);
+        assert_eq!(
+            options[0].values,
+            ["Use Available Features", "12.0", "12.1"]
+        );
         assert_eq!(options[0].selected_index, 0);
         assert_eq!(options[1].values, ["Off", "On"]);
         assert_eq!(options[1].selected_index, 0);
         assert_eq!(options[3].values, ["2", "3"]);
         assert_eq!(options[3].selected_index, 1);
-        // A named choice renders its catalogue vocabulary, defaulting to the
+        // A named choice renders a readable label, defaulting to the
         // real adapter rather than any substituted identity.
         assert_eq!(
             options[5].values,
-            ["actual", "amd-rx-6800", "nvidia-rtx-3070", "intel-arc-a770"]
+            [
+                "This Mac",
+                "AMD Radeon RX 6800",
+                "NVIDIA GeForce RTX 3070",
+                "Intel Arc A770"
+            ]
         );
         assert_eq!(options[5].selected_index, 0);
         model.select_graphics_option("drawable-count", 0).unwrap();
