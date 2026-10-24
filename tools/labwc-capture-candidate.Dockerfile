@@ -1,4 +1,4 @@
-# Separate labwc/wlroots capture lane. Not used by runtime packaging or the previous build.
+# Alternative labwc/wlroots capture build, excluded from runtime packaging.
 FROM limen-labwc-build-base:0.9.8
 RUN apt-get update && apt-get install -y --no-install-recommends bison libcmocka-dev \
     && apt-get clean && rm -rf /var/lib/apt/lists/*

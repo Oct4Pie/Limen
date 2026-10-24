@@ -1,3 +1,5 @@
+Base: Proton 5b89db940e0e, Wine dc26e61847081a1b5cb0733dc30feba6ee575482.
+
 Subject: ntdll: select a coherent Direct3D DLL directory for each process image.
 --- a/dlls/ntdll/loader.c
 +++ b/dlls/ntdll/loader.c

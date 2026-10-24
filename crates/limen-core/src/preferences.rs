@@ -1156,7 +1156,7 @@ pub fn resolve_session_host_vulkan_lane(
         if stack.transport != "venus" {
             continue;
         }
-        // process graphics routing phase 2: each guest process names its own host driver,
+        // each guest process names its own host driver,
         // so other lanes coexist; the first Venus choice sets the session's.
         if driver.is_none() {
             driver = Some((&stack.id, &stack.host_vulkan_lane));

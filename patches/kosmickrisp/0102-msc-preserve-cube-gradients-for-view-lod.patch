@@ -1,3 +1,5 @@
+Reference-commit: 9b8e8c73516369b2ad929a153c8e71d26ef49838
+
 Subject: [PATCH] kk: preserve cube gradients through image-view LOD lowering
 
 Apply after 0101-msc-sampler-image-view-lod-order.patch. Keep the original

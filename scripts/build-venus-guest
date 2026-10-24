@@ -52,13 +52,13 @@ if test "$variant" = mesa-26.2-stable; then
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_queue.c src/virtio/vulkan/vn_sync.h | LC_ALL=C sort)
 else
     test "$(shasum -a 256 "$tls_patch" | awk '{print $1}')" = \
-        28ea6bc6ace563327c6724b35d161d75cf37ccf575ee01ef60756f6df2a44498 || {
+        75565f756b1494471c53c96e60bc9552aae7adcb6c67602062cc0ec0a1242d98 || {
         echo 'Venus TLS unload patch hash mismatch' >&2; exit 1
     }
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_common.c | LC_ALL=C sort)
 fi
 patches="$patches $tls_patch"
-# process graphics routing phase 2: a process may name its host driver lane.
+# a process may name its host driver lane.
 lane_patch="$project_dir/patches/mesa/0015-venus-limen-context-lane.patch"
 test "$(shasum -a 256 "$lane_patch" | awk '{print $1}')" = \
     7462c454179423b22c61728e2109c2b01c1857e115566fee77d546de16ee97e4 || {
@@ -115,7 +115,7 @@ case "$desktop_wsi" in
     1)
         desktop_patch="$project_dir/patches/mesa/0007-venus-wsi-renderable-modifiers.patch"
         test "$(shasum -a 256 "$desktop_patch" | awk '{print $1}')" = \
-            170a8c5fde2d383b6125f2a0cb8103750787f6e7d08ed16b322fb9057b032afd || {
+            e696f062c2781e62d3c46feeb41a960ce94573bd76f55890094551e1d412c1f9 || {
             printf '%s\n' 'desktop WSI patch hash mismatch' >&2
             exit 1
         }

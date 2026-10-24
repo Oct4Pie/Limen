@@ -2426,8 +2426,8 @@ mod keyboard_tests {
     fn a_chord_without_flags_changed_holds_its_modifier_until_the_next_key() {
         // What a synthetic Option-Tab delivers: keyDown and keyUp both carry
         // the Option flag and AppKit sends no flagsChanged, because no
-        // physical modifier moved. the previous build's replay then found guest XKB still
-        // holding Mod1 after the chord, which this sequence explains.
+        // physical modifier moved. Track the modifier until a later key event
+        // updates its flags.
         let mut held = BTreeSet::new();
         // keyDown(Tab, flags=Option): press the modifier, then the key.
         let press = modifier_changes(NSEventModifierFlags::Option, &held);

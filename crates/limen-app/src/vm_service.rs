@@ -336,7 +336,7 @@ pub fn build_bundle_launch_plan(
         OsString::from("VIRGL_VULKAN_LIBRARY"),
         artifacts.vulkan_driver.into_os_string(),
     );
-    // process graphics routing phase 2: a guest context that names its lane gets that
+    // a guest context that names its lane gets that
     // driver in its own worker; unnamed contexts keep the session lane.
     for other_lane in ["moltenvk", "kosmickrisp"] {
         let other = resources.graphics_launch_artifacts(other_lane)?;
@@ -821,8 +821,7 @@ pub(crate) fn desktop_route_compatible(
     desktop: limen_core::DesktopProfile,
     stack: &GraphicsStack,
 ) -> bool {
-    // Compatibility checks: Neptune presents its first frame on ANGLE,
-    // then stalls after self-test input, before resize. Keep the passing Zink route.
+    // Neptune requires the Zink desktop for reliable presentation.
     if stack.transport == "neptune" {
         return desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp;
     }
@@ -1632,7 +1631,7 @@ mod tests {
             initrd: directory.path().join("unused"),
             disk: directory.path().join("unused"),
         };
-        // process graphics routing phase 2: the desktop stays on KosmicKrisp and the game's
+        // the desktop stays on KosmicKrisp and the game's
         // own process names MoltenVK, so the lanes no longer conflict. The
         // fake artifacts fail later, at the kernel read.
         let error = build_direct_boot_request(&preferences, stack, artifacts).unwrap_err();

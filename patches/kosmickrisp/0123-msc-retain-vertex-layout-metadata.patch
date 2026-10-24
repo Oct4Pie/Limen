@@ -1,3 +1,5 @@
+Reference-commit: 69f1f21f0258a77046dbaeb8ed7a8ad37a683006
+
 Subject: [PATCH] kk: retain MSC vertex layouts across binding changes
 
 Separate immutable format/layout metadata from compact draw binding snapshots.

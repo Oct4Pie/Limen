@@ -1,3 +1,5 @@
+Reference-commit: 73a62223796ae3231e662436ae53083f529a9c6b
+
 Subject: [PATCH] kosmickrisp: apply image-view min LOD after sampler clamps
 
 Apply after 0100-msc-image-view-min-lod.patch. Preserve the sampler's

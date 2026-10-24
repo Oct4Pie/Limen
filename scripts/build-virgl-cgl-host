@@ -11,7 +11,7 @@ epoxy_source="$project_dir/build/upstream/libepoxy-utm"
 epoxy_build="$project_dir/build/build/epoxy-cgl"
 epoxy_output="$project_dir/build/runtime/epoxy-cgl"
 patch="$project_dir/patches/virglrenderer-cgl/0001-cgl-core-context.patch"
-patch_sha256=d89d9df113698c5aeaef1cfb4c0a7d8143d8b571aa8848f252ff1cbd4a6473f4
+patch_sha256=15cad90ff9fcb6740eb3dec52ca65f350a095ca252f2602612ce498bd95a7c3d
 meson="$project_dir/build/tools/meson/bin/meson"
 clip_patch="$project_dir/patches/virglrenderer-cgl/0002-clip-distance-without-cull.patch"
 clip_patch_sha256=793be5a5cc1193d9bc63739de580afa209efe50f9be0e2726262b115f1c78ff6
@@ -107,7 +107,7 @@ if ! git -C "$source_dir" apply --reverse --check "$context_health_patch" 2>/dev
     git -C "$source_dir" apply --check "$context_health_patch"
     git -C "$source_dir" apply "$context_health_patch"
 fi
-# process graphics routing phase 4: Venus/Neptune shared-memory frames in the CGL desktop.
+# Venus/Neptune shared-memory frames in the CGL desktop.
 if ! git -C "$source_dir" apply --reverse --check "$shm_import_patch" 2>/dev/null; then
     git -C "$source_dir" apply --check "$shm_import_patch"
     git -C "$source_dir" apply "$shm_import_patch"

@@ -128,7 +128,7 @@ const ROOTS: &[&str] = &[
     "/usr/lib/aarch64-linux-gnu/libxml++-2.6.so.2",
     "/usr/lib/aarch64-linux-gnu/libxml++-2.6.so.2.0.7",
     "/usr/lib/aarch64-linux-gnu/pulseaudio/libpulsedsp.so",
-    // the previous build Debian codec payload, enumerated from its built seed.
+    // Refresh codec plugin paths and their ELF dependencies.
     // Includes libgst, scanner and newly introduced ELF dependencies; baseline
     // system libraries and Debian package state remain outside this policy.
     "/etc/alternatives/libblas.so.3-aarch64-linux-gnu",
@@ -1662,7 +1662,7 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
 mod tests {
     use super::*;
 
-    // Real the previous build paths: a disk predating the codec packages lacks these files.
+    // A disk without the codec packages lacks these paths.
     const CODEC_FILES: &[&str] = &[
         "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstlibav.so",
         "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvideoparsersbad.so",

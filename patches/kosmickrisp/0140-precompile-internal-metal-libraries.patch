@@ -1,3 +1,5 @@
+Reference-commit: 9b8e8c73516369b2ad929a153c8e71d26ef49838
+
 Subject: [PATCH] kk: precompile fixed internal Metal libraries at build time
 
 A warm Metal 4 PSO archive still needs a real library/function descriptor.

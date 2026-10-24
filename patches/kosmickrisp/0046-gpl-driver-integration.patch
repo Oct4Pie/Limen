@@ -1,3 +1,6 @@
+Subject: gpl driver integration
+Reference-commit: 22055a2fcd8e2dd1d57dcfa0c56c632f6fea868a
+
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index a5d83db8..03c9cf20 100644

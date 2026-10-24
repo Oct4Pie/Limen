@@ -1,3 +1,6 @@
+Subject: reject dead render attachments
+Reference-commit: 5189f8de86ec365860f63bf1da736815cfaea5cd
+
 
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h

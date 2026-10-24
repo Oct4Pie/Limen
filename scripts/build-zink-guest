@@ -6,7 +6,7 @@ project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd -P)
 mesa_source="$project_dir/build/upstream/mesa-venus-guest-26.2.3"
 mesa_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
 vertex_patch="$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch"
-vertex_patch_sha256=5ce0d97f90fbf30e10005c9222657e56516e48c296e5f997c98b41bdb067187b
+vertex_patch_sha256=9276c9bfb9c2cce9966ab7495903ea03fce5fa872e31a819b6778328d9080ea7
 builder_image='registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a'
 worktree="$project_dir/build/build/mesa-zink-source"
 build_dir="$project_dir/build/build/mesa-zink-guest"
@@ -119,7 +119,7 @@ if test "$desktop" = 1; then
     git -C "$worktree" apply "$desktop_patch"
     if test "$desktop_shadow" = 1; then
         shadow_patch="$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch"
-        shadow_patch_sha256=cee8de882242340c3855abde0c174c45141dd28755532ae8897870cbf7b7cdac
+        shadow_patch_sha256=03c540d01724e9c920c479984cd92bec70ca5b099ad135e88f90f9126a4827f2
         printf '%s  %s\n' "$shadow_patch_sha256" "$shadow_patch" | shasum -a 256 -c -
         git -C "$worktree" apply --check "$shadow_patch"
         git -C "$worktree" apply "$shadow_patch"

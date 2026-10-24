@@ -1,3 +1,5 @@
+Reference-commit: 22055a2fcd8e2dd1d57dcfa0c56c632f6fea868a
+
 
 
 diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c

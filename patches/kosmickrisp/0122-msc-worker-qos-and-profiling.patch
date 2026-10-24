@@ -1,3 +1,5 @@
+Reference-commit: 73a62223796ae3231e662436ae53083f529a9c6b
+
 From: Limen Contributors <limen@local>
 Subject: [PATCH] kosmickrisp: set utility compiler process QoS and opt-in phase traces
 

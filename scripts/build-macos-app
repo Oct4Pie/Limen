@@ -158,7 +158,7 @@ test "$(shasum -a 256 "$zstd_host_license" | awk '{print $1}')" = "$zstd_license
     printf '%s\n' 'host zstd license does not match the reviewed artifact' >&2
     exit 1
 }
-# the previous build shipped a cached debugfs built before an overlay fix; refuse stale tools.
+# Refuse ext4 tools built without the current overlay fixes.
 python3 - "$ext4_tools_provenance" "$project_dir" <<'PY' || exit 1
 import hashlib, json, sys
 from pathlib import Path

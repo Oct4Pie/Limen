@@ -1,3 +1,7 @@
+Upstream-reference: https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0017-MSL-Declare-gl_WorkGroupSize-for-the-zero-initializa.patch
+Upstream-reference: https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0022-MSL-Keep-the-workgroup-size-of-a-synthesized-LocalSi.patch
+Upstream-reference: https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0021-MSL-Leave-out-other-entry-points-workgroup-variables.patch
+
 MSL: declare gl_WorkGroupSize for workgroup zero-init, keep LocalSizeId sizes, drop other entry points' workgroup variables.
 
 

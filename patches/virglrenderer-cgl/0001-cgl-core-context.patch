@@ -1,3 +1,6 @@
+Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e
+Upstream-reference: https://gitlab.freedesktop.org/virgl/virglrenderer
+
 From: Limen local integration
 Subject: [PATCH] Add explicit macOS CGL core contexts and IOSurface scanout
 

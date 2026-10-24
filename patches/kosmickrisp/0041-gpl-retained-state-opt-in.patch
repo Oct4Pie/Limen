@@ -1,3 +1,5 @@
+Reference-commit: 3923c34547dc1fe0d46ed01fe6234833b40c56b7
+
 
 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c

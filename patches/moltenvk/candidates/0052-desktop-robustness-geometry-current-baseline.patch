@@ -1,3 +1,6 @@
+Upstream-reference: https://github.com/KhronosGroup/MoltenVK/pull/2812
+Upstream-reference: https://github.com/KhronosGroup/SPIRV-Cross/pull/2654
+
 Opt-in desktop compiler cohort, rebased over canonical MoltenVK through 0048.
 
 No feature advertisement is raised. Archive UUID 4c4d0021 separates this

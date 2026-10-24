@@ -2536,7 +2536,7 @@ mod tests {
         let capabilities: limen_core::RuntimeCapabilities =
             serde_json::from_str(include_str!("../tests/fixtures/zink-capabilities.json")).unwrap();
         model.set_capabilities(Some(&capabilities));
-        // the previous build qualified the earlier 2560x1440 Retina default.
+        // Retain the saved 2560x1440 Retina preference.
         model.preferences.display.width = 2560;
         model.preferences.display.height = 1440;
         model.preferences.display.retina_scale = limen_core::RetinaScale::Retina;
@@ -2651,7 +2651,7 @@ mod tests {
         let capabilities: limen_core::RuntimeCapabilities =
             serde_json::from_str(include_str!("../tests/fixtures/zink-capabilities.json")).unwrap();
         model.set_capabilities(Some(&capabilities));
-        // process graphics routing phase 4: the CGL desktop imports Venus frames.
+        // the CGL desktop imports Venus frames.
         let choices = model.api_stack_choices(GraphicsApiFamily::D3d11);
         assert!(choices.iter().any(|stack| stack.transport == "venus"));
         assert!(
@@ -3302,7 +3302,7 @@ mod tests {
             GraphicsApiFamily::D3d12,
             find("wine-vkd3d-moltenvk"),
         ));
-        // process graphics routing phase 2: each process names its own host Vulkan driver.
+        // each process names its own host Vulkan driver.
         assert!(model.api_choice_is_session_compatible(
             GraphicsApiFamily::D3d12,
             find("wine-vkd3d-kosmickrisp"),

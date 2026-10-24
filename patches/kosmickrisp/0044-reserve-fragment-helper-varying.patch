@@ -1,3 +1,6 @@
+Subject: reserve fragment helper varying
+Reference-commit: fa9a434f7b15aaf0760df5982b592f4c622fc07c
+
 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c

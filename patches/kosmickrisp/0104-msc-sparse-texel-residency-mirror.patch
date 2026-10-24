@@ -1,3 +1,5 @@
+Reference-commit: 69f1f21f0258a77046dbaeb8ed7a8ad37a683006
+
 Subject: [PATCH] kk: lower sparse texel residency through an immutable mirror
 
 Apply after 0102, before the 0120 worker successors. Preserve 0090's

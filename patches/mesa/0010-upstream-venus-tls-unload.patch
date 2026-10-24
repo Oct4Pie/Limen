@@ -1,3 +1,5 @@
+Upstream-reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44986
+
 From 935c4ec39a304de8f1078c4b6b1ebe1cbad9ce5e Mon Sep 17 00:00:00 2001
 From: Gustavo Noronha Silva <gustavo@noronha.dev.br>
 Date: Tue, 6 Oct 2026 11:08:32 -0300
