@@ -12,7 +12,9 @@ protect_guest_tests()
 
 
 import copy
+import hashlib
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -22,6 +24,17 @@ from tools import graphics_provenance as gate
 
 
 class GraphicsProvenanceTests(unittest.TestCase):
+    def test_converter_builder_pins_match_reviewed_local_inputs(self):
+        source = (gate.ROOT / "scripts/build-kosmickrisp-host").read_text()
+        checked = 0
+        for variable, relative in re.findall(r'^(\w+)="\$project_dir/([^"\n]+)"$', source, re.MULTILINE):
+            expected = re.search(r'^' + variable + r'_sha256=([a-f0-9]{64})$', source, re.MULTILINE)
+            path = gate.ROOT / relative
+            if expected and path.is_file():
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), expected[1], relative)
+                checked += 1
+        self.assertGreaterEqual(checked, 5)
+
     def test_guest_artifact_follows_image_symlinks_and_rejects_cycles(self):
         with patch.object(gate.subprocess, 'run', side_effect=[
                 SimpleNamespace(stdout='Type: symlink\nFast link dest: "libdril_dri.so"\n'),

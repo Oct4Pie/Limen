@@ -48,7 +48,7 @@ msc_dump_patch_sha256=ff75f0f0528e5076e5ba3892a6ff63b9f5aebabed03625590dc93ae359
 msc_worker_patch="$project_dir/patches/kosmickrisp/0095-msc-isolated-compilation.patch"
 msc_worker_patch_sha256=82b037cdbb92bff52d9ae9fb4715aa7b606b1dc63c50245003666080378d5aee
 msc_worker_source="$project_dir/tools/msc_compile_worker.c"
-msc_worker_source_sha256=6066a7af5ed34f2740ab33a68dacc27121e5922bbbd3c6be25ef5d498636f430
+msc_worker_source_sha256=493185d6af158dd5f664b55a894b26495d20bdd6bc8a38a8cc2d253464586fce
 msc_min_lod_patch="$project_dir/patches/kosmickrisp/0100-msc-image-view-min-lod.patch"
 msc_min_lod_patch_sha256=88fbc70d45409cf7fbb0aaf32a1b6f8b48912bf1cc3a2f846b52ee878ac622df
 msc_sampler_lod_patch="$project_dir/patches/kosmickrisp/0101-msc-sampler-image-view-lod-order.patch"
@@ -112,13 +112,13 @@ msc_lean_default_patch_sha256=156a7aecde9d5eb5cb745121184b922d3b9f8540245582fc3a
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
-msc_bundler_sha256=8367f7108568dc318e3e8855f8a85b6e7d9005266a94bf7149162890ab3b0ccb
+msc_bundler_sha256=a240e564ba365c0de071f3c044461498b0dcfdc92b45dbbf9763e4e2dd544ddd
 msc_bundle_notice="$project_dir/docs/third-party/metal-shader-converter/NOTICE"
-msc_bundle_notice_sha256=283b4f48878c7c211e7f8bdde22946ef304c8669f5526d4eebe9d209077a0408
+msc_bundle_notice_sha256=376d9168ae482f49c1bea29eb83a1246a26d41bd2a85f9b55009d3327754f579
 msc_sdk_verifier="$project_dir/tools/msc_sdk.py"
-msc_sdk_verifier_sha256=7de59c08f3ed12f62914a92269ed3b1ed9d6cbe0b969750e1592cdb8e7f977ce
+msc_sdk_verifier_sha256=81bbfc35e62f10335a9b499f6fb12aef0ad288227e3f2b4029e7f1894f83991a
 msc_sdk_manifest="$project_dir/config/metal-shader-converter.json"
-msc_sdk_manifest_sha256=1e0bc053f50d13f8f017d47e058d10b592bb21385a968378a7f27e2902fa10d5
+msc_sdk_manifest_sha256=f58472711f37c631efa17f075fc93eea7a425ad012024e2e502dfdf218ae97a2
 if test -n "$msc_sdk"; then
     case "$source_dir" in "$project_dir"/build/results/msc-backend-*/source) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/source' >&2; exit 2;; esac
     case "$output_dir" in "$project_dir"/build/results/msc-backend-*/driver) ;; *) echo 'MSC requires a separate build/results/msc-backend-*/driver' >&2; exit 2;; esac
