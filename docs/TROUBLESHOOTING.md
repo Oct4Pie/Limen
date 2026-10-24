@@ -367,6 +367,16 @@ responding or couldn't start offers **Try Again with Diagnostics**. Close the
 game first if it's still open. You can also choose **Try Another Graphics
 Setting** when another supported option is available.
 
+The next pre-release asks before replacing an incompatible graphics choice.
+Choose the suggested option, or keep yours. **Remember for this game** saves
+that answer without changing other games. If you keep a choice that cannot
+run the program, the launch stops. Choose **Report a Problem…** for help.
+An unanswered question also stops the launch and keeps your setting.
+
+To change or undo a game's choices, open **Library → Settings…**. Choose
+**Customize** or **Reset to Limen Settings**. Changes apply at the next game
+launch; close the game first if you want to try them now.
+
 After a game closes, its history also shows the graphics choice recorded
 for each program. A launcher and its game can use different choices. For
 example, Warframe includes Direct3D 12 support, so its game can use the
@@ -375,7 +385,8 @@ choice. History explains that change. This records the program's graphics
 choice; missing records say that the choice hasn't been reported yet.
 
 Graphics choices missing from Settings aren't supported by the current
-setup or desktop profile. Start Limen once to check support. When you change
+setup or desktop profile. Saved/default choices appear before the first
+support check; the lists narrow once it finishes. When you change
 the desktop, Limen refreshes the choices and tells you about any resets.
 
 

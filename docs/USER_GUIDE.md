@@ -8,6 +8,7 @@ report new ones.
 - [Install and first launch](#install-and-first-launch)
 - [The Linux desktop](#the-linux-desktop)
 - [Playing games with Steam](#playing-games-with-steam)
+- [Settings for one game](#settings-for-one-game)
 - [Running a Windows program without Steam](#running-a-windows-program-without-steam)
 - [Shared folders and clipboard](#shared-folders-and-clipboard)
 - [Display, full screen and Retina](#display-full-screen-and-retina)
@@ -217,6 +218,36 @@ opens with **Run with Limen Proton**. Download installers with the browser
 
 To capture logs for one program, right-click it and choose **Open With** →
 **Run with Diagnostics**. A double-click still runs it normally.
+
+## Settings for one game
+
+In the next pre-release, open **View → Library…**, select a game or app,
+then choose **Settings…**. Steam games appear by name and icon when available.
+Windows programs opened outside Steam appear after Limen has seen them.
+
+**Use Limen Settings** follows your choices in Settings. Choose **Customize**
+to change a graphics API or compatibility option for this game. APIs detected
+while the game ran appear first. Each API can still use **Use Limen
+Settings**, so changing Direct3D 11 leaves the other APIs alone. The menus
+show saved/default choices before the first support check, then narrow to
+the choices available for your setup.
+
+Changes apply the next time the game starts. If it is running, the sheet
+says so. **Reset to Limen Settings** removes this game's custom choices;
+it keeps your saves and Windows setup. These settings survive Limen updates.
+Open standalone apps from the desktop; the Library's Play button starts
+Steam games.
+
+If a graphics choice is known to be incompatible, or a recorded session
+failed with that choice, Limen asks before changing it. Choose **Use DXVK** or
+**Keep DXMT**, for example. **Remember for this game** saves the answer for
+this game. Otherwise it applies to this launch only. Keeping an incompatible
+choice can stop the launch; Limen keeps your setting and offers problem
+reporting. Some games use more than one version of Direct3D. Keeping DXMT
+can stop a game that also needs Direct3D 12.
+
+**Game History…** shows the graphics choices recorded for that session's
+programs. Your current Settings sheet describes the next launch.
 
 ## Session records and privacy in the next pre-release
 
