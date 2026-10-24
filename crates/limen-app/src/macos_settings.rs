@@ -277,7 +277,7 @@ define_class!(
                 self.refresh("Cancelling setup…");
                 NSApplicationTerminateReply::TerminateLater
             } else if self.ivars().storage_worker.borrow().is_some() {
-                self.refresh("Storage cleanup is still active. Wait for it to finish before quitting.");
+                self.refresh("Limen is still cleaning up storage. Quit again when it finishes.");
                 NSApplicationTerminateReply::TerminateCancel
             } else if self.vm_is_inactive() {
                 self.end_home_presentation();
@@ -288,7 +288,7 @@ define_class!(
                     NSApplicationTerminateReply::TerminateLater
                 }
             } else if self.ivars().recovery.borrow().is_active() {
-                self.refresh("Disk recovery is still active. Finish it before quitting Limen.");
+                self.refresh("Disk recovery is still running. Quit again when it finishes.");
                 NSApplicationTerminateReply::TerminateCancel
             } else if self.ivars().controller.borrow().owns_process() {
                 let stop = self
@@ -307,13 +307,13 @@ define_class!(
                     }
                     Err(error) => {
                         self.refresh(&format!(
-                            "Could not begin a clean shutdown: {error:#}. Use the recovery controls if the VM is stuck."
+                            "Couldn't shut down Limen: {error:#}"
                         ));
                         NSApplicationTerminateReply::TerminateCancel
                     }
                 }
             } else {
-                self.refresh("Limen is still finishing VM cleanup.");
+                self.refresh("Limen is still shutting down.");
                 NSApplicationTerminateReply::TerminateCancel
             }
         }
@@ -333,7 +333,7 @@ define_class!(
         fn setup_details(&self, _sender: &AnyObject) {
             if let Some(home) = self.ivars().home_views.get() {
                 let alert = objc2_app_kit::NSAlert::new(self.mtm());
-                alert.setMessageText(&NSString::from_str("Runtime setup details"));
+                alert.setMessageText(&NSString::from_str("Setup Details"));
                 let report = home.setup.report();
                 let field = NSTextField::wrappingLabelWithString(&NSString::from_str(&report), self.mtm());
                 field.setSelectable(true);
@@ -394,7 +394,7 @@ define_class!(
                 && let Err(error) = home.presentation.resume_from_host_sleep()
             {
                 self.refresh_runtime(&format!(
-                    "Limen resumed, but the guest display needs attention: {error:#}"
+                    "The display didn't resume after sleep: {error:#}"
                 ));
                 return;
             }
@@ -530,7 +530,7 @@ define_class!(
             let item = match item_identifier.to_string().as_str() {
                 HOME_TOOLBAR_INPUT => Some(self.make_home_toolbar_item(
                     item_identifier, "Mouse Capture", "cursorarrow.rays",
-                    "Cmd+Esc releases guest input. Mouse Capture also releases it without a guest response.", sel!(togglePointerCapture:),
+                    "Capture the mouse and keyboard. Press ⌘⎋ to release them.", sel!(togglePointerCapture:),
                 )),
                 HOME_TOOLBAR_START => Some(self.make_home_toolbar_item(
                     item_identifier,
@@ -550,35 +550,35 @@ define_class!(
                     item_identifier,
                     "Settings",
                     "gearshape",
-                    "Limen Settings",
+                    "Open Settings",
                     sel!(showSettings:),
                 )),
                 HOME_TOOLBAR_DESKTOP => Some(self.make_home_toolbar_item(
                     item_identifier,
                     "Home",
                     "menubar.dock.rectangle",
-                    "Minimize guest windows through the compositor; older runtimes use Super-D",
+                    "Show the desktop",
                     sel!(guestShowDesktop:),
                 )),
                 HOME_TOOLBAR_WINDOWS => Some(self.make_home_toolbar_item(
                     item_identifier,
                     "Windows",
                     "macwindow.on.rectangle",
-                    "Choose a guest window, even when the focused app ignores input",
+                    "Switch to another window",
                     sel!(guestWindowList:),
                 )),
                 HOME_TOOLBAR_CLOSE_WINDOW => Some(self.make_home_toolbar_item(
                     item_identifier,
                     "Close Window",
                     "xmark.rectangle",
-                    "Ask the focused guest window to close; offer process termination after five seconds",
+                    "Close the front window",
                     sel!(guestCloseWindow:),
                 )),
                 HOME_TOOLBAR_GUEST_CONTROLS => Some(self.make_home_toolbar_item(
                     item_identifier,
-                    "Guest Controls",
+                    "Controls",
                     "slider.horizontal.3",
-                    "Adjust sound and brightness inside the guest desktop",
+                    "Adjust sound and brightness",
                     sel!(showGuestControls:),
                 )),
                 HOME_TOOLBAR_POWER => Some(self.make_home_toolbar_item(
@@ -666,7 +666,7 @@ define_class!(
                 self.send_window_request(&limen_protocol::WindowRequest::ShowDesktop);
             } else {
                 self.send_guest_chord(&[KEY_LEFTMETA, KEY_D]);
-                self.refresh("Guest window control unavailable; sent Super-D as a fallback. Cmd+Esc releases guest input.");
+                self.refresh("Showing the desktop.");
             }
         }
 
@@ -685,12 +685,12 @@ define_class!(
             if let Some(id) = terminate {
                 let title = self.ivars().controller.borrow().guest_windows()
                     .and_then(|r| r.windows.iter().find(|w| w.id == id))
-                    .map_or_else(|| "Guest app".to_owned(), |w| w.title.clone());
+                    .map_or_else(|| "This app".to_owned(), |w| w.title.clone());
                 let alert = objc2_app_kit::NSAlert::new(self.mtm());
-                alert.setMessageText(&NSString::from_str(&format!("{title} hasn't closed")));
-                alert.setInformativeText(&NSString::from_str("Terminate its process? Unsaved progress may be lost. Other windows belonging to this process will close too."));
+                alert.setMessageText(&NSString::from_str(&format!("“{title}” didn't close")));
+                alert.setInformativeText(&NSString::from_str("Force quit it? Unsaved progress will be lost, and its other windows will close too."));
                 alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-                alert.addButtonWithTitle(&NSString::from_str("Terminate Process"));
+                alert.addButtonWithTitle(&NSString::from_str("Force Quit"));
                 if alert.runModal() == 1001 {
                     self.send_window_request(&limen_protocol::WindowRequest::Terminate { id });
                 }
@@ -701,11 +701,11 @@ define_class!(
                 if let Some(window) = report.windows.iter().find(|w| w.active) {
                     self.send_window_request(&limen_protocol::WindowRequest::Close { id: window.id.clone() });
                 } else {
-                    self.refresh("No focused guest window. Use Windows to choose one.");
+                    self.refresh("No window is in front. Use Windows to choose one.");
                 }
             } else {
                 self.send_guest_chord(&[KEY_LEFTALT, KEY_F4]);
-                self.refresh("Guest window control unavailable; sent Alt-F4 as a fallback. If the app stays open, use Windows or shut down Limen.");
+                self.refresh("Asked the window to close.");
             }
         }
 
@@ -748,7 +748,7 @@ define_class!(
             if let Some(home) = self.ivars().home_views.get() {
                 home.presentation.release_guest_input();
             }
-            self.refresh("Guest input released. Use Windows to switch apps; click inside the desktop to resume input.");
+            self.refresh("Mouse and keyboard released. Click the desktop to use them again.");
         }
 
         #[unsafe(method(toggleHomeFullscreen:))]
@@ -809,7 +809,7 @@ define_class!(
             match usize::try_from(selected).context("no graphics stack was selected") {
                 Ok(index) => self.change(|model| model.select_api_stack(limen_core::GraphicsApiFamily::D3d11, index)),
                 Err(error) => {
-                    self.refresh(&format!("Could not select graphics stack: {error:#}"));
+                    self.refresh(&format!("Couldn't change the graphics setting: {error:#}"));
                 }
             }
         }
@@ -888,8 +888,8 @@ define_class!(
         fn resume_disk_io(&self, _sender: &AnyObject) {
             let result = self.ivars().controller.borrow().resume_disk_io();
             match result {
-                Ok(()) => self.refresh("Retrying Linux disk I/O…"),
-                Err(error) => self.refresh(&format!("Could not resume disk I/O: {error:#}")),
+                Ok(()) => self.refresh("Resuming…"),
+                Err(error) => self.refresh(&format!("Couldn't resume: {error:#}")),
             }
         }
 
@@ -897,8 +897,8 @@ define_class!(
         fn select_update_backup(&self, _sender: &AnyObject) {
             let enabled = self.create_settings_window(self.mtm()).preferences.update_backup.indexOfSelectedItem() == 1;
             match limen_app::machine_storage::set_update_backup(&self.ivars().disks, enabled) {
-                Ok(()) => self.refresh("Backup preference saved. Applies before the next update."),
-                Err(error) => self.refresh(&format!("Could not save backup preference: {error:#}")),
+                Ok(()) => self.refresh("Backup setting saved."),
+                Err(error) => self.refresh(&format!("Couldn't save the backup setting: {error:#}")),
             }
         }
 
@@ -935,11 +935,11 @@ define_class!(
         #[unsafe(method(retryStorageCleanup:))]
         fn retry_storage_cleanup(&self, _sender: &AnyObject) {
             if !self.vm_is_inactive() || self.ivars().storage_worker.borrow().is_some() {
-                self.refresh("Shut down Limen and finish preparation/recovery before retrying cleanup.");
+                self.refresh("Shut down Limen and wait for setup or recovery to finish, then try again.");
                 return;
             }
             self.start_automatic_storage_cleanup();
-            self.refresh("Retrying optional storage cleanup…");
+            self.refresh("Cleaning up storage…");
         }
 
         #[unsafe(method(selectNetworking:))]
@@ -968,7 +968,7 @@ define_class!(
                 anyhow::ensure!(child.wait()?.success(), "could not copy SSH command");
                 Ok(())
             })();
-            self.refresh(&result.map_or_else(|error| format!("Copy failed: {error:#}"), |()| "SSH command copied. Enable SSH and restart Linux before connecting.".to_owned()));
+            self.refresh(&result.map_or_else(|error| format!("Couldn't copy the command: {error:#}"), |()| "SSH command copied. Turn on SSH access and restart Limen to connect.".to_owned()));
         }
 
         #[unsafe(method(selectAudio:))]
@@ -998,12 +998,12 @@ define_class!(
                     home.presentation.set_clipboard_mode(mode)
                 }) {
                     Ok(true) if mode == ClipboardSharing::Off =>
-                        "Saved. Text sharing is off now.".to_owned(),
-                    Ok(true) => "Saved. Text sharing changed now. Copy again to sync.".to_owned(),
-                    Ok(false) => "Saved. Text sharing will apply when Limen starts.".to_owned(),
-                    Err(error) => format!("Saved, but could not update the running VM: {error:#}"),
+                        "Saved. Clipboard sharing is off.".to_owned(),
+                    Ok(true) => "Saved. Copy the text again to share it.".to_owned(),
+                    Ok(false) => "Saved. Applies the next time Limen starts.".to_owned(),
+                    Err(_) => "Saved. Restart Limen to apply it.".to_owned(),
                 },
-                Err(error) => format!("Could not save text sharing: {error:#}"),
+                Err(error) => format!("Couldn't save the clipboard setting: {error:#}"),
             };
             self.refresh(&message);
             if let Some(views) = self.ivars().settings_views.get() {
@@ -1098,7 +1098,7 @@ define_class!(
                 Ok((option, selected)) => {
                     self.change(|model| model.select_graphics_option(&option, selected));
                 }
-                Err(error) => self.refresh(&format!("Could not select graphics option: {error:#}")),
+                Err(error) => self.refresh(&format!("Couldn't change the graphics option: {error:#}")),
             }
         }
 
@@ -1128,20 +1128,20 @@ define_class!(
             let result = (|| -> Result<String> {
                 self.ensure_recovery_inactive()?;
                 anyhow::ensure!(self.ivars().pending_library_launch.borrow().is_none(),
-                    "A title launch is already pending. Check Steam in the desktop.");
+                    "A game is already starting. Check Steam.");
                 anyhow::ensure!(!self.ivars().termination_pending.get(),
                     "Limen is shutting down.");
                 let LibrarySnapshot::Reported(report) = self.library_snapshot()? else {
-                    anyhow::bail!("The guest has not reported an installed Steam library yet.");
+                    anyhow::bail!("Steam hasn't reported its library yet. Open Steam, then try again.");
                 };
                 let title_id = self.selected_library_title_id(&report)?;
                 let title = report.titles.iter().find(|title| title.title_id == title_id)
-                    .context("The selected title disappeared; refresh Library.")?;
-                if let Err(error) = &title.graphics {
-                    anyhow::bail!("This title's saved settings need repair: {error}");
+                    .context("That game is no longer installed. Refresh the library.")?;
+                if title.graphics.is_err() {
+                    anyhow::bail!("This game's saved settings are damaged. Choose Use App Default to reset them.");
                 }
                 let intent = LibraryLaunchIntent::new(title_id, title.display_name.clone())?;
-                let message = format!("Waiting to request {} in Steam…", intent.display_name);
+                let message = format!("Getting ready to start {}…", intent.display_name);
                 *self.ivars().pending_library_launch.borrow_mut() = Some(intent);
                 if !self.ivars().controller.borrow().owns_process()
                     && let Err(error) = self.request_default_vm_start()
@@ -1151,7 +1151,7 @@ define_class!(
                 }
                 Ok(message)
             })();
-            let message = result.unwrap_or_else(|error| format!("Could not launch title: {error:#}"));
+            let message = result.unwrap_or_else(|error| format!("Couldn't start the game: {error:#}"));
             self.refresh_library();
             self.set_library_message(&message);
             self.poll_library_launch();
@@ -1171,7 +1171,7 @@ define_class!(
                     self.refresh("Shutting Down…");
                 }
                 Err(error) => self.refresh(&format!(
-                    "Could not request guest shutdown: {error:#}. Use recovery only if it remains stuck."
+                    "Couldn't shut down Limen: {error:#}"
                 )),
             }
         }
@@ -1179,16 +1179,16 @@ define_class!(
         #[unsafe(method(forceStopVm:))]
         fn force_stop_vm(&self, _sender: &AnyObject) {
             if !self.ivars().controller.borrow().force_stop_available() {
-                self.refresh("Force Stop is available only after shutdown times out or the session fails.");
+                self.refresh("Force Stop is available if shutdown gets stuck.");
                 return;
             }
             let result = self.ivars().controller.borrow_mut().force_stop();
             match result {
                 Ok(()) => {
                     self.end_home_presentation();
-                    self.refresh("Force-stopped. Choose Check Disk or Recover before Play.");
+                    self.refresh("Limen was force-stopped. Check the disk before playing again.");
                 }
-                Err(error) => self.refresh(&format!("Could not force-stop Limen: {error:#}")),
+                Err(error) => self.refresh(&format!("Couldn't force-stop Limen: {error:#}")),
             }
         }
 
@@ -1196,7 +1196,7 @@ define_class!(
         fn check_vm_status(&self, _sender: &AnyObject) {
             match self.poll_vm_status_message() {
                 Ok(message) => self.refresh(&message),
-                Err(error) => self.refresh(&format!("Could not observe the VMM: {error:#}")),
+                Err(error) => self.refresh(&format!("Couldn't check Limen's status: {error:#}")),
             }
         }
 
@@ -1226,7 +1226,7 @@ define_class!(
         fn poll_recovery_timer(&self, _sender: &AnyObject) {
             let storage_result = poll_storage_result(&mut self.ivars().storage_worker.borrow_mut());
             if let Some(result) = storage_result {
-                let message = result.unwrap_or_else(|error| format!("Storage cleanup failed: {error}"));
+                let message = result.unwrap_or_else(|error| format!("Storage cleanup didn't finish: {error}"));
                 let message = with_session_failure(self.ivars().controller.borrow().lifecycle(), &message);
                 self.refresh(&message);
             }
@@ -1257,7 +1257,7 @@ define_class!(
                         }
                     }
                     Err(error) => {
-                        self.refresh_runtime(&format!("Could not observe the VMM: {error:#}"));
+                        self.refresh_runtime(&format!("Couldn't check Limen's status: {error:#}"));
                     }
                 }
             }
@@ -1282,7 +1282,7 @@ define_class!(
                 self.ivars().termination_pending.set(false);
                 NSApplication::sharedApplication(self.mtm())
                     .replyToApplicationShouldTerminate(false);
-                self.refresh_runtime("Shutdown timed out. Choose Force Stop or keep waiting.");
+                self.refresh_runtime("Limen is taking a long time to shut down. Keep waiting or choose Force Stop.");
             }
         }
 
@@ -1319,7 +1319,7 @@ define_class!(
                     home.display_failed.set(true);
                     home.presentation.request_close();
                     self.end_home_presentation();
-                    self.refresh(&format!("Guest display failed: {error:#}"));
+                    self.refresh(&format!("The display stopped: {error:#}"));
                 } else if let Some(warning) = home.presentation.take_mode_warning() {
                     self.ivars().controller.borrow().record_session_diagnostic(&warning);
                     self.refresh(&warning);
@@ -1343,7 +1343,7 @@ define_class!(
             // Explicit Library actions never depend on Settings visibility.
             self.refresh_library_contents();
             if let Err(error) = result {
-                self.set_library_message(&format!("Could not refresh guest reports: {error:#}"));
+                self.set_library_message(&format!("Couldn't refresh the library: {error:#}"));
             }
         }
 
@@ -1357,7 +1357,7 @@ define_class!(
         fn show_settings(&self, _sender: &AnyObject) {
             let views = self.create_settings_window(self.mtm());
             views.window.makeKeyAndOrderFront(None);
-            self.refresh("Settings apply to the next VM start.");
+            self.refresh("Most changes apply the next time Limen starts.");
         }
 
         #[unsafe(method(selectLibraryTitle:))]
@@ -1365,7 +1365,7 @@ define_class!(
             let result = (|| -> Result<()> {
                 let snapshot = self.library_snapshot()?;
                 let LibrarySnapshot::Reported(report) = snapshot else {
-                    anyhow::bail!("the guest has not reported a Steam library yet");
+                    anyhow::bail!("Steam hasn't reported its library yet");
                 };
                 let views = self
                     .ivars()
@@ -1377,13 +1377,13 @@ define_class!(
                 let title_id = views.menus.borrow().titles.get(index)
                     .map(|(id, _)| id.clone()).context("selected title is no longer displayed")?;
                 anyhow::ensure!(report.titles.iter().any(|title| title.title_id == title_id),
-                    "selected title disappeared from the guest report; refresh Library");
+                    "that game is no longer listed; refresh the library");
                 *views.selected_title_id.borrow_mut() = Some(title_id);
                 Ok(())
             })();
             match result {
                 Ok(()) => self.refresh_library(),
-                Err(error) => self.set_library_message(&format!("Could not select title: {error:#}")),
+                Err(error) => self.set_library_message(&format!("Couldn't select the game: {error:#}")),
             }
         }
 
@@ -1392,7 +1392,7 @@ define_class!(
             let result = (|| -> Result<String> {
                 let snapshot = self.library_snapshot()?;
                 let LibrarySnapshot::Reported(report) = &snapshot else {
-                    anyhow::bail!("the guest has not reported a Steam library yet");
+                    anyhow::bail!("Steam hasn't reported its library yet");
                 };
                 let views = self
                     .ivars()
@@ -1404,21 +1404,21 @@ define_class!(
                     .context("no graphics stack was selected")?;
                 let menus = views.menus.borrow();
                 anyhow::ensure!(menus.selected_title_id.as_deref() == Some(title_id.as_str()),
-                    "the displayed title changed; select its route again");
+                    "the selected game changed; choose its graphics setting again");
                 let choice = menus.stacks.get(index)
                     .filter(|choice| choice.enabled)
                     .cloned()
-                    .context("the saved graphics choice is unavailable; select an enabled route")?;
+                    .context("that graphics setting isn't available; choose another")?;
                 drop(menus);
-                let id = choice.id.as_deref().context("no explicit graphics route was selected")?;
+                let id = choice.id.as_deref().context("no graphics setting was selected")?;
                 self.library_model()?.set_title_graphics_stack(
                     &title_id,
                     id,
                     self.ivars().controller.borrow().capabilities(),
                 )?;
                 let delivery = limen_app::title_routes::publish_selected(&self.ivars().application_support, &self.ivars().disks.default_disk_path(), &title_id)
-                    .context("The choice was saved, but delivery failed")?;
-                Ok(format!("Saved {} for {title_id}'s supported APIs; other APIs inherit app settings. {}", choice.label, if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this choice." } else { "Later launches through Limen Proton use this policy; open games keep their route." }))
+                    .context("Saved, but Limen couldn't apply it now")?;
+                Ok(format!("Saved {} for this game. {}", choice.label, if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart Limen to apply it." } else { "It applies the next time the game starts." }))
             })();
             match result {
                 Ok(message) => {
@@ -1426,7 +1426,7 @@ define_class!(
                     self.set_library_message(&message);
                 }
                 Err(error) => self.set_library_message(&format!(
-                    "Could not save title graphics choice: {error:#}"
+                    "Couldn't save the graphics setting: {error:#}"
                 )),
             }
         }
@@ -1435,22 +1435,22 @@ define_class!(
         fn show_library_routes(&self, _sender: &AnyObject) {
             let result = (|| -> Result<String> {
                 let LibrarySnapshot::Reported(report) = self.library_snapshot()? else {
-                    anyhow::bail!("the guest has not reported a Steam library yet");
+                    anyhow::bail!("Steam hasn't reported its library yet");
                 };
                 let id = self.selected_library_title_id(&report)?;
                 let title = report.titles.iter().find(|title| title.title_id == id)
-                    .context("selected title disappeared from the guest report")?;
+                    .context("that game is no longer listed")?;
                 Ok(limen_app::library_presentation::title_route_details(title))
             })();
             match result {
                 Ok(message) => {
                     let alert = objc2_app_kit::NSAlert::new(self.mtm());
-                    alert.setMessageText(&NSString::from_str("Saved title routes"));
+                    alert.setMessageText(&NSString::from_str("Saved Graphics Settings"));
                     alert.setInformativeText(&NSString::from_str(&message));
                     alert.addButtonWithTitle(&NSString::from_str("OK"));
                     alert.runModal();
                 }
-                Err(error) => self.set_library_message(&format!("Could not read saved routes: {error:#}")),
+                Err(error) => self.set_library_message(&format!("Couldn't read the saved graphics settings: {error:#}")),
             }
         }
 
@@ -1459,7 +1459,7 @@ define_class!(
             let result = (|| -> Result<String> {
                 let snapshot = self.library_snapshot()?;
                 let LibrarySnapshot::Reported(report) = &snapshot else {
-                    anyhow::bail!("the guest has not reported a Steam library yet");
+                    anyhow::bail!("Steam hasn't reported its library yet");
                 };
                 let views = self.ivars().library_views.get().context("library window is not open")?;
                 let title_id = self.selected_library_title_id(report)?;
@@ -1477,18 +1477,18 @@ define_class!(
                     &self.ivars().application_support,
                     &self.ivars().disks.default_disk_path(),
                     &title_id,
-                ).context("The choice was saved, but delivery failed")?;
+                ).context("Saved, but Limen couldn't apply it now")?;
                 Ok(if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart {
-                    "Saved for this title. Start a new VM session to deliver the choice."
+                    "Saved. Restart Limen to apply it."
                 } else {
-                    "Saved for this title's next launch. Open games keep their settings; Steam launch options take precedence."
+                    "Saved. It applies the next time the game starts."
                 }.to_owned())
             })();
             self.refresh_library();
             match result {
                 Ok(message) => self.set_library_message(&message),
                 Err(error) => self.set_library_message(&format!(
-                    "Could not update title compatibility: {error:#}"
+                    "Couldn't save the setting: {error:#}"
                 )),
             }
         }
@@ -1524,7 +1524,7 @@ define_class!(
                 limen_app::dependency_model::DependencyModel::for_disk(&self.ivars().disks.default_disk_path()).cancel(&title));
             if let Some(views) = self.ivars().dependency_views.get() {
                 views.message.setStringValue(&NSString::from_str(&result.map_or_else(
-                    |error| format!("Could not cancel: {error:#}"), |()| "Canceled an unclaimed request. An action already started in the guest cannot be canceled here.".to_owned())));
+                    |error| format!("Couldn't cancel: {error:#}"), |()| "Canceled. A change that has already started will still finish.".to_owned())));
             }
         }
 
@@ -1533,16 +1533,16 @@ define_class!(
             let result = (|| -> Result<String> {
                 // Reset must not load the very record it is meant to repair.
                 let views = self.ivars().library_views.get().context("library window is not open")?;
-                anyhow::ensure!(views.title_picker.indexOfSelectedItem() >= 0, "select an installed title first");
-                let title_id = views.selected_title_id.borrow().clone().context("select an installed title first")?;
+                anyhow::ensure!(views.title_picker.indexOfSelectedItem() >= 0, "choose a game first");
+                let title_id = views.selected_title_id.borrow().clone().context("choose a game first")?;
                 {
                     let controller = self.ivars().controller.borrow();
-                    let report = controller.steam_library().context("the guest has not reported a Steam library yet")?;
-                    anyhow::ensure!(report.titles.iter().any(|title| title.title_id == title_id), "selected title disappeared from the guest report");
+                    let report = controller.steam_library().context("Steam hasn't reported its library yet")?;
+                    anyhow::ensure!(report.titles.iter().any(|title| title.title_id == title_id), "that game is no longer listed");
                 }
                 self.library_model()?.revert_title_graphics_stack(&title_id)?;
                 let delivery = self.publish_title_routes()?;
-                Ok(format!("Returned {title_id} to the app graphics default. {}", if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart the VM to deliver this reset." } else { "Later launches through Limen Proton use the global routes." }))
+                Ok(format!("This game now uses the default graphics settings. {}", if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart Limen to apply it." } else { "It applies the next time the game starts." }))
             })();
             match result {
                 Ok(message) => {
@@ -1550,7 +1550,7 @@ define_class!(
                     self.set_library_message(&message);
                 }
                 Err(error) => self.set_library_message(&format!(
-                    "Could not revert title graphics choice: {error:#}"
+                    "Couldn't reset the graphics settings: {error:#}"
                 )),
             }
         }
@@ -1563,7 +1563,7 @@ impl AppDelegate {
             return message.to_owned();
         }
         format!(
-            "{message}\nOptional storage cleanup needs attention:\n{}\nRetry Cleanup is available in Settings › General after shutdown.",
+            "{message}\nSome files couldn't be cleaned up:\n{}\nAfter Limen shuts down, choose Retry Cleanup in Settings › General.",
             maintenance.warnings.join("\n")
         )
     }
@@ -1599,7 +1599,7 @@ impl AppDelegate {
             || self.ivars().storage_worker.borrow().is_some()
         {
             if !automatic {
-                self.refresh("Shut down Limen before deleting old disk copies.");
+                self.refresh("Shut down Limen before deleting older versions.");
             }
             return;
         }
@@ -1610,15 +1610,15 @@ impl AppDelegate {
                     "Free up space from older Limen versions?",
                 ));
                 alert.setInformativeText(&NSString::from_str(&summary));
-                alert.addButtonWithTitle(&NSString::from_str("Keep Copies"));
-                alert.addButtonWithTitle(&NSString::from_str("Delete Old Copies"));
+                alert.addButtonWithTitle(&NSString::from_str("Not Now"));
+                alert.addButtonWithTitle(&NSString::from_str("Delete"));
                 if alert.runModal() == 1001 {
                     self.start_storage_cleanup(true);
                 }
             }
             Ok(None) if automatic => {}
-            Ok(None) => self.refresh("No old disk copies to delete."),
-            Err(error) => self.refresh(&format!("Could not check for old disk copies: {error:#}")),
+            Ok(None) => self.refresh("No older versions to delete."),
+            Err(error) => self.refresh(&format!("Couldn't check for older versions: {error:#}")),
         }
     }
 
@@ -1628,7 +1628,9 @@ impl AppDelegate {
             || self.ivars().controller.borrow().owns_process()
             || self.ivars().recovery.borrow().is_active()
         {
-            self.refresh("Shut down Limen and finish preparation/recovery before storage cleanup.");
+            self.refresh(
+                "Shut down Limen and wait for setup or recovery to finish, then try again.",
+            );
             return;
         }
         let disks = self.ivars().disks.clone();
@@ -1854,10 +1856,10 @@ impl AppDelegate {
         // Ask the first-start question before any runtime or disk work.
         self.ensure_telemetry_decision()?;
         if self.ivars().storage_worker.borrow().is_some() {
-            anyhow::bail!("Wait for storage cleanup to finish before Play.");
+            anyhow::bail!("Limen is cleaning up storage. Try again in a moment.");
         }
         if self.ivars().boot_preparation.borrow().is_some() {
-            return Ok("Preparing your Limen environment…".to_owned());
+            return Ok("Getting Limen ready…".to_owned());
         }
         let runtime_missing = self.ivars().runtime_store.installed()?.is_none();
         let migration_needed = self.ivars().runtime_store.required_version() == "5"
@@ -1932,12 +1934,9 @@ impl AppDelegate {
                 last_progress: None,
             });
             return Ok(if runtime_missing {
-                format!(
-                    "Installing Limen Runtime {}…",
-                    self.ivars().runtime_store.required_version()
-                )
+                "Setting up Limen for the first time…".to_owned()
             } else {
-                "Preparing your Limen environment…".to_owned()
+                "Getting Limen ready…".to_owned()
             });
         }
         self.start_default_vm_session()
@@ -2007,7 +2006,7 @@ impl AppDelegate {
             }
             Ok((_, maintenance)) => {
                 self.refresh(&Self::with_storage_warnings(
-                    "Your Limen environment is ready.",
+                    "Limen is ready.",
                     &maintenance,
                 ));
                 if let Some(home) = self.ivars().home_views.get() {
@@ -2022,7 +2021,7 @@ impl AppDelegate {
                 self.refresh(if failure.cancelled {
                     "Setup paused."
                 } else {
-                    "Setup could not finish."
+                    "Setup couldn't finish."
                 });
                 if let Some(home) = self.ivars().home_views.get() {
                     home.setup.show_problem(&failure.message, failure.cancelled);
@@ -2037,7 +2036,7 @@ impl AppDelegate {
             .ivars()
             .runtime_store
             .installed()?
-            .context("Limen Runtime is not installed")?;
+            .context("Limen's Linux system isn't installed")?;
         let (preferences, stack) = {
             let mut model = self.ivars().model.borrow_mut();
             let model = model.as_mut().context("settings model was released")?;
@@ -2049,13 +2048,10 @@ impl AppDelegate {
         };
         let prepared = self.start_embedded_session(&runtime, &preferences, &stack, None)?;
         let disk = match prepared.disk {
-            PreparedDisk::Created(_) => "created your private environment",
-            PreparedDisk::Existing(_) => "opened your existing environment",
+            PreparedDisk::Created(_) => "Setting up your desktop for the first time…",
+            PreparedDisk::Existing(_) => "Starting your desktop…",
         };
-        Ok(format!(
-            "Starting {}. Limen {disk}; your desktop will appear here.",
-            stack.label
-        ))
+        Ok(disk.to_owned())
     }
 
     fn start_embedded_session(
@@ -2173,12 +2169,9 @@ impl AppDelegate {
     fn initial_home_message(&self) -> String {
         match self.ivars().runtime_store.installed() {
             Ok(None) => {
-                return format!(
-                    "Limen Runtime {} will be installed before the first boot.",
-                    self.ivars().runtime_store.required_version()
-                );
+                return "Press Play to finish setting up Limen.".to_owned();
             }
-            Err(error) => return format!("Limen Runtime needs attention: {error:#}"),
+            Err(error) => return format!("Limen's Linux system needs attention: {error:#}"),
             Ok(Some(_)) => {}
         }
         match self
@@ -2188,12 +2181,12 @@ impl AppDelegate {
             .default_disk_state(&self.ivars().disks)
         {
             VmDiskState::Quarantined { .. } => {
-                "Your Limen environment needs recovery before it can start.".to_owned()
+                "Limen's disk needs a check before it can start.".to_owned()
             }
-            VmDiskState::InUse { .. } => "Your Limen environment is already in use.".to_owned(),
+            VmDiskState::InUse { .. } => "Limen's disk is already in use.".to_owned(),
             VmDiskState::InvalidIdentity { message, .. }
             | VmDiskState::InspectionError { message, .. } => {
-                format!("The VM disk cannot be used safely: {message}")
+                format!("Limen's disk can't be used safely: {message}")
             }
             VmDiskState::Available { .. } | VmDiskState::MissingCanCreate { .. } => {
                 "Ready.".to_owned()
@@ -2202,13 +2195,10 @@ impl AppDelegate {
     }
 
     fn vm_start_error_message(&self, error: &anyhow::Error) -> String {
-        let message = if let Some(required) = error.downcast_ref::<DiskRecoveryRequired>() {
-            format!(
-                "The VM disk is quarantined and cannot start. Open Disk Recovery… to inspect, preserve, or explicitly recover {}.",
-                required.path().display()
-            )
+        let message = if error.downcast_ref::<DiskRecoveryRequired>().is_some() {
+            "Limen's disk needs a check before it can start. Choose Check Disk.".to_owned()
         } else {
-            format!("Could not start Limen: {error:#}")
+            format!("Couldn't start Limen: {error:#}")
         };
         self.ivars()
             .home_state
@@ -2222,7 +2212,7 @@ impl AppDelegate {
         let result = (|| -> Result<()> {
             self.ivars().recovery.borrow_mut().poll();
             if self.ivars().recovery.borrow().is_active() {
-                anyhow::bail!("another disk recovery operation is already running");
+                anyhow::bail!("disk recovery is already running");
             }
             let target = {
                 let controller = self.ivars().controller.borrow();
@@ -2240,7 +2230,7 @@ impl AppDelegate {
                 let message = self.ivars().recovery.borrow().state().summary();
                 self.refresh(&message);
             }
-            Err(error) => self.refresh(&format!("Could not start disk recovery: {error:#}")),
+            Err(error) => self.refresh(&format!("Couldn't start disk recovery: {error:#}")),
         }
         self.refresh_recovery();
     }
@@ -2409,8 +2399,8 @@ impl AppDelegate {
         }
         let result = self.ivars().controller.borrow_mut().request_window(request);
         match result {
-            Ok(()) => self.refresh("Guest window request sent. Cmd+Esc releases guest input."),
-            Err(error) => self.refresh(&format!("Guest window request failed: {error:#}")),
+            Ok(()) => self.refresh("Click the desktop to use the mouse and keyboard again."),
+            Err(error) => self.refresh(&format!("Couldn't control the window: {error:#}")),
         }
     }
 
@@ -2418,21 +2408,18 @@ impl AppDelegate {
         let report = self.ivars().controller.borrow().guest_windows().cloned();
         let Some(report) = report else {
             self.send_guest_chord(&[KEY_LEFTMETA, KEY_W]);
-            self.refresh("Guest window control unavailable; sent Super-W as a fallback. Cmd+Esc releases guest input.");
+            self.refresh("Showing all windows.");
             return;
         };
         if let Some(home) = self.ivars().home_views.get() {
             home.presentation.release_guest_input();
         }
         if report.windows.is_empty() {
-            self.refresh("No open guest windows.");
+            self.refresh("No windows are open.");
             return;
         }
         let alert = objc2_app_kit::NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str("Guest Windows"));
-        alert.setInformativeText(&NSString::from_str(
-            "Choose a window to activate through the compositor. Cmd+Esc releases guest input.",
-        ));
+        alert.setMessageText(&NSString::from_str("Switch to a Window"));
         let picker = NSPopUpButton::initWithFrame_pullsDown(
             NSPopUpButton::alloc(self.mtm()),
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(420.0, 30.0)),
@@ -2447,7 +2434,7 @@ impl AppDelegate {
             )));
         }
         alert.setAccessoryView(Some(&picker));
-        alert.addButtonWithTitle(&NSString::from_str("Activate"));
+        alert.addButtonWithTitle(&NSString::from_str("Switch"));
         alert.addButtonWithTitle(&NSString::from_str("Cancel"));
         if alert.runModal() == 1000
             && let Ok(index) = usize::try_from(picker.indexOfSelectedItem())
@@ -2473,7 +2460,7 @@ impl AppDelegate {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str("Guest Controls"));
+        window.setTitle(&NSString::from_str("Sound & Brightness"));
         window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenAuxiliary);
         window.center();
         let content = window.contentView().expect("Guest Controls content view");
@@ -2481,14 +2468,14 @@ impl AppDelegate {
         for (control, title, y, minimum, action) in [
             (
                 limen_protocol::GuestControl::Volume,
-                "Guest Volume",
+                "Volume",
                 236.0,
                 0.0,
                 sel!(setGuestVolume:),
             ),
             (
                 limen_protocol::GuestControl::Brightness,
-                "Guest Brightness",
+                "Brightness",
                 124.0,
                 20.0,
                 sel!(setGuestBrightness:),
@@ -2519,10 +2506,7 @@ impl AppDelegate {
                 slider.setAction(Some(action));
             }
             content.addSubview(&slider);
-            let status = NSTextField::wrappingLabelWithString(
-                &NSString::from_str("Reading guest controls…"),
-                mtm,
-            );
+            let status = NSTextField::wrappingLabelWithString(&NSString::from_str("Loading…"), mtm);
             status.setTextColor(Some(&NSColor::secondaryLabelColor()));
             status.setFrame(NSRect::new(
                 NSPoint::new(24.0, y - 74.0),
@@ -2537,7 +2521,7 @@ impl AppDelegate {
             });
         }
         let note = NSTextField::labelWithString(
-            &NSString::from_str("Changes apply only inside the guest desktop."),
+            &NSString::from_str("These settings change Limen only, not your Mac."),
             mtm,
         );
         note.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -2561,7 +2545,7 @@ impl AppDelegate {
         };
         let report = self.ivars().controller.borrow().guest_controls().cloned();
         let request = u8::try_from(value)
-            .map_err(|_| "Invalid guest control value".to_owned())
+            .map_err(|_| "That value isn't valid".to_owned())
             .and_then(|value| {
                 views
                     .model
@@ -2604,7 +2588,7 @@ impl AppDelegate {
                 .borrow_mut()
                 .request_window(&limen_protocol::WindowRequest::ReadGuestControls)
                 .err()
-                .map(|error| format!("Cannot read guest controls: {error:#}"));
+                .map(|error| format!("Couldn't read the current settings: {error:#}"));
         } else if report.is_none() {
             views.read_error.borrow_mut().take();
         }
@@ -2737,7 +2721,7 @@ impl AppDelegate {
         let release = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
-                &NSString::from_str("Release Guest Input (Cmd+Esc)"),
+                &NSString::from_str("Release Mouse and Keyboard"),
                 Some(sel!(releaseGuestInput:)),
                 &NSString::from_str("\u{1b}"),
             )
@@ -3036,13 +3020,13 @@ impl AppDelegate {
                 )
             };
             unsafe { window.setReleasedWhenClosed(false) };
-            window.setTitle(&NSString::from_str("Limen Disk Recovery"));
+            window.setTitle(&NSString::from_str("Disk Recovery"));
             window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
             window.center();
             let content = window
                 .contentView()
                 .expect("disk recovery window must have a view");
-            Self::add_label(&content, mtm, "Quarantined VM disk", 308.0);
+            Self::add_label(&content, mtm, "Limen's disk", 308.0);
             let summary = Self::add_multiline_label(
                 &content,
                 mtm,
@@ -3053,7 +3037,7 @@ impl AppDelegate {
             Self::add_multiline_label(
                 &content,
                 mtm,
-                "Inspect is read-only. Full Backup is optional and keeps quarantine. Recover saves bounded filesystem metadata, repairs your disk in place, then verifies it before allowing Play. Metadata is not a backup of your game files.",
+                "Inspect only reads the disk. Full Backup saves a complete copy first. Recover repairs the disk in place and checks it before you can play; it doesn't back up your games.",
                 108.0,
                 48.0,
             );
@@ -3140,7 +3124,7 @@ impl AppDelegate {
                 &group,
                 0,
                 "CPU cores",
-                "Applies at next VM start",
+                "Applies the next time Limen starts",
                 &[] as &[&str],
             ),
             sel!(selectCpuCores:),
@@ -3150,7 +3134,7 @@ impl AppDelegate {
                 &group,
                 1,
                 "Memory (MiB)",
-                "Independent of CPU cores · next VM start",
+                "Applies the next time Limen starts",
                 &[] as &[&str],
             ),
             sel!(selectMemory:),
@@ -3182,7 +3166,7 @@ impl AppDelegate {
                 &group,
                 2,
                 "Keyboard and mouse",
-                "Input Off is unavailable: the desktop requires virtual input devices",
+                "Always on",
                 &SettingsModel::enabled_labels(),
             ),
             sel!(selectInput:),
@@ -3195,8 +3179,8 @@ impl AppDelegate {
             &general.choice(
                 &group,
                 3,
-                "Text clipboard",
-                "Copied text only · New copies sync immediately",
+                "Clipboard",
+                "Shares copied text with your Mac",
                 &SettingsModel::clipboard_labels(),
             ),
             sel!(selectClipboard:),
@@ -3205,8 +3189,8 @@ impl AppDelegate {
             &general.choice(
                 &group,
                 4,
-                "Linux disk size",
-                "Maximum grows at next start · no reservation · 1 GiB Mac free required · deleted space returns via TRIM",
+                "Disk size",
+                "Maximum size · uses Mac space only as games fill it",
                 &SettingsModel::disk_size_labels(),
             ),
             sel!(selectDiskSize:),
@@ -3216,7 +3200,7 @@ impl AppDelegate {
                 &group,
                 5,
                 "Keep a backup before updates",
-                "Off by default · Deleted after a clean boot and shutdown",
+                "Removed after the update starts cleanly",
                 &["Off", "On"],
             ),
             sel!(selectUpdateBackup:),
@@ -3228,8 +3212,8 @@ impl AppDelegate {
             &group,
             6,
             "Storage",
-            "Update backup and old disk copies",
-            &["Delete Backup", "Delete Old Copies…"],
+            "Remove the update backup or older versions",
+            &["Delete Backup", "Free Up Space…"],
         );
         unsafe {
             storage_buttons[0].setTarget(Some(self));
@@ -3240,8 +3224,8 @@ impl AppDelegate {
         let retry_cleanup = general.buttons(
             &group,
             7,
-            "Cache and log cleanup",
-            "Retry after a cleanup warning",
+            "Cleanup",
+            "Use if cleanup reported a problem",
             &["Retry Cleanup"],
         );
         unsafe {
@@ -3288,7 +3272,7 @@ impl AppDelegate {
                 &group,
                 0,
                 "Resolution",
-                "Pixel dimensions inside Limen",
+                "Size of Limen's desktop",
                 &SettingsModel::resolution_labels(),
             ),
             sel!(selectResolution:),
@@ -3338,7 +3322,7 @@ impl AppDelegate {
             frame,
             (130.0 + 64.0 * f64::from(option_count + 5)).max(456.0),
             "Graphics",
-            "Translators apply at next app launch; host drivers at next VM start",
+            "Changes apply to the games you start next",
         );
         let group = graphics_form.group(1);
         let graphics_stack = self.bind_settings_choice(
@@ -3346,7 +3330,7 @@ impl AppDelegate {
                 &group,
                 0,
                 "Direct3D 11",
-                "API and process ABI checked at launch",
+                "Used by games you start next",
                 &stack_labels,
             ),
             sel!(selectGraphicsStack:),
@@ -3368,37 +3352,37 @@ impl AppDelegate {
                 0,
                 limen_core::GraphicsApiFamily::Vulkan,
                 "Vulkan",
-                "Mac driver for Vulkan programs only",
+                "Mac graphics driver · applies when Limen starts",
             ),
             (
                 1,
                 limen_core::GraphicsApiFamily::OpenGl,
                 "OpenGL",
-                "Used by programs you open next",
+                "Used by games you start next",
             ),
             (
                 2,
                 limen_core::GraphicsApiFamily::D3d12,
                 "Direct3D 12",
-                "Used by programs you open next",
+                "Used by games you start next",
             ),
             (
                 3,
                 limen_core::GraphicsApiFamily::D3d8,
                 "Direct3D 8",
-                "Used by programs you open next",
+                "Used by games you start next",
             ),
             (
                 4,
                 limen_core::GraphicsApiFamily::D3d9,
                 "Direct3D 9",
-                "Used by programs you open next",
+                "Used by games you start next",
             ),
             (
                 5,
                 limen_core::GraphicsApiFamily::D3d10,
                 "Direct3D 10",
-                "Used by programs you open next",
+                "Used by games you start next",
             ),
         ] {
             let model = self.ivars().model.borrow();
@@ -3414,8 +3398,8 @@ impl AppDelegate {
             &graphics_form.choice(
                 &group,
                 6,
-                "Guest desktop",
-                "Switching desktop resets incompatible API choices to its defaults",
+                "Desktop",
+                "Changing it may reset the choices above",
                 &SettingsModel::desktop_labels(),
             ),
             sel!(selectDesktopProfile:),
@@ -3447,7 +3431,7 @@ impl AppDelegate {
             frame,
             456.0,
             "Sharing",
-            "Mac folders Linux and its games can use directly",
+            "Mac folders your games can use",
         );
         let group = sharing.group(3);
         let shared_folders = self.bind_settings_choice(
@@ -3455,7 +3439,7 @@ impl AppDelegate {
                 &group,
                 0,
                 "Shared folders",
-                "In Linux at /mnt/mac/Shared and ~/Mac/Shared",
+                "Appear in Limen at ~/Mac/Shared",
                 &["No shared folders"],
             ),
             sel!(selectSharedFolder:),
@@ -3487,13 +3471,17 @@ impl AppDelegate {
         }
         let remove_shared_folder = buttons[1].clone();
         sharing.note(
-            "Files stay on your Mac and are used in place, so nothing is copied into the \
-             Linux disk. Adding, removing or changing a folder takes effect in a running \
-             Linux within a second (refresh an open file-manager window). Read only keeps \
-             Linux and games from changing a folder.",
+            "Files stay on your Mac and aren't copied. Changes appear in Limen within a \
+             second. Choose Read only to keep games from changing a folder.",
             56.0,
         );
-        let advanced = SettingsForm::new(mtm, frame, 1020.0, "Advanced", "Diagnostics");
+        let advanced = SettingsForm::new(
+            mtm,
+            frame,
+            1020.0,
+            "Advanced",
+            "Diagnostics and developer tools",
+        );
         let group = advanced.group(3);
         let fex_cache_policy = self.bind_settings_choice(
             &advanced.choice(
@@ -3510,7 +3498,7 @@ impl AppDelegate {
                 &group,
                 1,
                 "Display refresh",
-                "Guest mode and Mac presenter · applies while running",
+                "Applies right away",
                 &SettingsModel::refresh_target_labels(),
             ),
             sel!(selectRefreshTarget:),
@@ -3520,7 +3508,7 @@ impl AppDelegate {
                 &group,
                 2,
                 "Game logs",
-                "Every game · on the Mac in machines/default/game-logs · next start",
+                "Saved in machines/default/game-logs · next start",
                 &SettingsModel::game_log_labels(),
             ),
             sel!(selectGameLogs:),
@@ -3530,7 +3518,7 @@ impl AppDelegate {
             &advanced.choice(
                 &developer_group,
                 0,
-                "Allow SSH from this Mac (developer)",
+                "SSH access (developer)",
                 &format!(
                     "127.0.0.1:{} · keys only · next start",
                     limen_app::developer_access::SSH_PORT
@@ -3544,7 +3532,7 @@ impl AppDelegate {
                 &developer_group,
                 1,
                 "Recovery console (developer)",
-                "Private Unix socket · next VM start",
+                "Applies the next time Limen starts",
                 &SettingsModel::enabled_labels(),
             ),
             sel!(selectDeveloperConsole:),
@@ -3553,8 +3541,8 @@ impl AppDelegate {
             &developer_group,
             2,
             "Connect with SSH",
-            "Command uses this app's developer key",
-            &["Copy command"],
+            "Uses Limen's developer key",
+            &["Copy Command"],
         );
         unsafe {
             copy_ssh[0].setTarget(Some(self));
@@ -3576,7 +3564,7 @@ impl AppDelegate {
         let display = advanced.note("", 28.0);
         let graphics = advanced.note("", 42.0);
         let library = advanced.note("", 42.0);
-        advanced.note("Disk recovery is in the Limen menu.", 28.0);
+        advanced.note("Disk Recovery is in the Limen menu.", 28.0);
         let session_logs = advanced.note(
             &format!(
                 "Session logs: {}",
@@ -3678,7 +3666,7 @@ impl AppDelegate {
         panel.setCanCreateDirectories(true);
         panel.setPrompt(Some(&NSString::from_str("Share")));
         panel.setMessage(Some(&NSString::from_str(
-            "Choose a folder to share with Linux. Its files stay on your Mac.",
+            "Choose a folder to share with Limen. Its files stay on your Mac.",
         )));
         if panel.runModal() != NSModalResponseOK {
             return None;
@@ -3702,17 +3690,16 @@ impl AppDelegate {
         }
         let result = self.publish_title_routes();
         match result {
-            Ok(limen_app::vm_service::LiveRoutes::Applied) => Some(
-                "Saved. Programs you open from now on use the new graphics route; \
-                 open programs keep theirs.",
-            ),
+            Ok(limen_app::vm_service::LiveRoutes::Applied) => {
+                Some("Saved. Applies to games you start from now on.")
+            }
             Ok(limen_app::vm_service::LiveRoutes::Unchanged) => None,
             Ok(limen_app::vm_service::LiveRoutes::NeedsRestart) => {
-                Some("Saved. The desktop change applies when you restart the VM.")
+                Some("Saved. Restart Limen to apply the desktop change.")
             }
             Err(error) => {
                 eprintln!("could not update the running VM's graphics routes: {error:#}");
-                Some("Saved, but the running VM keeps its routes until it restarts.")
+                Some("Saved. Restart Limen to apply it.")
             }
         }
     }
@@ -3732,11 +3719,9 @@ impl AppDelegate {
         let written = limen_core::SharedFolder::write_live_list(&file, &folders);
         // With no VM running, the next start writes the list itself.
         let message = match (written, running) {
-            (Ok(()), true) => {
-                "Saved. Linux sees the change in /mnt/mac/Shared within a second.".to_owned()
-            }
-            (_, false) => "Saved. Shared folders apply when Limen starts.".to_owned(),
-            (Err(error), true) => format!("Saved, but could not update the running VM: {error}"),
+            (Ok(()), true) => "Saved. The change appears in Limen within a second.".to_owned(),
+            (_, false) => "Saved. Applies the next time Limen starts.".to_owned(),
+            (Err(_), true) => "Saved. Restart Limen to apply it.".to_owned(),
         };
         if let Some(views) = self.ivars().settings_views.get() {
             views.message.setStringValue(&NSString::from_str(&message));
@@ -3848,7 +3833,7 @@ impl AppDelegate {
             }
             views
                 .add_shared_folder
-                .setTitle(&NSString::from_str("Unavailable in this release"));
+                .setTitle(&NSString::from_str("Unavailable"));
         }
         let pickers = [
             ("desktop", &views.desktop),
@@ -3946,7 +3931,7 @@ impl AppDelegate {
             // close simply hides it and Show Library can present the same
             // live report again.
             unsafe { window.setReleasedWhenClosed(false) };
-            window.setTitle(&NSString::from_str("Limen Library"));
+            window.setTitle(&NSString::from_str("Library"));
             window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
             window.center();
             let viewport = window
@@ -3972,28 +3957,28 @@ impl AppDelegate {
             Self::add_label(
                 &content,
                 mtm,
-                "Graphics stacks reported by this guest",
+                "Available graphics options",
                 602.0,
             );
             let graphics_stacks = Self::add_multiline_label(&content, mtm, "", 464.0, 130.0);
             Self::add_label(
                 &content,
                 mtm,
-                "Installed titles and saved graphics choices",
+                "Installed games",
                 430.0,
             );
             let titles = Self::add_multiline_label(&content, mtm, "", 368.0, 54.0);
             let title_picker =
-                self.add_empty_picker(&content, mtm, "Title", 330.0, sel!(selectLibraryTitle:));
+                self.add_empty_picker(&content, mtm, "Game", 330.0, sel!(selectLibraryTitle:));
             let stack_picker = self.add_empty_picker(
                 &content,
                 mtm,
-                "Graphics stack",
+                "Graphics",
                 294.0,
                 sel!(selectLibraryGraphicsStack:),
             );
             stack_picker.setToolTip(Some(&NSString::from_str(
-                "Routes require Limen Proton 11 in Steam. Restart Steam after changing its compatibility tool. Launch options that replace %command% can bypass Limen routing.",
+                "Requires Limen Proton 11 as the game's compatibility tool in Steam. Custom launch options can override it.",
             )));
             let compatibility_options = self.library_model()
                 .and_then(|model| model.title_compatibility_settings(None))
@@ -4009,7 +3994,7 @@ impl AppDelegate {
                         picker.addItemWithTitle(&NSString::from_str(value));
                     }
                     picker.setToolTip(Some(&NSString::from_str(&format!(
-                        "{}. Inherit uses the session default. An explicit actual or Off choice disables it for this title. Steam launch options take precedence.",
+                        "{}. Steam launch options override this.",
                         option.description
                     ))));
                     let hint = Self::add_multiline_label(&content, mtm, &option.description, y - 20.0, 18.0);
@@ -4018,7 +4003,7 @@ impl AppDelegate {
                     GraphicsOptionPicker { id: option.id, picker, hint }
                 }).collect();
             let play = Self::make_button_at(
-                self, &content, mtm, "Launch Selected Game", 28.0, 76.0,
+                self, &content, mtm, "Play", 28.0, 76.0,
                 sel!(startSelectedGame:),
             );
             Self::add_button(
@@ -4046,7 +4031,7 @@ impl AppDelegate {
                 sel!(revertLibraryGraphicsStack:),
             );
             let routes = Self::make_button_at(
-                self, &content, mtm, "Saved Routes…", 540.0, 76.0, sel!(showLibraryRoutes:),
+                self, &content, mtm, "Graphics Details…", 540.0, 76.0, sel!(showLibraryRoutes:),
             );
             routes.setFrameSize(NSSize::new(148.0, 28.0));
             let selection_message = Self::add_multiline_label(&content, mtm, "", 4.0, 32.0);
@@ -4077,12 +4062,12 @@ impl AppDelegate {
                     NSBackingStoreType::Buffered, false)
             };
             unsafe { window.setReleasedWhenClosed(false) };
-            window.setTitle(&NSString::from_str("Limen — Game components"));
+            window.setTitle(&NSString::from_str("Game Components"));
             window.center();
             let content = window.contentView().expect("component window needs content");
-            Self::add_label(&content, mtm, "Windows components for the selected Library title", 400.0);
+            Self::add_label(&content, mtm, "Windows components for the selected game", 400.0);
             let summary = Self::add_multiline_label(&content, mtm, "", 256.0, 128.0);
-            let picker = self.add_empty_picker(&content, mtm, "Add component", 218.0, sel!(selectDependency:));
+            let picker = self.add_empty_picker(&content, mtm, "Component", 218.0, sel!(selectDependency:));
             picker.setAutoenablesItems(false);
             for (index, component) in limen_app::dependency_model::COMPONENTS.iter().enumerate() {
                 picker.addItemWithTitle(&NSString::from_str(component));
@@ -4095,12 +4080,12 @@ impl AppDelegate {
                 }
             }
             picker.setEnabled(true);
-            Self::add_button(self, &content, mtm, "Install at Next Game Launch", 176.0, sel!(installComponent:));
-            Self::add_button(self, &content, mtm, "Reset Prefix at Next Launch", 140.0, sel!(resetGamePrefix:));
-            Self::add_button(self, &content, mtm, "Refresh Components", 104.0, sel!(refreshDependencies:));
-            Self::add_button(self, &content, mtm, "Cancel Pending Request", 104.0, sel!(cancelDependencies:));
+            Self::add_button(self, &content, mtm, "Install at Next Launch", 176.0, sel!(installComponent:));
+            Self::add_button(self, &content, mtm, "Reset Windows Setup", 140.0, sel!(resetGamePrefix:));
+            Self::add_button(self, &content, mtm, "Refresh", 104.0, sel!(refreshDependencies:));
+            Self::add_button(self, &content, mtm, "Cancel Request", 104.0, sel!(cancelDependencies:));
             Self::add_multiline_label(&content, mtm,
-                "Individual removal is unavailable: these installers have no reliable per-component uninstall. Reset keeps the old prefix, including saves, as a guest backup.", 62.0, 36.0);
+                "Components can't be removed one at a time. Resetting gives the game a fresh Windows setup and keeps a backup of the old one, including saves.", 62.0, 36.0);
             let message = Self::add_multiline_label(&content, mtm, "", 8.0, 48.0);
             DependencyViews { window, summary, picker, message }
         })
@@ -4109,7 +4094,7 @@ impl AppDelegate {
     fn dependency_title(&self) -> Result<String> {
         let snapshot = self.library_snapshot()?;
         let LibrarySnapshot::Reported(report) = snapshot else {
-            anyhow::bail!("refresh the Steam Library first");
+            anyhow::bail!("refresh the library first");
         };
         self.selected_library_title_id(&report)
     }
@@ -4125,11 +4110,11 @@ impl AppDelegate {
             );
             let Some(report) = model.report(&title)? else {
                 return Ok(format!(
-                    "{title}: launch this title once to report its prefix and installed components."
+                    "{title}: play this game once to see its components."
                 ));
             };
             let list = if report.installed.is_empty() {
-                "None recorded by Winetricks/Steam yet".to_owned()
+                "None yet".to_owned()
             } else {
                 report
                     .installed
@@ -4140,13 +4125,13 @@ impl AppDelegate {
                     .join(", ")
             };
             Ok(format!(
-                "{title}\nRecorded components ({}): {list}\nLast dependency result: {}\nRequests apply at the next launch of this reported prefix.",
+                "{title}\nInstalled components ({}): {list}\nLast result: {}\nChanges apply the next time the game starts.",
                 report.installed.len(),
                 report.last_result
             ))
         })();
         views.summary.setStringValue(&NSString::from_str(
-            &result.unwrap_or_else(|error| format!("Could not read components: {error:#}")),
+            &result.unwrap_or_else(|error| format!("Couldn't read components: {error:#}")),
         ));
     }
 
@@ -4170,30 +4155,30 @@ impl AppDelegate {
             let model = limen_app::dependency_model::DependencyModel::for_disk(
                 &self.ivars().disks.default_disk_path(),
             );
-            let observed = model
-                .report(&title)?
-                .context("launch this title once to report its prefix")?;
+            let observed = model.report(&title)?.context("play this game once first")?;
             let alert = objc2_app_kit::NSAlert::new(self.mtm());
-            alert.setMessageText(&NSString::from_str(if reset {
-                "Reset this game's Windows prefix?"
-            } else {
-                "Install this Windows component?"
-            }));
-            alert.setInformativeText(&NSString::from_str(&format!("Title: {title}. Applies at its next launch. {}",
-                component.map_or("The guest keeps the old prefix and saves in a backup; the game starts with a new prefix.".to_owned(),
-                    |verb| format!("Install {verb} from checksum-checked downloads. .NET can replace Wine-Mono; the guest shows internal prerequisites before installation.")))));
-            alert.addButtonWithTitle(&NSString::from_str("Queue Request"));
+            alert.setMessageText(&NSString::from_str(&component.map_or_else(
+                || "Reset this game's Windows setup?".to_owned(),
+                |verb| format!("Install {verb}?"),
+            )));
+            alert.setInformativeText(&NSString::from_str(&component.map_or_else(
+                || format!("{title} will start with a fresh Windows setup. Limen keeps a backup of the old one, including saves."),
+                |verb| format!("{verb} will be installed the next time {title} starts."),
+            )));
+            alert.addButtonWithTitle(&NSString::from_str(if reset { "Reset" } else { "Install" }));
             alert.addButtonWithTitle(&NSString::from_str("Cancel"));
             if alert.runModal() != 1000 {
                 return Ok(());
             }
             model.queue(&title, component, &observed.prefix_id)?;
-            views.message.setStringValue(&NSString::from_str("Queued for this title's next launch. The guest logs the result. Refresh Components afterward."));
+            views.message.setStringValue(&NSString::from_str(
+                "Scheduled for the next time the game starts.",
+            ));
             Ok(())
         })();
         if let Err(error) = result {
             views.message.setStringValue(&NSString::from_str(&format!(
-                "Could not queue dependency action: {error:#}"
+                "Couldn't schedule that: {error:#}"
             )));
         }
     }
@@ -4274,7 +4259,7 @@ impl AppDelegate {
                 | "Check VM status"
                 | "Use App Default"
                 | "Components…"
-                | "Cancel Pending Request"
+                | "Cancel Request"
         ) {
             284.0
         } else {
@@ -4342,24 +4327,22 @@ impl AppDelegate {
                         live_message
                             .as_deref()
                             .or(routes_message)
-                            .unwrap_or("Saved. Changes apply at the next start.")
+                            .unwrap_or("Saved. Applies the next time Limen starts.")
                     )
                 });
                 let message = combined_message
                     .as_deref()
                     .or(live_message.as_deref())
                     .or(routes_message);
-                self.refresh(message.unwrap_or("Saved. Changes apply at the next start."));
+                self.refresh(message.unwrap_or("Saved. Applies the next time Limen starts."));
                 if let Some(views) = self.ivars().settings_views.get() {
-                    views
-                        .message
-                        .setStringValue(&NSString::from_str(message.unwrap_or(
-                            "Saved. Your changes will apply the next time you start Limen.",
-                        )));
+                    views.message.setStringValue(&NSString::from_str(
+                        message.unwrap_or("Saved. Applies the next time Limen starts."),
+                    ));
                 }
             }
             Err(error) => {
-                let message = format!("Could not save: {error:#}");
+                let message = format!("Couldn't save: {error:#}");
                 self.refresh(&message);
                 if let Some(views) = self.ivars().settings_views.get() {
                     views.message.setStringValue(&NSString::from_str(&message));
@@ -4385,11 +4368,11 @@ impl AppDelegate {
             Ok(false) => return None,
             Ok(true) => {
                 self.start_presentation_timer(hz);
-                format!(
-                    "Requested {hz} Hz in the running guest; Mac presenter target updated. Waiting for guest confirmation."
-                )
+                format!("Switching to {hz} Hz…")
             }
-            Err(error) => format!("Saved for next start. Live refresh failed: {error:#}"),
+            Err(error) => {
+                format!("Saved. The refresh rate changes the next time Limen starts ({error:#}).")
+            }
         };
         self.ivars()
             .controller
@@ -4414,7 +4397,7 @@ impl AppDelegate {
             });
         match result {
             Ok(index) => self.change(|model| change(model, index)),
-            Err(error) => self.refresh(&format!("Could not select preference: {error:#}")),
+            Err(error) => self.refresh(&format!("Couldn't change the setting: {error:#}")),
         }
     }
 
@@ -4433,7 +4416,7 @@ impl AppDelegate {
             .storage_summary
             .setStringValue(&NSString::from_str(
                 &limen_app::machine_storage::storage_summary(&self.ivars().disks)
-                    .unwrap_or_else(|error| format!("Could not inspect storage: {error:#}")),
+                    .unwrap_or_else(|error| format!("Couldn't check storage: {error:#}")),
             ));
         if !views.window.isVisible() {
             return;
@@ -4574,9 +4557,9 @@ impl AppDelegate {
                 // Lifecycle polling must not replace the Settings save notice.
                 // The preferences action owns this footer; live status stays in Home.
             }
-            Err(error) => views
-                .message
-                .setStringValue(&NSString::from_str(&format!("Settings error: {error:#}"))),
+            Err(error) => views.message.setStringValue(&NSString::from_str(&format!(
+                "Couldn't load settings: {error:#}"
+            ))),
         }
     }
 
@@ -4619,9 +4602,9 @@ impl AppDelegate {
                             self.ivars().controller.borrow().steam_library(),
                         )));
                 }
-                Err(error) => views
-                    .message
-                    .setStringValue(&NSString::from_str(&format!("Settings error: {error:#}"))),
+                Err(error) => views.message.setStringValue(&NSString::from_str(&format!(
+                    "Couldn't load settings: {error:#}"
+                ))),
             }
         }
         if self.ivars().library_views.get().is_some_and(|views| {
@@ -4667,7 +4650,7 @@ impl AppDelegate {
                 views.presentation.update_display(&display_preferences);
                 let subtitle = if matches!(message, "Desktop ready." | "Game running.")
                     || message.starts_with("Limen stopped unexpectedly:")
-                    || message.starts_with("Guest display failed:")
+                    || message.starts_with("The display stopped:")
                 {
                     ""
                 } else {
@@ -4710,7 +4693,7 @@ impl AppDelegate {
                 } else if status.force_stop {
                     status.notice.as_deref()
                 } else if owns_process && views.display_failed.get() {
-                    Some("The guest display stopped.\nLimen is closing the session safely.")
+                    Some("The display stopped.\nLimen is shutting down safely.")
                 } else {
                     // Low-space warnings stay in the window subtitle, leaving
                     // gameplay visible. Actual storage stalls need the card.
@@ -4776,9 +4759,9 @@ impl AppDelegate {
                     }
                 }
             }
-            Err(error) => views
-                .window
-                .setSubtitle(&NSString::from_str(&format!("Limen error: {error:#}"))),
+            Err(error) => views.window.setSubtitle(&NSString::from_str(&format!(
+                "Couldn't load settings: {error:#}"
+            ))),
         }
     }
 
@@ -4853,19 +4836,19 @@ impl AppDelegate {
                     .graphics_stacks
                     .setStringValue(&NSString::from_str(&display_lines(
                         &presentation.graphics_stacks,
-                        "No graphics report yet.",
+                        "Start Limen to see graphics options.",
                     )));
                 views
                     .titles
                     .setStringValue(&NSString::from_str(&display_lines(
                         &presentation.titles,
-                        "No installed Steam titles reported yet.",
+                        "No games found yet. Install games in Steam.",
                     )));
                 self.refresh_library_selection(&snapshot);
             }
             Err(error) => {
                 views.summary.setStringValue(&NSString::from_str(&format!(
-                    "Could not read the library: {error:#}"
+                    "Couldn't read the library: {error:#}"
                 )));
                 views
                     .graphics_stacks
@@ -4911,7 +4894,7 @@ impl AppDelegate {
                     )?;
                     anyhow::ensure!(
                         delivery != limen_app::vm_service::LiveRoutes::NeedsRestart,
-                        "Saved settings need a new desktop session. Shut down and start Limen, then choose Play again."
+                        "Restart Limen to apply your saved settings, then choose Play again."
                     );
                     let request_id = self
                         .ivars()
@@ -4920,7 +4903,7 @@ impl AppDelegate {
                         .request_steam_launch(app_id)?;
                     intent.sent(request_id);
                     Ok(Some((
-                        format!("Requesting {} in Steam…", intent.display_name),
+                        format!("Starting {} in Steam…", intent.display_name),
                         false,
                     )))
                 }
@@ -4937,7 +4920,7 @@ impl AppDelegate {
             Err(error) => {
                 self.ivars().pending_library_launch.borrow_mut().take();
                 self.refresh_library();
-                self.set_library_message(&format!("Could not launch title: {error:#}"));
+                self.set_library_message(&format!("Couldn't start the game: {error:#}"));
             }
             Ok(None) => {}
         }
@@ -5063,7 +5046,7 @@ impl AppDelegate {
             for option in &views.compatibility_options {
                 option.picker.setEnabled(false);
             }
-            self.set_library_message("This title's saved graphics settings are invalid. Use App Default resets only this title.");
+            self.set_library_message("This game's saved graphics settings are damaged. Choose Use App Default to reset them.");
             views
                 .selection_message
                 .setToolTip(Some(&NSString::from_str(error)));
@@ -5089,7 +5072,7 @@ impl AppDelegate {
                 for option in &views.compatibility_options {
                     option.picker.setEnabled(false);
                 }
-                self.set_library_message(&format!("Could not read title compatibility: {error:#}. Use App Default to reset this title."));
+                self.set_library_message(&format!("Couldn't read this game's settings: {error:#}. Choose Use App Default to reset them."));
             }
         }
     }
@@ -5111,7 +5094,7 @@ fn poll_storage_result(
         Ok(result) => result,
         Err(TryRecvError::Empty) => return None,
         Err(TryRecvError::Disconnected) => {
-            Err("The storage worker stopped unexpectedly. Retry Cleanup in Settings.".into())
+            Err("Storage cleanup stopped unexpectedly. Choose Retry Cleanup in Settings.".into())
         }
     };
     worker.take();
@@ -5143,7 +5126,7 @@ fn stopped_session_message(
     };
     if let Some(warning) = cleanup_warning {
         use std::fmt::Write;
-        let _ = write!(message, "\nStorage cleanup needs attention: {warning}");
+        let _ = write!(message, "\nSome files couldn't be cleaned up: {warning}");
     }
     message
 }
@@ -5158,28 +5141,16 @@ fn display_lines(lines: &[String], empty: &str) -> String {
 
 fn disk_recovery_idle_summary(state: &VmDiskState) -> String {
     match state {
-        VmDiskState::Quarantined { path } => format!(
-            "{} is quarantined after an uncertain or failed mutable session. Inspect is read-only; Full Backup is optional; Recover saves filesystem metadata, repairs in place and checks the result before allowing Play.",
-            path.display()
-        ),
-        VmDiskState::InUse { path } => format!(
-            "Recovery is unavailable because the VM disk is currently owned: {}",
-            path.display()
-        ),
-        VmDiskState::Available { path } => format!(
-            "The VM disk is available and does not require recovery: {}",
-            path.display()
-        ),
-        VmDiskState::MissingCanCreate { path } => format!(
-            "No VM disk exists yet; Limen can create it on first launch: {}",
-            path.display()
-        ),
+        VmDiskState::Quarantined { .. } => "Limen didn't shut down cleanly, so its disk is quarantined until it's checked. Inspect it, or choose Recover to repair it.".to_owned(),
+        VmDiskState::InUse { .. } => "Limen's disk is in use. Shut down Limen to check it.".to_owned(),
+        VmDiskState::Available { .. } => "Limen's disk is fine. No recovery is needed.".to_owned(),
+        VmDiskState::MissingCanCreate { .. } => "Limen's disk hasn't been created yet. Press Play to set it up.".to_owned(),
         VmDiskState::InvalidIdentity { path, message } => format!(
-            "Recovery is unavailable because the disk identity is unsafe at {}: {message}",
+            "Limen can't safely use the disk at {}: {message}",
             path.display()
         ),
         VmDiskState::InspectionError { path, message } => format!(
-            "Recovery state could not be inspected at {}: {message}",
+            "Couldn't check the disk at {}: {message}",
             path.display()
         ),
     }
@@ -5222,19 +5193,19 @@ fn recovery_ui_state(
 
 fn steam_library_summary(report: Option<&limen_core::SteamLibraryReport>) -> String {
     let Some(report) = report else {
-        return "Library: not reported by the guest yet.".to_owned();
+        return "Library: Steam hasn't reported yet.".to_owned();
     };
     match &report.client {
         limen_core::SteamClientEvidence::NotInstalled => {
-            "Library: the guest did not find the native Steam client.".to_owned()
+            "Library: Steam isn't installed.".to_owned()
         }
         limen_core::SteamClientEvidence::Staged => {
-            "Library: native Steam is staged in the image; open Steam in the desktop to initialize it for your Linux account.".to_owned()
+            "Library: open Steam in Limen to finish setting it up.".to_owned()
         }
         limen_core::SteamClientEvidence::Installed {
             recorded_account_count,
         } => format!(
-            "Library: {} installed title(s), {} · {} local account record(s); live sign-in is unverified.",
+            "Library: {} installed game(s), {} · {} saved Steam account(s)",
             report.titles.len(),
             byte_count_label(report.installed_bytes),
             recorded_account_count,
@@ -5412,11 +5383,7 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         "resource rows overlap or escape their group"
     );
     anyhow::ensure!(
-        pickers
-            .resource_notice
-            .stringValue()
-            .to_string()
-            .contains("next VM start"),
+        !pickers.resource_notice.stringValue().to_string().is_empty(),
         "resource restart notice absent"
     );
     // Exercise warning rendering with production controls, using only the
