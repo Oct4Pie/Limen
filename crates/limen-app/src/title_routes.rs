@@ -82,9 +82,7 @@ fn title_route(
             option.as_str(),
             "reported-gpu" | "d3d12-shader-model-66" | "d3d12-claimed-feature-level"
         ) {
-            bail!(
-                "Steam launches don't support per-title host rendering option {option:?}. Set it globally."
-            );
+            bail!("The {option:?} option applies to all games. Change it in Settings instead.");
         }
     }
     if title.graphics.stack.is_none() && title.graphics.option_values.is_empty() {
@@ -275,7 +273,7 @@ pub fn publish_selected(
             crate::vm_service::guest_settings_dir(disk).join(TITLE_ROUTES_FILE),
         )?)?;
         if let Some(error) = snapshot["titles"][app_id]["error"].as_str() {
-            bail!("The choice was saved but this title cannot launch: {error}");
+            bail!("Your choice was saved, but this game can’t start with it: {error}");
         }
     }
     Ok(delivery)

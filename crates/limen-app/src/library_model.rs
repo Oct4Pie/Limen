@@ -110,7 +110,7 @@ impl LibraryReport {
         if saved.is_none() {
             rows.push(LibraryStackChoice {
                 id: None,
-                label: "Uses app settings for each API".into(),
+                label: "Default Graphics Settings".into(),
                 enabled: false,
                 selected: true,
             });
@@ -124,7 +124,7 @@ impl LibraryReport {
                 id: Some(stack.id.clone()),
                 label: if selected && !stack.selectable {
                     format!(
-                        "Saved: {} — unavailable: {}",
+                        "Saved: {} — unavailable ({})",
                         stack.label,
                         stack.reasons.join("; ")
                     )
@@ -191,7 +191,7 @@ impl LibraryLaunchIntent {
         }
         anyhow::ensure!(
             owns_process,
-            "The desktop stopped before the launch request completed. Choose Play to try again."
+            "Limen stopped before the game could start. Choose Play to try again."
         );
         let since = self.waiting_since.get_or_insert(now);
         if let Some(request_id) = self.request_id {
@@ -209,13 +209,13 @@ impl LibraryLaunchIntent {
                         .titles
                         .iter()
                         .any(|title| title.title_id == self.title_id),
-                    "This title is no longer installed in the active guest report."
+                    "This game is no longer installed."
                 );
             }
             if let Some(desktop) = desktop {
                 anyhow::ensure!(
                     desktop.steam_launch_supported,
-                    "This guest cannot accept Library launches. Update the guest runtime, or launch from Steam in the desktop."
+                    "Limen needs an update to start games from the Library. Start this game from Steam on the desktop instead."
                 );
                 if library.is_some() {
                     return Ok(LibraryLaunchStep::SendSteam(self.app_id));
@@ -224,7 +224,7 @@ impl LibraryLaunchIntent {
         }
         anyhow::ensure!(
             now.saturating_duration_since(*since) < std::time::Duration::from_secs(60),
-            "Steam launch was not confirmed within 60 seconds. Check Steam in the desktop before trying again; the request may already have arrived."
+            "Steam didn’t confirm that the game started. Check Steam on the desktop before trying again — it may already be starting."
         );
         Ok(LibraryLaunchStep::Wait)
     }
@@ -326,7 +326,9 @@ impl LibraryModel {
         capabilities: Option<&RuntimeCapabilities>,
     ) -> Result<()> {
         let Some(capabilities) = capabilities else {
-            bail!("the guest has not reported graphics capabilities yet");
+            bail!(
+                "Limen hasn’t finished checking this Mac’s graphics support. Start Limen, then try again in a moment."
+            );
         };
         let stack = self
             .catalogue
@@ -339,7 +341,8 @@ impl LibraryModel {
             .stack_capability_rejections(stack, capabilities);
         if !reasons.is_empty() {
             bail!(
-                "graphics stack {stack_id:?} is unavailable: {}",
+                "{} isn’t available on this Mac: {}",
+                stack.label,
                 reasons.join("; ")
             );
         }
@@ -411,7 +414,7 @@ impl LibraryModel {
                     .and_then(|title| title.graphics.option_values.get(*id))
                     .and_then(|value| choices.iter().position(|choice| choice == value))
                     .map_or(0, |index| index + 1);
-                let mut values = vec!["Inherit session default".to_owned()];
+                let mut values = vec!["Default".to_owned()];
                 values.extend(choices.iter().map(|value| match value {
                     GraphicsOptionValue::Boolean(value) => {
                         if *value { "On" } else { "Off" }.to_owned()
@@ -512,14 +515,14 @@ impl LibraryModel {
         capabilities: Option<&RuntimeCapabilities>,
         title_id: &str,
     ) -> Result<TitleLaunchConfiguration> {
-        let guest = guest.context("the guest has not reported a Steam library yet")?;
+        let guest = guest.context("Start Limen first so it can find your Steam games.")?;
         let installed = guest
             .titles
             .iter()
             .find(|title| title.title_id == title_id)
-            .with_context(|| format!("{title_id:?} is not installed in the active guest report"))?;
+            .context("This game is no longer installed.")?;
         let capabilities =
-            capabilities.context("the guest has not reported graphics capabilities yet")?;
+            capabilities.context("Limen hasn’t finished checking this Mac’s graphics support. Start Limen, then try again in a moment.")?;
         let app = self.store.load_app()?;
         let title = self.store.load_title(title_id)?;
         let resolved = resolve_graphics_preferences(&self.catalogue, &app, title.as_ref())?;
@@ -534,8 +537,8 @@ impl LibraryModel {
             .stack_capability_rejections(eligible, capabilities);
         if !reasons.is_empty() {
             bail!(
-                "graphics stack {:?} is unavailable: {}",
-                resolved.stack,
+                "{} isn’t available on this Mac: {}. Choose another graphics option for this game.",
+                eligible.label,
                 reasons.join("; ")
             );
         }
@@ -571,7 +574,7 @@ impl LibraryModel {
             .iter()
             .map(|stack| {
                 let reasons = capabilities.map_or_else(
-                    || vec!["the active guest has not reported capabilities yet".to_owned()],
+                    || vec!["start Limen to check".to_owned()],
                     |capabilities| {
                         self.catalogue
                             .stack_capability_rejections(stack, capabilities)
@@ -725,13 +728,13 @@ mod tests {
         let rows = inherited.stack_choices(title);
         assert!(rows[0].selected && !rows[0].enabled && rows[0].id.is_none());
         let details = crate::library_presentation::title_route_details(title);
-        assert!(details.contains("D3D11: dxvk-kosmickrisp (app settings)"));
-        assert!(details.contains("Vulkan: venus-moltenvk (app settings)"));
-        assert!(details.contains("process route has not been observed"));
+        assert!(details.contains("D3D11: dxvk-kosmickrisp (default)"));
+        assert!(details.contains("Vulkan: venus-moltenvk (default)"));
+        assert!(details.contains("next time the game starts"));
         let presentation = crate::library_presentation::LibraryPresentation::from_snapshot(
             &LibrarySnapshot::Reported(inherited),
         );
-        assert!(presentation.titles[0].contains("per-API app settings"));
+        assert!(presentation.titles[0].contains("default graphics settings"));
         assert!(!presentation.titles[0].contains("dxvk-kosmickrisp"));
 
         store
@@ -752,8 +755,8 @@ mod tests {
         };
         let title = &explicit.titles[0];
         let details = crate::library_presentation::title_route_details(title);
-        assert!(details.contains("D3D11: dxmt (title choice)"));
-        assert!(details.contains("Vulkan: venus-moltenvk (app settings)"));
+        assert!(details.contains("D3D11: dxmt (this game)"));
+        assert!(details.contains("Vulkan: venus-moltenvk (default)"));
         let rows = explicit.stack_choices(title);
         assert!(
             rows.iter()
@@ -766,7 +769,7 @@ mod tests {
             presentation
                 .graphics_stacks
                 .iter()
-                .any(|line| line.contains("gameplay not verified"))
+                .any(|line| line.contains(": Available"))
         );
         assert!(
             presentation
@@ -801,7 +804,7 @@ mod tests {
         assert!(rows[0].selected && !rows[0].enabled);
         assert!(rows[0].label.starts_with("Saved:"));
         assert!(rows[0].label.contains("unavailable"));
-        assert!(rows[0].label.contains("has not reported capabilities"));
+        assert!(rows[0].label.contains("start Limen to check"));
     }
 
     #[test]
@@ -1028,21 +1031,15 @@ mod tests {
         assert_eq!(
             inherited[0].values,
             [
-                "Inherit session default",
+                "Default",
                 "actual",
                 "amd-rx-6800",
                 "nvidia-rtx-3070",
                 "intel-arc-a770"
             ]
         );
-        assert_eq!(
-            inherited[1].values,
-            ["Inherit session default", "Off", "On"]
-        );
-        assert_eq!(
-            inherited[2].values,
-            ["Inherit session default", "actual", "12_0", "12_1"]
-        );
+        assert_eq!(inherited[1].values, ["Default", "Off", "On"]);
+        assert_eq!(inherited[2].values, ["Default", "actual", "12_0", "12_1"]);
 
         model
             .set_title_compatibility_option("steam-480", "reported-gpu", 1)

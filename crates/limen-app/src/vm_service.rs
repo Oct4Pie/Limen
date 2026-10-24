@@ -249,7 +249,7 @@ fn validate_zink_desktop_manifest(source: &str) -> Result<()> {
     // code. This earlier capability check also rejects guests whose init predates
     // the required-desktop flag and would otherwise ignore it.
     let manifest = limen_core::RuntimeManifest::from_toml(source)
-        .context("Zink desktop requires a desktop-capable Runtime 5 candidate")?;
+        .context("The Zink desktop isn’t available in this version of Limen. Choose another desktop profile in Settings › Graphics.")?;
     let desktop = manifest.components.get("zink-desktop");
     let complete = desktop.is_some_and(|component| {
         [
@@ -269,7 +269,7 @@ fn validate_zink_desktop_manifest(source: &str) -> Result<()> {
     });
     anyhow::ensure!(
         complete,
-        "Zink desktop requires a desktop-capable Runtime 5 candidate; no VirGL fallback"
+        "The Zink desktop isn’t available in this version of Limen. Choose another desktop profile in Settings › Graphics."
     );
     Ok(())
 }
@@ -657,7 +657,7 @@ pub fn build_direct_boot_request_with_steam(
     preferences.validate()?;
     anyhow::ensure!(
         !preferences.vm.developer_ssh || preferences.vm.networking,
-        "Allow SSH requires Networking On. Enable it in Settings, then restart Linux."
+        "Allow SSH needs Networking turned on. Turn it on in Settings, then restart Limen."
     );
     let catalogue =
         GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
@@ -822,11 +822,11 @@ pub(crate) fn validate_desktop_stack(
 ) -> Result<bool> {
     anyhow::ensure!(
         preferences.vm.input,
-        "The desktop requires virtual input devices. Turn Keyboard and mouse On in Settings before starting."
+        "Limen needs keyboard and mouse input. Turn on Keyboard and mouse in Settings, then try again."
     );
     anyhow::ensure!(
         preferences.graphics.desktop != limen_core::DesktopProfile::Unselected,
-        "Choose an explicit desktop profile in Settings > Graphics to start this VM."
+        "Choose a desktop profile in Settings › Graphics, then start Limen."
     );
     for route in
         std::iter::once(Ok(stack)).chain(preferences.graphics.api_stacks.values().map(|id| {
@@ -840,8 +840,8 @@ pub(crate) fn validate_desktop_stack(
         let route = route?;
         anyhow::ensure!(
             desktop_route_compatible(preferences.graphics.desktop, route),
-            "{} needs a matching VirGL desktop; choose a compatible route or desktop",
-            route.id
+            "{} needs the matching VirGL desktop profile. Choose another graphics option or desktop profile in Settings.",
+            route.label
         );
     }
     Ok(preferences.graphics.desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp)
@@ -1411,7 +1411,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(error.to_string().contains("explicit desktop profile"));
+        assert!(error.to_string().contains("Choose a desktop profile"));
     }
 
     #[test]
@@ -1624,7 +1624,7 @@ mod tests {
         let error = validate_start_settings(&preferences, stack).unwrap_err();
 
         assert!(
-            error.to_string().contains("Settings > Graphics"),
+            error.to_string().contains("Settings › Graphics"),
             "{error:#}"
         );
     }
@@ -1651,7 +1651,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("wined3d-gl needs a matching VirGL desktop"),
+                .contains("WineD3D / VirGL / ANGLE needs the matching VirGL desktop profile"),
             "{error:#}"
         );
         assert_eq!(
@@ -1691,7 +1691,7 @@ mod tests {
 
         let error = validate_zink_desktop_manifest(source).unwrap_err();
 
-        assert!(error.to_string().contains("desktop-capable Runtime 5"));
+        assert!(error.to_string().contains("Zink desktop isn’t available"));
     }
 
     #[test]
@@ -1879,7 +1879,7 @@ mod tests {
             build_direct_boot_request(&preferences, catalogue.stacks.first().unwrap(), artifacts)
                 .unwrap_err()
                 .to_string()
-                .contains("Networking On")
+                .contains("Networking turned on")
         );
     }
 

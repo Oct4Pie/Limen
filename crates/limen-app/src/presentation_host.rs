@@ -1387,7 +1387,7 @@ impl HomePresentationHost {
         self.requested_refresh_hz.set(hz);
         self.guest_telemetry.borrow_mut().invalidate();
         self.telemetry_started.set(Some(std::time::Instant::now()));
-        *self.rate_warning.borrow_mut() = Some(format!("Waiting for guest {hz} Hz confirmation"));
+        *self.rate_warning.borrow_mut() = Some(format!("Switching to {hz} Hz…"));
         eprintln!("LIMEN_DISPLAY_RATE_PENDING:{hz} Hz");
         Ok(true)
     }
@@ -1420,7 +1420,7 @@ impl HomePresentationHost {
                     self.requested_refresh_hz.get()
                 );
                 *self.mode_warning.borrow_mut() = Some(format!(
-                    "Guest refresh confirmed at {} Hz; the Mac presenter uses the same target.",
+                    "Refresh rate set to {} Hz.",
                     self.requested_refresh_hz.get()
                 ));
             }
@@ -1458,7 +1458,7 @@ impl HomePresentationHost {
             .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(5))
         {
             let warning = format!(
-                "Linux could not switch to {}×{}. The previous desktop is still running and scaled to this window.",
+                "Limen couldn’t switch to {} × {}. The desktop keeps its previous size, scaled to fit the window.",
                 session.last_requested_size.0, session.last_requested_size.1,
             );
             eprintln!("{warning}");
@@ -2235,7 +2235,7 @@ pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result
                 host.poll()?;
                 if let Some(message) = host.take_mode_warning() {
                     eprintln!("LIMEN_BACKGROUND_REFRESH_STATUS:{message}");
-                    if message.starts_with(&format!("Guest refresh confirmed at {hz} Hz")) {
+                    if message.starts_with(&format!("Refresh rate set to {hz} Hz")) {
                         break;
                     }
                 }

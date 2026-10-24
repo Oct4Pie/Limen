@@ -440,15 +440,15 @@ impl RuntimeStore {
             crate::disk_store::DefaultDiskFileState::Invalid { .. }
                 | crate::disk_store::DefaultDiskFileState::InspectionError { .. }
         ) {
-            bail!("cannot clean storage with an invalid selected disk");
+            bail!("Limen can’t clean up storage until its disk problem is fixed.");
         }
         if crate::runtime_migration::has_pending_update(disks) {
-            bail!("cannot clean storage during an interrupted update");
+            bail!("Finish the interrupted update before cleaning up storage.");
         }
         if limen_disk_lease::disk_reuse_state(&disks.default_disk_path())?
             != limen_disk_lease::DiskReuseState::Reusable
         {
-            bail!("cannot clean storage while the disk needs recovery");
+            bail!("Repair Limen’s disk before cleaning up storage.");
         }
         Ok(())
     }
@@ -725,7 +725,7 @@ impl RuntimeStore {
             control.check_cancelled()?;
             let _ = fs::remove_file(&partial);
             return Err(error)
-                .context("downloaded Limen runtime did not match its signed requirement");
+                .context("The download was damaged or incomplete. Check your internet connection and try again.");
         }
         self.publish_cached_package(&partial, &destination)?;
         Ok(destination)
@@ -840,7 +840,7 @@ impl RuntimeStore {
             require_available_bytes(
                 &self.cache,
                 part.size.saturating_add(DOWNLOAD_MARGIN_BYTES),
-                "assemble the Limen Runtime download",
+                "download Limen",
             )?;
             let mut source = File::open(&chunk)?;
             let mut destination = File::options().append(true).open(partial)?;
@@ -880,11 +880,7 @@ impl RuntimeStore {
             });
             let remaining = self.requirement.package_size.saturating_sub(received);
             let required = remaining.saturating_add(DOWNLOAD_MARGIN_BYTES);
-            require_available_bytes(
-                &self.cache,
-                required,
-                "download the compressed Limen Runtime package",
-            )?;
+            require_available_bytes(&self.cache, required, "download Limen")?;
             let mut command = Command::new("/usr/bin/curl");
             command
                 .args([
@@ -933,7 +929,7 @@ impl RuntimeStore {
                 continue;
             }
             bail!(
-                "could not download Limen runtime: {}",
+                "Limen couldn’t download what it needs. Check your internet connection and try again. ({})",
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
@@ -973,7 +969,7 @@ impl RuntimeStore {
             .requirement
             .package_size
             .saturating_add(INSTALL_MARGIN_BYTES);
-        require_available_bytes(&self.root, required, "install the expanded Limen Runtime")?;
+        require_available_bytes(&self.root, required, "install Limen")?;
         if let Some(runtime) = self.installed()? {
             return Ok(runtime);
         }

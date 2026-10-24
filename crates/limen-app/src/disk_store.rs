@@ -292,11 +292,7 @@ impl DiskStore {
         let required = machine_size
             .checked_add(MACHINE_MARGIN_BYTES)
             .context("personal machine size exceeded the supported range")?;
-        require_available_bytes(
-            parent,
-            required,
-            "create the expanded personal Limen machine",
-        )?;
+        require_available_bytes(parent, required, "set up Limen")?;
         let temporary = tempfile::Builder::new()
             .prefix(".seed-")
             .tempdir_in(parent)
@@ -307,7 +303,7 @@ impl DiskStore {
                 )
             })?;
         fs::write(temporary.path().join(".limen-seed-staging"), b"1\n")?;
-        control.phase("Extract runtime seed", machine_size, true);
+        control.phase("Unpacking files", machine_size, true);
         let extracted = temporary.path().join("runtime-root.ext4");
         let output = control
             .run_tracking_file(
@@ -912,7 +908,7 @@ fn growth_capacity(available: u64, gib: u32) -> Result<()> {
         return Ok(());
     }
     bail!(
-        "To grow the Linux disk to {gib} GB, free at least {} GiB on your Mac for the 1 GiB safety margin. The maximum size is not reserved. Your existing disk hasn't changed.",
+        "To make Limen’s disk {gib} GB, free up at least {} GB on your Mac and try again. Your disk hasn’t changed.",
         (required - available).div_ceil(GIB),
     )
 }
@@ -960,8 +956,8 @@ mod tests {
             assert!(growth_capacity(GIB - 1, preset).is_err());
         }
         let message = growth_capacity(0, 1024).unwrap_err().to_string();
-        assert!(message.contains("free at least 1 GiB"));
-        assert!(message.contains("maximum size is not reserved"));
+        assert!(message.contains("free up at least 1 GB"));
+        assert!(message.contains("hasn’t changed"));
     }
     #[test]
     fn disk_grows_sparsely_and_never_shrinks() {

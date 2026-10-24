@@ -78,44 +78,40 @@ impl SetupProgress {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Checking => "Checking the Limen environment...".to_owned(),
-            Self::Downloading { received, total } => format!(
-                "Downloading Limen Runtime: {} of {} MiB...",
-                received / (1024 * 1024),
-                total.div_ceil(1024 * 1024),
+            Self::Checking => "Getting ready…".to_owned(),
+            Self::Downloading { received, total } if *total > 0 => format!(
+                "Downloading Limen — {}% of {} MB",
+                percent(*received, *total),
+                total.div_ceil(1_000_000),
             ),
-            Self::Verifying => "Verifying Limen Runtime...".to_owned(),
-            Self::Installing => "Installing Limen Runtime...".to_owned(),
-            Self::CreatingMachine => "Creating your private environment...".to_owned(),
-            Self::MigratingMachine { source, target } => {
-                format!("Updating Runtime {source} → {target} on your disk...")
-            }
+            Self::Downloading { .. } => "Downloading Limen…".to_owned(),
+            Self::Verifying => "Verifying download…".to_owned(),
+            Self::Installing => "Installing…".to_owned(),
+            Self::CreatingMachine => "Setting up Limen…".to_owned(),
+            Self::MigratingMachine { .. } => "Updating Limen…".to_owned(),
             Self::UpdatingMachine {
                 phase,
                 completed,
                 total,
                 bytes,
             } => {
-                let count = if *bytes {
-                    format!(
-                        "{} / {} MiB",
-                        completed / (1024 * 1024),
-                        total.div_ceil(1024 * 1024)
-                    )
-                } else {
-                    format!("{completed} / {total}")
-                };
                 if *total == 0 && *completed == 0 {
                     format!("{phase}…")
                 } else if *total == 0 {
-                    format!("{phase}… ({completed} checked)")
+                    format!("{phase}… {completed} so far")
+                } else if *bytes {
+                    format!("{phase}… {}%", percent(*completed, *total))
                 } else {
-                    format!("{phase}… {count}")
+                    format!("{phase}… {completed} of {total}")
                 }
             }
-            Self::Cancelling => "Cancelling setup...".to_owned(),
+            Self::Cancelling => "Cancelling…".to_owned(),
         }
     }
+}
+
+fn percent(completed: u64, total: u64) -> u64 {
+    u64::try_from(u128::from(completed.min(total)) * 100 / u128::from(total.max(1))).unwrap_or(100)
 }
 
 /// An acknowledged worker cancellation, distinct from a late Cancel request.
@@ -124,7 +120,7 @@ pub struct SetupCancelled;
 
 impl std::fmt::Display for SetupCancelled {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Limen setup was cancelled")
+        formatter.write_str("Setup was cancelled.")
     }
 }
 
@@ -361,7 +357,7 @@ impl SetupControl {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .message();
-        let mut message = format!("{phase}\n{error:#}");
+        let mut message = format!("Last step: {phase}\n{error:#}");
         if let Some(path) = self.log_path() {
             use std::fmt::Write;
             let _ = write!(message, "\nSetup log: {}", path.display());
@@ -602,10 +598,7 @@ mod tests {
         control.advance(1);
         control.phase("Verify updated disk", 4 * 1024 * 1024, true);
         control.advance(2 * 1024 * 1024);
-        assert_eq!(
-            control.progress().message(),
-            "Verify updated disk… 2 / 4 MiB"
-        );
+        assert_eq!(control.progress().message(), "Verify updated disk… 50%");
         let log = fs::read_to_string(control.log_path().unwrap().join("output.log")).unwrap();
         assert_eq!(log.matches("Phase: Clone game disk").count(), 1);
         assert!(log.contains("Phase: Verify updated disk"));
@@ -732,9 +725,9 @@ mod tests {
         let outcome = control.failure(&error);
         assert!(outcome.cancelled);
         assert!(outcome.message.contains("checking the downloaded archive"));
-        assert!(outcome.message.contains("Verifying Limen Runtime"));
-        assert!(outcome.message.contains("Limen setup was cancelled"));
-        let unrelated = control.failure(&anyhow::anyhow!("Limen setup was cancelled"));
+        assert!(outcome.message.contains("Verifying download"));
+        assert!(outcome.message.contains("Setup was cancelled."));
+        let unrelated = control.failure(&anyhow::anyhow!("Setup was cancelled."));
         assert!(
             !unrelated.cancelled,
             "display text alone is not a cancellation outcome"

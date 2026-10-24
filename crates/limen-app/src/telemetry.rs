@@ -44,7 +44,7 @@ pub struct ConsentRequired;
 
 impl std::fmt::Display for ConsentRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Choose whether to share anonymous session summaries before starting Limen. Neither answer is selected.")
+        f.write_str("Choose whether to share anonymous game reports, then start Limen.")
     }
 }
 impl std::error::Error for ConsentRequired {}

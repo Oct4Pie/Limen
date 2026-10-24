@@ -47,7 +47,7 @@ impl SetupView {
         let detail = label(
             &content,
             mtm,
-            "A one-time setup creates your Linux environment. Your games and files stay separate from the Mac app.",
+            "Limen will set up everything it needs to run your Windows games. This only happens once.",
             154.0,
             52.0,
             13.0,
@@ -73,7 +73,7 @@ impl SetupView {
             NSButton::alloc(mtm),
             NSRect::new(NSPoint::new(28.0, 27.0), NSSize::new(108.0, 30.0)),
         );
-        details.setTitle(&NSString::from_str("Details..."));
+        details.setTitle(&NSString::from_str("Details…"));
         details.setHidden(true);
         content.addSubview(&details);
         view.setHidden(true);
@@ -109,13 +109,15 @@ impl SetupView {
             SetupProgress::MigratingMachine { .. } | SetupProgress::UpdatingMachine { .. }
         );
         self.title.setStringValue(&NSString::from_str(if updating {
-            "Updating your environment"
+            "Updating Limen"
         } else {
-            "Preparing Limen"
+            "Setting up Limen"
         }));
         self.detail.setStringValue(&NSString::from_str(if updating {
-            "By default, Limen keeps a small record of changed parts, not a second disk copy. It can undo and retry an interrupted update, then deletes the record. Full backups are optional in Settings."
-        } else { "Preparing your Linux environment. Your games and files stay separate from the Mac app." }));
+            "Your games and saves stay as they are. If the update is interrupted, Limen safely undoes it and tries again."
+        } else {
+            "Limen will set up everything it needs to run your Windows games. This only happens once."
+        }));
         *self.current_status.borrow_mut() = value.message();
         self.tick();
         self.progress.setHidden(false);
@@ -146,10 +148,12 @@ impl SetupView {
 
     pub fn tick(&self) {
         if let Some(started) = self.started.get() {
+            let seconds = started.elapsed().as_secs();
             self.status.setStringValue(&NSString::from_str(&format!(
-                "{}\nElapsed: {} s",
+                "{}\n{}:{:02} elapsed",
                 self.current_status.borrow(),
-                started.elapsed().as_secs()
+                seconds / 60,
+                seconds % 60
             )));
         }
     }
@@ -160,18 +164,16 @@ impl SetupView {
         self.title.setStringValue(&NSString::from_str(if cancelled {
             "Setup paused"
         } else {
-            "Setup could not finish"
+            "Setup couldn’t finish"
         }));
         self.detail.setStringValue(&NSString::from_str(if cancelled {
-            "Some preparation may already be saved. Resume checks interrupted work before starting your environment."
+            "Your progress is saved. Choose Resume to continue where you left off."
         } else {
-            "Some preparation may already be saved. Read Details for the last phase and error, then retry or use disk recovery if requested."
+            "Your progress so far is saved. Choose Try Again, or Details to see what went wrong."
         }));
         message.clone_into(&mut self.report.borrow_mut());
         self.details.setHidden(false);
-        self.status.setStringValue(&NSString::from_str(
-            "Choose Details to read and copy the last phase and error.",
-        ));
+        self.status.setStringValue(&NSString::from_str(""));
         // SAFETY: main-thread animation stop with no sender.
         unsafe {
             self.progress.stopAnimation(None);
@@ -189,9 +191,9 @@ impl SetupView {
         self.started.set(None);
         self.view.setHidden(false);
         self.title
-            .setStringValue(&NSString::from_str("Setup complete"));
+            .setStringValue(&NSString::from_str("Limen is ready"));
         self.detail.setStringValue(&NSString::from_str(
-            "Your environment is ready. Choose Start to open the desktop.",
+            "Choose Start to open the desktop and play your games.",
         ));
         self.status.setStringValue(&NSString::from_str(""));
         self.details.setHidden(true);

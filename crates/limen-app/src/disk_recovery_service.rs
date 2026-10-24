@@ -197,51 +197,44 @@ impl AsyncDiskRecoveryState {
     #[must_use]
     pub fn summary(&self) -> String {
         match self {
-            Self::Idle => "No disk recovery operation is running.".to_owned(),
+            Self::Idle => "No disk check is running.".to_owned(),
             Self::Running { operation, stage } => format!(
-                "{}: {}. The VM disk remains quarantined while this finishes.",
+                "{} in progress — {}…",
                 operation_label(*operation),
                 stage_label(*stage)
             ),
             Self::Succeeded(result) => match result.operation {
                 DiskRecoveryOperation::Inspect => format!(
-                    "Inspection finished. read-only e2fsck status: {}. Repair required: {}. Disk remains quarantined.",
-                    optional_status(result.pre_check_status),
-                    optional_bool(result.repair_required)
+                    "Disk check finished. {}",
+                    repair_advice(result.repair_required)
                 ),
                 DiskRecoveryOperation::Preserve => format!(
-                    "Recovery copy preserved at {}. Repair required: {}. Disk remains quarantined.",
-                    result.recovery_copy.as_deref().map_or_else(
-                        || "unknown location".to_owned(),
-                        |path| path.display().to_string()
-                    ),
-                    optional_bool(result.repair_required)
+                    "Backup saved{}. {}",
+                    result
+                        .recovery_copy
+                        .as_deref()
+                        .map_or_else(String::new, |path| format!(" to {}", path.display())),
+                    repair_advice(result.repair_required)
                 ),
-                DiskRecoveryOperation::Recover => format!(
-                    "Recovery succeeded in place. Metadata backup: {}. Write repair ran: {}. Final verification: clean. Disk is no longer quarantined.",
-                    result.metadata_backup.as_deref().map_or_else(
-                        || "unknown location".to_owned(),
-                        |path| path.display().to_string()
-                    ),
-                    if result.repair_ran { "yes" } else { "no" }
-                ),
+                DiskRecoveryOperation::Recover => {
+                    "Recovery succeeded. The disk is repaired and no longer quarantined, so you can start Limen again.".to_owned()
+                }
             },
-            Self::Interrupted { operation, stage } => format!(
-                "{} stopped unexpectedly while {}. Check Disk again to establish its recovery status.",
+            Self::Interrupted { operation, .. } => format!(
+                "{} stopped unexpectedly. Choose Check Disk again to continue.",
                 operation_label(*operation),
-                stage_label(*stage)
             ),
             Self::Failed {
                 operation,
                 message,
                 remains_quarantined,
             } => format!(
-                "{} failed: {message}. Disk {} quarantined.",
+                "{} failed: {message}.{}",
                 operation_label(*operation),
                 if *remains_quarantined {
-                    "remains"
+                    " The disk remains quarantined until it’s repaired."
                 } else {
-                    "is not"
+                    ""
                 }
             ),
         }
@@ -711,7 +704,7 @@ impl DiskRecoveryService {
             crate::machine_storage::backup_retention_bytes(recovery.disk_path())?
                 .checked_add(crate::storage_capacity::MACHINE_MARGIN_BYTES)
                 .context("backup size overflow")?,
-            "keep a full recovery backup",
+            "back up the disk before repairing it",
         )?;
         fs::create_dir_all(
             destination
@@ -1009,34 +1002,32 @@ fn precheck_repair_required(status: i32, clean: bool) -> Option<bool> {
 
 fn operation_label(operation: DiskRecoveryOperation) -> &'static str {
     match operation {
-        DiskRecoveryOperation::Inspect => "Inspection",
-        DiskRecoveryOperation::Preserve => "Preservation",
+        DiskRecoveryOperation::Inspect => "Disk check",
+        DiskRecoveryOperation::Preserve => "Backup",
         DiskRecoveryOperation::Recover => "Recovery",
     }
 }
 
 fn stage_label(stage: DiskRecoveryStage) -> &'static str {
     match stage {
-        DiskRecoveryStage::AcquiringLease => "acquiring exclusive disk ownership",
-        DiskRecoveryStage::InspectingFilesystem => "inspecting the filesystem without mutation",
-        DiskRecoveryStage::PersistingRecord => "persisting the recovery record",
-        DiskRecoveryStage::PreservingCopy => "preserving the copy-on-write recovery copy",
-        DiskRecoveryStage::PreservingMetadata => "preserving bounded filesystem metadata",
-        DiskRecoveryStage::RepairingFilesystem => "repairing the preserved source explicitly",
-        DiskRecoveryStage::VerifyingFilesystem => "verifying the filesystem read-only",
-        DiskRecoveryStage::ClearingQuarantine => "finalizing verified recovery",
+        DiskRecoveryStage::AcquiringLease => "getting ready",
+        DiskRecoveryStage::InspectingFilesystem => "looking for problems",
+        DiskRecoveryStage::PersistingRecord => "saving progress",
+        DiskRecoveryStage::PreservingCopy => "preserving a backup copy",
+        DiskRecoveryStage::PreservingMetadata => "backing up disk information",
+        DiskRecoveryStage::RepairingFilesystem => "repairing the disk",
+        DiskRecoveryStage::VerifyingFilesystem => "verifying the disk",
+        DiskRecoveryStage::ClearingQuarantine => "finishing up",
     }
 }
 
-fn optional_status(status: Option<i32>) -> String {
-    status.map_or_else(|| "unavailable".to_owned(), |status| status.to_string())
-}
-
-fn optional_bool(value: Option<bool>) -> &'static str {
-    match value {
-        Some(true) => "yes",
-        Some(false) => "no",
-        None => "unknown",
+fn repair_advice(repair_required: Option<bool>) -> &'static str {
+    match repair_required {
+        Some(true) => "Problems were found. Choose Recover to repair the disk.",
+        Some(false) => "No problems were found. Choose Recover to finish and start Limen again.",
+        None => {
+            "The check couldn’t tell whether the disk needs repair. Choose Recover to repair it."
+        }
     }
 }
 
@@ -1622,7 +1613,7 @@ mod tests {
             successful.state(),
             AsyncDiskRecoveryState::Succeeded(_)
         ));
-        assert!(successful.state().summary().contains("Inspection finished"));
+        assert!(successful.state().summary().contains("Disk check finished"));
 
         let failure_directory = tempdir().unwrap();
         let failure_disk = disk(failure_directory.path());

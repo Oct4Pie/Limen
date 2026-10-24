@@ -101,7 +101,7 @@ pub(crate) fn ensure_update_backup(
         }
         let record_path = backup_path(disks).with_extension("json");
         let record_metadata = fs::symlink_metadata(&record_path).context(
-            "update backup has no selection record; delete it in Settings before updating",
+            "The update backup is incomplete. Delete it in Settings › Storage, then try again.",
         )?;
         if !record_metadata.is_file()
             || record_metadata.file_type().is_symlink()
@@ -111,7 +111,9 @@ pub(crate) fn ensure_update_backup(
         }
         let record: serde_json::Value = serde_json::from_slice(&fs::read(record_path)?)?;
         if record["disk"].as_str() != disk.to_str() {
-            bail!("update backup belongs to another disk");
+            bail!(
+                "The update backup belongs to a different disk. Delete it in Settings › Storage, then try again."
+            );
         }
         return Ok(());
     }
@@ -137,7 +139,7 @@ pub(crate) fn clone_backup(
         backup_retention_bytes(source)?
             .checked_add(MACHINE_MARGIN_BYTES)
             .context("backup size overflow")?,
-        "keep a full disk backup",
+        "keep a full backup",
     )?;
     if destination.try_exists()? {
         bail!("backup destination already exists");
@@ -151,7 +153,7 @@ pub(crate) fn clone_backup(
             fs::remove_file(destination)?;
         }
         bail!(
-            "APFS backup failed: {}",
+            "Limen couldn’t make a backup: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
@@ -170,12 +172,12 @@ pub fn storage_summary(disks: &DiskStore) -> Result<String> {
             human_bytes(m.blocks().saturating_mul(512))
         }
         Ok(_) => bail!("unsafe update backup"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "none".into(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "None".into(),
         Err(e) => return Err(e.into()),
     };
     let usage = match fs::metadata(&disk) {
         Ok(m) => format!(
-            "Linux disk: {} used on Mac / {} maximum · ",
+            "Limen disk: {} used of {} · ",
             human_bytes(m.blocks().saturating_mul(512)),
             human_bytes(m.len())
         ),
@@ -183,7 +185,7 @@ pub fn storage_summary(disks: &DiskStore) -> Result<String> {
         Err(e) => return Err(e.into()),
     };
     Ok(format!(
-        "{usage}Mac free: {} · Backup: {size} (allocated; may share blocks)",
+        "{usage}Mac free: {} · Backup: {size}",
         human_bytes(available_bytes(&disk)?)
     ))
 }
@@ -199,7 +201,7 @@ pub fn free_space_summary(path: &Path) -> Result<String> {
 pub fn delete_update_backup(disks: &DiskStore) -> Result<()> {
     let _lease = DiskSession::acquire(&disks.default_disk_path(), DiskAccess::ReadOnly)?;
     if crate::runtime_migration::has_pending_update(disks) {
-        bail!("finish the pending update before deleting its backup");
+        bail!("Finish the update before deleting its backup.");
     }
     remove_backup(disks)
 }
@@ -246,7 +248,7 @@ pub(crate) fn preserve_metadata(
         .context("could not plan filesystem metadata preservation")?;
     if !planned.status.success() || metadata_errors(&planned.stderr) {
         bail!(
-            "could not inspect metadata backup size; disk was not repaired: {}",
+            "Limen couldn’t prepare a backup, so the disk wasn’t changed: {}",
             String::from_utf8_lossy(&planned.stderr)
         );
     }
@@ -258,7 +260,9 @@ pub(crate) fn preserve_metadata(
         }
     }
     if limit == 0 || limit > fs::metadata(disk)?.len().saturating_mul(2) {
-        bail!("metadata planner did not provide a valid size; rebuild the bundled ext4 tools");
+        bail!(
+            "Limen couldn’t prepare a backup, so the disk wasn’t changed. Reinstall Limen and try again."
+        );
     }
     // Round the resource limit up to bash's KiB units. Reserve the same amount
     // again for in-place metadata repairs, plus normal working space.
@@ -269,7 +273,7 @@ pub(crate) fn preserve_metadata(
             .checked_mul(2)
             .and_then(|n| n.checked_add(MACHINE_MARGIN_BYTES))
             .context("metadata space overflow")?,
-        "preserve and repair filesystem metadata",
+        "back up and repair the disk",
     )?;
     // A pre_exec hook would make std fork instead of posix_spawn, and macOS
     // flock state is shared with a forked child until exec, so another
@@ -293,14 +297,14 @@ pub(crate) fn preserve_metadata(
             fs::remove_file(destination)?;
         }
         bail!(
-            "metadata backup failed (planned maximum {}); disk was not repaired: {}",
+            "Limen couldn’t back up the disk (up to {}), so it wasn’t changed: {}",
             human_bytes(limit),
             String::from_utf8_lossy(&output.stderr)
         );
     }
     if metadata_errors(&output.stderr) {
         bail!(
-            "metadata backup reported errors; refusing disk writes: {}",
+            "The disk backup reported errors, so the disk wasn’t changed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
@@ -310,7 +314,7 @@ pub(crate) fn preserve_metadata(
         || metadata.len() == 0
         || metadata.len() > limit
     {
-        bail!("metadata backup is invalid; refusing repair");
+        bail!("The disk backup isn’t usable, so the disk wasn’t changed.");
     }
     fs::File::open(destination)?.sync_all()?;
     fs::File::open(
@@ -349,13 +353,11 @@ pub fn legacy_summary(disks: &DiskStore) -> Result<Option<String>> {
         Ok(sum.saturating_add(fs::symlink_metadata(path)?.blocks().saturating_mul(512)))
     })?;
     Ok(Some(format!(
-        "Earlier Limen versions kept a full copy of your Linux disk each time \
-         they updated, so you could go back. Limen now updates your one disk in \
-         place, so these copies are no longer needed.\n\n\
-         Old copies: up to {} (copies share space on your Mac, so less may be \
-         freed).\n\n\
-         Your current disk, games and saves are not touched. You can also do \
-         this later in Settings › Storage.",
+        "Earlier versions of Limen kept a full copy of its disk with each \
+         update. Limen now updates in place, so these copies are no longer \
+         needed.\n\n\
+         Deleting them frees up to {}. Your games and saves aren’t affected, \
+         and you can do this later in Settings › Storage.",
         human_bytes(allocated)
     )))
 }
@@ -368,16 +370,16 @@ pub fn delete_legacy_generations(disks: &DiskStore) -> Result<()> {
     let selected = disks.default_disk_path();
     let selected_lease = DiskSession::acquire(&selected, DiskAccess::ReadOnly)?;
     let metadata = fs::symlink_metadata(&selected)
-        .context("selected disk is missing; keep the old disk copies until it is recovered")?;
+        .context("Limen’s disk is missing, so old copies were kept. Repair the disk first.")?;
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
         || metadata.len() == 0
         || selected_lease.reuse_state()? != DiskReuseState::Reusable
     {
-        bail!("recover your current disk before deleting old copies");
+        bail!("Repair Limen’s disk before deleting old copies.");
     }
     if crate::runtime_migration::has_pending_update(disks) {
-        bail!("finish the pending update before cleanup");
+        bail!("Finish the update before cleaning up.");
     }
     let files = disks.legacy_generation_files()?;
     let _leases = files

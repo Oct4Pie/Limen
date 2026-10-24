@@ -30,7 +30,7 @@ impl LibraryMenus {
                 .iter()
                 .map(|title| {
                     let label = if title.graphics.is_err() {
-                        format!("{} — settings need reset", title.display_name)
+                        format!("{} — needs reset", title.display_name)
                     } else {
                         title.display_name.clone()
                     };
@@ -42,7 +42,7 @@ impl LibraryMenus {
                 if title.graphics.is_err() {
                     vec![crate::library_model::LibraryStackChoice {
                         id: None,
-                        label: "Saved settings are invalid".into(),
+                        label: "Saved settings can’t be read".into(),
                         enabled: false,
                         selected: true,
                     }]
@@ -69,7 +69,7 @@ impl LibraryPresentation {
     pub fn from_snapshot(snapshot: &LibrarySnapshot) -> Self {
         match snapshot {
             LibrarySnapshot::NotReported => Self {
-                summary: "Start Limen and wait for the guest's Steam library report, then choose Refresh Library. Play opens a selected title in the current desktop and starts the desktop if needed."
+                summary: "Start Limen to see your Steam games, then choose Refresh Library."
                     .to_owned(),
                 graphics_stacks: Vec::new(),
                 titles: Vec::new(),
@@ -97,51 +97,63 @@ fn library_summary(
     installed_bytes: u64,
 ) -> String {
     match client {
-        SteamClientEvidence::NotInstalled => {
-            "The guest did not find the native Steam client.".to_owned()
-        }
+        SteamClientEvidence::NotInstalled => "Steam isn’t installed.".to_owned(),
         SteamClientEvidence::Staged => {
-            "Native ARM64 Steam is staged. Open Steam in the desktop and sign in to initialize it."
+            "Steam is ready. Open Steam on the desktop and sign in to finish setting it up."
                 .to_owned()
         }
         SteamClientEvidence::Installed {
             recorded_account_count,
-        } => format!(
-            "{title_count} installed title(s), {} · {recorded_account_count} local account record(s).",
-            byte_count_label(installed_bytes),
-        ),
+        } => {
+            let games = match title_count {
+                0 => "No games installed".to_owned(),
+                1 => "1 game installed".to_owned(),
+                count => format!("{count} games installed"),
+            };
+            let account = if *recorded_account_count == 0 {
+                " · Not signed in to Steam"
+            } else {
+                ""
+            };
+            format!("{games} · {}{account}", byte_count_label(installed_bytes))
+        }
     }
 }
 
 fn graphics_stack_line(stack: &LibraryGraphicsStack) -> String {
     let state = if stack.selectable {
-        "Selectable (capabilities only; gameplay not verified)"
+        "Available"
     } else {
         "Unavailable"
+    };
+    let status = match stack.status {
+        limen_core::GraphicsStackStatus::Stable => "",
+        limen_core::GraphicsStackStatus::Experimental => " (experimental)",
+        limen_core::GraphicsStackStatus::Diagnostic => " (troubleshooting only)",
     };
     let reason = if stack.reasons.is_empty() {
         String::new()
     } else {
         format!(" — {}", stack.reasons.join("; "))
     };
-    format!("{state}: {} ({:?}){reason}", stack.label, stack.status)
+    format!("{}{status}: {state}{reason}", stack.label)
 }
 
 fn title_line(title: &LibraryTitle) -> String {
     if let Err(error) = &title.graphics {
         return format!(
-            "{} · {} · {}. Choose Use App Default to reset this title.",
+            "{} · {} · {}. Choose Use App Default to reset this game.",
             title.display_name,
             byte_count_label(title.installed_bytes),
             error
                 .lines()
                 .next()
-                .unwrap_or("Invalid title graphics settings"),
+                .unwrap_or("Its graphics settings can’t be read"),
         );
     }
     let policy = title.requested_stack.as_ref().map_or_else(
-        || "Uses per-API app settings".to_owned(),
-        |stack| format!("Saved title choice: {stack}; applies only to supported APIs"),
+        || "Uses your default graphics settings".to_owned(),
+        |stack| format!("Uses {stack} for this game where supported"),
     );
     format!(
         "{} · {} · {policy}",
@@ -154,26 +166,26 @@ fn title_line(title: &LibraryTitle) -> String {
 #[must_use]
 pub fn title_route_details(title: &LibraryTitle) -> String {
     if let Err(error) = &title.graphics {
-        return format!("{error}\nUse App Default to reset only this title.");
+        return format!("{error}\nChoose Use App Default to reset this game.");
     }
     let mut lines = vec![
         title_line(title),
         String::new(),
-        "Saved routes for later launches:".into(),
+        "Graphics used at next launch:".into(),
     ];
     lines.extend(title.api_routes.iter().map(|route| {
         format!(
             "{}: {} ({})",
             route.api,
-            route.stack.as_deref().unwrap_or("unavailable"),
+            route.stack.as_deref().unwrap_or("Not available"),
             if route.title_override {
-                "title choice"
+                "this game"
             } else {
-                "app settings"
+                "default"
             },
         )
     }));
-    lines.push("\nThe running process route has not been observed here. Open games keep their route; selectable does not mean gameplay tested.".into());
+    lines.push("\nChanges apply the next time the game starts.".into());
     lines.join("\n")
 }
 
@@ -208,7 +220,7 @@ mod tests {
     fn reports_guest_readiness_instead_of_claiming_an_unreported_library_is_empty() {
         assert_eq!(
             LibraryPresentation::from_snapshot(&LibrarySnapshot::NotReported).summary,
-            "Start Limen and wait for the guest's Steam library report, then choose Refresh Library. Play opens a selected title in the current desktop and starts the desktop if needed."
+            "Start Limen to see your Steam games, then choose Refresh Library."
         );
     }
 
@@ -245,6 +257,6 @@ mod tests {
         assert!(presentation.graphics_stacks[0].contains("Unavailable"));
         assert!(presentation.graphics_stacks[0].contains("KosmicKrisp feature missing"));
         assert!(presentation.titles[0].contains("neptune-dxmt"));
-        assert!(presentation.titles[0].contains("title choice"));
+        assert!(presentation.titles[0].contains("for this game"));
     }
 }

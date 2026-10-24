@@ -61,10 +61,8 @@ impl DiskRecoveryRequired {
 
 impl fmt::Display for DiskRecoveryRequired {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "VM disk is quarantined and requires explicit recovery: {}",
-            self.path.display()
+        formatter.write_str(
+            "Limen’s disk needs repair before it can start. Choose Check Disk or Recover.",
         )
     }
 }

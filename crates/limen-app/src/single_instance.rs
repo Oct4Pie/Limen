@@ -94,7 +94,7 @@ impl SingleInstance {
                 return Ok(InstanceLaunch::Activated { pid });
             }
             if started.elapsed() >= Duration::from_secs(3) {
-                bail!("Limen is already starting, but its activation endpoint is not ready");
+                bail!("Limen is already starting. Wait a moment, then try again.");
             }
             thread::sleep(Duration::from_millis(25));
         }

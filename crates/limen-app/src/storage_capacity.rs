@@ -31,27 +31,27 @@ pub(crate) fn require_available_bytes(path: &Path, required: u64, phase: &str) -
     require_capacity(available, required, phase, path)
 }
 
-fn require_capacity(available: u64, required: u64, phase: &str, path: &Path) -> Result<()> {
+fn require_capacity(available: u64, required: u64, phase: &str, _path: &Path) -> Result<()> {
     if available >= required {
         return Ok(());
     }
     bail!(
-        "not enough free disk space to {phase}: need about {}, but only {} is available at {}",
+        "There isn’t enough free space on your Mac to {phase}. Limen needs about {}, but only {} is available. Free up some space and try again.",
         human_bytes(required),
         human_bytes(available),
-        path.display()
     )
 }
 
+/// Decimal units, matching how Finder reports sizes.
 pub(crate) fn human_bytes(bytes: u64) -> String {
-    const GIB: u64 = 1024 * 1024 * 1024;
-    const MIB: u64 = 1024 * 1024;
-    if bytes >= GIB {
-        let whole = bytes / GIB;
-        let tenth = (bytes % GIB).saturating_mul(10) / GIB;
-        format!("{whole}.{tenth} GiB")
+    const GB: u64 = 1_000_000_000;
+    const MB: u64 = 1_000_000;
+    if bytes >= GB {
+        let whole = bytes / GB;
+        let tenth = (bytes % GB).saturating_mul(10) / GB;
+        format!("{whole}.{tenth} GB")
     } else {
-        format!("{} MiB", bytes.div_ceil(MIB))
+        format!("{} MB", bytes.div_ceil(MB))
     }
 }
 
@@ -71,9 +71,9 @@ mod tests {
         .unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains("create the personal Limen machine"));
-        assert!(message.contains("5.0 GiB"));
-        assert!(message.contains("2.0 GiB"));
-        assert!(message.contains("/example"));
+        assert!(message.contains("5.3 GB"));
+        assert!(message.contains("2.1 GB"));
+        assert!(!message.contains("/example"));
     }
 
     #[test]

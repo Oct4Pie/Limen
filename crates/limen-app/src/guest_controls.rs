@@ -46,6 +46,13 @@ const fn name(control: GuestControl) -> &'static str {
     }
 }
 
+const fn title(control: GuestControl) -> &'static str {
+    match control {
+        GuestControl::Volume => "Volume",
+        GuestControl::Brightness => "Brightness",
+    }
+}
+
 fn observed(report: &GuestControlsReport, control: GuestControl) -> Option<u8> {
     report.sample_age_ms.filter(|age| *age <= 3000)?;
     match control {
@@ -68,17 +75,23 @@ impl GuestControlsModel {
         now: Instant,
     ) -> Result<WindowRequest, String> {
         if !control.accepts(value) {
-            return Err(format!("Invalid guest {} value", name(control)));
+            return Err(format!("That {} level isn’t valid.", name(control)));
         }
         if report
             .and_then(|report| observed(report, control))
             .is_none()
         {
-            return Err(format!("Guest {} service unavailable", name(control)));
+            return Err(format!(
+                "{} control isn’t available right now.",
+                title(control)
+            ));
         }
         let slot = &mut self.slots[index(control)];
         if slot.pending.is_some() {
-            return Err(format!("A guest {} change is still pending", name(control)));
+            return Err(format!(
+                "Wait for the current {} change to finish.",
+                name(control)
+            ));
         }
         let previous = report
             .into_iter()
@@ -122,7 +135,7 @@ impl GuestControlsModel {
             } else if now.saturating_duration_since(pending.started) >= REPLY_TIMEOUT {
                 slot.failed = true;
                 slot.message = Some(format!(
-                    "No reply for guest {}. Check the guest control before retrying.",
+                    "No reply for the {} change. Check it on the Limen desktop, then try again.",
                     name(control)
                 ));
                 slot.pending = None;
@@ -134,7 +147,7 @@ impl GuestControlsModel {
     pub fn failed(&mut self, control: GuestControl, message: &str) {
         let slot = &mut self.slots[index(control)];
         slot.pending = None;
-        slot.message = Some(format!("Guest {} change failed: {message}", name(control)));
+        slot.message = Some(format!("Couldn’t change {}: {message}", name(control)));
         slot.failed = true;
     }
 
@@ -147,7 +160,7 @@ impl GuestControlsModel {
         let slot = &self.slots[index(control)];
         let current = report.and_then(|report| observed(report, control));
         let message = if report.is_none() {
-            "Guest controls unavailable. Start or update the guest runtime.".into()
+            "Start Limen to adjust volume and brightness.".into()
         } else if let Some(pending) = &slot.pending {
             format!("Applying {}%…", pending.value)
         } else if let Some(message) = &slot.message
@@ -156,21 +169,22 @@ impl GuestControlsModel {
             message.clone()
         } else if current.is_none() {
             if report.is_some_and(|report| report.sample_age_ms.is_none_or(|age| age > 3000)) {
-                format!("Waiting for the current guest {} value", name(control))
+                format!("Checking the current {}…", name(control))
             } else {
                 match control {
                     GuestControl::Volume => {
-                        "Guest audio service unavailable. Check sound in the guest desktop.".into()
+                        "Sound isn’t available. Check sound on the Limen desktop.".into()
                     }
                     GuestControl::Brightness => {
-                        "Guest dimmer unavailable. Check brightness in guest Quick Settings.".into()
+                        "Brightness isn’t available. Use Quick Settings on the Limen desktop."
+                            .into()
                     }
                 }
             }
         } else {
             match control {
-                GuestControl::Volume => "Changes guest sound only".into(),
-                GuestControl::Brightness => "Dims the guest display only".into(),
+                GuestControl::Volume => "Changes Limen’s volume, not your Mac’s".into(),
+                GuestControl::Brightness => "Dims Limen’s display, not your Mac’s".into(),
             }
         };
         GuestControlView {
@@ -188,12 +202,12 @@ impl GuestControlsModel {
 fn result_message(result: &GuestControlResult) -> String {
     if result.error {
         format!(
-            "Guest {} change failed: {}",
+            "Couldn’t change {}: {}",
             name(result.control),
             result.message
         )
     } else {
-        format!("Guest {} updated", name(result.control))
+        format!("{} updated", title(result.control))
     }
 }
 

@@ -226,12 +226,12 @@ impl ShaderActivity {
                     .sum();
                 let idle = now.saturating_duration_since(state.last_progress.unwrap_or(started));
                 let stalled = if idle >= NO_PROGRESS {
-                    format!(" · {} s without a completed request", idle.as_secs())
+                    format!(" · no progress for {} s", idle.as_secs())
                 } else {
                     String::new()
                 };
                 return Some(format!(
-                    "Preparing graphics… {} pipeline requests completed, {active} active · {label}{stalled}",
+                    "Preparing graphics… {label} · {} shaders ready, {active} in progress{stalled}",
                     state.completed
                 ));
             }
@@ -246,7 +246,7 @@ impl ShaderActivity {
                 );
                 if idle >= NO_PROGRESS {
                     waiting_notice = Some(format!(
-                        "Graphics has no reported progress for {} s · {label}. Waiting for the renderer…",
+                        "Waiting for graphics… {label} · no progress for {} s",
                         idle.as_secs()
                     ));
                 }
@@ -320,7 +320,7 @@ mod tests {
         activity.hide_card(shown);
         assert!(activity.card_notice(shown).is_none());
         // The subtitle keeps reporting progress for the hidden burst.
-        assert!(activity.notice(shown).unwrap().contains("2 active"));
+        assert!(activity.notice(shown).unwrap().contains("2 in progress"));
         activity.pipeline(event(21, 2, true), shown + Duration::from_secs(1));
         assert!(
             activity
@@ -352,7 +352,7 @@ mod tests {
             activity
                 .notice(now + Duration::from_millis(3100))
                 .unwrap()
-                .contains("8 pipeline requests completed")
+                .contains("8 shaders ready")
         );
         assert!(activity.notice(now + Duration::from_secs(6)).is_none());
     }
@@ -369,7 +369,7 @@ mod tests {
             activity
                 .notice(now + Duration::from_secs(3))
                 .unwrap()
-                .contains("4 active")
+                .contains("4 in progress")
         );
         activity.pipeline(event(21, 1, false), now);
         activity.pipeline(event(21, 1, false), now);
@@ -377,7 +377,7 @@ mod tests {
             activity
                 .notice(now + Duration::from_secs(3))
                 .unwrap()
-                .contains("2 pipeline requests completed, 2 active")
+                .contains("2 shaders ready, 2 in progress")
         );
         activity.pipeline(event(21, 2, false), now);
         assert_eq!(activity.contexts[&21].host_ns, 246);
@@ -408,7 +408,7 @@ mod tests {
             activity
                 .notice(now + Duration::from_secs(40))
                 .unwrap()
-                .contains("without a completed request")
+                .contains("no progress for")
         );
         activity.lost(21);
         assert!(activity.notice(now + Duration::from_secs(40)).is_none());
@@ -432,7 +432,7 @@ mod tests {
             activity
                 .notice(now + Duration::from_secs(31))
                 .unwrap()
-                .contains("no reported progress")
+                .contains("no progress for")
         );
         wait.kind = RendererActivityKind::Resumed;
         activity.renderer(wait, now + Duration::from_secs(32));

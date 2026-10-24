@@ -96,14 +96,14 @@ fn same_version_refresh_preserves_steam_state_in_place_and_skips_warm_start() {
     let log = fs::read_to_string(control.log_path().unwrap().join("output.log")).unwrap();
     let mut previous = 0;
     for phase in [
-        "Verify update archive",
-        "Check original filesystem (fsck)",
-        "Extract runtime seed",
-        "Inspect new runtime files",
-        "Apply runtime files",
-        "Check updated filesystem (fsck)",
-        "Verify installed runtime files",
-        "Record installed runtime",
+        "Verifying the update",
+        "Checking your disk",
+        "Unpacking files",
+        "Reading the update",
+        "Installing the update",
+        "Checking the updated disk",
+        "Verifying installed files",
+        "Finishing up",
     ] {
         let at = log
             .find(&format!("Phase: {phase}"))

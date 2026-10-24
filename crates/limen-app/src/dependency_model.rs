@@ -13,9 +13,7 @@ pub const COMPONENTS: &[&str] = &["vcrun2022", "d3dx9", "dotnet48", "xna40", "ph
 #[must_use]
 pub fn component_blocker(verb: &str) -> Option<&'static str> {
     match verb {
-        "physx" => Some(
-            "Unavailable: NVIDIA rejects ARM64 (platform Architecture 12); its pinned PhysX bootstrap exits 4 before installation",
-        ),
+        "physx" => Some("NVIDIA’s PhysX installer doesn’t support Apple silicon yet."),
         _ => None,
     }
 }
@@ -101,10 +99,10 @@ impl DependencyModel {
     pub fn queue(&self, title: &str, verb: Option<&str>, expected_prefix: &str) -> Result<()> {
         let report = self
             .report(title)?
-            .context("launch this title once to report its prefix")?;
+            .context("Play this game once, then try again.")?;
         ensure!(
             report.prefix_id == expected_prefix,
-            "the reported prefix changed; review the action again"
+            "This game’s setup changed. Review the action and try again."
         );
         if let Some(verb) = verb {
             ensure!(COMPONENTS.contains(&verb), "unsupported component");
@@ -118,7 +116,7 @@ impl DependencyModel {
         let target = directory.join(format!("{}.json", report.appid));
         ensure!(
             !target.exists(),
-            "a dependency request is already pending for this title"
+            "A change is already waiting for this game’s next launch."
         );
         let request = DependencyRequest {
             format: 1,
@@ -135,7 +133,8 @@ impl DependencyModel {
         file.write_all(&serde_json::to_vec(&request)?)?;
         file.sync_all()?;
         // Don't silently replace a request made concurrently by another app.
-        std::fs::hard_link(&temporary, &target).context("dependency request already exists")?;
+        std::fs::hard_link(&temporary, &target)
+            .context("A change is already waiting for this game’s next launch.")?;
         std::fs::remove_file(temporary)?;
         Ok(())
     }
@@ -215,7 +214,7 @@ mod tests {
         let error = model
             .queue("steam-123", Some("physx"), &"a".repeat(64))
             .unwrap_err();
-        assert!(error.to_string().contains("Unavailable:"));
+        assert!(error.to_string().contains("PhysX"));
         assert!(!model.root.join("requests/123.json").exists());
         model
             .queue("steam-123", Some("vcrun2022"), &"a".repeat(64))

@@ -1055,9 +1055,9 @@ fn apply_commands(
     }
     control.phase(
         if disk.to_string_lossy().starts_with("limen-overlay-v1:") {
-            "Prepare runtime changes"
+            "Preparing changes"
         } else {
-            "Apply runtime files"
+            "Installing the update"
         },
         commands.lines().count() as u64,
         false,
@@ -1158,7 +1158,7 @@ pub fn refresh_5(
         }
         return Ok(PreparedDisk::Existing(disks.default_disk_path()));
     }
-    if hash_phase(archive, control, "Verify update archive")? != expected_seed_sha256 {
+    if hash_phase(archive, control, "Verifying the update")? != expected_seed_sha256 {
         bail!("runtime refresh seed doesn't match the verified package");
     }
     update_runtime5(disks, archive, tools, control, Some(expected_seed_sha256))
@@ -1305,9 +1305,9 @@ fn update_runtime5(
         source: if source_version == "4" { 4 } else { 5 },
         target: 5,
     });
-    control.phase("Check original filesystem (fsck)", 0, false);
+    control.phase("Checking your disk", 0, false);
     check(tools, &original, control)?;
-    let seed_archive_sha256 = hash_phase(archive, control, "Verify seed archive")?;
+    let seed_archive_sha256 = hash_phase(archive, control, "Verifying the download")?;
     if refresh_seed.is_some_and(|hash| hash != seed_archive_sha256) {
         bail!("refresh seed changed during preparation");
     }
@@ -1325,7 +1325,7 @@ fn update_runtime5(
             .checked_add(backup_size)
             .and_then(|n| n.checked_add(crate::storage_capacity::MACHINE_MARGIN_BYTES))
             .context("runtime update storage estimate overflow")?,
-        "update the runtime in place (bounded staging and disk writes)",
+        "update Limen",
     )?;
     // An interrupted preparation has no intent and has never written the disk.
     // Its fixed staging directory is safe to replace under the disk lease.
@@ -1346,9 +1346,9 @@ fn update_runtime5(
         let seed = match seed_store.prepare_default_disk_with_control(archive, "5", control)? {
             PreparedDisk::Created(path) | PreparedDisk::Existing(path) => path,
         };
-        control.phase("Check seed filesystem (fsck)", 0, false);
+        control.phase("Checking the update", 0, false);
         check(tools, &seed, control)?;
-        control.phase("Inspect new runtime files", 0, false);
+        control.phase("Reading the update", 0, false);
         let replacement = inspect(tools, &seed, &stage.join("new"), control)?;
         control.checkpoint("replacement payload extracted")?;
         if !replacement
@@ -1359,7 +1359,7 @@ fn update_runtime5(
             bail!("Runtime-5 seed lacks required runtime update content");
         }
         // Fail unsafe paths/type transitions before publishing intent or writing.
-        control.phase("Inspect existing runtime files", 0, false);
+        control.phase("Reading installed files", 0, false);
         let old = inspect(tools, &original, &stage.join("old"), control)?;
         validate_types(&old.entries, &replacement.entries)?;
         control.checkpoint("existing runtime inspected")?;
@@ -1371,7 +1371,7 @@ fn update_runtime5(
         fs::File::open(stage.join("new"))?.sync_all()?;
         control.checkpoint("replacement payload synced")?;
         let metadata = fs::metadata(&original)?;
-        control.phase("Prepare runtime changes", 0, false);
+        control.phase("Preparing changes", 0, false);
         let writes = stage.join("writes.blocks");
         crate::metadata_undo::create_overlay(&writes, metadata.len())?;
         let overlay = crate::metadata_undo::overlay_device(&writes, &original)?;
@@ -1384,13 +1384,13 @@ fn update_runtime5(
             control,
         )?;
         control.checkpoint("runtime block writes staged")?;
-        control.phase("Verify staged runtime files", 0, false);
+        control.phase("Checking prepared changes", 0, false);
         let verified = inspect(tools, &overlay, &stage.join("verified"), control)?;
         verify_replacement(&replacement.entries, &verified.entries)?;
         verify_owners(&replacement.owners, &verified.owners)?;
         crate::storage_retention::clear_inspection(&stage.join("verified"))?;
         control.checkpoint("staged block payload verified")?;
-        control.phase("Save changes for interruption recovery", 0, false);
+        control.phase("Saving a recovery point", 0, false);
         let preimage = stage.join("before.blocks");
         let changed_bytes =
             crate::metadata_undo::seal_blocks(&writes, &preimage, &original, control)?;
@@ -1400,7 +1400,7 @@ fn update_runtime5(
                 + MAX_PAYLOAD_BYTES
                 + backup_size
                 + crate::storage_capacity::MACHINE_MARGIN_BYTES,
-            "apply the staged runtime blocks and verify the update",
+            "finish updating Limen",
         )?;
         control.log(&format!("Update write set: {changed_bytes} bytes; before-images: {} bytes; staged writes: {} bytes", fs::metadata(&preimage)?.len(), fs::metadata(&writes)?.len()));
         control.checkpoint("update block journals synced")?;
@@ -1568,13 +1568,13 @@ fn complete_update(
     crate::storage_capacity::require_available_bytes(
         disk,
         MAX_PAYLOAD_BYTES + changed_bytes + crate::storage_capacity::MACHINE_MARGIN_BYTES,
-        "finish the interrupted runtime update",
+        "finish the interrupted update",
     )?;
     control.checkpoint("saved payload checked")?;
     lease.activate()?;
     control.checkpoint("disk mutation armed")?;
     if restore_metadata {
-        control.phase("Restore interrupted update metadata", 0, false);
+        control.phase("Undoing an interrupted update", 0, false);
         if blocks {
             crate::metadata_undo::replay_blocks(&preimage, disk, control)?;
         } else {
@@ -1597,7 +1597,7 @@ fn complete_update(
     validate_types(&intent.original, &intent.replacement)?;
     control.checkpoint("current runtime inspected")?;
     if blocks {
-        control.phase("Apply runtime files", changed_bytes, true);
+        control.phase("Installing the update", changed_bytes, true);
         crate::metadata_undo::replay_blocks(&writes, disk, control)?;
         control.advance(changed_bytes);
     } else {
@@ -1618,16 +1618,16 @@ fn complete_update(
     }
     fs::File::open(disk)?.sync_all()?;
     control.checkpoint("runtime writes synced")?;
-    control.phase("Check updated filesystem (fsck)", 0, false);
+    control.phase("Checking the updated disk", 0, false);
     check(tools, disk, control)?;
     control.checkpoint("updated filesystem checked")?;
-    control.phase("Verify installed runtime files", 0, false);
+    control.phase("Verifying installed files", 0, false);
     let verified = inspect(tools, disk, &stage.join("verified"), control)?;
     verify_replacement(&intent.replacement, &verified.entries)?;
     verify_owners(&intent.replacement_owners, &verified.owners)?;
     lease.validate()?;
     control.checkpoint("installed payload verified")?;
-    control.phase("Record installed runtime", 1, false);
+    control.phase("Finishing up", 1, false);
     disks.record_in_place_runtime5(disk, &intent.seed_archive_sha256)?;
     control.checkpoint("machine metadata published")?;
     // Remove intent before making the disk bootable. A crash during final
@@ -2136,13 +2136,12 @@ mod tests {
         assert_eq!(quote(Path::new("/with space")).unwrap(), "\"/with space\"");
     }
     #[test]
-    fn refresh_progress_names_the_actual_versions() {
+    fn refresh_progress_hides_internal_versions() {
         let text = SetupProgress::MigratingMachine {
             source: 5,
             target: 5,
         }
         .message();
-        assert!(text.contains("5 → 5"));
-        assert!(!text.contains("Runtime 4"));
+        assert_eq!(text, "Updating Limen…");
     }
 }

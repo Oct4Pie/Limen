@@ -193,7 +193,7 @@ fn library_lifecycle_timeout_never_replays_a_possibly_delivered_request() {
             Some(&desktop()),
         )
         .unwrap_err();
-    assert!(error.to_string().contains("may already have arrived"));
+    assert!(error.to_string().contains("may already be starting"));
 }
 
 #[test]

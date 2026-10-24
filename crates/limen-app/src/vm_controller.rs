@@ -121,16 +121,13 @@ impl VmController {
         ) {
             anyhow::ensure!(
                 self.guest_controls().is_some(),
-                "Guest controls unavailable; start or update the guest runtime"
+                "Volume and brightness aren’t available yet. Start or update Limen, then try again."
             );
-            anyhow::ensure!(
-                self.stop_requested_at.is_none(),
-                "The desktop is shutting down"
-            );
+            anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
         } else {
             anyhow::ensure!(
                 self.guest_windows().is_some(),
-                "Guest window control unavailable"
+                "Window controls aren’t available right now."
             );
         }
         if let limen_protocol::WindowRequest::SetGuestControl {
@@ -148,7 +145,7 @@ impl VmController {
             anyhow::ensure!(
                 self.guest_windows()
                     .is_some_and(|report| report.library_refresh_supported),
-                "This guest cannot refresh Library yet; update its runtime or reopen the desktop"
+                "Limen can’t refresh the Library yet. Update Limen or restart it, then try again."
             );
         }
         if let limen_protocol::WindowRequest::LaunchSteam { app_id, request_id } = request {
@@ -159,24 +156,21 @@ impl VmController {
             anyhow::ensure!(
                 self.guest_windows()
                     .is_some_and(|report| report.steam_launch_supported),
-                "This guest cannot accept Library launches; update its runtime or use Steam in the desktop"
+                "Limen needs an update to start games from the Library. Start this game from Steam on the desktop instead."
             );
             anyhow::ensure!(
                 self.steam_library.as_ref().is_some_and(|library| library
                     .titles
                     .iter()
                     .any(|title| title.title_id == format!("steam-{app_id}"))),
-                "The selected title is no longer installed in the guest report"
+                "This game is no longer installed."
             );
-            anyhow::ensure!(
-                self.stop_requested_at.is_none(),
-                "The desktop is shutting down"
-            );
+            anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
             anyhow::ensure!(
                 self.last_steam_launch
                     .is_none_or(|(previous, at)| previous != *app_id
                         || at.elapsed() >= Duration::from_secs(5)),
-                "A launch request for this title was just sent; check Steam in the desktop"
+                "This game was just sent to Steam. Check Steam on the desktop."
             );
         }
         if let limen_protocol::WindowRequest::Terminate { id } = request {
@@ -187,7 +181,7 @@ impl VmController {
         }
         self.process
             .as_mut()
-            .context("VM is not running")?
+            .context("Limen isn’t running.")?
             .window_request(request)?;
         if let limen_protocol::WindowRequest::LaunchSteam { app_id, .. } = request {
             self.last_steam_launch = Some((*app_id, Instant::now()));
@@ -311,20 +305,20 @@ impl VmController {
     pub fn failure_notice(&self) -> String {
         let reason = match self.lifecycle.state() {
             VmLifecycleState::Failed { stage, message } => {
-                let layer = match stage {
-                    FailureStage::Vm => "VMM process",
-                    FailureStage::Renderer => "Graphics renderer",
-                    FailureStage::Display => "Guest display",
-                    FailureStage::Settings => "Settings",
-                    FailureStage::Disk => "Guest disk",
-                    FailureStage::Guest => "Linux guest",
-                    FailureStage::Steam => "Steam",
-                    FailureStage::Game => "Game",
+                let headline = match stage {
+                    FailureStage::Vm => "Limen stopped unexpectedly.",
+                    FailureStage::Renderer => "Graphics stopped working.",
+                    FailureStage::Display => "The display stopped working.",
+                    FailureStage::Settings => "Limen couldn’t start with the current settings.",
+                    FailureStage::Disk => "Limen ran into a problem with its disk.",
+                    FailureStage::Guest => "The Limen desktop stopped unexpectedly.",
+                    FailureStage::Steam => "Steam ran into a problem.",
+                    FailureStage::Game => "The game ran into a problem.",
                 };
                 let safe = crate::session_log::redact(message);
                 let excerpt: String = safe.chars().take(400).collect();
                 format!(
-                    "{layer} failed: {excerpt}{}",
+                    "{headline}\nDetails: {excerpt}{}",
                     if safe.chars().count() > 400 {
                         "…"
                     } else {
@@ -332,7 +326,7 @@ impl VmController {
                     }
                 )
             }
-            _ => "The session stopped without a recorded failure.".into(),
+            _ => "Limen stopped without reporting a problem.".into(),
         };
         self.session_log_path().map_or(reason.clone(), |path| {
             format!("{reason}\nSession log: {}", path.display())
@@ -343,7 +337,7 @@ impl VmController {
     pub fn program_renderer_failure_notice(&self) -> Option<String> {
         self.program_renderer_failure.as_ref().map(|failure| {
             format!(
-                "Program graphics failed (context {}). Your desktop is still running.",
+                "A program’s graphics stopped working (context {}). The desktop is still running.",
                 failure.context
             )
         })
@@ -705,7 +699,7 @@ impl VmController {
             .is_some_and(|worker| !worker.is_for_store(&telemetry_store))
             && !self.poll_telemetry_shutdown()
         {
-            bail!("Background telemetry is still stopping; retry shortly.");
+            bail!("Limen is still finishing up. Try again in a moment.");
         }
         if self.telemetry_upload.is_none() {
             self.telemetry_upload = match crate::telemetry_upload::UploadWorker::start(
@@ -1110,12 +1104,12 @@ impl VmController {
                 .is_some_and(|r| !r.windows.iter().any(|w| w.id == *id))
             {
                 self.window_close = None;
-                self.window_notice = Some("Guest window closed.".into());
+                self.window_notice = Some("Window closed.".into());
             } else if started.elapsed() >= Duration::from_secs(5) {
                 self.window_notice = Some(if self.window_terminate_available().is_some() {
-                    "The app hasn't closed. Open Close Window again to terminate its process. Unsaved progress may be lost."
+                    "The app hasn’t closed. Choose Close Window again to force it to quit. Unsaved progress may be lost."
                 } else {
-                    "The app hasn't closed. Use Windows to switch away. Its process cannot be safely identified for termination."
+                    "The app hasn’t closed, and Limen can’t safely force it to quit. Use the Windows menu to switch away."
                 }.into());
             }
         }
@@ -1202,7 +1196,7 @@ impl VmController {
     /// Returns an error if no VMM is running or the signal cannot be delivered.
     pub fn request_graceful_stop(&mut self) -> Result<()> {
         let Some(process) = self.process.as_ref() else {
-            bail!("Limen has no VMM child to stop");
+            bail!("Limen isn’t running.");
         };
         if matches!(self.lifecycle.state(), VmLifecycleState::Stopping) {
             return Ok(());
@@ -1213,9 +1207,7 @@ impl VmController {
                 | VmLifecycleState::DesktopReady
                 | VmLifecycleState::GameRunning { .. }
         ) {
-            bail!(
-                "Limen can request a clean shutdown only while the guest is booting or running; use recovery if the VM is already failed"
-            );
+            bail!("Limen can shut down only while it’s starting or running.");
         }
         self.lifecycle.apply(VmLifecycleEvent::StopRequested)?;
         self.stop_requested_at = Some(Instant::now());
@@ -1239,7 +1231,7 @@ impl VmController {
     /// Returns an error if no child exists or it cannot be terminated/reaped.
     pub fn force_stop(&mut self) -> Result<()> {
         if self.process.is_none() {
-            bail!("Limen has no VMM child to force-stop");
+            bail!("Limen isn’t running.");
         }
         if !matches!(
             self.lifecycle.state(),
@@ -1281,15 +1273,13 @@ impl VmController {
 
     fn ensure_stopped(&mut self) -> Result<()> {
         if self.process.is_some() {
-            bail!(
-                "Limen still owns a VMM child; observe, stop, or force-stop it before starting another VM"
-            );
+            bail!("Limen is still running. Wait for it to stop, then try again.");
         }
         if matches!(self.lifecycle.state(), VmLifecycleState::Failed { .. }) {
             self.lifecycle.apply(VmLifecycleEvent::Recover)?;
         }
         if !matches!(self.lifecycle.state(), VmLifecycleState::Stopped) {
-            bail!("Limen is already active: {:?}", self.lifecycle.state());
+            bail!("Limen is already running.");
         }
         Ok(())
     }
@@ -1775,7 +1765,7 @@ mod tests {
                 .request_window(&WindowRequest::ReadGuestControls)
                 .unwrap_err()
                 .to_string()
-                .contains("start or update")
+                .contains("Start or update")
         );
         controller.windows.as_mut().unwrap().guest_controls = Some(GuestControlsReport::default());
         // A compositor-list failure does not turn off independent guest controls.
@@ -1801,7 +1791,7 @@ mod tests {
                 .request_window(&WindowRequest::ReadGuestControls)
                 .unwrap_err()
                 .to_string()
-                .contains("start or update")
+                .contains("Start or update")
         );
     }
 
@@ -1890,14 +1880,14 @@ mod tests {
                 .request_steam_launch(480)
                 .unwrap_err()
                 .to_string()
-                .contains("cannot accept")
+                .contains("needs an update")
         );
         assert!(
             controller
                 .request_window(&limen_protocol::WindowRequest::RefreshLibrary)
                 .unwrap_err()
                 .to_string()
-                .contains("cannot refresh")
+                .contains("can’t refresh")
         );
         controller.windows.as_mut().unwrap().steam_launch_supported = true;
         let mut library = limen_core::SteamLibraryReport::unavailable();
@@ -2597,7 +2587,7 @@ while True:
         )).unwrap();
         poll_until_exit(&mut controller);
         let notice = controller.failure_notice();
-        assert!(notice.contains("Linux guest"));
+        assert!(notice.contains("desktop stopped unexpectedly"));
         assert!(notice.contains("zink-artifact-provenance"));
         let path = controller.session_log_path().unwrap();
         assert!(notice.contains(&path.display().to_string()));
@@ -2628,7 +2618,7 @@ while True:
         assert!(summary.contains("VMM exit status: 1"));
         assert!(!summary.contains("never-save-env"));
         let notice = controller.failure_notice();
-        assert!(notice.contains("VMM process failed:"));
+        assert!(notice.contains("Limen stopped unexpectedly."));
         assert!(notice.contains(&path.display().to_string()));
     }
 

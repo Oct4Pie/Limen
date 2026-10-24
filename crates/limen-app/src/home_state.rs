@@ -58,19 +58,19 @@ impl HomeState {
                 }
             );
         let notice = if force_stop && owns_process {
-            Some("The guest hasn't shut down. You can keep waiting or choose Force Stop.\nForce Stop interrupts disk writes; Disk Recovery will be required before Play.".into())
+            Some("Limen is taking a while to shut down. Keep waiting, or choose Force Stop.\nForce Stop can interrupt files being saved, so Limen will need to repair its disk before you play again.".into())
         } else if quarantined {
             Some(self.refused_start.as_ref().map_or_else(
-                || "The disk needs recovery before Limen can start.\nChoose Check Disk to inspect it, or Recover to save filesystem metadata and repair it in place.".into(),
+                || "Limen’s disk needs repair before it can start.\nChoose Check Disk to look for problems, or Recover to repair it.".into(),
                 |reason| format!("{reason}\nChoose Check Disk or Recover.")))
         } else if stopped {
             Some(self.refused_start.clone().unwrap_or_else(|| match disk {
                 VmDiskState::InUse { .. } => {
-                    "The VM disk is already in use. Stop its owner before Play.".into()
+                    "Limen’s disk is in use by another app. Quit that app, then choose Play.".into()
                 }
                 VmDiskState::InvalidIdentity { message, .. }
                 | VmDiskState::InspectionError { message, .. } => {
-                    format!("The VM disk cannot start: {message}")
+                    format!("Limen can’t use its disk: {message}")
                 }
                 _ if matches!(lifecycle, VmLifecycleState::Failed { .. }) => failure.into(),
                 _ => "Limen is off.\nPress Play to start.".into(),
@@ -178,7 +178,7 @@ mod tests {
         );
         assert!(view.force_stop);
         assert!(!view.check_disk && !view.recover && !view.can_start);
-        assert!(view.notice.unwrap().contains("interrupts disk writes"));
+        assert!(view.notice.unwrap().contains("interrupt files being saved"));
         let recovering = HomeState::default().status(
             &disk,
             &VmLifecycleState::Stopped,

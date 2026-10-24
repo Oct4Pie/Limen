@@ -85,7 +85,7 @@ pub(crate) fn seal_blocks(
         undo,
         u64::try_from(plan.len())? * (SECTOR + RECORD)
             + crate::storage_capacity::MACHINE_MARGIN_BYTES,
-        "save changed blocks before updating the runtime",
+        "update Limen",
     )?;
     create_overlay(undo, size)?;
     let mut before = File::options().append(true).open(undo)?;

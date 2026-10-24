@@ -82,17 +82,14 @@ impl SettingsModel {
             return Some(reason.to_owned());
         }
         if !stack.requirements.api_families.contains(&api) {
-            return Some(format!(
-                "This route has no {api:?} implementation. Its API families are {:?}",
-                stack.requirements.api_families
-            ));
+            return Some("doesn’t support this API".to_owned());
         }
         if !stack.launchable {
             return Some(
                 stack
                     .unavailable_reason
                     .clone()
-                    .unwrap_or_else(|| "Route is not implemented".to_owned()),
+                    .unwrap_or_else(|| "not available yet".to_owned()),
             );
         }
         if let Some(reason) = stack.api_blockers.get(&api) {
@@ -102,13 +99,13 @@ impl SettingsModel {
             .restricted_api_stacks()
             .is_some_and(|stacks| stacks[api_key(api)].as_str() != Some(stack.id.as_str()))
         {
-            return Some("Excluded by this bundle's qualification policy".to_owned());
+            return Some("not available in this version".to_owned());
         }
         if !self.api_choice_is_session_compatible(api, stack) {
-            return Some("VirGL host GL is selected for the session; this route needs a matching ANGLE/CGL desktop".to_owned());
+            return Some("needs the matching VirGL desktop profile".to_owned());
         }
         let Some(capabilities) = &self.capabilities else {
-            return Some("Start the desktop to query this runtime's capabilities".to_owned());
+            return Some("start Limen to check availability".to_owned());
         };
         let reasons = self
             .catalogue
@@ -125,7 +122,7 @@ impl SettingsModel {
             .restricted_api_stacks()
             .is_some_and(|stacks| stacks[api_key(api)].is_null())
         {
-            return Some("Unavailable in this release: this API has no qualified game path");
+            return Some("Not available in this version");
         }
         None
     }
@@ -198,9 +195,9 @@ impl SettingsModel {
     pub fn desktop_labels() -> [&'static str; 4] {
         [
             "Choose a desktop profile",
-            "VirGL / ANGLE — legacy GL 2.1 fallback",
-            "VirGL / Apple OpenGL — experimental CGL 4.1",
-            "Zink / Venus / KosmicKrisp — experimental labwc",
+            "VirGL / ANGLE — compatibility (OpenGL 2.1)",
+            "VirGL / Apple OpenGL — experimental (OpenGL 4.1)",
+            "Zink / Venus / KosmicKrisp — experimental (Vulkan)",
         ]
     }
 
@@ -340,18 +337,17 @@ impl SettingsModel {
             .iter()
             .filter(|(api, id)| previous.graphics.api_stacks.get(api) != Some(id))
             .map(|(api, id)| {
-                format!(
-                    "{}: {} → {id}",
-                    api_key(*api),
-                    previous
-                        .graphics
-                        .api_stacks
-                        .get(api)
-                        .map_or("inherited", String::as_str)
-                )
+                let label = self
+                    .catalogue
+                    .stacks
+                    .iter()
+                    .find(|stack| stack.id == *id)
+                    .map_or(id.as_str(), |stack| stack.label.as_str());
+                format!("{} now uses {label}", api_display_name(*api))
             })
             .collect();
-        (!changes.is_empty()).then(|| format!("Adjusted routes: {}.", changes.join("; ")))
+        (!changes.is_empty())
+            .then(|| format!("{} to match the desktop profile.", changes.join("; ")))
     }
 
     #[must_use]
@@ -362,8 +358,8 @@ impl SettingsModel {
         let choices = self.api_stack_entries(api);
         if choices.is_empty() {
             return vec![self.preferences.graphics.stack_for_api(api).map_or_else(
-                || "No eligible launch path available".to_owned(),
-                |id| format!("Saved choice unavailable: {id} (retained)"),
+                || "No supported option".to_owned(),
+                |id| format!("Saved choice not available: {id}"),
             )];
         }
         let first = self
@@ -372,14 +368,14 @@ impl SettingsModel {
             .stack_for_api(api)
             .filter(|id| !choices.iter().any(|stack| stack.id == *id))
             .map_or_else(
-                || "No explicit policy (use API default when available)".to_owned(),
-                |id| format!("Saved choice unavailable: {id} (retained)"),
+                || "Automatic".to_owned(),
+                |id| format!("Saved choice not available: {id}"),
             );
         std::iter::once(first)
             .chain(choices.iter().map(|stack| {
                 self.api_stack_rejection(api, stack).map_or_else(
-                    || format!("{} ({:?})", stack.label, stack.status),
-                    |reason| format!("{} [Unavailable: {reason}]", stack.label),
+                    || format!("{}{}", stack.label, status_suffix(stack.status)),
+                    |reason| format!("{} (Unavailable: {reason})", stack.label),
                 )
             }))
             .collect()
@@ -498,11 +494,11 @@ impl SettingsModel {
             RetinaScale::Retina => "Retina",
         };
         let resize = match display.resize_policy {
-            ResizePolicy::Fixed => "Fixed size",
-            ResizePolicy::FollowWindow => "Follow window",
+            ResizePolicy::Fixed => "Fixed resolution",
+            ResizePolicy::FollowWindow => "Matches window size",
         };
         format!(
-            "{} × {} guest pixels · {scale} · {resize} · {} Hz guest + presenter{}",
+            "{} × {} · {scale} · {resize} · {} Hz{}",
             display.width,
             display.height,
             display.refresh_hz,
@@ -518,7 +514,7 @@ impl SettingsModel {
     pub fn vm_summary(&self) -> String {
         let vm = &self.preferences.vm;
         format!(
-            "{} vCPU · {} MiB RAM · network {} · audio {} · input {} · clipboard {} · shared folders {} · FEX cache {}",
+            "{} CPU cores · {} MB memory · Network {} · Audio {} · Input {} · Clipboard: {} · Shared folders: {} · FEX cache: {}",
             self.invalid_resources[0]
                 .clone()
                 .unwrap_or_else(|| vm.cpus.to_string()),
@@ -530,7 +526,10 @@ impl SettingsModel {
             if vm.input { "on" } else { "off" },
             Self::clipboard_labels()[self.selected_clipboard_index()],
             vm.shared_folders.len(),
-            vm.fex_cache_policy.kernel_value(),
+            match vm.fex_cache_policy {
+                FexCachePolicy::Disabled => "off",
+                FexCachePolicy::EphemeralBounded => "on",
+            },
         )
     }
 
@@ -581,9 +580,9 @@ impl SettingsModel {
             .iter()
             .map(|stack| {
                 if stack.launchable {
-                    format!("{} ({:?})", stack.label, stack.status)
+                    format!("{}{}", stack.label, status_suffix(stack.status))
                 } else {
-                    format!("{} (unavailable)", stack.label)
+                    format!("{} (Unavailable)", stack.label)
                 }
             })
             .collect()
@@ -678,14 +677,14 @@ impl SettingsModel {
 
     #[must_use]
     pub fn resize_policy_labels() -> [&'static str; 2] {
-        ["Follow window size", "Keep fixed guest resolution"]
+        ["Match Window Size", "Fixed Resolution"]
     }
 
     #[must_use]
     pub fn refresh_target_labels() -> Vec<String> {
         REFRESH_PRESETS
             .iter()
-            .map(|refresh| format!("{refresh} Hz guest + presenter"))
+            .map(|refresh| format!("{refresh} Hz"))
             .collect()
     }
 
@@ -728,7 +727,7 @@ impl SettingsModel {
             self.invalid_resources.iter().all(Option::is_none)
                 && (1..=self.host.max_cpus()).contains(&u32::from(self.preferences.vm.cpus))
                 && (1024..=self.host.max_memory_mib()).contains(&self.preferences.vm.memory_mib),
-            "Choose valid CPU cores and memory in Settings. Values: {} cores / {} MiB; this Mac allows 1–{} cores / 1024–{} MiB. Changes are not saved until both are valid.",
+            "The CPU and memory settings ({} cores, {} MB) don’t fit this Mac, which allows 1–{} cores and 1024–{} MB. Choose new values in Settings. Changes are not saved until both are valid.",
             self.invalid_resources[0].clone().unwrap_or_else(|| self
                 .preferences
                 .vm
@@ -748,11 +747,11 @@ impl SettingsModel {
     #[must_use]
     pub fn resource_notice(&self) -> String {
         let rule = format!(
-            "This Mac: {} cores, {} MiB RAM. Keep 2 cores (at least 1 for the VM) and max(4096 MiB, 25% RAM) for macOS. VM limit: {} cores / {} MiB. CPU and memory changes apply at the next VM start.",
-            self.host.cores,
-            self.host.memory_mib,
+            "Limen can use up to {} of this Mac’s {} cores and {} of its {} MB of memory, leaving the rest for macOS. Changes apply the next time Limen starts.",
             self.host.max_cpus(),
-            self.host.max_memory_mib()
+            self.host.cores,
+            self.host.max_memory_mib(),
+            self.host.memory_mib
         );
         match self.validate_vm_resources() {
             Ok(()) => rule,
@@ -781,15 +780,12 @@ impl SettingsModel {
 
     #[must_use]
     pub fn clipboard_labels() -> [&'static str; 4] {
-        ["Off", "Mac → Linux", "Linux → Mac", "Both directions"]
+        ["Off", "Mac → Limen", "Limen → Mac", "Both Directions"]
     }
 
     #[must_use]
     pub fn fex_cache_policy_labels() -> [&'static str; 2] {
-        [
-            "Disabled (reproducible default)",
-            "256 MiB boot-local diagnostic cache",
-        ]
+        ["Off (Recommended)", "On (256 MB, Cleared at Restart)"]
     }
 
     #[must_use]
@@ -1097,7 +1093,7 @@ impl SettingsModel {
         let enabled = enabled_from_index(index, "input")?;
         anyhow::ensure!(
             enabled,
-            "The desktop requires virtual input devices. Input Off is unavailable in this pre-release."
+            "Limen needs keyboard and mouse input, so it can’t be turned off."
         );
         self.preferences.vm.input = enabled;
         Ok(())
@@ -1132,7 +1128,7 @@ impl SettingsModel {
 
     #[must_use]
     pub fn shared_folder_access_labels() -> [&'static str; 2] {
-        ["Read and write", "Read only"]
+        ["Read and Write", "Read Only"]
     }
 
     #[must_use]
@@ -1154,14 +1150,14 @@ impl SettingsModel {
         let folders = &self.preferences.vm.shared_folders;
         if let Some(existing) = folders.iter().find(|folder| folder.path == path) {
             bail!(
-                "{} is already shared as {}",
+                "{} is already shared as “{}”.",
                 path.display(),
                 existing.guest_path()
             );
         }
         if folders.len() >= limen_core::MAX_SHARED_FOLDERS {
             bail!(
-                "Limen shares at most {} folders",
+                "Limen can share up to {} folders. Remove one to add another.",
                 limen_core::MAX_SHARED_FOLDERS
             );
         }
@@ -1236,10 +1232,7 @@ impl SettingsModel {
 
     #[must_use]
     pub fn game_log_labels() -> [&'static str; 2] {
-        [
-            "Verbose for every game (slower; Proton, Wine, DXVK, VKD3D)",
-            "Minimal (recommended; use a game's diagnostics mode to report)",
-        ]
+        ["Detailed for Every Game (Slower)", "Minimal (Recommended)"]
     }
 
     #[must_use]
@@ -1357,7 +1350,7 @@ impl SettingsModel {
             .context("selected graphics stack is no longer in the catalogue")?;
         anyhow::ensure!(
             !Self::vulkan_only(stack),
-            "{} routes Vulkan programs only; choose it under Vulkan",
+            "{} works only with Vulkan games. Choose it under Vulkan.",
             stack.label
         );
         anyhow::ensure!(
@@ -1366,7 +1359,7 @@ impl SettingsModel {
             stack
                 .unavailable_reason
                 .as_deref()
-                .unwrap_or("graphics stack has no implemented launch path")
+                .unwrap_or("This graphics option isn’t available yet.")
         );
         self.preferences
             .graphics
@@ -1571,8 +1564,8 @@ impl SettingsModel {
             ] {
                 anyhow::ensure!(
                     self.preferences.graphics.stack_for_api(api) == stacks[api_key(api)].as_str(),
-                    "{}: requires its qualified API selection",
-                    api_key(api)
+                    "This version of Limen uses a fixed graphics option for {}.",
+                    api_display_name(api)
                 );
             }
             anyhow::ensure!(
@@ -1581,7 +1574,7 @@ impl SettingsModel {
                     .api_stacks
                     .keys()
                     .all(|api| stacks[api_key(*api)].is_string()),
-                "This API has no qualified path"
+                "This version of Limen doesn’t support that graphics API."
             );
         }
         for option in self.graphics_option_settings()? {
@@ -1719,6 +1712,28 @@ fn load_resource_preferences(
         AppPreferences::from_toml(&toml::to_string(&document)?)?,
         invalid,
     ))
+}
+
+fn api_display_name(api: limen_core::GraphicsApiFamily) -> &'static str {
+    use limen_core::GraphicsApiFamily;
+    match api {
+        GraphicsApiFamily::D3d8 => "Direct3D 8",
+        GraphicsApiFamily::D3d9 => "Direct3D 9",
+        GraphicsApiFamily::D3d10 => "Direct3D 10",
+        GraphicsApiFamily::D3d11 => "Direct3D 11",
+        GraphicsApiFamily::D3d12 => "Direct3D 12",
+        GraphicsApiFamily::Vulkan => "Vulkan",
+        GraphicsApiFamily::OpenGl => "OpenGL",
+    }
+}
+
+/// Plain-language maturity for a picker label; stable paths need no suffix.
+fn status_suffix(status: limen_core::GraphicsStackStatus) -> &'static str {
+    match status {
+        limen_core::GraphicsStackStatus::Stable => "",
+        limen_core::GraphicsStackStatus::Experimental => " (Experimental)",
+        limen_core::GraphicsStackStatus::Diagnostic => " (Troubleshooting)",
+    }
 }
 
 fn api_key(api: limen_core::GraphicsApiFamily) -> &'static str {
@@ -2200,7 +2215,7 @@ mod tests {
         );
         assert_eq!(
             model.desktop_switch_summary(&before).unwrap(),
-            "Adjusted routes: open-gl: virgl-cgl → wined3d-gl."
+            "OpenGL now uses WineD3D / VirGL / ANGLE to match the desktop profile."
         );
         let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
         assert_eq!(reopened.preferences(), model.preferences());
@@ -2222,7 +2237,13 @@ mod tests {
             .graphics
             .api_stacks
             .insert(GraphicsApiFamily::OpenGl, "wined3d-gl".to_owned());
-        assert!(model.save().unwrap_err().to_string().contains("wined3d-gl"));
+        assert!(
+            model
+                .save()
+                .unwrap_err()
+                .to_string()
+                .contains("WineD3D / VirGL / ANGLE")
+        );
         assert!(
             crate::vm_service::validate_start_settings(
                 model.preferences(),
@@ -2230,7 +2251,7 @@ mod tests {
             )
             .unwrap_err()
             .to_string()
-            .contains("wined3d-gl")
+            .contains("WineD3D / VirGL / ANGLE")
         );
         assert_eq!(
             std::fs::read_to_string(root.join("preferences.toml")).unwrap(),
@@ -2499,7 +2520,7 @@ mod tests {
         let error = model
             .change_and_save(|model| model.select_input(0))
             .unwrap_err();
-        assert!(error.to_string().contains("virtual input"));
+        assert!(error.to_string().contains("keyboard and mouse"));
         assert_eq!(model.preferences(), &before);
         let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
         assert_eq!(reopened.preferences(), &before);
@@ -2619,7 +2640,7 @@ mod tests {
                         validation
                             .unwrap_err()
                             .to_string()
-                            .contains("virtual input")
+                            .contains("keyboard and mouse")
                     );
                 }
                 let source = toml::to_string(model.preferences()).unwrap();

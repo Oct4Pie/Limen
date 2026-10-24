@@ -50,14 +50,14 @@ impl WindowCommandPipe {
             let (stream, _) = self
                 .listener
                 .accept()
-                .context("Guest window control is not connected yet")?;
+                .context("Window controls aren’t ready yet. Try again in a moment.")?;
             stream.set_nonblocking(false)?;
             stream.set_write_timeout(Some(std::time::Duration::from_millis(100)))?;
             self.stream = Some(stream);
         }
         self.stream
             .as_mut()
-            .context("Guest window control pipe is unavailable")
+            .context("Window controls aren’t available right now.")
     }
 }
 
@@ -159,7 +159,7 @@ impl VmmProcess {
         let input = self
             .window_commands
             .as_mut()
-            .context("Guest window control pipe is unavailable")?
+            .context("Window controls aren’t available right now.")?
             .writer()?;
         let mut bytes = serde_json::to_vec(request)?;
         anyhow::ensure!(bytes.len() <= 4096, "Window request exceeds limit");
