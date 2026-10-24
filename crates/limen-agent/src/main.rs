@@ -17,6 +17,32 @@ use std::{
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024;
 
 #[cfg(target_os = "linux")]
+fn set_gamepads(pads: &limen_protocol::GamepadSnapshot) -> Result<(), String> {
+    let send = || -> Result<()> {
+        use std::os::unix::net::UnixStream;
+        anyhow::ensure!(
+            limen_protocol::valid_gamepads(pads),
+            "invalid controller state"
+        );
+        let mut stream = UnixStream::connect("/run/limen/gamepads.sock")?;
+        stream.set_read_timeout(Some(std::time::Duration::from_millis(100)))?;
+        stream.set_write_timeout(Some(std::time::Duration::from_millis(100)))?;
+        stream.write_all(&serde_json::to_vec(pads)?)?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        let mut reply = String::new();
+        stream.take(1024).read_to_string(&mut reply)?;
+        anyhow::ensure!(reply == "ok", "controller bridge: {reply}");
+        Ok(())
+    };
+    send().map_err(|error| format!("{error:#}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_gamepads(_: &limen_protocol::GamepadSnapshot) -> Result<(), String> {
+    Err("controller forwarding requires Linux".into())
+}
+
+#[cfg(target_os = "linux")]
 fn window_control(
     request: &limen_protocol::WindowRequest,
 ) -> Result<limen_protocol::WindowReport, String> {
@@ -381,6 +407,7 @@ impl CapabilitySource for CommandCapabilitySource {
 #[derive(Default)]
 struct AgentSession {
     handshake_complete: bool,
+    gamepads_enabled: bool,
     capabilities: Option<RuntimeCapabilities>,
     shutdown_requested: bool,
 }
@@ -422,11 +449,36 @@ impl AgentSession {
                     if requested_features.contains(&AgentFeature::WindowOverview) {
                         features.push(AgentFeature::WindowOverview);
                     }
+                    self.gamepads_enabled = requested_features.contains(&AgentFeature::Gamepads)
+                        && Path::new("/run/limen/gamepads.sock").exists();
+                    if self.gamepads_enabled {
+                        features.push(AgentFeature::Gamepads);
+                    }
                     success(ResponsePayload::Hello {
                         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
                         protocol_version: PROTOCOL_VERSION,
                         features,
                     })
+                }
+            }
+            RequestCommand::SetGamepads { pads } => {
+                if !self.handshake_complete {
+                    error(
+                        "handshake-required",
+                        "send hello before controller input".into(),
+                        false,
+                    )
+                } else if !self.gamepads_enabled {
+                    error(
+                        "unsupported-feature",
+                        "controller forwarding was not negotiated".into(),
+                        false,
+                    )
+                } else {
+                    match set_gamepads(pads) {
+                        Ok(()) => success(ResponsePayload::GamepadsSet),
+                        Err(message) => error("gamepads-unavailable", message, true),
+                    }
                 }
             }
             RequestCommand::WindowControl { .. } if !self.handshake_complete => error(

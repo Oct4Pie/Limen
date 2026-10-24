@@ -835,6 +835,13 @@ impl ControlPolicy {
 
 #[allow(clippy::struct_excessive_bools)] // Negotiated optional agent features and one-time log suppression.
 struct DirectControl {
+    supports_gamepads: bool,
+    gamepads: limen_protocol::GamepadSnapshot,
+    gamepad_pending: bool,
+    gamepad_dirty: bool,
+    gamepad_last_poll: Instant,
+    gamepad_received: Option<Instant>,
+    queued_window_commands: VecDeque<limen_protocol::WindowRequest>,
     policy: ControlPolicy,
     stage: ControlStage,
     decoder: FrameDecoder,
@@ -936,6 +943,13 @@ fn window_command_ingress() -> Option<Receiver<limen_protocol::WindowRequest>> {
 impl DirectControl {
     fn new(mode: ControlMode, clipboard_mode: ClipboardSharing) -> Option<Self> {
         (mode != ControlMode::Disabled).then_some(Self {
+            supports_gamepads: false,
+            gamepads: [None; 4],
+            gamepad_pending: false,
+            gamepad_dirty: false,
+            gamepad_last_poll: Instant::now(),
+            gamepad_received: None,
+            queued_window_commands: VecDeque::new(),
             policy: ControlPolicy::from_mode(mode),
             stage: ControlStage::WaitingForPort,
             decoder: FrameDecoder::new(),
@@ -1005,7 +1019,7 @@ impl DirectControl {
                     host_version: env!("CARGO_PKG_VERSION").to_owned(),
                     minimum_protocol: PROTOCOL_VERSION,
                     maximum_protocol: PROTOCOL_VERSION,
-                    requested_features: vec![AgentFeature::WindowOverview],
+                    requested_features: vec![AgentFeature::WindowOverview, AgentFeature::Gamepads],
                 },
             });
             queue_message(console, memory, &hello)?;
@@ -1023,15 +1037,14 @@ impl DirectControl {
             self.handle_response(console, memory, &response)?;
         }
         self.poll_clipboard(console, memory)?;
+        self.drain_host_commands();
+        self.poll_gamepads(console, memory)?;
         if self.stage == ControlStage::Complete
             && self.supports_window_control
             && self.window_commands.is_some()
             && !self.window_pending
         {
-            let command = self
-                .window_commands
-                .as_ref()
-                .and_then(|rx| rx.try_recv().ok());
+            let command = self.queued_window_commands.pop_front();
             let command = if command == Some(limen_protocol::WindowRequest::Overview)
                 && !self.supports_window_overview
             {
@@ -1081,15 +1094,91 @@ impl DirectControl {
         Ok(self.stage == ControlStage::Complete)
     }
 
+    fn drain_host_commands(&mut self) {
+        // Drain controller traffic independently of compositor replies. Keep
+        // only the latest snapshot, avoiding a backlog of old stick positions.
+        if let Some(commands) = &self.window_commands {
+            while self.queued_window_commands.len() < 8 {
+                let Ok(command) = commands.try_recv() else {
+                    break;
+                };
+                if let limen_protocol::WindowRequest::SetGamepads { pads } = command {
+                    if limen_protocol::valid_gamepads(&pads) {
+                        self.gamepads = pads;
+                        self.gamepad_dirty = true;
+                        self.gamepad_received = Some(Instant::now());
+                    }
+                } else {
+                    self.queued_window_commands.push_back(command);
+                }
+            }
+        }
+    }
+
+    fn poll_gamepads(
+        &mut self,
+        console: &mut ConsoleDevice,
+        memory: &mut impl GuestAddressSpace,
+    ) -> Result<()> {
+        if self.stage == ControlStage::Complete
+            && self.supports_gamepads
+            && !self.gamepad_pending
+            && self.gamepad_last_poll.elapsed() >= Duration::from_millis(8)
+            && (self.gamepad_dirty
+                || self.gamepad_last_poll.elapsed() >= Duration::from_millis(250))
+            && self.gamepad_received.is_some()
+        {
+            // A dead/disconnected UI must release devices even while the VM lives.
+            if self
+                .gamepad_received
+                .is_some_and(|last| last.elapsed() > Duration::from_secs(1))
+            {
+                self.gamepads = [None; 4];
+                self.gamepad_received = None;
+            }
+            queue_message(
+                console,
+                memory,
+                &Message::Request(Request {
+                    id: u64::MAX - 2,
+                    command: RequestCommand::SetGamepads {
+                        pads: self.gamepads,
+                    },
+                }),
+            )?;
+            self.gamepad_pending = true;
+            self.gamepad_dirty = false;
+            self.gamepad_last_poll = Instant::now();
+        }
+        Ok(())
+    }
+
+    fn handle_gamepad_response(&mut self, response: &Response) -> bool {
+        if self.gamepad_pending && response.id == u64::MAX - 2 {
+            self.gamepad_pending = false;
+            if let ResponseBody::Error { error } = &response.body {
+                eprintln!("LIMEN_GAMEPAD_ERROR:{}", error.message);
+                self.supports_gamepads = false;
+            }
+            return true;
+        }
+        false
+    }
+
     fn handle_response(
         &mut self,
         console: &mut ConsoleDevice,
         memory: &mut impl GuestAddressSpace,
         response: &Response,
     ) -> Result<()> {
+        if self.handle_gamepad_response(response) {
+            return Ok(());
+        }
         if self.window_pending && response.id == u64::MAX - 1 {
             self.window_pending = false;
-            let report = serde_json::to_string(&window_response_report(&response.body))?;
+            let mut report = window_response_report(&response.body);
+            report.gamepads_supported = self.supports_gamepads;
+            let report = serde_json::to_string(&report)?;
             let repeat = self
                 .window_last_report
                 .as_ref()
@@ -1194,6 +1283,7 @@ impl DirectControl {
         features: &[AgentFeature],
     ) -> Result<()> {
         self.supports_display_report = features.contains(&AgentFeature::DisplayReport);
+        self.supports_gamepads = features.contains(&AgentFeature::Gamepads);
         self.supports_window_control = features.contains(&AgentFeature::WindowControl);
         self.supports_window_overview = features.contains(&AgentFeature::WindowOverview);
         if !self.supports_display_report {
@@ -1470,6 +1560,71 @@ impl DirectControl {
         self.stage = ControlStage::AwaitShutdown;
         eprintln!("direct host requested graceful guest shutdown");
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod gamepad_transport_tests {
+    use super::*;
+    use limen_protocol::{GamepadState, WindowRequest};
+
+    #[test]
+    fn controller_snapshots_coalesce_without_blocking_window_commands() {
+        let mut control = DirectControl::new(ControlMode::Enabled, ClipboardSharing::Off).unwrap();
+        let (sender, receiver) = mpsc::sync_channel(8);
+        control.window_commands = Some(receiver);
+        sender
+            .send(WindowRequest::SetGamepads {
+                pads: [Some(GamepadState::default()); 4],
+            })
+            .unwrap();
+        sender.send(WindowRequest::ShowDesktop).unwrap();
+        sender
+            .send(WindowRequest::SetGamepads { pads: [None; 4] })
+            .unwrap();
+        sender.send(WindowRequest::List).unwrap();
+        control.drain_host_commands();
+        assert_eq!(control.gamepads, [None; 4]);
+        assert!(control.gamepad_dirty);
+        assert!(control.gamepad_received.is_some());
+        assert_eq!(
+            control.queued_window_commands.iter().collect::<Vec<_>>(),
+            [&WindowRequest::ShowDesktop, &WindowRequest::List]
+        );
+    }
+
+    #[test]
+    fn invalid_snapshots_and_rejected_guest_support_cannot_forward_input() {
+        let mut control = DirectControl::new(ControlMode::Enabled, ClipboardSharing::Off).unwrap();
+        let (sender, receiver) = mpsc::sync_channel(8);
+        control.window_commands = Some(receiver);
+        let invalid = GamepadState {
+            buttons: 0x8000,
+            ..GamepadState::default()
+        };
+        sender
+            .send(WindowRequest::SetGamepads {
+                pads: [Some(invalid); 4],
+            })
+            .unwrap();
+        control.drain_host_commands();
+        assert_eq!(control.gamepads, [None; 4]);
+        assert!(!control.gamepad_dirty);
+        control.supports_gamepads = true;
+        control.gamepad_pending = true;
+        let response = Response {
+            id: u64::MAX - 2,
+            body: ResponseBody::Error {
+                error: limen_protocol::RemoteError {
+                    code: "unavailable".into(),
+                    message: "offline fixture".into(),
+                    retryable: false,
+                },
+            },
+        };
+        assert!(control.handle_gamepad_response(&response));
+        assert!(!control.supports_gamepads);
+        assert!(!control.gamepad_pending);
     }
 }
 

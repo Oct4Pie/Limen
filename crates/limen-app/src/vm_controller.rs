@@ -109,11 +109,45 @@ impl VmController {
         .then_some(id.as_str())
     }
 
+    /// Forward only after this VMM and guest negotiate controller support.
+    ///
+    /// # Errors
+    /// Rejects invalid controls, shutdown, missing support or a broken transport.
+    pub fn send_gamepads(&mut self, pads: limen_protocol::GamepadSnapshot) -> Result<()> {
+        anyhow::ensure!(
+            self.gamepads_available(),
+            "Controller support needs an update."
+        );
+        anyhow::ensure!(
+            limen_protocol::valid_gamepads(&pads),
+            "invalid controller state"
+        );
+        anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
+        self.process
+            .as_mut()
+            .context("Limen isn’t running.")?
+            .window_request(&limen_protocol::WindowRequest::SetGamepads { pads })
+    }
+
+    /// Controller support is independent of compositor window-list failures.
+    #[must_use]
+    pub fn gamepads_available(&self) -> bool {
+        self.window_report_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+            && self
+                .windows
+                .as_ref()
+                .is_some_and(|report| report.gamepads_supported)
+    }
+
     /// Send a compositor request over the owned VMM's control pipe.
     ///
     /// # Errors
     /// Returns an error if the guest has no fresh window report or transport.
     pub fn request_window(&mut self, request: &limen_protocol::WindowRequest) -> Result<()> {
+        if let limen_protocol::WindowRequest::SetGamepads { pads } = request {
+            return self.send_gamepads(*pads);
+        }
         if matches!(
             request,
             limen_protocol::WindowRequest::ReadGuestControls
@@ -1793,6 +1827,22 @@ mod tests {
                 .to_string()
                 .contains("Start or update")
         );
+    }
+
+    #[test]
+    fn gamepads_require_fresh_negotiated_support_independently_of_window_lists() {
+        let mut controller = super::VmController::new();
+        assert!(!controller.gamepads_available());
+        assert!(controller.send_gamepads([None; 4]).is_err());
+        controller.windows = Some(limen_protocol::WindowReport {
+            gamepads_supported: true,
+            error: true,
+            ..Default::default()
+        });
+        controller.window_report_at = Some(Instant::now());
+        assert!(controller.gamepads_available());
+        controller.window_report_at = Instant::now().checked_sub(Duration::from_secs(6));
+        assert!(!controller.gamepads_available());
     }
 
     #[test]

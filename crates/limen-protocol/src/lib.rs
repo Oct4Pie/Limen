@@ -8,6 +8,8 @@ use limen_core::{GuestDisplayReport, RuntimeCapabilities, SteamLibraryReport};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use thiserror::Error;
+mod gamepad;
+pub use gamepad::{GamepadSnapshot, GamepadState, stick_axis, trigger_axis, valid_gamepads};
 
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -25,6 +27,10 @@ pub struct GuestWindow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum WindowRequest {
+    /// Host ingress only: the VMM consumes this before compositor dispatch.
+    SetGamepads {
+        pads: GamepadSnapshot,
+    },
     List,
     Activate {
         id: String,
@@ -55,7 +61,11 @@ pub enum WindowRequest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent optional services on the versioned wire.
 pub struct WindowReport {
+    /// Set by the VMM only after negotiating the uinput bridge with the agent.
+    #[serde(default)]
+    pub gamepads_supported: bool,
     pub windows: Vec<GuestWindow>,
     pub message: String,
     #[serde(default)]
@@ -136,6 +146,9 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "kebab-case")]
 pub enum RequestCommand {
+    SetGamepads {
+        pads: GamepadSnapshot,
+    },
     WindowControl {
         request: WindowRequest,
     },
@@ -167,6 +180,7 @@ pub enum RequestCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentFeature {
+    Gamepads,
     WindowControl,
     WindowOverview,
     SteamLibrary,
@@ -191,6 +205,7 @@ pub enum ResponseBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "kebab-case")]
 pub enum ResponsePayload {
+    GamepadsSet,
     WindowControl {
         report: WindowReport,
     },

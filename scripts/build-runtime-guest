@@ -523,6 +523,8 @@ install -m 0755 \
     "$stage/usr/local/bin/limen-probe"
 install -m 0755 "$project_dir/guest/runtime/limen-agent-service" \
     "$stage/usr/local/sbin/limen-agent-service"
+install -m 0755 "$project_dir/guest/runtime/limen-gamepads" \
+    "$stage/usr/local/sbin/limen-gamepads"
 # Native guest crash collector; the host share, not the guest disk, owns cores.
 install -m 0755 "$project_dir/guest/runtime/limen-core-dump" \
     "$stage/usr/local/bin/limen-core-dump"
@@ -653,6 +655,7 @@ write_runtime_manifest() {
         /usr/local/bin/limen-agent \
         /usr/local/bin/limen-probe \
         /usr/local/sbin/limen-agent-service \
+        /usr/local/sbin/limen-gamepads \
         /usr/local/bin/limen-core-dump \
         /sbin/limen-runtime-init
     write_component memory-guard 1.9.0-limen \
@@ -1438,6 +1441,7 @@ docker run --rm --platform linux/amd64 "$x86_image" \
         "$project_dir/guest/runtime/limen-developer-access" \
         "$project_dir/guest/runtime/console-login" \
         "$project_dir/guest/runtime/limen-agent-service" \
+        "$project_dir/guest/runtime/limen-gamepads" \
         "$project_dir/guest/runtime/limen-desktop-session" \
         "$project_dir/guest/runtime/limen-labwc-session" \
         "$project_dir/guest/runtime/labwc-autostart" \

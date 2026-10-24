@@ -218,6 +218,9 @@ struct BootPreparation {
 }
 
 struct AppDelegateIvars {
+    gamepads: RefCell<crate::gamepads::Gamepads>,
+    last_gamepads: Cell<limen_protocol::GamepadSnapshot>,
+    gamepads_sent: Cell<Option<Instant>>,
     instance: OnceCell<SingleInstance>,
     model: RefCell<Option<SettingsModel>>,
     home_views: OnceCell<HomeViews>,
@@ -1286,6 +1289,23 @@ define_class!(
 
         #[unsafe(method(pollPresentationTimer:))]
         fn poll_presentation_timer(&self, _sender: &AnyObject) {
+            let controllers_supported = self.ivars().controller.borrow().gamepads_available();
+            if controllers_supported
+                && let Some(home) = self.ivars().home_views.get()
+            {
+                let pads = objc2::rc::autoreleasepool(|_| self.ivars().gamepads.borrow_mut().sample(home.window.isKeyWindow()));
+                if pads != self.ivars().last_gamepads.get()
+                    || (pads.iter().any(Option::is_some) && self.ivars().gamepads_sent.get().is_none_or(|last| last.elapsed() >= Duration::from_millis(250)))
+                {
+                    match self.ivars().controller.borrow_mut().send_gamepads(pads) {
+                        Ok(()) => {
+                            self.ivars().last_gamepads.set(pads);
+                            self.ivars().gamepads_sent.set(Some(Instant::now()));
+                        }
+                        Err(error) => eprintln!("controller forwarding: {error:#}"),
+                    }
+                }
+            }
             if !self.ivars().controller.borrow().owns_process() {
                 return;
             }
@@ -1701,6 +1721,9 @@ impl AppDelegate {
             update_boot_seen: Cell::new(false),
             boot_preparation: RefCell::new(None),
             presentation_timer: RefCell::new(None),
+            gamepads: RefCell::new(crate::gamepads::Gamepads::default()),
+            last_gamepads: Cell::new([None; 4]),
+            gamepads_sent: Cell::new(None),
             last_runtime_revision: Cell::new(u64::MAX),
             termination_pending: Cell::new(false),
             launch_bootstrapped: Cell::new(false),
@@ -5486,6 +5509,7 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     let mtm = MainThreadMarker::new().context("offscreen checks require the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    crate::gamepads::check_mapping()?;
     let root = tempfile::tempdir()?;
     let resources = BundleResources::from_executable(bundle_executable)?;
     anyhow::ensure!(

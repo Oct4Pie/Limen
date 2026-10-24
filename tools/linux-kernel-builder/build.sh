@@ -106,6 +106,8 @@ $config --enable VIRTIO_NET
 $config --enable INPUT
 $config --enable INPUT_EVDEV
 $config --enable INPUT_JOYDEV
+$config --enable INPUT_MISC
+$config --enable INPUT_UINPUT
 $config --enable VIRTIO_INPUT
 $config --enable SOUND
 $config --enable SND
@@ -138,6 +140,12 @@ done
 for feature in ZSWAP PSI_DEFAULT_DISABLED; do
     grep -qx "# CONFIG_${feature} is not set" "$build_dir/.config" || {
         printf '%s\n' "memory feature must be disabled: CONFIG_$feature" >&2
+        exit 1
+    }
+done
+for feature in INPUT_EVDEV INPUT_JOYDEV INPUT_MISC INPUT_UINPUT; do
+    grep -qx "CONFIG_${feature}=y" "$build_dir/.config" || {
+        printf '%s\n' "required built-in controller feature missing: CONFIG_$feature=y" >&2
         exit 1
     }
 done

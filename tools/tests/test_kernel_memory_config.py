@@ -15,8 +15,10 @@ class KernelMemoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / '.config'
             good = ''.join(f'CONFIG_{name}=y\n' for name in features)
+            controllers = ['INPUT_EVDEV', 'INPUT_JOYDEV', 'INPUT_MISC', 'INPUT_UINPUT']
+            good += ''.join(f'CONFIG_{name}=y\n' for name in controllers)
             good += '# CONFIG_ZSWAP is not set\n# CONFIG_PSI_DEFAULT_DISABLED is not set\n'
-            for feature in [None, *features, 'ZSWAP', 'PSI_DEFAULT_DISABLED']:
+            for feature in [None, *features, *controllers, 'ZSWAP', 'PSI_DEFAULT_DISABLED']:
                 with self.subTest(feature=feature):
                     value = good
                     if feature in ('ZSWAP', 'PSI_DEFAULT_DISABLED'):

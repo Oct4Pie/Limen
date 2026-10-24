@@ -1,4 +1,6 @@
 #[cfg(target_os = "macos")]
+mod gamepads;
+#[cfg(target_os = "macos")]
 mod macos_settings;
 #[cfg(target_os = "macos")]
 mod presentation_host;
