@@ -650,6 +650,7 @@ backend_features = ["d3d11", "arm64ec"]
 [[stacks]]
 id = "wined3d-gl"
 label = "WineD3D / VirGL / ANGLE"
+api_blockers = { d3d10 = "ANGLE's OpenGL 2.1 path cannot create the D3D10 sample device (0x80004005); use DXVK or WineD3D over Zink" }
 description = "Explicit legacy GL 2.1 fallback: Proton ARM64 + WineD3D or native Windows OpenGL -> VirGL -> ANGLE -> Metal"
 status = "diagnostic"
 backend = "virgl-angle"

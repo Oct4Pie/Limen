@@ -145,7 +145,7 @@ impl SettingsModel {
             return Some("not available in this version".to_owned());
         }
         if !self.api_choice_is_session_compatible(api, stack) {
-            return Some("needs the matching VirGL desktop".to_owned());
+            return Some("needs a compatible desktop profile".to_owned());
         }
         let Some(capabilities) = &self.capabilities else {
             return Some("start Limen to check availability".to_owned());
@@ -177,8 +177,8 @@ impl SettingsModel {
     ) -> bool {
         use limen_core::DesktopProfile;
         let desktop = self.preferences.graphics.desktop;
-        // A VirGL route needs its own desktop's host GL; Venus and Neptune
-        // routes run on every desktop (ADR 0006).
+        // A VirGL route needs its own desktop's host GL. Neptune currently
+        // passes the live input/resize check on Zink; Venus can use either desktop.
         if desktop != DesktopProfile::Unselected
             && !crate::vm_service::desktop_route_compatible(desktop, stack)
         {
@@ -3123,6 +3123,46 @@ mod tests {
                 .api_stack_choices(GraphicsApiFamily::OpenGl)
                 .iter()
                 .any(|stack| stack.id == "wined3d-zink-kosmickrisp")
+        );
+    }
+
+    #[test]
+    fn live_failures_are_filtered_and_profile_switch_resets_neptune() {
+        use limen_core::GraphicsApiFamily;
+        let (mut model, _) = model();
+        let capabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))
+                .unwrap();
+        model.set_capabilities(Some(&capabilities));
+        model.select_desktop_profile(3).unwrap();
+        model
+            .preferences
+            .graphics
+            .api_stacks
+            .insert(GraphicsApiFamily::D3d11, "dxmt".into());
+        model.switch_desktop_profile(1).unwrap();
+        assert_eq!(
+            model.preferences.graphics.api_stacks[&GraphicsApiFamily::D3d11],
+            "dxvk-kosmickrisp"
+        );
+        assert!(
+            !model
+                .api_stack_choices(GraphicsApiFamily::D3d11)
+                .iter()
+                .any(|s| s.id == "dxmt")
+        );
+        assert!(
+            !model
+                .api_stack_choices(GraphicsApiFamily::D3d10)
+                .iter()
+                .any(|s| s.id == "wined3d-gl")
+        );
+        model.switch_desktop_profile(3).unwrap();
+        assert!(
+            model
+                .api_stack_choices(GraphicsApiFamily::D3d11)
+                .iter()
+                .any(|s| s.id == "dxmt")
         );
     }
 

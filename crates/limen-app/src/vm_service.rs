@@ -819,6 +819,10 @@ pub(crate) fn desktop_route_compatible(
     desktop: limen_core::DesktopProfile,
     stack: &GraphicsStack,
 ) -> bool {
+    // Keep the passing Zink route.
+    if stack.transport == "neptune" {
+        return desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp;
+    }
     stack.transport != "virgl"
         || (desktop != limen_core::DesktopProfile::ZinkVenusKosmickrisp
             && (desktop == limen_core::DesktopProfile::VirglCgl) == (stack.host_target == "cgl"))
@@ -849,7 +853,7 @@ pub(crate) fn validate_desktop_stack(
         let route = route?;
         anyhow::ensure!(
             desktop_route_compatible(preferences.graphics.desktop, route),
-            "{} needs the matching VirGL desktop profile. Choose another graphics option or desktop profile in Settings.",
+            "{} needs a compatible desktop profile. Choose another graphics option or desktop profile in Settings.",
             route.label
         );
     }
@@ -1693,7 +1697,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("WineD3D / VirGL / ANGLE needs the matching VirGL desktop profile"),
+                .contains("WineD3D / VirGL / ANGLE needs a compatible desktop profile"),
             "{error:#}"
         );
         assert_eq!(

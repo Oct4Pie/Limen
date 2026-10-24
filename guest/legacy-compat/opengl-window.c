@@ -32,6 +32,11 @@ int main(void)
     int pixel=ChoosePixelFormat(dc,&format);
     if (!pixel || !SetPixelFormat(dc,pixel,&format) || !(context=wglCreateContext(dc)) || !wglMakeCurrent(dc,context)) goto done;
     printf("LIMEN_GL_IDENTITY:vendor=%s renderer=%s version=%s\n",glGetString(GL_VENDOR),glGetString(GL_RENDERER),glGetString(GL_VERSION));
+    /* Context setup belongs to Wine. Report its errors separately from the
+     * clear and swap that this workload actually tests. */
+    GLenum error;
+    while ((error=glGetError())!=GL_NO_ERROR)
+        printf("LIMEN_GL_CONTEXT_ERROR:0x%x\n",error);
     ShowWindow(window,SW_SHOW);
     unsigned initial_keys=keys, initial_resizes=resizes;
     for (unsigned frame=0;frame<180;++frame) {
@@ -45,7 +50,12 @@ int main(void)
         glViewport(0,0,rect.right,rect.bottom);
         glClearColor(0.1f,keys>initial_keys?0.8f:0.2f,0.3f,1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        if (glGetError()!=GL_NO_ERROR || !SwapBuffers(dc)) goto done;
+        if ((error=glGetError())!=GL_NO_ERROR) {
+            printf("LIMEN_GL_CLEAR_FAILED:0x%x\n",error); goto done;
+        }
+        if (!SwapBuffers(dc)) {
+            printf("LIMEN_GL_SWAP_FAILED:%lu\n",GetLastError()); goto done;
+        }
         if (frame==30) {
             INPUT input[2]={{0},{0}};
             input[0].type=INPUT_KEYBOARD;input[0].ki.wVk=VK_SPACE;
