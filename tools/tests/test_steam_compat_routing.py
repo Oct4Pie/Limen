@@ -4,6 +4,9 @@ import os
 import subprocess
 import tempfile
 import unittest
+from tools.guest_test_env import protect_guest_tests
+
+protect_guest_tests()
 import shutil
 import platform
 import json

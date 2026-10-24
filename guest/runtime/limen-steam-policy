@@ -250,7 +250,7 @@ def sanitize(environment):
     exact.update(('LIMEN_STEAM_TOOL_ROOT', 'LIMEN_STEAM_DRIVER_PROBE'))
     if environment.get('LIMEN_CRASH_DIAGNOSTICS') != '1' and not environment.get('LIMEN_MSC_CAPTURE_SESSION'):
         exact.add('LIMEN_KK_MSC_DUMP_DIR')
-    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'VN_LIMEN_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_', 'LIMEN_D3D', 'LIMEN_STEAM_ROUTE_NOTICE_')
+    prefixes = ('PROTON_DXVK_', 'PROTON_VKD3D_', 'VN_LIMEN_', 'LIMEN_API_', 'LIMEN_COMPOSED_', 'LIMEN_VULKAN_', 'LIMEN_SHADER_CACHE_', 'LIMEN_D3D', 'LIMEN_STEAM_ROUTE_NOTICE_', 'LIMEN_ROUTE_', 'LIMEN_ACK_')
     tuning = ('DXVK_', 'VKD3D_', 'VN_', 'NPT_', 'DXMT_')
     # A launcher must not spoof a previous route's notices in the Proton log.
     environment.pop('LIMEN_GRAPHICS_ROUTE_NOTICES', None)

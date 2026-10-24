@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 #[cfg(target_os = "macos")]
 mod gamepads;
 #[cfg(target_os = "macos")]

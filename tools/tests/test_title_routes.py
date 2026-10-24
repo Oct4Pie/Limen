@@ -8,6 +8,10 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
+from tools.guest_test_env import protect_guest_tests
+
+protect_guest_tests()
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / 'guest/runtime/limen-title-routes'
@@ -30,6 +34,53 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_unavailable_route_asks_and_never_substitutes_on_keep(self):
+        for answer in ('dxvk-kosmickrisp', ''):
+            profiles = dict(LIMEN_API_D3D11_PROFILE='', LIMEN_API_D3D11_STATE='unavailable', LIMEN_API_D3D11_REQUESTED='dxmt')
+            with mock.patch.dict(MODULE['unavailable_route_gate'].__globals__, {'request_choice': mock.Mock(return_value=answer)}):
+                if answer:
+                    MODULE['unavailable_route_gate'](profiles, 'steam-480')
+                    self.assertEqual(profiles['LIMEN_API_D3D11_PROFILE'], answer)
+                else:
+                    with self.assertRaises(ValueError):
+                        MODULE['unavailable_route_gate'](profiles, 'steam-480')
+                    self.assertEqual(profiles['LIMEN_API_D3D11_PROFILE'], '')
+
+    def test_mixed_api_gate_switch_keep_and_no_host_answer(self):
+        for answer in (b'S', b'K', None):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as name:
+                root = Path(name)
+                settings = root / 'settings'
+                settings.mkdir()
+                profiles = dict(LIMEN_API_D3D11_PROFILE='dxmt', LIMEN_API_D3D12_PROFILE='vkd3d-proton-kosmickrisp')
+                def reply(_delay):
+                    token = next((root / 'route-prompts').glob('*.json')).stem
+                    (settings / ('route-answer-' + token)).write_bytes(answer)
+                with mock.patch('runpy.run_path', return_value={'detect': lambda *_: {'d3d11', 'd3d12'}}):
+                    if answer == b'S':
+                        MODULE['launch_gate'](profiles, 'game.exe', 'steam-480', root, settings, sleep=reply)
+                        self.assertEqual(profiles['LIMEN_API_D3D11_PROFILE'], 'dxvk-kosmickrisp')
+                    else:
+                        with self.assertRaises(ValueError):
+                            MODULE['launch_gate'](profiles, 'game.exe', 'steam-480', root, settings, sleep=reply, wait_seconds=0 if answer is None else 1)
+                        self.assertEqual(profiles['LIMEN_API_D3D11_PROFILE'], 'dxmt')
+
+    def test_executable_identity_survives_updates_and_once_is_consumed(self):
+        with tempfile.TemporaryDirectory() as name, mock.patch.dict(os.environ, {'XDG_CACHE_HOME': name}):
+            root = Path(name)
+            program = root / 'game.exe'
+            program.write_bytes(b'old')
+            title = MODULE['identity'](program, '')
+            program.write_bytes(b'updated')
+            self.assertEqual(MODULE['identity'](program, ''), title)
+            self.assertNotEqual(MODULE['identity'](root / 'another.exe', ''), title)
+            choice = dict(token='unique', expires=__import__('time').time() + 60, profile='dxvk-kosmickrisp', api='D3D11')
+            (root / ('route-once-' + title + '.json')).write_text(json.dumps(choice))
+            profiles = {}
+            self.assertTrue(MODULE['once'](profiles, root / 'snapshot', title))
+            self.assertEqual(profiles['LIMEN_API_D3D11_PROFILE'], 'dxvk-kosmickrisp')
+            self.assertFalse(MODULE['once']({}, root / 'snapshot', title))
+
     def test_complete_generation_includes_global_options_title_overrides_and_denials(self):
         profiles = dict.fromkeys(MODULE['KEYS'], '')
         profiles['LIMEN_API_D3D11_PROFILE'] = 'dxvk-moltenvk'

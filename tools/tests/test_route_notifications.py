@@ -12,6 +12,9 @@ import sys
 import tempfile
 import time
 import unittest
+from tools.guest_test_env import protect_guest_tests
+
+protect_guest_tests()
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,13 +78,11 @@ class RouteNotificationTests(unittest.TestCase):
             with mock.patch('subprocess.Popen') as spawn:
                 for item in shown:
                     D['RouteNotificationMonitor'].show(item)
-            self.assertEqual(spawn.call_count, 2)
+            self.assertEqual(spawn.call_count, 1)
             self.assertEqual(spawn.call_args_list[0].args[0][:3],
-                             ['/usr/local/bin/limen-quick-settings', '--info', 'Graphics Setting Changed'])
-            self.assertEqual(spawn.call_args_list[1].args[0][:3],
                              ['/usr/local/bin/limen-quick-settings', '--error', 'Graphics Setting Unavailable'])
-            self.assertIn(shown[1]['program'], spawn.call_args_list[1].args[0][3])
-            self.assertNotIn('LIMEN_', spawn.call_args_list[1].args[0][3])
+            self.assertIn(shown[1]['program'], spawn.call_args_list[0].args[0][3])
+            self.assertNotIn('LIMEN_', spawn.call_args_list[0].args[0][3])
             self.assertEqual(spawn.call_args.kwargs, dict(stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
 

@@ -6,6 +6,9 @@ import subprocess
 import textwrap
 import tempfile
 import unittest
+from tools.guest_test_env import protect_guest_tests
+
+protect_guest_tests()
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -150,6 +153,10 @@ class DesktopGameProfileTests(unittest.TestCase):
                     self.assertEqual(result.stdout.strip(), expected)
 
     def fixture_path(self, root):
+        for name in ('xdpyinfo', 'xprop', 'xwininfo', 'xrandr', 'xset', 'glxinfo'):
+            stub = root / name
+            stub.write_text('#!/bin/sh\nexit 1\n')
+            stub.chmod(0o755)
         # macOS has no flock CLI. Keep this launcher fixture's inherited FD
         # locking real, without depending on a guest /usr/bin executable.
         flock = root / 'flock'

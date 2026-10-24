@@ -26,6 +26,7 @@ mod shader_activity;
 pub mod single_instance;
 mod storage_capacity;
 pub use storage_capacity::{disk_size_label, human_bytes, memory_label};
+pub mod game_settings;
 mod storage_retention;
 pub mod telemetry;
 mod telemetry_present;

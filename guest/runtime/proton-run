@@ -121,8 +121,10 @@ settings_reported_gpu= settings_shader_model= settings_feature_level=
 # inherited from a different launcher or game process.
 unset LIMEN_TITLE_REPORTED_GPU LIMEN_TITLE_D3D12_SHADER_MODEL LIMEN_TITLE_D3D12_FEATURE_LEVEL
 unset LIMEN_GRAPHICS_POLICY_GENERATION
+unset LIMEN_ROUTE_TITLE_ID LIMEN_ROUTE_LAUNCH_TOKEN LIMEN_ROUTE_KEEP_DXMT
 for api in VULKAN OPENGL D3D8 D3D9 D3D10 D3D11 D3D12; do
     unset "LIMEN_API_${api}_STATE"
+    unset "LIMEN_API_${api}_REQUESTED" "LIMEN_ACK_${api}"
 done
 # Steam's policy sanitizes renderer variables. Restore the trusted boot lane
 # here too, so direct desktop launches survive an equally sparse environment.
@@ -175,9 +177,9 @@ limen_launch_overrides_route() {
 }
 if test -e "$policy_snapshot"; then
     policy_title_id=unknown
-    test -z "$steam_verb" || policy_title_id=$steam_title_id
+    test -z "$steam_title_id" || policy_title_id=$steam_title_id
     policy_exports=$(python3 -I "$launcher_dir/limen-title-routes" \
-        "$policy_snapshot" "$policy_title_id") || route_rejected 'LIMEN_GAME_PROFILE_REJECTED:requested=host-policy:actual=none:reason=policy-reader-failed'
+        "$policy_snapshot" "$policy_title_id" "$program") || route_rejected 'LIMEN_GAME_PROFILE_REJECTED:requested=host-policy:actual=none:reason=policy-reader-failed'
     test -n "$policy_exports" || route_rejected 'LIMEN_GAME_PROFILE_REJECTED:requested=host-policy:actual=none:reason=empty-host-policy'
     manual_profile_keys=' '
     while IFS= read -r assignment; do

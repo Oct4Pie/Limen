@@ -11,6 +11,15 @@ use std::path::{Path, PathBuf};
 
 const DISPLAY_PRESETS: &[(u16, u16)] = &[(1280, 720), (1920, 1080), (2560, 1440)];
 const REFRESH_PRESETS: &[u16] = &[30, 60, 120];
+pub const API_FAMILIES: [limen_core::GraphicsApiFamily; 7] = [
+    limen_core::GraphicsApiFamily::D3d8,
+    limen_core::GraphicsApiFamily::D3d9,
+    limen_core::GraphicsApiFamily::D3d10,
+    limen_core::GraphicsApiFamily::D3d11,
+    limen_core::GraphicsApiFamily::D3d12,
+    limen_core::GraphicsApiFamily::Vulkan,
+    limen_core::GraphicsApiFamily::OpenGl,
+];
 /// Linux disk sizes in GiB. The disk only grows; 32 is the size it's built at.
 pub(crate) const DISK_SIZE_PRESETS: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 
@@ -45,6 +54,35 @@ pub struct SettingsModel {
 }
 
 impl SettingsModel {
+    #[must_use]
+    pub fn catalogue(&self) -> &GraphicsCatalogue {
+        &self.catalogue
+    }
+    /// Preview title choices through the exact Settings availability guards.
+    #[must_use]
+    pub fn with_title(mut self, title: Option<&limen_core::TitlePreferences>) -> Self {
+        if let Some(title) = title {
+            for (api, id) in &title.graphics.api_stacks {
+                if self.catalogue.stacks.iter().any(|s| {
+                    &s.id == id
+                        && s.launchable
+                        && s.requirements.api_families.contains(api)
+                        && !s.api_blockers.contains_key(api)
+                        && crate::vm_service::desktop_api_route_compatible(
+                            self.preferences.graphics.desktop,
+                            *api,
+                            s,
+                        )
+                }) {
+                    self.preferences
+                        .graphics
+                        .api_stacks
+                        .insert(*api, id.clone());
+                }
+            }
+        }
+        self
+    }
     pub fn set_capabilities(&mut self, capabilities: Option<&limen_core::RuntimeCapabilities>) {
         self.capabilities = capabilities.cloned();
     }
@@ -148,7 +186,16 @@ impl SettingsModel {
             return Some("needs a compatible desktop profile".to_owned());
         }
         let Some(capabilities) = &self.capabilities else {
-            return Some("start Limen to check availability".to_owned());
+            // The catalogue and shipped-resource guards above are useful
+            // before the first boot too. A report refines these provisional
+            // choices; launching still requires capabilities.
+            let saved = self.preferences.graphics.stack_for_api(api);
+            let default = FRESH_API_STACKS
+                .iter()
+                .find(|(key, _)| *key == api)
+                .map(|(_, id)| *id);
+            return (Some(stack.id.as_str()) != saved && Some(stack.id.as_str()) != default)
+                .then(|| "start Limen to check availability".into());
         };
         let reasons = self
             .catalogue
@@ -246,7 +293,12 @@ impl SettingsModel {
     #[must_use]
     pub fn desktop_choices(&self) -> Vec<usize> {
         let Some(capabilities) = &self.capabilities else {
-            return Vec::new();
+            let saved = self.selected_desktop_index();
+            return if saved == 0 || (saved == 2 && !self.bundled_cgl) {
+                Vec::new()
+            } else {
+                vec![saved]
+            };
         };
         [
             (1, "wined3d-gl"),
@@ -1798,7 +1850,8 @@ fn load_resource_preferences(
     ))
 }
 
-fn api_display_name(api: limen_core::GraphicsApiFamily) -> &'static str {
+#[must_use]
+pub fn api_display_name(api: limen_core::GraphicsApiFamily) -> &'static str {
     use limen_core::GraphicsApiFamily;
     match api {
         GraphicsApiFamily::D3d8 => "Direct3D 8",
@@ -1861,7 +1914,7 @@ fn option_restart_required(option: &GraphicsOption) -> bool {
     }
 }
 
-fn option_values(option: &GraphicsOption) -> Vec<String> {
+pub(crate) fn option_values(option: &GraphicsOption) -> Vec<String> {
     match option {
         GraphicsOption::Integer { values, .. } => values.iter().map(ToString::to_string).collect(),
         GraphicsOption::Boolean { .. } => vec!["Off".to_owned(), "On".to_owned()],
@@ -2259,12 +2312,10 @@ mod tests {
             .unwrap();
         let before = model.preferences.clone();
         let current = model.selected_api_stack_index(GraphicsApiFamily::D3d11);
-        // No choice can be made before capabilities arrive; preserve the save.
-        assert!(
-            model
-                .select_api_stack(GraphicsApiFamily::D3d11, current)
-                .is_err()
-        );
+        // Selecting the provisional saved/default row remains a no-op.
+        model
+            .select_api_stack(GraphicsApiFamily::D3d11, current)
+            .unwrap();
         assert_eq!(model.preferences, before);
 
         let capabilities: RuntimeCapabilities =
@@ -3068,10 +3119,15 @@ mod tests {
     }
 
     #[test]
-    fn api_picker_requires_guest_capabilities_and_persists_without_a_global_stack() {
+    fn api_picker_shows_defaults_then_refines_with_guest_capabilities() {
         use limen_core::{GraphicsApiFamily, RuntimeCapabilities};
         let (mut model, root) = model();
-        assert!(model.api_stack_choices(GraphicsApiFamily::D3d11).is_empty());
+        assert!(
+            model
+                .api_stack_choices(GraphicsApiFamily::D3d11)
+                .iter()
+                .any(|s| s.id == "dxvk-kosmickrisp")
+        );
         let mut capabilities =
             RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
                 .unwrap();
@@ -3270,7 +3326,7 @@ mod tests {
             GraphicsApiFamily::OpenGl,
             "wined3d-zink-kosmickrisp".to_owned(),
         );
-        assert!(model.api_stack_labels(GraphicsApiFamily::OpenGl).is_empty());
+        assert!(!model.api_stack_labels(GraphicsApiFamily::OpenGl).is_empty());
         assert_eq!(
             model
                 .preferences
@@ -3278,11 +3334,7 @@ mod tests {
                 .stack_for_api(GraphicsApiFamily::OpenGl),
             Some("wined3d-zink-kosmickrisp")
         );
-        assert!(
-            model
-                .select_api_stack(GraphicsApiFamily::OpenGl, 1)
-                .is_err()
-        );
+        // Merely presenting defaults preserves the unavailable saved choice.
         assert_eq!(
             model
                 .preferences

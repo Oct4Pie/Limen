@@ -18,6 +18,7 @@ struct Snapshot {
     route_states: BTreeMap<String, crate::vm_service::ApiRouteState>,
     compatibility_options: BTreeMap<String, GraphicsOptionValue>,
     titles: BTreeMap<String, TitleRoute>,
+    failed_routes: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 
 #[derive(Serialize)]
@@ -28,6 +29,7 @@ enum TitleRoute {
         route_states: BTreeMap<String, crate::vm_service::ApiRouteState>,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         compatibility_options: BTreeMap<String, GraphicsOptionValue>,
+        acknowledged_routes: BTreeMap<String, String>,
     },
     Rejected {
         error: String,
@@ -62,6 +64,7 @@ fn title_route(
     catalogue: &GraphicsCatalogue,
     app: &AppPreferences,
     lane: &str,
+    capabilities: Option<&limen_core::RuntimeCapabilities>,
 ) -> Result<Option<TitleRoute>> {
     let path = store.title_preferences_path(title_id)?;
     if let Ok(metadata) = fs::symlink_metadata(&path) {
@@ -85,28 +88,79 @@ fn title_route(
             bail!("The {option:?} option applies to all games. Change it in Settings instead.");
         }
     }
-    if title.graphics.stack.is_none() && title.graphics.option_values.is_empty() {
+    if title.graphics.stack.is_none()
+        && title.graphics.api_stacks.is_empty()
+        && title.graphics.option_values.is_empty()
+    {
         return Ok(None);
     }
     // The shared resolver validates the stored types and catalogue values.
-    let resolved = resolve_graphics_preferences(catalogue, app, Some(&title))?;
+    resolve_graphics_preferences(catalogue, app, Some(&title))?;
     let mut effective = app.clone();
-    if title.graphics.stack.is_some() {
+    effective
+        .graphics
+        .api_stacks
+        .extend(title.graphics.api_stacks.clone());
+    for id in title.graphics.api_stacks.values() {
+        anyhow::ensure!(
+            catalogue.stacks.iter().any(|s| &s.id == id),
+            "unknown title API route"
+        );
+    }
+    if let Some(id) = &title.graphics.stack {
         let stack = catalogue
             .stacks
             .iter()
-            .find(|stack| stack.id == resolved.stack)
+            .find(|stack| &stack.id == id)
             .context("unknown title stack")?;
-        anyhow::ensure!(stack.launchable, "title graphics stack isn't implemented");
-        crate::vm_service::validate_desktop_stack(app, stack, catalogue)?;
-        effective.graphics.launch_override = Some(resolved.stack);
+        for api in &stack.requirements.api_families {
+            if !title.graphics.api_stacks.contains_key(api) && !stack.api_blockers.contains_key(api)
+            {
+                effective.graphics.api_stacks.insert(*api, id.clone());
+            }
+        }
     }
+    // Known unavailable choices travel as explicit per-API denials. The guest
+    // asks before replacing one; malformed records still reject the title.
     // An option-only record keeps every global per-API route. Only explicit
     // title values travel; absent values continue to inherit session settings.
+    let mut selected = profiles(catalogue, &effective, lane);
+    let mut states = crate::vm_service::api_route_states(catalogue, &effective, lane);
+    for (api, id) in &effective.graphics.api_stacks {
+        if let Some(stack) = catalogue.stacks.iter().find(|s| &s.id == id)
+            && (!crate::vm_service::desktop_api_route_compatible(app.graphics.desktop, *api, stack)
+                || capabilities.is_some_and(|caps| {
+                    !catalogue
+                        .stack_capability_rejections(stack, caps)
+                        .is_empty()
+                }))
+        {
+            let key = format!("LIMEN_API_{}_PROFILE", format!("{api:?}").to_uppercase());
+            if let Some(profile) = selected.get_mut(&key) {
+                profile.clear();
+            }
+            if let Some(state) = states.get_mut(&key) {
+                state.state = "unavailable";
+                state.reason = Some("Choose a setting for this desktop profile.".into());
+            }
+        }
+    }
     Ok(Some(TitleRoute::Profiles {
-        profiles: profiles(catalogue, &effective, lane),
-        route_states: crate::vm_service::api_route_states(catalogue, &effective, lane),
+        profiles: selected,
+        route_states: states,
         compatibility_options: title.graphics.option_values,
+        acknowledged_routes: title
+            .graphics
+            .acknowledged_routes
+            .into_iter()
+            .filter_map(|(api, id)| {
+                catalogue
+                    .stacks
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| (format!("{api:?}").to_lowercase(), s.id.clone()))
+            })
+            .collect(),
     }))
 }
 
@@ -115,6 +169,7 @@ fn title_overrides(
     catalogue: &GraphicsCatalogue,
     app: &limen_core::AppPreferences,
     lane: &str,
+    capabilities: Option<&limen_core::RuntimeCapabilities>,
 ) -> Result<BTreeMap<String, TitleRoute>> {
     let mut titles = BTreeMap::new();
     let games = store.titles_directory();
@@ -129,11 +184,13 @@ fn title_overrides(
             let Some(title) = title.to_str() else {
                 continue;
             };
-            let Some(app_id) = canonical_app_id(title) else {
+            let Some(app_id) =
+                canonical_app_id(title).or_else(|| valid_executable_id(title).then_some(title))
+            else {
                 continue;
             };
             let route = if entry.file_type()?.is_dir() {
-                match title_route(store, title, catalogue, app, lane) {
+                match title_route(store, title, catalogue, app, lane, capabilities) {
                     Ok(Some(route)) => route,
                     Ok(None) => continue,
                     Err(error) => TitleRoute::Rejected {
@@ -151,12 +208,32 @@ fn title_overrides(
     Ok(titles)
 }
 
+#[must_use]
+pub fn valid_executable_id(id: &str) -> bool {
+    id.strip_prefix("exe-").is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    })
+}
+
 /// Publish global routes plus all saved Steam overrides as one complete file.
 /// Invalid title records reject that title's launch, never select another route.
 ///
 /// # Errors
 /// Returns an error on invalid global preferences or snapshot I/O failure.
 pub fn publish(data_root: &Path, disk: &Path) -> Result<crate::vm_service::LiveRoutes> {
+    publish_with_capabilities(data_root, disk, None)
+}
+
+/// # Errors
+/// Returns a preference or publication error. Capabilities come from this session.
+pub fn publish_with_capabilities(
+    data_root: &Path,
+    disk: &Path,
+    capabilities: Option<&limen_core::RuntimeCapabilities>,
+) -> Result<crate::vm_service::LiveRoutes> {
     use crate::vm_service::{GRAPHICS_ROUTES_FILE, LiveRoutes, guest_settings_dir};
     let store = PreferencesStore::new(data_root.to_owned())?;
     let app = store.load_app()?;
@@ -225,8 +302,9 @@ pub fn publish(data_root: &Path, disk: &Path) -> Result<crate::vm_service::LiveR
         route_states: crate::vm_service::api_route_states(&catalogue, &app, lane),
         compatibility_options,
         titles: BTreeMap::new(),
+        failed_routes: crate::game_settings::failed_routes(data_root, &catalogue)?,
     };
-    snapshot.titles = title_overrides(&store, &catalogue, &app, lane)?;
+    snapshot.titles = title_overrides(&store, &catalogue, &app, lane, capabilities)?;
     if current_snapshot
         .as_ref()
         .is_some_and(|old| serde_json::to_vec_pretty(&snapshot).is_ok_and(|source| *old == source))
@@ -265,9 +343,21 @@ pub fn publish_selected(
     disk: &Path,
     title_id: &str,
 ) -> Result<crate::vm_service::LiveRoutes> {
+    publish_selected_with_capabilities(data_root, disk, title_id, None)
+}
+
+/// # Errors
+/// Returns a malformed title policy or share publication failure.
+pub fn publish_selected_with_capabilities(
+    data_root: &Path,
+    disk: &Path,
+    title_id: &str,
+    capabilities: Option<&limen_core::RuntimeCapabilities>,
+) -> Result<crate::vm_service::LiveRoutes> {
     let app_id = canonical_app_id(title_id)
-        .context("Steam route delivery requires a canonical Steam title ID")?;
-    let delivery = publish(data_root, disk)?;
+        .or_else(|| valid_executable_id(title_id).then_some(title_id))
+        .context("Route delivery requires a recognized title ID")?;
+    let delivery = publish_with_capabilities(data_root, disk, capabilities)?;
     if delivery != crate::vm_service::LiveRoutes::NeedsRestart {
         let snapshot: serde_json::Value = serde_json::from_slice(&fs::read(
             crate::vm_service::guest_settings_dir(disk).join(TITLE_ROUTES_FILE),
@@ -284,6 +374,58 @@ mod tests {
     use super::*;
     use crate::vm_service::{GRAPHICS_ROUTES_FILE, LiveRoutes, guest_settings_dir};
     use limen_core::{DesktopProfile, TitleGraphicsOverrides, TitlePreferences};
+
+    #[test]
+    fn unavailable_title_route_keeps_the_choice_for_the_launch_question() {
+        use limen_core::{GraphicsApiFamily, RuntimeCapabilities};
+        let root = tempfile::tempdir().unwrap();
+        let store = PreferencesStore::new(root.path().to_owned()).unwrap();
+        let mut app = AppPreferences::default();
+        app.graphics.desktop = DesktopProfile::ZinkVenusKosmickrisp;
+        store.save_app(&app).unwrap();
+        store
+            .save_title(&TitlePreferences {
+                schema_version: 1,
+                title_id: "steam-480".into(),
+                graphics: TitleGraphicsOverrides {
+                    api_stacks: BTreeMap::from([(GraphicsApiFamily::D3d11, "dxmt".into())]),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let disk = root.path().join("disk.ext4");
+        let share = guest_settings_dir(&disk);
+        fs::create_dir_all(&share).unwrap();
+        fs::write(
+            share.join(GRAPHICS_ROUTES_FILE),
+            format!("# desktop={:?}\n# lane=kosmickrisp\n", app.graphics.desktop),
+        )
+        .unwrap();
+        let caps =
+            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
+                .unwrap()
+                .selection_projection();
+        publish_with_capabilities(root.path(), &disk, Some(&caps)).unwrap();
+        let snapshot: serde_json::Value =
+            serde_json::from_slice(&fs::read(share.join(TITLE_ROUTES_FILE)).unwrap()).unwrap();
+        assert_eq!(
+            snapshot["titles"]["480"]["profiles"]["LIMEN_API_D3D11_PROFILE"],
+            ""
+        );
+        assert_eq!(
+            snapshot["titles"]["480"]["route_states"]["LIMEN_API_D3D11_PROFILE"]["requested"],
+            "dxmt"
+        );
+        assert_eq!(
+            store
+                .load_title("steam-480")
+                .unwrap()
+                .unwrap()
+                .graphics
+                .api_stacks[&GraphicsApiFamily::D3d11],
+            "dxmt"
+        );
+    }
 
     #[test]
     fn steam_snapshot_applies_override_and_live_revert_without_changing_global_routes() {
@@ -391,6 +533,8 @@ mod tests {
             title_id: "steam-7".into(),
             graphics: TitleGraphicsOverrides {
                 stack: None,
+                api_stacks: BTreeMap::new(),
+                acknowledged_routes: BTreeMap::new(),
                 option_values: BTreeMap::from([
                     (
                         "reported-gpu".into(),

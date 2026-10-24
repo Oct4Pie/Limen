@@ -20,6 +20,9 @@ const TITLE_COMPATIBILITY_OPTIONS: [&str; 3] = [
     "d3d12-claimed-feature-level",
 ];
 
+/// API, current menu (identity/label), selected menu index.
+pub type TitleApiSetting = (limen_core::GraphicsApiFamily, Vec<(String, String)>, usize);
+
 fn compatibility_values(option: &GraphicsOption) -> Vec<GraphicsOptionValue> {
     match option {
         GraphicsOption::Boolean { .. } => {
@@ -249,18 +252,151 @@ pub struct TitleLaunchConfiguration {
 pub struct LibraryModel {
     store: PreferencesStore,
     catalogue: GraphicsCatalogue,
+    root: PathBuf,
+    catalogue_path: PathBuf,
 }
 
 impl LibraryModel {
+    #[must_use]
+    pub fn stack_id_for_profile(
+        &self,
+        api: limen_core::GraphicsApiFamily,
+        profile: &str,
+    ) -> Option<String> {
+        let matching = |s: &&GraphicsStack| s.id == profile || s.graphics_profile == profile;
+        self.catalogue
+            .stacks
+            .iter()
+            .filter(matching)
+            .find(|s| s.requirements.api_families.contains(&api))
+            .or_else(|| self.catalogue.stacks.iter().find(matching))
+            .map(|s| s.id.clone())
+    }
+    /// Per-API controls inherit independently; changing one never pins the others.
+    /// # Errors
+    /// Returns malformed preferences or catalogue errors.
+    pub fn title_api_settings(
+        &self,
+        title_id: &str,
+        capabilities: Option<&RuntimeCapabilities>,
+    ) -> Result<Vec<TitleApiSetting>> {
+        let title = self.store.load_title(title_id)?;
+        let mut settings =
+            crate::settings_model::SettingsModel::open(self.root.clone(), &self.catalogue_path)?
+                .with_title(title.as_ref());
+        settings.set_capabilities(capabilities);
+        Ok(crate::settings_model::API_FAMILIES
+            .iter()
+            .map(|&api| {
+                let mut choices = vec![(String::new(), "Use Limen Settings".into())];
+                choices.extend(
+                    settings
+                        .api_stack_choices(api)
+                        .into_iter()
+                        .map(|s| (s.id.clone(), s.label.clone())),
+                );
+                let selected = title.as_ref().and_then(|t| {
+                    t.graphics
+                        .api_stacks
+                        .get(&api)
+                        .or(t.graphics.stack.as_ref())
+                });
+                if let Some(saved) = selected
+                    && !choices.iter().any(|(id, _)| id == saved)
+                {
+                    choices.push((saved.clone(), "Saved Choice Unavailable".into()));
+                }
+                let index = choices
+                    .iter()
+                    .position(|(id, _)| Some(id) == selected)
+                    .unwrap_or(0);
+                (api, choices, index)
+            })
+            .collect())
+    }
+
+    /// # Errors Rejects a route absent from the same menu shown to
+    /// the player.
+    pub fn set_title_api(
+        &self,
+        title_id: &str,
+        api: limen_core::GraphicsApiFamily,
+        id: &str,
+        capabilities: Option<&RuntimeCapabilities>,
+    ) -> Result<()> {
+        let rows = self.title_api_settings(title_id, capabilities)?;
+        anyhow::ensure!(
+            rows.iter().any(|(key, choices, _)| *key == api
+                && choices
+                    .iter()
+                    .any(|(value, label)| value == id && label != "Saved Choice Unavailable")),
+            "Choose an available graphics setting."
+        );
+        let mut title = self
+            .store
+            .load_title(title_id)?
+            .unwrap_or(TitlePreferences {
+                schema_version: 1,
+                title_id: title_id.into(),
+                graphics: TitleGraphicsOverrides::default(),
+            });
+        // Migrate the old whole-title stack into independent API choices.
+        if let Some(legacy) = title.graphics.stack.take() {
+            for (key, choices, _) in &rows {
+                if choices.iter().any(|(value, _)| value == &legacy) {
+                    title
+                        .graphics
+                        .api_stacks
+                        .entry(*key)
+                        .or_insert_with(|| legacy.clone());
+                }
+            }
+        }
+        if id.is_empty() {
+            title.graphics.api_stacks.remove(&api);
+        } else {
+            title.graphics.api_stacks.insert(api, id.into());
+        }
+        title.graphics.acknowledged_routes.remove(&api);
+        self.store.save_title(&title)?;
+        Ok(())
+    }
+
+    /// # Errors
+    /// Returns a preference error. Changing a route or Reset clears this answer.
+    pub fn acknowledge_route(
+        &self,
+        title_id: &str,
+        api: limen_core::GraphicsApiFamily,
+        route: &str,
+    ) -> Result<()> {
+        let mut title = self
+            .store
+            .load_title(title_id)?
+            .unwrap_or(TitlePreferences {
+                schema_version: 1,
+                title_id: title_id.into(),
+                graphics: TitleGraphicsOverrides::default(),
+            });
+        title.graphics.api_stacks.insert(api, route.into());
+        title.graphics.acknowledged_routes.insert(api, route.into());
+        self.store.save_title(&title)?;
+        Ok(())
+    }
     /// Open the model against the same persistent settings root as Settings.
     ///
     /// # Errors
     ///
     /// Returns an error when the root or graphics catalogue is invalid.
     pub fn open(application_support: PathBuf, catalogue_path: &Path) -> Result<Self> {
-        let store = PreferencesStore::new(application_support)?;
+        let store = PreferencesStore::new(application_support.clone())?;
         let catalogue = GraphicsCatalogue::from_toml(&std::fs::read_to_string(catalogue_path)?)?;
-        Ok(Self { store, catalogue })
+        Ok(Self {
+            store,
+            catalogue,
+            root: application_support,
+            catalogue_path: catalogue_path.to_owned(),
+        })
     }
 
     /// Merge one guest report with the persisted global and title preferences.
@@ -417,14 +553,8 @@ impl LibraryModel {
                     .and_then(|title| title.graphics.option_values.get(*id))
                     .and_then(|value| choices.iter().position(|choice| choice == value))
                     .map_or(0, |index| index + 1);
-                let mut values = vec!["Default".to_owned()];
-                values.extend(choices.iter().map(|value| match value {
-                    GraphicsOptionValue::Boolean(value) => {
-                        if *value { "On" } else { "Off" }.to_owned()
-                    }
-                    GraphicsOptionValue::Choice(value) => value.clone(),
-                    GraphicsOptionValue::Integer(value) => value.to_string(),
-                }));
+                let mut values = vec!["Use Limen Settings".to_owned()];
+                values.extend(crate::settings_model::option_values(option));
                 Ok(GraphicsOptionSetting {
                     id: (*id).to_owned(),
                     label: label.clone(),
@@ -483,7 +613,10 @@ impl LibraryModel {
             title.graphics.option_values.remove(option_id);
         }
         resolve_graphics_preferences(&self.catalogue, &app, Some(&title))?;
-        if title.graphics.stack.is_none() && title.graphics.option_values.is_empty() {
+        if title.graphics.stack.is_none()
+            && title.graphics.api_stacks.is_empty()
+            && title.graphics.option_values.is_empty()
+        {
             self.store.remove_title(title_id)?;
         } else {
             self.store.save_title(&title)?;
@@ -614,6 +747,12 @@ impl LibraryModel {
                 .as_ref()
                 .and_then(|preferences| preferences.graphics.stack.clone());
             let mut effective = app.clone();
+            if let Some(title) = &preferences {
+                effective
+                    .graphics
+                    .api_stacks
+                    .extend(title.graphics.api_stacks.clone());
+            }
             if requested_stack.is_some() {
                 effective
                     .graphics
@@ -630,8 +769,14 @@ impl LibraryModel {
                     } else {
                         api.to_ascii_uppercase()
                     },
-                    title_override: stack
-                        .is_some_and(|stack| requested_stack.as_deref() == Some(stack.id.as_str())),
+                    title_override: stack.is_some_and(|stack| {
+                        requested_stack.as_deref() == Some(stack.id.as_str())
+                            || preferences.as_ref().is_some_and(|p| {
+                                p.graphics.api_stacks.iter().any(|(key, id)| {
+                                    format!("{key:?}").eq_ignore_ascii_case(api) && id == &stack.id
+                                })
+                            })
+                    }),
                     stack: stack.map(|stack| stack.id.clone()),
                 })
                 .collect();
@@ -667,6 +812,56 @@ mod tests {
     };
     use std::collections::BTreeMap;
     use tempfile::tempdir;
+
+    #[test]
+    fn per_api_title_settings_inherit_publish_and_reset_independently() {
+        use limen_core::GraphicsApiFamily;
+        let root = tempdir().unwrap();
+        let model = model(root.path().to_owned());
+        model
+            .set_title_api(
+                "steam-480",
+                GraphicsApiFamily::D3d11,
+                "dxmt",
+                Some(&capabilities_with_dxmt_abi()),
+            )
+            .unwrap();
+        let saved = model.store.load_title("steam-480").unwrap().unwrap();
+        assert_eq!(saved.graphics.api_stacks.len(), 1);
+        assert_eq!(saved.graphics.api_stacks[&GraphicsApiFamily::D3d11], "dxmt");
+        let app = model.store.load_app().unwrap();
+        assert_eq!(
+            limen_core::resolve_graphics_preferences_for_api(
+                &model.catalogue,
+                &app,
+                Some(&saved),
+                Some(GraphicsApiFamily::D3d11)
+            )
+            .unwrap()
+            .stack,
+            "dxmt"
+        );
+        assert_eq!(
+            limen_core::resolve_graphics_preferences_for_api(
+                &model.catalogue,
+                &app,
+                Some(&saved),
+                Some(GraphicsApiFamily::D3d12)
+            )
+            .unwrap()
+            .stack,
+            app.graphics
+                .stack_for_api(GraphicsApiFamily::D3d12)
+                .unwrap_or("vkd3d-proton-kosmickrisp")
+        );
+        assert!(
+            model
+                .set_title_api("steam-480", GraphicsApiFamily::D3d12, "dxmt", None)
+                .is_err()
+        );
+        model.revert_title_graphics_stack("steam-480").unwrap();
+        assert!(model.store.load_title("steam-480").unwrap().is_none());
+    }
 
     fn report() -> SteamLibraryReport {
         SteamLibraryReport {
@@ -852,6 +1047,8 @@ mod tests {
                 title_id: "steam-480".to_owned(),
                 graphics: TitleGraphicsOverrides {
                     stack: Some("dxmt".to_owned()),
+                    api_stacks: BTreeMap::new(),
+                    acknowledged_routes: BTreeMap::new(),
                     option_values: BTreeMap::new(),
                 },
             })
@@ -1034,15 +1231,23 @@ mod tests {
         assert_eq!(
             inherited[0].values,
             [
-                "Default",
-                "actual",
-                "amd-rx-6800",
-                "nvidia-rtx-3070",
-                "intel-arc-a770"
+                "Use Limen Settings",
+                "This Mac",
+                "AMD Radeon RX 6800",
+                "NVIDIA GeForce RTX 3070",
+                "Intel Arc A770"
             ]
         );
-        assert_eq!(inherited[1].values, ["Default", "Off", "On"]);
-        assert_eq!(inherited[2].values, ["Default", "actual", "12_0", "12_1"]);
+        assert_eq!(inherited[1].values, ["Use Limen Settings", "Off", "On"]);
+        assert_eq!(
+            inherited[2].values,
+            [
+                "Use Limen Settings",
+                "Use Available Features",
+                "12.0",
+                "12.1"
+            ]
+        );
 
         model
             .set_title_compatibility_option("steam-480", "reported-gpu", 1)

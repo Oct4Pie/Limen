@@ -78,6 +78,11 @@ impl LibraryPresentation {
                 summary: library_summary(
                     &report.client,
                     report.titles.len(),
+                    report
+                        .titles
+                        .iter()
+                        .filter(|t| t.title_id.starts_with("exe-"))
+                        .count(),
                     report.installed_bytes,
                 ),
                 graphics_stacks: report
@@ -94,8 +99,22 @@ impl LibraryPresentation {
 fn library_summary(
     client: &SteamClientEvidence,
     title_count: usize,
+    app_count: usize,
     installed_bytes: u64,
 ) -> String {
+    if app_count > 0 {
+        let apps = if app_count == 1 {
+            "1 app".into()
+        } else {
+            format!("{app_count} apps")
+        };
+        let games = title_count - app_count;
+        return match games {
+            0 => apps,
+            1 => format!("1 game · {apps}"),
+            count => format!("{count} games · {apps}"),
+        };
+    }
     match client {
         SteamClientEvidence::NotInstalled => "Steam isn’t installed.".to_owned(),
         SteamClientEvidence::Staged => {

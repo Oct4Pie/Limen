@@ -9,13 +9,25 @@ use limen_app::{
     telemetry_presentation as labels,
     telemetry_store::{ReportPreview, TelemetryStore},
 };
-use objc2::AnyThread;
+use objc2::{AnyThread, sel};
 use objc2_app_kit::{
     NSAlert, NSBitmapImageFileType, NSBitmapImageRep, NSImageScaling, NSImageView, NSSavePanel,
     NSTextView,
 };
 use objc2_foundation::{NSData, NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary};
 use std::path::PathBuf;
+
+fn session_matches_title(record: &SessionRecord, title: &str) -> bool {
+    record
+        .identity
+        .steam_app_id
+        .is_some_and(|id| title == format!("steam-{id}"))
+        || record
+            .route
+            .requested
+            .get("title_id")
+            .is_some_and(|id| id == title)
+}
 
 fn alert(mtm: MainThreadMarker, title: &str, message: &str, buttons: &[&str]) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
@@ -287,7 +299,7 @@ impl AppDelegate {
         Ok(records)
     }
 
-    fn history_game(&self) -> Result<(String, String, u32)> {
+    fn history_game(&self) -> Result<(String, String, Option<u32>)> {
         let LibrarySnapshot::Reported(report) = self.library_snapshot()? else {
             anyhow::bail!("No library report");
         };
@@ -297,7 +309,7 @@ impl AppDelegate {
             .iter()
             .find(|t| t.title_id == id)
             .context("missing game")?;
-        let app_id = limen_app::vm_service::steam_app_id(&id)?;
+        let app_id = limen_app::vm_service::steam_app_id(&id).ok();
         Ok((id, title.display_name.clone(), app_id))
     }
 
@@ -313,7 +325,7 @@ impl AppDelegate {
             .into_iter()
             .filter(|r| {
                 game.as_ref()
-                    .is_none_or(|(_, _, id)| r.identity.steam_app_id == Some(*id))
+                    .is_none_or(|(id, _, _)| session_matches_title(r, id))
             })
             .collect();
         if records.is_empty() {
@@ -398,7 +410,7 @@ impl AppDelegate {
                     break;
                 }
                 1003 if retry && alternative => {
-                    self.choose_history_graphics(&title_id, record)?;
+                    self.open_title_settings_from_history(&title_id);
                     break;
                 }
                 _ => {}
@@ -433,41 +445,12 @@ impl AppDelegate {
             .collect())
     }
 
-    fn choose_history_graphics(&self, title_id: &str, record: &SessionRecord) -> Result<()> {
-        if !self.history_retry_ready(title_id)? {
-            return Ok(());
-        }
-        let choices = self.history_graphics_choices(title_id, record)?;
-        if choices.is_empty() {
-            return Ok(());
-        }
-        let picker = NSPopUpButton::initWithFrame_pullsDown(
-            NSPopUpButton::alloc(self.mtm()),
-            NSRect::new(NSPoint::ZERO, NSSize::new(580.0, 28.0)),
-            false,
-        );
-        for choice in &choices {
-            picker.addItemWithTitle(&NSString::from_str(&choice.label));
-        }
-        let choose = alert(
-            self.mtm(),
-            "Try Another Graphics Setting",
-            "Your choice applies the next time this game starts.",
-            &["Save and Play", "Cancel"],
-        );
-        choose.setAccessoryView(Some(&picker));
-        if choose.runModal() != 1000 {
-            return Ok(());
-        }
-        let choice = choices
-            .get(usize::try_from(picker.indexOfSelectedItem())?)
-            .context("missing graphics setting")?;
-        self.library_model()?.set_title_graphics_stack(
-            title_id,
-            choice.id.as_deref().context("missing graphics setting")?,
-            self.ivars().controller.borrow().capabilities(),
-        )?;
-        self.retry_history_game(title_id, false)
+    fn open_title_settings_from_history(&self, title_id: &str) {
+        let views = self.prepare_library_window(self.mtm());
+        *views.selected_title_id.borrow_mut() = Some(title_id.into());
+        self.refresh_library_contents();
+        views.window.makeKeyAndOrderFront(None);
+        self.show_title_settings(sel!(showTitleSettings:), &views.window);
     }
 
     fn history_retry_ready(&self, title_id: &str) -> Result<bool> {
@@ -518,8 +501,8 @@ impl AppDelegate {
     pub(super) fn present_problem_report(&self, per_game: bool) -> Result<()> {
         let mut records = self.history_records()?;
         if per_game {
-            let (_, _, app_id) = self.history_game()?;
-            records.retain(|r| r.identity.steam_app_id == Some(app_id));
+            let (title, _, _) = self.history_game()?;
+            records.retain(|r| session_matches_title(r, &title));
         }
         if records.is_empty() {
             let record = SessionRecord {

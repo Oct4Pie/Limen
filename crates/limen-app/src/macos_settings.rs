@@ -173,6 +173,18 @@ struct DependencyViews {
     message: Retained<NSTextField>,
 }
 
+struct TitleSettingsViews {
+    window: Retained<NSWindow>,
+    content: Retained<NSView>,
+    mode: Retained<NSPopUpButton>,
+    apis: Vec<Retained<NSPopUpButton>>,
+    api_rows: Vec<Retained<NSView>>,
+    compatibility: Vec<GraphicsOptionPicker>,
+    hint: Retained<NSTextField>,
+    title_id: RefCell<String>,
+    choices: RefCell<Vec<Vec<String>>>,
+}
+
 struct PreferencePickers {
     graphics_stack: Retained<NSPopUpButton>,
     api_stacks: Vec<(limen_core::GraphicsApiFamily, Retained<NSPopUpButton>)>,
@@ -225,6 +237,10 @@ struct AppDelegateIvars {
     home_views: OnceCell<HomeViews>,
     settings_views: OnceCell<SettingsViews>,
     library_views: OnceCell<LibraryViews>,
+    title_settings_views: OnceCell<TitleSettingsViews>,
+    route_prompt_open: Cell<bool>,
+    route_history_revision: Cell<Option<std::time::SystemTime>>,
+    route_capability_revision: Cell<u64>,
     guest_control_views: OnceCell<GuestControlViews>,
     pending_library_launch: RefCell<Option<LibraryLaunchIntent>>,
     dependency_views: OnceCell<DependencyViews>,
@@ -1147,6 +1163,7 @@ define_class!(
             self.refresh_library();
             self.set_library_message(&message);
             self.poll_library_launch();
+            self.poll_route_prompt();
         }
 
         #[unsafe(method(stopVm:))]
@@ -1256,6 +1273,7 @@ define_class!(
 
             self.poll_library_launch();
             self.refresh_guest_controls();
+            self.poll_route_prompt();
 
             if self.ivars().termination_pending.get()
                 && self.vm_is_inactive()
@@ -1453,7 +1471,7 @@ define_class!(
                     id,
                     self.ivars().controller.borrow().capabilities(),
                 )?;
-                let delivery = limen_app::title_routes::publish_selected(&self.ivars().application_support, &self.ivars().disks.default_disk_path(), &title_id)
+                let delivery = self.publish_selected_title_routes(&title_id)
                     .context("Saved, but Limen couldn't apply it now")?;
                 Ok(format!("Saved {} for this game. {}", choice.label, if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart { "Restart Limen to apply it." } else { "It applies the next time the game starts." }))
             })();
@@ -1491,6 +1509,95 @@ define_class!(
             }
         }
 
+        #[unsafe(method(showTitleSettings:))]
+        fn show_title_settings(&self, _sender: &AnyObject) {
+            let result = (|| -> Result<()> {
+                let LibrarySnapshot::Reported(report) = self.library_snapshot()? else { anyhow::bail!("Choose a game first."); };
+                let id = self.selected_library_title_id(&report)?;
+                let title = report.titles.iter().find(|t| t.title_id == id).context("Game unavailable")?;
+                let views = self.create_title_settings_window(self.mtm());
+                *views.title_id.borrow_mut() = id;
+                views.window.setTitle(&NSString::from_str(&format!("{} Settings", title.display_name)));
+                if let Err(error) = self.refresh_title_settings() {
+                    eprintln!("Title settings: {error:#}");
+                    views.hint.setStringValue(&NSString::from_str("Couldn’t read these settings. Choose Reset to Limen Settings to start again."));
+                    views.mode.setEnabled(false);
+                    for row in &views.apis { row.setEnabled(false); }
+                    for row in &views.compatibility { row.picker.setEnabled(false); }
+                }
+                if let Some(library) = self.ivars().library_views.get() {
+                    library.window.beginSheet_completionHandler(&views.window, None);
+                }
+                Ok(())
+            })();
+            if let Err(error) = result { eprintln!("Title settings: {error:#}"); self.set_library_message("Couldn’t open this game’s settings. Try again."); }
+        }
+
+        #[unsafe(method(closeTitleSettings:))]
+        fn close_title_settings(&self, _sender: &AnyObject) {
+            if let (Some(library), Some(views)) = (self.ivars().library_views.get(), self.ivars().title_settings_views.get()) {
+                library.window.endSheet(&views.window);
+                views.window.orderOut(None);
+            }
+            self.refresh_library_contents();
+        }
+
+        #[unsafe(method(selectTitleSettingsMode:))]
+        fn select_title_settings_mode(&self, _sender: &AnyObject) {
+            let result = (|| -> Result<()> {
+                let views = self.ivars().title_settings_views.get().context("Settings closed")?;
+                let id = views.title_id.borrow().clone();
+                if views.mode.indexOfSelectedItem() == 0 {
+                    self.library_model()?.revert_title_graphics_stack(&id)?;
+                } else {
+                    let store = limen_core::PreferencesStore::new(self.ivars().application_support.clone())?;
+                    if store.load_title(&id)?.is_none() {
+                        store.save_title(&limen_core::TitlePreferences { schema_version: 1, title_id: id, graphics: limen_core::TitleGraphicsOverrides::default() })?;
+                    }
+                }
+                self.publish_title_routes()?;
+                self.refresh_title_settings()
+            })();
+            self.title_settings_result(result);
+        }
+
+        #[unsafe(method(selectTitleApi:))]
+        fn select_title_api(&self, sender: &AnyObject) {
+            let result = (|| -> Result<()> {
+                let views = self.ivars().title_settings_views.get().context("Settings closed")?;
+                let tag: isize = unsafe { msg_send![sender, tag] };
+                let index = usize::try_from(tag)?;
+                let api = *limen_app::settings_model::API_FAMILIES.get(index).context("API unavailable")?;
+                let choice = usize::try_from(views.apis[index].indexOfSelectedItem())?;
+                let id = views.choices.borrow().get(index).and_then(|r| r.get(choice)).cloned().context("Choice unavailable")?;
+                let title = views.title_id.borrow().clone();
+                self.library_model()?.set_title_api(&title, api, &id, self.ivars().controller.borrow().capabilities())?;
+                self.publish_selected_title_routes(&title)?;
+                self.refresh_title_settings()
+            })();
+            self.title_settings_result(result);
+        }
+
+        #[unsafe(method(selectTitleCompatibility:))]
+        fn select_title_compatibility(&self, sender: &AnyObject) {
+            let result = (|| -> Result<()> {
+                let views = self.ivars().title_settings_views.get().context("Settings closed")?;
+                let tag: isize = unsafe { msg_send![sender, tag] };
+                let row = views.compatibility.get(usize::try_from(tag)?).context("Choice unavailable")?;
+                let title = views.title_id.borrow().clone();
+                self.library_model()?.set_title_compatibility_option(&title, &row.id, usize::try_from(row.picker.indexOfSelectedItem())?)?;
+                self.publish_selected_title_routes(&title)?;
+                self.refresh_title_settings()
+            })();
+            self.title_settings_result(result);
+        }
+
+        #[unsafe(method(resetTitleSettings:))]
+        fn reset_title_settings(&self, sender: &AnyObject) {
+            if let Some(views) = self.ivars().title_settings_views.get() { Self::select_picker(&views.mode, 0); }
+            self.select_title_settings_mode(sel!(selectTitleSettingsMode:), sender);
+        }
+
         #[unsafe(method(selectLibraryCompatibilityOption:))]
         fn select_library_compatibility_option(&self, sender: &AnyObject) {
             let result = (|| -> Result<String> {
@@ -1510,11 +1617,7 @@ define_class!(
                     &option.id,
                     usize::try_from(selected).context("no compatibility value was selected")?,
                 )?;
-                let delivery = limen_app::title_routes::publish_selected(
-                    &self.ivars().application_support,
-                    &self.ivars().disks.default_disk_path(),
-                    &title_id,
-                ).context("Saved, but Limen couldn't apply it now")?;
+                let delivery = self.publish_selected_title_routes(&title_id).context("Saved, but Limen couldn't apply it now")?;
                 Ok(if delivery == limen_app::vm_service::LiveRoutes::NeedsRestart {
                     "Saved. Restart Limen to apply it."
                 } else {
@@ -1717,6 +1820,10 @@ impl AppDelegate {
             home_views: OnceCell::new(),
             settings_views: OnceCell::new(),
             library_views: OnceCell::new(),
+            title_settings_views: OnceCell::new(),
+            route_prompt_open: Cell::new(false),
+            route_history_revision: Cell::new(None),
+            route_capability_revision: Cell::new(u64::MAX),
             guest_control_views: OnceCell::new(),
             pending_library_launch: RefCell::new(None),
             dependency_views: OnceCell::new(),
@@ -3762,9 +3869,22 @@ impl AppDelegate {
     }
 
     fn publish_title_routes(&self) -> Result<limen_app::vm_service::LiveRoutes> {
-        limen_app::title_routes::publish(
+        limen_app::title_routes::publish_with_capabilities(
             &self.ivars().application_support,
             &self.ivars().disks.default_disk_path(),
+            self.ivars().controller.borrow().capabilities(),
+        )
+    }
+
+    fn publish_selected_title_routes(
+        &self,
+        title: &str,
+    ) -> Result<limen_app::vm_service::LiveRoutes> {
+        limen_app::title_routes::publish_selected_with_capabilities(
+            &self.ivars().application_support,
+            &self.ivars().disks.default_disk_path(),
+            title,
+            self.ivars().controller.borrow().capabilities(),
         )
     }
 
@@ -4001,13 +4121,13 @@ impl AppDelegate {
         views
     }
 
-    #[allow(clippy::too_many_lines)] // One native factory owns the Library controls and their lifetimes.
+    #[allow(clippy::too_many_lines)] // One factory owns this native window.
     fn create_library_window(&self, mtm: MainThreadMarker) -> &LibraryViews {
         self.ivars().library_views.get_or_init(|| {
             let window = unsafe {
                 NSWindow::initWithContentRect_styleMask_backing_defer(
                     NSWindow::alloc(mtm),
-                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(720.0, 560.0)),
+                    NSRect::new(NSPoint::ZERO, NSSize::new(720.0, 380.0)),
                     NSWindowStyleMask::Titled
                         | NSWindowStyleMask::Closable
                         | NSWindowStyleMask::Miniaturizable,
@@ -4015,123 +4135,81 @@ impl AppDelegate {
                     false,
                 )
             };
-            // The delegate owns this window for the entire app lifetime, so a
-            // close simply hides it and Show Library can present the same
-            // live report again.
             unsafe { window.setReleasedWhenClosed(false) };
             window.setTitle(&NSString::from_str("Library"));
-            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
             window.center();
-            let viewport = window
-                .contentView()
-                .expect("library window must have a view");
-            // Keep Library usable on smaller displays as title controls grow.
-            let content = NSView::initWithFrame(
-                NSView::alloc(mtm),
-                NSRect::new(NSPoint::ZERO, NSSize::new(720.0, 740.0)),
-            );
-            let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), viewport.bounds());
-            scroll.setHasVerticalScroller(true);
-            scroll.setAutohidesScrollers(true);
-            scroll.setDrawsBackground(false);
-            scroll.setDocumentView(Some(&content));
-            viewport.addSubview(&scroll);
-            let clip = scroll.contentView();
-            let top = (content.frame().size.height - clip.bounds().size.height).max(0.0);
-            clip.scrollToPoint(NSPoint::new(0.0, top));
-            scroll.reflectScrolledClipView(&clip);
-            Self::add_label(&content, mtm, "Steam library", 692.0);
-            let summary = Self::add_multiline_label(&content, mtm, "", 634.0, 52.0);
-            Self::add_label(
+            let content = window.contentView().expect("library content");
+            Self::add_label(&content, mtm, "Games and apps", 330.0);
+            let summary = Self::add_multiline_label(&content, mtm, "", 286.0, 36.0);
+            let title_picker = self.add_empty_picker(
                 &content,
                 mtm,
-                "Available graphics options",
-                602.0,
+                "Game or App",
+                240.0,
+                sel!(selectLibraryTitle:),
             );
-            let graphics_stacks = Self::add_multiline_label(&content, mtm, "", 464.0, 130.0);
-            Self::add_label(
-                &content,
-                mtm,
-                "Installed games",
-                430.0,
-            );
-            let titles = Self::add_multiline_label(&content, mtm, "", 368.0, 54.0);
-            let title_picker =
-                self.add_empty_picker(&content, mtm, "Game", 330.0, sel!(selectLibraryTitle:));
-            let stack_picker = self.add_empty_picker(
-                &content,
-                mtm,
-                "Graphics",
-                294.0,
-                sel!(selectLibraryGraphicsStack:),
-            );
-            stack_picker.setToolTip(Some(&NSString::from_str(
-                "Requires Limen Proton 11 as the game's compatibility tool in Steam. Custom launch options can override it.",
-            )));
-            let compatibility_options = self.library_model()
-                .and_then(|model| model.title_compatibility_settings(None))
-                .unwrap_or_default()
-                .into_iter().enumerate().map(|(index, option)| {
-                    let y = 250.0 - f64::from(u32::try_from(index).expect("three compatibility options")) * 56.0;
-                    let label = option.label.strip_suffix(" (experimental)").unwrap_or(&option.label);
-                    let picker = self.add_empty_picker(
-                        &content, mtm, label, y, sel!(selectLibraryCompatibilityOption:),
-                    );
-                    picker.setTag(isize::try_from(index).expect("three compatibility options"));
-                    for value in &option.values {
-                        picker.addItemWithTitle(&NSString::from_str(value));
-                    }
-                    picker.setToolTip(Some(&NSString::from_str(&format!(
-                        "{}. Steam launch options override this.",
-                        option.description
-                    ))));
-                    let hint = Self::add_multiline_label(&content, mtm, &option.description, y - 20.0, 18.0);
-                    hint.setFont(Some(&NSFont::systemFontOfSize(10.5)));
-                    hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
-                    GraphicsOptionPicker { id: option.id, picker, hint }
-                }).collect();
+            let titles = Self::add_multiline_label(&content, mtm, "", 188.0, 40.0);
             let play = Self::make_button_at(
-                self, &content, mtm, "Play", 28.0, 76.0,
+                self,
+                &content,
+                mtm,
+                "Play",
+                28.0,
+                140.0,
                 sel!(startSelectedGame:),
             );
-            Self::add_button(
+            Self::make_button_at(
+                self,
+                &content,
+                mtm,
+                "Settings…",
+                284.0,
+                140.0,
+                sel!(showTitleSettings:),
+            );
+            Self::make_button_at(
                 self,
                 &content,
                 mtm,
                 "Refresh Library",
-                42.0,
+                28.0,
+                100.0,
                 sel!(refreshLibrary:),
             );
-            Self::add_button(
+            Self::make_button_at(
                 self,
                 &content,
                 mtm,
                 "Components…",
-                42.0,
+                284.0,
+                100.0,
                 sel!(showDependencies:),
             );
-            Self::add_button(
+            Self::make_button_at(
                 self,
                 &content,
                 mtm,
-                "Use App Default",
-                76.0,
-                sel!(revertLibraryGraphicsStack:),
+                "Game History…",
+                28.0,
+                60.0,
+                sel!(showGameHistory:),
             );
-            let routes = Self::make_button_at(
-                self, &content, mtm, "Graphics Details…", 540.0, 76.0, sel!(showLibraryRoutes:),
+            Self::make_button_at(
+                self,
+                &content,
+                mtm,
+                "Report a Problem…",
+                284.0,
+                60.0,
+                sel!(reportGameProblem:),
             );
-            routes.setFrameSize(NSSize::new(148.0, 28.0));
-            let selection_message = Self::add_multiline_label(&content, mtm, "", 4.0, 32.0);
-            // A separate row keeps the existing Play/settings controls clear.
-            content.setFrameSize(NSSize::new(720.0, 780.0));
-            for view in &content.subviews() {
-                let mut frame = view.frame();
-                frame.origin.y += 40.0;
-                view.setFrame(frame);
-            }
-            Self::make_button_at(self, &content, mtm, "Game History…", 28.0, 8.0, sel!(showGameHistory:));
-            Self::make_button_at(self, &content, mtm, "Report a Problem…", 284.0, 8.0, sel!(reportGameProblem:));
+            let selection_message = Self::add_multiline_label(&content, mtm, "", 8.0, 40.0);
+            // Legacy actions remain callable for automation, but all visible
+            // editing now belongs to the per-game sheet.
+            let detached = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+            let graphics_stacks = Self::add_multiline_label(&detached, mtm, "", 0.0, 0.0);
+            let stack_picker =
+                self.add_empty_picker(&detached, mtm, "", 0.0, sel!(selectLibraryGraphicsStack:));
             LibraryViews {
                 window,
                 summary,
@@ -4139,7 +4217,7 @@ impl AppDelegate {
                 titles,
                 title_picker,
                 stack_picker,
-                compatibility_options,
+                compatibility_options: Vec::new(),
                 selection_message,
                 selected_title_id: RefCell::new(None),
                 menus: RefCell::new(LibraryMenus::default()),
@@ -4148,6 +4226,440 @@ impl AppDelegate {
                 play,
             }
         })
+    }
+
+    fn poll_route_prompt(&self) {
+        if self.ivars().route_prompt_open.get() || !self.ivars().controller.borrow().owns_process()
+        {
+            return;
+        }
+        let disk = self.ivars().disks.default_disk_path();
+        let result = (|| -> Result<()> {
+            let history = limen_app::telemetry_store::TelemetryStore::open(
+                &self.ivars().application_support,
+            )?
+            .sessions_path();
+            let revision = std::fs::metadata(history).and_then(|m| m.modified()).ok();
+            let capability_revision = self.ivars().controller.borrow().library_revision();
+            if self.ivars().route_history_revision.replace(revision) != revision
+                || self
+                    .ivars()
+                    .route_capability_revision
+                    .replace(capability_revision)
+                    != capability_revision
+            {
+                self.publish_title_routes()?;
+            }
+            let Some(prompt) = limen_app::game_settings::pending(&disk)? else {
+                return Ok(());
+            };
+            let api = limen_app::game_settings::api_family(&prompt.request.api)
+                .context("Invalid prompt API")?;
+            let model = self.library_model()?;
+            let requested = model
+                .stack_id_for_profile(api, &prompt.request.requested)
+                .context("Unknown requested graphics choice")?;
+            let proposed = model.stack_id_for_profile(api, &prompt.request.alternative);
+            let rows = self.library_model()?.title_api_settings(
+                &prompt.request.title_id,
+                self.ivars().controller.borrow().capabilities(),
+            )?;
+            let alternative =
+                rows.iter()
+                    .find(|(key, _, _)| *key == api)
+                    .and_then(|(_, choices, _)| {
+                        choices.iter().find(|(id, label)| {
+                            !id.is_empty()
+                                && label != "Saved Choice Unavailable"
+                                && if prompt.request.alternative.is_empty() {
+                                    id != &requested
+                                } else {
+                                    Some(id) == proposed.as_ref()
+                                }
+                        })
+                    });
+            let Some((alternative, _)) = alternative else {
+                prompt.answer(false)?;
+                return Ok(());
+            };
+            let name = match self.library_snapshot()? {
+                LibrarySnapshot::Reported(report) => report
+                    .titles
+                    .into_iter()
+                    .find(|t| t.title_id == prompt.request.title_id)
+                    .map(|t| t.display_name),
+                LibrarySnapshot::NotReported => None,
+            }
+            .unwrap_or_else(|| "This game".into());
+            self.ivars().route_prompt_open.set(true);
+            let (switch, remember) = self.ask_route_change(&name, &requested, alternative);
+            let saved = if remember && !switch {
+                self.library_model()?
+                    .acknowledge_route(&prompt.request.title_id, api, &requested)
+            } else if remember {
+                self.library_model()?.set_title_api(
+                    &prompt.request.title_id,
+                    api,
+                    if switch { alternative } else { &requested },
+                    self.ivars().controller.borrow().capabilities(),
+                )
+            } else {
+                Ok(())
+            };
+            // A failed preference save must never strand a paused launch.
+            let profile = self
+                .ivars()
+                .model
+                .borrow()
+                .as_ref()
+                .context("Settings unavailable")?
+                .catalogue()
+                .stacks
+                .iter()
+                .find(|s| &s.id == alternative)
+                .map(|s| s.graphics_profile.clone())
+                .context("Graphics choice unavailable")?;
+            prompt.answer_profile(switch, &profile)?;
+            saved?;
+            if remember {
+                self.publish_title_routes()?;
+            }
+            Ok(())
+        })();
+        self.ivars().route_prompt_open.set(false);
+        if let Err(error) = result {
+            eprintln!("Launch graphics question: {error:#}");
+        }
+    }
+
+    fn ask_route_change(&self, name: &str, requested: &str, alternative: &str) -> (bool, bool) {
+        let (alert, remember) = self.route_change_alert(name, requested, alternative);
+        let switch = alert.runModal() == 1000;
+        (switch, remember.state() != 0)
+    }
+
+    fn route_change_alert(
+        &self,
+        name: &str,
+        requested: &str,
+        alternative: &str,
+    ) -> (Retained<objc2_app_kit::NSAlert>, Retained<NSButton>) {
+        use objc2::AnyThread;
+        fn label(id: &str) -> &str {
+            if id.starts_with("dxvk") {
+                "DXVK"
+            } else if id.starts_with("dxmt") {
+                "DXMT"
+            } else if id.starts_with("wined3d") {
+                "WineD3D"
+            } else if id.starts_with("vkd3d-proton") {
+                "VKD3D-Proton"
+            } else if id.starts_with("vkd3d") {
+                "Wine vkd3d"
+            } else if id.starts_with("opengl") || id.starts_with("virgl") {
+                "OpenGL"
+            } else if id.starts_with("venus") {
+                "Vulkan"
+            } else {
+                "Software Graphics"
+            }
+        }
+        let describe = |id: &str, other: &str| {
+            let base = label(id);
+            let detail = if id.contains("kosmickrisp") {
+                "KosmicKrisp"
+            } else if id.contains("moltenvk") {
+                "MoltenVK"
+            } else if id.contains("cgl") {
+                "Apple OpenGL"
+            } else {
+                "Software"
+            };
+            if base == label(other) {
+                format!("{base} / {detail}")
+            } else {
+                base.into()
+            }
+        };
+        let selected = describe(requested, alternative);
+        let alternative = describe(alternative, requested);
+        let requested = selected;
+        let alert = objc2_app_kit::NSAlert::new(self.mtm());
+        let catalogue = self.ivars().resources.graphics_catalogue();
+        if let Some(dir) = catalogue.parent().and_then(Path::parent)
+            && let Some(icon) = NSImage::initWithContentsOfFile(
+                NSImage::alloc(),
+                &NSString::from_str(&dir.join("Limen.icns").to_string_lossy()),
+            )
+        {
+            // SAFETY: the decoded bundle image and alert stay on this main thread.
+            unsafe { alert.setIcon(Some(&icon)) };
+        }
+        alert.setMessageText(&NSString::from_str(&format!(
+            "{name} May Not Run with {requested}"
+        )));
+        alert.setInformativeText(&NSString::from_str(&format!(
+            "Use {alternative} for this game instead?"
+        )));
+        alert.addButtonWithTitle(&NSString::from_str(&format!("Use {alternative}")));
+        alert.addButtonWithTitle(&NSString::from_str(&format!("Keep {requested}")));
+        for button in &alert.buttons() {
+            button.setBezelStyle(objc2_app_kit::NSBezelStyle::Push);
+            button.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        }
+        let remember = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &NSString::from_str("Remember for this game"),
+                None,
+                None,
+                self.mtm(),
+            )
+        };
+        alert.setAccessoryView(Some(&remember));
+        (alert, remember)
+    }
+
+    #[allow(clippy::too_many_lines)] // One factory owns the sheet and all its controls.
+    fn create_title_settings_window(&self, mtm: MainThreadMarker) -> &TitleSettingsViews {
+        self.ivars().title_settings_views.get_or_init(|| {
+            let window = unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm),
+                    NSRect::new(NSPoint::ZERO, NSSize::new(720.0, 670.0)),
+                    NSWindowStyleMask::Titled,
+                    NSBackingStoreType::Buffered,
+                    false,
+                )
+            };
+            unsafe { window.setReleasedWhenClosed(false) };
+            window.setTitle(&NSString::from_str("Game Settings"));
+            let viewport = window.contentView().expect("sheet content");
+            let content = NSView::initWithFrame(NSView::alloc(mtm), viewport.bounds());
+            let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), viewport.bounds());
+            scroll.setDrawsBackground(false);
+            scroll.setDocumentView(Some(&content));
+            viewport.addSubview(&scroll);
+            let mode = self.add_empty_picker(
+                &content,
+                mtm,
+                "Settings",
+                620.0,
+                sel!(selectTitleSettingsMode:),
+            );
+            for label in ["Use Limen Settings", "Customize"] {
+                mode.addItemWithTitle(&NSString::from_str(label));
+            }
+            mode.setEnabled(true);
+            let hint = Self::add_multiline_label(
+                &content,
+                mtm,
+                "Changes apply the next time the game starts.",
+                568.0,
+                40.0,
+            );
+            let mut api_rows = Vec::new();
+            let apis = limen_app::settings_model::API_FAMILIES
+                .iter()
+                .enumerate()
+                .map(|(index, api)| {
+                    let row = NSView::initWithFrame(
+                        NSView::alloc(mtm),
+                        NSRect::new(
+                            NSPoint::new(
+                                0.0,
+                                526.0 - f64::from(u32::try_from(index).expect("seven APIs")) * 38.0,
+                            ),
+                            NSSize::new(720.0, 32.0),
+                        ),
+                    );
+                    content.addSubview(&row);
+                    let picker = self.add_empty_picker(
+                        &row,
+                        mtm,
+                        limen_app::settings_model::api_display_name(*api),
+                        0.0,
+                        sel!(selectTitleApi:),
+                    );
+                    picker.setTag(isize::try_from(index).expect("seven APIs"));
+                    api_rows.push(row);
+                    picker
+                })
+                .collect();
+            let compatibility = self
+                .library_model()
+                .and_then(|m| m.title_compatibility_settings(None))
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    let label = option
+                        .label
+                        .strip_suffix(" (experimental)")
+                        .unwrap_or(&option.label);
+                    let picker = self.add_empty_picker(
+                        &content,
+                        mtm,
+                        label,
+                        228.0 - f64::from(u32::try_from(index).expect("three options")) * 52.0,
+                        sel!(selectTitleCompatibility:),
+                    );
+                    picker.setTag(isize::try_from(index).expect("three options"));
+                    let hint = Self::add_multiline_label(&content, mtm, "", 0.0, 0.0);
+                    GraphicsOptionPicker {
+                        id: option.id,
+                        picker,
+                        hint,
+                    }
+                })
+                .collect();
+            let reset = Self::make_button_at(
+                self,
+                &content,
+                mtm,
+                "Reset to Limen Settings",
+                28.0,
+                44.0,
+                sel!(resetTitleSettings:),
+            );
+            reset.setFrameSize(NSSize::new(220.0, 28.0));
+            let done = Self::make_button_at(
+                self,
+                &content,
+                mtm,
+                "Done",
+                550.0,
+                44.0,
+                sel!(closeTitleSettings:),
+            );
+            done.setFrameSize(NSSize::new(140.0, 28.0));
+            TitleSettingsViews {
+                window,
+                content,
+                mode,
+                apis,
+                api_rows,
+                compatibility,
+                hint,
+                title_id: RefCell::new(String::new()),
+                choices: RefCell::new(Vec::new()),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_lines)] // Refresh all dependent controls from one title policy.
+    fn refresh_title_settings(&self) -> Result<()> {
+        let views = self
+            .ivars()
+            .title_settings_views
+            .get()
+            .context("Settings closed")?;
+        let id = views.title_id.borrow().clone();
+        let store = limen_core::PreferencesStore::new(self.ivars().application_support.clone())?;
+        let custom = store.load_title(&id)?.is_some();
+        views.mode.setEnabled(true);
+        Self::select_picker(&views.mode, usize::from(custom));
+        let model = self.library_model()?;
+        let rows =
+            model.title_api_settings(&id, self.ivars().controller.borrow().capabilities())?;
+        let mut values = Vec::new();
+        for (index, (_, choices, selected)) in rows.iter().enumerate() {
+            let picker = &views.apis[index];
+            picker.removeAllItems();
+            picker.setAutoenablesItems(false);
+            for (choice_index, (_, label)) in choices.iter().enumerate() {
+                picker.addItemWithTitle(&NSString::from_str(label));
+                if label == "Saved Choice Unavailable"
+                    && let Some(item) = picker.itemAtIndex(isize::try_from(choice_index)?)
+                {
+                    item.setEnabled(false);
+                }
+            }
+            Self::select_picker(picker, *selected);
+            picker.setEnabled(custom && choices.len() > 1);
+            if !picker.isEnabled() {
+                picker.setToolTip(Some(&NSString::from_str(
+                    "Choose Customize to change this game’s settings.",
+                )));
+            }
+            values.push(choices.iter().map(|(id, _)| id.clone()).collect());
+        }
+        *views.choices.borrow_mut() = values;
+        for (option, row) in model
+            .title_compatibility_settings(Some(&id))?
+            .iter()
+            .zip(&views.compatibility)
+        {
+            row.picker.removeAllItems();
+            for value in &option.values {
+                row.picker.addItemWithTitle(&NSString::from_str(value));
+            }
+            Self::select_picker(&row.picker, option.selected_index);
+            row.picker.setEnabled(custom && option.supported);
+            row.picker
+                .setToolTip(Some(&NSString::from_str(&option.description)));
+        }
+        let observed =
+            limen_app::game_settings::observations(&self.ivars().disks.default_disk_path())?
+                .into_iter()
+                .find(|t| t.title_id == id);
+        let mut order: Vec<_> = (0..rows.len()).collect();
+        order.sort_by_key(|index| {
+            !observed.as_ref().is_some_and(|t| {
+                t.apis
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&format!("{:?}", rows[*index].0)))
+            })
+        });
+        for (position, index) in order.into_iter().enumerate() {
+            views.api_rows[index].setFrameOrigin(NSPoint::new(
+                0.0,
+                526.0 - f64::from(u32::try_from(position)?) * 38.0,
+            ));
+        }
+        let apis = observed.map_or_else(String::new, |t| {
+            t.apis
+                .iter()
+                .filter_map(|name| limen_app::game_settings::api_family(name))
+                .map(limen_app::settings_model::api_display_name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
+        let running = self
+            .ivars()
+            .controller
+            .borrow()
+            .active_session_records()
+            .iter()
+            .any(|s| {
+                s.identity
+                    .steam_app_id
+                    .is_some_and(|appid| id == format!("steam-{appid}"))
+                    || s.route.requested.get("title_id") == Some(&id)
+            });
+        let message = if running {
+            "This game is running. Changes apply the next time it starts."
+        } else {
+            "Changes apply the next time the game starts."
+        };
+        views
+            .hint
+            .setStringValue(&NSString::from_str(&if apis.is_empty() {
+                message.into()
+            } else {
+                format!("Detected APIs: {apis}\n{message}")
+            }));
+        Ok(())
+    }
+
+    fn title_settings_result(&self, result: Result<()>) {
+        if let Err(error) = result {
+            eprintln!("Per-game settings: {error:#}");
+            if let Some(views) = self.ivars().title_settings_views.get() {
+                views.hint.setStringValue(&NSString::from_str(
+                    "Couldn’t save this setting. Choose another option or reset to Limen Settings.",
+                ));
+            }
+        }
     }
 
     fn create_dependency_window(&self, mtm: MainThreadMarker) -> &DependencyViews {
@@ -4336,6 +4848,8 @@ impl AppDelegate {
             NSRect::new(NSPoint::new(280.0, y), NSSize::new(412.0, 28.0)),
             false,
         );
+        picker.setBezelStyle(objc2_app_kit::NSBezelStyle::Push);
+        picker.setFont(Some(&NSFont::systemFontOfSize(12.0)));
         // SAFETY: AppDelegate implements the selector with the standard
         // single-sender action signature and remains retained by NSApplication.
         unsafe {
@@ -4397,6 +4911,8 @@ impl AppDelegate {
             )
         };
         button.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(220.0, 28.0)));
+        button.setBezelStyle(objc2_app_kit::NSBezelStyle::Push);
+        button.setFont(Some(&NSFont::systemFontOfSize(12.0)));
         content.addSubview(&button);
         button
     }
@@ -4975,9 +5491,10 @@ impl AppDelegate {
             .iter()
             .find(|title| title.title_id == title_id)
             .context("That game is no longer installed. Refresh the library.")?;
+        self.check_title_launch_settings(title)?;
         anyhow::ensure!(
             title.graphics.is_ok(),
-            "This game's saved settings are damaged. Choose Use App Default to reset them."
+            "This game’s settings couldn’t be read. Open Settings… and choose Reset to Limen Settings."
         );
         let mut intent = LibraryLaunchIntent::new(title_id, title.display_name.clone())?;
         intent.diagnostics = diagnostics;
@@ -4990,6 +5507,110 @@ impl AppDelegate {
             return Err(error);
         }
         Ok(message)
+    }
+
+    fn check_title_launch_settings(
+        &self,
+        title: &limen_app::library_model::LibraryTitle,
+    ) -> Result<()> {
+        let model = self.library_model()?;
+        let rows = model.title_api_settings(
+            &title.title_id,
+            self.ivars().controller.borrow().capabilities(),
+        )?;
+        let sessions =
+            limen_app::telemetry_store::TelemetryStore::open(&self.ivars().application_support)?
+                .sessions()?;
+        let observations =
+            limen_app::game_settings::observations(&self.ivars().disks.default_disk_path())?;
+        let store = limen_core::PreferencesStore::new(self.ivars().application_support.clone())?;
+        let saved = store.load_title(&title.title_id)?;
+        for (api, choices, _) in rows {
+            let Some(route) = title
+                .api_routes
+                .iter()
+                .find(|r| r.api.eq_ignore_ascii_case(&format!("{api:?}")))
+            else {
+                continue;
+            };
+            let Some(current) = route
+                .stack
+                .as_ref()
+                .or_else(|| saved.as_ref().and_then(|t| t.graphics.api_stacks.get(&api)))
+            else {
+                continue;
+            };
+            let store =
+                limen_core::PreferencesStore::new(self.ivars().application_support.clone())?;
+            if store
+                .load_title(&title.title_id)?
+                .is_some_and(|t| t.graphics.acknowledged_routes.get(&api) == Some(current))
+            {
+                continue;
+            }
+            let mixed_dxmt = current == "dxmt"
+                && observations
+                    .iter()
+                    .any(|t| t.title_id == title.title_id && t.apis.iter().any(|s| s == "d3d12"));
+            let failed =
+                limen_app::game_settings::failed_on_route(&sessions, &title.title_id, current, api);
+            let unavailable = !choices
+                .iter()
+                .any(|(id, label)| id == current && label != "Saved Choice Unavailable");
+            if !mixed_dxmt && !failed && !unavailable {
+                continue;
+            }
+            let Some((alternative, _)) = choices
+                .iter()
+                .find(|(id, _)| id.starts_with("dxvk") && id != current)
+                .or_else(|| {
+                    choices.iter().find(|(id, label)| {
+                        !id.is_empty() && id != current && label != "Saved Choice Unavailable"
+                    })
+                })
+            else {
+                continue;
+            };
+            let (switch, remember) =
+                self.ask_route_change(&title.display_name, current, alternative);
+            if remember && switch {
+                model.set_title_api(
+                    &title.title_id,
+                    api,
+                    if switch { alternative } else { current },
+                    self.ivars().controller.borrow().capabilities(),
+                )?;
+                self.publish_title_routes()?;
+            }
+            if remember && !switch {
+                model.acknowledge_route(&title.title_id, api, current)?;
+                self.publish_title_routes()?;
+            }
+            if !remember || !switch {
+                let profile = self
+                    .ivars()
+                    .model
+                    .borrow()
+                    .as_ref()
+                    .context("Settings unavailable")?
+                    .catalogue()
+                    .stacks
+                    .iter()
+                    .find(|s| &s.id == if switch { alternative } else { current })
+                    .map(|s| s.graphics_profile.clone())
+                    .context("Graphics setting unavailable")?;
+                limen_app::game_settings::queue_once(
+                    &self.ivars().disks.default_disk_path(),
+                    &title.title_id,
+                    api,
+                    &profile,
+                )?;
+            }
+            // A one-launch record represents one user decision. Subsequent
+            // process conflicts use the paused launch channel.
+            break;
+        }
+        Ok(())
     }
 
     fn poll_library_launch(&self) {
@@ -5012,11 +5633,7 @@ impl AppDelegate {
                 LibraryLaunchStep::Wait => Ok(None),
                 LibraryLaunchStep::Finished(message) => Ok(Some((message, true))),
                 LibraryLaunchStep::SendSteam(app_id) => {
-                    let delivery = limen_app::title_routes::publish_selected(
-                        &self.ivars().application_support,
-                        &self.ivars().disks.default_disk_path(),
-                        &intent.title_id,
-                    )?;
+                    let delivery = self.publish_selected_title_routes(&intent.title_id)?;
                     anyhow::ensure!(
                         delivery != limen_app::vm_service::LiveRoutes::NeedsRestart,
                         "Restart Limen to apply your saved settings, then choose Play again."
@@ -5087,7 +5704,39 @@ impl AppDelegate {
     fn library_snapshot(&self) -> Result<LibrarySnapshot> {
         let model = self.library_model()?;
         let controller = self.ivars().controller.borrow();
-        model.snapshot_with_capabilities(controller.steam_library(), controller.capabilities())
+        let cache = self
+            .ivars()
+            .application_support
+            .join("library-inventory.json");
+        let mut inventory = controller.steam_library().cloned().or_else(|| {
+            std::fs::read(&cache)
+                .ok()
+                .filter(|raw| raw.len() <= 4 * 1024 * 1024)
+                .and_then(|raw| serde_json::from_slice::<limen_core::SteamLibraryReport>(&raw).ok())
+        });
+        if let Some(report) = controller.steam_library() {
+            let mut file = tempfile::NamedTempFile::new_in(&self.ivars().application_support)?;
+            std::io::Write::write_all(&mut file, &serde_json::to_vec(report)?)?;
+            file.persist(&cache)?;
+        }
+        let observed =
+            limen_app::game_settings::observations(&self.ivars().disks.default_disk_path())?;
+        if !observed.is_empty() {
+            let report = inventory.get_or_insert_with(limen_core::SteamLibraryReport::unavailable);
+            for title in observed
+                .into_iter()
+                .filter(|t| t.title_id.starts_with("exe-"))
+            {
+                if !report.titles.iter().any(|t| t.title_id == title.title_id) {
+                    report.titles.push(limen_core::SteamInstalledTitle {
+                        title_id: title.title_id,
+                        display_name: title.name,
+                        installed_bytes: 0,
+                    });
+                }
+            }
+        }
+        model.snapshot_with_capabilities(inventory.as_ref(), controller.capabilities())
     }
 
     fn selected_library_title_id(
@@ -5108,7 +5757,9 @@ impl AppDelegate {
             .context("select an installed title from the current Library report")
     }
 
+    #[allow(clippy::too_many_lines)] // Populate menus and dependent actions from one snapshot.
     fn refresh_library_selection(&self, snapshot: &LibrarySnapshot) {
+        use objc2::AnyThread;
         let Some(views) = self.ivars().library_views.get() else {
             return;
         };
@@ -5128,10 +5779,47 @@ impl AppDelegate {
 
         if previous.titles != menus.titles {
             views.title_picker.removeAllItems();
-            for (_, label) in &menus.titles {
+            for (index, (id, label)) in menus.titles.iter().enumerate() {
                 views
                     .title_picker
                     .addItemWithTitle(&NSString::from_str(label));
+                for extension in ["png", "ico", "jpg"] {
+                    let path = limen_app::vm_service::game_logs_dir(
+                        &self.ivars().disks.default_disk_path(),
+                    )
+                    .join("title-icons")
+                    .join(format!("{id}.{extension}"));
+                    if std::fs::symlink_metadata(&path)
+                        .is_ok_and(|m| m.file_type().is_file() && m.len() <= 4 * 1024 * 1024)
+                        && let Some(image) = NSImage::initWithContentsOfFile(
+                            NSImage::alloc(),
+                            &NSString::from_str(&path.to_string_lossy()),
+                        )
+                        && let Some(item) = views
+                            .title_picker
+                            .itemAtIndex(isize::try_from(index).expect("bounded title list"))
+                    {
+                        image.setSize(NSSize::new(20.0, 20.0));
+                        item.setImage(Some(&image));
+                        break;
+                    }
+                }
+                if let Some(item) = views
+                    .title_picker
+                    .itemAtIndex(isize::try_from(index).expect("bounded titles"))
+                    && item.image().is_none()
+                {
+                    let catalogue = self.ivars().resources.graphics_catalogue();
+                    if let Some(dir) = catalogue.parent().and_then(Path::parent)
+                        && let Some(icon) = NSImage::initWithContentsOfFile(
+                            NSImage::alloc(),
+                            &NSString::from_str(&dir.join("Limen.icns").to_string_lossy()),
+                        )
+                    {
+                        icon.setSize(NSSize::new(20.0, 20.0));
+                        item.setImage(Some(&icon));
+                    }
+                }
             }
         }
         if let Some(index) = menus
@@ -5173,15 +5861,26 @@ impl AppDelegate {
             LibrarySnapshot::NotReported => None,
         };
         views.play.setEnabled(
-            selected.is_some_and(|title| title.graphics.is_ok())
-                && self.ivars().pending_library_launch.borrow().is_none()
+            selected.is_some_and(|title| {
+                title.graphics.is_ok() && title.title_id.starts_with("steam-")
+            }) && self.ivars().pending_library_launch.borrow().is_none()
                 && !self.ivars().termination_pending.get(),
         );
+        if let Some(title) = selected {
+            let message = if title.title_id.starts_with("exe-") {
+                "Open this app from the desktop."
+            } else if title.uses_title_override {
+                "Custom settings"
+            } else {
+                "Uses Limen Settings"
+            };
+            views.titles.setStringValue(&NSString::from_str(message));
+        }
         if let Some(Err(error)) = selected.map(|title| &title.graphics) {
             for option in &views.compatibility_options {
                 option.picker.setEnabled(false);
             }
-            self.set_library_message("This game's saved graphics settings are damaged. Choose Use App Default to reset them.");
+            self.set_library_message("This game’s settings couldn’t be read. Open Settings… and choose Reset to Limen Settings.");
             views
                 .selection_message
                 .setToolTip(Some(&NSString::from_str(error)));
@@ -5207,7 +5906,8 @@ impl AppDelegate {
                 for option in &views.compatibility_options {
                     option.picker.setEnabled(false);
                 }
-                self.set_library_message(&format!("Couldn't read this game's settings: {error:#}. Choose Use App Default to reset them."));
+                eprintln!("Game settings: {error:#}");
+                self.set_library_message("Couldn’t read this game’s settings. Open Settings… and choose Reset to Limen Settings.");
             }
         }
     }
@@ -5369,6 +6069,138 @@ fn check_settings_tree(view: &NSView, controls: &mut usize) -> Result<()> {
         }
         check_settings_tree(&child, controls)?;
     }
+    Ok(())
+}
+
+fn snapshot_native_view(view: &NSView, name: &str) -> Result<()> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace};
+    use objc2_foundation::NSDictionary;
+    let Some(directory) = std::env::var_os("LIMEN_NATIVE_VIEW_SNAPSHOT_DIR") else {
+        return Ok(());
+    };
+    let directory = PathBuf::from(directory);
+    std::fs::create_dir_all(&directory)?;
+    for scale in [1_i32, 2] {
+        let size = view.bounds().size;
+        #[allow(clippy::cast_possible_truncation)]
+        let bitmap = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(), std::ptr::null_mut(), (size.width * f64::from(scale)) as isize,
+                (size.height * f64::from(scale)) as isize, 8, 4, true, false, NSDeviceRGBColorSpace, 0, 0)
+        }.context("Snapshot allocation failed")?;
+        bitmap.setSize(size);
+        view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &bitmap);
+        let data = unsafe {
+            bitmap.representationUsingType_properties(
+                NSBitmapImageFileType::PNG,
+                &NSDictionary::new(),
+            )
+        }
+        .context("Snapshot encoding failed")?;
+        std::fs::write(
+            directory.join(format!("{name}-{scale}x.png")),
+            data.to_vec(),
+        )?;
+    }
+    Ok(())
+}
+
+fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
+    use std::collections::BTreeMap;
+    let store = limen_core::PreferencesStore::new(delegate.ivars().application_support.clone())?;
+    store.save_title(&limen_core::TitlePreferences {
+        schema_version: 1,
+        title_id: "steam-230410".into(),
+        graphics: limen_core::TitleGraphicsOverrides {
+            api_stacks: BTreeMap::from([(limen_core::GraphicsApiFamily::D3d11, "dxmt".into())]),
+            ..Default::default()
+        },
+    })?;
+    let share = limen_app::vm_service::game_logs_dir(&delegate.ivars().disks.default_disk_path())
+        .join("titles");
+    std::fs::create_dir_all(&share)?;
+    std::fs::write(
+        share.join("steam-230410.json"),
+        br#"{"title_id":"steam-230410","name":"Warframe","apis":["d3d11","d3d12"]}"#,
+    )?;
+    let views = delegate.create_title_settings_window(delegate.mtm());
+    *views.title_id.borrow_mut() = "steam-230410".into();
+    delegate.refresh_title_settings()?;
+    anyhow::ensure!(
+        views.mode.isEnabled()
+            && views.mode.indexOfSelectedItem() == 1
+            && views.apis.iter().all(|p| p.numberOfItems() > 0),
+        "title settings lost mode or provisional choices"
+    );
+    let content = &views.content;
+    let mut controls = 0;
+    check_settings_tree(content, &mut controls)?;
+    anyhow::ensure!(
+        controls == 11 && !views.window.isVisible(),
+        "title controls missing or sheet ordered"
+    );
+    snapshot_native_view(content, "game-settings-custom")?;
+    let (alert, remember) = delegate.route_change_alert("Warframe", "dxmt", "dxvk-kosmickrisp");
+    alert.layout();
+    anyhow::ensure!(
+        remember.state() == 0 && alert.buttons().len() == 2,
+        "route question must start without consent"
+    );
+    let alert_content = alert
+        .window()
+        .contentView()
+        .context("alert content absent")?;
+    snapshot_native_view(&alert_content, "game-route-question")?;
+    delegate.reset_title_settings(sel!(resetTitleSettings:), &views.window);
+    anyhow::ensure!(
+        store.load_title("steam-230410")?.is_none() && views.mode.indexOfSelectedItem() == 0,
+        "reset didn't restore inheritance"
+    );
+    snapshot_native_view(content, "game-settings-default")?;
+    let inventory = limen_core::SteamLibraryReport {
+        schema_version: limen_core::STEAM_LIBRARY_REPORT_SCHEMA_VERSION,
+        client: limen_core::SteamClientEvidence::Installed {
+            recorded_account_count: 1,
+        },
+        titles: vec![limen_core::SteamInstalledTitle {
+            title_id: "steam-230410".into(),
+            display_name: "Warframe".into(),
+            installed_bytes: 0,
+        }],
+        installed_bytes: 0,
+    };
+    std::fs::write(
+        delegate
+            .ivars()
+            .application_support
+            .join("library-inventory.json"),
+        serde_json::to_vec(&inventory)?,
+    )?;
+    let standalone = format!("exe-{}", "a".repeat(64));
+    std::fs::write(
+        share.join(format!("{standalone}.json")),
+        serde_json::to_vec(&limen_app::game_settings::ObservedTitle {
+            title_id: standalone,
+            name: "Example App".into(),
+            apis: vec!["d3d11".into()],
+        })?,
+    )?;
+    delegate.refresh_library_contents();
+    let library = delegate
+        .ivars()
+        .library_views
+        .get()
+        .context("Library absent")?;
+    anyhow::ensure!(
+        library.title_picker.numberOfItems() == 2,
+        "seen apps missing from Library"
+    );
+    let library_content = library
+        .window
+        .contentView()
+        .context("Library content absent")?;
+    snapshot_native_view(&library_content, "game-library")?;
     Ok(())
 }
 
@@ -5609,6 +6441,7 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         );
     }
     check_settings_panes(settings)?;
+    check_title_settings(&delegate)?;
     anyhow::ensure!(
         pickers
             .cpu_cores

@@ -200,12 +200,13 @@ class RouteNotificationMonitor:
     @staticmethod
     def show(item):
         rejected = item['kind'] == 'error'
+        if not rejected:
+            return None  # Route decisions now ask on the Mac before switching.
         # The raw LIMEN_* route records stay in the queue and the game logs;
         # the dialog says what happened in plain words.
-        title = 'Graphics Setting Unavailable' if rejected else 'Graphics Setting Changed'
+        title = 'Graphics Setting Unavailable'
         message = (f"{item['program']} couldn’t use the graphics setting you chose. "
-                   "Details are in the game log." if rejected else
-                   f"Limen adjusted the graphics setting for {item['program']} so it can run.")
+                   "Choose Report a Problem in Limen for help.")
         return subprocess.Popen(['/usr/local/bin/limen-quick-settings',
                           '--error' if rejected else '--info', title, message],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -678,6 +679,7 @@ class GameSessionRecord:
                 started_unix_seconds=int(wall()),
                 started_monotonic_ns=int(self.started * 1_000_000_000), duration_ms=0,
                 steam_app_id=appid, executable_name=name, process_role='game',
+                title_id=env.get('LIMEN_ROUTE_TITLE_ID'),
                 requested_route=env.get('LIMEN_GRAPHICS_PROFILE', '')[:96],
                 lean=flag('LIMEN_KK_MSC_LEAN'),
                 graphics_pipeline_library=flag('DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'),
@@ -765,6 +767,7 @@ class GameSessionRecord:
         except OSError:
             return []
         result = {}
+        observed_apis = set()
         for line in lines:
             if not line.startswith('LIMEN_PROCESS_ROUTE:'):
                 continue
@@ -778,13 +781,31 @@ class GameSessionRecord:
                            if '\\\\' + value + '\\\\' in path), None)
             if (not family or not 1 <= len(name) <= 120 or
                     not re.fullmatch(r'[\w .()+-]+\.exe', name, re.I) or
-                    not any(api in apis.split(',') for api in ('d3d10', 'd3d11', 'd3d12')) or
                     device not in ('', 'kosmickrisp', 'moltenvk', 'lavapipe') or
                     reason not in ('d3d11-selection', 'd3d10-selection', 'd3d12-dxgi-rule',
                                    'mixed-apis-d3d11-route-lacks-d3d10',
                                    'mixed-apis-d3d11-route-supports-d3d10')):
                 continue
+            observed_apis.update(api for api in apis.split(',') if api in ('d3d8', 'd3d9', 'd3d10', 'd3d11', 'd3d12'))
+            # D3D8/9 have independent standalone DLLs. A shared-family decision
+            # isn't evidence that those APIs loaded that D3D11 implementation.
+            if not any(api in apis.split(',') for api in ('d3d10', 'd3d11', 'd3d12')):
+                continue
             result[name] = dict(program=name, family=family, device=device, reason=reason)
+        title_id = env.get('LIMEN_ROUTE_TITLE_ID', '')
+        if observed_apis and re.fullmatch(r'(?:steam-[1-9][0-9]{0,9}|exe-[0-9a-f]{64})', title_id):
+            path = self.path.parent.parent / 'titles' / (title_id + '.json')
+            try:
+                if path.stat().st_size <= 16384:
+                    title = json.loads(path.read_text())
+                    combined = sorted(set(title['apis']) | observed_apis)
+                    if title['apis'] != combined:
+                        title['apis'] = combined
+                        temporary = path.with_name('.' + uuid.uuid4().hex)
+                        temporary.write_text(json.dumps(title))
+                        temporary.replace(path)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                print(f'LIMEN_TITLE_OBSERVATION_FAILED:{error}', file=sys.stderr)
         return list(result.values())[-16:]
 
 

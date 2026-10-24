@@ -681,6 +681,13 @@ impl TitlePreferences {
 pub struct TitleGraphicsOverrides {
     #[serde(default)]
     pub stack: Option<String>,
+    /// Absent APIs continue to follow the app. Keys and stack IDs use the
+    /// same catalogue contract as global Settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub api_stacks: BTreeMap<GraphicsApiFamily, String>,
+    /// A remembered warning answer is tied to the selected API route.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub acknowledged_routes: BTreeMap<GraphicsApiFamily, String>,
     #[serde(default)]
     pub option_values: BTreeMap<String, GraphicsOptionValue>,
 }
@@ -794,7 +801,14 @@ pub fn resolve_graphics_preferences_for_api(
     }
     let requested_api = api.unwrap_or(GraphicsApiFamily::D3d11);
     let stack = title
-        .and_then(|value| value.graphics.stack.as_deref())
+        .and_then(|value| {
+            value
+                .graphics
+                .api_stacks
+                .get(&requested_api)
+                .map(String::as_str)
+        })
+        .or_else(|| title.and_then(|value| value.graphics.stack.as_deref()))
         .or(app.graphics.launch_override.as_deref())
         .or_else(|| {
             app.graphics
@@ -1636,6 +1650,8 @@ mod tests {
             title_id: "steam-123".to_owned(),
             graphics: TitleGraphicsOverrides {
                 stack: Some("dxmt".to_owned()),
+                api_stacks: BTreeMap::new(),
+                acknowledged_routes: BTreeMap::new(),
                 option_values: BTreeMap::from([(
                     "graphics-debug".to_owned(),
                     GraphicsOptionValue::Boolean(true),
@@ -1728,6 +1744,8 @@ mod tests {
             title_id: "steam-480".to_owned(),
             graphics: TitleGraphicsOverrides {
                 stack: Some("dxmt".to_owned()),
+                api_stacks: BTreeMap::new(),
+                acknowledged_routes: BTreeMap::new(),
                 option_values: BTreeMap::new(),
             },
         };

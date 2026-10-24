@@ -941,10 +941,10 @@ pub(crate) fn api_profiles<'a>(
 
 #[derive(serde::Serialize)]
 pub(crate) struct ApiRouteState {
-    state: &'static str,
-    requested: Option<String>,
+    pub(crate) state: &'static str,
+    pub(crate) requested: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
+    pub(crate) reason: Option<String>,
 }
 
 /// Preserve the host's route decision, including why an API has no route.

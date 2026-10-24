@@ -197,6 +197,53 @@ impl FilesystemSteamLibrarySource {
     const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
     const MAX_TITLES: usize = 512;
 
+    fn export_title_icon(&self, title: &SteamInstalledTitle) {
+        let share = Path::new("/mnt/mac/Shared/LimenLogs/title-icons");
+        if !share.parent().is_some_and(Path::is_dir) {
+            return;
+        }
+        let Some(appid) = title.title_id.strip_prefix("steam-") else {
+            return;
+        };
+        for size in [32, 48, 64, 128, 256] {
+            let source = self.home.join(format!(
+                ".local/share/icons/hicolor/{size}x{size}/apps/steam_icon_{appid}.png"
+            ));
+            let Ok(metadata) = std::fs::symlink_metadata(&source) else {
+                continue;
+            };
+            if !metadata.file_type().is_file() || metadata.len() > 1024 * 1024 {
+                continue;
+            }
+            if let Err(error) = std::fs::create_dir_all(share).and_then(|()| {
+                std::fs::copy(&source, share.join(format!("{}.png", title.title_id))).map(|_| ())
+            }) {
+                eprintln!("Steam title icon: {error}");
+            }
+            return;
+        }
+        for extension in ["jpg", "png"] {
+            let source = self
+                .steam
+                .join(format!("appcache/librarycache/{appid}_icon.{extension}"));
+            let Ok(metadata) = std::fs::symlink_metadata(&source) else {
+                continue;
+            };
+            if metadata.file_type().is_file() && metadata.len() <= 1024 * 1024 {
+                if let Err(error) = std::fs::create_dir_all(share).and_then(|()| {
+                    std::fs::copy(
+                        &source,
+                        share.join(format!("{}.{extension}", title.title_id)),
+                    )
+                    .map(|_| ())
+                }) {
+                    eprintln!("Steam title icon: {error}");
+                }
+                return;
+            }
+        }
+    }
+
     fn staged_client_present(&self) -> bool {
         self.staged_client.join("steamrtarm64/steam").is_file()
     }
@@ -283,6 +330,7 @@ impl SteamLibrarySource for FilesystemSteamLibrarySource {
                         .iter()
                         .any(|existing| existing.title_id == title.title_id)
                 {
+                    self.export_title_icon(&title);
                     titles.push(title);
                 }
             }

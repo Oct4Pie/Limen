@@ -26,6 +26,8 @@ struct GuestSession {
     started_monotonic_ns: Option<u64>,
     duration_ms: u64,
     steam_app_id: Option<u32>,
+    #[serde(default)]
+    title_id: Option<String>,
     executable_name: String,
     process_role: String,
     requested_route: String,
@@ -353,6 +355,11 @@ impl SessionTelemetry {
         );
         let active = self.active.entry(name.to_owned()).or_insert_with(|| {
             let mut route = self.requested.clone();
+            if let Some(title) = &event.title_id
+                && crate::game_settings::valid_title(title)
+            {
+                route.requested.insert("title_id".into(), title.clone());
+            }
             if !event.requested_route.is_empty() {
                 route
                     .requested
@@ -581,6 +588,7 @@ mod tests {
             started_monotonic_ns: Some(1000),
             duration_ms: 10,
             steam_app_id: Some(230_410),
+            title_id: Some("steam-230410".into()),
             executable_name: "Warframe.exe".into(),
             process_role: "game".into(),
             requested_route: "dxvk-kosmickrisp".into(),

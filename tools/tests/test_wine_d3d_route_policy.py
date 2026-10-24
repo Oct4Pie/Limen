@@ -9,6 +9,90 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class WineRoutePolicyTests(unittest.TestCase):
+    def test_actual_consent_gate_accepts_only_an_explicit_switch(self):
+        patch = (ROOT / 'patches/proton/0010-wine-per-process-d3d-routes.patch').read_text()
+        header = '\n'.join(line[1:] for line in patch.splitlines()
+                           if line.startswith('+') and not line.startswith('+++'))
+        start = header.index('static BOOL limen_route_consent(')
+        end = header.index('\n}', start) + 2
+        stubs = r"""
+#include <wchar.h>
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+typedef wchar_t WCHAR;
+typedef int BOOL;
+typedef int HANDLE;
+typedef int OBJECT_ATTRIBUTES;
+typedef int IO_STATUS_BLOCK;
+typedef struct { int dummy; } UNICODE_STRING;
+typedef struct { long long QuadPart; } LARGE_INTEGER;
+#define FALSE 0
+#define TRUE 1
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define HandleToULong(v) ((unsigned long)(v))
+#define FILE_OPEN 1
+#define FILE_OVERWRITE_IF 2
+#define FILE_WRITE_DATA 0
+#define FILE_READ_DATA 0
+#define SYNCHRONIZE 0
+#define FILE_SHARE_READ 0
+#define FILE_SHARE_WRITE 0
+#define FILE_SYNCHRONOUS_IO_NONALERT 0
+#define FILE_NON_DIRECTORY_FILE 0
+#define OBJ_CASE_INSENSITIVE 0
+#define InitializeObjectAttributes(a,b,c,d,e) ((void)(a), (void)(b))
+static struct { struct { unsigned long UniqueProcess; } ClientId; } teb = {{42}};
+#define NtCurrentTeb() (&teb)
+static char reply, request[512];
+static int waits, invalid, kept;
+static int get_env(const WCHAR *name, WCHAR *value, unsigned int size) {
+    (void)size;
+    if (!wcscmp(name, L"LIMEN_ROUTE_KEEP_DXMT")) { if (!kept) return 0; wcscpy(value, L"1"); return 1; }
+    wcscpy(value, !wcscmp(name,L"LIMEN_ROUTE_TITLE_ID") ? L"steam-480" :
+                    invalid ? L"../../bad" : L"0123456789abcdef01234567");
+    return 1;
+}
+static int RtlDosPathNameToNtPathName_U_WithStatus(const WCHAR *a, UNICODE_STRING *b, void *c, void *d) {
+    (void)a;(void)b;(void)c;(void)d; return 0;
+}
+static void RtlFreeUnicodeString(UNICODE_STRING *a) { (void)a; }
+static int NtCreateFile(HANDLE *a, int b, OBJECT_ATTRIBUTES *c, IO_STATUS_BLOCK *d, void *e,
+                       int f,int g,int mode,int h,void *i,int j) {
+    (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;(void)j;
+    return mode == FILE_OPEN && !reply;
+}
+static int NtWriteFile(HANDLE a,void *b,void *c,void *d,IO_STATUS_BLOCK *e,const char *data,int len,void *f,void *g) {
+    (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;
+    memcpy(request,data,len); request[len]=0; return 0;
+}
+static int NtReadFile(HANDLE a,void *b,void *c,void *d,IO_STATUS_BLOCK *e,char *data,int len,void *f,void *g) {
+    (void)a;(void)b;(void)c;(void)d;(void)e;(void)len;(void)f;(void)g; *data=reply; return 0;
+}
+static void NtClose(HANDLE a) { (void)a; }
+static void NtDelayExecution(int a, LARGE_INTEGER *b) { (void)a;(void)b; waits++; }
+"""
+        harness = r"""
+int main(void) {
+    reply='S';
+    assert(limen_route_consent(L"C:\\windows\\limen\\dxvk", L"kosmickrisp"));
+    assert(strstr(request,"\"title_id\":\"steam-480\""));
+    assert(strstr(request,"\"alternative\":\"dxvk-kosmickrisp\""));
+    reply='K'; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp"));
+    reply=0; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp"));
+    assert(waits==120);
+    invalid=1; reply='S'; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp"));
+    invalid=0; kept=1; assert(!limen_route_consent(L"C:\\windows\\limen\\dxvk",L"kosmickrisp"));
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            source = root / 'gate.c'
+            source.write_text(stubs + header[start:end] + harness)
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(root / 'gate')], check=True, capture_output=True)
+            subprocess.run([str(root / 'gate')], check=True, capture_output=True)
+
     def test_actual_c_policy(self):
         patch = (ROOT / 'patches/proton/0010-wine-per-process-d3d-routes.patch').read_text()
         header = '\n'.join(line[1:] for line in patch.splitlines()
