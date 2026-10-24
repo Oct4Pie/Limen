@@ -64,18 +64,18 @@ fi
 cmake -S "$source_dir" -B "$build_dir" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
     "-DCMAKE_C_FLAGS=$CFLAGS" "-DCMAKE_CXX_FLAGS=$CXXFLAGS" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_INSTALL_PREFIX="$stage_dir" \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_INSTALL_PREFIX=/usr/local \
     -DVULKAN_HEADERS_INSTALL_DIR="$headers_prefix" -DUPDATE_DEPS=OFF \
     -DBUILD_TESTS=OFF -DLOADER_CODEGEN=OFF
 cmake --build "$build_dir" --parallel "$jobs"
-cmake --install "$build_dir"
+DESTDIR="$stage_dir" cmake --install "$build_dir"
 
-loader="$stage_dir/lib/libvulkan.1.dylib"
+loader="$stage_dir/usr/local/lib/libvulkan.1.dylib"
 test -f "$loader" || { printf '%s\n' "Vulkan loader install did not produce $loader" >&2; exit 1; }
 test "$(lipo -archs "$loader")" = arm64 || { printf '%s\n' 'Vulkan loader is not ARM64-only' >&2; exit 1; }
 mkdir -p "$output_dir/lib"
 install -m 0755 "$loader" "$output_dir/lib/libvulkan.1.dylib"
-if test -f "$stage_dir/lib/libvulkan.dylib"; then install -m 0755 "$stage_dir/lib/libvulkan.dylib" "$output_dir/lib/libvulkan.dylib"; fi
+if test -f "$stage_dir/usr/local/lib/libvulkan.dylib"; then install -m 0755 "$stage_dir/usr/local/lib/libvulkan.dylib" "$output_dir/lib/libvulkan.dylib"; fi
 mkdir -p "$output_dir/vulkan"
 cp -R "$headers_prefix/include/vulkan/." "$output_dir/vulkan/"
 mkdir -p "$output_dir/vk_video"

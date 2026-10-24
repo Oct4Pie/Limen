@@ -49,7 +49,7 @@ impl AppPreferences {
         let mut preferences: Self = toml::from_str(source)?;
         if preferences.schema_version == 1 {
             let catalogue = GraphicsCatalogue::from_toml(include_str!(
-                "../../../config/graphics-catalogue.toml"
+                "../../../config/graphics-catalogue-product.toml"
             ))
             .map_err(|error| PreferencesError::MigrationCatalogue(error.to_string()))?;
             if let Some(id) = preferences.graphics.legacy_stack.take() {
