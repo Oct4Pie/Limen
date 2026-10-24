@@ -8,6 +8,9 @@ from mac_alias import Alias
 
 
 def layout(volume):
+    background = Alias.for_file(str(volume / ".background/install.png"))
+    # Alias target/CNIDs are volume-relative. Do not ship our build mount path.
+    background.volume.posix_path = b"/Volumes/Limen"
     with DSStore.open(str(volume / ".DS_Store"), "w+") as store:
         store["."]["vSrn"] = ("long", 1)
         store["."]["bwsp"] = {
@@ -17,7 +20,7 @@ def layout(volume):
         }
         store["."]["icvp"] = {
             "viewOptionsVersion": 1, "backgroundType": 2,
-            "backgroundImageAlias": Alias.for_file(str(volume / ".background/install.png")).to_bytes(),
+            "backgroundImageAlias": background.to_bytes(),
             "iconSize": 104.0, "textSize": 14.0, "gridSpacing": 100.0,
             "gridOffsetX": 0.0, "gridOffsetY": 0.0, "arrangeBy": "none",
             "labelOnBottom": True, "showItemInfo": False, "showIconPreview": False,
