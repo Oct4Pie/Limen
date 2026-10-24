@@ -33,6 +33,8 @@ struct GuestSession {
     graphics_pipeline_library: Option<bool>,
     status: Option<i32>,
     windows_exception: Option<String>,
+    #[serde(default)]
+    launch_failure: bool,
 }
 
 #[derive(Debug)]
@@ -355,7 +357,9 @@ impl SessionTelemetry {
             .windows_exception
             .filter(|code| code.len() == 8 && code.bytes().all(|b| b.is_ascii_hexdigit()));
         if let Some(status) = event.status {
-            let outcome = if status == 0 {
+            let outcome = if event.launch_failure {
+                Outcome::LaunchFailure
+            } else if status == 0 {
                 Outcome::CleanExit
             } else if active.record.windows_exception.is_some() {
                 Outcome::GameCrash
@@ -539,6 +543,7 @@ mod tests {
             graphics_pipeline_library: Some(false),
             status,
             windows_exception: exception.map(str::to_owned),
+            launch_failure: false,
         }
     }
     #[test]
@@ -718,5 +723,119 @@ mod tests {
         let performance = &runtime.active_records()[0].performance;
         assert_eq!(performance.frames_presented, Some(100));
         assert_eq!(performance.game_frame_times.as_ref().unwrap().samples, 99);
+    }
+
+    #[test]
+    fn forced_outcome_fixtures_keep_failures_separate_from_exit_status() {
+        for (marker, expected) in [
+            (
+                "LIMEN_GRAPHICS_PROFILE_REJECTED:test",
+                Outcome::LaunchFailure,
+            ),
+            ("VK_ERROR_DEVICE_LOST", Outcome::RendererFailure),
+            (
+                "LIMEN_KK_MSC worker_failed pid=42",
+                Outcome::CompileWorkerCrash,
+            ),
+            (
+                "LIMEN_MEMORY_NOTICE:{\"program\":\"Warframe.exe\"}",
+                Outcome::OutOfMemory,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = TelemetryStore::open(dir.path()).unwrap();
+            let mut runtime = SessionTelemetry::new(
+                store.clone(),
+                &dir.path().join("logs"),
+                "fixture",
+                RouteSummary::default(),
+            )
+            .unwrap();
+            let id = "0123456789abcdef0123456789abcdef";
+            runtime
+                .observe_guest(id, event(id, None, None), Instant::now())
+                .unwrap();
+            runtime.observe_log(marker);
+            runtime
+                .observe_guest(id, event(id, Some(0), None), Instant::now())
+                .unwrap();
+            let record = store.sessions().unwrap().remove(0);
+            assert_eq!(record.primary_outcome(), Some(expected));
+            assert_eq!(record.outcomes[1].class, Outcome::CleanExit);
+            assert!(record.finalized);
+        }
+        for (status, exception, launch_failure, expected) in [
+            (0, None, false, Outcome::CleanExit),
+            (5, Some("c0000005"), false, Outcome::GameCrash),
+            (137, None, false, Outcome::Interrupted),
+            (2, None, true, Outcome::LaunchFailure),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = TelemetryStore::open(dir.path()).unwrap();
+            let mut runtime = SessionTelemetry::new(
+                store.clone(),
+                &dir.path().join("logs"),
+                "fixture",
+                RouteSummary::default(),
+            )
+            .unwrap();
+            let id = "0123456789abcdef0123456789abcdef";
+            let mut ending = event(id, Some(status), exception);
+            ending.launch_failure = launch_failure;
+            runtime.observe_guest(id, ending, Instant::now()).unwrap();
+            assert_eq!(
+                store.sessions().unwrap()[0].primary_outcome(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn fresh_foreground_stall_is_checkpointed_but_background_and_desktop_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let logs = dir.path().join("logs");
+        let mut runtime =
+            SessionTelemetry::new(store.clone(), &logs, "fixture", RouteSummary::default())
+                .unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        runtime
+            .observe_guest(id, event(id, None, None), Instant::now())
+            .unwrap();
+        let source = logs.join("sessions");
+        fs::create_dir_all(&source).unwrap();
+        for second in 0..=24_u64 {
+            runtime.started = Instant::now()
+                .checked_sub(Duration::from_secs(second))
+                .unwrap();
+            runtime.last_poll = None;
+            runtime.observe_foreground(Some(if second < 12 {
+                "desktop"
+            } else {
+                "Warframe.exe"
+            }));
+            let snapshot = serde_json::json!({
+                "schema_version":1,"producer":"venus-queue-present-call","session_id":id,
+                "pid":42,"device":0,"sequence":second + 1,"sample_monotonic_ns":(second + 1)*1_000_000_000,
+                "completed":false,"app_name":"Warframe.exe","present_calls":10,
+                "present_successes":10,"present_errors":0,"first_present_ns":1,"last_present_ns":2,
+                "intervals":{"bins":vec![0;1024],"total_us":0,"maximum_us":0},
+                "durations":{"bins":vec![0;1024],"total_us":0,"maximum_us":0}
+            });
+            fs::write(
+                source.join(format!("{id}.42.0.present.json")),
+                serde_json::to_vec(&snapshot).unwrap(),
+            )
+            .unwrap();
+            runtime.poll().unwrap();
+            if second < 22 {
+                assert!(runtime.active_records()[0].outcomes.is_empty());
+            }
+        }
+        let record = store.sessions().unwrap().remove(0);
+        assert_eq!(record.primary_outcome(), Some(Outcome::Hang));
+        assert!(!record.finalized);
+        assert_eq!(record.performance.frames_shown, None);
+        assert_eq!(record.performance.frames_presented, None);
     }
 }

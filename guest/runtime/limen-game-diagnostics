@@ -271,6 +271,7 @@ def route_notice(message, env=None, share=SHARE, *, emit=True, remember=True):
         env['LIMEN_GRAPHICS_ROUTE_NOTICES'] = (env.get('LIMEN_GRAPHICS_ROUTE_NOTICES', '') + message + '\n')[-ROUTE_BYTES:]
     if message.startswith(ROUTE_REJECTIONS):
         publish_route_notification(env, share, rejected=True, message=message)
+        record_rejected_launch(env, share)
     try:
         if share == SHARE and not os.path.ismount(share.parent):
             # Never leave guest-only logs behind an unmounted Mac share.
@@ -292,6 +293,68 @@ def route_notice(message, env=None, share=SHARE, *, emit=True, remember=True):
             stream.flush()
     except OSError as error:
         print(f'LIMEN_ROUTE_LOG_FAILED:{error}', file=sys.stderr, flush=True)
+
+
+def claim_diagnostics_retry(env, request=Path('/mnt/mac/Shared/LimenSettings/diagnostics-next-launch.json'),
+                            claims=None, now=time.time, program=None):
+    """One explicit, expiring per-game request; no Steam/prefix config edits."""
+    if env.get('LIMEN_STEAM_DRIVER_PROBE') == '1':
+        return False
+    if program is not None:
+        name = str(program).replace('\\', '/').rsplit('/', 1)[-1].lower()
+        if (not name.endswith('.exe') or name.startswith(('steam.', 'wineboot', 'iscriptevaluator', 'msiexec'))
+                or 'setup' in name or 'install' in name):
+            return False
+    try:
+        descriptor = os.open(request, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return False
+            raw = stream.read(1025)
+        if len(raw) > 1024:
+            return False
+        value = json.loads(raw)
+        appid = env.get('SteamAppId', env.get('STEAM_COMPAT_APP_ID', ''))
+        if (not isinstance(value, dict) or set(value) != {'version', 'app_id', 'created', 'nonce'}
+                or type(value['version']) is not int or value['version'] != 1
+                or type(value['app_id']) is not int or value['app_id'] in (0, 480)
+                or str(value['app_id']) != appid
+                or type(value['created']) is not int or not 0 <= now() - value['created'] <= 300
+                or not isinstance(value['nonce'], str)
+                or not re.fullmatch(r'[.a-zA-Z0-9_-]{1,96}', value['nonce'])):
+            return False
+        claims = Path.home() / 'build/limen/diagnostic-retries' if claims is None else claims
+        claims.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # A single marker per title bounds retained files. Serialize competing
+        # launches before claiming the same nonce; never wait on another launch.
+        descriptor = os.open(claims / appid, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(descriptor, 'r+') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return False
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if stream.read(128) == value['nonce']:
+                return False
+            stream.seek(0)
+            stream.truncate()
+            stream.write(value['nonce'])
+        env['LIMEN_CRASH_DIAGNOSTICS'] = '1'
+        env['PROTON_LOG'] = '-fex'
+        return True
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def record_rejected_launch(env, share=SHARE):
+    """Route rejection precedes Wine, so give it its own final local record."""
+    identity = env.get('LIMEN_STEAM_ROUTE_NOTICE_ID', '')
+    program = env.get('LIMEN_STEAM_ROUTE_NOTICE_PROGRAM', '')
+    if not re.fullmatch('[0-9a-f]{32}', identity) or not program:
+        return
+    local = dict(env)
+    game = GameSessionRecord(local, program, share, session_id=identity)
+    if game.path is not None:
+        game.record['launch_failure'] = True
+        game.finish(2, {})
 
 
 def environment(env, share=SHARE):
@@ -555,7 +618,7 @@ class GameSessionRecord:
     redirects stdout. They contain no argv, environment, prefix path or account
     data. Collection failure never changes the game exit status.
     """
-    def __init__(self, env, program, share=SHARE, clock=time.monotonic, wall=time.time):
+    def __init__(self, env, program, share=SHARE, clock=time.monotonic, wall=time.time, session_id=None):
         import uuid
         self.path = None
         # This prefix is launch-scoped; inherited probe/desktop values must not
@@ -565,6 +628,7 @@ class GameSessionRecord:
         self.clock = clock
         self.started = clock()
         self.record = {}
+        self.log_start = None
         name = str(program).replace('\\', '/').rsplit('/', 1)[-1][:256]
         if (env.get('LIMEN_STEAM_DRIVER_PROBE') == '1' or not name.lower().endswith('.exe')
                 or name.lower().startswith(('steam.', 'wineboot', 'iscriptevaluator', 'msiexec'))
@@ -598,7 +662,7 @@ class GameSessionRecord:
             appid = int(appid) if appid.isascii() and appid.isdecimal() else None
             if appid == 480 or appid is not None and not 0 < appid <= 0xffffffff:
                 appid = None
-            session_id = uuid.uuid4().hex
+            session_id = session_id or uuid.uuid4().hex
             self.path = directory / (session_id + '.json')
             def flag(key):
                 value = env.get(key)
@@ -614,6 +678,14 @@ class GameSessionRecord:
                 status=None, windows_exception=None,
             )
             self.write()
+            if appid and env.get('PROTON_LOG_DIR'):
+                log = Path(env['PROTON_LOG_DIR']) / f'steam-{appid}.log'
+                try:
+                    meta = log.stat(follow_symlinks=False)
+                    if stat.S_ISREG(meta.st_mode):
+                        self.log_start = (meta.st_dev, meta.st_ino, meta.st_size)
+                except OSError:
+                    pass
             # Mesa 0024 and Neptune 0012 publish separately named, bounded
             # cumulative snapshots for the selected process/device or WSI.
             # Steam/standalone Wine descendants inherit this fresh association.
@@ -653,7 +725,11 @@ class GameSessionRecord:
                 if log.is_file() and not log.is_symlink():
                     import re
                     with log.open('rb') as stream:
-                        stream.seek(max(0, log.stat().st_size - 65536))
+                        meta = os.fstat(stream.fileno())
+                        start = 0
+                        if self.log_start and (meta.st_dev, meta.st_ino) == self.log_start[:2] and meta.st_size >= self.log_start[2]:
+                            start = self.log_start[2]
+                        stream.seek(max(start, meta.st_size - 65536))
                         tail = stream.read(65536).decode('utf-8', 'replace')
                     matches = re.findall(r'(?:Unhandled exception|exception code|code=)[: =]*(?:0x)?([cC][0-9a-fA-F]{7})', tail, re.IGNORECASE)
                     if matches:

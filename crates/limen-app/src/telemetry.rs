@@ -446,11 +446,12 @@ impl HangWatchdog {
         foreground: bool,
         frames: u64,
     ) {
-        if !alive || !foreground {
+        if !alive || !foreground || frames == 0 {
             *self = Self::default();
             return;
         }
         if self.identity.as_deref() != Some(identity)
+            || self.last_sample.is_some_and(|previous| at < previous)
             || frames < self.frames
             || self
                 .last_sample
@@ -526,5 +527,19 @@ mod tests {
         assert!(!watch.poll(Duration::from_secs(40)));
         watch.observe("other", Duration::from_secs(41), true, true, 1);
         assert!(!watch.poll(Duration::from_secs(41)));
+    }
+
+    #[test]
+    fn watchdog_does_not_call_loading_or_clock_regression_a_hang() {
+        let mut watch = HangWatchdog::default();
+        for second in 0..30 {
+            watch.observe("game", Duration::from_secs(second), true, true, 0);
+            assert!(!watch.poll(Duration::from_secs(second)));
+        }
+        watch.observe("game", Duration::from_secs(30), true, true, 10);
+        watch.observe("game", Duration::from_secs(20), true, true, 10);
+        assert!(!watch.poll(Duration::from_secs(20)));
+        watch.observe("game", Duration::from_secs(21), false, true, 10);
+        assert!(!watch.poll(Duration::from_secs(21)));
     }
 }
