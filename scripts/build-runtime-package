@@ -74,6 +74,7 @@ if test "$(basename -- "$seed")" != runtime-root.ext4; then
     # must keep its bytes but use the installer's canonical archive name.
     python3 "$project_dir/tools/runtime_seed.py" "$seed" "$stage/guest-seed/runtime-root.ext4.tar.zst"
 elif test -f "$seed_archive" && \
+    python3 "$project_dir/tools/runtime_seed.py" --check-cache "$seed_archive" && \
     python3 "$project_dir/tools/runtime_release_gate.py" seed-cache-match \
         --seed "$seed" --archive "$seed_archive"; then
     cp "$seed_archive" "$stage/guest-seed/runtime-root.ext4.tar.zst"

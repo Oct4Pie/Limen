@@ -1354,7 +1354,8 @@ mv "$dev_disk_temporary" "$guest_dir/runtime-dev.ext4"
 # Package the immutable sparse user seed once beside the canonical image.
 # Limen.app iterations can copy this archive instead of recompressing the
 # same multi-gigabyte ext4 file for every host-shell build.
-python3 "$project_dir/tools/runtime_seed.py" "$guest_dir/runtime-root.ext4" "$guest_dir/runtime-root.ext4.tar.zst"
+python3 "$project_dir/tools/runtime_seed.py" "$guest_dir/runtime-root.ext4" "$guest_dir/runtime-root.ext4.tar.zst" \
+    --receipt "$guest_dir/runtime-root.ext4.tar.zst.compression.json"
 
 docker run --rm --platform linux/arm64 "$arm_user_image" \
     dpkg-query -W '-f=${Package}\t${Version}\n' \

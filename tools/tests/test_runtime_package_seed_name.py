@@ -61,6 +61,20 @@ class RuntimeSeedArchiveTests(unittest.TestCase):
         parsed = tarfile.TarInfo.frombuf(header.tobuf(tarfile.GNU_FORMAT), "utf-8", "strict")
         self.assertEqual(parsed.size, header.size)
 
+    def test_seed_cache_requires_current_compression_policy_and_exact_archive(self):
+        from tools.runtime_seed import cache_matches, pack
+        archive = self.root / "cached.tar.zst"
+        self.assertFalse(cache_matches(archive))
+        receipt = archive.with_name(archive.name + ".compression.json")
+        pack(self.seed, archive, receipt)
+        self.assertTrue(cache_matches(archive))
+        data = archive.read_bytes()
+        archive.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        self.assertFalse(cache_matches(archive))
+        archive.write_bytes(data)
+        receipt.write_text('{"policy":"old-level-3"}')
+        self.assertFalse(cache_matches(archive))
+
 
     def test_builder_manifest_binds_lossless_kernel_notices(self):
         import base64

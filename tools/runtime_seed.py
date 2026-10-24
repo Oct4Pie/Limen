@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,7 +12,24 @@ import tarfile
 import tempfile
 
 
-def pack(seed: Path, output: Path) -> None:
+POLICY = "gnu-tar-zstd-9-long27-v1"
+
+
+def cache_matches(archive: Path) -> bool:
+    receipt = archive.with_name(archive.name + ".compression.json")
+    if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 4096:
+        return False
+    try:
+        record = json.loads(receipt.read_bytes())
+        if record.get("policy") != POLICY or record.get("size") != archive.stat().st_size:
+            return False
+        with archive.open("rb") as source:
+            return hashlib.file_digest(source, "sha256").hexdigest() == record.get("sha256")
+    except (ValueError, OSError, AttributeError):
+        return False
+
+
+def pack(seed: Path, output: Path, receipt: Path | None = None) -> None:
     if output.exists() or output.is_symlink():
         raise ValueError("refusing to overwrite seed archive")
     if seed.is_symlink() or not seed.is_file() or seed.stat().st_size <= 0:
@@ -41,16 +60,27 @@ def pack(seed: Path, output: Path) -> None:
             destination.flush()
             os.fsync(destination.fileno())
         os.link(temporary, output)
+        if receipt:
+            with output.open("rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            receipt.write_text(json.dumps({"policy": POLICY, "size": output.stat().st_size,
+                                           "sha256": digest}, sort_keys=True) + "\n")
     finally:
         Path(temporary).unlink(missing_ok=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("seed", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("seed", type=Path, nargs="?")
+    parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--check-cache", type=Path)
     args = parser.parse_args()
-    pack(args.seed, args.output)
+    if args.check_cache:
+        raise SystemExit(0 if cache_matches(args.check_cache) else 1)
+    if args.seed is None or args.output is None:
+        parser.error("seed and output are required")
+    pack(args.seed, args.output, args.receipt)
 
 
 if __name__ == "__main__":
