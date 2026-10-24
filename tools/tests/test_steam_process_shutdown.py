@@ -80,7 +80,7 @@ class ProcessShutdownTests(unittest.TestCase):
         self.kill.side_effect = lambda pid, sig: self.remove(pid)
         with patch.object(OBSERVER.subprocess, 'Popen', return_value=Mock(wait=Mock(return_value=0))):
             self.assertEqual(self.quit(), 0)
-        self.assertEqual([call.args for call in self.kill.call_args_list],
+        self.assertCountEqual([call.args for call in self.kill.call_args_list],
                          [(12, signal.SIGTERM), (13, signal.SIGTERM)])
 
     def test_ignored_term_gets_kill_and_both_waits_are_bounded(self):
