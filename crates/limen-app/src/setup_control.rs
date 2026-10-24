@@ -80,9 +80,10 @@ impl SetupProgress {
         match self {
             Self::Checking => "Getting ready…".to_owned(),
             Self::Downloading { received, total } if *total > 0 => format!(
-                "Downloading Limen — {}% of {} MB",
-                percent(*received, *total),
+                "Downloading… {} of {} MB ({}%)",
+                received.min(total) / 1_000_000,
                 total.div_ceil(1_000_000),
+                percent(*received, *total),
             ),
             Self::Downloading { .. } => "Downloading Limen…".to_owned(),
             Self::Verifying => "Verifying download…".to_owned(),

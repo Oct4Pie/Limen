@@ -37,21 +37,20 @@ but are less tested; reports from them are especially welcome.
 
 ## Install and first launch
 
-1. Copy **Limen.app** to your Applications folder.
+1. Open the disk image and drag **Limen** to **Applications**.
 2. Open it. Pre-release builds are not notarized by Apple yet; if macOS
    refuses to open the app, Control-click it in Finder and choose **Open**,
    or allow it in System Settings → Privacy & Security.
 3. The welcome screen then says Limen will set up everything it needs to run
    your Windows games, once. Start it.
 
-The first launch prepares the **runtime**: a sealed, versioned package with
-the Linux kernel and a ready-made Debian disk image. Depending on the build,
-the runtime is either included in the app or downloaded (downloads resume if
-interrupted). Limen then verifies it, installs it, and creates your personal
-Linux disk. The progress lines read "Getting ready…", "Downloading Limen…"
-(only when it downloads), "Verifying download…", "Installing…" and "Setting
-up Limen…". You can cancel and resume later. If setup stops, choose **Resume**
-or **Try Again**; **Details…** shows the last step and the error.
+The first launch downloads what Limen needs to run your games, then checks
+and installs it. Download progress shows how much has arrived and the total
+size. Some private builds include the download already.
+
+You can cancel and resume later. Limen keeps your download progress, so a lost
+connection doesn't mean starting over. If setup stops, choose **Resume** or
+**Try Again**. **Details…** has more information if you need help.
 
 When setup finishes, the window says "Limen is ready". Choose **Start** to
 open the Linux desktop in the Limen window.

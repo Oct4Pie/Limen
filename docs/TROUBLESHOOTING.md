@@ -328,6 +328,13 @@ isn't fully polished yet. Don't quit Limen during an update.
 
 ## App and installation
 
+### The first download stops
+
+Check your internet connection, then choose **Resume** or **Try Again**.
+Limen keeps the part you've already downloaded. If the download service
+can't continue from that point, Limen starts a new download automatically.
+Open **Details…** if it still won't finish.
+
 ### macOS says the app can't be checked or is damaged
 
 Pre-release bundles are not notarized by Apple yet. If macOS refuses to open
