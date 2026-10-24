@@ -160,7 +160,9 @@ def trim(root: Path, symbols: Path, objcopy: str, preserve_index: bool = False) 
     # The app only launches native Proton. FEX still needs this root's ELF
     # loader/shared libraries, but never Debian's parallel Wine installation.
     unused = ["opt/limen/x86-rootfs/usr/lib/x86_64-linux-gnu/wine",
-              "opt/limen/x86-rootfs/usr/lib/wine"]
+              "opt/limen/x86-rootfs/usr/lib/wine",
+              "opt/limen/x86-rootfs/root/build/rosetta",
+              "opt/limen/proton/proton.orig"]
     # This VMM exposes virtio-gpu, never PCI/platform hardware. Keep Venus and
     # Lavapipe, including diagnostic menu rows; gfxstream isn't shipped.
     for name in ("asahi", "broadcom", "freedreno", "gfxstream", "intel", "nouveau", "panfrost", "powervr_mesa", "radeon"):
@@ -205,7 +207,14 @@ def trim(root: Path, symbols: Path, objcopy: str, preserve_index: bool = False) 
     for prefix in (() if preserve_index else ("usr/share/doc", "opt/limen/x86-rootfs/usr/share/doc")):
         for path in sorted((root / prefix).rglob("*")):
             if (not path.is_symlink() and path.is_file() and "limen-build" not in path.parts
-                    and path.name.lower().startswith(("changelog", "readme", "news", "todo"))):
+                    and path.name.lower().startswith(("changelog", "readme", "news", "todo", "manpage"))):
+                removed.append({"path": path.relative_to(root).as_posix(), "bytes": path.stat().st_size})
+                path.unlink()
+    # Standalone POD files are manuals. Perl's .pm/.al/.bs modules and their
+    # embedded documentation remain byte-identical for installed loaders.
+    for prefix in (() if preserve_index else ("usr/share/perl", "opt/limen/x86-rootfs/usr/share/perl")):
+        for path in sorted((root / prefix).rglob("*.pod")):
+            if path.is_file() and not path.is_symlink():
                 removed.append({"path": path.relative_to(root).as_posix(), "bytes": path.stat().st_size})
                 path.unlink()
     # Perl's interpreter and compiled modules stay. These are XS development

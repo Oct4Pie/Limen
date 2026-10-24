@@ -10,7 +10,9 @@ edited. Run after Proton's normal redist and before output locks are written.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -23,6 +25,27 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def normalize_lock(output):
+    """Keep frozen hashes checkable after relocation, without builder paths."""
+    output = output.resolve()
+    lock = output / "artifacts.lock"
+    records = {}
+    for line in lock.read_text().splitlines():
+        match = re.fullmatch(r"([a-f0-9]{64})  (.+)", line)
+        if not match:
+            raise ValueError("invalid Proton artifact lock record")
+        relative = Path(match[2])
+        if relative.is_absolute():
+            relative = relative.relative_to(output)
+        if not relative.parts or ".." in relative.parts:
+            raise ValueError("Proton artifact escapes its output")
+        target = output / relative
+        if target.is_symlink() or not target.is_file() or sha(target) != match[1]:
+            raise ValueError("Proton artifact differs from its frozen hash")
+        records[relative.as_posix()] = match[1]
+    lock.write_text("".join(digest + "  " + name + "\n" for name, digest in sorted(records.items())))
+
+
 def rebuild(build, output, image, jobs, epoch):
     obj = build / "obj-wine-aarch64"
     if not (obj / "Makefile").is_file():
@@ -33,8 +56,10 @@ def rebuild(build, output, image, jobs, epoch):
             if path.is_symlink() or not path.is_file():
                 raise ValueError("missing expected generated Wine object: " + str(path))
             path.unlink()
-    subprocess.run(["docker", "run", "--rm", "--platform", "linux/arm64",
-                    "--volume", f"{build}:{build}", "--workdir", str(obj),
+    user = [] if "ROOTLESS_CONTAINER := 1" in (build / "Makefile").read_text() else ["--user", f"{os.getuid()}:{os.getgid()}"]
+    subprocess.run(["docker", "run", "--rm", "--platform", "linux/arm64", *user,
+                    "--volume", f"{build}:/build/proton", "--workdir", "/build/proton/obj-wine-aarch64",
+                    "--env", "CCACHE_DISABLE=1", "--env", "HOME=/build/proton/container-home",
                     "--env", f"SOURCE_DATE_EPOCH={epoch}", image,
                     "make", f"-j{jobs}", "datadir=/opt/limen/proton/files/share",
                     *[f"dlls/{module}/all" for module, _ in MODULES]], check=True)
@@ -63,10 +88,11 @@ def rebuild(build, output, image, jobs, epoch):
     lock = output / "artifacts.lock"
     if lock.exists():
         lines = lock.read_text().splitlines()
-        changed = {str(output / row["path"]) for row in records}
+        changed = {name for row in records for name in (row["path"], str(output / row["path"]))}
         lines = [line for line in lines if line.split("  ", 1)[-1] not in changed]
         lines += [row["sha256"] + "  " + str(output / row["path"]) for row in records]
         lock.write_text("\n".join(lines) + "\n")
+        normalize_lock(output)
     return record
 
 
@@ -87,9 +113,12 @@ if __name__ == "__main__":
     parser.add_argument("--image")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--normalize-lock", action="store_true")
     parser.add_argument("--source-date-epoch", required=True, type=int)
     args = parser.parse_args()
-    if args.verify:
+    if args.normalize_lock:
+        normalize_lock(args.output)
+    elif args.verify:
         verify(args.output, args.source_date_epoch)
     else:
         if not args.build or not args.image:

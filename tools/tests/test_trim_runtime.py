@@ -29,10 +29,12 @@ class RuntimeTrimTests(unittest.TestCase):
         alias.parent.mkdir(parents=True)
         alias.symlink_to("/host-only-cache")
         removed = ["usr/share/i18n/locales/fr_FR", "usr/include/unused.h",
+                   "usr/share/perl/5.40.1/Pod/perldiag.pod", "usr/share/doc/fixture/MANPAGE.md",
                    "opt/limen/x86-rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/kernel32.dll",
                    "usr/lib/aarch64-linux-gnu/libvulkan_gfxstream.so",
                    "usr/lib/aarch64-linux-gnu/perl/5.40.1/CORE/perl.h"]
         kept = ["usr/lib/locale/locale-archive", "usr/share/fonts/default.ttf",
+                "usr/share/perl/5.40.1/Pod/Simple.pm",
                 "usr/share/doc/libc6/copyright", "usr/share/doc/earlyoom/limen/limen-pressure.h",
                 "usr/lib/aarch64-linux-gnu/libvulkan_lvp.so",
                 "usr/lib/aarch64-linux-gnu/libvulkan_virtio.so",
@@ -59,6 +61,12 @@ class RuntimeTrimTests(unittest.TestCase):
         self.assertTrue(os.path.samefile(first, second))
         self.assertFalse(os.path.samefile(first, other_mode))
         self.assertFalse(os.path.samefile(first, state))
+
+    def test_docker_rosetta_directory_is_not_a_runtime_component(self):
+        path = self.root / "opt/limen/x86-rootfs/root/build/rosetta"
+        path.mkdir(parents=True)
+        trim(self.root, self.work / "symbols", self.objcopy)
+        self.assertFalse(path.exists())
 
     def test_developer_overlay_keeps_compilation_headers_and_existing_player_index(self):
         header = self.file("usr/include/fixture.h")

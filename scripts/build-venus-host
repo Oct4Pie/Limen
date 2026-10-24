@@ -399,6 +399,8 @@ fatal_ring_patch_actual=$(shasum -a 256 "$fatal_ring_patch" | awk '{print $1}')
 stream_proxy_eof_patch_actual=$(shasum -a 256 "$stream_proxy_eof_patch" | awk '{print $1}')
 dependency_inputs=$(
     {
+        shasum -a 256 "$0" "$project_dir/scripts/lib/public-build-env"
+        printf '%s\n' "$CFLAGS" "$CXXFLAGS" "$OBJCFLAGS" "$OBJCXXFLAGS"
         printf '%s\n' "$memory_import_details_patch_sha256"
         printf '%s\n' "$shm_import_patch_sha256"
         printf '%s\n' "$default_state_patch_sha256"
@@ -425,13 +427,15 @@ fi
 
 if test -f "$build_dir/build.ninja"; then
     meson setup --reconfigure "$build_dir" "$source_dir" \
-        -Dc_args="$CFLAGS" -Dobjc_args="$OBJCFLAGS" \
+        -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
+        -Dobjc_args="$OBJCFLAGS" -Dobjcpp_args="$OBJCXXFLAGS" \
         -Dtests=false -Dvtest=false -Dcheck-gl-errors=false \
         -Dvenus=true -Dneptune=true -Dvulkan-dload=true \
         -Drender-server-mode=process -Dplatforms=egl
 else
     meson setup "$build_dir" "$source_dir" \
-        -Dc_args="$CFLAGS" -Dobjc_args="$OBJCFLAGS" \
+        -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
+        -Dobjc_args="$OBJCFLAGS" -Dobjcpp_args="$OBJCXXFLAGS" \
         -Dtests=false -Dvtest=false -Dcheck-gl-errors=false \
         -Dvenus=true -Dneptune=true -Dvulkan-dload=true \
         -Drender-server-mode=process -Dplatforms=egl

@@ -285,6 +285,7 @@ test -z "$bad_submodules" || {
 runtime_lock_matches() {
     lock=$1
     test -f "$lock" || return 1
+    grep -Fqx 'source_path_policy=portable-v2-stable-mounts' "$lock" || return 1
     if test "$profile" = fex-2610-candidate; then
         grep -Fqx 'proton_tag=bleeding-edge-20261008-fex-2610-candidate' "$lock" || return 1
         grep -Fqx "fex_cache_fix_patch_sha256=$fex_cache_patch_sha256" "$lock" || return 1
@@ -320,7 +321,7 @@ if test "$fex_only" = 0 &&
    test -f "$output_dir/artifacts.lock" &&
    python3 "$project_dir/tools/proton_portable_data.py" --output "$output_dir" --verify \
        --source-date-epoch "$source_date_epoch" >/dev/null 2>&1 &&
-   grep -Fq "$output_dir/files/lib/wine/aarch64-windows/msi.dll" "$output_dir/artifacts.lock" &&
+   grep -Fq 'files/lib/wine/aarch64-windows/msi.dll' "$output_dir/artifacts.lock" &&
    (cd "$output_dir" && shasum -a 256 -c artifacts.lock >/dev/null 2>&1) &&
    cmp -s "$output_dir/files/lib/wine/aarch64-windows/libarm64ecfex.dll" \
        "$output_dir/files/share/default_pfx_arm64/drive_c/windows/system32/libarm64ecfex.dll" &&
@@ -419,7 +420,7 @@ fi
 {
     printf 'project_dir=%s\n' "$project_dir"
     printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
-    printf 'source_path_policy=portable-v1\n'
+    printf 'source_path_policy=portable-v2-stable-mounts\n'
     printf 'proton_revision=%s\n' "$revision"
     printf 'source_date_epoch=%s\n' "$source_date_epoch"
     printf 'sdk_image=%s\n' "$sdk_image"
@@ -441,6 +442,24 @@ fi
 mkdir -p "$build_dir" "$output_dir"
 cp "$expected_inputs" "$build_dir/.limen-inputs"
 
+# Installation prefixes are compiled data too; debug prefix maps cannot fix
+# them. Give every configure/compiler a stable container workspace.
+proton_sdk() {
+    sdk_user=
+    if ! grep -Eq '^ROOTLESS_CONTAINER *:= *1$' "$build_dir/Makefile"; then
+        sdk_user="--user $(id -u):$(id -g)"
+    fi
+    mkdir -p "$build_dir/container-home" "$build_dir/cargo-home" "$build_dir/container-cache"
+    # sdk_user contains only a fixed flag and numeric local uid/gid.
+    # shellcheck disable=SC2086
+    docker run --rm --platform linux/arm64 $sdk_user \
+        --volume "$source_dir:/usr/src/proton" --volume "$build_dir:/build/proton" \
+        --volume "$output_dir:/output" --workdir /build/proton \
+        --env HOME=/build/proton/container-home --env CARGO_HOME=/build/proton/cargo-home \
+        --env XDG_CACHE_HOME=/build/proton/container-cache \
+        "$sdk_image" "$@"
+}
+
 (
     cd "$build_dir"
     if test ! -f "$build_dir/Makefile"; then
@@ -453,20 +472,21 @@ cp "$expected_inputs" "$build_dir/.limen-inputs"
         printf '%s\n' 'reusing configured Proton build tree'
     fi
 
+    python3 - "$build_dir/Makefile" "$source_dir" "$build_dir" <<'PY_STABLE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace(sys.argv[2], '/usr/src/proton').replace(sys.argv[3], '/build/proton'))
+PY_STABLE
     if ! grep -q '^# Limen portable source paths$' "$build_dir/Makefile"; then
         cat >> "$build_dir/Makefile" <<EOF_PATHS
 # Limen portable source paths
-CFLAGS += -ffile-prefix-map=$HOME=/build/home -ffile-prefix-map=$source_dir=/usr/src/proton -ffile-prefix-map=$build_dir=/usr/src/proton-build
+CFLAGS += -ffile-prefix-map=/build/proton=/usr/src/proton-build
 EOF_PATHS
     fi
     if test "$fex_only" = 1; then
         printf '%s\n' "building Proton-integrated FEX only with $jobs workers"
-        docker run --rm --platform linux/arm64 \
-            --volume "$source_dir:$source_dir" \
-            --volume "$build_dir:$build_dir" \
-            --workdir "$build_dir" \
-            "$sdk_image" \
-            make -j"$jobs" -f Makefile CONTAINER=1 \
+        proton_sdk make -j"$jobs" -f Makefile CONTAINER=1 \
                 BASE_SOURCE_DATE_EPOCH="$source_date_epoch" fex fex_unixlib
         exit 0
     fi
@@ -503,7 +523,7 @@ EOF_PATHS
     parallel_log="$build_dir/build-parallel.log"
     serial_log="$build_dir/build-serial.log"
     printf '%s\n' "building Proton with $jobs workers (log: $parallel_log)"
-    if ! gmake -j"$jobs" MAKE=make \
+    if ! proton_sdk make -j"$jobs" MAKE=make CONTAINER=1 \
         BASE_SOURCE_DATE_EPOCH="$source_date_epoch" redist \
         >"$parallel_log" 2>&1; then
         printf '%s\n' \
@@ -513,7 +533,7 @@ EOF_PATHS
         # Make only this generated distribution tree owner-writable so the
         # serial retry can remove and extract the target atomically.
         test ! -d "$build_dir/dist" || chmod -R u+rwX "$build_dir/dist"
-        if ! gmake -j1 MAKE=make \
+        if ! proton_sdk make -j1 MAKE=make CONTAINER=1 \
             BASE_SOURCE_DATE_EPOCH="$source_date_epoch" redist \
             >"$serial_log" 2>&1; then
             tail -n 100 "$parallel_log" >&2
@@ -634,6 +654,8 @@ if test "$fex_only" = 1; then
             "$output_dir/files/lib/wine/dxvk/aarch64-windows/d3d11.dll" \
             "$output_dir/files/lib/wine/dxvk/aarch64-windows/dxgi.dll"
     } >"$output_dir/artifacts.lock"
+    python3 "$project_dir/tools/proton_portable_data.py" --output "$output_dir" \
+        --normalize-lock --source-date-epoch "$source_date_epoch"
     printf '%s\n' 'Proton-integrated FEX bridge refresh complete'
     exit 0
 fi
@@ -676,15 +698,13 @@ for dxvk_abi in arm64ec i386; do
         arm64ec) dxvk_install_arch=aarch64-windows ;;
         i386) dxvk_install_arch=i386-windows ;;
     esac
-    docker run --rm --platform linux/arm64 \
-        --volume "$project_dir:$project_dir" \
-        --workdir "$build_dir/obj-dxvk-$dxvk_abi" \
-        "$sdk_image" sh -ec '
+    proton_sdk sh -ec '
+            cd "/build/proton/obj-dxvk-$3"
             ninja -j "$1" src/d3d11/d3d11.dll src/d3d9/d3d9.dll src/dxgi/dxgi.dll
             for module in d3d11 d3d9 dxgi; do
                 llvm-objcopy --strip-debug "src/$module/$module.dll" "$2/$module.dll"
             done
-        ' sh "$jobs" "$output_dir/files/lib/wine/dxvk/$dxvk_install_arch"
+        ' sh "$jobs" "/output/files/lib/wine/dxvk/$dxvk_install_arch" "$dxvk_abi"
 done
 
 wine_description=$(file -b "$output_dir/files/bin-arm64/wine")
@@ -754,6 +774,7 @@ esac
 git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
 {
     printf 'schema=1\n'
+    printf 'source_path_policy=portable-v2-stable-mounts\n'
     printf 'proton_revision=%s\n' "$revision"
     if test "$profile" = fex-2610-candidate; then
         printf 'proton_tag=bleeding-edge-20261008-fex-2610-candidate\n'
@@ -842,6 +863,8 @@ with (root / "artifacts.lock").open("a") as lock:
     for row in json.loads((root / "portable-data.json").read_text())["files"]:
         lock.write(row["sha256"] + "  " + str(root / row["path"]) + "\n")
 PY_PORTABLE_LOCK
+python3 "$project_dir/tools/proton_portable_data.py" --output "$output_dir" \
+    --normalize-lock --source-date-epoch "$source_date_epoch"
 
 file \
     "$output_dir/files/bin-arm64/wine" \
