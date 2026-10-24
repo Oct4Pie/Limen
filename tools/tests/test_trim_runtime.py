@@ -25,6 +25,9 @@ class RuntimeTrimTests(unittest.TestCase):
         return result
 
     def test_unused_payload_removed_but_locales_licences_and_software_routes_survive(self):
+        alias = self.root / "opt/limen/x86-rootfs/root/build/rosetta"
+        alias.parent.mkdir(parents=True)
+        alias.symlink_to("/host-only-cache")
         removed = ["usr/share/i18n/locales/fr_FR", "usr/include/unused.h",
                    "opt/limen/x86-rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/kernel32.dll",
                    "usr/lib/aarch64-linux-gnu/libvulkan_gfxstream.so",
@@ -39,6 +42,7 @@ class RuntimeTrimTests(unittest.TestCase):
         for path in removed + kept:
             self.file(path)
         record = trim(self.root, self.work / "symbols", self.objcopy)
+        self.assertFalse(alias.is_symlink())
         for path in removed:
             self.assertFalse((self.root / path).exists(), path)
         for path in kept:
@@ -55,6 +59,15 @@ class RuntimeTrimTests(unittest.TestCase):
         self.assertTrue(os.path.samefile(first, second))
         self.assertFalse(os.path.samefile(first, other_mode))
         self.assertFalse(os.path.samefile(first, state))
+
+    def test_developer_overlay_keeps_compilation_headers_and_existing_player_index(self):
+        header = self.file("usr/include/fixture.h")
+        docs = self.file("usr/share/doc/compiler/README")
+        index = self.file("usr/local/share/limen/runtime-symbols.json", b"player index")
+        trim(self.root, self.work / "developer-symbols", self.objcopy, preserve_index=True)
+        self.assertTrue(header.exists())
+        self.assertTrue(docs.exists())
+        self.assertEqual(index.read_bytes(), b"player index")
 
     def test_real_aarch64_elf_keeps_loaded_segments_build_id_and_debug_link(self):
         compiler = shutil.which("clang")

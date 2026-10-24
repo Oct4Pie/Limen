@@ -151,6 +151,12 @@ def trim(root: Path, symbols: Path, objcopy: str, preserve_index: bool = False) 
         raise ValueError("need a staging directory and a new symbols directory")
     symbols.mkdir(parents=True)
     removed = []
+    # Docker's ARM64 export may leave its host Rosetta-cache alias in the x86
+    # root. FEX never uses it; don't ship or follow a host-emulation reference.
+    rosetta = root / "opt/limen/x86-rootfs/root/build/rosetta"
+    if rosetta.is_symlink():
+        removed.append({"path": rosetta.relative_to(root).as_posix(), "bytes": 0})
+        rosetta.unlink()
     # The app only launches native Proton. FEX still needs this root's ELF
     # loader/shared libraries, but never Debian's parallel Wine installation.
     unused = ["opt/limen/x86-rootfs/usr/lib/x86_64-linux-gnu/wine",
@@ -185,15 +191,18 @@ def trim(root: Path, symbols: Path, objcopy: str, preserve_index: bool = False) 
                 rows.append(row)
     # Compiled locale-archive remains. Keep original copyright/licence and
     # independently built component records consumed by the notice collector.
-    for relative in ("usr/share/man", "usr/share/info", "usr/include", "usr/share/i18n",
+    prune_dirs = ("usr/share/man", "usr/share/info", "usr/include", "usr/share/i18n",
                      "opt/limen/x86-rootfs/usr/share/man", "opt/limen/x86-rootfs/usr/share/info",
-                     "opt/limen/x86-rootfs/usr/include", "opt/limen/x86-rootfs/usr/share/i18n"):
+                     "opt/limen/x86-rootfs/usr/include", "opt/limen/x86-rootfs/usr/share/i18n")
+    # Developer overlays need their compilation headers/docs. Only reapply
+    # binary splitting there so signed player artifacts remain identical.
+    for relative in (() if preserve_index else prune_dirs):
         directory = root / relative
         if directory.is_dir() and not directory.is_symlink():
             size = sum(p.stat().st_size for p in directory.rglob("*") if p.is_file() and not p.is_symlink())
             removed.append({"path": relative, "bytes": size})
             shutil.rmtree(directory)
-    for prefix in ("usr/share/doc", "opt/limen/x86-rootfs/usr/share/doc"):
+    for prefix in (() if preserve_index else ("usr/share/doc", "opt/limen/x86-rootfs/usr/share/doc")):
         for path in sorted((root / prefix).rglob("*")):
             if (not path.is_symlink() and path.is_file() and "limen-build" not in path.parts
                     and path.name.lower().startswith(("changelog", "readme", "news", "todo"))):
@@ -201,7 +210,8 @@ def trim(root: Path, symbols: Path, objcopy: str, preserve_index: bool = False) 
                 path.unlink()
     # Perl's interpreter and compiled modules stay. These are XS development
     # headers, used to build extensions rather than load an installed module.
-    for pattern in ("usr/lib/aarch64-linux-gnu/perl/*/CORE/*.h", "usr/share/perl/*/Encode/encode.h"):
+    header_patterns = ("usr/lib/aarch64-linux-gnu/perl/*/CORE/*.h", "usr/share/perl/*/Encode/encode.h")
+    for pattern in (() if preserve_index else header_patterns):
         for path in sorted(root.glob(pattern)):
             if path.is_file() and not path.is_symlink():
                 removed.append({"path": path.relative_to(root).as_posix(), "bytes": path.stat().st_size})

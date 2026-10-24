@@ -344,10 +344,21 @@ x86_container=
 dev_container=
 symbols_work=
 seed_work=
+build_complete=0
 cleanup() {
     test -z "$arm_container" || docker rm -f "$arm_container" >/dev/null 2>&1 || true
     test -z "$x86_container" || docker rm -f "$x86_container" >/dev/null 2>&1 || true
     test -z "$dev_container" || docker rm -f "$dev_container" >/dev/null 2>&1 || true
+    if test "$build_complete" = 0 && test "${LIMEN_RUNTIME_KEEP_FAILED_STAGE:-0}" = 1; then
+        case "$runtime_dir" in "$project_dir"/build/results/*)
+            if test -d "$stage"; then
+                saved_stage="$runtime_dir/failed-stage-$$"
+                mv "$stage" "$saved_stage"
+                printf '%s\n' "kept failed staging tree for diagnosis: $saved_stage" >&2
+            fi
+            ;;
+        esac
+    fi
     rm -rf "$stage"
     rm -f "$arm_tar" "$arm_dev_tar" "$x86_tar" "$disk_temporary" "$dev_disk_temporary"
     rm -f "$arm_meta" "$arm_dev_meta" "$x86_meta"
@@ -1558,4 +1569,5 @@ printf '%s\n' "built $guest_dir/runtime-root.ext4 (user)"
 printf '%s\n' "built $guest_dir/runtime-dev.ext4 (developer harness)"
 
 trap - EXIT HUP INT TERM
+build_complete=1
 cleanup
