@@ -9,6 +9,13 @@ use anyhow::{Context, Result};
 use std::{env, iter, process::Command};
 
 pub(crate) fn tar_command() -> Result<Command> {
+    let mut command = tool_command("/usr/bin/tar")?;
+    #[cfg(target_os = "macos")]
+    command.args(["--options", "read_concatenated_archives"]);
+    Ok(command)
+}
+
+pub(crate) fn tool_command(program: &str) -> Result<Command> {
     let executable = env::current_exe().context("could not locate Limen's host tools")?;
     let executable_dir = executable
         .parent()
@@ -18,13 +25,11 @@ pub(crate) fn tar_command() -> Result<Command> {
         iter::once(executable_dir.to_path_buf()).chain(env::split_paths(&inherited)),
     )
     .context("could not form the runtime extractor search path")?;
-    let mut command = Command::new("/usr/bin/tar");
+    let mut command = Command::new(program);
     // macOS bsdtar ignores SIGPIPE in its decompressor child. Stopping at
     // the first tar terminator can therefore turn harmless trailing padding
     // into a zstd exit 1 (libarchive #2512). Consume the whole stream. Listing
     // concatenated archives also lets member validation reject hidden extras.
-    #[cfg(target_os = "macos")]
-    command.args(["--options", "read_concatenated_archives"]);
     command.env("PATH", search_path);
     Ok(command)
 }

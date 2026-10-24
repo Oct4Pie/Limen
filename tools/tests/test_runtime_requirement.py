@@ -17,6 +17,26 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class RuntimeRequirementTests(unittest.TestCase):
+    def test_delta_is_bounded_optional_and_uses_the_same_url_and_hash_rules(self):
+        import copy
+        record = self.record() | {"runtime_version": "5"}
+        delta = dict(from_package_sha256="b" * 64, from_seed_sha256="c" * 64,
+                     url="https://example.invalid/update.delta.tar.zst", sha256="d" * 64,
+                     size=1024, workspace_bytes=1024**3)
+        record["package_delta"] = delta
+        self.assertEqual(rr.validate_record(record, "5", True), record)
+        for field, value in (("url", "http://example.invalid/"), ("size", 4096),
+                             ("workspace_bytes", -1), ("from_seed_sha256", "bad"),
+                             ("sha256", "a" * 64)):
+            bad = copy.deepcopy(record)
+            bad["package_delta"][field] = value
+            with self.assertRaises(ValueError):
+                rr.validate_record(bad, "5", True)
+        bad = copy.deepcopy(record)
+        bad["package_delta"]["unknown"] = 1
+        with self.assertRaises(ValueError):
+            rr.validate_record(bad, "5", True)
+
     @unittest.skipUnless(shutil.which('zstd'), 'zstd is required for runtime packages')
     def test_first_manifest_consumes_zstd_tail_and_rejects_truncation(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -81,6 +81,20 @@ class GitHubRuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage(package, self.root / "bad-mirror", "example/limen", "runtime-5", "5", asset_base_url=url)
 
+    def test_delta_is_canonically_checked_and_uses_a_public_asset_identity(self):
+        from tools.tests.runtime_delta_fixture import fixture
+        fixture(self.root)
+        record = stage(self.root / "new.tar.zst", self.root / "delta-assets", "example/limen", "runtime-5", "5",
+                       delta=self.root / "delta.tar.zst", delta_base=self.root / "old.tar.zst")
+        identity = record["package_delta"]
+        self.assertTrue(identity["url"].startswith("https://github.com/example/limen/releases/download/runtime-5/"))
+        asset = self.root / "delta-assets" / identity["url"].rsplit("/", 1)[1]
+        self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), identity["sha256"])
+        self.assertLess(identity["size"], record["package_size"])
+        with self.assertRaisesRegex(ValueError, "previous package"):
+            stage(self.root / "new.tar.zst", self.root / "no-base", "example/limen", "runtime-5", "5",
+                  delta=self.root / "delta.tar.zst")
+
     def test_manifest_only_archive_is_rejected_before_assets_exist(self):
         package = self.package(manifest_only=True)
         output = self.root / "assets"

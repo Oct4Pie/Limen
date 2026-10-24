@@ -30,6 +30,22 @@ const GUEST_SEED_PATH: &str = "guest-seed/runtime-root.ext4.tar.zst";
 const NOTICES_PATH: &str = "third-party/notices.json";
 const MAX_NOTICES_BYTES: u64 = 16 * 1024 * 1024;
 
+#[path = "runtime_delta.rs"]
+mod delta;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeDelta {
+    pub from_package_sha256: String,
+    pub from_seed_sha256: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+    pub workspace_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<RuntimePart>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeRequirement {
     pub format_version: u32,
@@ -39,6 +55,8 @@ pub struct RuntimeRequirement {
     pub package_size: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub package_parts: Vec<RuntimePart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_delta: Option<RuntimeDelta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +112,7 @@ impl RuntimeRequirement {
                 }
                 requirement.package_url = url;
                 requirement.package_parts.clear();
+                requirement.package_delta = None;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -110,6 +129,21 @@ impl RuntimeRequirement {
         }
         validate_version(&self.runtime_version)?;
         validate_sha256(&self.package_sha256)?;
+        if let Some(delta) = &self.package_delta {
+            validate_sha256(&delta.from_package_sha256)?;
+            validate_sha256(&delta.from_seed_sha256)?;
+            if self.runtime_version != "5"
+                || delta.size >= self.package_size
+                || delta.workspace_bytes == 0
+                || delta.workspace_bytes > 256 * 1024_u64.pow(3)
+                || delta.sha256.get(..16) == self.package_sha256.get(..16)
+            {
+                bail!("invalid runtime delta bounds or identity");
+            }
+            delta
+                .download_requirement(&self.runtime_version)
+                .validate()?;
+        }
         if self.package_size == 0 {
             bail!("runtime package size must be non-zero");
         }
@@ -618,6 +652,20 @@ impl RuntimeStore {
                 &part.sha256[..16]
             )
         }));
+        if let Some(delta) = &self.requirement.package_delta {
+            current.insert(format!(
+                "LimenRuntime-{}-{}.tar.zst",
+                self.required_version(),
+                &delta.sha256[..16]
+            ));
+            current.extend(delta.parts.iter().map(|part| {
+                format!(
+                    "LimenRuntimePart-{}-{}.tar.zst",
+                    self.required_version(),
+                    &part.sha256[..16]
+                )
+            }));
+        }
         let installed = self.installed()?.is_some();
         for entry in fs::read_dir(&self.cache)? {
             let entry = entry?;
@@ -667,6 +715,9 @@ impl RuntimeStore {
     ) -> Result<RuntimeResources> {
         control.check_cancelled()?;
         if let Some(runtime) = self.installed()? {
+            return Ok(runtime);
+        }
+        if let Some(runtime) = self.try_delta(control)? {
             return Ok(runtime);
         }
         let package = self.ensure_cached_package(control)?;
@@ -822,6 +873,7 @@ impl RuntimeStore {
                 package_sha256: part.sha256.clone(),
                 package_size: part.size,
                 package_parts: Vec::new(),
+                package_delta: None,
             };
             let store = Self {
                 requirement,
@@ -893,6 +945,7 @@ impl RuntimeStore {
                     package_sha256: part.sha256.clone(),
                     package_size: part.size,
                     package_parts: Vec::new(),
+                    package_delta: None,
                 },
                 root: self.root.clone(),
                 cache: self.cache.clone(),
@@ -1087,6 +1140,14 @@ impl RuntimeStore {
             true,
             control,
         )?;
+        self.publish_staged_runtime(staging, control)
+    }
+
+    fn publish_staged_runtime(
+        &self,
+        staging: tempfile::TempDir,
+        control: &SetupControl,
+    ) -> Result<RuntimeResources> {
         let receipt = RuntimeReceipt {
             format_version: RUNTIME_FORMAT_VERSION,
             runtime_version: self.requirement.runtime_version.clone(),
@@ -1493,6 +1554,7 @@ mod tests {
             package_sha256: sha256_file(&package).unwrap(),
             package_size: fs::metadata(&package).unwrap().len(),
             package_parts: Vec::new(),
+            package_delta: None,
         };
         (package, requirement)
     }
@@ -1594,6 +1656,7 @@ mod tests {
             package_sha256: sha256_file(&package).unwrap(),
             package_size: fs::metadata(&package).unwrap().len(),
             package_parts: Vec::new(),
+            package_delta: None,
         };
         let store = RuntimeStore::new(
             &directory.path().join("support"),
@@ -1967,6 +2030,7 @@ mod tests {
             package_sha256: "0".repeat(64),
             package_size: 1,
             package_parts: Vec::new(),
+            package_delta: None,
         };
         assert!(requirement.validate().is_err());
     }
@@ -1981,6 +2045,7 @@ mod tests {
             package_sha256: "0".repeat(64),
             package_size: 0,
             package_parts: Vec::new(),
+            package_delta: None,
         };
         let mut expected = Vec::new();
         let mut sources = Vec::new();
@@ -2041,6 +2106,7 @@ mod tests {
             package_sha256: "0".repeat(64),
             package_size: 40,
             package_parts: vec![part; 5],
+            package_delta: None,
         };
         let store = RuntimeStore::new(
             &directory.path().join("support"),

@@ -19,11 +19,12 @@ from urllib.parse import urlparse, unquote
 
 try:
     from tools.github_build import ROOT, CACHE, digest, runtime_inputs, tag_info, run, require_public_checkout
-    from tools import runtime_requirement, runtime_release_gate
+    from tools import runtime_requirement, runtime_release_gate, runtime_delta
 except ImportError:
     from github_build import ROOT, CACHE, digest, runtime_inputs, tag_info, run, require_public_checkout
     import runtime_requirement
     import runtime_release_gate
+    import runtime_delta
 
 
 def json_file(path, value):
@@ -292,6 +293,22 @@ def scan_assets(directory, runtime):
             raise ValueError("release runtime part identity mismatch")
         parts.add(name)
     other_assets = [path for path in sorted(directory.iterdir()) if path.name not in parts]
+    if delta := requirement.get("package_delta"):
+        name = unquote(Path(urlparse(delta["url"]).path).name)
+        path = directory / name
+        if path.exists():
+            previous = os.environ.get("LIMEN_RUNTIME_DELTA_BASE_PACKAGE")
+            if not previous:
+                raise ValueError("delta publication requires the reviewed previous package")
+            if path.is_symlink() or digest(path) != delta["sha256"] or path.stat().st_size != delta["size"]:
+                raise ValueError("release delta identity mismatch")
+            canonical = runtime_delta.verify(path, Path(previous), package)
+            if any(delta.get(key) != value for key, value in canonical.items() if key != "url"):
+                raise ValueError("release delta metadata differs from canonical reconstruction")
+            # These bytes now exactly match the canonical encoder of the full
+            # target scanned below. A generic zstd scan cannot decode its
+            # reference-dependent ranges without the old data.
+            other_assets.remove(path)
     run("python3", ROOT / "tools/check_public_leaks.py", package, *other_assets)
 
 

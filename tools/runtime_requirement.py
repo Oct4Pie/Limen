@@ -44,7 +44,7 @@ def validate_url(url: str, release: bool) -> None:
 
 
 def validate_record(record: dict, version: str, release: bool) -> dict:
-    if not isinstance(record, dict) or set(record) - {"package_parts"} != FIELDS:
+    if not isinstance(record, dict) or set(record) - {"package_parts", "package_delta"} != FIELDS:
         raise ValueError("runtime requirement must contain exactly the format/version/URL/hash/size fields")
     if type(record["format_version"]) is not int or record["format_version"] != 1:
         raise ValueError("unsupported runtime requirement format")
@@ -73,7 +73,43 @@ def validate_record(record: dict, version: str, release: bool) -> dict:
                 raise ValueError("invalid runtime download part SHA-256")
         if sum(part["size"] for part in parts) != size:
             raise ValueError("runtime download parts do not match package size")
+    if "package_delta" in record:
+        delta = record["package_delta"]
+        fields = {"from_package_sha256", "from_seed_sha256", "url", "sha256", "size", "workspace_bytes"}
+        if not isinstance(delta, dict) or set(delta) - {"parts"} != fields:
+            raise ValueError("invalid runtime delta fields")
+        for name in ("from_package_sha256", "from_seed_sha256"):
+            if not isinstance(delta[name], str) or not re.fullmatch(r"[a-f0-9]{64}", delta[name]):
+                raise ValueError("invalid runtime delta reference")
+        if (version != "5" or type(delta["workspace_bytes"]) is not int
+                or not 0 < delta["workspace_bytes"] <= 256 * 1024**3
+                or type(delta["size"]) is not int or not 0 < delta["size"] < size):
+            raise ValueError("invalid runtime delta bounds")
+        nested = dict(format_version=1, runtime_version=version, package_url=delta["url"],
+                      package_sha256=delta["sha256"], package_size=delta["size"])
+        if "parts" in delta:
+            nested["package_parts"] = delta["parts"]
+        validate_record(nested, version, release)
+        if delta["sha256"][:16] == digest[:16]:
+            raise ValueError("delta and full package cache identities collide")
     return record
+
+
+def attach_delta(record: dict, package: Path, release: bool = False) -> dict:
+    metadata = package.with_name(package.name + ".metadata.json")
+    if metadata.is_symlink() or not metadata.is_file() or metadata.stat().st_size > MAX_RECORD_BYTES:
+        raise ValueError("missing or oversized delta metadata")
+    data = json.loads(metadata.read_bytes(), object_pairs_hook=unique_object)
+    delta = data["delta"]
+    if data["target_package_sha256"] != record["package_sha256"]:
+        raise ValueError("delta targets a different runtime package")
+    if package.is_symlink() or package.stat().st_size != delta["size"]:
+        raise ValueError("delta package size mismatch")
+    with package.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != delta["sha256"]:
+            raise ValueError("delta package checksum mismatch")
+    result = dict(record, package_delta=delta)
+    return validate_record(result, record["runtime_version"], release)
 
 
 def read_package_manifest(package: Path) -> dict:
@@ -145,12 +181,17 @@ def main() -> None:
     source.add_argument("--record", type=Path)
     parser.add_argument("--url")
     parser.add_argument("--release", action="store_true")
+    parser.add_argument("--delta-package", type=Path)
     args = parser.parse_args()
     if args.record and args.url:
         parser.error("a reviewed requirement record cannot have its URL silently overridden")
+    if args.record and args.delta_package:
+        parser.error("a reviewed requirement record cannot have its delta silently overridden")
     try:
         record = (from_record(args.record, args.version, args.release) if args.record
                   else from_package(args.package, args.version, args.url, args.release))
+        if args.delta_package:
+            record = attach_delta(record, args.delta_package, args.release)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"{exc}\n")
     print(json.dumps(record, indent=2, sort_keys=True))

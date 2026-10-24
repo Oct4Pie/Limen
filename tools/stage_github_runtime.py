@@ -16,10 +16,11 @@ from urllib.parse import quote
 from urllib.parse import urlsplit
 
 try:
-    from tools import runtime_release_gate, runtime_requirement
+    from tools import runtime_release_gate, runtime_requirement, runtime_delta
 except ImportError:
     import runtime_release_gate
     import runtime_requirement
+    import runtime_delta
 
 PART_SIZE = 64 * 1024**2
 MAX_REVIEW_BYTES = 4 * 1024**2
@@ -143,7 +144,8 @@ def source_review_receipt(inspected: dict, prepared: dict | None) -> dict:
 
 def stage(package: Path, output: Path, repository: str, tag: str, version: str,
           *, part_size: int = PART_SIZE, source_review: Path | None = None,
-          asset_base_url: str | None = None) -> dict:
+          asset_base_url: str | None = None, delta: Path | None = None,
+          delta_base: Path | None = None) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("repository must be an explicit GitHub owner/name")
     if not tag or any(ord(c) < 32 for c in tag):
@@ -166,6 +168,14 @@ def stage(package: Path, output: Path, repository: str, tag: str, version: str,
         "package_url": f"{base}/{quote(package.name, safe='')}",
         "package_sha256": inspected["sha256"], "package_size": inspected["size"],
     }, version, True)
+    if delta:
+        if delta_base is None:
+            raise ValueError("delta staging requires its exact previous package")
+        verified_delta = runtime_delta.verify(delta, delta_base, package)
+        record = runtime_requirement.attach_delta(record, delta)
+        if any(record["package_delta"][key] != value for key, value in verified_delta.items() if key != "url"):
+            raise ValueError("delta metadata differs from canonical reconstruction")
+        record["package_delta"]["url"] = f"{base}/LimenRuntime-{version}-{record['package_delta']['sha256']}.delta.tar.zst"
     if output.exists():
         raise ValueError(f"refusing to overwrite release staging directory: {output}")
     output.mkdir(parents=True)
@@ -198,6 +208,14 @@ def stage(package: Path, output: Path, repository: str, tag: str, version: str,
                     overall.update(data)
         if overall.hexdigest() != record["package_sha256"]:
             raise ValueError("runtime changed while staging release chunks")
+        if delta:
+            identity = record["package_delta"]
+            if identity["size"] >= 2 * 1024**3:
+                raise ValueError("delta exceeds the supported single-asset limit")
+            name = f"LimenRuntime-{version}-{identity['sha256']}.delta.tar.zst"
+            shutil.copyfile(delta, output / name)
+            identity["url"] = f"{base}/{name}"
+            runtime_requirement.validate_record(record, version, True)
         (output / "runtime-requirement.json").write_text(
             json.dumps(record, indent=2, sort_keys=True) + "\n")
         (output / "source-review.json").write_text(
@@ -216,11 +234,14 @@ def main() -> None:
     parser.add_argument("--tag", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--asset-base-url", help="optional immutable HTTPS mirror/CDN directory")
+    parser.add_argument("--delta", type=Path)
+    parser.add_argument("--delta-base", type=Path)
     parser.add_argument("--source-review", type=Path,
                         help="bounded preparation summary for review; source archives are not uploaded")
     args = parser.parse_args()
     record = stage(args.package, args.output, args.repository, args.tag, args.version,
-                   source_review=args.source_review, asset_base_url=args.asset_base_url)
+                   source_review=args.source_review, asset_base_url=args.asset_base_url,
+                   delta=args.delta, delta_base=args.delta_base)
     print(f"Staged {len(record['package_parts'])} verified runtime assets in {args.output}")
 
 

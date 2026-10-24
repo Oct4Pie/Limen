@@ -91,6 +91,9 @@ else
 fi
 release_build=${LIMEN_RELEASE_BUILD:-0}
 if test "$release_build" = 1; then set -- "$@" --release; fi
+if test -n "${LIMEN_RUNTIME_DELTA_PACKAGE:-}"; then
+    set -- "$@" --delta-package "$LIMEN_RUNTIME_DELTA_PACKAGE"
+fi
 runtime_requirement_json=$(python3 "$project_dir/tools/runtime_requirement.py" "$@")
 if test "$embed_runtime" = 1 && test -n "$runtime_requirement"; then
     echo 'Embedding requires an explicit runtime package, not a requirement-only build' >&2

@@ -393,6 +393,78 @@ impl SetupControl {
         self.run_filtered(command, download, |_| false)
     }
 
+    /// Stream a bounded binary decoder into a cancellable caller-owned sink.
+    /// The isolated process group is killed and reaped before joining the sink
+    /// on every early return, including a decoder retaining stdout in a child.
+    pub(crate) fn stream_stdout<T: Send>(
+        &self,
+        command: &mut Command,
+        consume: impl FnOnce(std::process::ChildStdout) -> Result<T> + Send,
+    ) -> Result<T> {
+        use std::os::unix::process::CommandExt;
+        self.check_cancelled()?;
+        let mut stderr = tempfile::tempfile()?;
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(stderr.try_clone()?))
+            .process_group(0);
+        if let Some(lease) = self
+            .0
+            .child_lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            lease.try_clone()?.configure_command(command);
+        }
+        std::thread::scope(|scope| {
+            let child = command.spawn()?;
+            let mut owned = StreamChild(child);
+            let stdout = owned.0.stdout.take().context("decoder stdout missing")?;
+            let mut reader = Some(scope.spawn(move || consume(stdout)));
+            let mut value = None;
+            let status = loop {
+                self.check_cancelled()?;
+                if reader
+                    .as_ref()
+                    .is_some_and(std::thread::ScopedJoinHandle::is_finished)
+                {
+                    value = Some(
+                        reader
+                            .take()
+                            .unwrap()
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("decoder sink panicked"))??,
+                    );
+                }
+                if let Some(status) = owned.0.try_wait()? {
+                    // Descendants must not keep the output pipe or disk lease.
+                    owned.stop_group();
+                    break status;
+                }
+                thread::sleep(PROCESS_POLL_INTERVAL);
+            };
+            if let Some(reader) = reader {
+                value = Some(
+                    reader
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("decoder sink panicked"))??,
+                );
+            }
+            self.check_cancelled()?;
+            stderr.seek(SeekFrom::Start(0))?;
+            let mut message = String::new();
+            stderr
+                .take(MAX_CAPTURE_BYTES)
+                .read_to_string(&mut message)?;
+            if !status.success() {
+                bail!("decoder failed: {message}");
+            }
+            value.context("decoder produced no result")
+        })
+    }
+
     pub(crate) fn run_filtered(
         &self,
         command: &mut Command,
@@ -555,6 +627,24 @@ impl Drop for SetupChild {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+struct StreamChild(Child);
+impl StreamChild {
+    fn stop_group(&self) {
+        if let Ok(pid) = i32::try_from(self.0.id())
+            && let Some(pid) = rustix::process::Pid::from_raw(pid)
+        {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+impl Drop for StreamChild {
+    fn drop(&mut self) {
+        self.stop_group();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -768,6 +858,27 @@ mod tests {
             !unrelated.cancelled,
             "display text alone is not a cancellation outcome"
         );
+    }
+
+    #[test]
+    fn streaming_cancel_reaps_a_decoder_and_its_stdout_holder() {
+        let control = SetupControl::default();
+        let worker = control.clone();
+        let began = Instant::now();
+        let handle = thread::spawn(move || {
+            worker.stream_stdout(
+                Command::new("/bin/sh").args(["-c", "sleep 20 & wait"]),
+                |mut source| {
+                    let mut data = Vec::new();
+                    source.read_to_end(&mut data)?;
+                    Ok(data)
+                },
+            )
+        });
+        thread::sleep(Duration::from_millis(100));
+        control.cancel();
+        assert!(handle.join().unwrap().is_err());
+        assert!(began.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

@@ -143,6 +143,13 @@ python3 "$project_dir/tools/runtime_release_gate.py" pack-stage \
     --stage "$stage" --output "$output" >/dev/null
 python3 "$project_dir/tools/check_public_leaks.py" "$output"
 cp "$stage/manifest.json" "$output.manifest.json"
+if test -n "${LIMEN_RUNTIME_DELTA_BASE_PACKAGE:-}"; then
+    set -- python3 "$project_dir/tools/runtime_delta.py" \
+        --previous-package "$LIMEN_RUNTIME_DELTA_BASE_PACKAGE" --package "$output" \
+        --seed "$seed" --output "$output.delta.tar.zst"
+    if test -n "${LIMEN_RUNTIME_DELTA_URL:-}"; then set -- "$@" --url "$LIMEN_RUNTIME_DELTA_URL"; fi
+    "$@"
+fi
 
 python3 - "$output" <<'PY'
 import hashlib
