@@ -266,8 +266,7 @@ pub struct StorageMaintenance {
 impl StorageMaintenance {
     fn attempt<T>(&mut self, operation: &str, result: Result<T>) {
         if let Err(error) = result {
-            self.warnings
-                .push(format!("Could not clean up {operation}: {error:#}"));
+            self.warnings.push(format!("{operation}: {error:#}"));
         }
     }
 }
@@ -487,19 +486,19 @@ impl RuntimeStore {
         let machine_parent = machine_record.parent().context("machine has no parent")?;
         let mut maintenance = StorageMaintenance::default();
         maintenance.attempt(
-            "abandoned runtime update files",
+            "Leftover update files",
             crate::storage_retention::abandoned_update(
                 &machine_record.with_file_name("runtime-update"),
             ),
         );
         maintenance.attempt(
-            "seed staging files",
+            "Leftover setup files",
             crate::storage_retention::seed_staging(machine_parent),
         );
-        maintenance.attempt("unused runtime packages", self.prune_payloads_locked(disks));
-        maintenance.attempt("runtime downloads", self.prune_downloads());
+        maintenance.attempt("Older Limen versions", self.prune_payloads_locked(disks));
+        maintenance.attempt("Old downloads", self.prune_downloads());
         maintenance.attempt(
-            "Windows dependency downloads",
+            "Windows component downloads",
             crate::storage_retention::dependency_downloads(
                 &disks
                     .default_disk_path()
@@ -507,13 +506,13 @@ impl RuntimeStore {
             ),
         );
         maintenance.attempt(
-            "game logs",
+            "Game logs",
             crate::storage_retention::game_logs(&crate::vm_service::game_logs_dir(
                 &disks.default_disk_path(),
             )),
         );
         maintenance.attempt(
-            "session logs",
+            "Session logs",
             crate::session_log::prune_sessions(&disks.session_logs_root()),
         );
         // Retention cannot downgrade a changed reference or recovery state to
@@ -2154,7 +2153,7 @@ mod tests {
 
         let maintenance = result.unwrap();
         assert_eq!(maintenance.warnings.len(), 1);
-        assert!(maintenance.warnings[0].contains("runtime downloads"));
+        assert!(maintenance.warnings[0].contains("Old downloads"));
         assert!(obsolete.exists());
         assert!(store.installed().unwrap().is_some());
         assert_eq!(fs::read(&disk).unwrap(), personal);

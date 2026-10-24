@@ -111,6 +111,43 @@ class RouteNotificationTests(unittest.TestCase):
                 child.wait.assert_not_called()
                 child.terminate.assert_not_called()
 
+    def test_adjustment_is_shown_once_per_game_and_setting_but_rejection_always(self):
+        with tempfile.TemporaryDirectory() as directory:
+            share = Path(directory) / 'share'
+            state = Path(directory) / 'state/limen/graphics-notices.json'
+            shown = []
+            def monitor():
+                # A new observer per launch; each only sees the launch it watches.
+                return D['RouteNotificationMonitor'](share, env={'DISPLAY': ':fixture'},
+                                                     since_ns=published[-1], notify=shown.append,
+                                                     state=state)
+            published = []
+            real_publish = D['publish_route_notification']
+            def publish(*args, **kwargs):
+                published.append(time.time_ns())
+                return real_publish(*args, **kwargs)
+            for _ in range(2):
+                env = game_environment()
+                env['LIMEN_GRAPHICS_ROUTE_NOTICES'] = ADJUSTED
+                self.assertTrue(publish(env, share))
+                with contextlib.redirect_stderr(io.StringIO()):
+                    monitor().poll()
+            self.assertEqual([item['kind'] for item in shown], ['info'])
+            other = dict(DISPLAY=':fixture', SteamAppId='10')
+            other.update(D['route_notification_environment']('run', '/games/Other.exe', other))
+            other['LIMEN_GRAPHICS_ROUTE_NOTICES'] = ADJUSTED
+            self.assertTrue(publish(other, share))
+            with contextlib.redirect_stderr(io.StringIO()):
+                monitor().poll()
+            self.assertEqual(len(shown), 2)
+            for _ in range(2):
+                self.assertTrue(publish(
+                    game_environment(), share, rejected=True, message=REJECTED))
+                with contextlib.redirect_stderr(io.StringIO()):
+                    monitor().poll()
+            self.assertEqual([item['kind'] for item in shown], ['info', 'info', 'error', 'error'])
+            self.assertEqual(len(json.loads(state.read_text())['shown']), 2)
+
     def test_queue_is_bounded_and_busy_writer_never_holds_launch(self):
         with tempfile.TemporaryDirectory() as directory:
             share = Path(directory)

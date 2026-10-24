@@ -375,7 +375,7 @@ impl VmController {
     /// # Errors
     /// Returns an error if no paused child exists or signaling fails.
     pub fn resume_disk_io(&self) -> Result<()> {
-        anyhow::ensure!(self.disk_io_paused(), "Linux disk I/O is not paused");
+        anyhow::ensure!(self.disk_io_paused(), "Limen isn’t paused.");
         self.process
             .as_ref()
             .context("no VMM child")?

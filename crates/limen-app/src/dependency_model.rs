@@ -10,6 +10,37 @@ use std::path::{Path, PathBuf};
 pub const COMPONENTS: &[&str] = &["vcrun2022", "d3dx9", "dotnet48", "xna40", "physx"];
 
 /// Confirmed installer blockers in the pinned native ARM64 Runtime 5.
+/// The product name a player recognises for a component verb.
+#[must_use]
+pub fn component_label(verb: &str) -> String {
+    if let Some(version) = verb.strip_prefix("vcrun") {
+        return format!("Microsoft Visual C++ {version}");
+    }
+    if verb.starts_with("d3dx9") {
+        return "DirectX 9".to_owned();
+    }
+    match verb {
+        "d3dcompiler_43" | "d3dcompiler_47" => "DirectX Shader Compiler",
+        "dotnet40" => ".NET Framework 4.0",
+        "dotnet48" => ".NET Framework 4.8",
+        "xna40" => "XNA Framework 4.0",
+        "physx" => "NVIDIA PhysX",
+        "openal" => "OpenAL",
+        "xact" | "xact_x64" => "DirectX Audio (XACT)",
+        other => other,
+    }
+    .to_owned()
+}
+
+/// A game's last component change, in plain words.
+#[must_use]
+pub fn last_result_label(result: &str) -> &str {
+    match result {
+        "Prefix observed" => "No changes yet",
+        other => other,
+    }
+}
+
 #[must_use]
 pub fn component_blocker(verb: &str) -> Option<&'static str> {
     match verb {

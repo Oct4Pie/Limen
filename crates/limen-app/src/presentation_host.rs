@@ -1406,14 +1406,14 @@ impl HomePresentationHost {
         {
             return;
         }
-        let warning = self
-            .guest_telemetry
-            .borrow()
-            .rate_warning(self.requested_refresh_hz.get(), now);
+        let telemetry = self.guest_telemetry.borrow();
+        let warning = telemetry.rate_warning(self.requested_refresh_hz.get(), now);
+        let notice = telemetry.rate_notice(self.requested_refresh_hz.get(), now);
+        drop(telemetry);
         if *self.rate_warning.borrow() != warning {
             if let Some(warning) = &warning {
                 eprintln!("LIMEN_DISPLAY_RATE_WARNING:{warning}");
-                *self.mode_warning.borrow_mut() = Some(warning.clone());
+                *self.mode_warning.borrow_mut() = notice;
             } else {
                 eprintln!(
                     "LIMEN_DISPLAY_RATE_CONFIRMED:{} Hz guest and presenter target",

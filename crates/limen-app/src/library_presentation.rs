@@ -190,21 +190,7 @@ pub fn title_route_details(title: &LibraryTitle) -> String {
 }
 
 fn byte_count_label(bytes: u64) -> String {
-    const MIB: u64 = 1024 * 1024;
-    const GIB: u64 = 1024 * MIB;
-    if bytes >= GIB {
-        format!("{} GiB", one_decimal_unit(bytes, GIB))
-    } else if bytes >= MIB {
-        format!("{} MiB", one_decimal_unit(bytes, MIB))
-    } else {
-        format!("{bytes} bytes")
-    }
-}
-
-fn one_decimal_unit(bytes: u64, unit: u64) -> String {
-    let whole = bytes / unit;
-    let tenth = bytes % unit * 10 / unit;
-    format!("{whole}.{tenth}")
+    crate::storage_capacity::human_bytes(bytes)
 }
 
 #[cfg(test)]

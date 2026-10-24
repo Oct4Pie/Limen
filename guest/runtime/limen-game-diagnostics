@@ -5,6 +5,7 @@ No game file-size limit is imposed. A boot-owned tmpfs bounds minidump writes;
 only debugger processes get RLIMIT_FSIZE and a deadline.
 """
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,10 @@ ROUTE_REJECTIONS = ('LIMEN_GRAPHICS_PROFILE_REJECTED:', 'LIMEN_GRAPHICS_ROUTE_RE
                     'LIMEN_GAME_PROFILE_REJECTED:', 'LIMEN_DXMT_PREFIX_REJECTED:',
                     'LIMEN_PROCESS_ROUTE_REJECTED:', 'LIMEN_STEAM_POLICY_REJECTED:')
 ROUTE_ADJUSTMENTS = ('LIMEN_GRAPHICS_ROUTE_ADJUSTED:', 'LIMEN_GRAPHICS_ROUTE_CONSTRAINT:')
+# An adjustment lets the game start, so it is told once per game and setting.
+# A rejection (the game can't start) is always shown.
+ROUTE_NOTICE_STATE = Path.home() / '.local/state/limen/graphics-notices.json'
+ROUTE_NOTICE_STATE_RECORDS = 256
 
 
 def route_notification_environment(verb, program, env):
@@ -151,13 +156,46 @@ def publish_route_notification(env=None, share=SHARE, *, rejected=False, message
 
 class RouteNotificationMonitor:
     """The native Steam observer owns dialogs outside the Steam Runtime /usr."""
-    def __init__(self, share=SHARE, *, env=None, since_ns=None, notify=None):
+    def __init__(self, share=SHARE, *, env=None, since_ns=None, notify=None, state=None):
         self.share = share
         self.env = os.environ if env is None else env
         self.since_ns = time.time_ns() if since_ns is None else since_ns
         self.seen = {}
         self.dialog = None
         self.notify = notify or self.show
+        # Fixture shares never touch the real per-user state.
+        self.state = state if state is not None else (ROUTE_NOTICE_STATE if share == SHARE else None)
+
+    @staticmethod
+    def _shown_key(item):
+        return hashlib.sha256(f"{item['appid']}\0{item['message']}".encode()).hexdigest()
+
+    def _shown(self):
+        if self.state is None:
+            return []
+        try:
+            value = json.loads(Path(self.state).read_text())
+            keys = value.get('shown', []) if isinstance(value, dict) else []
+            return [key for key in keys if isinstance(key, str) and re.fullmatch('[0-9a-f]{64}', key)]
+        except (OSError, ValueError):
+            return []
+
+    def _remember(self, key):
+        if self.state is None:
+            return
+        state = Path(self.state)
+        try:
+            keys = [known for known in self._shown() if known != key] + [key]
+            state.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(prefix='.graphics-notices-', dir=state.parent)
+            try:
+                with os.fdopen(descriptor, 'w') as output:
+                    json.dump(dict(version=1, shown=keys[-ROUTE_NOTICE_STATE_RECORDS:]), output)
+                os.replace(temporary, state)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+        except OSError as error:
+            print(f'LIMEN_ROUTE_NOTIFICATION_STATE_UNAVAILABLE:{error}', file=sys.stderr, flush=True)
 
     @staticmethod
     def show(item):
@@ -200,9 +238,16 @@ class RouteNotificationMonitor:
             self.seen[key] = item['created_ns']
             while len(self.seen) > 128:
                 self.seen.pop(next(iter(self.seen)))
+            shown_key = self._shown_key(item) if item['kind'] == 'info' else None
+            if shown_key is not None and shown_key in self._shown():
+                print(f"LIMEN_ROUTE_NOTIFICATION_ALREADY_SHOWN:appid={item['appid']}",
+                      file=sys.stderr, flush=True)
+                continue
             try:
                 self.dialog = self.notify(item)
                 shown += 1
+                if shown_key is not None:
+                    self._remember(shown_key)
                 if self.dialog is not None:
                     break
             except Exception as error:

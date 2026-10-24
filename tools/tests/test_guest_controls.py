@@ -87,7 +87,7 @@ class GuestControlsTests(unittest.TestCase):
         self.controls.set(self.request())
         with self.assertRaisesRegex(ValueError, 'reused'):
             self.controls.set(self.request(value=45))
-        with self.assertRaisesRegex(ValueError, 'still running'):
+        with self.assertRaisesRegex(ValueError, 'still in progress'):
             self.controls.set(self.request(request_id=2))
         self.controls.update()
         count = self.run.call_count
@@ -138,7 +138,7 @@ class GuestControlsTests(unittest.TestCase):
             report = self.controls.snapshot()
             self.assertIsNone(report['volume'])
             self.assertTrue(report['results'][0]['error'])
-            self.assertIn('read back', report['results'][0]['message'])
+            self.assertIn('couldn’t confirm', report['results'][0]['message'])
 
     def test_reading_does_not_freshen_old_samples_and_snapshot_is_detached(self):
         with patch.object(CONTROL.time, 'monotonic', return_value=100):

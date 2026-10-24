@@ -909,7 +909,7 @@ define_class!(
             match self.record_telemetry_choice(choice) {
                 Ok(()) if choice == ConsentChoice::Granted => self.refresh("Thank you. Anonymous summaries will be shared."),
                 Ok(()) => self.refresh("Anonymous summaries won't be shared. Session history stays on this Mac."),
-                Err(error) => self.refresh(&format!("Could not save the sharing choice: {error:#}")),
+                Err(error) => self.refresh(&format!("Couldn’t save your sharing choice: {error:#}")),
             }
         }
 
@@ -3133,7 +3133,7 @@ impl AppDelegate {
             &general.choice(
                 &group,
                 1,
-                "Memory (MiB)",
+                "Memory",
                 "Applies the next time Limen starts",
                 &[] as &[&str],
             ),
@@ -3898,10 +3898,9 @@ impl AppDelegate {
                 && let Some(item) = picker.itemAtIndex(index)
             {
                 let title = item.title().to_string();
-                let base = title.split(" [Unavailable:").next().unwrap_or(&title);
-                item.setTitle(&NSString::from_str(&format!(
-                    "{base} [Unavailable: {reason}]"
-                )));
+                let base = title.split(" (Unavailable)").next().unwrap_or(&title);
+                item.setTitle(&NSString::from_str(&format!("{base} (Unavailable)")));
+                item.setToolTip(Some(&NSString::from_str(reason)));
                 item.setEnabled(false);
             }
         }
@@ -4070,11 +4069,12 @@ impl AppDelegate {
             let picker = self.add_empty_picker(&content, mtm, "Component", 218.0, sel!(selectDependency:));
             picker.setAutoenablesItems(false);
             for (index, component) in limen_app::dependency_model::COMPONENTS.iter().enumerate() {
-                picker.addItemWithTitle(&NSString::from_str(component));
+                let label = limen_app::dependency_model::component_label(component);
+                picker.addItemWithTitle(&NSString::from_str(&label));
                 if let Some(reason) = limen_app::dependency_model::component_blocker(component) {
                     let item = picker.itemAtIndex(isize::try_from(index).expect("component index fits"))
                         .expect("component item was just added");
-                    item.setTitle(&NSString::from_str(&format!("{component} — unavailable")));
+                    item.setTitle(&NSString::from_str(&format!("{label} (Unavailable)")));
                     item.setEnabled(false);
                     item.setToolTip(Some(&NSString::from_str(reason)));
                 }
@@ -4113,21 +4113,21 @@ impl AppDelegate {
                     "{title}: play this game once to see its components."
                 ));
             };
-            let list = if report.installed.is_empty() {
+            let mut names: Vec<String> = Vec::new();
+            for verb in &report.installed {
+                let name = limen_app::dependency_model::component_label(verb);
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            let list = if names.is_empty() {
                 "None yet".to_owned()
             } else {
-                report
-                    .installed
-                    .iter()
-                    .take(20)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                names.into_iter().take(20).collect::<Vec<_>>().join(", ")
             };
             Ok(format!(
-                "{title}\nInstalled components ({}): {list}\nLast result: {}\nChanges apply the next time the game starts.",
-                report.installed.len(),
-                report.last_result
+                "{title}\nInstalled: {list}\nLast change: {}\nChanges apply the next time the game starts.",
+                limen_app::dependency_model::last_result_label(&report.last_result)
             ))
         })();
         views.summary.setStringValue(&NSString::from_str(
@@ -4145,25 +4145,37 @@ impl AppDelegate {
                 None
             } else {
                 let index = usize::try_from(views.picker.indexOfSelectedItem())
-                    .context("choose a component")?;
+                    .context("Choose a component.")?;
                 Some(
                     *limen_app::dependency_model::COMPONENTS
                         .get(index)
-                        .context("choose a component")?,
+                        .context("Choose a component.")?,
                 )
             };
             let model = limen_app::dependency_model::DependencyModel::for_disk(
                 &self.ivars().disks.default_disk_path(),
             );
-            let observed = model.report(&title)?.context("play this game once first")?;
+            let observed = model
+                .report(&title)?
+                .context("Play this game once first.")?;
             let alert = objc2_app_kit::NSAlert::new(self.mtm());
             alert.setMessageText(&NSString::from_str(&component.map_or_else(
                 || "Reset this game's Windows setup?".to_owned(),
-                |verb| format!("Install {verb}?"),
+                |verb| {
+                    format!(
+                        "Install {}?",
+                        limen_app::dependency_model::component_label(verb)
+                    )
+                },
             )));
             alert.setInformativeText(&NSString::from_str(&component.map_or_else(
                 || format!("{title} will start with a fresh Windows setup. Limen keeps a backup of the old one, including saves."),
-                |verb| format!("{verb} will be installed the next time {title} starts."),
+                |verb| {
+                    format!(
+                        "{} will be installed the next time {title} starts.",
+                        limen_app::dependency_model::component_label(verb)
+                    )
+                },
             )));
             alert.addButtonWithTitle(&NSString::from_str(if reset { "Reset" } else { "Install" }));
             alert.addButtonWithTitle(&NSString::from_str("Cancel"));
@@ -4450,7 +4462,7 @@ impl AppDelegate {
                 drop(controller);
                 views
                     .vm
-                    .setStringValue(&NSString::from_str(&format!("Virtual machine: {vm}")));
+                    .setStringValue(&NSString::from_str(&format!("Resources: {vm}")));
                 views
                     .display
                     .setStringValue(&NSString::from_str(&format!("Display: {display}")));
@@ -4589,7 +4601,7 @@ impl AppDelegate {
                 Ok((vm, display, graphics)) => {
                     views
                         .vm
-                        .setStringValue(&NSString::from_str(&format!("Virtual machine: {vm}")));
+                        .setStringValue(&NSString::from_str(&format!("Resources: {vm}")));
                     views
                         .display
                         .setStringValue(&NSString::from_str(&format!("Display: {display}")));
@@ -5141,7 +5153,7 @@ fn display_lines(lines: &[String], empty: &str) -> String {
 
 fn disk_recovery_idle_summary(state: &VmDiskState) -> String {
     match state {
-        VmDiskState::Quarantined { .. } => "Limen didn't shut down cleanly, so its disk is quarantined until it's checked. Inspect it, or choose Recover to repair it.".to_owned(),
+        VmDiskState::Quarantined { .. } => "Limen's disk needs a repair because Limen didn't shut down cleanly. Choose Check Disk or Recover.".to_owned(),
         VmDiskState::InUse { .. } => "Limen's disk is in use. Shut down Limen to check it.".to_owned(),
         VmDiskState::Available { .. } => "Limen's disk is fine. No recovery is needed.".to_owned(),
         VmDiskState::MissingCanCreate { .. } => "Limen's disk hasn't been created yet. Press Play to set it up.".to_owned(),
@@ -5205,30 +5217,24 @@ fn steam_library_summary(report: Option<&limen_core::SteamLibraryReport>) -> Str
         limen_core::SteamClientEvidence::Installed {
             recorded_account_count,
         } => format!(
-            "Library: {} installed game(s), {} · {} saved Steam account(s)",
-            report.titles.len(),
+            "Library: {} · {} · {}",
+            count_label(report.titles.len(), "installed game", "installed games"),
             byte_count_label(report.installed_bytes),
-            recorded_account_count,
+            count_label(
+                usize::from(*recorded_account_count),
+                "saved Steam account",
+                "saved Steam accounts"
+            ),
         ),
     }
 }
 
 fn byte_count_label(bytes: u64) -> String {
-    const MIB: u64 = 1024 * 1024;
-    const GIB: u64 = 1024 * MIB;
-    if bytes >= GIB {
-        format!("{} GiB", one_decimal_unit(bytes, GIB))
-    } else if bytes >= MIB {
-        format!("{} MiB", one_decimal_unit(bytes, MIB))
-    } else {
-        format!("{bytes} bytes")
-    }
+    limen_app::human_bytes(bytes)
 }
 
-fn one_decimal_unit(bytes: u64, unit: u64) -> String {
-    let whole = bytes / unit;
-    let tenth = bytes % unit * 10 / unit;
-    format!("{whole}.{tenth}")
+fn count_label(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// Exercise the production view factories without launch, activation, timers,
@@ -5249,7 +5255,7 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     let requirement = RuntimeRequirement::load_bundle(&resources.runtime_requirement())?;
     let model = SettingsModel::open(root.path().to_owned(), &resources.graphics_catalogue())?;
     let default_cpu = model.preferences().vm.cpus.to_string();
-    let default_memory = model.preferences().vm.memory_mib.to_string();
+    let default_memory = limen_app::memory_label(model.preferences().vm.memory_mib);
     let runtime = RuntimeStore::new(root.path(), &root.path().join("cache"), requirement)?;
     let disks = DiskStore::new(root.path().to_owned())?;
     let recovery = Arc::new(DiskRecoveryService::new(
@@ -5736,7 +5742,7 @@ mod application_support_root_tests {
         let quarantined = VmDiskState::Quarantined { path: path.clone() };
         let idle = recovery_ui_state(&quarantined, false, &AsyncDiskRecoveryState::Idle);
         assert!(idle.actions_enabled);
-        assert!(idle.summary.contains("quarantined"));
+        assert!(idle.summary.contains("needs a repair"));
 
         let live_vm = recovery_ui_state(&quarantined, true, &AsyncDiskRecoveryState::Idle);
         assert!(!live_vm.actions_enabled);
@@ -5750,7 +5756,8 @@ mod application_support_root_tests {
             },
         );
         assert!(!running.actions_enabled);
-        assert!(running.summary.contains("preserving"));
+        assert!(running.summary.contains("Repairing"));
+        assert!(running.summary.contains("Saving a backup copy first"));
 
         let success = recovery_ui_state(
             &VmDiskState::Available { path: path.clone() },
@@ -5771,8 +5778,7 @@ mod application_support_root_tests {
             }),
         );
         assert!(!success.actions_enabled);
-        assert!(success.summary.contains("Recovery succeeded"));
-        assert!(success.summary.contains("no longer quarantined"));
+        assert!(success.summary.contains("Disk repaired"));
 
         let failure = recovery_ui_state(
             &quarantined,
@@ -5785,6 +5791,6 @@ mod application_support_root_tests {
         );
         assert!(failure.actions_enabled);
         assert!(failure.summary.contains("post-check failed"));
-        assert!(failure.summary.contains("remains quarantined"));
+        assert!(failure.summary.contains("still needs a repair"));
     }
 }

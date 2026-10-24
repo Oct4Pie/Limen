@@ -146,7 +146,7 @@ class WindowControlTests(unittest.TestCase):
     def test_overview_requires_explicitly_installed_capture_lane(self):
         with patch.object(CONTROL.Path, 'is_file', return_value=False), \
                 patch.object(CONTROL.subprocess, 'Popen') as spawn:
-            with self.assertRaisesRegex(ValueError, 'unqualified capture lane'):
+            with self.assertRaisesRegex(ValueError, 'previews aren’t available'):
                 self.bridge.request({'action': 'overview'})
             spawn.assert_not_called()
 
@@ -244,7 +244,7 @@ class WindowControlTests(unittest.TestCase):
         handle = next(iter(self.bridge.closing))
         self.bridge.closing[handle] = (CONTROL.time.monotonic() - 6, target)
         with patch.object(CONTROL, 'resolve_pid', return_value={**target, 'start': '456'}):
-            with self.assertRaisesRegex(ValueError, 'process changed'):
+            with self.assertRaisesRegex(ValueError, 'app changed'):
                 self.bridge.request({'action': 'terminate', 'id': window['id']})
 
     def test_xlib_timeout_cannot_block_compositor_management(self):
@@ -351,7 +351,7 @@ class WindowControlMetadataTests(unittest.TestCase):
                 self.bridge.request({'action': 'close', 'id': window['id']})
                 self.expire()
                 self.assertFalse(self.bridge.request({'action': 'list'})['windows'][0]['can_terminate'])
-                with self.assertRaisesRegex(ValueError, 'safe process ID'):
+                with self.assertRaisesRegex(ValueError, 'force this window to quit'):
                     self.bridge.request({'action': 'terminate', 'id': window['id']})
                 legacy.assert_not_called()
                 opened.assert_not_called()
@@ -367,7 +367,7 @@ class WindowControlMetadataTests(unittest.TestCase):
             self.compositor.metadata[0xff000001] = metadata
             with patch.object(CONTROL, 'process_identity', return_value={**target, 'pid': 43}), \
                  patch.object(CONTROL.os, 'pidfd_open', create=True) as opened:
-                with self.assertRaisesRegex(ValueError, 'process changed'):
+                with self.assertRaisesRegex(ValueError, 'app changed'):
                     self.bridge.request({'action': 'terminate', 'id': window['id']})
                 opened.assert_not_called()
 
@@ -390,7 +390,7 @@ class WindowControlMetadataTests(unittest.TestCase):
         for result in [None, {**target, 'pid': 43}, {**target, 'start': '456'}]:
             with patch.object(CONTROL, 'resolve_xid', return_value=result), \
                  patch.object(CONTROL.os, 'pidfd_open', create=True) as opened:
-                with self.assertRaisesRegex(ValueError, 'process changed'):
+                with self.assertRaisesRegex(ValueError, 'app changed'):
                     self.bridge.request({'action': 'terminate', 'id': window['id']})
                 opened.assert_not_called()
         self.bridge.closing.clear()

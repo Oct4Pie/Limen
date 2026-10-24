@@ -1039,11 +1039,11 @@ pub enum PreferencesError {
     UnsupportedTitleSchema(u32),
     #[error("title selection preferences schema {0} is unsupported; expected 1")]
     UnsupportedTitleSelectionSchema(u32),
-    #[error("vCPU count {0} is outside the supported 1..=64 range")]
+    #[error("{0} CPU cores isn’t supported. Choose 1 to 64 cores.")]
     InvalidCpuCount(u8),
-    #[error("guest memory {0} MiB is below the supported 1024 MiB minimum")]
+    #[error("Limen needs at least 1 GB of memory.")]
     InvalidMemory(u32),
-    #[error("Linux disk size {0} GiB is outside the supported 32..=4096 GiB range")]
+    #[error("That disk size isn’t supported. Choose a size in Settings.")]
     InvalidDiskSize(u32),
     #[error(
         "shared folder name {0:?} must be 1-36 letters, digits, '-', '_' or '.', not starting with '.'"
@@ -1059,7 +1059,7 @@ pub enum PreferencesError {
     RelativeSharedFolder(PathBuf),
     #[error("invalid display resolution {width}x{height}")]
     InvalidResolution { width: u16, height: u16 },
-    #[error("guest display refresh rate must be 30, 60 or 120 Hz")]
+    #[error("Choose a refresh rate of 30, 60 or 120 Hz.")]
     InvalidRefreshRate,
     #[error("selected display identifier cannot be empty")]
     EmptyDisplayId,

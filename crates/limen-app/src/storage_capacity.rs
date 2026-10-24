@@ -43,7 +43,8 @@ fn require_capacity(available: u64, required: u64, phase: &str, _path: &Path) ->
 }
 
 /// Decimal units, matching how Finder reports sizes.
-pub(crate) fn human_bytes(bytes: u64) -> String {
+#[must_use]
+pub fn human_bytes(bytes: u64) -> String {
     const GB: u64 = 1_000_000_000;
     const MB: u64 = 1_000_000;
     if bytes >= GB {
@@ -52,6 +53,33 @@ pub(crate) fn human_bytes(bytes: u64) -> String {
         format!("{whole}.{tenth} GB")
     } else {
         format!("{} MB", bytes.div_ceil(MB))
+    }
+}
+
+/// A disk size held in GiB, shown in Finder's decimal units.
+#[must_use]
+pub fn disk_size_label(gib: u32) -> String {
+    const TB: u64 = 1_000_000_000_000;
+    const GB: u64 = 1_000_000_000;
+    let bytes = u64::from(gib) * 1024 * 1024 * 1024;
+    if bytes >= TB {
+        let tenths = (bytes * 10 + TB / 2) / TB;
+        format!("{}.{} TB", tenths / 10, tenths % 10)
+    } else {
+        format!("{} GB", (bytes + GB / 2) / GB)
+    }
+}
+
+/// A memory size held in MiB, shown the way macOS labels a Mac's memory
+/// (binary units named GB, as in About This Mac).
+#[must_use]
+pub fn memory_label(mib: impl Into<u64>) -> String {
+    let mib = mib.into();
+    if mib % 1024 == 0 {
+        format!("{} GB", mib / 1024)
+    } else {
+        let tenths = mib * 10 / 1024;
+        format!("{}.{} GB", tenths / 10, tenths % 10)
     }
 }
 
@@ -74,6 +102,15 @@ mod tests {
         assert!(message.contains("5.3 GB"));
         assert!(message.contains("2.1 GB"));
         assert!(!message.contains("/example"));
+    }
+
+    #[test]
+    fn size_labels_use_honest_units() {
+        assert_eq!(disk_size_label(32), "34 GB");
+        assert_eq!(disk_size_label(128), "137 GB");
+        assert_eq!(disk_size_label(1024), "1.1 TB");
+        assert_eq!(memory_label(8192_u32), "8 GB");
+        assert_eq!(memory_label(9001_u32), "8.7 GB");
     }
 
     #[test]

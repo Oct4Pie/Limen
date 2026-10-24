@@ -114,6 +114,32 @@ impl DisplayTelemetry {
         None
     }
 
+    /// The same check as [`Self::rate_warning`], worded for a status notice.
+    #[must_use]
+    pub fn rate_notice(&self, requested_hz: u16, now: Instant) -> Option<String> {
+        let Some(report) = self.fresh_report(now) else {
+            return Some(format!(
+                "Limen couldn’t confirm the {requested_hz} Hz refresh rate."
+            ));
+        };
+        if report
+            .refresh_millihz
+            .abs_diff(u32::from(requested_hz) * 1000)
+            > 100
+        {
+            return Some(format!(
+                "The display is running at {:.0} Hz instead of {requested_hz} Hz.",
+                f64::from(report.refresh_millihz) / 1000.0
+            ));
+        }
+        if !report.flip_pacing {
+            return Some(format!(
+                "The display is at {requested_hz} Hz, but motion may not be perfectly smooth."
+            ));
+        }
+        None
+    }
+
     #[must_use]
     pub fn overlay_text(&self, requested_hz: u16, now: Instant) -> String {
         let rate = self.rate_warning(requested_hz, now).unwrap_or_else(|| {
@@ -164,6 +190,12 @@ mod tests {
         state.invalidate();
         state.update(report(1, 500), now);
         assert!(state.rate_warning(30, now).unwrap().contains("unavailable"));
+        assert!(
+            state
+                .rate_notice(30, now)
+                .unwrap()
+                .contains("couldn’t confirm")
+        );
         state.update(report(2, 1000), now);
         assert!(state.rate_warning(30, now).is_none());
     }

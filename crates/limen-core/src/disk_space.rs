@@ -17,13 +17,13 @@ impl DiskSpaceReport {
     #[must_use]
     pub fn notice(self) -> Option<String> {
         if self.paused {
-            return Some("Your Mac is out of space — free space to continue.\nDisk I/O is paused. Keep Limen open, free Mac space, then Resume.".into());
+            return Some("Your Mac is out of space.\nLimen is paused. Keep it open, free up space on your Mac, then choose Resume.".into());
         }
         self.available_bytes
             .filter(|bytes| *bytes < DISK_SPACE_WARNING_BYTES)
             .map(|bytes| format!(
-                "Your Mac is low on space ({} MiB free). Free Mac space soon; Linux disk I/O will pause if it fills up.",
-                bytes / (1024 * 1024)
+                "Your Mac is almost out of space ({} MB free). Free up space soon, or games will pause.",
+                bytes / 1_000_000
             ))
     }
 
@@ -54,7 +54,7 @@ mod tests {
             }
             .notice()
             .unwrap()
-            .contains("low on space")
+            .contains("almost out of space")
         );
         assert!(
             DiskSpaceReport {

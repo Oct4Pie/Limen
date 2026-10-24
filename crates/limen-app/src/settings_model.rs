@@ -102,7 +102,7 @@ impl SettingsModel {
             return Some("not available in this version".to_owned());
         }
         if !self.api_choice_is_session_compatible(api, stack) {
-            return Some("needs the matching VirGL desktop profile".to_owned());
+            return Some("needs the matching VirGL desktop".to_owned());
         }
         let Some(capabilities) = &self.capabilities else {
             return Some("start Limen to check availability".to_owned());
@@ -514,13 +514,14 @@ impl SettingsModel {
     pub fn vm_summary(&self) -> String {
         let vm = &self.preferences.vm;
         format!(
-            "{} CPU cores · {} MB memory · Network {} · Audio {} · Input {} · Clipboard: {} · Shared folders: {} · FEX cache: {}",
+            "{} CPU cores · {} memory · Network {} · Audio {} · Input {} · Clipboard: {} · Shared folders: {} · Translation cache: {}",
             self.invalid_resources[0]
                 .clone()
                 .unwrap_or_else(|| vm.cpus.to_string()),
-            self.invalid_resources[1]
-                .clone()
-                .unwrap_or_else(|| vm.memory_mib.to_string()),
+            self.invalid_resources[1].as_ref().map_or_else(
+                || crate::storage_capacity::memory_label(vm.memory_mib),
+                |raw| format!("invalid ({raw})")
+            ),
             if vm.networking { "on" } else { "off" },
             if vm.audio { "on" } else { "off" },
             if vm.input { "on" } else { "off" },
@@ -716,7 +717,11 @@ impl SettingsModel {
         if maximum >= 1024 && !values.contains(&maximum) {
             values.push(maximum);
         }
-        choices(values, saved, raw.as_deref())
+        let (mut labels, values, selected) = choices(values, saved, raw.as_deref());
+        for (label, mib) in labels.iter_mut().zip(&values) {
+            *label = crate::storage_capacity::memory_label(*mib);
+        }
+        (labels, values, selected)
     }
 
     /// Also used before the next VM start: invalid saved values never launch.
@@ -727,19 +732,9 @@ impl SettingsModel {
             self.invalid_resources.iter().all(Option::is_none)
                 && (1..=self.host.max_cpus()).contains(&u32::from(self.preferences.vm.cpus))
                 && (1024..=self.host.max_memory_mib()).contains(&self.preferences.vm.memory_mib),
-            "The CPU and memory settings ({} cores, {} MB) don’t fit this Mac, which allows 1–{} cores and 1024–{} MB. Choose new values in Settings. Changes are not saved until both are valid.",
-            self.invalid_resources[0].clone().unwrap_or_else(|| self
-                .preferences
-                .vm
-                .cpus
-                .to_string()),
-            self.invalid_resources[1].clone().unwrap_or_else(|| self
-                .preferences
-                .vm
-                .memory_mib
-                .to_string()),
+            "The CPU or memory setting doesn’t fit this Mac, which allows 1–{} cores and 1 GB–{} of memory. Choose new values in Settings. Changes are not saved until both are valid.",
             self.host.max_cpus(),
-            self.host.max_memory_mib()
+            crate::storage_capacity::memory_label(self.host.max_memory_mib())
         );
         Ok(())
     }
@@ -747,11 +742,11 @@ impl SettingsModel {
     #[must_use]
     pub fn resource_notice(&self) -> String {
         let rule = format!(
-            "Limen can use up to {} of this Mac’s {} cores and {} of its {} MB of memory, leaving the rest for macOS. Changes apply the next time Limen starts.",
+            "Limen can use up to {} of this Mac’s {} cores and {} of its {} memory, leaving the rest for macOS. Changes apply the next time Limen starts.",
             self.host.max_cpus(),
             self.host.cores,
-            self.host.max_memory_mib(),
-            self.host.memory_mib
+            crate::storage_capacity::memory_label(self.host.max_memory_mib()),
+            crate::storage_capacity::memory_label(self.host.memory_mib)
         );
         match self.validate_vm_resources() {
             Ok(()) => rule,
@@ -763,13 +758,7 @@ impl SettingsModel {
     pub fn disk_size_labels() -> Vec<String> {
         DISK_SIZE_PRESETS
             .iter()
-            .map(|gib| {
-                if *gib >= 1024 {
-                    format!("{} TiB", gib / 1024)
-                } else {
-                    format!("{gib} GiB")
-                }
-            })
+            .map(|gib| crate::storage_capacity::disk_size_label(*gib))
             .collect()
     }
 
@@ -853,7 +842,10 @@ impl SettingsModel {
     pub fn disk_size_choice_labels(&self) -> Vec<String> {
         let mut labels = Self::disk_size_labels();
         if !DISK_SIZE_PRESETS.contains(&self.preferences.vm.disk_gib) {
-            labels.push(format!("{} GiB (custom)", self.preferences.vm.disk_gib));
+            labels.push(format!(
+                "{} (Custom)",
+                crate::storage_capacity::disk_size_label(self.preferences.vm.disk_gib)
+            ));
         }
         labels
     }
@@ -1552,7 +1544,7 @@ impl SettingsModel {
         }
         for (group, index) in self.selected_picker_indices() {
             if let Some(reason) = self.choice_unavailable_reason(group, index) {
-                bail!("{group}: {reason}");
+                bail!("{reason}");
             }
         }
         if let Some(stacks) = self.restricted_api_stacks() {
@@ -1580,7 +1572,7 @@ impl SettingsModel {
         for option in self.graphics_option_settings()? {
             if let Some(reason) = self.choice_unavailable_reason(&option.id, option.selected_index)
             {
-                bail!("{}: {reason}", option.id);
+                bail!("{reason}");
             }
         }
         Ok(())
@@ -1915,7 +1907,7 @@ mod tests {
             );
             assert_eq!(
                 model.memory_labels()[model.selected_memory_index()],
-                memory_mib.to_string()
+                crate::storage_capacity::memory_label(memory_mib)
             );
             assert_eq!(
                 std::fs::read_to_string(root.path().join("preferences.toml")).unwrap(),
@@ -1954,7 +1946,10 @@ mod tests {
         model.preferences.vm.memory_mib = 9001;
         model.save().unwrap();
         let model = resource_model(root.path());
-        assert_eq!(model.memory_labels()[model.selected_memory_index()], "9001");
+        assert_eq!(
+            model.memory_labels()[model.selected_memory_index()],
+            "8.7 GB"
+        );
         assert_eq!(model.preferences.vm.memory_mib, 9001);
     }
 
@@ -2271,7 +2266,7 @@ mod tests {
         );
         assert_eq!(
             model.disk_size_choice_labels()[model.selected_disk_size_index()],
-            "96 GiB (custom)"
+            "103 GB (Custom)"
         );
         model
             .select_resolution(model.selected_resolution_index())
@@ -2297,7 +2292,7 @@ mod tests {
         );
         assert_eq!(
             reopened.disk_size_choice_labels()[reopened.selected_disk_size_index()],
-            "96 GiB (custom)"
+            "103 GB (Custom)"
         );
     }
 
@@ -2359,7 +2354,7 @@ mod tests {
                 .change_and_save(|model| model.switch_desktop_profile(2))
                 .unwrap_err()
                 .to_string()
-                .contains("Unavailable")
+                .contains("isn’t ready for games")
         );
         assert_eq!(model.preferences, before);
         assert!(

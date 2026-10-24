@@ -20,7 +20,7 @@ impl HostResources {
         };
         anyhow::ensure!(
             host.cores > 0 && host.memory_mib > 0,
-            "Could not read Mac hardware capacity"
+            "Limen couldn’t read this Mac’s CPU and memory."
         );
         Ok(host)
     }

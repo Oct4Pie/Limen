@@ -198,11 +198,9 @@ impl AsyncDiskRecoveryState {
     pub fn summary(&self) -> String {
         match self {
             Self::Idle => "No disk check is running.".to_owned(),
-            Self::Running { operation, stage } => format!(
-                "{} in progress — {}…",
-                operation_label(*operation),
-                stage_label(*stage)
-            ),
+            Self::Running { operation, stage } => {
+                format!("{}… {}.", running_label(*operation), stage_label(*stage))
+            }
             Self::Succeeded(result) => match result.operation {
                 DiskRecoveryOperation::Inspect => format!(
                     "Disk check finished. {}",
@@ -217,7 +215,7 @@ impl AsyncDiskRecoveryState {
                     repair_advice(result.repair_required)
                 ),
                 DiskRecoveryOperation::Recover => {
-                    "Recovery succeeded. The disk is repaired and no longer quarantined, so you can start Limen again.".to_owned()
+                    "Disk repaired. You can start Limen again.".to_owned()
                 }
             },
             Self::Interrupted { operation, .. } => format!(
@@ -232,7 +230,7 @@ impl AsyncDiskRecoveryState {
                 "{} failed: {message}.{}",
                 operation_label(*operation),
                 if *remains_quarantined {
-                    " The disk remains quarantined until it’s repaired."
+                    " The disk still needs a repair."
                 } else {
                     ""
                 }
@@ -1004,26 +1002,34 @@ fn operation_label(operation: DiskRecoveryOperation) -> &'static str {
     match operation {
         DiskRecoveryOperation::Inspect => "Disk check",
         DiskRecoveryOperation::Preserve => "Backup",
-        DiskRecoveryOperation::Recover => "Recovery",
+        DiskRecoveryOperation::Recover => "Repair",
+    }
+}
+
+fn running_label(operation: DiskRecoveryOperation) -> &'static str {
+    match operation {
+        DiskRecoveryOperation::Inspect => "Checking the disk",
+        DiskRecoveryOperation::Preserve => "Backing up",
+        DiskRecoveryOperation::Recover => "Repairing",
     }
 }
 
 fn stage_label(stage: DiskRecoveryStage) -> &'static str {
     match stage {
-        DiskRecoveryStage::AcquiringLease => "getting ready",
-        DiskRecoveryStage::InspectingFilesystem => "looking for problems",
-        DiskRecoveryStage::PersistingRecord => "saving progress",
-        DiskRecoveryStage::PreservingCopy => "preserving a backup copy",
-        DiskRecoveryStage::PreservingMetadata => "backing up disk information",
-        DiskRecoveryStage::RepairingFilesystem => "repairing the disk",
-        DiskRecoveryStage::VerifyingFilesystem => "verifying the disk",
-        DiskRecoveryStage::ClearingQuarantine => "finishing up",
+        DiskRecoveryStage::AcquiringLease => "Getting ready",
+        DiskRecoveryStage::InspectingFilesystem => "Looking for problems",
+        DiskRecoveryStage::PersistingRecord => "Saving progress",
+        DiskRecoveryStage::PreservingCopy => "Saving a backup copy first",
+        DiskRecoveryStage::PreservingMetadata => "Backing up disk information",
+        DiskRecoveryStage::RepairingFilesystem => "Fixing problems",
+        DiskRecoveryStage::VerifyingFilesystem => "Checking the repair",
+        DiskRecoveryStage::ClearingQuarantine => "Finishing up",
     }
 }
 
 fn repair_advice(repair_required: Option<bool>) -> &'static str {
     match repair_required {
-        Some(true) => "Problems were found. Choose Recover to repair the disk.",
+        Some(true) => "Limen found problems. Choose Recover to repair the disk.",
         Some(false) => "No problems were found. Choose Recover to finish and start Limen again.",
         None => {
             "The check couldn’t tell whether the disk needs repair. Choose Recover to repair it."
@@ -1637,7 +1643,7 @@ mod tests {
             AsyncDiskRecoveryState::Failed { .. }
         ));
         let summary = failed.state().summary();
-        assert!(summary.contains("Recovery failed"));
-        assert!(summary.contains("remains quarantined"));
+        assert!(summary.contains("Repair failed"));
+        assert!(summary.contains("still needs a repair"));
     }
 }

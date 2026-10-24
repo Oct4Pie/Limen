@@ -25,6 +25,7 @@ mod shader_activity;
 #[cfg(unix)]
 pub mod single_instance;
 mod storage_capacity;
+pub use storage_capacity::{disk_size_label, human_bytes, memory_label};
 mod storage_retention;
 pub mod telemetry;
 mod telemetry_present;

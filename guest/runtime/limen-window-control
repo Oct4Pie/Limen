@@ -335,7 +335,7 @@ class Bridge:
             root = Path('/opt/limen/labwc-capture-unqualified')
             client = root / 'bin/limen-overview'
             if not client.is_file():
-                raise ValueError('Window overview requires the unqualified capture lane')
+                raise ValueError('Window previews aren’t available yet.')
             log = Path(os.environ['XDG_RUNTIME_DIR']) / 'limen-overview.log'
             with log.open('a') as stream:
                 subprocess.Popen([str(client)], stdin=subprocess.DEVNULL,
@@ -343,7 +343,7 @@ class Bridge:
         else:
             handle = next((h for h, w in self.windows.items() if w['id'] == request.get('id')), None)
             if handle is None:
-                raise ValueError('That window has closed; refresh the window list')
+                raise ValueError('That window has closed. Refresh the window list.')
             if action == 'activate':
                 self.send(handle, 3)  # unset_minimized
                 self.send(handle, 4, uint(self.seat))
@@ -361,21 +361,21 @@ class Bridge:
             elif action == 'terminate':
                 started, target = self.closing.get(handle, (0, None))
                 if target is None or time.monotonic() - started < 5:
-                    raise ValueError('Request Close first and wait five seconds; this window may not expose a safe process ID')
+                    raise ValueError('Choose Close Window first and wait five seconds. Limen may not be able to force this window to quit.')
                 window = self.windows[handle]
                 if self.process_target(handle) != target:
-                    raise ValueError('Window process changed; refusing to signal it')
+                    raise ValueError('That window’s app changed, so Limen didn’t force it to quit.')
                 # pidfd pins the process across the identity check and signal.
                 try:
                     fd = os.pidfd_open(target['pid'])
                     try:
                         if Path(f"/proc/{target['pid']}/stat").read_text().rsplit(')', 1)[1].split()[19] != target['start']:
-                            raise ValueError('Process ID was reused')
+                            raise ValueError('That app has already quit.')
                         signal.pidfd_send_signal(fd, signal.SIGKILL)
                     finally:
                         os.close(fd)
                 except OSError as error:
-                    raise ValueError(f'Could not terminate the process: {error}') from error
+                    raise ValueError(f'Limen couldn’t force the app to quit: {error}') from error
             else:
                 raise ValueError('Unknown window action')
         self.roundtrip()
@@ -415,7 +415,7 @@ class SteamLauncher:
                 raise ValueError('Steam launch request identity was reused')
             return
         if len(self.children) >= 8:
-            raise ValueError('Previous Steam requests are still running; check Steam in the desktop')
+            raise ValueError('Steam is still opening a game. Check Steam in Limen.')
         self.result = {
             'request_id': request_id, 'app_id': app_id, 'error': False,
             'message': 'Opening the game in Steam. If Steam asks you to sign in, do that in Limen first.',
@@ -486,7 +486,7 @@ class GuestControls:
                     raise ValueError('Guest control request identity was reused')
                 return
             if control in self.pending or control in self.busy:
-                raise ValueError('A guest control change is still running')
+                raise ValueError('Another change is still in progress.')
             self.pending[control] = {
                 'request_id': request_id, 'control': control, 'value': value,
             }
@@ -520,7 +520,7 @@ class GuestControls:
             _, error = self._command([helper, setter, str(request['value'])])
             completed[control] = dict(
                 request, error=error is not None,
-                message=error or 'Guest control accepted the change')
+                message=error or 'Change applied.')
         values = {}
         sample_at = time.monotonic()
         for control, (helper, getter, _, minimum) in self.COMMANDS.items():
@@ -532,7 +532,7 @@ class GuestControls:
                 values[control] = None
             if control in completed and not completed[control]['error'] and values[control] is None:
                 completed[control].update(
-                    error=True, message='The change was sent, but its guest value could not be read back')
+                    error=True, message='The change was sent, but Limen couldn’t confirm it.')
         with self.lock:
             self.values = values
             self.sample_at = sample_at

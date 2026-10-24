@@ -1142,7 +1142,7 @@ pub fn refresh_5(
         let disk = disks.default_disk_path();
         let lease = DiskSession::acquire(&disk, DiskAccess::ReadOnly)?;
         if lease.reuse_state()? != DiskReuseState::Reusable {
-            bail!("recover the quarantined disk before starting");
+            bail!("Limen’s disk needs a repair. Choose Check Disk, then try again.");
         }
         let stage = journal_dir(disks);
         if stage.try_exists()? {

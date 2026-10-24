@@ -908,8 +908,9 @@ fn growth_capacity(available: u64, gib: u32) -> Result<()> {
         return Ok(());
     }
     bail!(
-        "To make Limen’s disk {gib} GB, free up at least {} GB on your Mac and try again. Your disk hasn’t changed.",
-        (required - available).div_ceil(GIB),
+        "To make Limen’s disk {}, free up at least {} on your Mac and try again. Your disk hasn’t changed.",
+        crate::storage_capacity::disk_size_label(gib),
+        crate::storage_capacity::human_bytes(required - available),
     )
 }
 
@@ -930,15 +931,19 @@ pub fn grow_disk(path: &Path, gib: u32) -> Result<DiskGrowth> {
     let file = fs::OpenOptions::new()
         .write(true)
         .open(path)
-        .with_context(|| format!("could not open the Linux disk {}", path.display()))?;
+        .with_context(|| format!("Couldn’t open Limen’s disk at {}.", path.display()))?;
     let metadata = file.metadata()?;
     let current = metadata.len();
     if target <= current {
         return Ok(DiskGrowth::Unchanged { bytes: current });
     }
     growth_capacity(crate::storage_capacity::available_bytes(path)?, gib)?;
-    file.set_len(target)
-        .with_context(|| format!("could not grow the Linux disk to {gib} GB"))?;
+    file.set_len(target).with_context(|| {
+        format!(
+            "Couldn’t make Limen’s disk {}.",
+            crate::storage_capacity::disk_size_label(gib)
+        )
+    })?;
     file.sync_all()?;
     Ok(DiskGrowth::Grown {
         from: current,
@@ -956,7 +961,7 @@ mod tests {
             assert!(growth_capacity(GIB - 1, preset).is_err());
         }
         let message = growth_capacity(0, 1024).unwrap_err().to_string();
-        assert!(message.contains("free up at least 1 GB"));
+        assert!(message.contains("free up at least 1.0 GB"));
         assert!(message.contains("hasn’t changed"));
     }
     #[test]
