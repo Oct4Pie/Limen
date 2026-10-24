@@ -28,6 +28,35 @@ STUBS += "remount_runtime_readonly() {" + INIT.split(
 
 
 class WindowManagerRestartTests(unittest.TestCase):
+    def test_panel_reload_waits_for_its_window_not_just_a_live_pid(self):
+        source = SESSION.read_text().split("\nready=0\n", 1)[1].split("\nxdpyinfo", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stubs = f'''
+ready=0
+attempt=0
+openbox_pid=1
+tint2_pid=2
+desktop_pid=3
+plank_pid=4
+display_follow_pid=5
+panel_pidfile="{root / 'panel.pid'}"
+xprop() {{ echo 'window id = 0x1'; }}
+wmctrl() {{ test "$attempt" -ge 2 && echo '0x2 0 tint2.tint2 host tint2'; }}
+sleep() {{ attempt=$((attempt + 1)); }}
+kill() {{
+    if test "$1" = -USR1; then
+        test "$attempt" -ge 2 || exit 99
+        echo panel-reload
+    fi
+}}
+'''
+            result = subprocess.run(["/bin/sh", "-eu"], input=stubs + source,
+                                    text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "panel-reload")
+            self.assertEqual((root / "panel.pid").read_text().strip(), "2")
+
     def run_supervisor(self, shutdown_requested=False):
         source = SESSION.read_text().split("wm_restart_window=$(date +%s)", 1)[1]
         with tempfile.TemporaryDirectory() as directory:
