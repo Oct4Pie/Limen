@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or verify the ADR 0012 Metal Shader Converter SDK pin, without sudo."""
+"""Install or verify the pinned Metal Shader Converter SDK, without sudo."""
 import argparse
 import fcntl
 import hashlib

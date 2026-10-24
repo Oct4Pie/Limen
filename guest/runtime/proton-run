@@ -268,7 +268,7 @@ if test "$shader_replay" = 1; then
 fi
 # API metadata comes from the launch resolver, not a new per-title setting.
 # A desktop or Steam launch doesn't know the program's API: on a Venus
-# or VirGL (ANGLE, CGL) desktop it composes every per-API route (ADR 0006);
+# or VirGL (ANGLE, CGL) desktop it composes every per-API route (process graphics routing);
 # both VirGL renderers import Venus and Neptune frames.
 case "${LIMEN_GAME_API:-auto}" in
     auto)

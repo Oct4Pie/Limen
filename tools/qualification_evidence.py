@@ -217,9 +217,9 @@ def input_stage_evidence(host_text: str, interaction_trace: Path | None = None) 
     trace = interaction_trace_summary(interaction_trace)
     if interaction_trace is not None and not trace["host_event_generated"]:
         # Trace-enabled qualification runs can see incidental AppKit events from
-        # focus changes, modifier cleanup, or the operator's real pointer. Do
-        # not attribute those events to the deterministic validation script
-        # unless the script actually completed a host-input action.
+        # focus changes, modifier cleanup, or the player's real pointer. Do not
+        # attribute those events to the deterministic validation script unless
+        # the script actually completed a host-input action.
         return []
     if trace["host_event_generated"]:
         stages.add("host-event-generated")

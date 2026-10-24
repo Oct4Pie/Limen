@@ -8,9 +8,8 @@ mkdir -p "$log_dir"
 /usr/local/bin/limen-window-control > "$log_dir/window-control.log" 2>&1 &
 /usr/local/bin/limen-memory-notices > "$log_dir/memory-notices.log" 2>&1 &
 # The desktop icon layer spans the whole output under the bars, so keep its
-# icons clear of the top bar and dock. pcmanfm-qt writes its stock 12px
-# margins into the per-user file on first run; replace only that stock
-# value.
+# icons clear of the top bar and dock. pcmanfm-qt writes its stock
+# 12px margins into the player file on first run; replace only that stock value.
 desktop_settings="${XDG_CONFIG_HOME:-$HOME/.config}/pcmanfm-qt/limen/settings.conf"
 if test -f "$desktop_settings"; then
     sed -i 's/^WorkAreaMargins=12, 12, 12, 12$/WorkAreaMargins=12, 46, 12, 66/' "$desktop_settings"

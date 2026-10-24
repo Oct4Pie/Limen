@@ -20,11 +20,7 @@ To address this, delete the tss key from an atexit() handler, which
 glibc runs when the driver is unloaded. Other threads still holding
 venus TLS at that point leak it instead of calling into unmapped code.
 
-Fixes: d17ddcc8477 ("venus: dispatch background shader tasks
-to secondary ring") Cc: mesa-stable Signed-off-by: Gustavo
-Noronha Silva <gustavo@noronha.dev.br> Part-of:
-<https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44986>
-Limen backport onto Mesa 26.2.3; upstream diff unchanged.
+Signed-off-by: Gustavo Noronha Silva <gustavo@noronha.dev.br>
 
 ---
  src/virtio/vulkan/vn_common.c | 23 +++++++++++++++++++++--

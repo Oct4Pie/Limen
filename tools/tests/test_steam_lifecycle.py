@@ -3,6 +3,17 @@
 Architecture and process-query tools are fixture adapters. No Steam binary,
 account, VM, network, or system directory is touched.
 """
+
+try:
+    from tools.guest_test_env import protect_guest_tests
+except ModuleNotFoundError:
+    import sys as _test_sys
+    from pathlib import Path as _TestPath
+    _test_sys.path.insert(0, str(_TestPath(__file__).resolve().parents[1]))
+    from guest_test_env import protect_guest_tests
+
+protect_guest_tests()
+
 import os
 from pathlib import Path
 import shlex

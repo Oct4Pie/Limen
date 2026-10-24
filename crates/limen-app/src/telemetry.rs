@@ -1,4 +1,4 @@
-//! Local session records and anonymous, explicitly consented summaries (ADR 0013).
+//! Local session records and anonymous, explicitly consented summaries (report consent policy).
 //!
 //! This module has no network or render-thread I/O. Unknown measurements remain
 //! absent; desktop repaints must never be relabeled as game presents.

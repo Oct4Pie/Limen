@@ -606,7 +606,8 @@ mod tests {
         let store = TelemetryStore::open(dir.path()).unwrap();
         let logs = dir.path().join("logs");
         let mut runtime =
-            SessionTelemetry::new(store.clone(), &logs, "0.1.76", RouteSummary::default()).unwrap();
+            SessionTelemetry::new(store.clone(), &logs, "test-build", RouteSummary::default())
+                .unwrap();
         let id = "a".repeat(32);
         let mut ended = event(&id, Some(0), None);
         ended.process_routes.push(ProcessRoute {
@@ -643,7 +644,8 @@ mod tests {
         store.set_consent(ConsentChoice::Declined, 1).unwrap();
         let logs = dir.path().join("logs");
         let mut runtime =
-            SessionTelemetry::new(store.clone(), &logs, "0.1.74", RouteSummary::default()).unwrap();
+            SessionTelemetry::new(store.clone(), &logs, "test-build", RouteSummary::default())
+                .unwrap();
         let source = logs.join("sessions");
         fs::create_dir_all(&source).unwrap();
         let id = "0123456789abcdef0123456789abcdef";
@@ -725,7 +727,8 @@ mod tests {
         store.set_consent(ConsentChoice::Declined, 1).unwrap();
         let logs = dir.path().join("logs");
         let mut runtime =
-            SessionTelemetry::new(store.clone(), &logs, "0.1.74", RouteSummary::default()).unwrap();
+            SessionTelemetry::new(store.clone(), &logs, "test-build", RouteSummary::default())
+                .unwrap();
         let id = "0123456789abcdef0123456789abcdef";
         runtime
             .observe_guest(id, event(id, None, None), Instant::now())
@@ -735,7 +738,7 @@ mod tests {
             .save_session(runtime.active_records()[0], false, 200)
             .unwrap();
         drop(runtime);
-        SessionTelemetry::new(store.clone(), &logs, "0.1.74", RouteSummary::default()).unwrap();
+        SessionTelemetry::new(store.clone(), &logs, "test-build", RouteSummary::default()).unwrap();
         let record = store.sessions().unwrap().remove(0);
         assert!(record.finalized);
         assert_eq!(record.primary_outcome(), Some(Outcome::CompileWorkerCrash));
@@ -750,7 +753,7 @@ mod tests {
         let mut runtime = SessionTelemetry::new(
             store.clone(),
             &dir.path().join("logs"),
-            "0.1.74",
+            "test-build",
             RouteSummary::default(),
         )
         .unwrap();
@@ -792,7 +795,7 @@ mod tests {
         let mut runtime = SessionTelemetry::new(
             store,
             &dir.path().join("logs"),
-            "0.1.74",
+            "test-build",
             RouteSummary::default(),
         )
         .unwrap();

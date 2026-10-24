@@ -148,9 +148,10 @@ if test -n "${LIMEN_RUNTIME_OUTPUT_ROOT:-}"; then
         exit 2
     fi
 fi
-# Two disks from one source of truth. Nothing developer-only reaches the
-# persistent disk, and the dev disk cannot drift away from what users actually
-# run.
+# Two disks from one source of truth. the player disk is what someone plays
+# games on; the dev disk is that same disk plus the workloads, diagnostics and
+# tools the measurement harness needs. Nothing developer-only reaches the player
+# disk, and the dev disk cannot drift away from what users actually run.
 arm_user_image=limen-runtime-arm64:debian-trixie
 arm_dev_image=limen-runtime-arm64:debian-trixie-dev
 x86_image=limen-runtime-x86_64:debian-trixie
@@ -495,8 +496,8 @@ install -d \
 install -m 0644 "$project_dir/guest/runtime/fex-config.json" \
     "$stage/usr/share/fex-emu/Config.json"
 # The FEX Steam compatibility-tool payload is staged separately from the
-# system install. Steam sees it through the player's persistent library,
-# while the native ARM64 client remains responsible for Limen Proton itself.
+# system install. Steam sees it through the player's persistent library, while
+# the native ARM64 client remains responsible for Limen Proton itself.
 install -m 0755 "$fex_runtime/root/FEXCompatTool" \
     "$stage/opt/limen/fex-steam/FEXCompatTool"
 install -d "$stage/opt/limen/fex-steam/bin"
@@ -651,7 +652,7 @@ write_runtime_manifest() {
 {
     printf 'schema_version = 1\nid = "limen-runtime-%s"\n' "$runtime_variant"
     write_component guest-control "$control_version" \
-        'https://github.com/example/limen' "$project_revision" \
+        'urn:limen:source' "$project_revision" \
         /usr/local/bin/limen-agent \
         /usr/local/bin/limen-probe \
         /usr/local/sbin/limen-agent-service \
@@ -824,7 +825,7 @@ write_runtime_manifest() {
         /opt/limen/steam-compat/prewarm/layers/VkLayer_LIMEN_msc_device_capture.json \
         /opt/limen/steam-compat/prewarm/layers/VkLayer_LIMEN_device_fossilize.json
     write_component desktop "$control_version" \
-        'https://github.com/example/limen' "$project_revision" \
+        'urn:limen:source' "$project_revision" \
         /etc/limen/sshd_config \
         /usr/local/sbin/limen-developer-access \
         /usr/local/lib/limen/console-login \
@@ -1206,6 +1207,7 @@ install -m 0644 "$neptune_pe32/build.lock" \
         i386-windows/nptunix.dll \
         aarch64-unix/nptunix.so
 ) > "$stage/opt/limen/neptune/artifacts.sha256"
+python3 "$project_dir/tools/public_material.py" guest-locks "$stage"
 # Every user-facing executable, profile, and backend artifact is staged now.
 # Generate and sign this final tree immediately before sealing it into ext4.
 write_runtime_manifest
@@ -1227,7 +1229,8 @@ case "${LIMEN_RUNTIME_ALLOW_INCOMPLETE_NOTICES:-0}" in
     *) echo 'LIMEN_RUNTIME_ALLOW_INCOMPLETE_NOTICES must be 0 or 1' >&2; exit 2 ;;
 esac
 "$@" guest --root "$stage" --source-cache "$runtime_dir/notice-sources" --fetch-sources
-# The staged tree is now exactly the release runtime. Seal it before any
+python3 "$project_dir/tools/check_public_leaks.py" "$stage"
+# The staged tree is now exactly the player runtime. Seal it before any
 # developer payload is added, so contamination is impossible by construction
 # rather than by review.
 "$e2fs_prefix/sbin/mke2fs" -q -F -t ext4 -b 4096 -m 0 -L limen-runtime \
@@ -1239,8 +1242,8 @@ python3 "$project_dir/tools/ext4_image.py" "$disk_temporary" --e2fsck "$e2fs_pre
 mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
 
 # Everything below is developer-only and lands solely in the dev disk. The dev
-# package layer is extracted over the same tree, so the dev disk is the
-# persistent disk plus tools.
+# package layer is extracted over the same tree, so the dev disk is the player
+# disk plus tools.
 tar -xf "$arm_dev_tar" -C "$stage"
 install_venus_guest
 install -d \

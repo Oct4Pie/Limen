@@ -3,6 +3,7 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/public-build-env"
 source_dir="$project_dir/build/upstream/libepoxy-utm"
 build_dir="$project_dir/build/build/libepoxy-angle"
 output_dir="$project_dir/build/runtime/epoxy-angle"
@@ -78,7 +79,7 @@ temp="$project_dir/build/runtime/.epoxy-angle.tmp.$$"
 rm -rf "$temp" "$build_dir"
 angle_include="$angle_dir/include"
 angle_lib="$angle_dir/lib"
-CFLAGS="-I$angle_include" CPPFLAGS="-I$angle_include" LDFLAGS="-L$angle_lib -Wl,-rpath,$angle_lib" PKG_CONFIG_PATH="$angle_lib/pkgconfig"     meson setup "$build_dir" "$source_dir"         --prefix "$temp" --libdir lib         -Degl=yes -Dglx=no -Dx11=false -Dtests=false
+CFLAGS="$CFLAGS -I$angle_include" CPPFLAGS="-I$angle_include" LDFLAGS="-L$angle_lib -Wl,-rpath,$angle_lib" PKG_CONFIG_PATH="$angle_lib/pkgconfig"     meson setup "$build_dir" "$source_dir"         --prefix "$temp" --libdir lib         -Degl=yes -Dglx=no -Dx11=false -Dtests=false
 meson compile -C "$build_dir" -j "$jobs"
 meson install -C "$build_dir"
 

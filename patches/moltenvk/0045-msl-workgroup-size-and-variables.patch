@@ -1,10 +1,5 @@
 MSL: declare gl_WorkGroupSize for workgroup zero-init, keep LocalSizeId sizes, drop other entry points' workgroup variables.
 
-Rebased onto Limen UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038. 0017 and 0022
-must stay together: 0017 alone synthesizes a LocalSizeId WorkgroupSize constant whose
-reported size is 0, so MoltenVK dispatches 1x1x1 threadgroups. This fixes CarSim's "use of
-undeclared identifier 'gl_WorkGroupSize'". Repros: steamac zero_init.c, wgsize.c,
-multi_entry.c. KhronosGroup/SPIRV-Cross 300681bb still emits the undeclared stride.
 
 diff --git a/External/SPIRV-Cross/spirv_msl.cpp b/External/SPIRV-Cross/spirv_msl.cpp
 index b24e983..eaf568d 100644

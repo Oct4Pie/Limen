@@ -2,6 +2,7 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/public-build-env"
 source_dir=${LIMEN_KOSMICKRISP_SOURCE_DIR:-"$project_dir/build/upstream/mesa-kosmickrisp-main"}
 output_dir=${LIMEN_KOSMICKRISP_OUTPUT_DIR:-"$project_dir/build/runtime/kosmickrisp"}
 loader_dir="$output_dir/loader"
@@ -9,7 +10,7 @@ export LIMEN_VULKAN_LOADER_OUTPUT_DIR="$loader_dir"
 mesa_revision=f5cb8ee032adabef599ae892ec4e42d796b84da9
 msc_sdk=${LIMEN_KOSMICKRISP_MSC_SDK:-}
 msc_patch="$project_dir/patches/kosmickrisp/0075-msc-compute-prototype.patch"
-msc_patch_sha256=25f9dd707a98caf55f2338ae0266d282be2d5ef2404ad1eb1fd2224cd8f73d28
+msc_patch_sha256=58da8a5b70d75a004242bfb315d0256532bb243beb6e90bdea75ac745d43f9e1
 msc_graphics_patch="$project_dir/patches/kosmickrisp/0078-msc-graphics-pipelines.patch"
 msc_graphics_patch_sha256=ede4a70ac4ff431303ac4f7e414e9098b23506e27069a3aad68fa58943638871
 msc_descriptor_patch="$project_dir/patches/kosmickrisp/0079-msc-descriptor-semantics.patch"
@@ -43,7 +44,7 @@ msc_packed_vertex_patch_sha256=f131e9965b03635907189861a96c8ea722ffa3d0fa7c2f092
 msc_vertex_clamp_patch="$project_dir/patches/kosmickrisp/0093-vertex-buffer-clamp-width.patch"
 msc_vertex_clamp_patch_sha256=430a39158fde09ed12142202b0d3f4c7bcc7deda2bf04d078b2ce9f7aaa2c76a
 msc_dump_patch="$project_dir/patches/kosmickrisp/0094-msc-failure-capture.patch"
-msc_dump_patch_sha256=ce9016075fc8807ce3a83db82335a2c1caaae2822ee73b1735c22717de082e07
+msc_dump_patch_sha256=c711981233d87ea9681b5e466b16384104011ca8c98f999338e20b562a4f5c73
 msc_worker_patch="$project_dir/patches/kosmickrisp/0095-msc-isolated-compilation.patch"
 msc_worker_patch_sha256=82b037cdbb92bff52d9ae9fb4715aa7b606b1dc63c50245003666080378d5aee
 msc_worker_source="$project_dir/tools/msc_compile_worker.c"
@@ -51,13 +52,13 @@ msc_worker_source_sha256=6066a7af5ed34f2740ab33a68dacc27121e5922bbbd3c6be25ef5d4
 msc_min_lod_patch="$project_dir/patches/kosmickrisp/0100-msc-image-view-min-lod.patch"
 msc_min_lod_patch_sha256=88fbc70d45409cf7fbb0aaf32a1b6f8b48912bf1cc3a2f846b52ee878ac622df
 msc_sampler_lod_patch="$project_dir/patches/kosmickrisp/0101-msc-sampler-image-view-lod-order.patch"
-msc_sampler_lod_patch_sha256=5d0d4499d77af0a81a1df879d67ea554f4af3947ff70c4a01d3c96bb314d8cad
+msc_sampler_lod_patch_sha256=8dac38bf796c85e452f99487b1efc158eabd7776dbf9a42722e43a549f83ab02
 msc_cube_gradient_patch="$project_dir/patches/kosmickrisp/0102-msc-preserve-cube-gradients-for-view-lod.patch"
-msc_cube_gradient_patch_sha256=5e79d0ffbdde5b94d3e14a6ac530eb3eafb0e4f9381e5961e13f4202fa3a6bd7
+msc_cube_gradient_patch_sha256=ee6957f12e728a50bef69e94be84c6f9cd75e377eb359cf1704aa20ea7a9fa05
 msc_sparse_texel_patch="$project_dir/patches/kosmickrisp/0104-msc-sparse-texel-residency-mirror.patch"
-msc_sparse_texel_patch_sha256=f2e6f48f8a1fe33bf1363e6ea5a8c663f0aa4efe68c331b8b959bfba657925d7
+msc_sparse_texel_patch_sha256=7f187484914c4eec4205cbdaeff040d0ae02b85adbeb4d87696707a2ef3cc4d8
 msc_null_texel_patch="$project_dir/patches/kosmickrisp/0105-msc-null-texel-residency-policy.patch"
-msc_null_texel_patch_sha256=6b5bcbfde9bbeefa43a840206353705a7927d3847759ffad946b3e5bd4feea55
+msc_null_texel_patch_sha256=4aa7efadbd1d7ea2ecfa4c449bf3beedadd0cbfe6af57e6d6f38e9a9a7f041e3
 msc_custom_border_patch="$project_dir/patches/kosmickrisp/0106-msc-live-custom-border.patch"
 msc_custom_border_patch_sha256=c2565da16e07beec31a581703baa29956b58ef57008d6a0c51728184e62b0c5a
 msc_worker_fault_patch="$project_dir/patches/kosmickrisp/0120-msc-worker-fault-containment.patch"
@@ -65,33 +66,33 @@ msc_worker_fault_patch_sha256=62a6ee8b89f0e0c7f3268183cf8378af2cba05138ad17f4a2c
 msc_worker_rejection_patch="$project_dir/patches/kosmickrisp/0121-msc-worker-validate-rejection.patch"
 msc_worker_rejection_patch_sha256=0d72594e58aaa2e1c6a111df6b651b0e9f329586f99ec1a77dd823757f34621d
 msc_worker_profile_patch="$project_dir/patches/kosmickrisp/0122-msc-worker-qos-and-profiling.patch"
-msc_worker_profile_patch_sha256=b3f78d1de434297221e772cea248d50daf927bba7dec45f1d8d89164cf796ec9
+msc_worker_profile_patch_sha256=9ce4ae8cf1dde3c9eee80d75e837394cd49fc98b5f64e76c882997d0a9bd7f3c
 msc_vertex_recording_patch="$project_dir/patches/kosmickrisp/0123-msc-retain-vertex-layout-metadata.patch"
-msc_vertex_recording_patch_sha256=75149aa23962e101ad394aea46211ae55cd8753c3608eb59bc77756ee43f5b2e
+msc_vertex_recording_patch_sha256=86099d89a4a5d9fd1ffb6f79c687d72fcb5df4d949bdccf392248906f76fa413
 msc_worker_reuse_patch="$project_dir/patches/kosmickrisp/0124-msc-keep-worker-after-rejection.patch"
-msc_worker_reuse_patch_sha256=bdf6f9cba438add78b112dc030e283a454a27069b7e3819b8e5f4593c16927f8
+msc_worker_reuse_patch_sha256=11abd018b6cb6bc9ddad7ae1a6753c3538af2b23d347570950036b6dcdb1e9ef
 msc_gpl_push_patch="$project_dir/patches/kosmickrisp/0125-gpl-library-push-constant-ranges.patch"
-msc_gpl_push_patch_sha256=af2d56257d90098f4217080c1e1586ae2bbc4a8e3d537cb9d50f3acd63ccdfa6
+msc_gpl_push_patch_sha256=c29185410dbf80f8c022ed58069c3aa006f1a38c1f307839b907c4105d868132
 msc_shadow_parity_patch="$project_dir/patches/kosmickrisp/0126-msc-custom-border-shadow-parity.patch"
-msc_shadow_parity_patch_sha256=6ecbf1a14b884557ff5e71bd08b0a93f92b71538acd577c4d4b057ed0fb39520
+msc_shadow_parity_patch_sha256=8b5ca6c4ac11450662ec5749c51c04d9f314cd5b6562feb0e5eaffaacb9a140d
 msc_integer_blend_patch="$project_dir/patches/kosmickrisp/0127-msc-no-blend-on-integer-targets.patch"
-msc_integer_blend_patch_sha256=874d391199ae406b3196d724ced823eb10d26a4f907cc3b4e19f5b5cd897b5de
+msc_integer_blend_patch_sha256=9daccf3a6948b45b0581ccf7d09f1506888f6bf9f2c7498541ddc9d96fc751c8
 msc_derivative_patch="$project_dir/patches/kosmickrisp/0128-msc-scalarize-derivatives.patch"
-msc_derivative_patch_sha256=e2c34dabd321d49a694a884d9c6e07f22d557f4c426227bed5e6cd0bbf0ad2e2
+msc_derivative_patch_sha256=30900d75f6b5db0a02fd9f1dc6aeb0e32e80092437f257f2ee15294b867ac0ff
 msc_clip_distance_patch="$project_dir/patches/kosmickrisp/0129-msc-vertex-clip-distances.patch"
-msc_clip_distance_patch_sha256=3e37b6c9cfc1f99edd902f9cb90993b33d74046ead63d15be6729d3d97f82b6e
+msc_clip_distance_patch_sha256=0f634cdbbd69e6d7ad9ec9e2386db308d2ca61adfc411cddf0ab17feeaec25ce
 msc_meta_msl_patch="$project_dir/patches/kosmickrisp/0130-msc-keep-vk-meta-on-msl.patch"
-msc_meta_msl_patch_sha256=4b609c03c17c9f01c1f0fb0213b35aa62352edd111206ee3dab290cef1993c08
+msc_meta_msl_patch_sha256=1f75fe7f6341b46c84a765a959b9486775f5451d3c0381e8242d55dbbbbac887
 msc_worker_pool_patch="$project_dir/patches/kosmickrisp/0131-msc-shared-worker-pool.patch"
-msc_worker_pool_patch_sha256=5dea7a023d904900f145a411ed3f5b66cdf32c4fb45131b1dea914486011559c
+msc_worker_pool_patch_sha256=f2af24f1955fdfa35fbc1873c6d3a451df1f61a95a70af2d59ef7c5be4468e4b
 msc_no_unroll_patch="$project_dir/patches/kosmickrisp/0132-msc-skip-dxil-loop-unroll.patch"
-msc_no_unroll_patch_sha256=cc814ce9650077abafe29bf3b3c1b85d82eb561fa5783047cc1be8230beb1ab1
+msc_no_unroll_patch_sha256=09173c883f4fc543c27a2d88f1d95e839cca2ebaafb042815dfed3716a03a23a
 msc_xfb_patch="$project_dir/patches/kosmickrisp/0133-msc-preserve-transform-feedback.patch"
 msc_xfb_patch_sha256=8292c7da841a873bec88674222a381aaf55ae3c6a3382778224555f967dd8c06
 msc_key_diagnostics_patch="$project_dir/patches/kosmickrisp/0135-msc-exclude-diagnostics-from-cache-key.patch"
 msc_key_diagnostics_patch_sha256=7337cf454e9296f3787051e045d241178a7db0d184af3207ac2ac1d2d683e701
 msc_lean_patch="$project_dir/patches/kosmickrisp/0137-msc-lean-texture-emulation.patch"
-msc_lean_patch_sha256=a58ed30965a50af57f48ddb1a2d3a14e23b9f1a405357be62cf578162278a8e4
+msc_lean_patch_sha256=f8f543c44a0bbe72e2d15ab5b717f578db6bb78e610ad1dac7df1cc1dddc9830
 msc_descriptor_arena_patch="$project_dir/patches/kosmickrisp/0138-msc-descriptor-table-arena.patch"
 msc_descriptor_arena_patch_sha256=8a3781bfe94a7f4a0bda3810ebed9dd2a21da49c76b1c43fafa64b553ae4b074
 msc_pending_waits_patch="$project_dir/patches/kosmickrisp/0139-kk-pending-semaphore-waits-off-ring.patch"
@@ -99,11 +100,11 @@ msc_pending_waits_patch_sha256=027ff5c7a65c0fbdabe2eeb9fd787e8bf7b478da35c454734
 msc_slot_blocks_patch="$project_dir/patches/kosmickrisp/0141-msc-command-slot-blocks.patch"
 msc_slot_blocks_patch_sha256=c85ffad8c37e5210fb5c44507d4fee59899108cd0452918a2b3884b7eb343a31
 msc_lean_upgrade_patch="$project_dir/patches/kosmickrisp/0142-kk-upgrade-lean-shaders-for-late-emulation.patch"
-msc_lean_upgrade_patch_sha256=797f0451e4cf9f961fca2c2ef0a7f2e296a6564688b214684bdb1010291d0d1e
+msc_lean_upgrade_patch_sha256=bd01f461f6d7ed9ab773230450baea916e89495c4306c40dc89377e7862314a5
 msc_same_queue_patch="$project_dir/patches/kosmickrisp/0143-kk-same-queue-submitted-waits.patch"
-msc_same_queue_patch_sha256=489c0bea2a2efeaa9956043f8fb493888013276892470dcb272a949cf6941605
+msc_same_queue_patch_sha256=a3bcea65597519179c0a6fec889891d4e59db50adb1393767bf01ed08eed523e
 pipeline_cache_export_patch="$project_dir/patches/kosmickrisp/0144-vulkan-skip-declined-cache-objects-before-headers.patch"
-pipeline_cache_export_patch_sha256=98fefe00e836387ab848e5e0272947d55ba8787bf713cb406aba7d0d75221064
+pipeline_cache_export_patch_sha256=2c883a4db6cf553b474f4cf9cbd6c213a3542c7de1cf6b5e6934899a042504ac
 msc_vertex_image_store_patch="$project_dir/patches/kosmickrisp/0145-kk-route-vertex-image-stores-through-msl.patch"
 msc_vertex_image_store_patch_sha256=ca019208fbb1c97d94715b32f683c62d1053f01bb96f865fa5d3f0aa08ad0a16
 msc_lean_default_patch="$project_dir/patches/kosmickrisp/0146-kk-enable-repaired-lean-by-default.patch"
@@ -135,17 +136,17 @@ if test -n "$msc_sdk"; then
     msc_sdk=$(python3 "$msc_sdk_verifier" path --sdk "$msc_sdk")
 fi
 patch41="$project_dir/patches/kosmickrisp/0041-gpl-retained-state-opt-in.patch"
-patch41_sha256=112ab7e3ab01d4cb7f7a69f2e2ce29daff5fd2391c4aebf3f8cefd350362ea31
+patch41_sha256=66e08ea3c40dde5197ef4f2eb11a6eff0e7e9b75132a5badfb4810cd9aff7a8c
 patch42="$project_dir/patches/kosmickrisp/0042-gpl-cache-feedback-and-interpolation.patch"
-patch42_sha256=6ff67f513652d653e87189f7a1c0073d14481cd5e6c514a7a68a41e8b7b32a66
+patch42_sha256=cd2fef97cee104cb6056cef94d77be86cfd5b9bf12d8ebbea2e304b6bf854922
 patch43="$project_dir/patches/kosmickrisp/0043-persistent-metal4-pipeline-archives.patch"
 patch43_sha256=d949ba1e0f8b5f866978df16ccf75d9df7e9136b42acfd80d4d01b299e9d1b4b
 patch44="$project_dir/patches/kosmickrisp/0044-reserve-fragment-helper-varying.patch"
-patch44_sha256=c72d3edc3043db7eb2b6ebeb1c9c8ac8d843a88ff93527c26b00f5b2f602b3fa
+patch44_sha256=cf8a4229cdb790a1445d946264b6d840d8a1c64cc1a583cb45b0751eca8968ea
 patch45="$project_dir/patches/kosmickrisp/0045-gpl-precompiled-stage-bodies.patch"
-patch45_sha256=83687dba9988bf437995c6a211df60cbc99158c44395ad53dd70a1d60074a5bc
+patch45_sha256=6001098902bfa5cbf4fffdf34e9cbe3298e59e71a3fc68df9393c1231ab32c20
 patch46="$project_dir/patches/kosmickrisp/0046-gpl-driver-integration.patch"
-patch46_sha256=68f29a14a021c830ada9dd386d31b59660b4cb7bb0220f8363bb8c36b6156ed7
+patch46_sha256=d520be8aaefd7328ec17def7c6fa73d3cfaecdb087341d795613a3b7b1fae6dd
 patch47="$project_dir/patches/kosmickrisp/0047-gpl-omit-unused-discard.patch"
 patch47_sha256=00bab6af38d5e24c4b223104d051c4fa09a56527fc25e983fe3c9ab8fd794123
 patch48="$project_dir/patches/kosmickrisp/0048-gpl-preserve-outputless-fragment-effects.patch"
@@ -187,7 +188,7 @@ patch65_sha256=2ba09d122c7fc3a901e09dab77d8d6f120641db34df348f57f98ddfc3846ff3e
 patch66="$project_dir/patches/kosmickrisp/0066-steamac-base-texture-residency.patch"
 patch66_sha256=eba7162dee56ada15cd11e69f603a6ea96e852ce7dbf36ae27fdaed8c666333e
 patch67="$project_dir/patches/kosmickrisp/0067-sparse-depth-format-guard.patch"
-patch67_sha256=84367c6f7d3141295905146e89cdde6bf3d0fd4ebe9d307ffa05c711a7c6dda1
+patch67_sha256=bf58fa9aafe85b5dc890a06eac3be8ee01125ee7df2f8e8f0a5ff2e7a1e883f6
 patch68="$project_dir/patches/kosmickrisp/0068-steamac-pre-render-unroll.patch"
 patch68_sha256=315b55aec4e3ff49eadc810055d296c075b5a1e852ed1d742a6ea669a88c86b5
 patch69="$project_dir/patches/kosmickrisp/0069-experimental-sparse-strict.patch"
@@ -207,7 +208,7 @@ patch74_sha256=faf5d88fe49559566b8f8c1b1c17f58394f4a22df459f56da35ef553a164d792
 patch77="$project_dir/patches/kosmickrisp/0077-reuse-exact-source-metal-libraries.patch"
 patch77_sha256=0da10b6111da910b40c00ea46f23aab73b6a594d7c332bfc18732f54a5ad85a5
 internal_metallib_patch="$project_dir/patches/kosmickrisp/0140-precompile-internal-metal-libraries.patch"
-internal_metallib_patch_sha256=5023a6bb3722464ccd8fd1b5d3327d52ed981538fc193f42fca90a2068deb352
+internal_metallib_patch_sha256=46a5085cc26b1b10f3d0a6d69f1b7b6c0e362177a4b6ac7adce2308182a9912a
 texture_usage_patch="$project_dir/patches/kosmickrisp/0134-upstream-texture-usage-45226.patch"
 texture_usage_patch_sha256=050fce4a6e149dc418b0b854e77b26050e14547e47eb31c900485001453777ff
 patch1="$project_dir/patches/kosmickrisp/0001-mtlbuffer-import-export.patch"
@@ -221,25 +222,25 @@ patch21_name=0021-host-pointer-device-local.patch
 patch21_sha256=31583ffa1af48a786915b1f155675969e6b729a581d03b02642f87c9005b766a
 patch3="$project_dir/patches/kosmickrisp/0003-triangle-line-rasterization.patch"
 patch3_name=0003-triangle-line-rasterization.patch
-patch3_sha256=ea7e76e8c926bd3e932242ac17c7d89254bf21ba871578a98e5c84d26bc4a99c
+patch3_sha256=0f748e6dde23abfc4e0669041aa0279752d23710a49f070281253e22d08c5529
 patch4="$project_dir/patches/kosmickrisp/0004-polygon-point-logical-nir.patch"
 patch4_name=0004-polygon-point-logical-nir.patch
-patch4_sha256=d0c9cadeafb77c06ebe2093db216417a5cabbd13b22cdf69e82912900d0465cc
+patch4_sha256=35169799c7285c05fffe636e0a372c6fe6929c18f7a23c7ba9de8ae34c6587d5
 patch5="$project_dir/patches/kosmickrisp/0005-polygon-point-bounded-production.patch"
 patch5_name=0005-polygon-point-bounded-production.patch
-patch5_sha256=6f2fa72cbb1ff65d4faf932585178c0a28d8f7556fcd637bab849a5de327618b
+patch5_sha256=0374ae5555b24308a61dac1d14bade5c34ccdffa5de30dec35c2b2350c750ec6
 patch6="$project_dir/patches/kosmickrisp/0006-polygon-point-general-production.patch"
 patch6_name=0006-polygon-point-general-production.patch
-patch6_sha256=7a1cf773b11ff401949d05f9ea44cf91afbfdbef45f45d89124488518f3dc832
+patch6_sha256=ab7f5fa482a56bf80ad9d5405e1f3ae5023d8341975f1d76b6ee61613f01a717
 patch7="$project_dir/patches/kosmickrisp/0007-fill-mode-nonsolid-advertisement.patch"
 patch7_name=0007-fill-mode-nonsolid-advertisement.patch
-patch7_sha256=8b248520c3b780cd283e47ecea9ef9f8365d56c80bf35f6f0314d4d317f5f180
+patch7_sha256=5197fa0ffde4d3f7b34e6adf85c3416bd1283205a2a60ae0e63869ed726650af
 patch8="$project_dir/patches/kosmickrisp/0008-msaa-sampled-view-residency.patch"
 patch8_name=0008-msaa-sampled-view-residency.patch
-patch8_sha256=43c0370e3731e91294473c3749abb7b437812648e77ced383b7cc4c9e8092879
+patch8_sha256=ce7fa20457b2c1d4bbacec8e949781ac6dceadf57ac0067c5bc32de7f8f02fec
 patch10="$project_dir/patches/kosmickrisp/0010-upstream-mr-44786-geometry-shader.patch"
 patch10_name=0010-upstream-mr-44786-geometry-shader.patch
-patch10_sha256=a1c3772d7b1b3fd57561f30f2c847ddda4c8229a7271b674577bf7349daefbef
+patch10_sha256=de4702a695ff494496e72f8147e0b29cb54fc890c69397fd26ff8cfe950f24f1
 patch11="$project_dir/patches/kosmickrisp/0011-transform-feedback.patch"
 patch11_name=0011-transform-feedback.patch
 patch11_sha256=5fc9601c9cc47dd44532061d95f79d7fe1d89d885332e52c52bc1e922c36d421
@@ -269,13 +270,13 @@ patch32_name=0032-batch-pipeline-statistics.patch
 patch32_sha256=3569d3af986f90b3cd517cccedf905e4e9b5fcc33e3b7ffd56d7693786176812
 patch33="$project_dir/patches/kosmickrisp/0033-rgb32-uniform-texel-buffers.patch"
 patch33_name=0033-rgb32-uniform-texel-buffers.patch
-patch33_sha256=486ec31926c56f0a019ce6dde5fe60b038dbff1b3e6b15a4bc267ad8d95b149e
+patch33_sha256=193ff80585e0fb8fe0068171e34ef83eba7e94d3d6e82717689566609ccfb060
 patch34="$project_dir/patches/kosmickrisp/0034-command-pool-large-bo-reuse.patch"
 patch34_name=0034-command-pool-large-bo-reuse.patch
-patch34_sha256=1b2dadb0e07ffea03a232c8f218920fe2cb2cda713f62f0b94f56f25c61e38fa
+patch34_sha256=ec310a2059d48370d3d5edb57e44138823c82f403625bd184bc3dd7eeb0539c1
 patch35="$project_dir/patches/kosmickrisp/0035-defer-unsatisfied-semaphore-waits.patch"
 patch35_name=0035-defer-unsatisfied-semaphore-waits.patch
-patch35_sha256=bc72fae28308a7c267075019157371eba3af9c9061f23c6116a7fc6958456dd3
+patch35_sha256=6782b070a9c6d3eaeec230e24a9241569bbee1db9d42e5cf570e14ad60d9b06d
 patch36="$project_dir/patches/kosmickrisp/0036-skip-empty-submit-residency.patch"
 patch36_name=0036-skip-empty-submit-residency.patch
 patch36_sha256=6eb4ba2d673b5764328816c696e80d6dfb581395928766ba3cd58b1195058c05
@@ -305,7 +306,7 @@ fi
 mip_tail=${LIMEN_KOSMICKRISP_MIP_TAIL:-0}
 case "$mip_tail" in 0|1) ;; *) echo 'LIMEN_KOSMICKRISP_MIP_TAIL must be 0 or 1' >&2; exit 2 ;; esac
 patch71="$project_dir/patches/kosmickrisp/0071-upstream-mip-tail-fixes-rebased.patch"
-patch71_sha256=fc950a725f480db0bfd2ec585b8a649201ce961657f98c7431fefa974a57fb58
+patch71_sha256=ca7ba7bdc3f2ae6b6ef888ae2807b23ca8853f3a717166c44ebeb62baf9b03e3
 if test "$mip_tail" = 1 && test "$output_dir" = "$project_dir/build/runtime/kosmickrisp"; then
     echo 'mip-tail candidate requires an explicit isolated output directory' >&2
     exit 2
@@ -847,12 +848,14 @@ if test -n "$missing"; then
 fi
 
 mkdir -p "$output_dir"
+limen_native_flags "$build_source_dir" "$build_dir"
 set --
 if test -n "$msc_sdk"; then
-    set -- -Dspirv-to-dxil=true "-Dobjc_args=-I$msc_sdk/include" \
-        "-Dc_args=-DLIMEN_KK_MSC_PATCH_SHA256=$msc_compiler_sha256"
+    set -- -Dspirv-to-dxil=true "-Dobjc_args=$OBJCFLAGS -I$msc_sdk/include" \
+        "-Dc_args=$CFLAGS -DLIMEN_KK_MSC_PATCH_SHA256=$msc_compiler_sha256"
 fi
 meson setup "$build_dir" "$build_source_dir" \
+    -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" -Dobjc_args="$OBJCFLAGS" \
     --buildtype="$build_type" -Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
     -Dgallium-drivers= -Dopengl=false -Dzstd=disabled --prefer-static \
     --prefix "$stage_dir" "$@"
@@ -911,7 +914,7 @@ codesign --verify --strict "$final_driver"
 
 if test -n "$msc_sdk"; then
     mkdir -p "$output_dir/bin"
-    cc -arch arm64 -O2 -Wall -Wextra -Werror "$msc_worker_source" -o "$output_dir/bin/limen-msc-compile-worker"
+    cc $CFLAGS -arch arm64 -O2 -Wall -Wextra -Werror "$msc_worker_source" -o "$output_dir/bin/limen-msc-compile-worker"
     test "$(lipo -archs "$output_dir/bin/limen-msc-compile-worker")" = arm64
     codesign --force --sign - "$output_dir/bin/limen-msc-compile-worker"
     codesign --verify --strict "$output_dir/bin/limen-msc-compile-worker"

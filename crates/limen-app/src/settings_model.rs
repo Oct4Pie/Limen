@@ -2022,15 +2022,15 @@ pub fn default_catalogue_path() -> Result<PathBuf> {
     {
         return Ok(resources.graphics_catalogue());
     }
-    let development_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../config/graphics-catalogue.toml");
-    if development_path.is_file() {
-        return Ok(development_path);
+    #[cfg(any(test, debug_assertions, feature = "developer-tools"))]
+    {
+        let development_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../config/graphics-catalogue-product.toml");
+        if development_path.is_file() {
+            return Ok(development_path);
+        }
     }
-    bail!(
-        "graphics catalogue is missing from the app bundle and development tree: {}",
-        development_path.display()
-    )
+    bail!("graphics catalogue is missing from the app bundle")
 }
 
 #[cfg(test)]
@@ -2529,12 +2529,14 @@ mod tests {
         std::fs::copy(default_catalogue_path().unwrap(), &catalogue).unwrap();
         std::fs::write(
             root.path().join("prerelease-settings.json"),
-            include_str!("../../../config/prerelease-settings-rc2.json"),
+            include_str!("../tests/fixtures/settings-policy.json"),
         )
         .unwrap();
         let mut model = SettingsModel::open(root.path().join("data"), &catalogue).unwrap();
-        let capabilities: limen_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+        let capabilities: limen_core::RuntimeCapabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/zink-capabilities.json")).unwrap();
         model.set_capabilities(Some(&capabilities));
+        // the previous build qualified the earlier 2560x1440 Retina default.
         model.preferences.display.width = 2560;
         model.preferences.display.height = 1440;
         model.preferences.display.retina_scale = limen_core::RetinaScale::Retina;
@@ -2620,7 +2622,8 @@ mod tests {
             model.preferences.graphics.desktop,
             limen_core::DesktopProfile::ZinkVenusKosmickrisp
         );
-        let capabilities: limen_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+        let capabilities: limen_core::RuntimeCapabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/zink-capabilities.json")).unwrap();
         model.set_capabilities(Some(&capabilities));
         model.save().unwrap();
         assert!(
@@ -2645,9 +2648,10 @@ mod tests {
         use limen_core::GraphicsApiFamily;
         let (mut model, _) = model();
         model.select_desktop_profile(2).unwrap();
-        let capabilities: limen_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+        let capabilities: limen_core::RuntimeCapabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/zink-capabilities.json")).unwrap();
         model.set_capabilities(Some(&capabilities));
-        // ADR 0006 phase 4: the CGL desktop imports Venus frames.
+        // process graphics routing phase 4: the CGL desktop imports Venus frames.
         let choices = model.api_stack_choices(GraphicsApiFamily::D3d11);
         assert!(choices.iter().any(|stack| stack.transport == "venus"));
         assert!(
@@ -2762,7 +2766,8 @@ mod tests {
         model: &SettingsModel,
         synthetic: bool,
     ) -> limen_core::RuntimeCapabilities {
-        let mut capabilities: limen_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+        let mut capabilities: limen_core::RuntimeCapabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/zink-capabilities.json")).unwrap();
         if synthetic {
             for stack in model
                 .catalogue
@@ -3297,7 +3302,7 @@ mod tests {
             GraphicsApiFamily::D3d12,
             find("wine-vkd3d-moltenvk"),
         ));
-        // ADR 0006 phase 2: each process names its own host Vulkan driver.
+        // process graphics routing phase 2: each process names its own host Vulkan driver.
         assert!(model.api_choice_is_session_compatible(
             GraphicsApiFamily::D3d12,
             find("wine-vkd3d-kosmickrisp"),

@@ -1,9 +1,7 @@
 From: Limen local integration
 Subject: [PATCH] Add explicit macOS CGL core contexts and IOSurface scanout
 
-Base: utmapp/virglrenderer a2c0dbada964e2f2fa3cdf26f2fa736b6e32ec0e Apply after
-patches/virglrenderer/*.patch (the shared thirteen prerequisites). No current
-CGL context implementation found.
+
 
 CGLTexImageIOSurface2D requires rectangle storage on the tested Apple driver.
 Lower normalized single-level views and use rectangle-compatible samplers.

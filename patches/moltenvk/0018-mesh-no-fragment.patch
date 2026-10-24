@@ -1,4 +1,3 @@
-From: Limen contributors
 Subject: [LOCAL] Supply a no-output fragment function for mesh pipelines
 
 Base: utmapp/MoltenVK ef1c5461774f5fbd224ddcfd91fd2c0ea23f0384 (config
@@ -15,11 +14,7 @@ existing per-device library, with
 color writes disabled. Do not discard fragments or skip draws.
 https://docs.vulkan.org/spec/latest/chapters/pipelines.html
 
-Included by build-moltenvk-host after native and real-game verification.
-Native no-fragment pipeline creation aborts without it and succeeds with it;
-the triangle XFB/counter regression passes. Superposition completes cold and
-retained-prefix warm scored runs with textured window captures, normal game
-exit and clean offline fsck. Full depth/stencil conformance remains separate.
+
 
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h b/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h

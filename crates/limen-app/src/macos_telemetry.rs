@@ -15,6 +15,7 @@ use objc2_app_kit::{
     NSTextView,
 };
 use objc2_foundation::{NSData, NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary};
+#[cfg(feature = "developer-tools")]
 use std::path::PathBuf;
 
 fn session_matches_title(record: &SessionRecord, title: &str) -> bool {
@@ -153,6 +154,7 @@ fn report_review(
 }
 
 #[allow(clippy::too_many_lines)] // One native fixture shares the prohibited-activation app.
+#[cfg(feature = "developer-tools")]
 pub(super) fn check_offscreen(mtm: MainThreadMarker) -> Result<()> {
     let picker = NSPopUpButton::initWithFrame_pullsDown(
         NSPopUpButton::alloc(mtm),

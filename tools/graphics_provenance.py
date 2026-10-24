@@ -209,10 +209,12 @@ def check_guest_record(record: dict) -> None:
                 raise ValueError(f'guest {name}: unknown or changed patch: {patch}')
     proton = components.get('proton', {})
     links = proton.get('submodules_lock_text', '')
+    link_pins = proton.get('submodule_revisions', {})
     for name, path in (('wine-vkd3d', 'wine'), ('vkd3d-proton', 'vkd3d-proton')):
-        if name in components and links:
+        if name in components and (links or link_pins):
             revision = re.search(r'^\s*([a-f0-9]{40}) ' + re.escape(path) + r' ', links, re.MULTILINE)
-            if not revision or components[name]['source_revision'] != revision[1]:
+            pin = revision[1] if revision else link_pins.get(path)
+            if components[name]['source_revision'] != pin:
                 raise ValueError(f'guest {name}: source differs from the bundled Proton gitlink')
     if 'distribution_packages' in record:
         recipe = (ROOT / 'tools/runtime-arm64.Dockerfile').read_text()
@@ -398,7 +400,8 @@ def main() -> None:
             if ('compatibility_dxvk_bundled' not in record or not record.get('backends') or
                     record['compatibility_dxvk_bundled'] != ('dxvk-compat' in record['components']) or
                     not record.get('distribution_packages') or
-                    not record['components'].get('proton', {}).get('submodules_lock_text')):
+                    not (record['components'].get('proton', {}).get('submodules_lock_text') or
+                         record['components'].get('proton', {}).get('submodule_revisions'))):
                 raise ValueError('package lacks complete guest graphics provenance; rebuild the package')
         args.output.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
     except (OSError, ValueError, KeyError) as exc:

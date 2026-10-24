@@ -1,6 +1,8 @@
 FROM debian@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
 
 ENV DEBIAN_FRONTEND=noninteractive
+ENV CFLAGS="-ffile-prefix-map=/build=/usr/src/limen -ffile-prefix-map=/source=/usr/src/limen -ffile-prefix-map=/src=/usr/src/limen -ffile-prefix-map=/workspace=/usr/src/limen"
+ENV CXXFLAGS="${CFLAGS}"
 
 COPY debian-trixie.sources /etc/apt/sources.list.d/debian.sources
 

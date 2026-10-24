@@ -36,7 +36,7 @@ pub struct SingleInstance {
 }
 
 impl SingleInstance {
-    /// Acquire the account's GUI lease or activate its existing owner.
+    /// Acquire the player's GUI lease or activate its existing owner.
     ///
     /// # Errors
     /// Refuses unsafe paths or an unresponsive/incomplete activation endpoint.

@@ -6,8 +6,7 @@ malformed frames and payloads the parent cannot use still retire it.
 
 Previously every unsuccessful request killed the thread's worker.
 
-Limen-local: the converter worker exists only for Apple's closed-source Metal
-Shader Converter, which Mesa will not carry.
+
 
 
 --- a/src/kosmickrisp/vulkan/kk_msc_worker.h

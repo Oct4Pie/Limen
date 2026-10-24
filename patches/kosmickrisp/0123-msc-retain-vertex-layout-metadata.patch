@@ -9,8 +9,7 @@ Use a two-slot heap alignment for the 16-byte-aligned draw data, and retain a
 zero binding record for absent attributes. Preserve full-width bounds, null
 bindings, partial logical tails, instance divisors and all channel conversions.
 
-Bounded vertex/kk MR and issue review found no replacement for this local MSC
-metadata path.
+
 
 
 --- a/src/kosmickrisp/vulkan/kk_msc_vertex.h

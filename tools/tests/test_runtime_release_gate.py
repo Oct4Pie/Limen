@@ -526,13 +526,13 @@ class BundleTests(unittest.TestCase):
         path = self.app / gate.msc_bundle.APP_LIBRARY
         path.parent.mkdir()
         path.write_bytes(b"\xca\xfe\xba\xbe" + b"\0" * 20)
-        with self.assertRaisesRegex(gate.GateError, "ADR 0012"):
+        with self.assertRaisesRegex(gate.GateError, "Metal Shader Converter"):
             gate.inspect_bundle(self.app)
 
     def test_converter_record_without_library_fails(self):
         record = self.app / gate.msc_bundle.LAYOUTS["app"][2]
         record.write_text("{}")
-        with self.assertRaisesRegex(gate.GateError, "ADR 0012"):
+        with self.assertRaisesRegex(gate.GateError, "Metal Shader Converter"):
             gate.inspect_bundle(self.app)
 
     def test_exception_applies_only_to_one_exact_app_path(self):

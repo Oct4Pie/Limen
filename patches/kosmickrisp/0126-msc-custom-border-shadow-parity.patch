@@ -9,7 +9,7 @@ slower MSL compile with the same result.
 Accept them. Correct custom depth-border lowering remains open for both paths.
 
 
-Limen-local MSC preflight.
+
 
 
 --- a/src/kosmickrisp/vulkan/kk_msc.m

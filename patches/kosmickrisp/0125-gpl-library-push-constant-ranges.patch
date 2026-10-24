@@ -11,8 +11,7 @@ Pass the creating pipeline's layout and select the per-stage range with the
 existing get_push_range_for_stage().
 
 
-The driver-library hook itself is Limen-local (patch 0046), so this has no
-upstream equivalent.
+
 
 
 --- a/src/vulkan/runtime/vk_pipeline.c

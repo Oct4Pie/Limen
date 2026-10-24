@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy and verify only the unmodified converter distribution accepted by ADR 0012."""
+"""Verify and stage the pinned, unmodified Metal Shader Converter library."""
 from __future__ import annotations
 
 import argparse
@@ -66,7 +66,7 @@ def verify_identity(path: Path, expected: dict) -> None:
 def verify_library(path: Path) -> dict:
     """The exception is a name, exact bytes, both slices, and Apple signature."""
     if path.name != LIBRARY:
-        raise BundleError(f"not the ADR 0012 converter filename: {path}")
+        raise BundleError(f"not the Metal Shader Converter filename: {path}")
     expected = msc_sdk.pin()["files"]["lib/" + LIBRARY]
     verify_identity(path, expected)
     if sys.platform != "darwin" or platform.machine() != "arm64":
@@ -78,7 +78,7 @@ def verify_library(path: Path) -> dict:
                              "--all-architectures", "-R", "=anchor apple", str(path)])
     # Detect a concurrent replacement during signature verification too.
     verify_identity(path, expected)
-    return {"path": str(path), "decision": "ADR 0012",
+    return {"path": str(path),
             "sha256": expected["sha256"], "architectures": ["arm64", "x86_64"],
             "signature_requirement": "anchor apple", "checks": [arch, signature]}
 
@@ -90,7 +90,7 @@ def expected_record(layout: str) -> dict:
     files.update({licenses + "/" + name: pin["files"][source]
                   for name, source in LICENSES.items()})
     files[licenses + "/NOTICE"] = file_identity(NOTICE)
-    return {"schema_version": 1, "decision": "ADR 0012",
+    return {"schema_version": 1,
             "release": pin["release"], "sdk_manifest_sha256": msc_sdk.digest(msc_sdk.MANIFEST),
             "layout": layout, "library": library, "worker": worker, "files": files}
 

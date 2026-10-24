@@ -44,13 +44,15 @@ test "$(uname -m)" = aarch64
 clang --version
 cmake --version
 ninja --version
+export CFLAGS="-ffile-prefix-map=/src=/usr/src/fossilize -ffile-prefix-map=/build=/usr/src/fossilize-build -ffile-prefix-map=/capture=/usr/src/limen"
+export CXXFLAGS="$CFLAGS"
 cmake -S /src -B /build/cmake -G Ninja \\
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \\
     '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG' \\
     -DFOSSILIZE_VULKAN_LAYER=ON -DFOSSILIZE_LAYER_CAPTURE_SIGSEGV=OFF \\
     -DFOSSILIZE_TESTS=OFF -DFOSSILIZE_REPLAYER_SPIRV_VAL=OFF
 cmake --build /build/cmake --parallel "$1" --target fossilize-replay VkLayer_fossilize
-clang -std=c11 -O1 -fPIC -shared -Wl,-Bsymbolic -I/src/khronos -I/capture \\
+clang $CFLAGS -std=c11 -O1 -fPIC -shared -Wl,-Bsymbolic -I/src/khronos -I/capture \\
     /capture/msc_guest_profile_layer.c -pthread -o /build/liblimen_msc_device_capture.so
 readelf -d /build/cmake/cli/fossilize-replay
 readelf -d /build/cmake/layer/libVkLayer_fossilize.so

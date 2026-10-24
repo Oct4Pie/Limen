@@ -251,8 +251,9 @@ pub fn publish_with_capabilities(
         .lines()
         .find_map(|line| line.strip_prefix("# lane="))
         .context("running routes have no Vulkan lane")?;
-    let catalogue =
-        GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
+    let catalogue = GraphicsCatalogue::from_toml(include_str!(
+        "../../../config/graphics-catalogue-product.toml"
+    ))?;
     let resolved = resolve_graphics_preferences(&catalogue, &app, None)?;
     let stack = catalogue
         .stacks

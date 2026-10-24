@@ -2,15 +2,7 @@ Limen local patch: report explicit-sync releases from the release timeline.
 Base: osy/virtio-win-mesa 9af316b3d8690c6f8a3026e4e88bd8035362d0b1 plus
 patches 0001-0007.
 
-0007 presents with PresentPixmapSynced and a release point. The X server
-then signals that point when it stops reading the pixmap and sends no
-IdleNotify, but the drain only counted IdleNotify. The guest swapchain's
-reuse gate therefore waited its 100 ms cap on every present: DXMT games ran
-at exactly 8 fps and the log never showed "first present retired". The drain
-now reports each newly signalled release point, waits on outstanding points
-(any, WAIT_FOR_SUBMIT) instead of the X connection while presents are in
-flight, and ignores IdleNotify under explicit sync so a release is never
-counted twice. Measured 8.0 -> ~40 fps in the same scene.
+
 
 No upstream submissions or comments were made.
 

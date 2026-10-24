@@ -1,11 +1,3 @@
-Local GPL correctness scaffold; NOT the precompiled-Metal implementation. KK wish
-list #14251 still lists GPL unchecked; no KK GPL MR found. Shared-runtime prior
-art: Mesa !27024; Venus forwarding: Mesa !22419. Libraries retain preprocessed
-NIR, layouts and owned graphics state. Final link compiles the complete pipeline,
-including when LTO is not requested. Source compilation still occurs at link; no
-stutter improvement is claimed. Only LIMEN_KK_GPL=1 exposes KHR_pipeline_library
-/ EXT_graphics_pipeline_library. Fast linking and independent interpolation
-decoration remain false. Local only.
 
 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c

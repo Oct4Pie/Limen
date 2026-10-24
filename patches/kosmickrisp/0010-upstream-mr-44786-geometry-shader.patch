@@ -1,6 +1,7 @@
 Tracks-upstream: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44786
 Upstream-head: 0741187d341de5b3df969f8d67024e6ba261ddcf Upstream-status: open
 
+
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.h b/src/kosmickrisp/bridge/mtl_encoder.h
 index ce80c949..0637d8c3 100644
 --- a/src/kosmickrisp/bridge/mtl_encoder.h

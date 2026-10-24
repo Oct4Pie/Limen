@@ -148,8 +148,9 @@ def record_base_runtime() -> None:
 def warn_if_stale() -> None:
     """Say so when the machine predates the runtime that was built for it.
 
-    Without this the launcher booted the old userspace and looked like the
-    rebuild had changed nothing.
+    The persistent disk is the player's machine, so a rebuilt runtime must not
+    silently discard it. Without this the launcher booted the old userspace and
+    looked like the rebuild had changed nothing.
     """
 
     if not DISK_METADATA.exists():

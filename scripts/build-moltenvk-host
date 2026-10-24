@@ -3,6 +3,7 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/public-build-env"
 source_dir=${LIMEN_MOLTENVK_SOURCE_DIR:-"$project_dir/build/upstream/moltenvk-utm"}
 output_dir=${LIMEN_MOLTENVK_OUTPUT_DIR:-"$project_dir/build/runtime/moltenvk"}
 wrapper_dir=${LIMEN_MOLTENVK_WRAPPER_DIR:-"$project_dir/build/tools/moltenvk-arm64"}
@@ -39,6 +40,8 @@ blend_warning_patch="$project_dir/patches/moltenvk/0035-upstream-blend-warning.p
 opaque_patch="$project_dir/patches/moltenvk/0036-upstream-opaque-temporaries.patch"
 cache_size_patch="$project_dir/patches/moltenvk/0037-detroit-cache-data-size.patch"
 legacy_robust_patch="$project_dir/patches/moltenvk/0038-legacy-robust-buffer-msl.patch"
+# Credited fxgl/steamac 6ef3992 MoltenVK/SPIRV-Cross adoption (two upstream
+
 # Literal paths keep these patches visible to tools/graphics_provenance.py.
 steamac_patch_files="
 $project_dir/patches/moltenvk/0039-upstream-query-availability-range.patch
@@ -357,7 +360,9 @@ for argument do
 done
 exec /usr/bin/xcodebuild -jobs "${LIMEN_BUILD_JOBS:-2}" "$@" \
     ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
-    MACOSX_DEPLOYMENT_TARGET=26.0 COMPILER_INDEX_STORE_ENABLE=NO
+    MACOSX_DEPLOYMENT_TARGET=26.0 COMPILER_INDEX_STORE_ENABLE=NO \
+    "OTHER_CFLAGS=\$(inherited) $CFLAGS" \
+    "OTHER_CPLUSPLUSFLAGS=\$(inherited) $CXXFLAGS"
 WRAPPER
 chmod 0755 "$wrapper_dir/xcodebuild"
 # fetchDependencies force-checks out its dependencies. Fetch first, then

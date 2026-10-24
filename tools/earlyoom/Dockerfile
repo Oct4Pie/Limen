@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 ADD --checksum=sha256:b2fe5e1e071a5a000b22fb9602c068fd69d09c057f0ba972dfc5d85daf464b2a \
     https://codeload.github.com/rfjakob/earlyoom/tar.gz/refs/tags/v1.9.0 /build/source.tar.gz
 COPY limen-pressure.h limen-pressure.patch /build/
+ENV CFLAGS="-ffile-prefix-map=/build=/usr/src/earlyoom"
 RUN cd /build && tar -xzf source.tar.gz && cd earlyoom-1.9.0 \
     && patch --fuzz=0 -p1 < ../limen-pressure.patch \
     && cp ../limen-pressure.h . \

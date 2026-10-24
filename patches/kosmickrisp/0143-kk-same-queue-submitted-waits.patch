@@ -9,11 +9,6 @@ restore WAIT_BEFORE_SIGNAL. A bounded 64-entry history retains its events so a
 freed/reused object address cannot create a false same-queue match; binary payload
 moves naturally preserve the old event and give the new cycle a distinct event.
 
-CPU regression: actual helper bodies with ASan/UBSan cover signal ordering,
-completion, future values, cross-queue waits, binary moves, eviction and releases.
-Metal API/GPU validation: 128 producer->signal->wait->consumer chains checked
-8,388,608 bytes with zero mismatches or feedback errors. Full driver CTS pending.
-
 --- a/src/kosmickrisp/vulkan/kk_queue.h
 +++ b/src/kosmickrisp/vulkan/kk_queue.h
 @@ -22,6 +22,11 @@

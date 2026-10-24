@@ -46,6 +46,7 @@ test ! -e "$output" || {
 }
 
 python3 "$project_dir/tools/verify_desktop_seed.py" "$seed"
+python3 "$project_dir/tools/check_public_leaks.py" "$seed" "$kernel" "$initrd"
 
 mkdir -p "$(dirname -- "$output")"
 temporary=$(mktemp -d "$(dirname -- "$output")/.limen-runtime.XXXXXX")
@@ -137,8 +138,11 @@ manifest = {
 )
 PY
 
+python3 "$project_dir/tools/public_material.py" provenance "$stage/manifest.json" "$stage/manifest.json"
+python3 "$project_dir/tools/check_public_leaks.py" "$stage"
 python3 "$project_dir/tools/runtime_release_gate.py" pack-stage \
     --stage "$stage" --output "$output" >/dev/null
+python3 "$project_dir/tools/check_public_leaks.py" "$output"
 cp "$stage/manifest.json" "$output.manifest.json"
 
 python3 - "$output" <<'PY'

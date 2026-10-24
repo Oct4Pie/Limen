@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Diagnostic Vulkan layer for the ADR 0004 allocation probe. No API mutation.
+ * Diagnostic Vulkan layer for the allocation diagnostics allocation probe. No API mutation.
  * Build against pinned Vulkan-Headers; load explicitly, never ship in runtime.
  * Records attempted images too: failed allocations are part of the result.
  */

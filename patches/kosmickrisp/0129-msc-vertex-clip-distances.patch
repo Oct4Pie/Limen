@@ -41,6 +41,7 @@ crash the compiler worker once admitted.
 
 
 
+
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m
 @@ -1612,14 +1612,48 @@ msc_compile_stage_uncached(struct kk_device *dev, struct vk_shader_compile_info

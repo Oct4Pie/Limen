@@ -1,9 +1,4 @@
-Keep the object and mesh payload layouts identical when a geometry shader does
-not read `gl_in[].gl_Position`. The vertex object wrapper used to store the
-complete vertex output, including `gl_Position`, while the mesh wrapper only
-reconstructed user varyings the geometry module uses. That made the object
-payload 48 bytes per vertex and the mesh view 32 bytes per vertex, making
-every vertex after the first read at the wrong offset.
+
 
 This pinned-fork fix sends only non-builtin vertex outputs through the object
 payload. Position remains an output of the vertex shader for rasterization,

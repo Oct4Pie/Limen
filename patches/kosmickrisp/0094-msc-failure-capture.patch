@@ -202,8 +202,8 @@ new file mode 100644
 +   const char *directory = getenv("LIMEN_KK_MSC_DUMP_DIR");
 +   if (!directory || directory[0] != '/') return nil;
 +   NSString *root = [@(directory) stringByResolvingSymlinksInPath];
-+   if (![root containsString:@"/build/results/"]) {
-+      fprintf(stderr, "LIMEN_KK_MSC dump refused: directory must be under build/results/\n");
++   if (![root containsString:@"/limen-diagnostics/"]) {
++      fprintf(stderr, "LIMEN_KK_MSC dump refused: directory must be under limen-diagnostics/\n");
 +      return nil;
 +   }
 +   uint8_t key[32];

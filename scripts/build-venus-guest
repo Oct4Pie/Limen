@@ -52,13 +52,13 @@ if test "$variant" = mesa-26.2-stable; then
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_queue.c src/virtio/vulkan/vn_sync.h | LC_ALL=C sort)
 else
     test "$(shasum -a 256 "$tls_patch" | awk '{print $1}')" = \
-        dca6eb5fe087c94ae697e7cf524983edab8054e41618592890ccbd2fcb2402f1 || {
+        28ea6bc6ace563327c6724b35d161d75cf37ccf575ee01ef60756f6df2a44498 || {
         echo 'Venus TLS unload patch hash mismatch' >&2; exit 1
     }
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" src/virtio/vulkan/vn_common.c | LC_ALL=C sort)
 fi
 patches="$patches $tls_patch"
-# ADR 0006 phase 2: a process may name its host driver lane.
+# process graphics routing phase 2: a process may name its host driver lane.
 lane_patch="$project_dir/patches/mesa/0015-venus-limen-context-lane.patch"
 test "$(shasum -a 256 "$lane_patch" | awk '{print $1}')" = \
     7462c454179423b22c61728e2109c2b01c1857e115566fee77d546de16ee97e4 || {
@@ -115,7 +115,7 @@ case "$desktop_wsi" in
     1)
         desktop_patch="$project_dir/patches/mesa/0007-venus-wsi-renderable-modifiers.patch"
         test "$(shasum -a 256 "$desktop_patch" | awk '{print $1}')" = \
-            da736cdda6a001c4095726f3509418290a2baaf1ac28ad5711fe28e880f5f87b || {
+            170a8c5fde2d383b6125f2a0cb8103750787f6e7d08ed16b322fb9057b032afd || {
             printf '%s\n' 'desktop WSI patch hash mismatch' >&2
             exit 1
         }
@@ -135,12 +135,12 @@ case "$desktop_wsi" in
 esac
 feedback_tls_patch="$project_dir/patches/mesa/0021-venus-feedback-tls-fixes.patch"
 test "$(shasum -a 256 "$feedback_tls_patch" | awk '{print $1}')" = \
-    28d16a0299421faf363412e474734afe8827c7f12f6549c478c496a4e682df6c || {
+    280c033eefbec7e8cfc80e8da8f0c0119150f42c2528b42e7ec710e42f3528c9 || {
     echo 'Venus upstream !45415 backport hash mismatch' >&2; exit 1
 }
 ring_wait_patch="$project_dir/patches/mesa/0022-venus-ring-wait-fixes.patch"
 test "$(shasum -a 256 "$ring_wait_patch" | awk '{print $1}')" = \
-    f247a00f31e8b15a022544bffa7e09f8e01a27aa75317c08c24a20a1d4888039 || {
+    b2de39531cac37433b9efc40125c86afc17509226ad64deeea4fc02ff5b2bd23 || {
     echo 'Venus upstream !45503 backport hash mismatch' >&2; exit 1
 }
 async_descriptors_patch="$project_dir/patches/mesa/0023-venus-async-descriptor-sets-and-buffer-views.patch"
@@ -340,6 +340,7 @@ docker run --rm --platform linux/arm64 \
         mkdir -p /out/lib /out/icd.d
         if test -f /build/build.ninja; then
             meson setup --reconfigure /build /src \
+                -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
                 --buildtype=release --prefix=/usr \
                 -Dvulkan-drivers=virtio -Dgallium-drivers= -Dplatforms=x11,wayland \
                 -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled \
@@ -348,6 +349,7 @@ docker run --rm --platform linux/arm64 \
                 -Dbuild-tests=false -Db_lto=false
         else
             meson setup /build /src \
+                -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
                 --buildtype=release --prefix=/usr \
                 -Dvulkan-drivers=virtio -Dgallium-drivers= -Dplatforms=x11,wayland \
                 -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled \

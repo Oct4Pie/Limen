@@ -1,6 +1,3 @@
-KK: reusable Metal 4 body ABI, exact AIR interpolation callbacks and wrappers.
-Requires the pinned shared archive header; runtime wiring is in local 0046.
-Local only.
 
 
 diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c

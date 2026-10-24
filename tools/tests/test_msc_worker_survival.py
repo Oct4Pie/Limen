@@ -41,7 +41,7 @@ def main():
         directory = output / tag
         directory.mkdir()
         env = dict(base, **injection, LIMEN_KK_MSC_COMPARE=str(int(strict)),
-                   LIMEN_KK_MSC_DUMP_DIR=str(directory / "dumps"))
+                   LIMEN_KK_MSC_DUMP_DIR=str(directory / "limen-diagnostics" / "dumps"))
         command = [str(fixture / "msc-sparse-texel-rebind"),
                    str(fixture / "r32-uniform-ordinary.spv"), "0", "0", "0"]
         proc = subprocess.run(command, env=env, capture_output=True, text=True, timeout=90)
@@ -57,7 +57,7 @@ def main():
             assert ranges and min(ranges) > 0, (tag, ranges)
         if "unrepaired" in tag:
             assert "ret == (*size > 0)" in proc.stderr, proc.stderr[-4000:]
-        records = [json.loads(p.read_text()) for p in directory.glob("dumps/*/*/failure.json")]
+        records = [json.loads(p.read_text()) for p in directory.glob("limen-diagnostics/dumps/*/*/failure.json")]
         if path == "msc":
             assert not records
         else:

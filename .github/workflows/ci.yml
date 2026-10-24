@@ -56,7 +56,7 @@ jobs:
           cargo test --workspace --locked --no-fail-fast --
           --skip embedded_presentation::tests::embedded_gpu_read_wait_requires_signal_and_survives_owner_drop
       - name: Compile native view checks
-        run: cargo build --locked -p limen-app --bin Limen
+        run: cargo build --locked -p limen-app --bin Limen --features developer-tools
       - name: Native views with inert temporary resources
         run: python3 tools/check_native_views.py --binary target/debug/Limen
 

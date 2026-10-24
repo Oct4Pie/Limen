@@ -47,5 +47,6 @@ pedantic = "warn"
 
 
 [profile.release]
-# Optimize benchmarks while retaining enough symbols for targeted sampling.
-debug = 1
+# Keep function symbols while omitting machine-specific debug/object paths.
+debug = 0
+strip = "debuginfo"

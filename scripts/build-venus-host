@@ -2,6 +2,7 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/public-build-env"
 source_dir=${LIMEN_VENUS_HOST_SOURCE_DIR:-"$project_dir/build/upstream/virglrenderer"}
 build_dir="$source_dir/build-limen"
 tool_dir="$project_dir/build/tools/meson"
@@ -346,7 +347,7 @@ fi
 "$tool_dir/bin/pip" install --quiet --require-hashes \
     --requirement "$project_dir/tools/requirements-venus-build.txt"
 export PATH="$tool_dir/bin:/opt/homebrew/bin:$PATH"
-export CFLAGS="-I$epoxy_dir/include -I$angle_dir/include"
+export CFLAGS="$CFLAGS -I$epoxy_dir/include -I$angle_dir/include"
 export CPPFLAGS="$CFLAGS"
 test "$(shasum -a 256 "$object_trace_patch" | awk '{print $1}')" = "$object_trace_patch_sha256" || exit 1
 git -C "$source_dir" apply --check "$object_trace_patch"
@@ -424,11 +425,13 @@ fi
 
 if test -f "$build_dir/build.ninja"; then
     meson setup --reconfigure "$build_dir" "$source_dir" \
+        -Dc_args="$CFLAGS" -Dobjc_args="$OBJCFLAGS" \
         -Dtests=false -Dvtest=false -Dcheck-gl-errors=false \
         -Dvenus=true -Dneptune=true -Dvulkan-dload=true \
         -Drender-server-mode=process -Dplatforms=egl
 else
     meson setup "$build_dir" "$source_dir" \
+        -Dc_args="$CFLAGS" -Dobjc_args="$OBJCFLAGS" \
         -Dtests=false -Dvtest=false -Dcheck-gl-errors=false \
         -Dvenus=true -Dneptune=true -Dvulkan-dload=true \
         -Drender-server-mode=process -Dplatforms=egl

@@ -12,7 +12,7 @@ in the loop stay: some are required lowering (capping the loop rounds left
 pack_64_2x32_split unlowered and crashed workers). All eleven corpora replay
 with identical pipeline creation and no worker loss.
 
-Limen-local option for the MSC consumer.
+
 
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m

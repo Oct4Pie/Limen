@@ -183,8 +183,8 @@ impl ShaderActivity {
         self.select_notice(now, true)
     }
 
-    /// The notice to show on the Home card: the same text unless the player
-    /// hid it. A later compile burst or renderer wait shows the card again.
+    /// The notice to show on the Home card: the same text unless the player hid
+    /// it. A later compile burst or renderer wait shows the card again.
     pub(crate) fn card_notice(&self, now: Instant) -> Option<String> {
         self.select_notice(now, false)
     }

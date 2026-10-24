@@ -1,8 +1,5 @@
 Limen experimental gfxstream process-worker adapter
 
-Scope: capset 3, shared ring/system blobs, submission and fences in
-process workers. External image import/export and Metal
-presentation remain gated.
 
 diff --git a/config.h.meson b/config.h.meson
 index 99ead1ab..aaf92042 100644

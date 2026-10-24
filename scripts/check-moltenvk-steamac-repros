@@ -1,10 +1,11 @@
 #!/bin/sh
 # Native MoltenVK regressions from fxgl/steamac's host repros (Apache-2.0), pinned.
-# No VM, window, input or performance test. Links the given driver directly, with
-# Metal API validation in assert mode, and checks dyld loaded that driver.
-# check-moltenvk-steamac-repros DRIVER_DIR NEW_RESULT_DIR Expected on the patched
-# driver (0039-0048): every listed case passes, except known pre-existing gaps the
-# script accepts by name.
+# No VM, window, input or performance test. Links the given driver directly,
+# with Metal API validation in assert mode, and checks dyld loaded that driver.
+#   check-moltenvk-steamac-repros DRIVER_DIR NEW_RESULT_DIR
+# Expected on the patched driver (0039-0048): every listed case passes, except
+# known pre-existing gaps the script accepts by name (see report
+
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 driver=$(CDPATH='' cd -- "${1:?usage: check-moltenvk-steamac-repros DRIVER_DIR NEW_RESULT_DIR}" && pwd)

@@ -13,7 +13,7 @@ Retirement rules are unchanged: transport failures, malformed frames and
 unusable payloads replace the worker, clean rejections and successes return
 it to the pool. The last MSC device to finish retires idle workers.
 
-Limen-local MSC worker (0095/0120).
+
 
 
 diff --git a/src/kosmickrisp/vulkan/kk_msc.m b/src/kosmickrisp/vulkan/kk_msc.m

@@ -17,12 +17,6 @@ dump, fixing the object-creation race between key construction and serialization
 Lean remains opt-in pending final integrated CTS and default-route qualification.
 The full-emulation override LIMEN_KK_MSC_LEAN=0 remains available.
 
-GPU regressions: 33 processes, including two expected failing old-driver controls
-(93 wrong late-object words and 16 wrong update-after-record words). Candidate
-checks: 180 late-object output cases, six legal UAB-after-record cases, full-mode
-controls, and monolithic/GPL/GPL-LTO pixel tests with libraries destroyed before
-draw. All candidate outputs pass; update-after-record needs no late compilation.
-
 --- a/src/kosmickrisp/vulkan/kk_msc.h
 +++ b/src/kosmickrisp/vulkan/kk_msc.h
 @@ -48,7 +48,7 @@

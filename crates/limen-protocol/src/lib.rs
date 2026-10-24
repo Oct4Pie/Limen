@@ -489,7 +489,7 @@ mod tests {
     #[test]
     fn legacy_hello_requests_no_new_feature_names() {
         let hello: RequestCommand = serde_json::from_str(
-            r#"{"name":"hello","host_version":"0.1.66","minimum_protocol":2,"maximum_protocol":2}"#,
+            r#"{"name":"hello","host_version":"test-build","minimum_protocol":2,"maximum_protocol":2}"#,
         )
         .unwrap();
         let RequestCommand::Hello {

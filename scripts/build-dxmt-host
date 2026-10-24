@@ -2,6 +2,7 @@
 set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/public-build-env"
 source_dir="$project_dir/build/upstream/dxmt"
 build_dir="$source_dir/build-limen"
 install_dir="$project_dir/build/runtime/dxmt"
@@ -76,11 +77,13 @@ export PATH="$tool_dir/bin:$llvm_prefix/bin:$PATH"
 
 if test -f "$build_dir/build.ninja"; then
     meson setup --reconfigure "$build_dir" "$source_dir" \
+        -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
         --prefix "$install_dir" --buildtype=release \
         -Dnative_llvm_path="$llvm_prefix" \
         -Denable_tests=false -Denable_d3d12=false
 else
     meson setup "$build_dir" "$source_dir" \
+        -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
         --prefix "$install_dir" --buildtype=release \
         -Dnative_llvm_path="$llvm_prefix" \
         -Denable_tests=false -Denable_d3d12=false

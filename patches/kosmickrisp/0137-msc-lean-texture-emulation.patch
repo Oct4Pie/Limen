@@ -1,12 +1,7 @@
 Limen local fix: compile only the texture emulation whose triggers exist (opt-in).
 Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus builder patches through 0136.
 
-The MSC path lowers custom border colours, custom-border min/max reduction and
-image-view minLod into every texture sample. Each sample then carries several
-extra samples, LOD math and a loop, although the branches are unreachable until
-a custom-border sampler or a minLod>0 view exists. On 1,666 Warframe pipelines
-the median Metal pipeline build fell from 108 to 36 ms and the whole replay from
-92 to 27 s with the lowerings removed.
+
 
 LIMEN_KK_MSC_LEAN=1 compiles only the lowerings whose trigger objects were
 already created. The device records triggers at sampler and image-view creation;

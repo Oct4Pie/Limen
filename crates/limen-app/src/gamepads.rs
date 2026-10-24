@@ -124,6 +124,7 @@ impl Gamepads {
 
 /// Exercise Apple's real extended profile with a local synthetic controller.
 /// This never registers a physical device or forwards an input message.
+#[cfg(feature = "developer-tools")]
 pub(crate) fn check_mapping() -> anyhow::Result<()> {
     unsafe {
         let class = AnyClass::get(c"GCController").expect("framework linked");

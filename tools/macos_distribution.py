@@ -2,7 +2,7 @@
 """Audit Developer ID code and notarize/staple one local app or DMG.
 
 No publication, account credentials or user's application state are involved.
-Apple's exact converter remains signed by Apple, as required by ADR 0012.
+Apple's exact converter remains signed by Apple, as required by converter distribution policy.
 """
 from __future__ import annotations
 

@@ -8,6 +8,8 @@ swapchain. Thread a stable session id through the renderer bridge and keep an
 independent XCB/DRI3/Present session for every guest swapchain.
 
 ---
+
+
 diff --git a/src/virtio/neptune/npt_renderer.h b/src/virtio/neptune/npt_renderer.h
 index df4e6b2a271..cf20aaf6448 100644
 --- a/src/virtio/neptune/npt_renderer.h

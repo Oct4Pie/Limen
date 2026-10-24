@@ -1,4 +1,4 @@
-# Opt-in labwc 0.9.8 metadata prototype.
+# Opt-in labwc 0.9.8 metadata prototype. Does not alter the previous build's build target.
 FROM limen-labwc-build-base:0.9.8
 COPY labwc-toplevel-process.patch limen-toplevel-process.c limen-toplevel-process-v1.xml /build/
 RUN cd /build/labwc-0.9.8 \

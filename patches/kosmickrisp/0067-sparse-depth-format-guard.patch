@@ -4,10 +4,6 @@ From fxgl/steamac 6ef3992d869e41291bb2841bef2e71ae318d2a02
 host/kosmickrisp/patches/0028-kk-sparse-binding-and-residency-with-Metal-4-placeme.patch,
 Apache-2.0/MIT. Modified Mesa files retain MIT.
 
-A separately labelled copy-initialized diagnostic fails too. Base texture
-residency and Metal API validation do not resolve the failure. Reject sparse
-depth/stencil formats until their mappings and rendering are qualified.
-Color sparse residency is independent of depth-format sparse support.
 
 diff --git a/src/kosmickrisp/vulkan/kk_sparse.c b/src/kosmickrisp/vulkan/kk_sparse.c
 --- a/src/kosmickrisp/vulkan/kk_sparse.c

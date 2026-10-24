@@ -292,8 +292,8 @@ class QuickSettings(Gtk.Window):
         if self.controls_closed:
             return False
         for name, value in values.items():
-            # A read begun before the player's edit must not undo that
-            # edit. Holding a slider still also counts as editing.
+            # A read begun before the player's edit must not undo that edit.
+            # Holding a slider still also counts as editing.
             if (revisions[name] != self.control_revisions[name]
                     or getattr(self, f"{name}_timeout") or self.control_drags[name]):
                 continue

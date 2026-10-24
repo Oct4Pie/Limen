@@ -105,15 +105,15 @@ def main():
     for tag, strict, injection, threads, first_path, reason in cases:
         directory = output / tag
         directory.mkdir()
-        worker_directory = directory / "workers"
-        worker_directory.mkdir()
+        worker_directory = directory / "limen-diagnostics" / "workers"
+        worker_directory.mkdir(parents=True)
         teardown = tag == "teardown-timeout-strict"
         same_key = tag.startswith("bad-rejection-")
         phases = 1 if teardown else 3 if same_key else 2
         requested = "msl" if tag == "baseline-msl" else "msc"
         env = dict(base, **injection, LIMEN_KK_SHADER_COMPILER=requested,
                    LIMEN_KK_MSC_COMPARE=str(int(strict)),
-                   LIMEN_KK_MSC_DUMP_DIR=str(directory / "dumps"),
+                   LIMEN_KK_MSC_DUMP_DIR=str(directory / "limen-diagnostics" / "dumps"),
                    LIMEN_KK_MSC_WORKER_TEST_LOG_DIR=str(worker_directory))
         if same_key:
             env.update(MESA_SHADER_CACHE_DISABLE="false",
@@ -172,7 +172,7 @@ def main():
             require(requests[1] == requests[2] and requests[0] != requests[1], (tag, requests))
         failures = []
         salts = set()
-        for path in directory.glob("dumps/*/*/failure.json"):
+        for path in directory.glob("limen-diagnostics/dumps/*/*/failure.json"):
             failure = json.loads(path.read_text())
             require(failure.get("completed") is True and failure.get("source_available") in (True, 1), failure)
             require(failure["entry_point"] == "main" and failure["strict"] == strict, failure)

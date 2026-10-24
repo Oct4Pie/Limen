@@ -7,8 +7,7 @@ taps, clamps aggregate bias for original and affected samples, and preserves
 the selected mip and filter for sparse residency queries. The public converter
 and descriptor ABI remain unchanged.
 
-The M5 source-emulation ordering is still present at that main revision; !45110
-targets native M6/Apple11 support.
+
 
 
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c

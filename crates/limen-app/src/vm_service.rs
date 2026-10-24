@@ -312,7 +312,7 @@ pub fn build_bundle_launch_plan(
     let lane = limen_core::resolve_session_host_vulkan_lane(&catalogue, preferences, stack)?;
     let mut artifacts = resources.graphics_launch_artifacts(&lane)?;
     // The desktop picks the renderer build; programs keep their own routes
-    // (ADR 0006), so a DXVK D3D11 choice can run on the CGL desktop.
+    // (process graphics routing), so a DXVK D3D11 choice can run on the CGL desktop.
     let cgl = if preferences.graphics.desktop == limen_core::DesktopProfile::VirglCgl {
         Some(resources.cgl_launch_artifacts()?)
     } else {
@@ -336,7 +336,7 @@ pub fn build_bundle_launch_plan(
         OsString::from("VIRGL_VULKAN_LIBRARY"),
         artifacts.vulkan_driver.into_os_string(),
     );
-    // ADR 0006 phase 2: a guest context that names its lane gets that
+    // process graphics routing phase 2: a guest context that names its lane gets that
     // driver in its own worker; unnamed contexts keep the session lane.
     for other_lane in ["moltenvk", "kosmickrisp"] {
         let other = resources.graphics_launch_artifacts(other_lane)?;
@@ -659,8 +659,9 @@ pub fn build_direct_boot_request_with_steam(
         !preferences.vm.developer_ssh || preferences.vm.networking,
         "Allow SSH needs Networking turned on. Turn it on in Settings, then restart Limen."
     );
-    let catalogue =
-        GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
+    let catalogue = GraphicsCatalogue::from_toml(include_str!(
+        "../../../config/graphics-catalogue-product.toml"
+    ))?;
     let zink_desktop = validate_desktop_stack(preferences, stack, &catalogue)?;
     let host_lane = limen_core::resolve_session_host_vulkan_lane(&catalogue, preferences, stack)?;
     let memory_bytes = u64::from(preferences.vm.memory_mib)
@@ -809,8 +810,9 @@ pub(crate) fn validate_start_settings(
     stack: &GraphicsStack,
 ) -> Result<()> {
     preferences.validate()?;
-    let catalogue =
-        GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))?;
+    let catalogue = GraphicsCatalogue::from_toml(include_str!(
+        "../../../config/graphics-catalogue-product.toml"
+    ))?;
     validate_desktop_stack(preferences, stack, &catalogue)?;
     Ok(())
 }
@@ -819,7 +821,8 @@ pub(crate) fn desktop_route_compatible(
     desktop: limen_core::DesktopProfile,
     stack: &GraphicsStack,
 ) -> bool {
-    // Keep the passing Zink route.
+    // Compatibility checks: Neptune presents its first frame on ANGLE,
+    // then stalls after self-test input, before resize. Keep the passing Zink route.
     if stack.transport == "neptune" {
         return desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp;
     }
@@ -1378,9 +1381,10 @@ mod tests {
 
     #[test]
     fn api_defaults_are_scoped_to_the_session_driver() {
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let preferences = AppPreferences::default();
         let mut command_line = String::new();
         append_api_profiles(&mut command_line, &catalogue, &preferences, "kosmickrisp").unwrap();
@@ -1459,9 +1463,10 @@ mod tests {
 
     #[test]
     fn fresh_preferences_cannot_silently_start_a_virgl_desktop() {
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let error = build_direct_boot_request(
             &AppPreferences::default(),
             &catalogue.stacks[0],
@@ -1477,9 +1482,10 @@ mod tests {
 
     #[test]
     fn existing_title_override_wins_at_launch_without_rewriting_api_defaults() {
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let mut preferences = preferences_with_legacy_desktop();
         preferences.graphics.api_stacks.insert(
             limen_core::GraphicsApiFamily::D3d11,
@@ -1523,9 +1529,10 @@ mod tests {
         std::fs::write(&artifacts.kernel, b"kernel").unwrap();
         std::fs::write(&artifacts.initrd, b"initrd").unwrap();
         std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue
             .stacks
             .iter()
@@ -1575,9 +1582,10 @@ mod tests {
         std::fs::write(&artifacts.initrd, b"initrd").unwrap();
         std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
         let disk = artifacts.disk.clone();
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue
             .stacks
             .iter()
@@ -1607,9 +1615,10 @@ mod tests {
 
     #[test]
     fn zink_desktop_accepts_an_explicit_moltenvk_launch_on_its_own_lane() {
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue
             .stacks
             .iter()
@@ -1623,7 +1632,7 @@ mod tests {
             initrd: directory.path().join("unused"),
             disk: directory.path().join("unused"),
         };
-        // ADR 0006 phase 2: the desktop stays on KosmicKrisp and the game's
+        // process graphics routing phase 2: the desktop stays on KosmicKrisp and the game's
         // own process names MoltenVK, so the lanes no longer conflict. The
         // fake artifacts fail later, at the kernel read.
         let error = build_direct_boot_request(&preferences, stack, artifacts).unwrap_err();
@@ -1636,9 +1645,10 @@ mod tests {
 
     #[test]
     fn vulkan_choice_routes_vulkan_programs_without_moving_the_session_driver() {
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let d3d11 = catalogue
             .stacks
             .iter()
@@ -1671,9 +1681,10 @@ mod tests {
 
     #[test]
     fn start_settings_check_reports_an_unselected_desktop() {
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue
             .stacks
             .iter()
@@ -1692,9 +1703,10 @@ mod tests {
 
     #[test]
     fn zink_desktop_rejects_an_explicit_virgl_api_selection() {
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue
             .stacks
             .iter()
@@ -1785,9 +1797,10 @@ mod tests {
         std::fs::write(&artifacts.kernel, b"kernel").unwrap();
         std::fs::write(&artifacts.initrd, b"initrd").unwrap();
         std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue.stacks.first().unwrap();
         let artifacts_for_quiet = artifacts.clone();
         let request =
@@ -1917,9 +1930,10 @@ mod tests {
             initrd: base.initrd,
             disk: base.disk.unwrap(),
         };
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let mut preferences = preferences_with_legacy_desktop();
         preferences.vm.developer_ssh = true;
         preferences.vm.developer_console = true;
@@ -1957,9 +1971,10 @@ mod tests {
         std::fs::write(&artifacts.kernel, b"kernel").unwrap();
         std::fs::write(&artifacts.initrd, b"initrd").unwrap();
         std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue.stacks.first().unwrap();
         let mut preferences = preferences_with_legacy_desktop();
         preferences.vm.shared_folders = vec![
@@ -2006,9 +2021,10 @@ mod tests {
         std::fs::write(&artifacts.kernel, b"kernel").unwrap();
         std::fs::write(&artifacts.initrd, b"initrd").unwrap();
         std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let request = build_direct_boot_request_with_steam(
             &preferences_with_legacy_desktop(),
             catalogue.stacks.first().unwrap(),
@@ -2021,9 +2037,10 @@ mod tests {
 
     #[test]
     fn bounded_fex_cache_gets_a_stable_isolated_launch_namespace() {
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue.stacks.first().unwrap();
         let mut preferences = preferences_with_legacy_desktop();
         preferences.vm.fex_cache_policy = limen_core::FexCachePolicy::EphemeralBounded;
@@ -2047,9 +2064,10 @@ mod tests {
         std::fs::write(&artifacts.kernel, b"kernel").unwrap();
         std::fs::write(&artifacts.initrd, b"initrd").unwrap();
         std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue.stacks.first().unwrap();
         let disabled = preferences_with_legacy_desktop();
         let mut bounded = disabled.clone();
@@ -2083,7 +2101,7 @@ mod tests {
         for (path, bytes) in [
             (
                 contents.join("Resources/config/graphics-catalogue.toml"),
-                include_str!("../../../config/graphics-catalogue.toml").as_bytes(),
+                include_str!("../../../config/graphics-catalogue-product.toml").as_bytes(),
             ),
             (
                 contents.join("Resources/config/runtime-requirement.json"),
@@ -2154,9 +2172,10 @@ mod tests {
         let runtime = RuntimeResources::from_test_root(runtime_root, "test-1");
         let resources = BundleResources::from_executable(&executable).unwrap();
         let disks = DiskStore::new(directory.path().join("Application Support")).unwrap();
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let prepared = prepare_default_direct_boot(
             &resources,
             &runtime,
@@ -2234,9 +2253,10 @@ mod tests {
         let directory = tempdir().unwrap();
         let executable = directory.path().join("Limen.app/Contents/MacOS/Limen");
         let resources = complete_bundle_resources(&executable);
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue
             .stacks
             .iter()
@@ -2321,9 +2341,10 @@ mod tests {
         let directory = tempdir().unwrap();
         let executable = directory.path().join("Limen.app/Contents/MacOS/Limen");
         let resources = complete_bundle_resources(&executable);
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         let stack = catalogue
             .stacks
             .iter()
@@ -2394,7 +2415,7 @@ mod tests {
                 .file_name()
                 .is_some_and(|name| name == "graphics-catalogue.toml")
             {
-                include_str!("../../../config/graphics-catalogue.toml").as_bytes()
+                include_str!("../../../config/graphics-catalogue-product.toml").as_bytes()
             } else {
                 b"resource"
             };
@@ -2412,9 +2433,10 @@ mod tests {
         std::fs::write(&artifacts.kernel, b"kernel").unwrap();
         std::fs::write(&artifacts.initrd, b"initrd").unwrap();
         std::fs::write(&artifacts.disk, vec![0_u8; 512]).unwrap();
-        let catalogue =
-            GraphicsCatalogue::from_toml(include_str!("../../../config/graphics-catalogue.toml"))
-                .unwrap();
+        let catalogue = GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap();
         build_direct_boot_request(
             &preferences_with_legacy_desktop(),
             catalogue.stacks.first().unwrap(),

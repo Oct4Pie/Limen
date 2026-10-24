@@ -82,6 +82,7 @@ docker run --rm --platform linux/arm64 --cpus 2 --memory 3g \
     "$image" sh -ec '
         cmake -S /source -B /build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_C_FLAGS=$CFLAGS" "-DCMAKE_CXX_FLAGS=$CXXFLAGS" \
             -DCMAKE_C_COMPILER=/usr/bin/clang-19 \
             -DCMAKE_CXX_COMPILER=/usr/bin/clang++-19 \
             -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \

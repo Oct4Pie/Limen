@@ -320,8 +320,8 @@ impl LibraryModel {
             .collect())
     }
 
-    /// # Errors Rejects a route absent from the same menu shown to
-    /// the player.
+    /// # Errors
+    /// Rejects a route absent from the same menu shown to the player.
     pub fn set_title_api(
         &self,
         title_id: &str,

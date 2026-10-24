@@ -3,6 +3,7 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/public-build-env"
 source_dir="$project_dir/build/upstream/WebKit-angle"
 angle_dir="$source_dir/Source/ThirdParty/ANGLE"
 output_dir="$project_dir/build/runtime/angle"
@@ -74,7 +75,7 @@ trap 'exit 143' HUP TERM
 rm -rf "$angle_dir/ANGLE.xcarchive"
 (
     cd "$angle_dir"
-    xcodebuild archive -jobs "$jobs"         -archivePath ANGLE         -scheme ANGLE         -sdk macosx         -arch arm64         -configuration Release         WEBCORE_LIBRARY_DIR=/usr/local/lib         NORMAL_UMBRELLA_FRAMEWORKS_DIR=         CODE_SIGNING_ALLOWED=NO         IPHONEOS_DEPLOYMENT_TARGET=14.0         MACOSX_DEPLOYMENT_TARGET=26.0         XROS_DEPLOYMENT_TARGET=1.0         COMPILER_INDEX_STORE_ENABLE=NO         'OTHER_CFLAGS=$(inherited) -Wno-unnecessary-virtual-specifier -Wno-nontrivial-memcall'         'OTHER_CPLUSPLUSFLAGS=$(inherited) -U_LIBCPP_ENABLE_ASSERTIONS -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE -Wno-unnecessary-virtual-specifier -Wno-nontrivial-memcall'
+    xcodebuild archive -jobs "$jobs"         -archivePath ANGLE         -scheme ANGLE         -sdk macosx         -arch arm64         -configuration Release         WEBCORE_LIBRARY_DIR=/usr/local/lib         NORMAL_UMBRELLA_FRAMEWORKS_DIR=         CODE_SIGNING_ALLOWED=NO         IPHONEOS_DEPLOYMENT_TARGET=14.0         MACOSX_DEPLOYMENT_TARGET=26.0         XROS_DEPLOYMENT_TARGET=1.0         COMPILER_INDEX_STORE_ENABLE=NO         "OTHER_CFLAGS=\$(inherited) $CFLAGS -Wno-unnecessary-virtual-specifier -Wno-nontrivial-memcall"         "OTHER_CPLUSPLUSFLAGS=\$(inherited) $CXXFLAGS -U_LIBCPP_ENABLE_ASSERTIONS -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE -Wno-unnecessary-virtual-specifier -Wno-nontrivial-memcall"
 ) > "$project_dir/build/build-angle-host.log" 2>&1 || {
     tail -n 80 "$project_dir/build/build-angle-host.log" >&2
     exit 1

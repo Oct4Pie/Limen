@@ -5,19 +5,6 @@ dependencies to MTL4CommandQueue waitForEvent.
 https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43697
 https://developer.apple.com/documentation/metal/mtlevent
 
-Metal 4 event waits time out and unblock subsequent work. They cannot
-implement Vulkan's unbounded wait-before-signal contract. Remove the internal
-WAIT_BEFORE_SIGNAL capability so Mesa selects assisted timeline submission.
-The existing WAIT_PENDING implementation conservatively waits for completion;
-the on-demand per-queue submission thread keeps vkQueueSubmit asynchronous.
-Enable threaded submission explicitly even if the debug environment disables
-it. Once dependencies have completed, no Metal event wait is necessary.
-Vulkan timeline/binary semaphores remain exposed and implemented; this does
-not mask a Vulkan feature. Unresolved GPU dependencies now require CPU
-handoff, so performance qualification is pending a quiet measurement window.
-Assisted submission also needs binary payload moves. Give KK's binary wrapper
-its own move operation: retain the old event and time point in the temporary
-wait payload, replacing the source with a fresh unsignalled event.
 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
 --- a/src/kosmickrisp/vulkan/kk_device.c

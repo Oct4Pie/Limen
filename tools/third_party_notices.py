@@ -208,7 +208,7 @@ class Collector:
         spec = self.spec(name)
         source_url = record.get("source_repository", "")
         if not spec:
-            if source_url.rstrip("/").endswith(("/example/limen", "/example/limen")):
+            if name in {"guest-control", "desktop"} and source_url == "urn:limen:source":
                 return
             self.gap(name, "component_not_catalogued", source_url or "no source repository")
             return

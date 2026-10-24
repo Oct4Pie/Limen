@@ -62,6 +62,7 @@ impl GraphicsSessionFailure {
     }
 }
 
+/// the player-visible lifecycle of the one Limen machine owned by the app.
 ///
 /// This deliberately contains no process handles, disk paths, or renderer
 /// objects. The macOS controller owns those resources; the state machine keeps

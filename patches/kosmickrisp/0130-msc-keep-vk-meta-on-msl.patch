@@ -19,7 +19,7 @@ preparation and log them as path=meta-msl, so strict-MSC checks on
 application shaders keep their meaning. These shaders are compiled once per
 device.
 
-Limen-local MSC routing.
+
 
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c

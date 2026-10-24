@@ -6,7 +6,7 @@ project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd -P)
 mesa_source="$project_dir/build/upstream/mesa-venus-guest-26.2.3"
 mesa_revision=31e9a6b2e95e30d84bf3177d1f497d063e59b6b2
 vertex_patch="$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch"
-vertex_patch_sha256=bda418d33343ac49507835a0cb46fc7288b7ea855a63daf6b12ff2e9be39aa4a
+vertex_patch_sha256=5ce0d97f90fbf30e10005c9222657e56516e48c296e5f997c98b41bdb067187b
 builder_image='registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a'
 worktree="$project_dir/build/build/mesa-zink-source"
 build_dir="$project_dir/build/build/mesa-zink-guest"
@@ -114,12 +114,12 @@ fi
 
 desktop_patch="$project_dir/patches/mesa/0004-zink-venus-desktop-scanout-layout.patch"
 if test "$desktop" = 1; then
-    printf '%s  %s\n' 766af5fd3842d08bc7730e75bfe9df3b3fe0e22fe7421837927ca6b43371b79b "$desktop_patch" | shasum -a 256 -c -
+    printf '%s  %s\n' dd314732d911a1bfb5da8cf4cedf19c03aa3e58f24e77045d2ee6b76e27e1f71 "$desktop_patch" | shasum -a 256 -c -
     git -C "$worktree" apply --check "$desktop_patch"
     git -C "$worktree" apply "$desktop_patch"
     if test "$desktop_shadow" = 1; then
         shadow_patch="$project_dir/patches/mesa/0006-zink-venus-desktop-linear-export.patch"
-        shadow_patch_sha256=2e72dd301fc4cbf228a02951894c25480b859bcba63348716fe388083319c468
+        shadow_patch_sha256=cee8de882242340c3855abde0c174c45141dd28755532ae8897870cbf7b7cdac
         printf '%s  %s\n' "$shadow_patch_sha256" "$shadow_patch" | shasum -a 256 -c -
         git -C "$worktree" apply --check "$shadow_patch"
         git -C "$worktree" apply "$shadow_patch"
@@ -149,8 +149,10 @@ docker run --rm --read-only --platform linux/arm64 --entrypoint sh \
     -e ZINK_PLATFORMS="$platforms" -e ZINK_EGL="$egl" \
     -e ZINK_GBM="$gbm" -e ZINK_GLES2="$gles2" \
     -v "$worktree:/src" -v "$build_dir:/build" \
+    --env CFLAGS="-ffile-prefix-map=/src=/usr/src/zink -ffile-prefix-map=/build=/usr/src/zink-build" --env CXXFLAGS="-ffile-prefix-map=/src=/usr/src/zink -ffile-prefix-map=/build=/usr/src/zink-build" \
     "$builder_image" -ec '
         meson setup /build /src \
+                -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
             --buildtype=release \
             --prefix=/opt/limen/zink \
             -Dgallium-drivers=zink \

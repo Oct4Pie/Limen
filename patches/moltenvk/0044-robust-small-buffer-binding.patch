@@ -1,5 +1,8 @@
 Bind real buffers under 64 KiB with robustBufferAccess2 instead of a lost temporary copy.
 
+From fxgl/steamac 6ef3992, Apache-2.0, author line "steamac <steamac@localhost>":
+https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0030-Bind-small-buffers-themselves-with-robustBufferAcces.patch
+(2026-10-05) Original authorship is unverified; preserve the upstream source attribution.
 Rebased onto Limen UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038. UTM's robustness2
 path replaced buffers bound without argument buffers (push descriptors, discrete sets) by a
 CPU copy made at encode time: shader writes were lost and GPU-written data was not seen

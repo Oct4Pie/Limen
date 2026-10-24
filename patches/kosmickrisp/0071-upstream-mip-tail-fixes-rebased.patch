@@ -20,10 +20,7 @@ Limen: upstream's logic unchanged, context rebased onto the 51-patch local
   keeps both; that adjacent addition is the only conflict, and the rest of
   both diffs applied cleanly through a three-way merge.
 
-Why: the corner-padding tile must not apply to a mip level inside the mip
-tail, and the miptail computation itself differed between macOS releases
-(upstream found it on macOS 26 through dEQP-VK.image.texel_view_compatible
-ASTC cases; this host runs macOS 27).
+
 
 
 diff --git a/src/kosmickrisp/bridge/mtl_texture.h b/src/kosmickrisp/bridge/mtl_texture.h

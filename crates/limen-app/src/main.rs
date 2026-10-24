@@ -13,6 +13,7 @@ mod setup_view;
 
 #[cfg(target_os = "macos")]
 fn main() {
+    #[cfg(feature = "developer-tools")]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--background-refresh-check"))
     {
@@ -28,6 +29,7 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "developer-tools")]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--offscreen-capture-release-check"))
     {
@@ -37,6 +39,7 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "developer-tools")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--offscreen-ui-check")) {
         let result = (|| -> anyhow::Result<()> {
             let arguments: Vec<_> = std::env::args_os().skip(2).collect();
@@ -49,6 +52,7 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "developer-tools")]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--prepare-runtime-in-test-root"))
     {
@@ -58,6 +62,7 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "developer-tools")]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--xpc-surface-round-trip"))
     {
@@ -72,6 +77,7 @@ fn main() {
             }
         }
     }
+    #[cfg(feature = "developer-tools")]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--xpc-presentation-cross-process"))
     {
@@ -86,6 +92,7 @@ fn main() {
             }
         }
     }
+    #[cfg(feature = "developer-tools")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--xpc-service-ping")) {
         match limen_xpc::ping_vmm_service() {
             Ok(pid) => {
@@ -104,7 +111,7 @@ fn main() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "developer-tools"))]
 fn xpc_presentation_cross_process_smoke() -> Result<(), String> {
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 32;
@@ -175,7 +182,7 @@ fn main() {
     std::process::exit(1);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "developer-tools"))]
 fn verify_clear_retirement(
     client: &limen_xpc::PresentationClient,
     session: &str,

@@ -531,8 +531,8 @@ impl DisplayPreferences {
     ///
     /// `width` and `height` are guest pixels. Retina presentation keeps that
     /// pixel resolution while using two guest pixels per `AppKit` point; standard
-    /// presentation uses one. The presentation service may scale subsequent guest
-    /// scanouts as the player resizes a follow-window view, but it must not
+    /// presentation uses one. The presentation service may scale subsequent
+    /// guest scanouts as the player resizes a follow-window view, but it must not
     /// reinterpret this ratio itself.
     #[must_use]
     pub fn initial_content_size_points(&self) -> DisplayPointSize {
@@ -599,7 +599,7 @@ pub struct GraphicsPreferences {
 }
 
 /// Desktop choices have their own qualification gates, independent of games.
-/// ADR 0005 requires an explicit legacy choice until Zink glamor is qualified.
+/// desktop compatibility policy requires an explicit legacy choice until Zink glamor is qualified.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DesktopProfile {
@@ -1156,7 +1156,7 @@ pub fn resolve_session_host_vulkan_lane(
         if stack.transport != "venus" {
             continue;
         }
-        // ADR 0006 phase 2: each guest process names its own host driver,
+        // process graphics routing phase 2: each guest process names its own host driver,
         // so other lanes coexist; the first Venus choice sets the session's.
         if driver.is_none() {
             driver = Some((&stack.id, &stack.host_vulkan_lane));
@@ -1171,8 +1171,8 @@ pub fn resolve_session_host_vulkan_lane(
 /// App-owned persistence paths under `Application Support/Limen`.
 ///
 /// The native controller supplies the absolute Application Support path. This
-/// type never knows the account's home directory and never touches game
-/// disks, prefixes, saves, or caches when an override is removed.
+/// type never knows the player's home directory and never touches game disks,
+/// prefixes, saves, or caches when an override is removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreferencesStore {
     root: PathBuf,
@@ -1381,7 +1381,7 @@ mod tests {
         assert!(!source.contains("shared_folders"));
         app.vm.shared_folders = vec![SharedFolder {
             read_only: true,
-            ..share("LimenTestGames", "/Users/limen/LimenTestGames")
+            ..share("LimenTestGames", "/example/LimenTestGames")
         }];
         let source = toml::to_string_pretty(&app).unwrap();
         assert_eq!(AppPreferences::from_toml(&source).unwrap(), app);
@@ -1413,7 +1413,7 @@ mod tests {
     fn live_share_list_round_trips_through_its_file() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("shared-folders.toml");
-        let folders = vec![share("games", "/Users/limen/Games")];
+        let folders = vec![share("games", "/example/Games")];
         SharedFolder::write_live_list(&path, &folders).unwrap();
         let source = fs::read_to_string(&path).unwrap();
         assert_eq!(SharedFolder::parse_live_list(&source).unwrap(), folders);
@@ -1486,11 +1486,11 @@ mod tests {
     fn suggested_share_names_are_valid_and_unique() {
         let taken = [share("Downloads", "/a")];
         assert_eq!(
-            SharedFolder::suggested_name(Path::new("/Users/limen/Downloads"), &taken),
+            SharedFolder::suggested_name(Path::new("/example/Downloads"), &taken),
             "Downloads-2"
         );
         assert_eq!(
-            SharedFolder::suggested_name(Path::new("/Users/limen/My Games!"), &taken),
+            SharedFolder::suggested_name(Path::new("/example/My Games!"), &taken),
             "My-Games-"
         );
         assert_eq!(SharedFolder::suggested_name(Path::new("/"), &[]), "shared");

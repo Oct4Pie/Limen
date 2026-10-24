@@ -14,7 +14,8 @@ also preserved as SDK-LICENSE.txt and Acknowledgements.rtf.
 Apple's library remains an unmodified, Apple-signed universal binary
 containing ARM64 and x86_64 slices, as required by the accepted
 distribution conditions. Limen loads its ARM64 slice on Apple Silicon;
-it does not use Rosetta.
+it does not use Rosetta. The checksum below identifies the exact distributed
+library. Its original code signature and licence remain intact.
 
 Library SHA-256:
 cc487a757f431c83483346c06a3ae8558910ecc510ce59b1e4f905d5d6d72bd4

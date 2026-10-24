@@ -4,6 +4,8 @@
 FROM debian@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a AS desktop-base
 
 ENV DEBIAN_FRONTEND=noninteractive
+ENV CFLAGS="-ffile-prefix-map=/build=/usr/src/limen -ffile-prefix-map=/source=/usr/src/limen -ffile-prefix-map=/src=/usr/src/limen -ffile-prefix-map=/workspace=/usr/src/limen"
+ENV CXXFLAGS="${CFLAGS}"
 
 COPY debian-trixie.sources /etc/apt/sources.list.d/debian.sources
 COPY debian-backports.sources /etc/apt/sources.list.d/backports.sources
@@ -107,11 +109,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --create-home --uid 1000 --shell /bin/bash limen \
     && usermod --append --groups audio,video,render limen
 
-# Steam's native post-update UI needs GTK2, PipeWire, VA-API, IBus and NSS. The
-# bootstrap ELF alone does not exercise these dependencies. Keep the complete
-# AArch64 client/UI closure in the release image, not only in dev. The Steam UI
-# also loads OpenAL and NetworkManager's client library at runtime. lsof is
-# required for Steam's local IPC peer validation, not just diagnostics.
+# Steam's native post-update UI needs GTK2, PipeWire, VA-API, IBus and NSS.
+# The bootstrap ELF alone does not exercise these dependencies. Keep the
+# complete AArch64 client/UI closure in the player image, not only in dev.
+# The Steam UI also loads OpenAL and NetworkManager's client library at runtime.
+# lsof is required for Steam's local IPC peer validation, not just diagnostics.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libopenal1=1:1.24.2-1 \
     libnm0=1.52.1-1 \
@@ -131,8 +133,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Rebuild only Plank's ABI-compatible library. Debian 0.11.89-6 shadows the
 # cached monitor rectangle in its resize handler. Plank also skips moving its
 # window when the monitor changed but the dock's internal region did not.
-# Build tools and source stay in this non-shipping stage; the release image
-# receives one library plus provenance.
+# Build tools and source stay
+# in this non-shipping stage; the player image receives one library plus provenance.
 FROM desktop-base AS plank-build
 RUN sed 's/^Types: deb$/Types: deb-src/' /etc/apt/sources.list.d/debian.sources \
         > /etc/apt/sources.list.d/plank-source.sources \
@@ -282,7 +284,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # System GStreamer software codecs. Pinned Proton uses its own 1.22 plugins
 # and Steam's FFmpeg 58; these Debian 1.26 plugins cannot fix its missing
-# h264_mp4toannexb filter.
+
+# recommendation and the separate pending real-game playback check.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgstreamer1.0-0=1.26.2-2 \
     libgstreamer-plugins-base1.0-0=1.26.2-1+deb13u1 \

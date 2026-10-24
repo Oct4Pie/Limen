@@ -1,5 +1,10 @@
 Vertex shader inputs without a vertex attribute read zero instead of failing the pipeline.
 
+From fxgl/steamac 6ef3992, Apache-2.0, author line "steamac <steamac@localhost>":
+https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/spirv-cross/0034-MSL-Vertex-inputs-without-a-vertex-attribute-read-ze.patch
+(2026-10-12)
+https://github.com/fxgl/steamac/blob/6ef3992d869e41291bb2841bef2e71ae318d2a02/host/moltenvk/patches/moltenvk/0036-Zero-vertex-shader-inputs-that-have-no-vertex-attrib.patch
+(2026-10-12) Original authorship is unverified; preserve the upstream source attribution.
 Rebased onto Limen UTM ef1c5461 + SPIRV-Cross 939b40b3 + patches 0000-0038. MoltenVK part
 re-ported by hand: new option serialized, cereal padding recomputed for our struct layout
 (Options 5->8, conversion options 23->30, configuration 103->110; verified by MoltenVK's

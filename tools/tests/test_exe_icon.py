@@ -1,4 +1,15 @@
 """Bounded PE resource extraction and exact WM_CLASS icon installation."""
+
+try:
+    from tools.guest_test_env import protect_guest_tests
+except ModuleNotFoundError:
+    import sys as _test_sys
+    from pathlib import Path as _TestPath
+    _test_sys.path.insert(0, str(_TestPath(__file__).resolve().parents[1]))
+    from guest_test_env import protect_guest_tests
+
+protect_guest_tests()
+
 import importlib.machinery
 import io
 import os

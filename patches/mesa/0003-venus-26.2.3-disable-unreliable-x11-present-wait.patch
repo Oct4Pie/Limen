@@ -12,6 +12,8 @@ This patch retains only the still-relevant fail-closed extension policy: keep
 present IDs but do not expose either optional present-wait contract.
 
 ---
+
+
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c

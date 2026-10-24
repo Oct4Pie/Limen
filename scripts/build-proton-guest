@@ -412,6 +412,8 @@ if test "$fex_only" = 0; then
 fi
 {
     printf 'project_dir=%s\n' "$project_dir"
+    printf 'builder_sha256=%s\n' "$(shasum -a 256 "$0" | awk '{print $1}')"
+    printf 'source_path_policy=portable-v1\n'
     printf 'proton_revision=%s\n' "$revision"
     printf 'source_date_epoch=%s\n' "$source_date_epoch"
     printf 'sdk_image=%s\n' "$sdk_image"
@@ -445,6 +447,12 @@ cp "$expected_inputs" "$build_dir/.limen-inputs"
         printf '%s\n' 'reusing configured Proton build tree'
     fi
 
+    if ! grep -q '^# Limen portable source paths$' "$build_dir/Makefile"; then
+        cat >> "$build_dir/Makefile" <<EOF_PATHS
+# Limen portable source paths
+CFLAGS += -ffile-prefix-map=$HOME=/build/home -ffile-prefix-map=$source_dir=/usr/src/proton -ffile-prefix-map=$build_dir=/usr/src/proton-build
+EOF_PATHS
+    fi
     if test "$fex_only" = 1; then
         printf '%s\n' "building Proton-integrated FEX only with $jobs workers"
         docker run --rm --platform linux/arm64 \

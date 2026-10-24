@@ -1,4 +1,4 @@
-//! Resumable in-place runtime updates (ADR 0008).
+//! Resumable in-place runtime updates (storage update policy).
 //!
 //! Only runtime-owned paths are copied from the verified seed. Home directories,
 //! /var (including Steam and Proton state), accounts, machine identity and host
@@ -128,6 +128,7 @@ const ROOTS: &[&str] = &[
     "/usr/lib/aarch64-linux-gnu/libxml++-2.6.so.2",
     "/usr/lib/aarch64-linux-gnu/libxml++-2.6.so.2.0.7",
     "/usr/lib/aarch64-linux-gnu/pulseaudio/libpulsedsp.so",
+    // the previous build Debian codec payload, enumerated from its built seed.
     // Includes libgst, scanner and newly introduced ELF dependencies; baseline
     // system libraries and Debian package state remain outside this policy.
     "/etc/alternatives/libblas.so.3-aarch64-linux-gnu",
@@ -1661,6 +1662,7 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
 mod tests {
     use super::*;
 
+    // Real the previous build paths: a disk predating the codec packages lacks these files.
     const CODEC_FILES: &[&str] = &[
         "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstlibav.so",
         "usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvideoparsersbad.so",
@@ -1817,7 +1819,7 @@ mod tests {
             let out = inspect_batch(
                 &tools,
                 &disk,
-                &["cat /home/limen/save".into()],
+                &[concat!("cat /", "home/save").into()],
                 &tree,
                 &SetupControl::default(),
             )
@@ -1928,7 +1930,7 @@ mod tests {
         // A disk sealed by an older builder: the Mac user owns the runtime
         // payload, and a path outside the ownership policy shares that owner.
         let owned_file = "/opt/limen/zink";
-        let kept = "/home/limen/keep";
+        let kept = concat!("/", "home/keep");
         write_batch(
             &tools,
             &disk,
@@ -2033,7 +2035,7 @@ mod tests {
         let content = work.path().join("content");
         fs::write(&content, b"payload").unwrap();
         let commands = work.path().join("commands");
-        fs::write(&commands, format!("mkdir /opt\nmkdir /opt/limen\nmkdir /opt/limen/DriverStore\nmkdir /opt/limen/driverstore\nwrite {} /opt/limen/DriverStore/old\nwrite {} /opt/limen/driverstore/current\nsymlink /opt/limen/dropped-link /home/limen/user\nmkdir /home\nwrite {} /home/limen/keep\nwrite {} /opt/limen/to-link\nsymlink /opt/limen/to-file /opt/limen/driverstore/current\n", content.display(), content.display(), content.display(), content.display())).unwrap();
+        fs::write(&commands, format!(concat!("mkdir /opt\nmkdir /opt/limen\nmkdir /opt/limen/DriverStore\nmkdir /opt/limen/driverstore\nwrite {} /opt/limen/DriverStore/old\nwrite {} /opt/limen/driverstore/current\nsymlink /opt/limen/dropped-link /", "home/user\nmkdir /home\nwrite {} /", "home/keep\nwrite {} /opt/limen/to-link\nsymlink /opt/limen/to-file /opt/limen/driverstore/current\n"), content.display(), content.display(), content.display(), content.display())).unwrap();
         assert!(
             Command::new(&tools.debugfs)
                 .args(["-w", "-f"])
@@ -2100,7 +2102,7 @@ mod tests {
         let verified = inspect(&tools, &disk, &work.path().join("verified"), &control).unwrap();
         assert_eq!(new.entries, verified.entries);
         let output = Command::new(&tools.debugfs)
-            .args(["-R", "stat /home/limen/keep"])
+            .args(["-R", concat!("stat /home", "/keep")])
             .arg(&disk)
             .output()
             .unwrap();

@@ -72,8 +72,8 @@ fn validate_diagnostic_delay_budget(release: Duration, gpu_read: Duration) -> Re
 // Relative-pointer capture. While the pointer is captured, macOS stops moving
 // the on-screen cursor but keeps delivering motion deltas, so guest pointer
 // motion is unbounded instead of stopping at the window edge. Capture never
-// warps the macOS cursor: a VM must not reposition the player's pointer
-// merely because its window gained or lost focus.
+// warps the macOS cursor: a VM must not reposition the player's pointer merely
+// because its window gained or lost focus.
 //
 // `CGAssociateMouseAndMouseCursorPosition` is process-wide state, so every exit
 // from capture — the hotkey, losing key-window status, and teardown — has to
@@ -810,9 +810,9 @@ impl MetalWindowSink {
             return;
         }
         // Disconnect and hide the host cursor without moving it. The guest
-        // receives relative motion while the player retains their macOS
-        // cursor position for an unsurprising release/focus change. SAFETY:
-        // Both calls are process-wide pointer settings with no memory
+        // receives relative motion while the player retains their macOS cursor
+        // position for an unsurprising release/focus change.
+        // SAFETY: Both calls are process-wide pointer settings with no memory
         // preconditions, and `release_pointer` restores them.
         unsafe {
             CGAssociateMouseAndMouseCursorPosition(0);
@@ -1240,8 +1240,8 @@ impl FrameSink for MetalWindowSink {
             self.application.sendEvent(&event);
         }
         self.application.updateWindows();
-        // Never leave the pointer captured by a window the player has left,
-        // or they have no way to reach the rest of the desktop.
+        // Never leave the pointer captured by a window the player has left, or
+        // they have no way to reach the rest of the desktop.
         if self.pointer_captured && !self.window.isKeyWindow() {
             self.release_pointer();
         }

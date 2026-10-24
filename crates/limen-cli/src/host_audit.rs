@@ -96,14 +96,14 @@ fn msc_architecture_exception(path: &Path, architectures: &[String]) -> Result<O
         .and_then(Path::file_name)
         .and_then(|name| name.to_str());
     if !matches!(parent, Some("lib" | "Frameworks")) {
-        bail!("ADR 0012 converter is outside the driver lib/ or app Frameworks/ directory");
+        bail!("Metal Shader Converter is outside the driver lib/ or app Frameworks/ directory");
     }
     let found = architectures
         .iter()
         .map(String::as_str)
         .collect::<BTreeSet<_>>();
     if found != BTreeSet::from(["arm64", "x86_64"]) || architectures.len() != 2 {
-        bail!("ADR 0012 converter must preserve both original architecture slices");
+        bail!("Metal Shader Converter must preserve both original architecture slices");
     }
     let pin: serde_json::Value =
         serde_json::from_str(include_str!("../../../config/metal-shader-converter.json"))?;
@@ -114,7 +114,7 @@ fn msc_architecture_exception(path: &Path, architectures: &[String]) -> Result<O
         .as_u64()
         .context("converter pin has no size")?;
     if fs::metadata(path)?.len() != expected_size || sha256_file(path)? != expected {
-        bail!("ADR 0012 converter does not match the exact approved SHA-256");
+        bail!("Metal Shader Converter does not match the exact approved SHA-256");
     }
     successful_output(
         Command::new("/usr/bin/codesign")
@@ -128,10 +128,10 @@ fn msc_architecture_exception(path: &Path, architectures: &[String]) -> Result<O
             .arg(path),
     )?;
     if sha256_file(path)? != expected {
-        bail!("ADR 0012 converter changed during signature validation");
+        bail!("Metal Shader Converter changed during signature validation");
     }
     Ok(Some(format!(
-        "ADR 0012: unmodified Apple-signed converter, ARM64 execution; SHA-256 {expected}"
+        "converter distribution policy: unmodified Apple-signed converter, ARM64 execution; SHA-256 {expected}"
     )))
 }
 

@@ -383,8 +383,9 @@ def detach_shared_dotnet(prefix, proton=PROTON):
                   hashlib.sha256(path.read_bytes()).digest() in mono_core_hashes):
                 path.unlink()
                 removed.append(str(path.relative_to(pfx)))
-    # netfx_Core's file table also replaces these WPF system components. Don't
-    # detach unrelated graphics/system libraries.
+    # netfx_Core's file table also replaces these WPF system components. The
+    # the previous build trace hit dxva2.dll with access denied; all six links point into the
+    # shared Wine payload. Don't detach unrelated graphics/system libraries.
     replacements = {'dxva2.dll', 'evr.dll', 'uiautomationcore.dll'}
     for name in ('system32', 'syswow64'):
         directory = pfx / 'drive_c/windows' / name

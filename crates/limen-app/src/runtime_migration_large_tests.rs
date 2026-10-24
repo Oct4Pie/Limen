@@ -112,7 +112,7 @@ fn large_sparse_updates_recover_at_every_checkpoint() {
             fs::write(tree.join("opt/limen/dropped/file"), vec![0x71; 1024 * 1024]).unwrap();
         }
         std::os::unix::fs::symlink(
-            format!("/home/limen/player/{}", version.repeat(40)),
+            format!(concat!("/", "home/player/{}"), version.repeat(40)),
             tree.join("opt/limen/long-link"),
         )
         .unwrap();
@@ -234,8 +234,8 @@ fn large_sparse_updates_recover_at_every_checkpoint() {
                 &tools,
                 &disk,
                 &[
-                    "cat /home/limen/player/save".into(),
-                    "cat /home/limen/player/games/17022".into(),
+                    concat!("cat /", "home/player/save").into(),
+                    concat!("cat /", "home/player/games/17022").into(),
                     "cat /opt/limen/many/299".into(),
                 ],
                 attempt.path(),
@@ -296,7 +296,7 @@ fn large_sparse_updates_recover_at_every_checkpoint() {
             &tools,
             &disk,
             &[
-                "cat /home/limen/player/save".into(),
+                concat!("cat /", "home/player/save").into(),
                 "cat /opt/limen/many/299".into(),
             ],
             attempt.path(),

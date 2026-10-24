@@ -3,6 +3,17 @@
 Run with BEFORE=1 to demonstrate the regressions without patches 0021/0022.
 The harnesses stub transport/allocation boundaries; they do not run a GPU or VM.
 """
+
+try:
+    from tools.guest_test_env import protect_guest_tests
+except ModuleNotFoundError:
+    import sys as _test_sys
+    from pathlib import Path as _TestPath
+    _test_sys.path.insert(0, str(_TestPath(__file__).resolve().parents[1]))
+    from guest_test_env import protect_guest_tests
+
+protect_guest_tests()
+
 import os
 from pathlib import Path
 import re

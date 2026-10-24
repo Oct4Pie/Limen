@@ -88,9 +88,8 @@ if test "$resume_package" = 0; then
     step kernel scripts/build-linux-4k
     step guest scripts/build-runtime-guest
 fi
-# the release bundle only needs the release seed. Retire the developer seed
-# before package staging so it cannot consume the next step's storage
-# reserve.
+# the player bundle only needs the player seed. Retire the developer seed before
+# package staging so it cannot consume the next step's storage reserve.
 rm -f "$output_root/runtime/guest/runtime-dev.ext4"
 step provenance python3 tools/graphics_provenance.py host \
     --virgl "$LIMEN_HOST_VIRGL_BUILD_ROOT" --kosmickrisp "$LIMEN_KOSMICKRISP_OUTPUT_DIR" \

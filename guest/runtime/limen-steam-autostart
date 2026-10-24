@@ -23,8 +23,9 @@ for word in $(cat "$cmdline"); do
             ;;
     esac
 done
-# Starting plain Steam first would retain that process environment and make the
-# capture launcher refuse the session.
+# A prepared private capture session needs the player-selected launcher to create
+# Steam with its capture environment. Starting plain Steam first would retain
+# that process environment and make the capture launcher refuse the session.
 capture=/mnt/mac/Shared/LimenSettings/msc-capture
 if test -f "$capture/defer-steam-autostart" \
     && test "$(cat "$capture/defer-steam-autostart")" = capture-launcher-v1; then

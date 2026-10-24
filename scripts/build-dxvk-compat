@@ -53,6 +53,8 @@ patch -d "$stage_dir" -p1 < "$shared_clear_patch"
 docker run --rm --platform linux/arm64 --cpus "$jobs" --memory 3g \
     --env JOBS="$jobs" \
     --env SOURCE_DATE_EPOCH="$source_date_epoch" \
+    --env CFLAGS="-ffile-prefix-map=/source=/usr/src/dxvk -ffile-prefix-map=/build=/usr/src/dxvk-build" \
+    --env CXXFLAGS="-ffile-prefix-map=/source=/usr/src/dxvk -ffile-prefix-map=/build=/usr/src/dxvk-build" \
     --env TZ=UTC \
     --env LC_ALL=C \
     --volume "$stage_dir:/source:ro" \
@@ -61,6 +63,7 @@ docker run --rm --platform linux/arm64 --cpus "$jobs" --memory 3g \
     "$sdk" sh -ec '
         if test ! -f /build/build.ninja; then
             meson setup /build /source --cross-file /cross.ini --buildtype release \
+                -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
                 --wrap-mode=nodownload -Denable_d3d8=false -Denable_d3d9=false \
                 -Denable_d3d10=false -Denable_d3d11=true -Denable_dxgi=true
         fi

@@ -13,9 +13,7 @@ table, copies, push snapshots, clears and sparse mapping lifecycle are
 unchanged. The fallback uses the existing loaded low word; no additional
 memory/texture read, allocation or control-flow branch is introduced.
 
-Null data/query zeros are required by Vulkan. The null-residency Boolean
-is explicitly Limen/MSL parity policy for the output-matching goal; no
-portable Vulkan Boolean rule is claimed from its opaque residency code.
+
 
 Bump the MSC cache ABI suffix so old synthesized dense/null code is not
 reused. Generic image consumed-status admission remains unchanged.

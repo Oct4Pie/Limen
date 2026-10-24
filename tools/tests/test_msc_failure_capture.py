@@ -31,7 +31,7 @@ def main():
     for tag, variant, strict in (("native", "ordinary", True),
                                  ("strict-rejection", "status", True),
                                  ("fallback", "status", False)):
-        dumps = output / tag / "dumps"
+        dumps = output / tag / "limen-diagnostics" / "dumps"
         dumps.mkdir(parents=True)
         run_env = dict(env, LIMEN_KK_MSC_DUMP_DIR=str(dumps),
                        LIMEN_KK_MSC_COMPARE=str(int(strict)))

@@ -6,14 +6,7 @@ existing local patches. Apply with LIMEN_MOLTENVK_EXTRA_PATCH. PR 2851
 capture/replay) remain open and do not replace this conversion.
 https://github.com/KhronosGroup/MoltenVK/pull/2851
 
-Scope: direct draws and indexed indirect draws only. Nonindexed indirect
-draws need a separate strategy for their unbounded GPU-produced vertex count.
-This patch is deliberately not in the canonical builder's default patch list.
-No CPU readback of application indices or indirect arguments. A serial
-compute invocation compacts each draw to ordinary line/triangle indices;
-scratch and arguments use the encoder's completion-owned temp buffer pool.
-Performance, multiview/last-provoking and robust out-of-range index handling
-are not qualified by the current CTS subset. Do not promote general support.
+
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
 index ea656405..156ac7fb 100644

@@ -299,7 +299,7 @@ limen_profile_device() {
     esac
 }
 
-# ADR 0006: a program's API isn't known before it starts, so a composed
+# process graphics routing: a program's API isn't known before it starts, so a composed
 # launch installs every selected translator at once, as Proton does. Each DLL
 # follows its own API's selection; unset D3D8-10 selections use the configured Vulkan lane.
 limen_compose_profiles() {
@@ -318,7 +318,9 @@ limen_compose_profiles() {
     apis=" $(printf '%s' "${LIMEN_PROCESS_APIS:-}" | tr '\n' ' ') "
     # D3D12 can't use another translator's DXGI: VKD3D-Proton needs DXVK's,
     # and Wine's d3d12 needs Wine's own (it asks for IWineDXGIAdapter). DXMT
-    # has no D3D12.
+    # has no D3D12. In the previous build Outskirts on DXMT's DXGI failed with
+    # "D3D12CreateDevice failed with error 0x8007000e" and crashed. So a
+    # program that names D3D12 gets the DXGI its D3D12 route needs.
     case "$d3d12" in
         '') d3d12_dxgi=disabled ;;
         vkd3d-proton|vkd3d-proton-*) d3d12_dxgi=dxvk ;;

@@ -3,7 +3,7 @@
 
 Failure never ends the desktop. With virtio-snd, readiness requires its real
 sink. Without it, an explicit silent sink keeps Pulse clients usable. Logs stay
-in the account's normal desktop log directory; lifecycle markers reach PID 1.
+in the player's normal desktop log directory; lifecycle markers reach PID 1.
 """
 from __future__ import annotations
 

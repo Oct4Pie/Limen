@@ -27,7 +27,7 @@ int main(int argc, char **argv)
    int64_t started = profile ? profile_now() : 0;
    const char *logs = getenv("LIMEN_KK_MSC_WORKER_TEST_LOG_DIR");
    if (logs) {
-      if (logs[0] != '/' || !strstr(logs, "/build/results/")) return 2;
+      if (logs[0] != '/' || !strstr(logs, "/limen-diagnostics/")) return 2;
       char path[PATH_MAX];
       int length = snprintf(path, sizeof(path), "%s/worker-%d.stderr", logs, getpid());
       if (length < 0 || (size_t)length >= sizeof(path)) return 2;

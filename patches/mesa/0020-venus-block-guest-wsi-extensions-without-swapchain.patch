@@ -37,8 +37,9 @@ ed04c8113c6538f3e1264042da8cb4afd100369b enables supportsIncrementalPresent
 from advertised presence alone and current ANGLE main keeps that logic.
 
 
+
 Written against the guest pin this bundle ships,
-build/upstream/mesa-guest-stable-20261009 at 7b5c29eef7a7 (26.2.4), where it
+the stable Mesa source at 7b5c29eef7a7 (26.2.4), where it
 applies at --fuzz=0 and the virtio Vulkan driver compiles clean. Not yet
 wired into tools/runtime-arm64.Dockerfile or scripts/build-venus-guest, and
 no guest has run with it.

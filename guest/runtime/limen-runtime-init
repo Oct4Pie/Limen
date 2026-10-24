@@ -90,8 +90,8 @@ fi
 # once, before anything recreates the new directories: Proton prefixes and
 # saves live in ~/.local/share, shader and log caches in ~/.cache.
 for limen_state in /var/lib/limen /var/cache/limen /var/log/limen \
-    /home/limen/.local/share/limen /home/limen/build/limen \
-    /home/limen/.config/limen /root/.local/share/limen /root/build/limen; do
+    /home/limen/.local/share/limen /home/limen/".cache"/limen \
+    /home/limen/.config/limen /root/.local/share/limen /root/".cache"/limen; do
     limen_old=$(dirname "$limen_state")/asterion
     if test -d "$limen_old" && test ! -e "$limen_state"; then
         mv "$limen_old" "$limen_state" &&
@@ -231,8 +231,8 @@ if mountpoint -q /mnt/mac/Shared && test -d /mnt/mac/Shared/LimenLogs; then
     printf '%s\n' 1 > /proc/sys/kernel/core_pipe_limit
     ulimit -c unlimited
     echo LIMEN_NATIVE_CORE_READY:64MiB:4-records:15s-pipe-timeout
-    install -d -o 1000 -g 1000 /home/limen/.cache /home/limen/build/limen /home/limen/build/limen/windows-crashes
-    if mount -t tmpfs -o size=64m,mode=0700,uid=1000,gid=1000,nosuid,nodev tmpfs /home/limen/build/limen/windows-crashes; then
+    install -d -o 1000 -g 1000 /home/limen/.cache /home/limen/".cache"/limen /home/limen/".cache"/limen/windows-crashes
+    if mount -t tmpfs -o size=64m,mode=0700,uid=1000,gid=1000,nosuid,nodev tmpfs /home/limen/".cache"/limen/windows-crashes; then
         echo LIMEN_WINDOWS_CRASH_READY:64MiB-tmpfs:4-records:30s-debugger-timeout
     else
         echo LIMEN_RUNTIME_WARNING:windows-crash-tmpfs-unavailable
@@ -781,13 +781,13 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
             if grep -qw limen.xwayland_frames=1 /proc/cmdline; then
                 frames_done=0
                 for _attempt in $(seq 1 300); do
-                    if test -f /home/limen/build/limen/log/xwayland-frames.done; then
+                    if test -f /home/limen/".cache"/limen/log/xwayland-frames.done; then
                         frames_done=1
                         break
                     fi
                     sleep 0.1
                 done
-                cat /home/limen/build/limen/log/xwayland-frames.log || true
+                cat /home/limen/".cache"/limen/log/xwayland-frames.log || true
                 if test "$frames_done" != 1; then
                     echo LIMEN_LINUX_SHELL_FAILED:xwayland-frames
                     status=1
@@ -851,7 +851,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
         if kill -0 "$desktop_session_pid" 2>/dev/null; then
             echo LIMEN_LINUX_THEME_OK
         else
-            cat "$desktop_home/build/limen/log/"*.log 2>/dev/null || true
+            cat "$desktop_home/".cache"/limen/log/"*.log 2>/dev/null || true
             status=1
         fi
     else
@@ -868,7 +868,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
                 export HOME=/home/limen
                 export USER=limen
                 exec dbus-launch --exit-with-session /usr/local/bin/limen-steam-autostart
-            ' </dev/null > "$desktop_home/build/limen/steam-launch.log" 2>&1 &
+            ' </dev/null > "$desktop_home/".cache"/limen/steam-launch.log" 2>&1 &
             steam_pid=$!
         fi
         if test "$desktop_backend" = x11 && grep -qw limen.linux_browser=1 /proc/cmdline; then
@@ -877,7 +877,7 @@ if grep -qw limen.linux_shell=1 /proc/cmdline; then
                 export HOME=/home/limen
                 export USER=limen
                 exec dbus-launch --exit-with-session limen-browser https://example.com
-            ' </dev/null > "$desktop_home/build/limen/browser.log" 2>&1 &
+            ' </dev/null > "$desktop_home/".cache"/limen/browser.log" 2>&1 &
             browser_pid=$!
         fi
         # The session lives as long as the unprivileged desktop. An explicit
@@ -1639,9 +1639,10 @@ if grep -Eqw 'limen\.proton_(smoke|smoke32|d3d9smoke|d3d12smoke|benchmark|window
                 ) &
             fi
             game_workdir=$(dirname "$workload")
+            # A game run is interactive: the launcher may sit at a
+            # configuration screen while the player decides what to start.
             # Do not apply the validation timeout here; the VMM's
-            # wait-for-poweroff lifecycle is the boundary for this
-            # branch.
+            # wait-for-poweroff lifecycle is the boundary for this branch.
             (
                 cd "$game_workdir"
                 exec /usr/bin/python3 "$proton/proton" runinprefix "$workload" "$@"

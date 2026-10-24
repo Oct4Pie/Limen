@@ -1,5 +1,3 @@
-Limen-local MSC compute compiler prototype; not a qualified graphics backend.
-Base: Mesa f5cb8ee032adabef599ae892ec4e42d796b84da9 plus Limen's KK series.
 
 diff --git a/src/compiler/shader_info.h b/src/compiler/shader_info.h
 index f208ff0..031758b 100644

@@ -445,8 +445,11 @@ mod tests {
                 .unwrap()
                 .contains("keybody")
         );
-        log.summary(concat!("failure\n-----BEGIN ", "PRIVATE KEY-----\nkeybody\n-----END PRIVATE KEY-----"))
-            .unwrap();
+        log.summary(concat!(
+            "failure\n-----BEGIN ",
+            "PRIVATE KEY-----\nkeybody\n-----END PRIVATE KEY-----"
+        ))
+        .unwrap();
         assert!(
             !fs::read_to_string(log.path.join("session.txt"))
                 .unwrap()

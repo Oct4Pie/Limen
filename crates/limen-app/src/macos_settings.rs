@@ -175,6 +175,7 @@ struct DependencyViews {
 
 struct TitleSettingsViews {
     window: Retained<NSWindow>,
+    #[cfg(feature = "developer-tools")]
     content: Retained<NSView>,
     mode: Retained<NSPopUpButton>,
     apis: Vec<Retained<NSPopUpButton>>,
@@ -1287,8 +1288,7 @@ define_class!(
                 && self.ivars().controller.borrow().force_stop_available()
             {
                 // A stuck guest must not leave Quit pending forever. Keep Home
-                // open so the player can choose Force Stop or continue
-                // waiting.
+                // open so the player can choose Force Stop or continue waiting.
                 self.ivars().termination_pending.set(false);
                 NSApplication::sharedApplication(self.mtm())
                     .replyToApplicationShouldTerminate(false);
@@ -1306,7 +1306,9 @@ define_class!(
                 }
             }
             // Defer runtime download/install and first personal-disk creation
-            // until AppKit has had a chance to present Home.
+            // until AppKit has had a chance to present Home. If the player
+            // already started a session (or recovery became active), this
+            // one-shot simply becomes a no-op.
             if self.should_auto_boot() {
                 match self.request_default_vm_start() {
                     Ok(message) => self.refresh(&message),
@@ -1967,7 +1969,7 @@ impl AppDelegate {
         Ok(())
     }
 
-    /// ADR 0013: ask once, before the first boot, with neither answer
+    /// report consent policy: ask once, before the first boot, with neither answer
     /// preselected. Return and Escape choose nothing; only a click decides.
     fn ensure_telemetry_decision(&self) -> Result<()> {
         let store =
@@ -4588,6 +4590,7 @@ impl AppDelegate {
             done.setFrameSize(NSSize::new(140.0, 28.0));
             TitleSettingsViews {
                 window,
+                #[cfg(feature = "developer-tools")]
                 content,
                 mode,
                 apis,
@@ -5467,8 +5470,7 @@ impl AppDelegate {
             && picker.indexOfSelectedItem() != index
         {
             // Do not reselect an unchanged value on every lifecycle tick;
-            // that can dismiss a native popup the player is currently
-            // opening.
+            // that can dismiss a native popup the player is currently opening.
             picker.selectItemAtIndex(index);
         }
     }
@@ -6116,9 +6118,9 @@ fn recovery_ui_state(
 }
 
 /// Exercise the production view factories without launch, activation, timers,
-/// a singleton lease, XPC, a guest disk or any access to the player's data
-/// root.
+/// a singleton lease, XPC, a guest disk or any access to the player's data root.
 #[allow(clippy::too_many_lines)] // One native view-factory check shares the same prohibited-activation app.
+#[cfg(feature = "developer-tools")]
 fn check_settings_tree(view: &NSView, controls: &mut usize) -> Result<()> {
     for child in &view.subviews() {
         let frame = child.frame();
@@ -6161,6 +6163,7 @@ fn check_settings_tree(view: &NSView, controls: &mut usize) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "developer-tools")]
 fn snapshot_native_view(view: &NSView, name: &str) -> Result<()> {
     use objc2::AnyThread;
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace};
@@ -6196,6 +6199,7 @@ fn snapshot_native_view(view: &NSView, name: &str) -> Result<()> {
 }
 
 #[allow(clippy::too_many_lines)] // One fixture owns its private records and native views.
+#[cfg(feature = "developer-tools")]
 fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
     use std::collections::BTreeMap;
     let store = limen_core::PreferencesStore::new(delegate.ivars().application_support.clone())?;
@@ -6307,6 +6311,7 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "developer-tools")]
 fn check_settings_panes(settings: &SettingsViews) -> Result<()> {
     use objc2::AnyThread;
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace};
@@ -6363,10 +6368,10 @@ fn check_settings_panes(settings: &SettingsViews) -> Result<()> {
 }
 
 #[allow(clippy::too_many_lines)] // One native factory check shares a prohibited-activation app.
+#[cfg(feature = "developer-tools")]
 pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     // A volatile domain is confined to this check process. Never read or
-    // mutate the player's developer-mode preference while testing
-    // factories.
+    // mutate the player's developer-mode preference while testing factories.
     let developer = std::env::var("LIMEN_NATIVE_VIEW_DEVELOPER_MODE").as_deref() == Ok("1");
     let key = NSString::from_str("LimenDeveloperMode");
     let value = NSString::from_str(if developer { "YES" } else { "NO" });
@@ -6384,7 +6389,7 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     let resources = BundleResources::from_executable(bundle_executable)?;
     anyhow::ensure!(
         std::fs::read_to_string(resources.graphics_catalogue())?
-            == include_str!("../../../config/graphics-catalogue.toml"),
+            == include_str!("../../../config/graphics-catalogue-product.toml"),
         "bundled and compiled graphics catalogues differ"
     );
     let requirement = RuntimeRequirement::load_bundle(&resources.runtime_requirement())?;

@@ -5,6 +5,7 @@
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/cargo-cache-env"
 
 if test -n "${LIMEN_RUNTIME_MANIFEST_SIGNING_KEY:-}"; then
     public_key=${LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY_PATH:-}

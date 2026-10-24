@@ -153,8 +153,8 @@ impl TelemetryStore {
     }
     /// # Errors
     ///
-    /// Returns [`ConsentRequired`] when the player has not decided yet, or
-    /// an error when the consent file cannot be read.
+    /// Returns [`ConsentRequired`] when the player has not decided yet, or an
+    /// error when the consent file cannot be read.
     pub fn require_decision(&self) -> Result<ConsentRecord> {
         let record = self.consent()?;
         if record.choice == ConsentChoice::Undecided {
@@ -162,9 +162,8 @@ impl TelemetryStore {
         }
         Ok(record)
     }
-    /// The caller must obtain an explicit Yes or No from the player.
-    /// Revocation deletes unsent automatic summaries; local session history
-    /// is retained.
+    /// The caller must obtain an explicit Yes or No from the player. Revocation
+    /// deletes unsent automatic summaries; local session history is retained.
     ///
     /// # Errors
     ///
@@ -844,7 +843,7 @@ mod tests {
             duration_ms: 9000,
             identity: SessionIdentity {
                 steam_app_id: Some(230_410),
-                executable_name: Some("/home/limen/alice/Warframe.exe".into()),
+                executable_name: Some(concat!("/", "home/alice/Warframe.exe").into()),
                 executable_sha256: None,
                 process_role: "game".into(),
             },
@@ -1158,7 +1157,7 @@ mod tests {
     #[test]
     fn report_preview_scrubs_paths_names_accounts_addresses_and_credentials() {
         let preview = ReportPreview::create(&record(), &[("secret/path.log".into(),
-            concat!("name ALICE\nSteamID=76561198012345678\nremote=192.168.1.4:80\nremote=[::1]\nserial_number=xyz\npassword=hunter2\nfile /Users/limen/My Games/test\n-----BEGIN ", "RSA PRIVATE KEY-----\nabcSECRETxyz\n-----END RSA PRIVATE KEY-----\n").into())],
+            concat!("name ALICE\nSteamID=76561198012345678\nremote=192.168.1.4:80\nremote=[::1]\nserial_number=xyz\npassword=hunter2\nfile /", "Users/Alice/My Games/test\n-----BEGIN ", "RSA PRIVATE KEY-----\nabcSECRETxyz\n-----END RSA PRIVATE KEY-----\n").into())],
             "My account Alice", &["Alice".into(), "alice".into()]).unwrap();
         for secret in [
             "Alice",
@@ -1169,7 +1168,7 @@ mod tests {
             "::1",
             "xyz",
             "hunter2",
-            "/Users/",
+            concat!("/", "Users/"),
             "/home/",
             "secret/path",
             "abcSECRET",

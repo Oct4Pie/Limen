@@ -5,6 +5,17 @@ The positive association receipt/database is explicitly a CPU contract fixture
 around a read-only historical native profile, not a new game recording. Real
 producer outputs have synthetic profiles and must be rejected by production.
 """
+
+try:
+    from tools.guest_test_env import protect_guest_tests
+except ModuleNotFoundError:
+    import sys as _test_sys
+    from pathlib import Path as _TestPath
+    _test_sys.path.insert(0, str(_TestPath(__file__).resolve().parents[1]))
+    from guest_test_env import protect_guest_tests
+
+protect_guest_tests()
+
 import argparse
 import json
 import os

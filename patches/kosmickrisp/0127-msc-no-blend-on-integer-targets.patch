@@ -16,6 +16,7 @@ Detroit pipelines share that render pass.
 
 
 
+
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m
 @@ -1978,6 +1978,21 @@ msc_blend_factor(VkBlendFactor factor)

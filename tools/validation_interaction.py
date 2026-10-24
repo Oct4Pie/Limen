@@ -1023,7 +1023,7 @@ end tell''')
             self._post_mouse(up, self.current_point, code)
 
     def wait_for_clean_modifiers(self, timeout: float = 5.0) -> tuple[int, int]:
-        """Wait for the operator's modifiers to clear without releasing their keys.
+        """Wait for the player's modifiers to clear without releasing their keys.
 
         Keep checking ownership while waiting. A timeout is an explicit failed
         interaction, with the observed flags saved in native-events.jsonl.

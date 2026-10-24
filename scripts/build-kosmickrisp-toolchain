@@ -3,6 +3,7 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/public-build-env"
 toolchain_dir="$project_dir/build/toolchains/kosmickrisp-test"
 python_prefix="$toolchain_dir/python"
 translator_prefix="$toolchain_dir/spirv-llvm-translator"
@@ -63,6 +64,7 @@ rm -rf "$translator_build"
 cmake -S "$translator_source" -B "$translator_build" \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+    "-DCMAKE_C_FLAGS=$CFLAGS" "-DCMAKE_CXX_FLAGS=$CXXFLAGS" \
     -DCMAKE_INSTALL_PREFIX="$translator_prefix" \
     -DLLVM_DIR="$llvm_prefix/lib/cmake/llvm"
 cmake --build "$translator_build" --parallel 6

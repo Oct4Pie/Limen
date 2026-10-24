@@ -1,7 +1,7 @@
 #!/bin/sh
-# Validate the shipped Linux desktop. Accelerated runs require VirGL/glamor and
-# ANGLE/IOSurface conversion; CPU diagnostic runs require 2D presentation with
-# no accidental accelerated scanout.
+# Validate the player-facing Linux desktop. Accelerated runs require VirGL/glamor
+# and ANGLE/IOSurface conversion; CPU diagnostic runs require 2D presentation
+# with no accidental accelerated scanout.
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
@@ -46,9 +46,9 @@ test "$display_height" -ge 240 && test "$display_height" -le 4320 || {
 }
 kernel="$project_dir/build/boot/linux-6.18.52-4k/Image"
 initrd="$project_dir/build/boot/alpine-3.24.2/initramfs-limen"
-# Deliberately the persistent disk: this smoke test exists to prove the
-# desktop people actually get still boots. Running it on the dev disk would
-# validate an image no user ever sees.
+# Deliberately the player disk: this smoke test exists to prove the desktop
+# people actually get still boots. Running it on the dev disk would validate
+# an image no user ever sees.
 source_disk=${LIMEN_LINUX_SHELL_SOURCE_DISK:-"$project_dir/build/guest/runtime-root.ext4"}
 binary="$CARGO_TARGET_DIR/release/limen-vmm"
 renderer_dir="$project_dir/build/upstream/virglrenderer/build-limen"

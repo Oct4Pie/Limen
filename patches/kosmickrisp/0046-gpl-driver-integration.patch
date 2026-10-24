@@ -1,10 +1,3 @@
-KK: compile library-owned binary bodies and link immutable GPL executables. KK
-wish list #14251 still leaves GPL unchecked; no replacement found in reviews.
-Requires local 0045 and 0043's linked binary-function/PSO archive helpers. Fetch,
-varying adaptation, blending, output formats and sample masks stay in AIR
-wrappers; application bodies retain a location/component ABI. Unsupported stages,
-IO, input attachments and polygon emulation log fallback. GPL stays opt-in. Fast
-linking remains false; no performance qualification.
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index a5d83db8..03c9cf20 100644

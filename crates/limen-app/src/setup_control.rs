@@ -343,6 +343,8 @@ impl SetupControl {
         *status = next;
     }
 
+    /// # Errors
+    /// Returns an error when the player has requested cancellation.
     pub fn check_cancelled(&self) -> Result<()> {
         if self.is_cancelled() {
             return Err(SetupCancelled.into());

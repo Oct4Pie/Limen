@@ -1,8 +1,4 @@
-MoltenVK: reject destroyed render attachments before Metal encoding. Retain
-captured view shells (destroy still detaches storage), check live
-attachments before encoding, and propagate the command error into the
-submission. Bounds guards also protect direct attachment helpers and
-destroyed images.
+
 
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h
 index 6969caa..127247e 100644

@@ -16,11 +16,6 @@ Probe unknown serialization sizes before reserving headers, preserving normal
 records, actual insufficient-buffer results, and cache import/reuse. Cached sizes
 retain the existing fast path; declined objects remain in the in-memory cache.
 
-Real Vulkan regression: one fallback-MSL geometry pipeline plus 16 MSC compute
-variants. Every short-buffer control still returns VK_INCOMPLETE. Exact and
-oversized exports match, and a reimported MSL pipeline reports
-APPLICATION_PIPELINE_CACHE_HIT.
-
 --- a/src/vulkan/runtime/vk_pipeline_cache.c
 +++ b/src/vulkan/runtime/vk_pipeline_cache.c
 @@ -762,6 +762,27 @@

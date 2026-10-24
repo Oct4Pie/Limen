@@ -410,7 +410,7 @@ transport_label = "Venus"
 host_target = "moltenvk"
 host_driver = "patched MoltenVK"
 graphics_profile = "dxvk-moltenvk"
-api_blockers = { d3d8 = "Current MoltenVK D3D8 gate reads back zero instead of green after the MSL fixes", d3d9 = "Current MoltenVK D3D9 gate reads back zero instead of green after the MSL fixes", d3d10 = "Current MoltenVK D3D10 gate still returns zero geometry stream-output data" }
+api_blockers = { d3d8 = "Direct3D 8 drawing is unavailable with MoltenVK.", d3d9 = "Direct3D 9 drawing is unavailable with MoltenVK.", d3d10 = "Direct3D 10 drawing is unavailable with MoltenVK." }
 host_vulkan_lane = "moltenvk"
 launcher_contract = "proton-graphics-v1"
 options = ["drawable-count", "graphics-debug", "d3d12-feature-level-12", "reported-gpu", "d3d12-shader-model-66", "d3d12-claimed-feature-level"]
@@ -650,7 +650,7 @@ backend_features = ["d3d11", "arm64ec"]
 [[stacks]]
 id = "wined3d-gl"
 label = "WineD3D / VirGL / ANGLE"
-api_blockers = { d3d10 = "ANGLE's OpenGL 2.1 path cannot create the D3D10 sample device (0x80004005); use DXVK or WineD3D over Zink" }
+api_blockers = { d3d10 = "Direct3D 10 is unavailable with this desktop. Choose another graphics option." }
 description = "Explicit legacy GL 2.1 fallback: Proton ARM64 + WineD3D or native Windows OpenGL -> VirGL -> ANGLE -> Metal"
 status = "diagnostic"
 backend = "virgl-angle"
@@ -889,7 +889,7 @@ backend_features = ["vulkan"]
 [[stacks]]
 id = "venus-kosmickrisp"
 label = "Venus / KosmicKrisp"
-description = "Native Vulkan program -> Venus -> KosmicKrisp -> Metal; only Vulkan programs use it (ADR 0006)"
+description = "Native Vulkan program -> Venus -> KosmicKrisp -> Metal; only Vulkan programs use it"
 status = "experimental"
 backend = "venus-kosmickrisp"
 translator = "native-vulkan"
@@ -1320,7 +1320,7 @@ maxPushDescriptors = 32
 [[stacks]]
 id = "venus-moltenvk"
 label = "Venus / MoltenVK"
-description = "Native Vulkan program -> Venus -> MoltenVK -> Metal; only Vulkan programs use it (ADR 0006)"
+description = "Native Vulkan program -> Venus -> MoltenVK -> Metal; only Vulkan programs use it"
 status = "experimental"
 backend = "venus-molten-vk"
 translator = "native-vulkan"

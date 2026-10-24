@@ -204,10 +204,12 @@ docker run --rm --platform linux/arm64 \
     --volume "$meson_build_dir:/build" \
     --volume "$output_dir:/out" \
     --volume "$project_dir/tools:/config:ro" \
+    --env CFLAGS="-ffile-prefix-map=/src=/usr/src/neptune -ffile-prefix-map=/build=/usr/src/neptune-build" --env CXXFLAGS="-ffile-prefix-map=/src=/usr/src/neptune -ffile-prefix-map=/build=/usr/src/neptune-build" \
     "$sdk_image" sh -ec '
         rm -f /out/d3d11.dll /out/dxgi.dll /out/nptunix.dll /out/nptunix.so
         if test -f /build/build.ninja; then
             meson setup --reconfigure /build /src \
+                -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
                 --cross-file /config/neptune-build-arm64ec.ini \
                 --native-file /config/neptune-native-aarch64.ini \
                 -Dneptune=true -Dnpt_wine=true -Dnpt_d3d12=false -Dnpt_umd=off \
@@ -215,6 +217,7 @@ docker run --rm --platform linux/arm64 \
                 -Dglx=disabled -Db_lto=false
         else
             meson setup /build /src \
+                -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
                 --cross-file /config/neptune-build-arm64ec.ini \
                 --native-file /config/neptune-native-aarch64.ini \
                 -Dneptune=true -Dnpt_wine=true -Dnpt_d3d12=false -Dnpt_umd=off \
@@ -239,10 +242,12 @@ docker run --rm --platform linux/arm64 \
     --volume "$pe32_meson_build_dir:/build" \
     --volume "$pe32_output_dir:/out" \
     --volume "$project_dir/tools:/config:ro" \
+    --env CFLAGS="-ffile-prefix-map=/src=/usr/src/neptune -ffile-prefix-map=/build=/usr/src/neptune-build" --env CXXFLAGS="-ffile-prefix-map=/src=/usr/src/neptune -ffile-prefix-map=/build=/usr/src/neptune-build" \
     "$sdk_image" sh -ec '
         rm -f /out/d3d11.dll /out/dxgi.dll /out/nptunix.dll /out/nptunix.so
         if test -f /build/build.ninja; then
             meson setup --reconfigure /build /src \
+                -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
                 --cross-file /config/neptune-build-i686.ini \
                 --native-file /config/neptune-native-aarch64.ini \
                 -Dneptune=true -Dnpt_wine=true -Dnpt_d3d12=false -Dnpt_umd=off \
@@ -250,6 +255,7 @@ docker run --rm --platform linux/arm64 \
                 -Dglx=disabled -Db_lto=false
         else
             meson setup /build /src \
+                -Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
                 --cross-file /config/neptune-build-i686.ini \
                 --native-file /config/neptune-native-aarch64.ini \
                 -Dneptune=true -Dnpt_wine=true -Dnpt_d3d12=false -Dnpt_umd=off \

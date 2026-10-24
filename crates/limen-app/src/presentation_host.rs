@@ -2090,6 +2090,7 @@ mod display_epoch_tests {
 /// window is ordered and no input is sent. The Python harness owns the clone,
 /// offline fsck and evidence; this process owns its one VMM through shutdown.
 #[allow(clippy::too_many_lines)]
+#[cfg(feature = "developer-tools")]
 pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result<()> {
     use std::{
         io::BufRead,
@@ -2098,12 +2099,12 @@ pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result
         time::{Duration, Instant},
     };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../build/results/freeze-20261015")
+        .join("../../build/results/background-refresh")
         .canonicalize()?;
     let command_file = command_file.canonicalize()?;
     anyhow::ensure!(
         command_file.starts_with(&root),
-        "probe command must belong to freeze-20261015"
+        "probe command must belong to background-refresh"
     );
     let run = command_file
         .parent()
@@ -2300,6 +2301,7 @@ pub(crate) fn check_background_refresh(command_file: &std::path::Path) -> Result
 
 /// Exercise native `NSEvent` dispatch on an unattached, offscreen Home view.
 /// Does not post input, create a window, hide a cursor, or start a VM.
+#[cfg(feature = "developer-tools")]
 pub(crate) fn check_offscreen_capture_release() -> Result<()> {
     let mtm = MainThreadMarker::new().context("input check requires the main thread")?;
     let view = PresentationView::new(mtm, NSRect::ZERO, None);
@@ -2422,6 +2424,10 @@ mod keyboard_tests {
 
     #[test]
     fn a_chord_without_flags_changed_holds_its_modifier_until_the_next_key() {
+        // What a synthetic Option-Tab delivers: keyDown and keyUp both carry
+        // the Option flag and AppKit sends no flagsChanged, because no
+        // physical modifier moved. the previous build's replay then found guest XKB still
+        // holding Mod1 after the chord, which this sequence explains.
         let mut held = BTreeSet::new();
         // keyDown(Tab, flags=Option): press the modifier, then the key.
         let press = modifier_changes(NSEventModifierFlags::Option, &held);

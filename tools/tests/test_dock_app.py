@@ -6,6 +6,17 @@ host. The generated text is also parsed by a real patched sfwbar in the
 container check recorded in the desktop-integration report.
 """
 
+try:
+    from tools.guest_test_env import protect_guest_tests
+except ModuleNotFoundError:
+    import sys as _test_sys
+    from pathlib import Path as _TestPath
+    _test_sys.path.insert(0, str(_TestPath(__file__).resolve().parents[1]))
+    from guest_test_env import protect_guest_tests
+
+protect_guest_tests()
+
+
 import contextlib
 from importlib.machinery import SourceFileLoader
 import io

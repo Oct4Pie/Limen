@@ -72,7 +72,7 @@ def main() -> int:
     parser.add_argument("--binary", type=Path, required=True,
                         help="source-built Limen binary; not an installed app")
     args = parser.parse_args()
-    return run_check(args.binary, ROOT / "config/graphics-catalogue.toml")
+    return run_check(args.binary, ROOT / "config/graphics-catalogue-product.toml")
 
 
 if __name__ == "__main__":

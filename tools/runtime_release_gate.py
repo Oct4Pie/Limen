@@ -473,7 +473,7 @@ def inspect_bundle(app: Path) -> dict:
             verified = msc_bundle.verify(app, "app")
         except (msc_bundle.BundleError, msc_sdk.SDKError, OSError, ValueError,
                 subprocess.TimeoutExpired) as exc:
-            raise GateError(f"ADR 0012 converter qualification failed: {exc}") from exc
+            raise GateError(f"Metal Shader Converter qualification failed: {exc}") from exc
         architecture_exceptions.append(verified["library"])
 
     for root, dirs, files in os.walk(app, followlinks=False):

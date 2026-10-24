@@ -1,11 +1,12 @@
 From: Limen local patches
 Subject: [LOCAL EXPERIMENT] defer host-blob page flips until source-read completion
 
-Linux 6.18.52, opt-in virtio_gpu.limen_scanout_release=1 only. Other
-virtio-gpu hosts must not enable it. Deferred events own their callback
-storage, leaving the atomic state free to retire after the event is sent. No
-timeout is turned into a successful flip. Host failure/reset qualification is
-still required; this patch remains off by default.
+Linux 6.18.52, opt-in virtio_gpu.limen_scanout_release=1 only. RESOURCE_FLUSH
+response contract: completion follows Metal source reads. Other virtio-gpu
+hosts must not enable it. Deferred events own their callback storage, leaving
+the atomic state free to retire after the event is sent. No timeout is turned
+into a successful flip. Host failure/reset qualification is still required;
+this patch remains off by default.
 
 ---
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h

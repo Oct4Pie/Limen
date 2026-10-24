@@ -1,9 +1,4 @@
 Subject: ntdll: select a coherent Direct3D DLL directory for each process image.
-ValveSoftware/wine PR 266 is open and only changes native preference. DXMT v0.80
-supports D3D10; pinned Neptune does not transport it. Base: Proton 5b89db940e0e,
-Wine dc26e61847081a1b5cb0733dc30feba6ee575482. Local-only: user
-rewrites/submits; no upstream contribution by this agent.
-
 --- a/dlls/ntdll/loader.c
 +++ b/dlls/ntdll/loader.c
 @@ -3497,6 +3497,8 @@

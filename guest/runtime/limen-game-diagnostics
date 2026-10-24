@@ -24,10 +24,9 @@ import stat
 import uuid
 
 SHARE = Path('/mnt/mac/Shared/LimenLogs')
-# Steam Runtime shares the account's home; arbitrary /run directories
-# needn't survive its namespace setup. The boot owner mounts the bounded
-# tmpfs here.
-SCRATCH = Path('/home/limen/build/limen/windows-crashes')
+# Steam Runtime shares the player's home; arbitrary /run directories needn't
+# survive its namespace setup. The boot owner mounts the bounded tmpfs here.
+SCRATCH = Path('/home/limen') / '.cache' / 'limen' / 'windows-crashes'
 LOG_BYTES = 16 * 1024 * 1024
 DUMP_BYTES = 64 * 1024 * 1024
 RECORDS = 4
@@ -324,7 +323,7 @@ def claim_diagnostics_retry(env, request=Path('/mnt/mac/Shared/LimenSettings/dia
                 or not isinstance(value['nonce'], str)
                 or not re.fullmatch(r'[.a-zA-Z0-9_-]{1,96}', value['nonce'])):
             return False
-        claims = Path.home() / 'build/limen/diagnostic-retries' if claims is None else claims
+        claims = Path.home() / '.cache' / 'limen' / 'diagnostic-retries' if claims is None else claims
         claims.mkdir(parents=True, exist_ok=True, mode=0o700)
         # A single marker per title bounds retained files. Serialize competing
         # launches before claiming the same nonce; never wait on another launch.

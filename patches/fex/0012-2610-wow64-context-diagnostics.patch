@@ -4,7 +4,7 @@ Based on FEX-2610 14c92681f4d62cf84d901460e0358de09c8847a7.
 Diagnostic only; no CPU or exception semantics change.
 Enabled by LIMEN_FEX_CONTEXT_TRACE.
 
-PR 6039 concerns exception overhead, not debug-register execution.
+
 
 
 diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp

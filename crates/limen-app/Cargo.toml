@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = []
+developer-tools = []
+
 [[bin]]
 name = "Limen"
 path = "src/main.rs"

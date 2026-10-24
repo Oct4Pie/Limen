@@ -21,6 +21,7 @@ vec right before nir_to_dxil, preserving the intrinsic and fp_math_ctrl.
 
 
 
+
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m
 @@ -1217,7 +1217,46 @@

@@ -253,7 +253,8 @@ mod tests {
     fn final_guest(store: &TelemetryStore, wakeup: Option<UploadWakeup>) {
         let logs = store.sessions_path().parent().unwrap().join("guest-logs");
         let mut telemetry =
-            SessionTelemetry::new(store.clone(), &logs, "0.1.74", RouteSummary::default()).unwrap();
+            SessionTelemetry::new(store.clone(), &logs, "test-build", RouteSummary::default())
+                .unwrap();
         telemetry.set_upload_wakeup(wakeup);
         let source = logs.join("sessions");
         std::fs::create_dir_all(&source).unwrap();

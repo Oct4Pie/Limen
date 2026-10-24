@@ -1,9 +1,5 @@
 Subject: [LOCAL ONLY] FEX 2610: drain Linux exit_group cache writes; enforce full record quota
 
-No matching cache fix in current upstream issues/commits. Normal Linux
-exit_group must finish accepted cache work before killing internal threads.
-Quota checks must include FOZ key/header and observe the file under its lock.
-This does not recover files interrupted by SIGKILL or power loss.
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
 index 9f427da..c5163b4 100644

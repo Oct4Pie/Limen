@@ -24,7 +24,9 @@ if test -z "${DBUS_SESSION_BUS_ADDRESS:-}" && test "${LIMEN_DESKTOP_DBUS:-0}" !=
     exec dbus-launch --exit-with-session "$0"
 fi
 
-# `su` deliberately sanitizes parts of its inherited environment.
+# `su` deliberately sanitizes parts of its inherited environment. Re-resolve
+# the selected profile in the player-owned session so every desktop child gets
+# the same GL/Vulkan policy as the root-owned Xorg launch.
 . /usr/local/lib/limen/graphics-profile-env
 
 log_dir="$XDG_CACHE_HOME/limen/log"

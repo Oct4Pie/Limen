@@ -66,6 +66,7 @@ export ARCH=arm64
 export KBUILD_BUILD_USER=limen
 export KBUILD_BUILD_HOST=linux-arm64-builder
 export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970'
+export KCFLAGS="-ffile-prefix-map=$source_dir=/usr/src/linux -ffile-prefix-map=$build_dir=/usr/src/linux-build"
 export KCONFIG_NOTIMESTAMP=1
 export SOURCE_DATE_EPOCH=0
 

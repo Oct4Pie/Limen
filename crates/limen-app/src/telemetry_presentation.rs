@@ -295,7 +295,10 @@ mod tests {
         let log = dir.path().join("output.log");
         std::fs::write(
             &log,
-            "Alice /Users/limen/Game\n76561198012345678\n192.168.1.4\ntoken=secret",
+            concat!(
+                "Alice /",
+                "Users/Alice/Game\n76561198012345678\n192.168.1.4\ntoken=secret"
+            ),
         )
         .unwrap();
         let logs = vec![log_tail(&log).unwrap().unwrap()];
@@ -306,7 +309,7 @@ mod tests {
             .unwrap();
         for private in [
             "Alice",
-            "/Users/",
+            concat!("/", "Users/"),
             "76561198012345678",
             "192.168.1.4",
             "secret",

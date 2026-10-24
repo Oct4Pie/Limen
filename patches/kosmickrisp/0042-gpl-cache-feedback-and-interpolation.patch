@@ -1,8 +1,3 @@
-Local follow-up to 0041; GPL remains explicitly opt-in and not fast-linked.
-Report application-cache hits for deferred-library NIR, without counting the
-implicit device cache. KK fragment inputs carry interpolation independently
-of vertex outputs; qualify this property with CTS interface_matching tests.
-Full MSL/Metal compilation still happens at final link. Local only.
 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
 index f605311c..22a33b4e 100644

@@ -149,9 +149,9 @@ def quote(value: str) -> str:
 
 def labelled(windows: list[dict]) -> list[tuple[dict, str]]:
     """Each window with a menu label. Two windows of one application often
-    carry the same title, and two identical entries tell the player nothing,
-    so repeats are numbered. The activation list and the Hide/Close submenus
-    use the same labels, so one window reads the same way everywhere."""
+    carry the same title, and two identical entries tell the player nothing, so
+    repeats are numbered. The activation list and the Hide/Close submenus use
+    the same labels, so one window reads the same way everywhere."""
     seen: dict[str, int] = {}
     pairs = []
     for window in windows:
@@ -182,8 +182,8 @@ def menu(app_id: str) -> str:
 
     if not app_id:
         # A window whose application id is not a plain word: the native
-        # actions still reach the window the player clicked, so offer
-        # those rather than an empty menu.
+        # actions still reach the window the player clicked, so offer those
+        # rather than an empty menu.
         item("Hide", "Minimize()")
         item("Close", "Close()")
         lines.append("}")

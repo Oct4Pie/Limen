@@ -2,6 +2,7 @@
 set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/lib/public-build-env"
 source_dir="$project_dir/build/upstream/vulkan-loader"
 headers_dir="$project_dir/build/upstream/vulkan-headers"
 build_dir="$project_dir/build/upstream/vulkan-loader-build"
@@ -39,6 +40,7 @@ checkout "$headers_dir" https://github.com/KhronosGroup/Vulkan-Headers.git "$hea
 headers_prefix="$headers_build_dir/install"
 cmake -S "$headers_dir" -B "$headers_build_dir" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    "-DCMAKE_C_FLAGS=$CFLAGS" "-DCMAKE_CXX_FLAGS=$CXXFLAGS" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_INSTALL_PREFIX="$headers_prefix" \
     -DBUILD_TESTS=OFF
 cmake --build "$headers_build_dir" --parallel "$jobs"
@@ -61,6 +63,7 @@ fi
 
 cmake -S "$source_dir" -B "$build_dir" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    "-DCMAKE_C_FLAGS=$CFLAGS" "-DCMAKE_CXX_FLAGS=$CXXFLAGS" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_INSTALL_PREFIX="$stage_dir" \
     -DVULKAN_HEADERS_INSTALL_DIR="$headers_prefix" -DUPDATE_DEPS=OFF \
     -DBUILD_TESTS=OFF -DLOADER_CODEGEN=OFF

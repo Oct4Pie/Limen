@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the native ARM64 host app; ADR 0012 permits one exact Apple universal dylib.
+# Build the native ARM64 host app; converter distribution policy permits one exact Apple universal dylib.
 # Linux runtime data remains a sealed versioned package. It can be included
 # explicitly for a self-contained local bundle or distributed separately.
 set -eu
@@ -158,6 +158,7 @@ test "$(shasum -a 256 "$zstd_host_license" | awk '{print $1}')" = "$zstd_license
     printf '%s\n' 'host zstd license does not match the reviewed artifact' >&2
     exit 1
 }
+# the previous build shipped a cached debugfs built before an overlay fix; refuse stale tools.
 python3 - "$ext4_tools_provenance" "$project_dir" <<'PY' || exit 1
 import hashlib, json, sys
 from pathlib import Path
@@ -250,7 +251,9 @@ ditto "$project_dir/build/runtime/angle/lib/EGL.framework" "$frameworks/EGL.fram
 ditto "$project_dir/build/runtime/angle/lib/GLESv2.framework" "$frameworks/GLESv2.framework"
 ln -s 'EGL.framework/Versions/Current/EGL' "$frameworks/libEGL.dylib"
 ln -s 'GLESv2.framework/Versions/Current/GLESv2' "$frameworks/libGLESv2.dylib"
-cp "$project_dir/config/graphics-catalogue.toml" "$resources/config/graphics-catalogue.toml"
+python3 "$project_dir/tools/public_material.py" catalogue \
+    "$project_dir/config/graphics-catalogue.toml" "$project_dir/config/graphics-catalogue-product.toml" --check
+cp "$project_dir/config/graphics-catalogue-product.toml" "$resources/config/graphics-catalogue.toml"
 cp "$graphics_records/host.json" "$resources/config/host-graphics-provenance.json"
 cp "$graphics_records/guest.json" "$resources/config/guest-graphics-provenance.json"
 if test -n "${LIMEN_PRERELEASE_SETTINGS_POLICY:-}"; then
@@ -293,9 +296,9 @@ for name in names:
             path = Path(selected) / name[len(prefix) + 1:]
             break
     data = path.read_bytes()
-    selected_name = str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+    selected_name = name.removeprefix('build/runtime/').removeprefix('build/upstream/')
     records[selected_name] = {'sha256': hashlib.sha256(data).hexdigest(),
-                     'ordered_text': data.decode('utf-8')}
+                     'size': len(data)}
 Path(sys.argv[2]).write_text(json.dumps({'schema_version': 1, 'build_metadata': records},
                                     indent=2, sort_keys=True) + '\n')
 PY
@@ -454,7 +457,7 @@ find -L "$contents" -type f -print | while IFS= read -r artifact; do
     done
 done
 
-# ADR 0012 requires byte-for-byte preservation, including Apple's existing
+# converter distribution policy requires byte-for-byte preservation, including Apple's existing
 # signature and load commands. Copy only after all install_name_tool passes.
 # msc_bundle.py accepts only the pinned file and ships its licence/notices.
 if test "$bundle_msc" = 1; then
@@ -479,6 +482,21 @@ esac
 "$@" host --bundle "$bundle" \
     --source-cache "${LIMEN_NOTICE_SOURCE_CACHE:-$project_dir/build/results/third-party-notice-sources}" \
     --fetch-homebrew-sources
+for record in "$resources/config/host-graphics-provenance.json" "$resources/config/guest-graphics-provenance.json" "$resources/ext4-tools/provenance.json"; do
+    python3 "$project_dir/tools/public_material.py" provenance "$record" "$record"
+done
+# The macOS linker can retain absolute object-file paths in debug information
+# even when compiler source paths are remapped. Keep function symbols; remove
+# debug information before scanning or signing. Apple's pinned converter stays
+# byte-for-byte unchanged, including its own signature.
+find -L "$contents" -type f -print | while IFS= read -r artifact; do
+    /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
+    if test "$bundle_msc" = 1 && test "$artifact" = "$frameworks/libmetalirconverter.dylib"; then
+        continue
+    fi
+    /usr/bin/strip -S "$artifact"
+done
+python3 "$project_dir/tools/check_public_leaks.py" "$bundle"
 cargo run --locked --release -p limen-cli -- host audit "$contents"
 sign_artifact() {
     artifact=$1
@@ -519,7 +537,8 @@ if test "$bundle_msc" = 1; then
     python3 "$project_dir/tools/msc_bundle.py" verify --layout app --root "$bundle" >/dev/null
 fi
 python3 "$project_dir/tools/runtime_release_gate.py" bundle "$bundle" >/dev/null
+python3 "$project_dir/tools/check_public_leaks.py" "$bundle"
 mv "$bundle" "$destination"
 trap - EXIT HUP INT TERM
 rm -rf "$temporary" "$graphics_records"
-printf '%s\n' "created native ARM64 app bundle (ADR 0012 converter exception if enabled): $destination"
+printf '%s\n' "created native ARM64 app bundle (converter distribution policy converter exception if enabled): $destination"

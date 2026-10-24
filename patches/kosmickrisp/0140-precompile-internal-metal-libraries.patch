@@ -13,7 +13,7 @@ Non-Darwin compiler/stub builds retain their existing source-only path.
 Apply after common patch 0077, before optional MSC patches; no MSC SDK is
 needed for this internal library path.
 
-Bounded cache/library MR and issue review found no replacement.
+
 
 
 --- a/src/kosmickrisp/bridge/mtl_compiler.h

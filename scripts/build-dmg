@@ -29,7 +29,7 @@ identity=${LIMEN_CODESIGN_IDENTITY:--}
 if test "$identity" != -; then
     python3 "$project_dir/tools/macos_distribution.py" audit "$app" >/dev/null
 fi
-# Hash-pinned build-only modules; no pip changes to the account's Python environment.
+# Hash-pinned build-only modules; no pip changes to the player's Python environment.
 dependencies="$project_dir/build/build/dmg-python-1.3.3-2.2.3"
 if test ! -f "$dependencies/.complete"; then
     mkdir -p "$dependencies"
@@ -64,4 +64,5 @@ if test "$identity" != -; then
     codesign --verify --strict "$output"
 fi
 hdiutil verify "$output"
+python3 "$project_dir/tools/check_public_leaks.py" "$output"
 echo "Built $output"
