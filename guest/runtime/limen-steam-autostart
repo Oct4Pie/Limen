@@ -27,9 +27,15 @@ done
 # capture launcher refuse the session.
 capture=/mnt/mac/Shared/LimenSettings/msc-capture
 if test -f "$capture/defer-steam-autostart" \
-    && test "$(cat "$capture/defer-steam-autostart")" = capture-launcher-v1 \
-    && test -r "$capture/game-capture.json" \
-    && test -r "$capture/start-steam-capture.sh"; then
+    && test "$(cat "$capture/defer-steam-autostart")" = capture-launcher-v1; then
+    if ! test -r "$capture/game-capture.json" || ! test -r "$capture/start-steam-capture.sh"; then
+        echo 'LIMEN_STEAM_AUTOSTART_REJECTED:incomplete recording preparation' >&2
+        if test "$print_only" = 0; then
+            /usr/local/bin/limen-quick-settings --error 'Recording Isn’t Ready' \
+                'Prepare recording again, then open Record With Steam.' || true
+        fi
+        exit 1
+    fi
     echo 'LIMEN_STEAM_AUTOSTART_DEFERRED:use the prepared capture launcher' >&2
     exit 0
 fi

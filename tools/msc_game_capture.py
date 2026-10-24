@@ -97,45 +97,45 @@ capture_error() {
     printf '%s\\n' "$1" >&2
     if test -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" \\
         && test -x /usr/local/bin/limen-quick-settings; then
-        /usr/local/bin/limen-quick-settings --error 'Steam capture could not start' "$1" || true
+        /usr/local/bin/limen-quick-settings --error 'Recording Couldn’t Start' "$1" || true
     fi
     exit 1
 }
-test "$#" -eq 0 || { echo "This launcher starts only the Steam UI." >&2; exit 2; }
-test "$(id -un)" = limen || { echo "Run in the disposable guest desktop as limen." >&2; exit 2; }
+test "$#" -eq 0 || capture_error 'Open Record With Steam without adding a game.'
+test "$(id -un)" = limen || capture_error 'Open Record With Steam from the Limen desktop.'
 test -r "@SETTINGS@/game-capture.json" || \\
-    capture_error "Capture settings are missing or unreadable. Prepare the capture session again before starting Steam."
+    capture_error "Recording settings are missing. Prepare recording again, then try again."
 records=@LOGS@/@SESSION@
 mkdir -p "$records/proton" || \\
-    capture_error "The capture log directory is not writable: $records. Check the shared log folder and try again."
+    capture_error "Limen couldn’t save the recording log. Check available storage, then try again."
 if ! ( : >> "$records/launcher.log" ); then
-    capture_error "The capture log is not writable: $records/launcher.log. Check the shared log folder and try again."
+    capture_error "Limen couldn’t save the recording log. Check available storage, then try again."
 fi
 test -x /usr/local/bin/limen-steam || \\
-    capture_error "The Steam launcher is missing or cannot be executed. The guest runtime needs repair."
+    capture_error "Steam is unavailable. Update Limen, then try again."
 steam_running() {
-    if pgrep -u "$(id -u)" -x 'steam|steam.sh' >/dev/null 2>&1; then
+    if pgrep -u "$(id -u)" -x 'steam|steam.sh|steamwebhelper|reaper' >/dev/null 2>&1; then
         return 0
     else
         process_status=$?
         test "$process_status" -eq 1 || \\
-            capture_error "Could not check whether Steam is running (status $process_status)."
+            capture_error "Limen couldn’t check whether Steam is open. Try again."
         return 1
     fi
 }
 if steam_running; then
     if test -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" \\
         || ! test -x /usr/local/bin/limen-quick-settings; then
-        capture_error "Steam is already running. Quit Steam from the desktop, then open this capture launcher again. Closing its window does not quit Steam."
+        capture_error "Steam is already open. Choose Quit Steam, then open Record With Steam again."
     fi
     test -x /usr/local/bin/limen-steam-observer || \\
-        capture_error "The normal Steam shutdown helper is missing. Update the guest runtime before restarting Steam for capture."
-    if /usr/local/bin/limen-quick-settings --confirm 'Restart Steam for capture?' \\
-        'Steam is already running. Restart Steam in capture mode? Finish or save any running game first. Steam will shut down normally; closing its window does not quit it.'; then
+        capture_error "Steam couldn’t restart. Update Limen, then try again."
+    if /usr/local/bin/limen-quick-settings --confirm 'Restart Steam for Recording?' \\
+        'Save and close your game first. Steam needs to restart to turn on recording.'; then
         /usr/local/bin/limen-steam-observer --shutdown-session limen >> "$records/launcher.log" 2>&1 || \\
-            capture_error "Steam did not finish shutting down normally. Finish any Steam confirmation or cloud sync, then try capture again. Steam was not forced to quit. Details are in $records/launcher.log."
+            capture_error "Steam is still closing. Finish any Steam confirmation or cloud sync, then try again."
         if steam_running; then
-            capture_error "Steam is running again. Quit Steam from the desktop, then try capture again."
+            capture_error "Steam opened again. Choose Quit Steam, then try recording again."
         fi
     else
         exit 0
@@ -146,25 +146,31 @@ export PRESSURE_VESSEL_FILESYSTEMS_RO="${PRESSURE_VESSEL_FILESYSTEMS_RO:+$PRESSU
 export PRESSURE_VESSEL_FILESYSTEMS_RW="${PRESSURE_VESSEL_FILESYSTEMS_RW:+$PRESSURE_VESSEL_FILESYSTEMS_RW:}$records"
 export PROTON_LOG=1 PROTON_LOG_DIR="$records/proton"
 export LIMEN_SHADER_PRECOMPILE=off
+export LIMEN_STEAM_DIALOG_OWNER=recording
 # A failed exec exits a noninteractive shell. Keep the dialog in the parent so
 # a broken executable or a log redirection failure cannot disappear silently.
 if (exec /usr/local/bin/limen-steam >> "$records/launcher.log" 2>&1); then
     exit 0
 else
     launch_status=$?
-    capture_error "Steam could not start (status $launch_status). Details are in $records/launcher.log."
+    printf 'LIMEN_RECORDING_STEAM_FAILED:status=%s\\n' "$launch_status" >&2
+    capture_error "Steam couldn’t start. Try again."
 fi
 """
     launcher = launcher.replace("@SETTINGS@", GUEST_SETTINGS).replace("@LOGS@", GUEST_LOGS).replace("@SESSION@", session)
     (output / "start-steam-capture.sh").write_text(launcher)
     (output / "start-steam-capture.sh").chmod(0o755)
+    (output / "Record With Steam.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Record With Steam\n"
+        "Exec=/usr/local/bin/limen-steam-record\nIcon=steam\nTerminal=false\n")
+    (output / "Record With Steam.desktop").chmod(0o755)
     # Explicit per-session intent; ordinary desktops have no such marker.
     (output / "defer-steam-autostart").write_text("capture-launcher-v1\n")
     receipt = dict(schema_version=1, status="prepared-no-game-or-vm",
                    source=str(source), output=str(output), session=session,
                    app_ids=app_ids, required_runtime_hook="configure_msc_capture after Proton init_session",
                    artifacts={name: digest(output / name)
-                              for name in (*payloads, "game-capture.json", "start-steam-capture.sh", "defer-steam-autostart")},
+                              for name in (*payloads, "game-capture.json", "start-steam-capture.sh", "defer-steam-autostart", "Record With Steam.desktop")},
                    runtime_installed=False, actual_game_capture_verified=False)
     (output / "preparation.json").write_text(json.dumps(receipt, indent=2) + "\n")
     return receipt

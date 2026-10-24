@@ -241,6 +241,37 @@ class MscGameCaptureTests(unittest.TestCase):
         self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
         self.assertEqual(ordinary.stdout, "steam://rungameid/230410\n")
 
+    def test_incomplete_recording_does_not_fall_back_to_plain_steam(self):
+        (self.output / 'game-capture.json').unlink()
+        helper = self.root / 'steam-autostart'
+        helper.write_text((ROOT / 'guest/runtime/limen-steam-autostart').read_text().replace(
+            '/mnt/mac/Shared/LimenSettings/msc-capture', str(self.output)))
+        cmdline = self.root / 'cmdline'
+        cmdline.write_text('limen.launch_steam=1')
+        result = subprocess.run(['/bin/sh', str(helper), '--print-request', str(cmdline)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('AUTOSTART_REJECTED', result.stderr)
+
+    def test_prepared_shortcut_reaches_visible_missing_launcher_error(self):
+        entry = (self.output / 'Record With Steam.desktop').read_text()
+        self.assertIn('Name=Record With Steam\n', entry)
+        self.assertIn('Exec=/usr/local/bin/limen-steam-record\n', entry)
+        notice = self.root / 'notice'
+        dialog = self.root / 'dialog'
+        dialog.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$NOTICE_FILE"\n')
+        dialog.chmod(0o755)
+        helper = self.root / 'record'
+        helper.write_text((ROOT / 'guest/runtime/limen-steam-record').read_text()
+                          .replace(TOOL.GUEST_SETTINGS, str(self.root / 'absent'))
+                          .replace('/usr/local/bin/limen-quick-settings', str(dialog)))
+        result = subprocess.run(['/bin/sh', str(helper)], env=dict(os.environ, NOTICE_FILE=str(notice)),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Recording Isn’t Ready', notice.read_text())
+        self.assertNotIn(str(self.root), notice.read_text())
+
     def test_generated_capture_restart_requires_confirmation_and_normal_exit(self):
         # Execute the real launcher with private command stubs; no host Steam.
         fakebin = self.root / "bin"
@@ -276,8 +307,8 @@ class MscGameCaptureTests(unittest.TestCase):
             ("restart", {"CONFIRM_STATUS": "0"}, 0,
              ["shutdown:--shutdown-session limen:unset", "start:future-warframe-01"], "--confirm"),
             ("shutdown failed or timed out", {"CONFIRM_STATUS": "0", "SHUTDOWN_STATUS": "1"}, 1,
-             ["shutdown:--shutdown-session limen:unset"], "Steam was not forced to quit"),
-            ("process probe failed", {"PROBE_ERROR": "1"}, 1, [], "Could not check"),
+             ["shutdown:--shutdown-session limen:unset"], "Steam is still closing"),
+            ("process probe failed", {"PROBE_ERROR": "1"}, 1, [], "couldn’t check"),
             ("settings missing", {"CONFIRM_STATUS": "0"}, 1, [], "settings are missing"),
         ):
             with self.subTest(case=case):
@@ -325,44 +356,55 @@ class MscGameCaptureTests(unittest.TestCase):
         config = self.output / "game-capture.json"
         original_config = config.read_bytes()
 
-        def check_failure(message):
+        def check_failure(message, *arguments):
             notice.unlink(missing_ok=True)
-            result = subprocess.run(["/bin/sh", str(launcher)], env=env,
+            result = subprocess.run(["/bin/sh", str(launcher), *arguments], env=env,
                                     capture_output=True, text=True, timeout=5)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn(message, result.stderr)
             self.assertEqual(notice.read_text().splitlines()[:2],
-                             ["--error", "Steam capture could not start"])
+                             ["--error", "Recording Couldn’t Start"])
             self.assertIn(message, notice.read_text())
+            self.assertNotIn(str(self.root), notice.read_text())
             self.assertFalse(started.exists())
+
+        with self.subTest('unexpected shortcut arguments'):
+            check_failure('Open Record With Steam without adding a game.', 'a-game.exe')
+
+        with self.subTest('wrong desktop account'):
+            user_helper = fakebin / 'id'
+            original_id = user_helper.read_text()
+            user_helper.write_text(original_id.replace('echo limen', 'echo someone-else'))
+            check_failure('Open Record With Steam from the Limen desktop.')
+            user_helper.write_text(original_id)
 
         with self.subTest("missing settings"):
             config.unlink()
-            check_failure("Capture settings are missing or unreadable")
+            check_failure("Recording settings are missing")
             self.assertFalse(records.exists())
             config.write_bytes(original_config)
 
         with self.subTest("cannot create log directory"):
             records.write_text("blocked by a file\n")
-            check_failure("The capture log directory is not writable")
+            check_failure("Limen couldn’t save the recording log")
             records.unlink()
 
         with self.subTest("cannot append launcher log"):
             records.mkdir()
             (records / "launcher.log").mkdir()
-            check_failure("The capture log is not writable")
+            check_failure("Limen couldn’t save the recording log")
             shutil.rmtree(records)
 
         with self.subTest("missing Steam launcher"):
             (fakebin / "steam").unlink()
-            check_failure("The Steam launcher is missing or cannot be executed")
+            check_failure("Steam is unavailable")
 
         with self.subTest("executable exists but exec fails"):
             # An executable with an absent interpreter passes test -x, but the
             # kernel rejects exec. The parent's dialog must still be reached.
             (fakebin / "steam").write_text(f"#!{fakebin}/absent-interpreter\n")
             (fakebin / "steam").chmod(0o755)
-            check_failure("Steam could not start (status ")
+            check_failure("Steam couldn’t start")
 
     def test_actual_log_validator_rejects_duplicate_route_and_empty_output(self):
         output = self.configure()
