@@ -23,7 +23,7 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def rebuild(build, output, image, jobs):
+def rebuild(build, output, image, jobs, epoch):
     obj = build / "obj-wine-aarch64"
     if not (obj / "Makefile").is_file():
         raise ValueError("Wine must be configured and built first")
@@ -34,7 +34,8 @@ def rebuild(build, output, image, jobs):
                 raise ValueError("missing expected generated Wine object: " + str(path))
             path.unlink()
     subprocess.run(["docker", "run", "--rm", "--platform", "linux/arm64",
-                    "--volume", f"{build}:{build}", "--workdir", str(obj), image,
+                    "--volume", f"{build}:{build}", "--workdir", str(obj),
+                    "--env", f"SOURCE_DATE_EPOCH={epoch}", image,
                     "make", f"-j{jobs}", "datadir=/opt/limen/proton/files/share",
                     *[f"dlls/{module}/all" for module, _ in MODULES]], check=True)
     records = []
@@ -56,7 +57,7 @@ def rebuild(build, output, image, jobs):
                 shutil.copyfile(source, path)
             records.append({"path": relative.as_posix(), "sha256": sha(target)})
     record = {"datadir": "/opt/limen/proton/files/share", "files": records,
-              "recipe_sha256": sha(Path(__file__))}
+              "recipe_sha256": sha(Path(__file__)), "source_date_epoch": epoch}
     (output / "portable-data.json").write_text(json.dumps(record, indent=2) + "\n")
     # Extend the existing narrow bridge/translator lock with every rebuilt DLL.
     lock = output / "artifacts.lock"
@@ -69,10 +70,11 @@ def rebuild(build, output, image, jobs):
     return record
 
 
-def verify(output):
+def verify(output, epoch):
     record = json.loads((output / "portable-data.json").read_text())
     if (record["recipe_sha256"] != sha(Path(__file__))
             or record["datadir"] != "/opt/limen/proton/files/share"
+            or record["source_date_epoch"] != epoch
             or len(record["files"]) != 9
             or any(sha(output / row["path"]) != row["sha256"] for row in record["files"])):
         raise ValueError("portable Wine data recipe/output differs")
@@ -85,10 +87,11 @@ if __name__ == "__main__":
     parser.add_argument("--image")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--source-date-epoch", required=True, type=int)
     args = parser.parse_args()
     if args.verify:
-        verify(args.output)
+        verify(args.output, args.source_date_epoch)
     else:
         if not args.build or not args.image:
             parser.error("--build and --image are required to rebuild")
-        rebuild(args.build.resolve(), args.output.resolve(), args.image, args.jobs)
+        rebuild(args.build.resolve(), args.output.resolve(), args.image, args.jobs, args.source_date_epoch)

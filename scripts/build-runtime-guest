@@ -342,6 +342,8 @@ dev_disk_temporary=$(mktemp "$guest_dir/runtime-dev.ext4.XXXXXX")
 arm_container=
 x86_container=
 dev_container=
+symbols_work=
+seed_work=
 cleanup() {
     test -z "$arm_container" || docker rm -f "$arm_container" >/dev/null 2>&1 || true
     test -z "$x86_container" || docker rm -f "$x86_container" >/dev/null 2>&1 || true
@@ -349,6 +351,8 @@ cleanup() {
     rm -rf "$stage"
     rm -f "$arm_tar" "$arm_dev_tar" "$x86_tar" "$disk_temporary" "$dev_disk_temporary"
     rm -f "$arm_meta" "$arm_dev_meta" "$x86_meta"
+    test -z "$symbols_work" || rm -rf "$symbols_work"
+    test -z "$seed_work" || rm -rf "$seed_work"
 }
 trap cleanup EXIT HUP INT TERM
 
@@ -1221,14 +1225,18 @@ objcopy=${LIMEN_LLVM_OBJCOPY:-llvm-objcopy}
 if ! command -v "$objcopy" >/dev/null 2>&1 && test "$(uname -s)" = Darwin; then
     objcopy=/opt/homebrew/opt/llvm/bin/llvm-objcopy
 fi
+symbols_work=$(mktemp -d "$runtime_dir/.symbols.XXXXXX")
 python3 "$project_dir/tools/trim_runtime.py" --root "$stage" \
-    --symbols "$runtime_dir/symbols" --objcopy "$objcopy" \
+    --symbols "$symbols_work/player" --objcopy "$objcopy" \
     > "$runtime_dir/size-trim.json"
-python3 "$project_dir/tools/check_public_leaks.py" "$runtime_dir/symbols"
-tar -C "$runtime_dir/symbols" -cf - . | zstd -q -9 -T1 \
-    -o "$runtime_dir/LimenRuntime-symbols.tar.zst"
-shasum -a 256 "$runtime_dir/LimenRuntime-symbols.tar.zst" \
+python3 "$project_dir/tools/check_public_leaks.py" "$symbols_work/player"
+python3 "$project_dir/tools/runtime_seed.py" --symbols "$symbols_work/player" \
+    "$symbols_work/LimenRuntime-symbols.tar.zst"
+mv "$symbols_work/LimenRuntime-symbols.tar.zst" "$runtime_dir/LimenRuntime-symbols.tar.zst"
+cp "$symbols_work/player/index.json" "$runtime_dir/runtime-symbols-index.json"
+(cd "$runtime_dir" && shasum -a 256 LimenRuntime-symbols.tar.zst) \
     > "$runtime_dir/LimenRuntime-symbols.tar.zst.sha256"
+python3 "$project_dir/tools/runtime_size.py" "$stage" --output "$runtime_dir/size-tree.json"
 # The builder's manifest records host absolute paths. Recreate it inside the
 # guest with relative names so the runtime can check the exact four staged
 # pieces before it changes an isolated Proton prefix.
@@ -1282,7 +1290,7 @@ mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
 # disk plus tools.
 tar -xf "$arm_dev_tar" -C "$stage"
 python3 "$project_dir/tools/trim_runtime.py" --root "$stage" \
-    --symbols "$runtime_dir/developer-symbols" --objcopy "$objcopy" --preserve-index \
+    --symbols "$symbols_work/developer" --objcopy "$objcopy" --preserve-index \
     > "$runtime_dir/developer-size-trim.json"
 install_venus_guest
 install -d \
@@ -1354,8 +1362,11 @@ mv "$dev_disk_temporary" "$guest_dir/runtime-dev.ext4"
 # Package the immutable sparse user seed once beside the canonical image.
 # Limen.app iterations can copy this archive instead of recompressing the
 # same multi-gigabyte ext4 file for every host-shell build.
-python3 "$project_dir/tools/runtime_seed.py" "$guest_dir/runtime-root.ext4" "$guest_dir/runtime-root.ext4.tar.zst" \
-    --receipt "$guest_dir/runtime-root.ext4.tar.zst.compression.json"
+seed_work=$(mktemp -d "$guest_dir/.seed.XXXXXX")
+python3 "$project_dir/tools/runtime_seed.py" "$guest_dir/runtime-root.ext4" "$seed_work/runtime-root.ext4.tar.zst" \
+    --receipt "$seed_work/runtime-root.ext4.tar.zst.compression.json"
+mv "$seed_work/runtime-root.ext4.tar.zst" "$guest_dir/runtime-root.ext4.tar.zst"
+mv "$seed_work/runtime-root.ext4.tar.zst.compression.json" "$guest_dir/runtime-root.ext4.tar.zst.compression.json"
 
 docker run --rm --platform linux/arm64 "$arm_user_image" \
     dpkg-query -W '-f=${Package}\t${Version}\n' \

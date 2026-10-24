@@ -130,6 +130,8 @@ jobs:
           python3 tools/stage_github_runtime.py --package build/github/runtime.tar.zst \
             --output build/github/runtime --repository "$GITHUB_REPOSITORY" \
             --tag "$RELEASE_TAG" --version "$(cat config/runtime-version)"
+          cp "$LIMEN_RUNTIME_OUTPUT_ROOT/runtime/LimenRuntime-symbols.tar.zst" \
+            "build/github/runtime/LimenRuntime-$(cat config/runtime-version)-symbols.tar.zst"
           mkdir build/github/guest-notices
           "$LIMEN_E2FSPROGS_PREFIX/sbin/debugfs" -R \
             "rdump /usr/local/share/limen/third-party $GITHUB_WORKSPACE/build/github/guest-notices" "$LIMEN_GUEST_SEED"

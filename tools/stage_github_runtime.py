@@ -26,6 +26,33 @@ PART_SIZE = 64 * 1024**2
 MAX_REVIEW_BYTES = 4 * 1024**2
 
 
+def delta_parts(path, output, base, identity, version, part_size):
+    """Large optional patches use the same bounded parallel downloader."""
+    overall = hashlib.sha256()
+    parts = []
+    with path.open("rb") as source:
+        for index in range((identity["size"] + part_size - 1) // part_size):
+            name = f"LimenRuntime-{version}-{identity['sha256'][:16]}.delta.part{index:03}"
+            digest, size = hashlib.sha256(), 0
+            with (output / name).open("xb") as target:
+                while size < part_size:
+                    data = source.read(min(1024**2, part_size - size))
+                    if not data:
+                        break
+                    target.write(data)
+                    digest.update(data)
+                    overall.update(data)
+                    size += len(data)
+            if not size:
+                raise ValueError("delta changed during staging")
+            parts.append(dict(url=f"{base}/{name}", size=size, sha256=digest.hexdigest()))
+        if source.read(1):
+            raise ValueError("delta grew during staging")
+    if overall.hexdigest() != identity["sha256"] or sum(p["size"] for p in parts) != identity["size"]:
+        raise ValueError("delta changed during staging")
+    return parts
+
+
 def _bounded_json(path: Path, limit: int) -> tuple[dict, bytes]:
     if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
         raise ValueError("missing, linked or oversized review input: " + str(path))
@@ -210,10 +237,11 @@ def stage(package: Path, output: Path, repository: str, tag: str, version: str,
             raise ValueError("runtime changed while staging release chunks")
         if delta:
             identity = record["package_delta"]
-            if identity["size"] >= 2 * 1024**3:
-                raise ValueError("delta exceeds the supported single-asset limit")
             name = f"LimenRuntime-{version}-{identity['sha256']}.delta.tar.zst"
-            shutil.copyfile(delta, output / name)
+            if identity["size"] > part_size:
+                identity["parts"] = delta_parts(delta, output, base, identity, version, part_size)
+            else:
+                shutil.copyfile(delta, output / name)
             identity["url"] = f"{base}/{name}"
             runtime_requirement.validate_record(record, version, True)
         (output / "runtime-requirement.json").write_text(

@@ -268,6 +268,34 @@ def runtime_receipt(directory):
          "LIMEN_RUNTIME_MANIFEST_SIGNING_KEY")
 
 
+def verify_delta_assets(directory, delta, package):
+    chunks = delta.get("parts") or [delta]
+    names = [unquote(Path(urlparse(chunk["url"]).path).name) for chunk in chunks]
+    if any(not re.fullmatch(r"LimenRuntime-[A-Za-z0-9_.-]+", name) for name in names):
+        raise ValueError("invalid delta asset name")
+    paths = [directory / name for name in names]
+    if not any(path.exists() for path in paths):
+        return set()  # A reused requirement can retain prior release URLs.
+    previous = os.environ.get("LIMEN_RUNTIME_DELTA_BASE_PACKAGE")
+    if not previous:
+        raise ValueError("delta publication requires the reviewed previous package")
+    with tempfile.TemporaryDirectory(prefix="limen-release-delta-") as temporary:
+        envelope = Path(temporary) / "delta.tar.zst"
+        with envelope.open("xb") as target:
+            for path, chunk in zip(paths, chunks):
+                if (path.is_symlink() or not path.is_file() or path.stat().st_size != chunk["size"]
+                        or digest(path) != chunk["sha256"]):
+                    raise ValueError("release delta part identity mismatch")
+                with path.open("rb") as source:
+                    shutil.copyfileobj(source, target, 1024**2)
+        if envelope.stat().st_size != delta["size"] or digest(envelope) != delta["sha256"]:
+            raise ValueError("release delta identity mismatch")
+        canonical = runtime_delta.verify(envelope, Path(previous), package)
+        if any(delta.get(key) != value for key, value in canonical.items() if key != "url"):
+            raise ValueError("release delta metadata differs from canonical reconstruction")
+    return set(names)
+
+
 def scan_assets(directory, runtime):
     # A numbered compressed fragment is not a standalone archive. Verify its
     # identity, then scan the reconstructed complete package and every other
@@ -292,23 +320,11 @@ def scan_assets(directory, runtime):
         if path.is_symlink() or digest(path) != part["sha256"] or path.stat().st_size != part["size"]:
             raise ValueError("release runtime part identity mismatch")
         parts.add(name)
-    other_assets = [path for path in sorted(directory.iterdir()) if path.name not in parts]
     if delta := requirement.get("package_delta"):
-        name = unquote(Path(urlparse(delta["url"]).path).name)
-        path = directory / name
-        if path.exists():
-            previous = os.environ.get("LIMEN_RUNTIME_DELTA_BASE_PACKAGE")
-            if not previous:
-                raise ValueError("delta publication requires the reviewed previous package")
-            if path.is_symlink() or digest(path) != delta["sha256"] or path.stat().st_size != delta["size"]:
-                raise ValueError("release delta identity mismatch")
-            canonical = runtime_delta.verify(path, Path(previous), package)
-            if any(delta.get(key) != value for key, value in canonical.items() if key != "url"):
-                raise ValueError("release delta metadata differs from canonical reconstruction")
-            # These bytes now exactly match the canonical encoder of the full
-            # target scanned below. A generic zstd scan cannot decode its
-            # reference-dependent ranges without the old data.
-            other_assets.remove(path)
+        # Only frames reproduced from both reviewed packages can be opaque to
+        # the generic scanner. The complete target is still scanned below.
+        parts |= verify_delta_assets(directory, delta, package)
+    other_assets = [path for path in sorted(directory.iterdir()) if path.name not in parts]
     run("python3", ROOT / "tools/check_public_leaks.py", package, *other_assets)
 
 

@@ -75,6 +75,23 @@ class RuntimeSeedArchiveTests(unittest.TestCase):
         receipt.write_text('{"policy":"old-level-3"}')
         self.assertFalse(cache_matches(archive))
 
+    def test_optional_symbols_keep_bytes_with_neutral_archive_ownership(self):
+        import io
+        import tarfile
+        from tools.runtime_seed import pack_symbols
+        tree = self.root / "symbols"
+        tree.mkdir()
+        (tree / "index.json").write_bytes(b'{"fixture":true}\n')
+        (tree / "file.debug").write_bytes(self.payload)
+        output = self.root / "symbols.tar.zst"
+        pack_symbols(tree, output)
+        data = subprocess.check_output(["zstd", "-qdc", str(output)])
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            for member in archive:
+                self.assertEqual((member.uid, member.gid, member.uname, member.gname, member.mtime),
+                                 (0, 0, "", "", 0))
+                self.assertEqual(archive.extractfile(member).read(), (tree / member.name).read_bytes())
+
 
     def test_builder_manifest_binds_lossless_kernel_notices(self):
         import base64

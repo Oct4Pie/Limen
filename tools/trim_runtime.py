@@ -70,6 +70,18 @@ def image_identity(path: Path) -> tuple[dict, str | None]:
         nsyms = int.from_bytes(coff[16:20], "little")
         strings = data[symbols + nsyms * 18:] if symbols else b""
         identity = {"machine": coff[4:6].hex(), "wine_marker": data[64:96].hex()}
+        # Keep entry point, image base, alignments, subsystem, mitigation flags,
+        # sizes and every data-directory RVA/length as well as section bytes.
+        header = bytearray(data[offset + 24:offset + 24 + optional])
+        # Discarded debug sections reduce initialized-data and reserved-image
+        # totals. Every retained section must still fit the declared image.
+        image_size = int.from_bytes(header[56:60], "little")
+        header[8:12] = bytes(4)
+        header[56:60] = bytes(4)
+        # LLVM clears the optional file checksum after editing a user-mode
+        # image. Distribution hashes authenticate the new bytes instead.
+        header[64:68] = bytes(4)
+        identity["optional_header"] = header.hex()
         for i in range(count):
             row = data[offset + 24 + optional + i * 40:offset + 24 + optional + (i + 1) * 40]
             name = row[:8].rstrip(b"\0")
@@ -79,6 +91,8 @@ def image_identity(path: Path) -> tuple[dict, str | None]:
                 continue
             size, raw = struct.unpack_from("<II", row, 16)
             virtual_size = int.from_bytes(row[8:12], "little")
+            if int.from_bytes(row[12:16], "little") + virtual_size > image_size:
+                raise ValueError("retained PE section exceeds SizeOfImage")
             # Preserve RVAs, virtual sizes, flags, bytes (including CodeView,
             # imports/exports, relocations, unwind and ARM64EC CHPE metadata).
             identity[name.decode("ascii", "replace")] = [row[8:16].hex(), row[36:40].hex(),

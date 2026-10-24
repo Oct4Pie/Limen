@@ -83,7 +83,7 @@ class GitHubRuntimeTests(unittest.TestCase):
 
     def test_delta_is_canonically_checked_and_uses_a_public_asset_identity(self):
         from tools.tests.runtime_delta_fixture import fixture
-        fixture(self.root)
+        fixture(self.root, bulk=True)
         record = stage(self.root / "new.tar.zst", self.root / "delta-assets", "example/limen", "runtime-5", "5",
                        delta=self.root / "delta.tar.zst", delta_base=self.root / "old.tar.zst")
         identity = record["package_delta"]
@@ -91,6 +91,20 @@ class GitHubRuntimeTests(unittest.TestCase):
         asset = self.root / "delta-assets" / identity["url"].rsplit("/", 1)[1]
         self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), identity["sha256"])
         self.assertLess(identity["size"], record["package_size"])
+        split = stage(self.root / "new.tar.zst", self.root / "delta-split", "example/limen", "runtime-5", "5",
+                      delta=self.root / "delta.tar.zst", delta_base=self.root / "old.tar.zst", part_size=16 * 1024)
+        parts = split["package_delta"]["parts"]
+        rebuilt = b"".join((self.root / "delta-split" / p["url"].rsplit("/", 1)[1]).read_bytes() for p in parts)
+        self.assertEqual(rebuilt, (self.root / "delta.tar.zst").read_bytes())
+        from tools.github_release import verify_delta_assets
+        from unittest.mock import patch
+        with patch.dict(os.environ, LIMEN_RUNTIME_DELTA_BASE_PACKAGE=str(self.root / "old.tar.zst")):
+            self.assertEqual(verify_delta_assets(self.root / "delta-split", split["package_delta"], self.root / "new.tar.zst"),
+                             {p["url"].rsplit("/", 1)[1] for p in parts})
+            first = self.root / "delta-split" / parts[0]["url"].rsplit("/", 1)[1]
+            first.write_bytes(b"corrupt")
+            with self.assertRaisesRegex(ValueError, "part identity"):
+                verify_delta_assets(self.root / "delta-split", split["package_delta"], self.root / "new.tar.zst")
         with self.assertRaisesRegex(ValueError, "previous package"):
             stage(self.root / "new.tar.zst", self.root / "no-base", "example/limen", "runtime-5", "5",
                   delta=self.root / "delta.tar.zst")

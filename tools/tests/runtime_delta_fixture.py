@@ -10,10 +10,12 @@ sys.path.insert(0, str(ROOT))
 from tools import runtime_delta, runtime_requirement, runtime_release_gate, runtime_seed
 
 
-def fixture(root: Path):
+def fixture(root: Path, *, bulk=False):
     data = random.Random(731).randbytes(1024**2)
     packages = []
-    for label, payload in (("old", data), ("new", data[:321337] + b"new-seed" + data[321345:])):
+    changed = (random.Random(1739).randbytes(96 * 1024) + data[96 * 1024:] if bulk
+               else data[:321337] + b"new-seed" + data[321345:])
+    for label, payload in (("old", data), ("new", changed)):
         stage = root / label
         (stage / "guest-seed").mkdir(parents=True)
         raw = root / (label + ".ext4")

@@ -69,18 +69,48 @@ def pack(seed: Path, output: Path, receipt: Path | None = None) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def pack_symbols(root: Path, output: Path) -> None:
+    """Archive debug files without the builder's uid, username or timestamps."""
+    if output.exists() or root.is_symlink() or not root.is_dir():
+        raise ValueError("need a symbols tree and a fresh output")
+    with output.open("xb") as destination:
+        child = subprocess.Popen(["zstd", "-q", "-9", "-T1", "-c"],
+                                 stdin=subprocess.PIPE, stdout=destination)
+        try:
+            with tarfile.open(fileobj=child.stdin, mode="w|", format=tarfile.GNU_FORMAT) as archive:
+                for path in sorted(root.rglob("*")):
+                    if path.is_symlink():
+                        raise ValueError("linked symbol payload")
+                    if path.is_file():
+                        info = tarfile.TarInfo(path.relative_to(root).as_posix())
+                        info.size, info.mode = path.stat().st_size, 0o644
+                        with path.open("rb") as source:
+                            archive.addfile(info, source)
+            child.stdin.close()
+            if child.wait():
+                raise ValueError("symbol compression failed")
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("seed", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--check-cache", type=Path)
+    parser.add_argument("--symbols", action="store_true")
     args = parser.parse_args()
     if args.check_cache:
         raise SystemExit(0 if cache_matches(args.check_cache) else 1)
     if args.seed is None or args.output is None:
         parser.error("seed and output are required")
-    pack(args.seed, args.output, args.receipt)
+    if args.symbols:
+        pack_symbols(args.seed, args.output)
+    else:
+        pack(args.seed, args.output, args.receipt)
 
 
 if __name__ == "__main__":

@@ -86,6 +86,26 @@ class RuntimeTrimTests(unittest.TestCase):
         self.assertEqual(binary.read_bytes(), shipped)
         self.assertEqual(json.loads((self.root / "usr/local/share/limen/runtime-symbols.json").read_text()), record)
 
+    def test_real_pe_keeps_loader_header_and_detects_entrypoint_changes(self):
+        compiler = Path("/opt/homebrew/opt/llvm/bin/clang")
+        if not compiler.exists():
+            self.skipTest("LLVM cross compiler unavailable")
+        source = self.work / "entry.c"
+        source.write_text("int entry(void) { return 42; }\n")
+        binary = self.root / "probe.exe"
+        subprocess.run([str(compiler), "--target=i686-w64-mingw32", "-fuse-ld=lld",
+                        "-g", "-nostdlib", "-Wl,--entry,_entry", "-Wl,--file-alignment,4096",
+                        str(source), "-o", str(binary)],
+                       check=True, capture_output=True)
+        original = image_identity(binary)
+        trim(self.root, self.work / "symbols", self.objcopy)
+        self.assertEqual(original, image_identity(binary))
+        data = bytearray(binary.read_bytes())
+        offset = int.from_bytes(data[60:64], "little") + 24 + 16
+        data[offset] ^= 1
+        binary.write_bytes(data)
+        self.assertNotEqual(original, image_identity(binary))
+
 
 if __name__ == "__main__":
     unittest.main()
