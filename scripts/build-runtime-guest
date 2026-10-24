@@ -1103,6 +1103,12 @@ install -m 0644 "$project_dir"/guest/runtime/limen-dock-pins/*.desktop \
 install -d "$stage/opt/limen/sfwbar/limen/sfwbar/icons/misc"
 install -m 0644 "$stage/usr/share/icons/Papirus/64x64/apps/application-default-icon.svg" \
     "$stage/opt/limen/sfwbar/limen/sfwbar/icons/misc/missing.svg"
+# sfwbar ignores the Icon of a NoDisplay entry, and Steam's window
+# (steamwebhelper) has no other entry now that Steam is downloaded on first
+# use, so give the window name itself an icon on the dock's data path.
+install -d "$stage/opt/limen/sfwbar/limen/icons/hicolor/scalable/apps"
+install -m 0644 "$stage/usr/share/icons/Papirus/64x64/apps/steam.svg" \
+    "$stage/opt/limen/sfwbar/limen/icons/hicolor/scalable/apps/steamwebhelper.svg"
 install -m 0755 "$project_dir/guest/runtime/limen-dock" \
     "$stage/usr/local/bin/limen-dock"
 install -m 0755 "$project_dir/guest/runtime/limen-dock-app" \
