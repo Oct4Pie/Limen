@@ -75,12 +75,18 @@ def audit(app):
             "apple_converter_preserved": converter.exists()}
 
 
-def notarize(artifact, profile, evidence):
+def notarize(artifact, profile, evidence, *, key=None, key_id=None, issuer=None):
     artifact = artifact.resolve(strict=True)
     if artifact.suffix not in (".app", ".dmg"):
         raise ValueError("choose a signed .app or .dmg")
-    if not profile.strip():
-        raise ValueError("set a notarytool Keychain profile")
+    if key is not None:
+        if not key_id or not issuer or not key.is_file():
+            raise ValueError("API notarization requires --key, --key-id and --issuer")
+        credentials = ["--key", str(key), "--key-id", key_id, "--issuer", issuer]
+    else:
+        if key_id or issuer or not profile.strip():
+            raise ValueError("set a Keychain profile or all three API key options")
+        credentials = ["--keychain-profile", profile]
     if artifact.suffix == ".app":
         audit(artifact)
     else:
@@ -88,8 +94,10 @@ def notarize(artifact, profile, evidence):
         if "Authority=Developer ID Application:" not in signature(artifact):
             raise ValueError("DMG needs a Developer ID Application signature")
     try:
-        run(["xcrun", "notarytool", "history", "--keychain-profile", profile])
+        run(["xcrun", "notarytool", "history", *credentials])
     except subprocess.CalledProcessError as error:
+        if key is not None:
+            raise ValueError("App Store Connect API credentials were rejected") from error
         team = re.search(r"^TeamIdentifier=(\w+)$", signature(artifact), re.M)
         raise ValueError(
             "Notarization profile unavailable. Run this once in your terminal; enter the "
@@ -104,13 +112,13 @@ def notarize(artifact, profile, evidence):
             run(["ditto", "-c", "-k", "--keepParent", artifact, upload])
         # Persist Apple's response even if validation fails. Never staple a rejection.
         response = subprocess.run(["xcrun", "notarytool", "submit", str(upload),
-                                   "--keychain-profile", profile, "--wait", "--output-format", "json"],
+                                   *credentials, "--wait", "--output-format", "json"],
                                   text=True, capture_output=True)
         (evidence / "submission.json").write_text(response.stdout)
         (evidence / "submission-stderr.txt").write_text(response.stderr)
         record = json.loads(response.stdout)
         if record.get("id"):
-            log = run(["xcrun", "notarytool", "log", record["id"], "--keychain-profile", profile])
+            log = run(["xcrun", "notarytool", "log", record["id"], *credentials])
             (evidence / "notary-log.json").write_text(log.stdout)
         if response.returncode or record.get("status") != "Accepted":
             raise ValueError("Apple did not accept this artifact; see " + str(evidence))
@@ -128,11 +136,15 @@ def main():
     submit = commands.add_parser("notarize")
     submit.add_argument("artifact", type=Path)
     submit.add_argument("--profile", default=os.environ.get("LIMEN_NOTARY_PROFILE", "Limen"))
+    submit.add_argument("--key", type=Path, help="App Store Connect private API key")
+    submit.add_argument("--key-id")
+    submit.add_argument("--issuer")
     submit.add_argument("--evidence", type=Path, required=True, help="new output directory")
     args = parser.parse_args()
     try:
         result = audit(args.app) if args.command == "audit" else notarize(
-            args.artifact, args.profile, args.evidence)
+            args.artifact, args.profile, args.evidence,
+            key=args.key, key_id=args.key_id, issuer=args.issuer)
         print(json.dumps(result, indent=2))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(str(error), file=sys.stderr)

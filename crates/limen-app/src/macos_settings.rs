@@ -202,6 +202,8 @@ struct PreferencePickers {
     update_backup: Retained<NSPopUpButton>,
     storage_summary: Retained<NSTextField>,
     telemetry_sharing: Retained<NSPopUpButton>,
+    update_channel: Retained<NSPopUpButton>,
+    update_checks: Retained<NSPopUpButton>,
     networking: Retained<NSPopUpButton>,
     developer_ssh: Retained<NSPopUpButton>,
     developer_console: Retained<NSPopUpButton>,
@@ -229,6 +231,8 @@ struct BootPreparation {
     last_progress: Option<SetupProgress>,
 }
 
+type AppUpdateResult = std::result::Result<Option<limen_core::updates::UpdateFeed>, String>;
+
 struct AppDelegateIvars {
     gamepads: RefCell<crate::gamepads::Gamepads>,
     last_gamepads: Cell<limen_protocol::GamepadSnapshot>,
@@ -255,6 +259,9 @@ struct AppDelegateIvars {
     recovery: RefCell<AsyncDiskRecovery>,
     recovery_service: Arc<DiskRecoveryService>,
     storage_worker: RefCell<Option<Receiver<std::result::Result<String, String>>>>,
+    app_update: RefCell<Option<Receiver<AppUpdateResult>>>,
+    app_update_started: Cell<bool>,
+    app_update_explicit: Cell<bool>,
     update_boot_seen: Cell<bool>,
     boot_preparation: RefCell<Option<BootPreparation>>,
     presentation_timer: RefCell<Option<Retained<NSTimer>>>,
@@ -934,6 +941,22 @@ define_class!(
             }
         }
 
+        #[unsafe(method(selectUpdateChannel:))]
+        fn select_update_channel(&self, _sender: &AnyObject) {
+            self.change_selected(|views| &views.preferences.update_channel, SettingsModel::select_update_channel);
+        }
+
+        #[unsafe(method(selectUpdateChecks:))]
+        fn select_update_checks(&self, _sender: &AnyObject) {
+            self.change_selected(|views| &views.preferences.update_checks, SettingsModel::select_update_checks);
+        }
+
+        #[unsafe(method(checkAppUpdates:))]
+        fn check_app_updates(&self, _sender: &AnyObject) {
+            self.ivars().app_update_explicit.set(true);
+            self.start_app_update();
+        }
+
         #[unsafe(method(showTelemetryNotice:))]
         fn show_telemetry_notice(&self, _sender: &AnyObject) {
             let alert = objc2_app_kit::NSAlert::new(self.mtm());
@@ -1234,6 +1257,7 @@ define_class!(
 
         #[unsafe(method(pollRecoveryTimer:))]
         fn poll_recovery_timer(&self, _sender: &AnyObject) {
+            self.poll_app_update();
             let storage_result = poll_storage_result(&mut self.ivars().storage_worker.borrow_mut());
             if let Some(result) = storage_result {
                 let message = result.unwrap_or_else(|error| format!("Storage cleanup didn't finish: {error}"));
@@ -1813,6 +1837,106 @@ impl AppDelegate {
         }
     }
 
+    fn start_app_update(&self) {
+        if self.ivars().app_update.borrow().is_some() {
+            return;
+        }
+        let Some(channel) = self
+            .ivars()
+            .model
+            .borrow()
+            .as_ref()
+            .map(|model| model.preferences().updates.channel)
+        else {
+            return;
+        };
+        let config = self.ivars().resources.update_config();
+        let (sender, receiver) = sync_channel(1);
+        *self.ivars().app_update.borrow_mut() = Some(receiver);
+        self.refresh("Checking for updates…");
+        thread::spawn(move || {
+            let result = limen_app::app_updates::check(&config, channel)
+                .map_err(|error| format!("{error:#}"));
+            let _ = sender.send(result);
+        });
+    }
+
+    fn poll_app_update(&self) {
+        if !self.ivars().app_update_started.replace(true) {
+            let enabled = self
+                .ivars()
+                .model
+                .borrow()
+                .as_ref()
+                .is_some_and(|model| model.preferences().updates.check_at_startup);
+            if enabled {
+                self.start_app_update();
+            }
+        }
+        let result = self
+            .ivars()
+            .app_update
+            .borrow()
+            .as_ref()
+            .and_then(|receiver| match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err("update worker ended".into())),
+            });
+        let Some(result) = result else {
+            return;
+        };
+        self.ivars().app_update.borrow_mut().take();
+        let explicit = self.ivars().app_update_explicit.replace(false);
+        let alert = objc2_app_kit::NSAlert::new(self.mtm());
+        match result {
+            Ok(Some(offer)) => {
+                let allowed = self.ivars().model.borrow().as_ref().is_some_and(|model| {
+                    model.preferences().updates.channel.accepts(offer.channel)
+                });
+                if !allowed {
+                    self.refresh("");
+                    return;
+                }
+                alert.setMessageText(&NSString::from_str("Limen update available"));
+                alert.setInformativeText(&NSString::from_str(&format!(
+                    "Limen {} is ready to download.",
+                    offer.version
+                )));
+                alert.addButtonWithTitle(&NSString::from_str("Download"));
+                alert.addButtonWithTitle(&NSString::from_str("Not Now"));
+                if alert.runModal() == 1000
+                    && let Some(url) = objc2_foundation::NSURL::URLWithString(&NSString::from_str(
+                        &offer.download_url,
+                    ))
+                {
+                    NSWorkspace::sharedWorkspace().openURL(&url);
+                }
+                self.refresh("");
+            }
+            Ok(None) if explicit => {
+                alert.setMessageText(&NSString::from_str("Limen is up to date"));
+                alert.setInformativeText(&NSString::from_str(
+                    "You're using the latest version for your update channel.",
+                ));
+                alert.addButtonWithTitle(&NSString::from_str("OK"));
+                alert.runModal();
+                self.refresh("");
+            }
+            Err(error) => {
+                eprintln!("LIMEN_UPDATE_CHECK_FAILED:{error}");
+                if explicit {
+                    alert.setMessageText(&NSString::from_str("Couldn't check for updates"));
+                    alert.setInformativeText(&NSString::from_str("Try again in a few minutes."));
+                    alert.addButtonWithTitle(&NSString::from_str("OK"));
+                    alert.runModal();
+                }
+                self.refresh("");
+            }
+            Ok(None) => self.refresh(""),
+        }
+    }
+
     fn new(
         mtm: MainThreadMarker,
         model: SettingsModel,
@@ -1845,6 +1969,9 @@ impl AppDelegate {
             recovery: RefCell::new(AsyncDiskRecovery::default()),
             recovery_service,
             storage_worker: RefCell::new(None),
+            app_update: RefCell::new(None),
+            app_update_started: Cell::new(false),
+            app_update_explicit: Cell::new(false),
             update_boot_seen: Cell::new(false),
             boot_preparation: RefCell::new(None),
             presentation_timer: RefCell::new(None),
@@ -3302,9 +3429,9 @@ impl AppDelegate {
         let general = SettingsForm::new(
             mtm,
             frame,
-            1144.0,
+            1500.0,
             "General",
-            "Hardware, storage and privacy",
+            "Hardware, storage, updates and privacy",
         );
         general.section("Hardware");
         let group = general.group(2);
@@ -3432,6 +3559,40 @@ impl AppDelegate {
                 .unwrap_or_else(|error| format!("{error:#}")),
             40.0,
         );
+        general.section("Updates");
+        let group = general.group(3);
+        let update_channel = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                0,
+                "Update channel",
+                "Beta and Alpha include early releases.",
+                &["Stable", "Beta", "Alpha"],
+            ),
+            sel!(selectUpdateChannel:),
+        );
+        let update_checks = self.bind_settings_choice(
+            &general.choice(
+                &group,
+                1,
+                "Check at startup",
+                "Downloads always need your approval.",
+                &["Off", "On"],
+            ),
+            sel!(selectUpdateChecks:),
+        );
+        let update_buttons = general.buttons(
+            &group,
+            2,
+            "Limen updates",
+            "Check for a new version of Limen.",
+            &["Check for Updates…"],
+        );
+        // SAFETY: this main-thread delegate implements the button selector.
+        unsafe {
+            update_buttons[0].setTarget(Some(self));
+            update_buttons[0].setAction(Some(sel!(checkAppUpdates:)));
+        }
         general.section("Privacy");
         let group = general.group(2);
         let telemetry_sharing = self.bind_settings_choice(
@@ -3826,6 +3987,8 @@ impl AppDelegate {
             update_backup,
             storage_summary,
             telemetry_sharing,
+            update_channel,
+            update_checks,
             networking,
             developer_ssh,
             developer_console,
@@ -4005,6 +4168,11 @@ impl AppDelegate {
     }
 
     fn refresh_resource_pickers(model: &SettingsModel, views: &PreferencePickers) {
+        Self::select_picker(&views.update_channel, model.update_channel_index());
+        Self::select_picker(
+            &views.update_checks,
+            usize::from(model.preferences().updates.check_at_startup),
+        );
         for (picker, labels, selected) in [
             (
                 &views.cpu_cores,

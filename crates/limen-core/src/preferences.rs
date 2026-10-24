@@ -23,6 +23,8 @@ pub struct AppPreferences {
     pub display: DisplayPreferences,
     #[serde(default)]
     pub graphics: GraphicsPreferences,
+    #[serde(default)]
+    pub updates: crate::updates::UpdatePreferences,
 }
 
 impl Default for AppPreferences {
@@ -32,6 +34,7 @@ impl Default for AppPreferences {
             vm: VmPreferences::default(),
             display: DisplayPreferences::default(),
             graphics: GraphicsPreferences::default(),
+            updates: crate::updates::UpdatePreferences::default(),
         }
     }
 }

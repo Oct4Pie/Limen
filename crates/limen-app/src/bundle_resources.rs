@@ -33,6 +33,10 @@ pub struct GraphicsLaunchArtifacts {
 }
 
 impl BundleResources {
+    #[must_use]
+    pub fn update_config(&self) -> PathBuf {
+        self.contents.join("Resources/config/app-updates.json")
+    }
     /// Resolve a standard app bundle from one executable under `Contents/MacOS`.
     ///
     /// # Errors

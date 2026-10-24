@@ -9,6 +9,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import subprocess
+import sys
 
 
 ASSETS = {
@@ -187,7 +188,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1] / "guest/runtime")
-    parser.add_argument("--debugfs", type=Path, default=Path("/opt/homebrew/opt/e2fsprogs/sbin/debugfs"))
+    parser.add_argument("--debugfs", type=Path, default=Path(
+        "/usr/sbin/debugfs" if sys.platform == "linux" else "/opt/homebrew/opt/e2fsprogs/sbin/debugfs"))
     args = parser.parse_args()
     try:
         mismatches = verify(args.image, args.source, args.debugfs)

@@ -3,7 +3,8 @@
 set -eu
 
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-debugfs=/opt/homebrew/opt/e2fsprogs/sbin/debugfs
+debugfs=${LIMEN_DEBUGFS:-/opt/homebrew/opt/e2fsprogs/sbin/debugfs}
+if test "$(uname -s)" = Linux; then debugfs=${LIMEN_DEBUGFS:-/usr/sbin/debugfs}; fi
 
 test -x "$debugfs" || {
     printf '%s\n' 'Homebrew e2fsprogs debugfs is required' >&2

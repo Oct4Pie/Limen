@@ -1,5 +1,6 @@
 """Require the primary checkout on main before a product bundle build."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -41,6 +42,19 @@ def require_main_checkout(project: Path) -> Path:
         raise CheckoutError(
             "bundle builds require the primary checkout, not a linked worktree"
         )
+    if (environment.get("GITHUB_ACTIONS") == "true"
+            and environment.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and environment.get("GITHUB_EVENT_NAME") in {"push", "workflow_dispatch"}):
+        tag = environment.get("RELEASE_TAG", "")
+        if not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta)\.(0|[1-9][0-9]*))?", tag):
+            raise CheckoutError("hosted product builds require a release tag")
+        if environment["GITHUB_EVENT_NAME"] == "workflow_dispatch" and "-alpha." not in tag:
+            raise CheckoutError("manual product builds require an alpha tag")
+        if git("rev-parse", "--verify", "refs/tags/" + tag + "^{commit}") != git("rev-parse", "HEAD"):
+            raise CheckoutError("release tag does not match the build commit")
+        if git("status", "--porcelain", "--untracked-files=no"):
+            raise CheckoutError("hosted release checkout has tracked changes")
+        return root
     if git("symbolic-ref", "--quiet", "--short", "HEAD") != "main":
         raise CheckoutError("bundle builds require branch main in the primary checkout")
     return root

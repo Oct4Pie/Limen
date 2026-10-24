@@ -18,6 +18,7 @@ mod qualification;
 mod selection;
 mod shader_activity;
 mod steam_library;
+pub mod updates;
 
 pub use shader_activity::{
     PIPELINE_EVENT_PREFIX, PipelineEvent, RENDERER_ACTIVITY_PREFIX, RendererActivity,

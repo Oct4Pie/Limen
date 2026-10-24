@@ -1,5 +1,11 @@
 # Troubleshooting and known issues
 
+## Limen can't check for updates
+
+Check your internet connection, then choose **Check for Updates…** in
+**Settings › General › Updates**. Try again in a few minutes. An early build
+may not have updates available yet.
+
 Limen is a pre-release. Everything below is a real, current problem that a
 tester can hit; most have no fix yet. When something goes wrong that isn't
 listed here, please report it (see [Reporting a problem](#reporting-a-problem)).

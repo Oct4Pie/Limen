@@ -64,6 +64,20 @@ class BuildCheckoutTests(unittest.TestCase):
         with self.assertRaisesRegex(CheckoutError, "branch main"):
             require_main_checkout(self.primary)
 
+    def test_hosted_release_accepts_only_clean_matching_tag(self):
+        self.git("-C", str(self.primary), "tag", "v0.2.0-alpha.1")
+        self.git("-C", str(self.primary), "checkout", "-q", "--detach")
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                        GITHUB_EVENT_NAME="workflow_dispatch", RELEASE_TAG="v0.2.0-alpha.1"):
+            self.assertEqual(require_main_checkout(self.primary), self.primary)
+            (self.primary / "scripts/build-macos-app").write_text("changed")
+            with self.assertRaisesRegex(CheckoutError, "tracked changes"):
+                require_main_checkout(self.primary)
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                        GITHUB_EVENT_NAME="workflow_dispatch", RELEASE_TAG="v0.2.0"):
+            with self.assertRaisesRegex(CheckoutError, "alpha"):
+                require_main_checkout(self.primary)
+
     def test_linked_main_is_rejected(self):
         with self.assertRaisesRegex(CheckoutError, "linked worktree"):
             require_main_checkout(self.linked_main())

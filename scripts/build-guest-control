@@ -11,7 +11,8 @@ if ! rustup target list --installed | grep -qx aarch64-unknown-linux-musl; then
     rustup target add aarch64-unknown-linux-musl
 fi
 
-linker="$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
+host_triple=$(rustc -vV | sed -n 's/^host: //p')
+linker="$(rustc --print sysroot)/lib/rustlib/$host_triple/bin/rust-lld"
 key_settings=$("$project_dir/scripts/runtime-manifest-key")
 IFS='|' read -r signing_key public_key key_id <<EOF
 $key_settings

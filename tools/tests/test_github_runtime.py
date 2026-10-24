@@ -171,18 +171,12 @@ class GitHubRuntimeTests(unittest.TestCase):
             preflight_release_inputs(str(root))
 
     def test_workflow_uses_prepared_input_check_before_costly_build(self):
-        workflow = (ROOT / ".github/workflows/runtime-release.yml").read_text()
-        self.assertLess(workflow.index("preflight_release_inputs(os.environ"),
-                        workflow.index("scripts/build-linux-4k"))
-        code = textwrap.dedent(workflow.split("python3 - <<'PY'\n", 1)[1].split(
-            "\n          PY", 1)[0])
-        environment = dict(os.environ, LIMEN_INITRD_NOTICES="",
-                           LIMEN_SOURCE_PREPARATION_REVIEW="")
-        # Execute only the local Python preflight, never a workflow, builder or gh.
-        result = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT,
-                                env=environment, text=True, capture_output=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("set LIMEN_INITRD_NOTICES", result.stderr)
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertIn("python3 tools/github_release.py plan", workflow)
+        self.assertIn("needs: plan", workflow)
+        # Exercise the preflight independently; never launch a build or gh.
+        with self.assertRaisesRegex(ValueError, "LIMEN_INITRD_NOTICES"):
+            preflight_release_inputs("")
 
     def test_review_json_rejects_duplicates_symlinks_and_oversize(self):
         path = self.source_review()

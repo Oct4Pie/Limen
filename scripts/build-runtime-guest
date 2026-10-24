@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+# CI restores only hash-verified component archives from this release's jobs.
+# Local builds keep the existing build-and-verify path.
+build_component() {
+    if test "${LIMEN_RUNTIME_COMPONENTS_PREPARED:-0}" != 1; then "$@"; fi
+}
+
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 . "$project_dir/scripts/lib/cargo-cache-env"
 cargo_target_dir=$CARGO_TARGET_DIR
@@ -161,7 +167,8 @@ base_digest=sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b
 # Existing personal disks are never resized or replaced by this builder.
 user_disk_blocks=8388608
 disk_blocks=2097152
-e2fs_prefix=/opt/homebrew/opt/e2fsprogs
+e2fs_prefix=${LIMEN_E2FSPROGS_PREFIX:-/opt/homebrew/opt/e2fsprogs}
+if test "$(uname -s)" = Linux; then e2fs_prefix=${LIMEN_E2FSPROGS_PREFIX:-/usr}; fi
 
 for command in docker tar shasum; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -176,14 +183,17 @@ for tool in mke2fs debugfs dumpe2fs e2fsck; do
     }
 done
 
-if test "$runtime_variant" = fex-2610-candidate; then
-    if test -z "$proton_frozen"; then "$project_dir/scripts/build-proton-guest"; fi
+if test "${LIMEN_RUNTIME_COMPONENTS_PREPARED:-0}" = 1; then
+    python3 "$project_dir/tools/github_build.py" verify-components
 fi
-"$project_dir/scripts/build-fex-guest"
-if test -z "$neptune_frozen"; then "$project_dir/scripts/build-neptune-guest"; fi
+if test "$runtime_variant" = fex-2610-candidate; then
+    if test -z "$proton_frozen"; then build_component "$project_dir/scripts/build-proton-guest"; fi
+fi
+build_component "$project_dir/scripts/build-fex-guest"
+if test -z "$neptune_frozen"; then build_component "$project_dir/scripts/build-neptune-guest"; fi
 reuse_mesa=${LIMEN_RUNTIME_REUSE_MESA:-0}
 case "$reuse_mesa" in
-    0) LIMEN_VENUS_DESKTOP_WSI="$desktop_zink" LIMEN_VENUS_VARIANT="$venus_variant" "$project_dir/scripts/build-venus-guest" ;;
+    0) LIMEN_VENUS_DESKTOP_WSI="$desktop_zink" LIMEN_VENUS_VARIANT="$venus_variant" build_component "$project_dir/scripts/build-venus-guest" ;;
     1)
         test "$runtime_variant" = mesa-26.2-stable || {
             echo 'Mesa reuse is limited to the explicit stable candidate' >&2; exit 2
@@ -225,20 +235,20 @@ case "$reuse_mesa" in
         ;;
     *) echo 'LIMEN_RUNTIME_REUSE_MESA must be 0 or 1' >&2; exit 2 ;;
 esac
-"$project_dir/scripts/build-d3d11-smoke"
-"$project_dir/scripts/build-d3d12-smoke"
-"$project_dir/scripts/build-device-smoke"
-"$project_dir/scripts/build-legacy-compat"
-if test -z "$proton_frozen"; then "$project_dir/scripts/build-proton-guest"; fi
-"$project_dir/scripts/build-dxvk-compat"
+build_component "$project_dir/scripts/build-d3d11-smoke"
+build_component "$project_dir/scripts/build-d3d12-smoke"
+build_component "$project_dir/scripts/build-device-smoke"
+build_component "$project_dir/scripts/build-legacy-compat"
+if test -z "$proton_frozen"; then build_component "$project_dir/scripts/build-proton-guest"; fi
+build_component "$project_dir/scripts/build-dxvk-compat"
 if test "$reuse_mesa" = 0; then
-    LIMEN_ZINK_DESKTOP="$desktop_zink" LIMEN_ZINK_DESKTOP_SHADOW="$desktop_zink" "$project_dir/scripts/build-zink-guest"
+    LIMEN_ZINK_DESKTOP="$desktop_zink" LIMEN_ZINK_DESKTOP_SHADOW="$desktop_zink" build_component "$project_dir/scripts/build-zink-guest"
 fi
 python3 "$project_dir/tools/steam_arm64_stage.py" \
     --lock "$project_dir/config/steam-client-linuxarm64.lock.toml" verify-manifest \
     --manifest "$project_dir/config/steam-client-linuxarm64.manifest.vdf"
-"$project_dir/scripts/build-guest-control"
-"$project_dir/scripts/build-earlyoom"
+build_component "$project_dir/scripts/build-guest-control"
+build_component "$project_dir/scripts/build-earlyoom"
 # The exact-device recorder/replayer is an explicit, private tool. Building it
 # does not enable capture or install a global Vulkan layer.
 prewarm_component_root=${LIMEN_RUNTIME_PREWARM_ROOT:-}
@@ -312,10 +322,12 @@ docker build --platform linux/arm64 \
     --tag "$arm_dev_image" \
     --file "$project_dir/tools/runtime-arm64.Dockerfile" \
     "$project_dir/tools"
+if test -z "${LIMEN_RUNTIME_X86_ROOTFS_TAR:-}"; then
 docker build --platform linux/amd64 \
     --tag "$x86_image" \
     --file "$project_dir/tools/runtime-x86_64.Dockerfile" \
     "$project_dir/tools"
+fi
 
 mkdir -p "$runtime_dir" "$guest_dir"
 stage=$(mktemp -d "/tmp/limen-runtime-root-$runtime_variant.XXXXXX")
@@ -447,10 +459,18 @@ set_guest_user_ownership() {
 }
 
 arm_container=$(docker create --platform linux/arm64 "$arm_user_image" /bin/true)
-x86_container=$(docker create --platform linux/amd64 "$x86_image" /bin/true)
 docker export --output "$arm_tar" "$arm_container"
-docker export --output "$x86_tar" "$x86_container"
-docker rm "$arm_container" "$x86_container" >/dev/null
+if test -n "${LIMEN_RUNTIME_X86_ROOTFS_TAR:-}"; then
+    # A native x64 Linux job can supply this exact Docker export. Never
+    # execute an x86 container on the ARM64 assembly runner.
+    test -s "${LIMEN_RUNTIME_X86_PACKAGES:?set the matching package inventory}"
+    cp "$LIMEN_RUNTIME_X86_ROOTFS_TAR" "$x86_tar"
+else
+    x86_container=$(docker create --platform linux/amd64 "$x86_image" /bin/true)
+    docker export --output "$x86_tar" "$x86_container"
+    docker rm "$x86_container" >/dev/null
+fi
+docker rm "$arm_container" >/dev/null
 arm_container=
 x86_container=
 
@@ -1323,9 +1343,13 @@ docker run --rm --platform linux/arm64 "$arm_user_image" \
 docker run --rm --platform linux/arm64 "$arm_dev_image" \
     dpkg-query -W '-f=${Package}\t${Version}\n' \
     | LC_ALL=C sort >"$runtime_dir/arm64-dev-packages.lock"
+if test -n "${LIMEN_RUNTIME_X86_ROOTFS_TAR:-}"; then
+    cp "$LIMEN_RUNTIME_X86_PACKAGES" "$runtime_dir/x86_64-packages.lock"
+else
 docker run --rm --platform linux/amd64 "$x86_image" \
     dpkg-query -W '-f=${Package}\t${Version}\n' \
     | LC_ALL=C sort >"$runtime_dir/x86_64-packages.lock"
+fi
 
 {
     printf 'base_image=%s\n' "$base_digest"

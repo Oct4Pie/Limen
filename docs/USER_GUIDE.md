@@ -386,6 +386,13 @@ the Limen menu → **Disk Recovery…**) before you can play again.
 
 ## Updating Limen
 
+In **Settings › General › Updates**, choose **Stable**, **Beta** or **Alpha**.
+Stable is the default. Beta and Alpha offer early releases.
+
+Choose **Check for Updates…** to look for a new version. **Check at startup**
+starts off; turn it on if you'd like Limen to check when it opens. Downloads
+always need your approval, and Limen never installs an update automatically.
+
 Replace Limen.app with the new version and open it. If the new version has a
 newer runtime, Limen shows "Updating Limen" and refreshes your
 existing Linux disk **in place**: it replaces only Limen's own system files

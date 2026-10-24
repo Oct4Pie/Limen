@@ -212,6 +212,14 @@ mkdir -p "$macos" "$frameworks" "$resources/config" \
 cp "$project_dir/LICENSE" "$project_dir/LICENSE-MIT" "$project_dir/LICENSE-APACHE" \
     "$resources/licenses/limen/"
 cp "$project_dir/config/macos/Limen-Info.plist" "$contents/Info.plist"
+if test -n "${LIMEN_UPDATE_CONFIG:-}"; then
+    python3 "$project_dir/tools/github_release.py" validate-update-config "$LIMEN_UPDATE_CONFIG"
+    cp "$LIMEN_UPDATE_CONFIG" "$resources/config/app-updates.json"
+    # Apple's marketing version is numeric. The full SemVer channel version
+    # remains in the signed update configuration used by the checker.
+    update_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["current_version"].split("-", 1)[0])' "$LIMEN_UPDATE_CONFIG")
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $update_version" "$contents/Info.plist"
+fi
 cp "$project_dir/config/macos/Limen.icns" "$resources/Limen.icns"
 if test -n "$test_application_support_root"; then
     /usr/libexec/PlistBuddy -c "Add :LimenTestApplicationSupportRoot string $test_application_support_root" "$contents/Info.plist"

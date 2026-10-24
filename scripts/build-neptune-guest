@@ -15,7 +15,8 @@ pe32_output_dir=${LIMEN_NEPTUNE_PE32_OUTPUT_DIR:-"$project_dir/build/runtime/nep
 lock_dir="$build_dir.lock"
 mesa_revision=9af316b3d8690c6f8a3026e4e88bd8035362d0b1
 sdk_image=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99db33ac7a587feb12e91150787b5e7ca5380d5506ae019574b44d3c7b611f7a
-llvm_readobj=/opt/homebrew/opt/llvm@15/bin/llvm-readobj
+llvm_readobj=${LIMEN_LLVM_READOBJ:-/opt/homebrew/opt/llvm@15/bin/llvm-readobj}
+if test "$(uname -s)" = Linux; then llvm_readobj=${LIMEN_LLVM_READOBJ:-$(command -v llvm-readobj-15)}; fi
 arm64ec_patch="$project_dir/patches/neptune/0001-neptune-arm64ec-llvm-mingw.patch"
 wsi_patch="$project_dir/patches/neptune/0002-wsi-validation-and-retirement.patch"
 wsi_sessions_patch="$project_dir/patches/neptune/0003-multi-swapchain-wsi-sessions.patch"

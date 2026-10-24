@@ -712,6 +712,41 @@ impl SettingsModel {
         &self.preferences
     }
 
+    #[must_use]
+    pub fn update_channel_index(&self) -> usize {
+        match self.preferences.updates.channel {
+            limen_core::updates::UpdateChannel::Stable => 0,
+            limen_core::updates::UpdateChannel::Beta => 1,
+            limen_core::updates::UpdateChannel::Alpha => 2,
+        }
+    }
+
+    /// Change which release channels can be offered.
+    ///
+    /// # Errors
+    /// Returns an error when the picker index is unknown.
+    pub fn select_update_channel(&mut self, index: usize) -> Result<()> {
+        self.preferences.updates.channel = match index {
+            0 => limen_core::updates::UpdateChannel::Stable,
+            1 => limen_core::updates::UpdateChannel::Beta,
+            2 => limen_core::updates::UpdateChannel::Alpha,
+            _ => bail!("unknown update channel"),
+        };
+        Ok(())
+    }
+
+    /// Opt in or out of checking when the app starts.
+    ///
+    /// # Errors
+    /// Returns an error when the picker index is unknown.
+    pub fn select_update_checks(&mut self, index: usize) -> Result<()> {
+        if index > 1 {
+            bail!("unknown update check setting");
+        }
+        self.preferences.updates.check_at_startup = index == 1;
+        Ok(())
+    }
+
     /// Resolve the complete named graphics stack selected for the next start.
     ///
     /// # Errors
@@ -2050,6 +2085,23 @@ mod tests {
             TEST_HOST,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn update_choices_default_off_and_persist_without_changing_games() {
+        let (mut model, root) = model();
+        assert_eq!(model.update_channel_index(), 0);
+        assert!(!model.preferences().updates.check_at_startup);
+        let graphics = model.preferences().graphics.clone();
+        model.select_update_channel(2).unwrap();
+        model.select_update_checks(1).unwrap();
+        model.save().unwrap();
+        let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
+        assert_eq!(reopened.update_channel_index(), 2);
+        assert!(reopened.preferences().updates.check_at_startup);
+        assert_eq!(reopened.preferences().graphics, graphics);
+        assert!(model.select_update_channel(3).is_err());
+        assert!(model.select_update_checks(2).is_err());
     }
 
     #[test]

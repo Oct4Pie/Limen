@@ -75,7 +75,9 @@ docker run --rm --platform linux/arm64 --cpus "$jobs" --memory 3g \
 printf '%s\n' "$build_inputs" > "$input_stamp"
 for dll in d3d11 dxgi; do
     file="$build_dir/src/$dll/$dll.dll"
-    /opt/homebrew/opt/llvm@15/bin/llvm-readobj --coff-load-config "$file" \
+    llvm_readobj=${LIMEN_LLVM_READOBJ:-/opt/homebrew/opt/llvm@15/bin/llvm-readobj}
+    if test "$(uname -s)" = Linux; then llvm_readobj=${LIMEN_LLVM_READOBJ:-$(command -v llvm-readobj-15)}; fi
+    "$llvm_readobj" --coff-load-config "$file" \
         | grep -Eq 'CHPEMetadataPointer: 0x[1-9A-Fa-f][0-9A-Fa-f]*'
     install -m 0644 "$file" "$output_dir/$dll.dll"
 done

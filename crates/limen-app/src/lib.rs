@@ -1,5 +1,6 @@
 //! Application-controller services shared by the native `Limen` binary.
 
+pub mod app_updates;
 mod archive_tool;
 pub mod bundle_resources;
 pub mod dependency_model;

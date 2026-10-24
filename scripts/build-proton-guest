@@ -12,7 +12,10 @@ sdk_image=registry.gitlab.steamos.cloud/proton/steamrt4/sdk/arm64-llvm@sha256:99
 build_name=limen-proton-11.0-2c
 jobs=${LIMEN_BUILD_JOBS:-2}
 fex_only=${LIMEN_PROTON_FEX_ONLY:-0}
-llvm_readobj=/opt/homebrew/opt/llvm@15/bin/llvm-readobj
+llvm_readobj=${LIMEN_LLVM_READOBJ:-/opt/homebrew/opt/llvm@15/bin/llvm-readobj}
+if test "$(uname -s)" = Linux; then
+    llvm_readobj=${LIMEN_LLVM_READOBJ:-$(command -v llvm-readobj-15)}
+fi
 fex_expected_description=FEX-2607
 profile=${LIMEN_PROTON_PROFILE:-stable}
 case "$profile" in
@@ -157,7 +160,8 @@ for command in curl docker git gmake patch python3 rsync file shasum tar; do
     }
 done
 
-bash_path=/opt/homebrew/bin/bash
+bash_path=${LIMEN_BASH:-/opt/homebrew/bin/bash}
+if test "$(uname -s)" = Linux; then bash_path=${LIMEN_BASH:-/bin/bash}; fi
 test -x "$bash_path" || {
     printf '%s\n' 'Homebrew Bash 4 or newer is required' >&2
     exit 1
