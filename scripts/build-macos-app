@@ -407,7 +407,7 @@ while test "$changed" = 1; do
     done
 done
 
-find -L "$contents" -type f -print | while IFS= read -r artifact; do
+find "$contents" -type f -print | while IFS= read -r artifact; do
     /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
     while IFS='|' read -r old new; do
         test -n "$old" || continue
@@ -514,6 +514,9 @@ find -L "$contents" -type f -print | while IFS= read -r artifact; do
     if test "$bundle_msc" = 1 && test "$artifact" = "$frameworks/libmetalirconverter.dylib"; then
         continue
     fi
+    # Source bottles/frameworks may be read-only. Change only their real
+    # staged copies, never a symlink target outside the bundle.
+    chmod u+w "$artifact"
     /usr/bin/strip -S "$artifact"
 done
 python3 "$project_dir/tools/check_public_leaks.py" "$bundle"
