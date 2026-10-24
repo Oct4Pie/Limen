@@ -13,6 +13,11 @@ listed here, please report it (see [Reporting a problem](#reporting-a-problem)).
 
 ## Games
 
+### The first download stopped
+
+Check your internet connection, then try again. Limen keeps completed pieces
+and resumes the download. You don’t need to remove your games or start over.
+
 ### A game crashes with "device lost" after the GPU stalls
 
 Some games submit GPU work that runs long enough for macOS to stop it (a Metal

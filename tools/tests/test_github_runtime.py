@@ -71,6 +71,16 @@ class GitHubRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "do not match"):
             rr.validate_record(record, "5", True)
 
+    def test_https_mirror_keeps_the_same_verified_bytes(self):
+        package = self.package()
+        record = stage(package, self.root / "mirror", "example/limen", "runtime-5", "5",
+                       asset_base_url="https://cdn.example.org/immutable/runtime-5/")
+        self.assertTrue(record["package_parts"][0]["url"].startswith("https://cdn.example.org/immutable/runtime-5/"))
+        self.assertEqual(record["package_sha256"], hashlib.sha256(package.read_bytes()).hexdigest())
+        for url in ("http://cdn.example.org/", "https://user:password@cdn.example.org/", "https://cdn.example.org/?x=1"):
+            with self.assertRaises(ValueError):
+                stage(package, self.root / "bad-mirror", "example/limen", "runtime-5", "5", asset_base_url=url)
+
     def test_manifest_only_archive_is_rejected_before_assets_exist(self):
         package = self.package(manifest_only=True)
         output = self.root / "assets"

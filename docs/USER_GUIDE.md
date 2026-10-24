@@ -49,6 +49,9 @@ The first launch downloads what Limen needs to run your games, then checks
 and installs it. Download progress shows how much has arrived and the total
 size. Some private builds include the download already.
 
+Limen downloads several small pieces at once and checks each one before
+installing it.
+
 You can cancel and resume later. Limen keeps your download progress, so a lost
 connection doesn't mean starting over. If setup stops, choose **Resume** or
 **Try Again**. **Details…** has more information if you need help.

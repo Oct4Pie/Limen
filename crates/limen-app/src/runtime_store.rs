@@ -790,7 +790,17 @@ impl RuntimeStore {
 
     fn download_parts(&self, partial: &Path, control: &SetupControl) -> Result<()> {
         let mut completed = 0_u64;
-        for part in &self.requirement.package_parts {
+        // Bounded prefetch keeps cancellation/reaping under SetupControl. A
+        // repeated content hash uses the serial path to avoid concurrent writers.
+        let unique = self
+            .requirement
+            .package_parts
+            .iter()
+            .map(|p| &p.sha256[..16])
+            .collect::<BTreeSet<_>>()
+            .len()
+            == self.requirement.package_parts.len();
+        for (index, part) in self.requirement.package_parts.iter().enumerate() {
             let end = completed + part.size;
             if fs::metadata(partial)?.len() >= end {
                 completed = end;
@@ -802,6 +812,9 @@ impl RuntimeStore {
                 .write(true)
                 .open(partial)?
                 .set_len(completed)?;
+            if unique && index % 4 == 0 {
+                self.prefetch_parts(index, completed, control)?;
+            }
             let requirement = RuntimeRequirement {
                 format_version: RUNTIME_FORMAT_VERSION,
                 runtime_version: self.requirement.runtime_version.clone(),
@@ -828,6 +841,7 @@ impl RuntimeStore {
                         &chunk,
                         completed,
                         self.requirement.package_size,
+                        &[],
                     )
                 })?;
             }
@@ -861,6 +875,77 @@ impl RuntimeStore {
             completed = end;
         }
         Ok(())
+    }
+
+    fn prefetch_parts(&self, index: usize, completed: u64, control: &SetupControl) -> Result<()> {
+        let mut jobs = Vec::new();
+        for part in self.requirement.package_parts.iter().skip(index).take(4) {
+            let chunk = self.cache.join(format!(
+                "LimenRuntimePart-{}-{}.tar.zst.partial",
+                self.required_version(),
+                &part.sha256[..16]
+            ));
+            let store = Self {
+                requirement: RuntimeRequirement {
+                    format_version: RUNTIME_FORMAT_VERSION,
+                    runtime_version: self.requirement.runtime_version.clone(),
+                    package_url: part.url.clone(),
+                    package_sha256: part.sha256.clone(),
+                    package_size: part.size,
+                    package_parts: Vec::new(),
+                },
+                root: self.root.clone(),
+                cache: self.cache.clone(),
+            };
+            jobs.push((store, chunk));
+        }
+        let progress: Vec<_> = jobs
+            .iter()
+            .map(|(s, p)| (p.clone(), s.requirement.package_size))
+            .collect();
+        let extra = progress.iter().map(|(_, size)| size).sum::<u64>();
+        require_available_bytes(
+            &self.cache,
+            extra.saturating_add(DOWNLOAD_MARGIN_BYTES),
+            "download Limen",
+        )?;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .iter()
+                .map(|(store, chunk)| {
+                    let progress = &progress;
+                    scope.spawn(move || -> Result<()> {
+                        store.prepare_partial_download(chunk, control)?;
+                        if verify_package_with_control(chunk, &store.requirement, control).is_err()
+                        {
+                            control.check_cancelled()?;
+                            store.download_partial_with(chunk, control, |command| {
+                                control.run_download_part(
+                                    command,
+                                    chunk,
+                                    completed,
+                                    self.requirement.package_size,
+                                    progress,
+                                )
+                            })?;
+                        }
+                        verify_package_with_control(chunk, &store.requirement, control)
+                    })
+                })
+                .collect();
+            // Join every worker, including on failure: no downloader can outlive
+            // the setup lease or keep writing after the player cancels. Assembly
+            // below reports failures in order and retains earlier verified
+            // parts.
+            for handle in handles {
+                match handle.join() {
+                    Ok(Err(error)) => control.log(&format!("Part prefetch: {error:#}")),
+                    Err(_) => bail!("runtime part download worker panicked"),
+                    Ok(Ok(())) => {}
+                }
+            }
+            control.check_cancelled()
+        })
     }
 
     fn download_partial_with(
@@ -1884,6 +1969,92 @@ mod tests {
             package_parts: Vec::new(),
         };
         assert!(requirement.validate().is_err());
+    }
+
+    #[test]
+    fn parallel_parts_keep_verified_later_chunks_for_retry() {
+        let directory = tempdir().unwrap();
+        let mut requirement = RuntimeRequirement {
+            format_version: 1,
+            runtime_version: "parallel-retry".to_owned(),
+            package_url: "file:///unused".to_owned(),
+            package_sha256: "0".repeat(64),
+            package_size: 0,
+            package_parts: Vec::new(),
+        };
+        let mut expected = Vec::new();
+        let mut sources = Vec::new();
+        for index in 0..6_u8 {
+            let data = vec![index; 8192];
+            let source = directory.path().join(format!("source-{index}"));
+            fs::write(&source, &data).unwrap();
+            requirement.package_parts.push(RuntimePart {
+                url: format!("file://{}", source.display()),
+                size: data.len() as u64,
+                sha256: sha256_file(&source).unwrap(),
+            });
+            requirement.package_size += data.len() as u64;
+            expected.extend(data);
+            sources.push(source);
+        }
+        let store = RuntimeStore::new(
+            &directory.path().join("support"),
+            &directory.path().join("cache"),
+            requirement.clone(),
+        )
+        .unwrap();
+        fs::create_dir_all(&store.cache).unwrap();
+        let partial = store.cache.join("assembly.partial");
+        fs::write(&partial, []).unwrap();
+        fs::remove_file(&sources[1]).unwrap();
+        assert!(
+            store
+                .download_parts(&partial, &SetupControl::default())
+                .is_err()
+        );
+        assert_eq!(fs::read(&partial).unwrap(), expected[..8192]);
+        // Later workers completed despite the missing second source. Resume
+        // must use those verified bytes even if the server loses them now.
+        fs::remove_file(&sources[2]).unwrap();
+        fs::remove_file(&sources[3]).unwrap();
+        fs::write(&sources[1], vec![1; 8192]).unwrap();
+        store
+            .download_parts(&partial, &SetupControl::default())
+            .unwrap();
+        assert_eq!(fs::read(partial).unwrap(), expected);
+    }
+
+    #[test]
+    fn repeated_part_hashes_do_not_race_a_shared_chunk_file() {
+        let directory = tempdir().unwrap();
+        let source = directory.path().join("source");
+        fs::write(&source, b"repeated").unwrap();
+        let part = RuntimePart {
+            url: format!("file://{}", source.display()),
+            size: 8,
+            sha256: sha256_file(&source).unwrap(),
+        };
+        let requirement = RuntimeRequirement {
+            format_version: 1,
+            runtime_version: "repeat".to_owned(),
+            package_url: "file:///unused".to_owned(),
+            package_sha256: "0".repeat(64),
+            package_size: 40,
+            package_parts: vec![part; 5],
+        };
+        let store = RuntimeStore::new(
+            &directory.path().join("support"),
+            &directory.path().join("cache"),
+            requirement,
+        )
+        .unwrap();
+        fs::create_dir_all(&store.cache).unwrap();
+        let partial = store.cache.join("assembly.partial");
+        fs::write(&partial, []).unwrap();
+        store
+            .download_parts(&partial, &SetupControl::default())
+            .unwrap();
+        assert_eq!(fs::read(partial).unwrap(), b"repeated".repeat(5));
     }
 
     #[test]

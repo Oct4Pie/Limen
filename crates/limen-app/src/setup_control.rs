@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::{
         Arc, Mutex,
@@ -19,6 +19,13 @@ use std::{
 
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_CAPTURE_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct ParallelDownloadProgress<'a> {
+    parts: &'a [(PathBuf, u64)],
+    completed: u64,
+    total: u64,
+}
 
 /// Resolve a setup click against the current main-thread state, not the state
 /// from an earlier drawing/accessibility snapshot. In particular, a late Cancel
@@ -397,6 +404,7 @@ impl SetupControl {
             download.map(|(path, total)| (path, total, 0)),
             ignore_stderr,
             None,
+            None,
         )
     }
 
@@ -406,8 +414,19 @@ impl SetupControl {
         path: &Path,
         completed: u64,
         total: u64,
+        parts: &[(PathBuf, u64)],
     ) -> Result<Output> {
-        self.run_monitored(command, Some((path, total, completed)), |_| false, None)
+        self.run_monitored(
+            command,
+            Some((path, total, completed)),
+            |_| false,
+            None,
+            (!parts.is_empty()).then_some(ParallelDownloadProgress {
+                parts,
+                completed,
+                total,
+            }),
+        )
     }
 
     pub(crate) fn run_tracking_file(
@@ -416,7 +435,7 @@ impl SetupControl {
         path: &Path,
         total: u64,
     ) -> Result<Output> {
-        self.run_monitored(command, None, |_| false, Some((path, total)))
+        self.run_monitored(command, None, |_| false, Some((path, total)), None)
     }
 
     fn run_monitored(
@@ -425,6 +444,7 @@ impl SetupControl {
         download: Option<(&Path, u64, u64)>,
         ignore_stderr: fn(&str) -> bool,
         file_progress: Option<(&Path, u64)>,
+        parallel_progress: Option<ParallelDownloadProgress<'_>>,
     ) -> Result<Output> {
         self.check_cancelled()?;
         let mut stdout = tempfile::tempfile().context("could not allocate setup stdout")?;
@@ -454,7 +474,20 @@ impl SetupControl {
                         .min(total),
                 );
             }
-            if let Some((path, total, completed)) = download {
+            if let Some(ParallelDownloadProgress {
+                parts,
+                completed,
+                total,
+            }) = &parallel_progress
+            {
+                let received = parts.iter().fold(*completed, |sum, (path, size)| {
+                    sum.saturating_add(fs::metadata(path).map_or(0, |m| m.len()).min(*size))
+                });
+                self.set_progress(SetupProgress::Downloading {
+                    received: received.min(*total),
+                    total: *total,
+                });
+            } else if let Some((path, total, completed)) = download {
                 let received = completed
                     .saturating_add(fs::metadata(path).map_or(0, |metadata| metadata.len()));
                 self.set_progress(SetupProgress::Downloading {
@@ -735,6 +768,49 @@ mod tests {
             !unrelated.cancelled,
             "display text alone is not a cancellation outcome"
         );
+    }
+
+    #[test]
+    fn parallel_downloads_report_aggregate_bytes_and_share_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = [
+            (directory.path().join("one"), 3),
+            (directory.path().join("two"), 4),
+        ];
+        fs::write(&paths[0].0, b"abc").unwrap();
+        fs::write(&paths[1].0, b"defg").unwrap();
+        let control = SetupControl::default();
+        control
+            .run_download_part(
+                Command::new("/bin/sleep").arg("0.02"),
+                &paths[0].0,
+                2,
+                10,
+                &paths,
+            )
+            .unwrap();
+        assert_eq!(
+            control.progress(),
+            SetupProgress::Downloading {
+                received: 9,
+                total: 10
+            }
+        );
+        let began = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    let control = &control;
+                    scope.spawn(move || control.run(Command::new("/bin/sleep").arg("20"), None))
+                })
+                .collect();
+            std::thread::sleep(Duration::from_millis(100));
+            control.cancel();
+            for handle in handles {
+                assert!(handle.join().unwrap().is_err());
+            }
+        });
+        assert!(began.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

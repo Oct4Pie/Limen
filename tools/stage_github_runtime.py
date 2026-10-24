@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 from urllib.parse import quote
+from urllib.parse import urlsplit
 
 try:
     from tools import runtime_release_gate, runtime_requirement
@@ -20,7 +21,7 @@ except ImportError:
     import runtime_release_gate
     import runtime_requirement
 
-PART_SIZE = 1024**3
+PART_SIZE = 64 * 1024**2
 MAX_REVIEW_BYTES = 4 * 1024**2
 
 
@@ -141,7 +142,8 @@ def source_review_receipt(inspected: dict, prepared: dict | None) -> dict:
 
 
 def stage(package: Path, output: Path, repository: str, tag: str, version: str,
-          *, part_size: int = PART_SIZE, source_review: Path | None = None) -> dict:
+          *, part_size: int = PART_SIZE, source_review: Path | None = None,
+          asset_base_url: str | None = None) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("repository must be an explicit GitHub owner/name")
     if not tag or any(ord(c) < 32 for c in tag):
@@ -150,6 +152,12 @@ def stage(package: Path, output: Path, repository: str, tag: str, version: str,
         raise ValueError("release parts must be smaller than 2 GiB")
     prepared = read_source_review(source_review) if source_review else None
     base = f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}"
+    if asset_base_url:
+        parsed = urlsplit(asset_base_url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                or parsed.query or parsed.fragment):
+            raise ValueError("asset base must be an HTTPS directory without credentials, query or fragment")
+        base = asset_base_url.rstrip("/")
     # Validate the complete member/manifest contract before writing assets.
     # Reuse the inspector's archive identity instead of hashing it a second time.
     inspected = runtime_release_gate.inspect_package(package, version=version)
@@ -207,11 +215,12 @@ def main() -> None:
     parser.add_argument("--repository", required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--asset-base-url", help="optional immutable HTTPS mirror/CDN directory")
     parser.add_argument("--source-review", type=Path,
                         help="bounded preparation summary for review; source archives are not uploaded")
     args = parser.parse_args()
     record = stage(args.package, args.output, args.repository, args.tag, args.version,
-                   source_review=args.source_review)
+                   source_review=args.source_review, asset_base_url=args.asset_base_url)
     print(f"Staged {len(record['package_parts'])} verified runtime assets in {args.output}")
 
 
