@@ -41,18 +41,20 @@ but are less tested; reports from them are especially welcome.
 2. Open it. Pre-release builds are not notarized by Apple yet; if macOS
    refuses to open the app, Control-click it in Finder and choose **Open**,
    or allow it in System Settings → Privacy & Security.
-3. The welcome screen says that a one-time setup creates your Linux
-   environment. Start it.
+3. The welcome screen then says Limen will set up everything it needs to run
+   your Windows games, once. Start it.
 
 The first launch prepares the **runtime**: a sealed, versioned package with
 the Linux kernel and a ready-made Debian disk image. Depending on the build,
 the runtime is either included in the app or downloaded (downloads resume if
 interrupted). Limen then verifies it, installs it, and creates your personal
-Linux disk. The progress lines read "Checking the Limen environment…",
-"Verifying Limen Runtime…", "Installing Limen Runtime…" and "Creating your
-private environment…". You can cancel and resume later.
+Linux disk. The progress lines read "Getting ready…", "Downloading Limen…"
+(only when it downloads), "Verifying download…", "Installing…" and "Setting
+up Limen…". You can cancel and resume later. If setup stops, choose **Resume**
+or **Try Again**; **Details…** shows the last step and the error.
 
-When setup finishes, the Linux desktop starts in the Limen window.
+When setup finishes, the window says "Limen is ready". Choose **Start** to
+open the Linux desktop in the Limen window.
 
 On first launch Limen also chooses how much of your Mac the Linux machine
 gets. It sets the number of CPU cores from your Mac's cores (leaving 2 for
@@ -71,8 +73,8 @@ Xwayland.
   and a controls item for sound, brightness, network and power.
 - **Dock** (bottom): pinned **Steam**, **Browser**, **Files** and
   **Terminal**. Click to open or switch to an app. Right-click for **Open** /
-  **New window**, **Hide** and **Close** per window, and, with several
-  windows, **All windows** and **Quit**. A small line under an icon shows the
+  **New Window**, **Hide** and **Close** per window, and, with several
+  windows, **All Windows** and **Quit**. A small line under an icon shows the
   app is running.
 - **Desktop**: shows the contents of `~/Desktop`, which starts empty. Files
   and shortcuts you put there appear as icons.
@@ -83,11 +85,11 @@ Xwayland.
 - **Browser**: Chromium. It works for ordinary browsing and downloads but is
   noticeably slower than a browser on macOS.
 
-The Limen window's toolbar on the Mac side has **Home** (minimise all guest
-windows), **Windows** (pick a guest window, even if the focused app ignores
-input), **Close Window** (ask the focused window to close; after five seconds
-Limen offers to end the program), **Mouse Capture**, **Full Screen** and
-**Power**.
+The Limen window's toolbar on the Mac side has **Home** (show the desktop),
+**Windows** (switch to another window), **Close Window** (close the front
+window; if it doesn't close, Limen offers **Force Quit**), **Mouse Capture**,
+**Controls** (opens **Sound & Brightness**, which changes Limen's volume and
+brightness, not your Mac's), **Full Screen** and **Power**.
 
 ## Playing games with Steam
 
@@ -112,8 +114,8 @@ A failed or timed-out shutdown shows an error and does not start a replacement
 client. See [capture recovery](TROUBLESHOOTING.md#steam-msc-capture-does-not-start).
 
 
-Limen sets up Steam so that every installed game runs with **Limen Proton 11
-(per-API routes)**, Limen's ARM64 build of Proton. Windows game code is x86 or
+Limen sets up Steam so that every installed game runs with **Limen Proton 11**,
+Limen's ARM64 build of Proton. Windows game code is x86 or
 x64; FEX translates it inside Linux. Steam also lists Valve's own x86-64
 Proton versions; those don't work in Limen. If you change a game's tool, use
 Limen Proton 11 or an entry marked `(ARM64)` (Steam → game → **Properties** →
@@ -185,9 +187,8 @@ not promise a stutter-free next launch.
 
 Game logging is minimal by default, because verbose logs can slow a game
 noticeably. To capture logs for a problem, open the game's **Properties** →
-**Compatibility**, choose **Limen Proton 11 (diagnostics)** instead of the
-normal Limen Proton 11 (per-API routes), reproduce the problem, then switch
-back. Only that game is affected, and Limen keeps your choice when Steam
+**Compatibility**, choose **Limen Proton 11 (Diagnostics)** instead of the
+normal **Limen Proton 11**, reproduce the problem, then switch back. Only that game is affected, and Limen keeps your choice when Steam
 restarts. The diagnostics run uses the same graphics routes and shader caches
 as a normal one; it adds verbose Wine, DXVK and VKD3D logs and crash
 watching. If the entry is missing, quit and reopen Steam once after updating
@@ -206,11 +207,11 @@ opens with **Run with Limen Proton**. Download installers with the browser
   inside a Steam game's folder uses that game's prefix.
 - Limen detects which graphics APIs the program uses and applies the route
   you chose for each API in Settings.
-- If the program fails, a terminal stays open with the error and log path.
+- If the program fails, a terminal titled "<program> Quit Unexpectedly"
+  stays open with the end of its logs and their full paths.
 
 To capture logs for one program, right-click it and choose **Open With** →
-**Run with Limen Proton (diagnostics)**. A double-click still runs it
-normally.
+**Run with Diagnostics**. A double-click still runs it normally.
 
 ## Session records and privacy in the next pre-release
 
@@ -220,9 +221,11 @@ upload destination, so automatic summaries are not sent. Report text and log
 tails are separate from automatic summaries and require review before export.
 
 The first time Limen starts, before it prepares anything, it asks "Help
-improve Limen?" with Share and Don't Share; pressing Return or Escape picks
-neither. Change the answer later in Settings › General › Share anonymous
-summaries, where Show Details… lists exactly what is and isn't sent. The
+improve Limen?": "Share anonymous reports of how games run, so we know which
+ones need work. You can change this anytime in Settings. Choose **Share** or
+**Don't Share**; pressing Return or Escape picks neither. Change the answer
+later in Settings › General › **Share anonymous summaries**. **What is
+shared** → **Show Details…** lists exactly what is and isn't sent. The
 session history and report-preview screens are still being integrated.
 
 Venus measurements describe calls to the game's Vulkan present API. Neptune
@@ -244,18 +247,18 @@ closed. Shut down Linux before removing a share when you need all existing
 access to end. A same-folder change to Read only stops subsequent writes.
 
 **Clipboard**: only plain text is shared (up to 64 KiB), and it is **off** by
-default. In Settings → General → **Text clipboard**, choose **Mac → Linux**,
-**Linux → Mac** or **Both directions**. This applies immediately; copy the
+default. In Settings → General → **Clipboard**, choose **Mac → Limen**,
+**Limen → Mac** or **Both Directions**. This applies immediately; copy the
 text again after changing it. In Linux, paste with Cmd+V (sent as Ctrl+V) or
 Ctrl+Shift+V. In Limen Terminal, Ctrl+Shift+C copies and Ctrl+C still
 interrupts a program.
 
 ## Display, full screen and Retina
 
-- **Resizing**: with **Window resizing** set to **Follow window size** (the
+- **Resizing**: with **Window resizing** set to **Match Window Size** (the
   default), drag the Limen window's edge and the Linux desktop changes to
-  match after you let go. **Keep fixed guest resolution** keeps the
-  **Resolution** you chose and scales the picture instead.
+  match after you let go. **Fixed Resolution** keeps the **Resolution** you
+  chose and scales the picture instead.
 - **Full screen**: View → **Toggle Full Screen** (Ctrl+Cmd+F) or the **Full
   Screen** toolbar button. The Mac menu bar, Dock and toolbar hide
   automatically. **Start in** can open Limen in full screen.
@@ -276,12 +279,12 @@ the VM.
 
 Click inside the Linux desktop to send the mouse and keyboard to Linux.
 Mouse buttons 4 and 5 and horizontal scrolling are forwarded along with the
-usual left, right, middle and vertical-wheel inputs. Releasing guest input or
-switching away releases held mouse buttons.
+usual left, right, middle and vertical-wheel inputs. Releasing the mouse and
+keyboard or switching away releases held mouse buttons.
 
 | Shortcut | What it does |
 | --- | --- |
-| Cmd+Esc | Release the mouse and keyboard back to macOS (also View → Release Guest Input) |
+| Cmd+Esc | Release the mouse and keyboard back to macOS (also View → Release Mouse and Keyboard) |
 | Control+Option | Also releases a captured pointer |
 | Ctrl+Cmd+F | Toggle full screen |
 | Cmd+, | Open Settings |
@@ -314,18 +317,18 @@ Shut down Linux before you power off or log out of the Mac:
 
 - Press **Cmd+Q**, use the **Power** toolbar button, or close the Limen window.
   Limen asks Linux to shut down and shows "Shutting Down…".
-- Or, inside Linux, open the top bar's controls (guest settings) and choose
-  **Power off…** → **Shut down**.
+- Or, inside Linux, open **Quick Settings** from the top bar and choose
+  **Shut Down…** → **Shut Down**. Open games and apps will quit.
 
-If Linux doesn't stop within 30 seconds, Limen offers **Force Stop** or
-keeping waiting. Prefer waiting: Force Stop interrupts disk writes, and the
-disk then needs **Check Disk** / **Recover** (also in the Limen menu → **Disk
-Recovery…**) before you can play again.
+If Linux doesn't stop within 30 seconds, Limen says it is taking a while to
+shut down and offers **Force Stop**. Prefer waiting: Force Stop can interrupt
+files being saved, and Limen then needs **Check Disk** / **Recover** (also in
+the Limen menu → **Disk Recovery…**) before you can play again.
 
 ## Updating Limen
 
 Replace Limen.app with the new version and open it. If the new version has a
-newer runtime, Limen shows "Updating your environment" and refreshes your
+newer runtime, Limen shows "Updating Limen" and refreshes your
 existing Linux disk **in place**: it replaces only Limen's own system files
 and keeps your home folder, Steam, installed games, Wine prefixes and saves.
 The disk is checked before and after. An interrupted update is recorded so
@@ -343,7 +346,7 @@ there is currently no normal Restore Backup action in the app.
 ## Disk space
 
 - The Linux disk starts at **32 GB**. To make room for more games, choose a
-  larger **Linux disk size** in Settings → General. It applies the next time
+  larger **Disk size** in Settings → General. It applies the next time
   the VM starts, while the disk is not in use.
 - The disk file is **sparse**: it only uses the space Linux has actually
   written, not its maximum size. Growing it needs only 1 GiB free on the Mac.
@@ -419,10 +422,10 @@ requested or displayed route differ from the effective process route. Read
 [the current limitations](TROUBLESHOOTING.md#route-selection-and-library-limitations)
 when diagnosing a mismatch.
 
-An incompatible classic OpenGL route on a Zink desktop is rejected before the
-game starts. If one process needs a different compatible helper route, the
-notice explains the adjustment. Routing details remain in the game's logs. The
-packaged dialogs and cross-route game output still await live acceptance; see
+An incompatible classic OpenGL route on a Zink desktop is rejected before the game
+starts. If one process needs a different compatible helper route, the notice
+explains the adjustment. Routing details remain in the game's logs. The packaged
+dialogs and cross-route game output still await live acceptance; see
 [Status](STATUS.md).
 
 ### Pre-release defaults
@@ -460,7 +463,7 @@ until the desktop has run once and Limen has checked what the guest supports.
 
 **Experimental** means the route is available for testing and is not qualified.
 It does not establish that a particular game has run, and some paths can fail
-before graphics initialization. **Ready** in the current Library means the
+before graphics initialization. **Available** in the current Library means the
 configuration passed its eligibility checks, not that gameplay was verified.
 **Diagnostic** means the route exists to find where a problem is, not to play
 on. No route is marked stable yet.
@@ -481,10 +484,12 @@ and start it again). Graphics routes apply to programs you open next.
 | **Internet access** | Network for Linux (NAT through your Mac). On by default. Next VM start. | Turn off for offline testing. Developer SSH needs it on. |
 | **Sound** | Audio output from Linux to your Mac. On by default. Next VM start. | Turn off to rule out audio problems. |
 | **Keyboard and mouse** | Enables the guest keyboard and mouse devices. Normal sessions do not expose a gamepad. | Keep On; physical controller forwarding is not implemented. |
-| **Text clipboard** | Shares copied text: Off (default), Mac → Linux, Linux → Mac or Both directions. Applies immediately. | Turn on to paste between Mac and Linux. |
-| **Linux disk size** | Maximum size of the Linux disk: 32 GB to 1 TB. It only grows, at the next VM start, and uses only the space actually written. | When games need more room. You can't shrink it later. |
+| **Clipboard** | Shares copied text: Off (default), Mac → Limen, Limen → Mac or Both Directions. Applies immediately. | Turn on to paste between Mac and Linux. |
+| **Disk size** | Maximum size of the Linux disk: 32 GB to 1 TB. It only grows, at the next VM start, and uses only the space actually written. | When games need more room. You can't shrink it later. |
 | **Keep a backup before updates** | Keeps one pre-update disk copy until an observed boot and verified clean shutdown; an existing valid backup is reused. Off by default. | An additional retained copy, separate from automatic interrupted-update recovery; no normal Restore Backup action is provided yet. |
-| **Storage** | **Delete Backup** and **Delete Old Copies…** remove update backups and old disk copies. | To free Mac space after a successful update. |
+| **Storage** | **Delete Backup** removes the update backup; **Free Up Space…** deletes older versions of the disk. | To free Mac space after a successful update. |
+| **Cleanup** | **Retry Cleanup** runs storage cleanup again after Limen shuts down. | Only if cleanup reported a problem. |
+| **Share anonymous summaries** | Your answer to the first-start question: Share or Don't Share. **What is shared** → **Show Details…** lists what is and isn't sent. | Whenever you change your mind. |
 
 ### Display
 
@@ -493,7 +498,7 @@ and start it again). Graphics routes apply to programs you open next.
 | **Resolution** | Linux desktop size: 1280 × 720 (default), 1920 × 1080 or 2560 × 1440. Next VM start. | Pick a larger size for a large display, especially with fixed resolution. |
 | **Interface scale** | Standard (1×, default) or Retina (2×), including desktop scaling. Next VM start. | Retina for a denser interface; game resolution and performance depend on the selected game/display settings. |
 | **Start in** | Windowed (default) or Full Screen. Next VM start. | If you always play full screen. |
-| **Window resizing** | Follow window size (default) or Keep fixed guest resolution. Next VM start. | Fixed if a game misbehaves when the desktop size changes. |
+| **Window resizing** | Match Window Size (default) or Fixed Resolution. Next VM start. | Fixed if a game misbehaves when the desktop size changes. |
 
 ### Graphics
 
@@ -503,7 +508,7 @@ route with its status; routes that can't run that API are disabled with a
 reason. Changes apply to programs you open next; programs already running
 keep their route. See [Graphics routes explained](#graphics-routes-explained).
 
-**Guest desktop** chooses how the Linux desktop itself is drawn:
+**Desktop** chooses how the Linux desktop itself is drawn:
 Zink / Venus / KosmicKrisp (the default), VirGL / Apple OpenGL, or VirGL /
 ANGLE (legacy). Changing it needs a VM restart and resets API routes that
 don't work with the new desktop.
@@ -526,19 +531,18 @@ written to the game log.
 ### Sharing
 
 **Shared folders** lists the Mac folders Linux can see, with **Access**
-(Read and write, or Read only) for the selected folder, and **Add Folder…** /
+(Read and Write, or Read Only) for the selected folder, and **Add Folder…** /
 **Remove**. See [Shared folders and clipboard](#shared-folders-and-clipboard).
 
 ### Advanced
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
-| **Translation cache** | FEX's cache of translated x86 code: Disabled (default) or a temporary 256 MiB cache that is cleared at shutdown. Next VM start. | Leave disabled unless you are comparing performance. |
+| **Translation cache** | FEX's cache of translated x86 code: Off (Recommended, the default) or On (256 MB, Cleared at Restart). Next VM start. | Leave off unless you are comparing performance. |
 | **Display refresh** | 30, 60 (default) or 120 Hz for the Linux display and Mac presenter. Applies while running. | 120 Hz on a ProMotion display; 30 Hz to save power. |
-| **Game logs** | **Minimal** (default) keeps only crash records; **Verbose** logs Proton, Wine, DXVK and VKD3D-Proton for every program. Next VM start. | Prefer diagnostics mode for one game. Use Verbose only when you can't, and switch back: it can slow games noticeably. |
-| **Allow SSH from this Mac (developer)** | Lets you `ssh` into Linux from this Mac only (127.0.0.1, port 38722), with a key Limen creates. Off by default. Next VM start. Needs Internet access on. | Developers and detailed bug hunting. **Connect with SSH → Copy command** gives the exact command. |
+| **Game logs** | **Minimal (Recommended)**, the default, keeps only crash records; **Detailed for Every Game (Slower)** logs Proton, Wine, DXVK and VKD3D-Proton for every program. Logs are saved in `machines/default/game-logs`. Next VM start. | Prefer diagnostics mode for one game. Use Detailed only when you can't, and switch back: it can slow games noticeably. |
+| **SSH access (developer)** | Lets you `ssh` into Linux from this Mac only (127.0.0.1, port 38722), with a key Limen creates. Off by default. Next VM start. Needs Internet access on. | Developers and detailed bug hunting. **Connect with SSH → Copy Command** gives the exact command. |
 | **Recovery console (developer)** | A private text console into Linux through a socket on your Mac. Off by default. Next VM start. | When the desktop doesn't start and a developer asks for it. |
 
-The Settings note under **Game logs** may mention a Linux log path; logs
-actually land on the Mac in `machines/default/game-logs/` (see [Where Limen
+Game logs land on the Mac in `machines/default/game-logs/` (see [Where Limen
 keeps its data](#where-limen-keeps-its-data)).

@@ -148,8 +148,8 @@ online play; you risk being flagged.
 
 ### Route selection and Library limitations
 
-The current Library's **Ready** label means a route is selectable, not that a
-game has been tested on it. Its title summary can show the representative
+The current Library's **Available** label means a route is selectable, not
+that a game has been tested on it. Its title summary can show the representative
 Direct3D 11 choice even when the game uses another API. Saved title overrides
 apply only to APIs that the selected route supports; other APIs retain their
 global choices. Neither a picker nor a summary proves what the game loaded.
@@ -161,9 +161,9 @@ Several consistency fixes are still open:
   changing it. Switching the guest desktop can also reset more routes than the
   UI wording suggests.
 - An unavailable saved Library route may be absent from its picker, and one
-  invalid title setting can prevent the whole Library and its Revert action
-  from loading. Preserve the error and report it; deleting game files is not
-  a repair for a title-policy error.
+  invalid title setting can prevent the whole Library and its **Use App
+  Default** action from loading. Preserve the error and report it; deleting
+  game files is not a repair for a title-policy error.
 - Older migrated settings and programs that choose their renderer dynamically
   can disagree with the requested route. A route publication error can also
   leave global and title settings at different revisions.
@@ -195,7 +195,12 @@ default DXVK route.
 
 .NET, Visual C++ and DirectX redistributables mostly install, but some
 installers and dependency packages still fail. PhysX refuses to install on
-ARM64. Report installers that fail with their logs.
+ARM64; Limen shows "Component Not Available" for it. When a game needs a
+component, the guest asks "Install Missing Components?"; choose **Not Now** to
+skip. Library → **Components…** can schedule an install for the next
+launch or **Reset Windows Setup**, which gives the game a fresh Windows setup
+and keeps a backup of the old one, including saves. Report installers that
+fail with their logs.
 
 ### Java games
 
@@ -222,7 +227,9 @@ Closing the window can send Steam to its background/tray mode. Choose
 **Quit Steam** from the guest desktop menu to exit fully, or run
 `limen-steam --quit` in a guest Terminal. Complete any Steam confirmation and
 wait for cloud sync. The Quit command's log is `~/build/limen/log/steam-quit.log`;
-ordinary launch errors are in `~/build/limen/log/steam-launch.log`.
+ordinary launch errors are in `~/build/limen/log/steam-launch.log`. If Steam
+fails to open or quit, a "Steam Couldn't Start" or "Steam Couldn't Quit"
+dialog shows that log's path; include it in a report.
 
 If the control is missing, report the runtime version rather than deleting Steam
 files or resetting its account.
@@ -264,6 +271,18 @@ black window and is off. Steam can feel slow; games aren't affected by this.
 Downloading games inside the guest costs noticeable CPU and can drop network
 frames. Let large downloads finish before playing.
 
+### "Running Low on Memory"
+
+When Linux runs short of memory, Limen asks a program to quit, or closes it,
+and says which one. Close other apps before trying again, or give Linux more
+**Memory** in Settings → General (next VM start).
+
+### "Limen Couldn't Start" inside the desktop
+
+The Linux desktop didn't finish starting. Quit Limen and open it again. If it
+keeps happening, report it with Limen's session logs (see
+[Reporting a problem](#reporting-a-problem)).
+
 ### No sound
 
 Sound goes through the guest's PipeWire to your Mac. Check Settings → General
@@ -278,8 +297,8 @@ mouse for now.
 
 ### Copy and paste doesn't work
 
-The text clipboard is **off** by default. Turn it on in Settings → General →
-**Text clipboard**. Only plain text is shared. Paste with Cmd+V or
+The clipboard is **off** by default. Turn it on in Settings → General →
+**Clipboard**. Only plain text is shared. Paste with Cmd+V or
 Ctrl+Shift+V in the guest; copy again after changing the setting.
 
 ## Storage
@@ -293,7 +312,7 @@ itself once a little space is free). Limen warns when free space drops below
 
 ### The Linux disk is full
 
-The Linux disk starts at 32 GB. Grow it in Settings → General → **Linux disk
+The Linux disk starts at 32 GB. Grow it in Settings → General → **Disk
 size**; the new size applies at the next VM start. The disk file is sparse:
 it only takes the space Linux actually uses, and growing it needs only 1 GiB
 free on the Mac. It can't be shrunk.
@@ -301,11 +320,11 @@ free on the Mac. It can't be shrunk.
 ### Limen offers to check or recover the disk
 
 After a forced stop (power loss, a crash, or **Force Stop**) the Linux disk
-needs recovery before Play: Home offers **Check Disk** (inspect it) and
-**Recover** (save the filesystem metadata and repair it in place). The same
-tools are in the Limen menu → **Disk Recovery…**. Avoid forced stops; shut
-down from the guest or quit Limen normally (Cmd+Q asks Linux to shut down
-cleanly).
+needs recovery before Play: Home says "Limen's disk needs repair before it can
+start" and offers **Check Disk** (look for problems) and **Recover** (repair
+it in place). The same tools are in the Limen menu → **Disk Recovery…**. Avoid
+forced stops; shut down from the guest or quit Limen normally (Cmd+Q asks
+Linux to shut down cleanly).
 
 ### Updates take a long time on a big disk
 
@@ -325,8 +344,8 @@ allow it in System Settings → Privacy & Security.
 
 Limen doesn't include the x86-64 Linux runtime that Valve's x86-64 Proton
 builds need. Choose **Limen Proton 11** or a Proton entry marked `(ARM64)` in
-a game's Compatibility settings. Limen shows a notice if an unsupported tool
-is used ([Note 0007](decisions/0007-x86-proton-tool-notice.md)).
+a game's Compatibility settings. Limen shows "Choose Another Proton Version"
+if an unsupported tool is used ([Note 0007](decisions/0007-x86-proton-tool-notice.md)).
 
 ## Reporting a problem
 
@@ -336,15 +355,15 @@ problem, run just that game in **diagnostics mode** while you reproduce it:
 
 - **Steam games:** right-click the game → **Properties** → **Compatibility**,
   tick "Force the use of a specific Steam Play compatibility tool" and choose
-  **Limen Proton 11 (diagnostics)** instead of the normal **Limen Proton 11
-  (per-API routes)**. Reproduce the problem, then switch back to the normal one.
+  **Limen Proton 11 (Diagnostics)** instead of the normal **Limen Proton
+  11**. Reproduce the problem, then switch back to the normal one.
 - **`.exe` and `.msi` files:** right-click the program and choose **Open
-  With** → **Run with Limen Proton (diagnostics)**.
+  With** → **Run with Diagnostics**.
 - **Steam game icons on the desktop** start the game through Steam, so they
   follow the tool chosen in the game's Compatibility properties.
 - If neither entry is there after an update, quit and reopen Steam once. As a
-  last resort, Settings → Advanced → **Game logs** → Verbose logs every game
-  until you set it back.
+  last resort, Settings → Advanced → **Game logs** → **Detailed for Every
+  Game (Slower)** logs every game until you set it back.
 
 The logs land on your Mac, in:
 
