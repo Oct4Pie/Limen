@@ -476,18 +476,17 @@ You can change the route for each API in Settings → Graphics.
 | DXVK / Venus / KosmicKrisp | D3D8–11 | Experimental | The default for older Direct3D; the most-tested game path |
 | DXVK / Venus / MoltenVK | D3D11 | Experimental | Same translator on MoltenVK; MoltenVK can't run D3D8, D3D9 or D3D10 |
 | VKD3D-Proton / Venus / KosmicKrisp | D3D12 | Experimental | The default for Direct3D 12; feature level 11_1 |
-| VKD3D-Proton / Venus / MoltenVK | D3D12 | Experimental | Direct3D 12 on MoltenVK |
 | Wine vkd3d FL 11_x / Venus / KosmicKrisp or MoltenVK | D3D12 | Experimental | Wine's own, simpler Direct3D 12 translator |
-| Neptune / DXMT | D3D11 | Experimental | Direct3D 11 straight to Metal through DXMT, no Vulkan in between |
+| Neptune / DXMT | D3D11 | Experimental | Available with the Zink desktop; Direct3D 11 straight to Metal through DXMT |
 | WineD3D / pinned Zink / KosmicKrisp | OpenGL, D3D8–11 | Experimental | The default for OpenGL games |
-| WineD3D / VirGL / Apple OpenGL | OpenGL, D3D8–11 | Experimental | Older OpenGL path on Apple's OpenGL; needs the matching desktop |
 | Venus / MoltenVK, Venus / KosmicKrisp | Vulkan | Experimental | Native Vulkan games; MoltenVK is the default |
-| WineD3D / VirGL / ANGLE | OpenGL, D3D8–11 | Diagnostic | Legacy OpenGL 2.1 path, for comparison |
+| WineD3D / VirGL / ANGLE | OpenGL, D3D8/9/11 | Diagnostic | Older OpenGL games; needs the ANGLE desktop. Choose DXVK for newer Direct3D games |
 | LLVMpipe and Lavapipe routes | various | Diagnostic | Draw on the CPU; very slow, only to tell a driver bug from a game bug |
 
 Settings shows only routes supported by your current setup and desktop
 profile. Start Limen once to check graphics support. Changing the desktop
 refreshes these choices; Limen tells you if a saved choice needs resetting.
+D3D9 with WineD3D software rendering is available only with the Zink desktop.
 
 **Experimental** means the route is available for testing and is not qualified.
 It does not establish that a particular game has run, and some paths can fail

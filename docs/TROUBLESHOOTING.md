@@ -186,6 +186,12 @@ Some X11 games in fullscreen (GTA IV was the test case) freeze for about one
 second at intervals. Windowed mode (often Alt+Enter) is smoother but not
 fully fixed.
 
+The ANGLE desktop doesn't offer Neptune/DXMT or WineD3D for Direct3D 10.
+Those combinations failed the pre-release checks. D3D9 software rendering
+through WineD3D is also limited to Zink while a diagnostic hang is investigated.
+Choose DXVK, or use the Zink desktop for Neptune/DXMT. WineD3D on ANGLE
+supports only older graphics features, even when a game uses the Direct3D 11 API.
+
 ### Rockstar's launcher fails on Neptune/DXMT
 
 GTA IV's Rockstar launcher doesn't start on the Neptune/DXMT route. Use the
