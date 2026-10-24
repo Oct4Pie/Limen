@@ -331,6 +331,7 @@ impl DiskStore {
             bail!("guest-seed archive member runtime-root.ext4 is not a regular file");
         }
         validate_disk(&extracted, "extracted guest seed")?;
+        compact_seed_zero_extents(&extracted, control)?;
         fs::File::open(&extracted)?
             .sync_all()
             .context("could not sync the prepared personal environment")?;
@@ -699,6 +700,84 @@ impl DiskStore {
     }
 }
 
+// APFS may allocate gaps between small writes even when tar skips zero blocks.
+// Reclaim only complete, verified-zero 16 KiB blocks in this unpublished file.
+// Never run this on an existing personal disk.
+#[cfg(target_os = "macos")]
+fn compact_seed_zero_extents(path: &Path, control: &SetupControl) -> Result<()> {
+    use std::io::Read;
+    let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let length = file.metadata()?.len();
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    let zeros = [0_u8; 16 * 1024];
+    let mut position = 0;
+    let mut zero_start = None;
+    control.phase("Preparing files", length, true);
+    loop {
+        control.check_cancelled()?;
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        // File reads need not fill the buffer. Align the next scan position
+        // without ever treating a partial block as safe to discard.
+        let count = if count < buffer.len() {
+            let mut count = count;
+            while count < buffer.len() {
+                let read = file.read(&mut buffer[count..])?;
+                if read == 0 {
+                    break;
+                }
+                count += read;
+            }
+            count
+        } else {
+            count
+        };
+        for block in buffer[..count].chunks(zeros.len()) {
+            if block == zeros {
+                zero_start.get_or_insert(position);
+            } else if let Some(start) = zero_start.take() {
+                punch_seed_hole(&file, start, position - start)?;
+            }
+            position += block.len() as u64;
+        }
+        control.advance(position);
+    }
+    if let Some(start) = zero_start {
+        punch_seed_hole(&file, start, position - start)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn punch_seed_hole(file: &fs::File, offset: u64, length: u64) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let argument = libc::fpunchhole_t {
+        fp_flags: 0,
+        reserved: 0,
+        fp_offset: libc::off_t::try_from(offset)?,
+        fp_length: libc::off_t::try_from(length)?,
+    };
+    // SAFETY: the writable descriptor and the initialized argument remain
+    // valid for this call. The range contains only verified zero blocks.
+    let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &argument) };
+    if result == -1 {
+        let error = std::io::Error::last_os_error();
+        // Other writable filesystems may lack hole punching. Keeping their
+        // allocated zero blocks preserves the exact disk contents.
+        if error.raw_os_error() != Some(libc::ENOTSUP) {
+            return Err(error).context("could not reclaim empty seed blocks");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn compact_seed_zero_extents(_path: &Path, _control: &SetupControl) -> Result<()> {
+    Ok(())
+}
+
 fn valid_selection(record: &MachineRecord) -> bool {
     if record
         .runtime_package_sha256
@@ -1047,7 +1126,9 @@ mod tests {
         // APFS can fully allocate small files despite sparse seeks. Use a
         // large enough ordinary member to expose the zero-block regression.
         let mut bytes = vec![0_u8; 64 * 1024 * 1024];
-        bytes[4 * 1024 * 1024..4 * 1024 * 1024 + 5].copy_from_slice(b"LIMEN");
+        for offset in (4 * 1024 * 1024..48 * 1024 * 1024).step_by(4 * 1024 * 1024) {
+            bytes[offset..offset + 5].copy_from_slice(b"LIMEN");
+        }
         fs::write(source_directory.path().join("runtime-root.ext4"), &bytes).unwrap();
         // USTAR has no sparse map. This reproduces the canonical seed's
         // ordinary member rather than relying on tar's sparse-input detection.

@@ -414,6 +414,7 @@ dependencies = [
  "anyhow",
  "base64",
  "block2",
+ "libc",
  "limen-core",
  "limen-disk-lease",
  "limen-protocol",
