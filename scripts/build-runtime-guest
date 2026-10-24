@@ -678,6 +678,7 @@ write_runtime_manifest() {
         /usr/local/sbin/limen-agent-service \
         /usr/local/sbin/limen-gamepads \
         /usr/local/bin/limen-core-dump \
+        /usr/local/share/limen/runtime-symbols.json \
         /sbin/limen-runtime-init
     write_component memory-guard 1.9.0-limen \
         'https://github.com/rfjakob/earlyoom' v1.9.0 \
@@ -1213,6 +1214,21 @@ install -m 0644 "$neptune_arm64ec/build.lock" \
     "$stage/opt/limen/neptune/build.lock"
 install -m 0644 "$neptune_pe32/build.lock" \
     "$stage/opt/limen/neptune/pe32.build.lock"
+# Split before hashing/signing the staged artifacts. Keep optional symbols
+# outside both player and developer images; the signed guest index binds them
+# to the exact shipped binaries. No source component output is modified.
+objcopy=${LIMEN_LLVM_OBJCOPY:-llvm-objcopy}
+if ! command -v "$objcopy" >/dev/null 2>&1 && test "$(uname -s)" = Darwin; then
+    objcopy=/opt/homebrew/opt/llvm/bin/llvm-objcopy
+fi
+python3 "$project_dir/tools/trim_runtime.py" --root "$stage" \
+    --symbols "$runtime_dir/symbols" --objcopy "$objcopy" \
+    > "$runtime_dir/size-trim.json"
+python3 "$project_dir/tools/check_public_leaks.py" "$runtime_dir/symbols"
+tar -C "$runtime_dir/symbols" -cf - . | zstd -q -9 -T1 \
+    -o "$runtime_dir/LimenRuntime-symbols.tar.zst"
+shasum -a 256 "$runtime_dir/LimenRuntime-symbols.tar.zst" \
+    > "$runtime_dir/LimenRuntime-symbols.tar.zst.sha256"
 # The builder's manifest records host absolute paths. Recreate it inside the
 # guest with relative names so the runtime can check the exact four staged
 # pieces before it changes an isolated Proton prefix.
@@ -1265,6 +1281,9 @@ mv "$disk_temporary" "$guest_dir/runtime-root.ext4"
 # package layer is extracted over the same tree, so the dev disk is the player
 # disk plus tools.
 tar -xf "$arm_dev_tar" -C "$stage"
+python3 "$project_dir/tools/trim_runtime.py" --root "$stage" \
+    --symbols "$runtime_dir/developer-symbols" --objcopy "$objcopy" --preserve-index \
+    > "$runtime_dir/developer-size-trim.json"
 install_venus_guest
 install -d \
     "$stage/opt/limen/workloads" \
@@ -1335,7 +1354,7 @@ mv "$dev_disk_temporary" "$guest_dir/runtime-dev.ext4"
 # Package the immutable sparse user seed once beside the canonical image.
 # Limen.app iterations can copy this archive instead of recompressing the
 # same multi-gigabyte ext4 file for every host-shell build.
-tar -C "$guest_dir" -caf "$guest_dir/runtime-root.ext4.tar.zst" runtime-root.ext4
+python3 "$project_dir/tools/runtime_seed.py" "$guest_dir/runtime-root.ext4" "$guest_dir/runtime-root.ext4.tar.zst"
 
 docker run --rm --platform linux/arm64 "$arm_user_image" \
     dpkg-query -W '-f=${Package}\t${Version}\n' \

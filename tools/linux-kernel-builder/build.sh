@@ -25,6 +25,14 @@ if test -n "${LIMEN_KERNEL_OUTPUT_DIR:-}"; then
 fi
 trace=${LIMEN_KERNEL_TRACE:-0}
 case "$trace" in 0|1) ;; *) echo 'LIMEN_KERNEL_TRACE must be 0 or 1' >&2; exit 2 ;; esac
+compressed_root=${LIMEN_KERNEL_COMPRESSED_ROOT:-0}
+case "$compressed_root" in
+    0) ;;
+    1) test -n "${LIMEN_KERNEL_OUTPUT_DIR:-}" || {
+        echo 'Compressed-root experiments require an isolated output directory' >&2; exit 2;
+    } ;;
+    *) echo 'LIMEN_KERNEL_COMPRESSED_ROOT must be 0 or 1' >&2; exit 2 ;;
+esac
 virtgpu_patch="/workspace/tools/linux-kernel-builder/virtio-gpu-host-visible-16k.patch"
 tso_patch="/workspace/tools/linux-kernel-builder/limen-fixed-tso-prctl.patch"
 scanout_patch="/workspace/tools/linux-kernel-builder/limen-scanout-release.patch"
@@ -115,6 +123,12 @@ $config --enable SND
 $config --enable SND_PCM
 $config --enable SND_VIRTIO
 $config --enable EXT4_FS
+if test "$compressed_root" = 1; then
+    for feature in EROFS_FS EROFS_FS_ZIP EROFS_FS_ZIP_LZMA EROFS_FS_ZIP_DEFLATE \
+        EROFS_FS_ZIP_ZSTD SQUASHFS SQUASHFS_LZ4 SQUASHFS_ZSTD OVERLAY_FS BLK_DEV_LOOP; do
+        $config --enable "$feature"
+    done
+fi
 # Shared Mac folders: FUSE over virtio-fs, built in because the guest loads
 # no modules.
 $config --enable FUSE_FS

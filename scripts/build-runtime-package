@@ -72,15 +72,13 @@ seed_archive="$seed.tar.zst"
 if test "$(basename -- "$seed")" != runtime-root.ext4; then
     # DiskStore extracts this exact member. A developer image or renamed seed
     # must keep its bytes but use the installer's canonical archive name.
-    mkdir "$temporary/seed"
-    ln -s "$seed" "$temporary/seed/runtime-root.ext4"
-    tar -h -C "$temporary/seed" -caf "$stage/guest-seed/runtime-root.ext4.tar.zst" runtime-root.ext4
+    python3 "$project_dir/tools/runtime_seed.py" "$seed" "$stage/guest-seed/runtime-root.ext4.tar.zst"
 elif test -f "$seed_archive" && \
     python3 "$project_dir/tools/runtime_release_gate.py" seed-cache-match \
         --seed "$seed" --archive "$seed_archive"; then
     cp "$seed_archive" "$stage/guest-seed/runtime-root.ext4.tar.zst"
 else
-    tar -C "$(dirname -- "$seed")" -caf "$stage/guest-seed/runtime-root.ext4.tar.zst" "$(basename -- "$seed")"
+    python3 "$project_dir/tools/runtime_seed.py" "$seed" "$stage/guest-seed/runtime-root.ext4.tar.zst"
 fi
 
 python3 - "$stage" "$runtime_version" "$temporary/graphics-provenance.json" \

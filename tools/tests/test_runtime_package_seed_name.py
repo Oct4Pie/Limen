@@ -45,6 +45,22 @@ class RuntimeSeedArchiveTests(unittest.TestCase):
         self.assertEqual(extracted, self.payload)
         self.assertEqual(self.seed.read_bytes(), self.payload)
 
+    def test_canonical_seed_bytes_ignore_source_name_and_timestamp(self):
+        import tarfile
+        from tools.runtime_seed import pack
+        first = self.root / "first.zst"
+        second = self.root / "second.zst"
+        pack(self.seed, first)
+        renamed = self.root / "another-name.ext4"
+        renamed.write_bytes(self.payload)
+        os.utime(renamed, (123, 123))
+        pack(renamed, second)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        header = tarfile.TarInfo("runtime-root.ext4")
+        header.size = 32 * 1024**3
+        parsed = tarfile.TarInfo.frombuf(header.tobuf(tarfile.GNU_FORMAT), "utf-8", "strict")
+        self.assertEqual(parsed.size, header.size)
+
 
     def test_builder_manifest_binds_lossless_kernel_notices(self):
         import base64
