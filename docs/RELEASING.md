@@ -133,6 +133,34 @@ root. ARM64 assembly consumes that archive and package inventory as data; it
 never runs an amd64 container. PE cross-compilation runs in ARM64 containers.
 The final guest recipe and signatures are shared with local builds.
 
+Assembly builds the pinned zstd 1.5.7 encoder with `scripts/build-zstd-host`
+and prepends `build/runtime/zstd-host/bin` to PATH. Canonical seed archives
+use GNU tar, level 9, a 128 MiB window and one worker. Do not substitute the
+runner's system encoder: exact bytes matter when the app reconstructs an
+update. The app bundles the reviewed ARM64 macOS encoder at the same version.
+
+The optional symbols archive is a separate asset, never part of a player's
+download. Keep its index alongside the matching signed manifest. Full runtime
+assets and optional large deltas are split into verified 64 MiB parts below
+GitHub's 2 GiB asset limit. An immutable HTTPS mirror may provide the same
+part bytes and hashes; changing hosts must not change trust or verification.
+
+To prepare an optional delta, set `LIMEN_RUNTIME_DELTA_BASE_PACKAGE` to the
+exact reviewed previous full package when running `scripts/build-runtime-package`.
+Pass the resulting delta and the previous package to the staging tool's
+`--delta` and `--delta-base` options. The publisher requires that same base
+to recreate and verify the delta, and the app requirement must include it
+through `LIMEN_RUNTIME_DELTA_PACKAGE`. Keep the full download available:
+missing references, insufficient reconstruction space or corrupt deltas use
+the full package. The hosted workflow does not yet select a previous package
+automatically; do not claim a tag has delta assets unless its staged receipt
+actually contains them.
+
+For a staged chunk/delta requirement, use `LIMEN_RUNTIME_REQUIREMENT` and
+`LIMEN_RUNTIME_VERIFY_PACKAGE` together. The latter is the matching local
+full package, checked against the requirement before recording provenance;
+it does not override URLs or hashes in the reviewed record.
+
 Component caches contain completed outputs and hash receipts. Keys include
 their source pins, patches, recipes and common toolchain inputs. Assembly
 checks all receipts and output hashes. No restore-prefix matches are used.

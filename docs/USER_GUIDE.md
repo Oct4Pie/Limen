@@ -52,6 +52,9 @@ size. Some private builds include the download already.
 Limen downloads several small pieces at once and checks each one before
 installing it.
 
+Updates can reuse an earlier download to save data. Keep Limen open
+while it prepares the update.
+
 You can cancel and resume later. Limen keeps your download progress, so a lost
 connection doesn't mean starting over. If setup stops, choose **Resume** or
 **Try Again**. **Details…** has more information if you need help.

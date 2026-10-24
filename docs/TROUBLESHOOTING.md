@@ -15,6 +15,10 @@ listed here, please report it (see [Reporting a problem](#reporting-a-problem)).
 
 ### The first download stopped
 
+An update may spend a few minutes preparing files after downloading. Leave
+Limen open. If it can't reuse an earlier download, it downloads a full copy
+automatically; your games stay in place.
+
 Check your internet connection, then try again. Limen keeps completed pieces
 and resumes the download. You don’t need to remove your games or start over.
 
