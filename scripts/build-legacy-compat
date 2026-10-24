@@ -44,6 +44,8 @@ for abi in i386 x86_64; do
         -ld3d9 -luser32 -lgdi32 -lole32 -luuid
     build "$compiler" legacy-compat/d3d10-window.c "d3d10-window-$abi.exe" \
         -ld3d10 -ldxgi -ldxguid -luser32 -lgdi32 -lole32 -luuid
+    build "$compiler" legacy-compat/opengl-window.c "opengl-window-$abi.exe" \
+        -lopengl32 -luser32 -lgdi32
 done
 
 # D3D11 is already a first-class fixture, but this i386 build closes the
@@ -56,8 +58,9 @@ cat >"$output_dir/build.lock" <<EOF
 schema=1
 sdk_image=$sdk_image
 source_date_epoch=$source_date_epoch
-fixtures=d3d8-window,d3d9-window,d3d10-window,d3d11-window-i386,legacy-helper-i386,wine-loader-deadlock-i386
+fixtures=d3d8-window,d3d9-window,d3d10-window,d3d11-window-i386,opengl-window,legacy-helper-i386,wine-loader-deadlock-i386
 EOF
+printf 'opengl_source_sha256=%s\n' "$(shasum -a 256 "$project_dir/guest/legacy-compat/opengl-window.c" | awk '{print $1}')" >> "$output_dir/build.lock"
 
 for file in \
     legacy-helper-i386.exe \
@@ -65,7 +68,7 @@ for file in \
     d3d8-window-i386.exe d3d8-window-x86_64.exe \
     d3d9-window-i386.exe d3d9-window-x86_64.exe \
     d3d10-window-i386.exe d3d10-window-x86_64.exe \
-    d3d11-window-i386.exe; do
+    d3d11-window-i386.exe opengl-window-i386.exe opengl-window-x86_64.exe; do
     test -s "$output_dir/$file"
     file "$output_dir/$file"
 done
@@ -76,6 +79,7 @@ shasum -a 256 \
     "$output_dir"/d3d8-window-*.exe \
     "$output_dir"/d3d9-window-*.exe \
     "$output_dir"/d3d10-window-*.exe \
-    "$output_dir"/d3d11-window-i386.exe >"$output_dir/artifacts.sha256"
+    "$output_dir"/d3d11-window-i386.exe \
+    "$output_dir"/opengl-window-*.exe >"$output_dir/artifacts.sha256"
 
 printf '%s\n' "built deterministic legacy fixtures in $output_dir"
