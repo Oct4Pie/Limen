@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const PRIVACY_VERSION: u32 = 1;
-pub const PRIVACY_NOTICE: &str = "Every game keeps a private summary on this Mac. If you choose Share, Limen may send the Steam app ID, requested and observed graphics routes, component versions, outcome, and aggregate performance and crash signatures. Automatic reports never include logs, file paths, executable names, screenshots, account IDs, or a persistent installation ID. You can change this choice in Settings. Problem-report bundles require a separate preview and send action. No upload endpoint is enabled in this build.";
+pub const PRIVACY_NOTICE: &str = "If you share, Limen sends the game's Steam ID, the graphics settings used, whether it started, crashed or hung, and its frame rate.\n\nIt never sends logs, file names, screenshots or anything that identifies you or this Mac.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

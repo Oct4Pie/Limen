@@ -1830,11 +1830,10 @@ impl AppDelegate {
         }
         let alert = objc2_app_kit::NSAlert::new(self.mtm());
         alert.setMessageText(&NSString::from_str("Help improve Limen?"));
-        alert.setInformativeText(&NSString::from_str(&format!(
-            "Limen can share anonymous summaries of how games run: whether they start, crash or hang, \
-             and their frame rate. This tells us which games and graphics settings need work.\n\n{}",
-            limen_app::telemetry::PRIVACY_NOTICE
-        )));
+        alert.setInformativeText(&NSString::from_str(
+            "Share anonymous reports of how games run, so we know which ones need work. \
+             You can change this anytime in Settings.",
+        ));
         let share = alert.addButtonWithTitle(&NSString::from_str("Share"));
         let decline = alert.addButtonWithTitle(&NSString::from_str("Don't Share"));
         for button in [&share, &decline] {
