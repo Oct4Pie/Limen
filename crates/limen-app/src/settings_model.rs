@@ -62,7 +62,18 @@ impl SettingsModel {
     #[must_use]
     pub fn with_title(mut self, title: Option<&limen_core::TitlePreferences>) -> Self {
         if let Some(title) = title {
-            for (api, id) in &title.graphics.api_stacks {
+            let mut overrides = std::collections::BTreeMap::new();
+            if let Some(id) = &title.graphics.stack
+                && let Some(stack) = self.catalogue.stacks.iter().find(|s| &s.id == id)
+            {
+                for api in &stack.requirements.api_families {
+                    if !stack.api_blockers.contains_key(api) {
+                        overrides.insert(*api, id.clone());
+                    }
+                }
+            }
+            overrides.extend(title.graphics.api_stacks.clone());
+            for (api, id) in &overrides {
                 if self.catalogue.stacks.iter().any(|s| {
                     &s.id == id
                         && s.launchable

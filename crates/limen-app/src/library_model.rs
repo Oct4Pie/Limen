@@ -296,10 +296,15 @@ impl LibraryModel {
                         .map(|s| (s.id.clone(), s.label.clone())),
                 );
                 let selected = title.as_ref().and_then(|t| {
-                    t.graphics
-                        .api_stacks
-                        .get(&api)
-                        .or(t.graphics.stack.as_ref())
+                    t.graphics.api_stacks.get(&api).or_else(|| {
+                        t.graphics.stack.as_ref().filter(|id| {
+                            self.catalogue.stacks.iter().any(|s| {
+                                &s.id == *id
+                                    && s.requirements.api_families.contains(&api)
+                                    && !s.api_blockers.contains_key(&api)
+                            })
+                        })
+                    })
                 });
                 if let Some(saved) = selected
                     && !choices.iter().any(|(id, _)| id == saved)
@@ -812,6 +817,34 @@ mod tests {
     };
     use std::collections::BTreeMap;
     use tempfile::tempdir;
+
+    #[test]
+    fn legacy_dxmt_title_only_selects_the_apis_it_implements() {
+        let root = tempdir().unwrap();
+        let model = model(root.path().to_owned());
+        let mut app = AppPreferences::default();
+        app.graphics.desktop = limen_core::DesktopProfile::ZinkVenusKosmickrisp;
+        model.store.save_app(&app).unwrap();
+        model
+            .store
+            .save_title(&TitlePreferences {
+                schema_version: 1,
+                title_id: "steam-480".into(),
+                graphics: TitleGraphicsOverrides {
+                    stack: Some("dxmt".into()),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let rows = model.title_api_settings("steam-480", None).unwrap();
+        for (api, choices, selected) in rows {
+            if api == limen_core::GraphicsApiFamily::D3d11 {
+                assert_eq!(choices[selected].0, "dxmt");
+            } else {
+                assert_eq!(selected, 0, "{api:?} should inherit");
+            }
+        }
+    }
 
     #[test]
     fn per_api_title_settings_inherit_publish_and_reset_independently() {
