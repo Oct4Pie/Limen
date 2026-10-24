@@ -1,4 +1,5 @@
 #define COBJMACROS
+#define WIDL_C_INLINE_WRAPPERS
 #define WIN32_LEAN_AND_MEAN
 
 #include <d3d12.h>
@@ -6,6 +7,7 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <windows.h>
 
 enum {
@@ -29,6 +31,8 @@ static void release_unknown(IUnknown **object)
         *object = NULL;
     }
 }
+
+#include "present-window.h"
 
 static LRESULT CALLBACK smoke_window_proc(HWND window, UINT message,
                                           WPARAM wparam, LPARAM lparam)
@@ -104,8 +108,9 @@ static unsigned query_shader_model(ID3D12Device *device)
     return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--window-check")) return present_window();
     ID3D12Device *device = NULL;
     ID3D12CommandQueue *queue = NULL;
     ID3D12CommandAllocator *allocator = NULL;
