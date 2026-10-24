@@ -250,7 +250,7 @@ class DesktopGameProfileTests(unittest.TestCase):
                 # A route the launch chose itself wins over the file.
                 ('LIMEN_API_D3D11_PROFILE=dxmt\n', 'dxvk-moltenvk', 'dxvk-moltenvk'),
                 # Malformed settings stop the launch instead of keeping an
-                # older route that the player hasn't selected.
+                # older route that isn't selected.
                 ('LIMEN_API_D3D11_PROFILE=dx;mt\n', 'dxvk-kosmickrisp', 'dxvk-kosmickrisp'),
             ]:
                 with self.subTest(contents=contents, launch=launch):

@@ -172,6 +172,17 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertIn("environment: release", runtime)
         self.assertIn("ubuntu-24.04-arm", runtime)
 
+    def test_public_export_contains_every_ci_test_module(self):
+        import re
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        exported = {row["destination"] for row in json.loads((ROOT / "config/public-export.json").read_text())["files"]}
+        modules = re.findall(r"tools\.tests\.[a-z_]+", workflow)
+        for module in modules:
+            self.assertIn(module.replace(".", "/") + ".py", exported)
+        self.assertIn("tools/guest_test_env.py", exported)
+        self.assertIn("tools/check_native_views.py", exported)
+        self.assertIn("tools/tests/test_desktop_game_profiles.py", exported)
+
 
 class NotaryApiTests(unittest.TestCase):
     def test_api_key_notarization_preserves_profile_support_and_staples_only_acceptance(self):

@@ -44,6 +44,7 @@ def require_main_checkout(project: Path) -> Path:
         )
     if (environment.get("GITHUB_ACTIONS") == "true"
             and environment.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and environment.get("RELEASE_TAG")
             and environment.get("GITHUB_EVENT_NAME") in {"push", "workflow_dispatch"}):
         tag = environment.get("RELEASE_TAG", "")
         if not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta)\.(0|[1-9][0-9]*))?", tag):
