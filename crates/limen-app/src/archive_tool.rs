@@ -19,6 +19,12 @@ pub(crate) fn tar_command() -> Result<Command> {
     )
     .context("could not form the runtime extractor search path")?;
     let mut command = Command::new("/usr/bin/tar");
+    // macOS bsdtar ignores SIGPIPE in its decompressor child. Stopping at
+    // the first tar terminator can therefore turn harmless trailing padding
+    // into a zstd exit 1 (libarchive #2512). Consume the whole stream. Listing
+    // concatenated archives also lets member validation reject hidden extras.
+    #[cfg(target_os = "macos")]
+    command.args(["--options", "read_concatenated_archives"]);
     command.env("PATH", search_path);
     Ok(command)
 }

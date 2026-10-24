@@ -1434,6 +1434,50 @@ mod tests {
     }
 
     #[test]
+    fn padded_compressed_archive_drains_and_hidden_members_are_rejected() {
+        let directory = tempdir().unwrap();
+        let (package, _) = package_fixture(directory.path(), "padding");
+        let decoded = Command::new("zstd")
+            .args(["-dc"])
+            .arg(&package)
+            .output()
+            .unwrap();
+        assert!(decoded.status.success());
+        let mut bytes = decoded.stdout;
+        bytes.resize(bytes.len() + 1024 * 1024, 0);
+        let padded = directory.path().join("padded.tar");
+        fs::write(&padded, &bytes).unwrap();
+        assert!(validate_archive_members(&padded, &SetupControl::default()).is_ok());
+        let compressed = directory.path().join("padded.tar.zst");
+        assert!(
+            Command::new("zstd")
+                .arg("-q")
+                .arg(&padded)
+                .arg("-o")
+                .arg(&compressed)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(validate_archive_members(&compressed, &SetupControl::default()).is_ok());
+        let extra = directory.path().join("extra.tar");
+        assert!(
+            Command::new("/usr/bin/tar")
+                .arg("-cf")
+                .arg(&extra)
+                .arg("-C")
+                .arg(directory.path().join("source"))
+                .arg(MANIFEST_NAME)
+                .status()
+                .unwrap()
+                .success()
+        );
+        bytes.extend(fs::read(extra).unwrap());
+        fs::write(&padded, bytes).unwrap();
+        assert!(validate_archive_members(&padded, &SetupControl::default()).is_err());
+    }
+
+    #[test]
     fn runtime_notices_tool_package_installs_losslessly() {
         let directory = tempdir().unwrap();
         let source = directory.path().join("source");
