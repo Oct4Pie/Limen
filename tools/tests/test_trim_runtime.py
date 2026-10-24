@@ -63,7 +63,7 @@ class RuntimeTrimTests(unittest.TestCase):
         if not compiler or not Path(self.objcopy).is_file() and not shutil.which(self.objcopy):
             self.skipTest("LLVM compiler/objcopy unavailable")
         source = self.work / "entry.c"
-        source.write_text("int entry(void) { return 42; }\n")
+        source.write_text('asm(".section .debug_gdb_scripts,\\\"a\\\",@progbits\\n.byte 1,2,3\\n.text");\nint entry(void) { return 42; }\n')
         binary = self.root / "probe"
         subprocess.run([compiler, "--target=aarch64-none-elf", "-fuse-ld=lld", "-g", "-nostdlib",
                         "-Wl,--build-id=sha1", "-Wl,-e,entry", str(source), "-o", str(binary)],

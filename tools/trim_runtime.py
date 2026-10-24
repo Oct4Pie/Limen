@@ -113,8 +113,12 @@ def split_debug(path: Path, root: Path, symbols: Path, objcopy: str) -> dict | N
     os.close(fd)
     replacement = Path(name)
     try:
-        subprocess.run([objcopy, "--strip-debug" if magic == b"\x7fELF" else "--strip-all",
-                        str(path), str(replacement)], check=True, capture_output=True)
+        strip_args = (["--strip-debug", "--keep-section=.debug_gdb_scripts"]
+                      if magic == b"\x7fELF" else ["--strip-all"])
+        # Rust marks this debugger-registration section SHF_ALLOC. Although it
+        # isn't executable, keep its mapped bytes just like every other LOAD.
+        subprocess.run([objcopy, *strip_args, str(path), str(replacement)],
+                       check=True, capture_output=True)
         if build_id:
             subprocess.run([objcopy, f"--add-gnu-debuglink={debug}", str(replacement)], check=True, capture_output=True)
         if image_identity(replacement) != (before, build_id):
