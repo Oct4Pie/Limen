@@ -181,6 +181,13 @@ def trim(root: Path, symbols: Path, objcopy: str, preserve_index: bool = False) 
                     and path.name.lower().startswith(("changelog", "readme", "news", "todo"))):
                 removed.append({"path": path.relative_to(root).as_posix(), "bytes": path.stat().st_size})
                 path.unlink()
+    # Perl's interpreter and compiled modules stay. These are XS development
+    # headers, used to build extensions rather than load an installed module.
+    for pattern in ("usr/lib/aarch64-linux-gnu/perl/*/CORE/*.h", "usr/share/perl/*/Encode/encode.h"):
+        for path in sorted(root.glob(pattern)):
+            if path.is_file() and not path.is_symlink():
+                removed.append({"path": path.relative_to(root).as_posix(), "bytes": path.stat().st_size})
+                path.unlink()
     # Hardlink only immutable, root-owned Proton payload. Keep paths and modes;
     # never coalesce configuration, Python caches, home files or package records.
     seen = {}

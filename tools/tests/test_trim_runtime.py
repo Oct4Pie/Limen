@@ -27,13 +27,15 @@ class RuntimeTrimTests(unittest.TestCase):
     def test_unused_payload_removed_but_locales_licences_and_software_routes_survive(self):
         removed = ["usr/share/i18n/locales/fr_FR", "usr/include/unused.h",
                    "opt/limen/x86-rootfs/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/kernel32.dll",
-                   "usr/lib/aarch64-linux-gnu/libvulkan_gfxstream.so"]
+                   "usr/lib/aarch64-linux-gnu/libvulkan_gfxstream.so",
+                   "usr/lib/aarch64-linux-gnu/perl/5.40.1/CORE/perl.h"]
         kept = ["usr/lib/locale/locale-archive", "usr/share/fonts/default.ttf",
                 "usr/share/doc/libc6/copyright", "usr/share/doc/earlyoom/limen/limen-pressure.h",
                 "usr/lib/aarch64-linux-gnu/libvulkan_lvp.so",
                 "usr/lib/aarch64-linux-gnu/libvulkan_virtio.so",
                 "opt/limen/proton/files/lib/wine/i386-windows/kernel32.dll",
-                "opt/limen/x86-rootfs/usr/lib/x86_64-linux-gnu/libc.so.6"]
+                "opt/limen/x86-rootfs/usr/lib/x86_64-linux-gnu/libc.so.6",
+                "usr/lib/aarch64-linux-gnu/perl/5.40.1/auto/Encode/Encode.so"]
         for path in removed + kept:
             self.file(path)
         record = trim(self.root, self.work / "symbols", self.objcopy)
