@@ -102,17 +102,23 @@ brightness, not your Mac's), **Full Screen** and **Power**.
 2. Install a Windows game as usual.
 3. Press **Play**.
 
-Closing Steam's window can leave it running in the background (its tray mode),
-even when you cannot see a tray icon. To exit fully, choose **Quit Steam** in
-the guest desktop menu. You can also run `limen-steam --quit` in a guest
-Terminal. Finish any game and let Steam complete its confirmation or cloud sync.
+Closing Steam's window can leave it running in the background. Save and close
+your game and let cloud sync finish. Then right-click Steam in the dock and
+choose **Quit Steam**, or use **Quit Steam** in the desktop menu. If Steam gets
+stuck, Limen stops its remaining processes after a short wait.
 
-For a prepared capture session, open **Steam-MSC-Capture**. If Steam is already
-running, **Restart Steam** requests a normal exit, waits for it to finish, then
-starts Steam in capture mode. **Cancel** leaves the current Steam session alone.
-A failed or timed-out shutdown shows an error and does not start a replacement
-client. See [capture recovery](TROUBLESHOOTING.md#steam-msc-capture-does-not-start).
+For a prepared recording session, open **Record With Steam**. If Steam is
+already open, **Restart Steam** closes it normally before turning on recording.
+**Cancel** leaves your session alone. If Steam is still closing, finish any
+confirmation or cloud sync and try again. See
+[recording help](TROUBLESHOOTING.md#record-with-steam-does-not-start).
 
+Steam's own **Exit** menu still needs a fix. Use **Quit Steam** if Exit leaves
+it open.
+
+Windows programs opened outside Steam use the icon built into their program
+file. Programs without an icon use the default icon. Two standalone programs
+open at once may share one dock group and icon.
 
 Limen sets up Steam so that every installed game runs with **Limen Proton 11**,
 Limen's ARM64 build of Proton. Windows game code is x86 or

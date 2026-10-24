@@ -223,37 +223,29 @@ Close it from inside the window.
 
 ### Steam keeps running after I close its window
 
-Closing the window can send Steam to its background/tray mode. Choose
-**Quit Steam** from the guest desktop menu to exit fully, or run
-`limen-steam --quit` in a guest Terminal. Complete any Steam confirmation and
-wait for cloud sync. The Quit command's log is `~/build/limen/log/steam-quit.log`;
-ordinary launch errors are in `~/build/limen/log/steam-launch.log`. If Steam
-fails to open or quit, a "Steam Couldn't Start" or "Steam Couldn't Quit"
-dialog shows that log's path; include it in a report.
+Closing the window leaves Steam running in the background. Save and close your
+game, then let cloud sync finish. Right-click Steam in the dock and choose
+**Quit Steam**, or choose **Quit Steam** in the desktop menu. Limen asks Steam
+to close, then stops any stuck Steam processes after a short wait.
 
-If the control is missing, report the runtime version rather than deleting Steam
-files or resetting its account.
-
-### Steam-MSC-Capture does not start
-
-Use this shortcut only in a prepared capture session. Its preparation defers
-ordinary Steam autostart. If Steam is already running, the shortcut offers
-**Restart Steam** or **Cancel**. Save and finish your game before restarting.
-Cancel leaves Steam running; restart asks it to exit normally and waits up to
-30 seconds before starting the capture client.
-
-If shutdown fails or times out, an error appears. Capture does not force Steam
-to quit or start another client while the old one remains. Open Steam, finish
-any confirmation or cloud sync, choose **Quit Steam** from the desktop menu,
-then try the capture shortcut again. Missing settings, an unwritable shared
-log folder, or missing guest helpers also show an error; report that message
-so the prepared session or runtime can be repaired.
-
-Capture launch/restart details are in
-`/mnt/mac/Shared/LimenLogs/msc-capture/<session>/launcher.log` inside the guest;
-`<session>` is the prepared session name shown in the error's log path. An error
-before the log folder is available may have no log: include the exact dialog
+Steam's own **Exit** menu can also leave it open. Use **Quit Steam** if that
+happens. If quitting fails, send a bug report from Limen and include the dialog
 text.
+
+### Record With Steam does not start
+
+Use this shortcut in a prepared recording session. Steam waits for you to open
+it rather than starting automatically. Older prepared sessions may call the
+shortcut **Steam-MSC-Capture**.
+
+Save and close your game before choosing **Restart Steam**. **Cancel** keeps
+Steam open. Recording restarts never force Steam to close. If Steam is still
+closing, finish any Steam confirmation or cloud sync, then try again.
+
+**Recording Isn’t Ready** means the recording setup is missing or incomplete.
+Prepare recording again, then reopen the shortcut. **Recording Couldn’t Start**
+explains what to try next. If it keeps happening, send a bug report from Limen
+and include the message.
 
 ### The browser is slow
 
