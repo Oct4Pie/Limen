@@ -48,7 +48,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint,
-    NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
+    NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSUserDefaults,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -82,20 +82,8 @@ const KEY_F4: u16 = 62;
 const SETTINGS_TOOLBAR: &str = "Limen.Settings.Toolbar";
 const TELEMETRY_CHOICES: [&str; 3] = ["Not chosen", "Don't Share", "Share"];
 
-/// Keep capability/test diagnostics in the model inventory, not native tips.
-fn graphics_choice_help(reason: &str) -> &str {
-    if reason == "doesn’t support this API" {
-        "This option doesn’t support this type of game."
-    } else if reason == "start Limen to check availability" {
-        "Start Limen to check availability."
-    } else if reason == "needs the matching VirGL desktop" {
-        "Choose a matching desktop profile."
-    } else if reason == "not available in this version" || reason == "Not available in this version"
-    {
-        "This option isn’t available in this version of Limen."
-    } else {
-        "This graphics option isn’t supported by your current setup."
-    }
+fn developer_mode() -> bool {
+    NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str("LimenDeveloperMode"))
 }
 const SETTINGS_PANES: [(&str, &str, &str); 5] = [
     ("limen.settings.general", "General", "slider.horizontal.3"),
@@ -109,11 +97,6 @@ struct SettingsViews {
     window: Retained<NSWindow>,
     toolbar: Retained<NSToolbar>,
     panes: Vec<Retained<NSScrollView>>,
-    vm: Retained<NSTextField>,
-    display: Retained<NSTextField>,
-    graphics: Retained<NSTextField>,
-    library: Retained<NSTextField>,
-    session_logs: Retained<NSTextField>,
     preferences: PreferencePickers,
     message: Retained<NSTextField>,
 }
@@ -828,7 +811,7 @@ define_class!(
                 .get()
                 .map_or(-1, |views| views.preferences.graphics_stack.indexOfSelectedItem());
             match usize::try_from(selected).context("no graphics stack was selected") {
-                Ok(index) => self.change(|model| model.select_api_stack(limen_core::GraphicsApiFamily::D3d11, index)),
+                Ok(index) => self.change(|model| model.select_api_stack(limen_core::GraphicsApiFamily::D3d11, index + 1)),
                 Err(error) => {
                     self.refresh(&format!("Couldn't change the graphics setting: {error:#}"));
                 }
@@ -842,7 +825,7 @@ define_class!(
                     .map(|(api, picker)| (*api, picker.indexOfSelectedItem()))
             });
             if let Some((api, index)) = choice && let Ok(index) = usize::try_from(index) {
-                self.change(|model| model.select_api_stack(api, index));
+                self.change(|model| model.select_api_stack(api, index + 1));
             }
         }
 
@@ -853,7 +836,7 @@ define_class!(
 
         #[unsafe(method(selectDesktopProfile:))]
         fn select_desktop_profile(&self, _sender: &AnyObject) {
-            self.change_selected(|views| &views.preferences.desktop, SettingsModel::switch_desktop_profile);
+            self.change_selected(|views| &views.preferences.desktop, SettingsModel::select_desktop_choice);
         }
 
         #[unsafe(method(selectRetinaScale:))]
@@ -981,6 +964,7 @@ define_class!(
         #[unsafe(method(copyDeveloperSsh:))]
         fn copy_developer_ssh(&self, _sender: &AnyObject) {
             use std::io::Write as _;
+            if !developer_mode() { return; }
             let command = limen_app::developer_access::ssh_command(self.ivars().disks.data_root());
             let result = (|| -> Result<()> {
                 let mut child = std::process::Command::new("/usr/bin/pbcopy")
@@ -990,6 +974,18 @@ define_class!(
                 Ok(())
             })();
             self.refresh(&result.map_or_else(|error| format!("Couldn't copy the command: {error:#}"), |()| "SSH command copied. Turn on SSH access and restart Limen to connect.".to_owned()));
+        }
+
+        #[unsafe(method(showSessionLogs:))]
+        fn show_session_logs(&self, _sender: &AnyObject) {
+            let folder = self.ivars().disks.session_logs_root();
+            let result = std::fs::create_dir_all(&folder).and_then(|()| {
+                std::process::Command::new("/usr/bin/open").arg(&folder).spawn().map(|_| ())
+            });
+            if let Err(error) = result {
+                eprintln!("could not show session logs: {error:#}");
+                self.refresh("Couldn't open the logs folder. Try again.");
+            }
         }
 
         #[unsafe(method(selectAudio:))]
@@ -3498,7 +3494,13 @@ impl AppDelegate {
                 0,
                 "Desktop",
                 "Changing it may reset the choices above",
-                &SettingsModel::desktop_labels(),
+                &self
+                    .ivars()
+                    .model
+                    .borrow()
+                    .as_ref()
+                    .expect("settings model is open")
+                    .desktop_choice_labels(),
             ),
             sel!(selectDesktopProfile:),
         );
@@ -3507,7 +3509,7 @@ impl AppDelegate {
             frame,
             456.0,
             "Advanced",
-            "Game compatibility and developer tools",
+            "Game compatibility and diagnostics",
         );
         advanced.section("Game compatibility");
         let group = advanced.group(option_count.max(1));
@@ -3582,7 +3584,7 @@ impl AppDelegate {
             56.0,
         );
         advanced.section("Diagnostics");
-        let group = advanced.group(2);
+        let group = advanced.group(3);
         let fex_cache_policy = self.bind_settings_choice(
             &advanced.choice(
                 &group,
@@ -3603,17 +3605,34 @@ impl AppDelegate {
             ),
             sel!(selectGameLogs:),
         );
-        advanced.section("Developer");
-        let developer_group = advanced.group(3);
+        let logs = advanced.buttons(
+            &group,
+            2,
+            "Logs",
+            "Open saved logs in Finder",
+            &["Show Logs"],
+        );
+        unsafe {
+            logs[0].setTarget(Some(self));
+            logs[0].setAction(Some(sel!(showSessionLogs:)));
+        }
+        // Keep the controls for value refresh, but attach them only in developer
+        // mode. A detached group reserves no space in the consumer pane.
+        let developer_group = if developer_mode() {
+            advanced.section("Developer");
+            advanced.group(3)
+        } else {
+            NSView::initWithFrame(
+                NSView::alloc(mtm),
+                NSRect::new(NSPoint::ZERO, NSSize::new(592.0, 264.0)),
+            )
+        };
         let developer_ssh = self.bind_settings_choice(
             &advanced.choice(
                 &developer_group,
                 0,
                 "SSH access (developer)",
-                &format!(
-                    "127.0.0.1:{} · keys only · next start",
-                    limen_app::developer_access::SSH_PORT
-                ),
+                "Keys only · next start",
                 &SettingsModel::enabled_labels(),
             ),
             sel!(selectDeveloperSsh:),
@@ -3639,30 +3658,7 @@ impl AppDelegate {
             copy_ssh[0].setTarget(Some(self));
             copy_ssh[0].setAction(Some(sel!(copyDeveloperSsh:)));
         }
-        let ssh_command = advanced.note(
-            &limen_app::developer_access::ssh_command(self.ivars().disks.data_root()),
-            64.0,
-        );
-        ssh_command.setSelectable(true);
-        advanced.note(
-            &format!(
-                "Console: {}",
-                limen_app::developer_access::console_command(self.ivars().disks.data_root())
-            ),
-            64.0,
-        );
-        let vm = advanced.note("", 56.0);
-        let display = advanced.note("", 42.0);
-        let graphics = advanced.note("", 64.0);
-        let library = advanced.note("", 42.0);
         advanced.note("Disk Recovery is in the Limen menu.", 28.0);
-        let session_logs = advanced.note(
-            &format!(
-                "Session logs: {}",
-                self.ivars().disks.session_logs_root().display()
-            ),
-            56.0,
-        );
 
         for form in [&general, &display_form, &graphics_form, &sharing, &advanced] {
             form.finish();
@@ -3733,11 +3729,6 @@ impl AppDelegate {
             window,
             toolbar,
             panes,
-            vm,
-            display,
-            graphics,
-            library,
-            session_logs,
             preferences,
             message,
         });
@@ -3943,7 +3934,6 @@ impl AppDelegate {
                 .setTitle(&NSString::from_str("Unavailable"));
         }
         let pickers = [
-            ("desktop", &views.desktop),
             ("resolution", &views.resolution),
             ("retina", &views.retina_scale),
             ("fullscreen", &views.fullscreen),
@@ -3960,7 +3950,6 @@ impl AppDelegate {
             ("clipboard", &views.clipboard),
             ("fex", &views.fex_cache_policy),
             ("game_logs", &views.game_logs),
-            ("d3d11", &views.graphics_stack),
         ];
         for (group, picker) in pickers.into_iter().chain(
             views
@@ -3970,11 +3959,6 @@ impl AppDelegate {
         ) {
             Self::disable_unqualified_items(model, group, picker);
         }
-        for (api, picker) in &views.api_stacks {
-            if *api == limen_core::GraphicsApiFamily::OpenGl {
-                Self::disable_unqualified_items(model, "open-gl", picker);
-            }
-        }
         for (api, picker) in std::iter::once(&(
             limen_core::GraphicsApiFamily::D3d11,
             views.graphics_stack.clone(),
@@ -3982,34 +3966,14 @@ impl AppDelegate {
         .chain(views.api_stacks.iter())
         {
             picker.setAutoenablesItems(false);
-            let unavailable = model.api_unavailable_reason(*api);
-            picker.setEnabled(unavailable.is_none());
-            let selected_reason = model
-                .selected_api_stack_index(*api)
-                .checked_sub(1)
-                .and_then(|index| model.api_stack_entries(*api).get(index).copied())
-                .and_then(|stack| model.api_stack_rejection(*api, stack));
+            picker.setEnabled(!model.api_stack_choices(*api).is_empty());
             picker.setToolTip(Some(&NSString::from_str(
-                unavailable.or(selected_reason.as_deref()).map_or(
-                    "Choose how games using this graphics API run.",
-                    graphics_choice_help,
-                ),
+                if model.api_stack_choices(*api).is_empty() {
+                    "Start Limen to check graphics support."
+                } else {
+                    "Choose how games using this graphics API run."
+                },
             )));
-            for (index, stack) in model.api_stack_entries(*api).iter().enumerate() {
-                if let Some(item) =
-                    picker.itemAtIndex(isize::try_from(index + 1).expect("picker index fits"))
-                {
-                    let reason = model.api_stack_rejection(*api, stack);
-                    item.setEnabled(reason.is_none());
-                    item.setToolTip(
-                        reason
-                            .as_deref()
-                            .map(graphics_choice_help)
-                            .map(NSString::from_str)
-                            .as_deref(),
-                    );
-                }
-            }
         }
     }
 
@@ -4578,48 +4542,33 @@ impl AppDelegate {
             .borrow()
             .as_ref()
             .context("settings model was released")
-            .and_then(|model| {
-                Ok((
-                    model.vm_summary(),
-                    model.display_summary(),
-                    model.graphics_summary()?,
-                ))
-            });
+            .map(|_| ());
         match result {
-            Ok((vm, display, graphics)) => {
-                let controller = self.ivars().controller.borrow();
-                let path = controller.session_log_path().map_or_else(
-                    || self.ivars().disks.session_logs_root(),
-                    std::path::Path::to_path_buf,
-                );
-                views
-                    .session_logs
-                    .setStringValue(&NSString::from_str(&format!(
-                        "Session logs: {}",
-                        path.display()
-                    )));
-                drop(controller);
-                views
-                    .vm
-                    .setStringValue(&NSString::from_str(&format!("Resources: {vm}")));
-                views
-                    .display
-                    .setStringValue(&NSString::from_str(&format!("Display: {display}")));
-                views
-                    .graphics
-                    .setStringValue(&NSString::from_str(&format!("Graphics: {graphics}")));
-                views
-                    .library
-                    .setStringValue(&NSString::from_str(&steam_library_summary(
-                        self.ivars().controller.borrow().steam_library(),
-                    )));
+            Ok(()) => {
                 self.refresh_library();
                 if let Some(model) = self.ivars().model.borrow().as_ref()
                     && let index =
                         model.selected_api_stack_index(limen_core::GraphicsApiFamily::D3d11)
                 {
-                    Self::select_picker(&views.preferences.graphics_stack, index);
-                    Self::select_picker(&views.preferences.desktop, model.selected_desktop_index());
+                    Self::select_api_picker(&views.preferences.graphics_stack, index);
+                    views.preferences.desktop.removeAllItems();
+                    for label in model.desktop_choice_labels() {
+                        views
+                            .preferences
+                            .desktop
+                            .addItemWithTitle(&NSString::from_str(label));
+                    }
+                    views
+                        .preferences
+                        .desktop
+                        .setEnabled(!model.desktop_choices().is_empty());
+                    views
+                        .preferences
+                        .desktop
+                        .setToolTip(Some(&NSString::from_str("Choose how the desktop runs.")));
+                    if let Some(index) = model.selected_desktop_choice_index() {
+                        Self::select_picker(&views.preferences.desktop, index);
+                    }
                     for (api, picker) in std::iter::once(&(
                         limen_core::GraphicsApiFamily::D3d11,
                         views.preferences.graphics_stack.clone(),
@@ -4631,7 +4580,7 @@ impl AppDelegate {
                             picker.addItemWithTitle(&NSString::from_str(&label));
                         }
                         picker.setEnabled(!model.api_stack_choices(*api).is_empty());
-                        Self::select_picker(picker, model.selected_api_stack_index(*api));
+                        Self::select_api_picker(picker, model.selected_api_stack_index(*api));
                     }
                     Self::select_picker(
                         &views.preferences.resolution,
@@ -4724,44 +4673,6 @@ impl AppDelegate {
     fn refresh_runtime(&self, message: &str) {
         self.refresh_home(message);
         self.refresh_recovery();
-        if let Some(views) = self.ivars().settings_views.get()
-            && views.window.isVisible()
-        {
-            let result = self
-                .ivars()
-                .model
-                .borrow()
-                .as_ref()
-                .context("settings model was released")
-                .and_then(|model| {
-                    Ok((
-                        model.vm_summary(),
-                        model.display_summary(),
-                        model.graphics_summary()?,
-                    ))
-                });
-            match result {
-                Ok((vm, display, graphics)) => {
-                    views
-                        .vm
-                        .setStringValue(&NSString::from_str(&format!("Resources: {vm}")));
-                    views
-                        .display
-                        .setStringValue(&NSString::from_str(&format!("Display: {display}")));
-                    views
-                        .graphics
-                        .setStringValue(&NSString::from_str(&format!("Graphics: {graphics}")));
-                    views
-                        .library
-                        .setStringValue(&NSString::from_str(&steam_library_summary(
-                            self.ivars().controller.borrow().steam_library(),
-                        )));
-                }
-                Err(error) => views.message.setStringValue(&NSString::from_str(&format!(
-                    "Couldn't load settings: {error:#}"
-                ))),
-            }
-        }
         if self.ivars().library_views.get().is_some_and(|views| {
             views.window.isVisible()
                 && views.last_guest_revision.get()
@@ -4950,6 +4861,16 @@ impl AppDelegate {
         views.inspect.setEnabled(presentation.actions_enabled);
         views.preserve.setEnabled(presentation.actions_enabled);
         views.recover.setEnabled(presentation.actions_enabled);
+    }
+
+    fn select_api_picker(picker: &NSPopUpButton, model_index: usize) {
+        let index = model_index
+            .checked_sub(1)
+            .and_then(|i| isize::try_from(i).ok())
+            .unwrap_or(-1);
+        if picker.indexOfSelectedItem() != index {
+            picker.selectItemAtIndex(index);
+        }
     }
 
     fn select_picker(picker: &NSPopUpButton, index: usize) {
@@ -5392,40 +5313,6 @@ fn recovery_ui_state(
     }
 }
 
-fn steam_library_summary(report: Option<&limen_core::SteamLibraryReport>) -> String {
-    let Some(report) = report else {
-        return "Library: Steam hasn't reported yet.".to_owned();
-    };
-    match &report.client {
-        limen_core::SteamClientEvidence::NotInstalled => {
-            "Library: Steam isn't installed.".to_owned()
-        }
-        limen_core::SteamClientEvidence::Staged => {
-            "Library: open Steam in Limen to finish setting it up.".to_owned()
-        }
-        limen_core::SteamClientEvidence::Installed {
-            recorded_account_count,
-        } => format!(
-            "Library: {} · {} · {}",
-            count_label(report.titles.len(), "installed game", "installed games"),
-            byte_count_label(report.installed_bytes),
-            count_label(
-                usize::from(*recorded_account_count),
-                "saved Steam account",
-                "saved Steam accounts"
-            ),
-        ),
-    }
-}
-
-fn byte_count_label(bytes: u64) -> String {
-    limen_app::human_bytes(bytes)
-}
-
-fn count_label(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
-
 /// Exercise the production view factories without launch, activation, timers,
 /// a singleton lease, XPC, a guest disk or any access to the player's data
 /// root.
@@ -5529,6 +5416,18 @@ fn check_settings_panes(settings: &SettingsViews) -> Result<()> {
 
 #[allow(clippy::too_many_lines)] // One native factory check shares a prohibited-activation app.
 pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
+    // A volatile domain is confined to this check process. Never read or
+    // mutate the player's developer-mode preference while testing
+    // factories.
+    let developer = std::env::var("LIMEN_NATIVE_VIEW_DEVELOPER_MODE").as_deref() == Ok("1");
+    let key = NSString::from_str("LimenDeveloperMode");
+    let value = NSString::from_str(if developer { "YES" } else { "NO" });
+    let domain =
+        objc2_foundation::NSDictionary::from_slices(&[&*key], &[value.as_ref() as &AnyObject]);
+    unsafe {
+        NSUserDefaults::standardUserDefaults()
+            .setVolatileDomain_forName(&domain, objc2_foundation::NSArgumentDomain);
+    }
     let mtm = MainThreadMarker::new().context("offscreen checks require the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
@@ -5656,6 +5555,34 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         "backup must default off on a fresh Settings root"
     );
     let pickers = &settings.preferences;
+    let capabilities: limen_core::RuntimeCapabilities =
+        serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))?;
+    delegate
+        .ivars()
+        .model
+        .borrow_mut()
+        .as_mut()
+        .context("settings model absent")?
+        .set_capabilities(Some(&capabilities));
+    delegate.refresh_settings_contents(true);
+    let model = delegate.ivars().model.borrow();
+    let model = model.as_ref().context("settings model absent")?;
+    for (api, picker) in std::iter::once(&(
+        limen_core::GraphicsApiFamily::D3d11,
+        pickers.graphics_stack.clone(),
+    ))
+    .chain(pickers.api_stacks.iter())
+    {
+        anyhow::ensure!(
+            picker.numberOfItems() == isize::try_from(model.api_stack_labels(*api).len())?
+                && picker
+                    .itemArray()
+                    .iter()
+                    .all(|item| item.isEnabled()
+                        && !item.title().to_string().contains("Unavailable")),
+            "graphics picker contains rejected/missing routes"
+        );
+    }
     check_settings_panes(settings)?;
     anyhow::ensure!(
         pickers

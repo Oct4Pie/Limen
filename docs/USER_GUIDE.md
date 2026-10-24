@@ -485,9 +485,9 @@ You can change the route for each API in Settings → Graphics.
 | WineD3D / VirGL / ANGLE | OpenGL, D3D8–11 | Diagnostic | Legacy OpenGL 2.1 path, for comparison |
 | LLVMpipe and Lavapipe routes | various | Diagnostic | Draw on the CPU; very slow, only to tell a driver bug from a game bug |
 
-Routes through **gfxstream** are listed but unavailable: they are a developer
-experiment. Some routes also show as unavailable with a reason, for example
-until the desktop has run once and Limen has checked what the guest supports.
+Settings shows only routes supported by your current setup and desktop
+profile. Start Limen once to check graphics support. Changing the desktop
+refreshes these choices; Limen tells you if a saved choice needs resetting.
 
 **Experimental** means the route is available for testing and is not qualified.
 It does not establish that a particular game has run, and some paths can fail
@@ -533,9 +533,8 @@ Controls are grouped under Hardware, Connections, Storage and Privacy. Hover ove
 ### Graphics
 
 The route pickers are **Direct3D 8**, **Direct3D 9**, **Direct3D 10**, **Direct3D
-11**, **Direct3D 12**, **OpenGL** and **Vulkan**. Each lists every
-route with its status; routes that can't run that API are disabled with a
-reason. Changes apply to programs you open next; programs already running
+11**, **Direct3D 12**, **OpenGL** and **Vulkan**. Each lists the supported
+choices for that API and desktop. Changes apply to programs you open next; programs already running
 keep their route. See [Graphics routes explained](#graphics-routes-explained).
 
 **Desktop** chooses how the Linux desktop itself is drawn:
@@ -566,12 +565,22 @@ written to the game log.
 | **D3D12 shader model 6.6 (experimental)** | Reports shader model 6.6 although Metal lacks the 64-bit atomics it includes. | For D3D12 games that refuse to start without 6.6. Shaders that really use 64-bit atomics still fail. |
 | **Claim a D3D12 feature level (experimental)** | Claims 12_0 or 12_1 regardless of what the GPU can do. Effects the GPU can't do are dropped silently or fail. | Last resort for a game that refuses to start; per game, prefer launch options. |
 
-**Diagnostics and Developer** contain the remaining tools.
+**Diagnostics** contains logging and cache controls. **Show Logs** opens
+Limen's saved session logs in Finder.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
 | **Translation cache** | FEX's cache of translated x86 code: Off (Recommended, the default) or On (256 MB, Cleared at Restart). Next VM start. | Leave off unless you are comparing performance. |
 | **Game logs** | **Minimal (Recommended)**, the default, keeps only crash records; **Detailed for Every Game (Slower)** logs Proton, Wine, DXVK and VKD3D-Proton for every program. Logs are saved in `machines/default/game-logs`. Next VM start. | Prefer diagnostics mode for one game. Use Detailed only when you can't, and switch back: it can slow games noticeably. |
+
+Developer tools are hidden. Developers can quit Limen, run
+`defaults write dev.limen.vm LimenDeveloperMode -bool true`, then reopen it.
+To hide them again, use `defaults delete dev.limen.vm LimenDeveloperMode`
+and reopen Limen. This only reveals the controls; access stays off until
+you turn it on. Commands and file paths never appear in the window.
+
+| Developer setting | What it does | When to change it |
+| --- | --- | --- |
 | **SSH access (developer)** | Lets you `ssh` into Linux from this Mac only (127.0.0.1, port 38722), with a key Limen creates. Off by default. Next VM start. Needs Internet access on. | Developers and detailed bug hunting. **Connect with SSH → Copy Command** gives the exact command. |
 | **Recovery console (developer)** | A private text console into Linux through a socket on your Mac. Off by default. Next VM start. | When the desktop doesn't start and a developer asks for it. |
 

@@ -63,7 +63,7 @@ impl SettingsModel {
             .collect()
     }
 
-    /// All catalogue routes, including rejected routes, in stable picker order.
+    /// All catalogue routes for diagnostic inventories, never picker indices.
     #[must_use]
     pub fn api_stack_entries(
         &self,
@@ -200,6 +200,61 @@ impl SettingsModel {
         ]
     }
 
+    #[must_use]
+    pub fn desktop_choices(&self) -> Vec<usize> {
+        let Some(capabilities) = &self.capabilities else {
+            return Vec::new();
+        };
+        [
+            (1, "wined3d-gl"),
+            (2, "virgl-cgl"),
+            (3, "wined3d-zink-kosmickrisp"),
+        ]
+        .into_iter()
+        .filter(|(index, id)| {
+            self.choice_unavailable_reason("desktop", *index).is_none()
+                && self
+                    .catalogue
+                    .stacks
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .is_some_and(|s| {
+                        s.launchable
+                            && self
+                                .catalogue
+                                .stack_capability_rejections(s, capabilities)
+                                .is_empty()
+                    })
+        })
+        .map(|(index, _)| index)
+        .collect()
+    }
+
+    #[must_use]
+    pub fn desktop_choice_labels(&self) -> Vec<&'static str> {
+        self.desktop_choices()
+            .iter()
+            .map(|index| Self::desktop_labels()[*index])
+            .collect()
+    }
+
+    #[must_use]
+    pub fn selected_desktop_choice_index(&self) -> Option<usize> {
+        self.desktop_choices()
+            .iter()
+            .position(|index| *index == self.selected_desktop_index())
+    }
+
+    /// # Errors
+    /// Rejects an index outside the currently supported desktop profiles.
+    pub fn select_desktop_choice(&mut self, index: usize) -> Result<()> {
+        let profile = *self
+            .desktop_choices()
+            .get(index)
+            .context("no supported desktop profile")?;
+        self.switch_desktop_profile(profile)
+    }
+
     /// Read-only inventory from the same model used to populate Settings.
     /// Eligibility is not a qualification result: callers must record live
     /// acceptance separately, using capabilities from the selected runtime.
@@ -231,7 +286,7 @@ impl SettingsModel {
                 .collect();
             serde_json::json!({"api": api, "labels": self.api_stack_labels(api),
                 "disabled_reason": self.api_unavailable_reason(api),
-                "enabled": !choices.is_empty(), "choices": choices})
+                "enabled": !self.api_stack_choices(api).is_empty(), "choices": choices})
         })
         .collect();
         let options: Vec<_> = self
@@ -250,7 +305,7 @@ impl SettingsModel {
         Ok(serde_json::json!({
             "preferences": self.preferences,
             "capabilities_supplied": self.capabilities.is_some(),
-            "desktop": Self::desktop_labels(), "api_rows": api_rows, "options": options,
+            "desktop": Self::desktop_labels(), "visible_desktop_indices": self.desktop_choices(), "api_rows": api_rows, "options": options,
             "resolution": self.resolution_choice_labels(), "retina": Self::retina_scale_labels(),
             "fullscreen": Self::fullscreen_labels(), "resize": Self::resize_policy_labels(),
             "refresh_target": Self::refresh_target_labels(), "cpu_cores": self.cpu_labels(), "memory_mib": self.memory_labels(), "resource_notice": self.resource_notice(), "disk_size": self.disk_size_choice_labels(),
@@ -329,61 +384,36 @@ impl SettingsModel {
         if previous.graphics.desktop == self.preferences.graphics.desktop {
             return None;
         }
-        let changes: Vec<_> = self
+        let apis: Vec<_> = self
             .preferences
             .graphics
             .api_stacks
             .iter()
             .filter(|(api, id)| previous.graphics.api_stacks.get(api) != Some(id))
-            .map(|(api, id)| {
-                let label = self
-                    .catalogue
-                    .stacks
-                    .iter()
-                    .find(|stack| stack.id == *id)
-                    .map_or(id.as_str(), |stack| stack.label.as_str());
-                format!("{} now uses {label}", api_display_name(*api))
-            })
+            .map(|(api, _)| api_display_name(*api))
             .collect();
-        (!changes.is_empty())
-            .then(|| format!("{} to match the desktop profile.", changes.join("; ")))
+        (!apis.is_empty())
+            .then(|| format!("{} reset to match the desktop profile.", apis.join(", ")))
     }
 
     #[must_use]
     pub fn api_stack_labels(&self, api: limen_core::GraphicsApiFamily) -> Vec<String> {
-        if let Some(reason) = self.api_unavailable_reason(api) {
-            return vec![reason.to_owned()];
-        }
-        let choices = self.api_stack_entries(api);
+        let choices = self.api_stack_choices(api);
         if choices.is_empty() {
-            return vec![self.preferences.graphics.stack_for_api(api).map_or_else(
-                || "No supported option".to_owned(),
-                |id| format!("Saved choice not available: {id}"),
-            )];
+            return Vec::new();
         }
-        let first = self
-            .preferences
-            .graphics
-            .stack_for_api(api)
-            .filter(|id| !choices.iter().any(|stack| stack.id == *id))
-            .map_or_else(
-                || "Automatic".to_owned(),
-                |id| format!("Saved choice not available: {id}"),
-            );
-        std::iter::once(first)
-            .chain(choices.iter().map(|stack| {
-                self.api_stack_rejection(api, stack).map_or_else(
-                    || format!("{}{}", stack.label, status_suffix(stack.status)),
-                    |_| format!("{} (Unavailable)", stack.label),
-                )
-            }))
+        choices
+            .iter()
+            .map(|stack| format!("{}{}", stack.label, status_suffix(stack.status)))
             .collect()
     }
 
     #[must_use]
+    /// One-based model index; zero means no supported saved selection. Native
+    /// pickers contain concrete choices only and translate this at the edge.
     pub fn selected_api_stack_index(&self, api: limen_core::GraphicsApiFamily) -> usize {
         let id = self.preferences.graphics.stack_for_api(api);
-        self.api_stack_entries(api)
+        self.api_stack_choices(api)
             .iter()
             .position(|stack| Some(stack.id.as_str()) == id)
             .map_or(0, |index| index + 1)
@@ -396,11 +426,14 @@ impl SettingsModel {
         api: limen_core::GraphicsApiFamily,
         index: usize,
     ) -> Result<()> {
+        if self.api_stack_choices(api).is_empty() {
+            bail!("Start Limen to check graphics support.");
+        }
         let id = if index == 0 {
             None
         } else {
             Some(
-                self.api_stack_entries(api)
+                self.api_stack_choices(api)
                     .get(index - 1)
                     .context("no implemented stack for this API")?
                     .id
@@ -2129,10 +2162,12 @@ mod tests {
             .unwrap();
         let before = model.preferences.clone();
         let current = model.selected_api_stack_index(GraphicsApiFamily::D3d11);
-        // Re-selecting the saved route is a no-op even before guest capabilities arrive.
-        model
-            .select_api_stack(GraphicsApiFamily::D3d11, current)
-            .unwrap();
+        // No choice can be made before capabilities arrive; preserve the save.
+        assert!(
+            model
+                .select_api_stack(GraphicsApiFamily::D3d11, current)
+                .is_err()
+        );
         assert_eq!(model.preferences, before);
 
         let capabilities: RuntimeCapabilities =
@@ -2140,8 +2175,7 @@ mod tests {
                 .unwrap();
         model.set_capabilities(Some(&capabilities));
         let index = model
-            .catalogue
-            .stacks
+            .api_stack_choices(GraphicsApiFamily::D3d11)
             .iter()
             .position(|stack| stack.id == "dxvk-kosmickrisp")
             .unwrap();
@@ -2152,7 +2186,13 @@ mod tests {
             model.preferences.graphics.option_values,
             before.graphics.option_values
         );
-        model.select_graphics_stack(index).unwrap();
+        let legacy_index = model
+            .catalogue
+            .stacks
+            .iter()
+            .position(|s| s.id == "dxvk-kosmickrisp")
+            .unwrap();
+        model.select_graphics_stack(legacy_index).unwrap();
         assert_eq!(
             model.preferences.graphics.option_values,
             before.graphics.option_values
@@ -2216,7 +2256,7 @@ mod tests {
         );
         assert_eq!(
             model.desktop_switch_summary(&before).unwrap(),
-            "OpenGL now uses WineD3D / VirGL / ANGLE to match the desktop profile."
+            "OpenGL reset to match the desktop profile."
         );
         let reopened = SettingsModel::open(root, &default_catalogue_path().unwrap()).unwrap();
         assert_eq!(reopened.preferences(), model.preferences());
@@ -2636,17 +2676,20 @@ mod tests {
             let api = APIS[depth];
             let before = model.preferences.clone();
             let mut count = 0;
-            // Include Automatic, every catalogue entry, and every rejection.
-            for choice in 0..=model.api_stack_entries(api).len() {
-                let offered = choice == 0
-                    || model
-                        .api_stack_rejection(api, model.api_stack_entries(api)[choice - 1])
-                        .is_none();
+            let choices: Vec<_> = model
+                .api_stack_choices(api)
+                .iter()
+                .map(|s| s.id.clone())
+                .collect();
+            // Include Automatic and every visible route. Rejections are checked
+            // separately against the complete catalogue below.
+            for choice in 0..=choices.len() {
+                let offered = !choices.is_empty();
                 let result = model.select_api_stack(api, choice);
                 if offered {
                     result.unwrap();
                     if choice > 0 {
-                        seen.insert((api, model.api_stack_entries(api)[choice - 1].id.clone()));
+                        seen.insert((api, choices[choice - 1].clone()));
                     }
                     count += walk(model, depth + 1, seen);
                 } else {
@@ -2749,7 +2792,7 @@ mod tests {
                 for id in ids {
                     let before = model.preferences.clone();
                     let choice = model
-                        .api_stack_entries(limen_core::GraphicsApiFamily::D3d11)
+                        .api_stack_choices(limen_core::GraphicsApiFamily::D3d11)
                         .iter()
                         .position(|s| s.id == id)
                         .unwrap()
@@ -2950,7 +2993,7 @@ mod tests {
             .push("arm64ec".to_owned());
         model.set_capabilities(Some(&capabilities));
         let index = model
-            .api_stack_entries(GraphicsApiFamily::D3d11)
+            .api_stack_choices(GraphicsApiFamily::D3d11)
             .iter()
             .position(|stack| stack.id == "dxmt")
             .unwrap()
@@ -3048,19 +3091,14 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_saved_api_choice_is_shown_and_preserved() {
+    fn unavailable_saved_api_choice_is_hidden_and_preserved_until_capabilities_arrive() {
         use limen_core::GraphicsApiFamily;
         let (mut model, _) = model();
         model.preferences.graphics.api_stacks.insert(
             GraphicsApiFamily::OpenGl,
             "wined3d-zink-kosmickrisp".to_owned(),
         );
-        assert!(
-            model
-                .api_stack_labels(GraphicsApiFamily::OpenGl)
-                .iter()
-                .any(|label| label.contains("Zink") && label.contains("Unavailable"))
-        );
+        assert!(model.api_stack_labels(GraphicsApiFamily::OpenGl).is_empty());
         assert_eq!(
             model
                 .preferences

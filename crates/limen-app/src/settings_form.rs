@@ -211,6 +211,25 @@ impl SettingsForm {
     }
 
     pub fn note(&self, text: &str, height: f64) -> Retained<NSTextField> {
+        // Static notes use their wrapped text height. Empty, live notes keep
+        // the caller's space until their first value is supplied.
+        let measure = NSTextField::wrappingLabelWithString(
+            &objc2_foundation::NSString::from_str(text),
+            self.mtm,
+        );
+        measure.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        let height = if text.is_empty() {
+            height
+        } else {
+            measure.cell().map_or(height, |cell| {
+                cell.cellSizeForBounds(NSRect::new(
+                    NSPoint::ZERO,
+                    NSSize::new(WIDTH - 2.0 * MARGIN, f64::MAX),
+                ))
+                .height
+                .ceil()
+            })
+        };
         let bottom = self.reserve(height);
         let label = self.text(
             &self.document,
