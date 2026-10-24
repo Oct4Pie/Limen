@@ -11,7 +11,7 @@ use std::cell::Cell;
 
 const WIDTH: f64 = 640.0;
 const MARGIN: f64 = 24.0;
-const ROW_HEIGHT: f64 = 64.0;
+const ROW_HEIGHT: f64 = 88.0;
 
 pub(super) struct ChoiceRow {
     pub picker: Retained<NSPopUpButton>,
@@ -28,6 +28,25 @@ pub(super) struct SettingsForm {
 }
 
 impl SettingsForm {
+    pub fn section(&self, title: &str) {
+        let label = self.note(title, 22.0);
+        label.setFont(Some(&NSFont::boldSystemFontOfSize(12.0)));
+        label.setTextColor(Some(&NSColor::labelColor()));
+    }
+
+    /// Remove unused space below the last row, keeping the first row at the top.
+    pub fn finish(&self) {
+        let spare = (self.top.get() - MARGIN).max(0.0);
+        let height = self.document.frame().size.height;
+        let shrink = spare.min((height - self.view.frame().size.height).max(0.0));
+        self.document
+            .setFrameSize(NSSize::new(WIDTH, height - shrink));
+        for view in &self.document.subviews() {
+            let mut origin = view.frame().origin;
+            origin.y -= shrink;
+            view.setFrameOrigin(origin);
+        }
+    }
     pub fn new(
         mtm: MainThreadMarker,
         frame: NSRect,
@@ -117,7 +136,10 @@ impl SettingsForm {
             false,
         );
         picker.setFont(Some(&NSFont::systemFontOfSize(12.0)));
-        picker.setToolTip(Some(&objc2_foundation::NSString::from_str(label)));
+        picker.setToolTip(Some(&objc2_foundation::NSString::from_str(&format!(
+            "{label}. {}",
+            detail.stringValue()
+        ))));
         for value in values {
             picker.addItemWithTitle(&objc2_foundation::NSString::from_str(value.as_ref()));
         }
@@ -163,24 +185,17 @@ impl SettingsForm {
         detail: &str,
     ) -> (f64, Retained<NSTextField>) {
         let top = group.bounds().size.height - f64::from(index) * ROW_HEIGHT;
-        let wraps = label.chars().count() > 30;
         self.text(
             group,
             label,
-            NSRect::new(
-                NSPoint::new(16.0, top - if wraps { 40.0 } else { 26.0 }),
-                NSSize::new(190.0, if wraps { 32.0 } else { 18.0 }),
-            ),
+            NSRect::new(NSPoint::new(16.0, top - 36.0), NSSize::new(190.0, 30.0)),
             12.5,
             false,
         );
         let detail = self.text(
             group,
             detail,
-            NSRect::new(
-                NSPoint::new(16.0, top - if wraps { 56.0 } else { 54.0 }),
-                NSSize::new(190.0, if wraps { 16.0 } else { 28.0 }),
-            ),
+            NSRect::new(NSPoint::new(16.0, top - 81.0), NSSize::new(190.0, 44.0)),
             10.5,
             true,
         );
@@ -255,6 +270,7 @@ impl SettingsForm {
         label.setFont(Some(&font));
         label.setTextColor(Some(&color));
         label.setMaximumNumberOfLines(0);
+        label.setToolTip(Some(&objc2_foundation::NSString::from_str(text)));
         parent.addSubview(&label);
         label
     }

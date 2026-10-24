@@ -136,9 +136,8 @@ impl SettingsModel {
         let desktop = self.preferences.graphics.desktop;
         // A VirGL route needs its own desktop's host GL; Venus and Neptune
         // routes run on every desktop (ADR 0006).
-        if stack.transport == "virgl"
-            && ((desktop == DesktopProfile::VirglCgl) != (stack.host_target == "cgl")
-                || desktop == DesktopProfile::ZinkVenusKosmickrisp)
+        if desktop != DesktopProfile::Unselected
+            && !crate::vm_service::desktop_route_compatible(desktop, stack)
         {
             return false;
         }
@@ -375,7 +374,7 @@ impl SettingsModel {
             .chain(choices.iter().map(|stack| {
                 self.api_stack_rejection(api, stack).map_or_else(
                     || format!("{}{}", stack.label, status_suffix(stack.status)),
-                    |reason| format!("{} (Unavailable: {reason})", stack.label),
+                    |_| format!("{} (Unavailable)", stack.label),
                 )
             }))
             .collect()
@@ -425,6 +424,13 @@ impl SettingsModel {
         let previous = self.preferences.clone();
         Self::assign_api_stack(&mut self.preferences, api, id);
         let result = self.selected_graphics_stack().and_then(|stack| {
+            if self.preferences.graphics.desktop != limen_core::DesktopProfile::Unselected {
+                crate::vm_service::validate_desktop_stack(
+                    &self.preferences,
+                    stack,
+                    &self.catalogue,
+                )?;
+            }
             limen_core::resolve_session_host_vulkan_lane(&self.catalogue, &self.preferences, stack)
                 .map_err(Into::into)
         });
@@ -2551,6 +2557,141 @@ mod tests {
     }
 
     #[test]
+    fn every_selectable_seven_api_route_product_is_boot_compatible() {
+        use limen_core::GraphicsApiFamily;
+        const APIS: [GraphicsApiFamily; 7] = [
+            GraphicsApiFamily::D3d8,
+            GraphicsApiFamily::D3d9,
+            GraphicsApiFamily::D3d10,
+            GraphicsApiFamily::D3d11,
+            GraphicsApiFamily::D3d12,
+            GraphicsApiFamily::OpenGl,
+            GraphicsApiFamily::Vulkan,
+        ];
+        fn walk(model: &mut SettingsModel, depth: usize) -> usize {
+            if depth == APIS.len() {
+                let stack = model.selected_graphics_stack().unwrap();
+                crate::vm_service::validate_desktop_stack(
+                    model.preferences(),
+                    stack,
+                    &model.catalogue,
+                )
+                .unwrap();
+                limen_core::resolve_session_host_vulkan_lane(
+                    &model.catalogue,
+                    model.preferences(),
+                    stack,
+                )
+                .unwrap();
+                return 1;
+            }
+            let api = APIS[depth];
+            let before = model.preferences.clone();
+            let mut count = 0;
+            // Include Automatic, every catalogue entry, and every rejection.
+            for choice in 0..=model.api_stack_entries(api).len() {
+                let offered = choice == 0
+                    || model
+                        .api_stack_rejection(api, model.api_stack_entries(api)[choice - 1])
+                        .is_none();
+                let result = model.select_api_stack(api, choice);
+                if offered {
+                    result.unwrap();
+                    count += walk(model, depth + 1);
+                } else {
+                    assert!(result.is_err(), "disabled route accepted: {api:?}/{choice}");
+                    assert_eq!(model.preferences, before);
+                }
+                model.preferences = before.clone();
+            }
+            count
+        }
+        let mut total = 0;
+        for desktop in 1..=3 {
+            let (mut model, root) = model();
+            model.switch_desktop_profile(desktop).unwrap();
+            let capabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+            model.set_capabilities(Some(&capabilities));
+            // Exercise all optional routes; don't let seeded choices hide a dimension.
+            model.preferences.graphics.api_stacks.clear();
+            let count = walk(&mut model, 0);
+            eprintln!("desktop {desktop}: {count} selectable seven-API route combinations");
+            total += count;
+            std::fs::remove_dir_all(root).unwrap();
+        }
+        assert!(total > 1000, "route matrix unexpectedly shrank: {total}");
+    }
+
+    #[test]
+    fn compatibility_option_products_preserve_routes_and_host_lanes() {
+        fn walk(model: &mut SettingsModel, depth: usize) -> usize {
+            let options = model.graphics_option_settings().unwrap();
+            if depth == options.len() {
+                let stack = model.selected_graphics_stack().unwrap();
+                resolve_graphics_preferences(&model.catalogue, model.preferences(), None).unwrap();
+                crate::vm_service::validate_desktop_stack(
+                    model.preferences(),
+                    stack,
+                    &model.catalogue,
+                )
+                .unwrap();
+                limen_core::resolve_session_host_vulkan_lane(
+                    &model.catalogue,
+                    model.preferences(),
+                    stack,
+                )
+                .unwrap();
+                return 1;
+            }
+            let option = &options[depth];
+            if !option.supported {
+                return walk(model, depth + 1);
+            }
+            let before = model.preferences.clone();
+            let mut count = 0;
+            for choice in 0..option.values.len() {
+                model.select_graphics_option(&option.id, choice).unwrap();
+                assert_eq!(
+                    model.preferences.graphics.api_stacks,
+                    before.graphics.api_stacks
+                );
+                count += walk(model, depth + 1);
+                model.preferences = before.clone();
+            }
+            count
+        }
+        let mut count = 0;
+        for desktop in 1..=3 {
+            let (mut model, root) = model();
+            model.switch_desktop_profile(desktop).unwrap();
+            let capabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+            model.set_capabilities(Some(&capabilities));
+            let ids: Vec<_> = model
+                .api_stack_choices(limen_core::GraphicsApiFamily::D3d11)
+                .iter()
+                .map(|s| s.id.clone())
+                .collect();
+            for id in ids {
+                let before = model.preferences.clone();
+                let choice = model
+                    .api_stack_entries(limen_core::GraphicsApiFamily::D3d11)
+                    .iter()
+                    .position(|s| s.id == id)
+                    .unwrap()
+                    + 1;
+                model
+                    .select_api_stack(limen_core::GraphicsApiFamily::D3d11, choice)
+                    .unwrap();
+                count += walk(&mut model, 0);
+                model.preferences = before;
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
+        eprintln!("{count} route/compatibility-option products");
+        assert!(count >= 1000);
+    }
+
+    #[test]
     fn non_graphics_picker_product_round_trips_for_each_desktop() {
         type Selector = fn(&mut SettingsModel, usize) -> Result<()>;
         let fields: &[(usize, Selector)] = &[
@@ -2842,7 +2983,7 @@ mod tests {
             model
                 .api_stack_labels(GraphicsApiFamily::OpenGl)
                 .iter()
-                .any(|label| label.contains("Zink") && label.contains("Unavailable:"))
+                .any(|label| label.contains("Zink") && label.contains("Unavailable"))
         );
         assert_eq!(
             model

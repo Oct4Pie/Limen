@@ -3156,6 +3156,7 @@ impl AppDelegate {
             "General",
             "Hardware, storage and privacy",
         );
+        general.section("Hardware");
         let group = general.group(2);
         let cpu_cores = self.bind_settings_choice(
             &general.choice(
@@ -3177,8 +3178,9 @@ impl AppDelegate {
             ),
             sel!(selectMemory:),
         );
-        let resource_notice = general.note("", 140.0);
-        let group = general.group(8);
+        let resource_notice = general.note("", 72.0);
+        general.section("Connections");
+        let group = general.group(4);
         let networking = self.bind_settings_choice(
             &general.choice(
                 &group,
@@ -3212,6 +3214,9 @@ impl AppDelegate {
         input.setAutoenablesItems(false);
         if let Some(item) = input.itemAtIndex(0) {
             item.setEnabled(false);
+            item.setToolTip(Some(&NSString::from_str(
+                "Keyboard and mouse are needed to use Limen.",
+            )));
         }
         let clipboard = self.bind_settings_choice(
             &general.choice(
@@ -3223,10 +3228,12 @@ impl AppDelegate {
             ),
             sel!(selectClipboard:),
         );
+        general.section("Storage");
+        let group = general.group(4);
         let disk_size = self.bind_settings_choice(
             &general.choice(
                 &group,
-                4,
+                0,
                 "Disk size",
                 "Maximum size · uses Mac space only as games fill it",
                 &SettingsModel::disk_size_labels(),
@@ -3236,7 +3243,7 @@ impl AppDelegate {
         let update_backup = self.bind_settings_choice(
             &general.choice(
                 &group,
-                5,
+                1,
                 "Keep a backup before updates",
                 "Removed after the update starts cleanly",
                 &["Off", "On"],
@@ -3248,7 +3255,7 @@ impl AppDelegate {
         ));
         let storage_buttons = general.buttons(
             &group,
-            6,
+            2,
             "Storage",
             "Remove the update backup or older versions",
             &["Delete Backup", "Free Up Space…"],
@@ -3261,7 +3268,7 @@ impl AppDelegate {
         }
         let retry_cleanup = general.buttons(
             &group,
-            7,
+            3,
             "Cleanup",
             "Use if cleanup reported a problem",
             &["Retry Cleanup"],
@@ -3275,6 +3282,7 @@ impl AppDelegate {
                 .unwrap_or_else(|error| format!("{error:#}")),
             40.0,
         );
+        general.section("Privacy");
         let group = general.group(2);
         let telemetry_sharing = self.bind_settings_choice(
             &general.choice(
@@ -3290,6 +3298,7 @@ impl AppDelegate {
         telemetry_sharing.setAutoenablesItems(false);
         if let Some(item) = telemetry_sharing.itemAtIndex(0) {
             item.setEnabled(false);
+            item.setToolTip(Some(&NSString::from_str("Choose Share or Don’t Share.")));
         }
         telemetry_sharing.selectItemAtIndex(self.telemetry_choice_index());
         let telemetry_notice = general.buttons(
@@ -3304,7 +3313,7 @@ impl AppDelegate {
             telemetry_notice[0].setAction(Some(sel!(showTelemetryNotice:)));
         }
         let display_form = SettingsForm::new(mtm, frame, 456.0, "Display", "Screen and window");
-        let group = display_form.group(4);
+        let group = display_form.group(5);
         let resolution = self.bind_settings_choice(
             &display_form.choice(
                 &group,
@@ -3345,6 +3354,16 @@ impl AppDelegate {
             ),
             sel!(selectResizePolicy:),
         );
+        let refresh_target = self.bind_settings_choice(
+            &display_form.choice(
+                &group,
+                4,
+                "Display refresh",
+                "Applies right away",
+                &SettingsModel::refresh_target_labels(),
+            ),
+            sel!(selectRefreshTarget:),
+        );
         let (stack_labels, option_settings) = {
             let model = self.ivars().model.borrow();
             let model = model.as_ref().expect("SettingsModel outlives Settings");
@@ -3362,11 +3381,12 @@ impl AppDelegate {
             "Graphics",
             "Changes apply to the games you start next",
         );
-        let group = graphics_form.group(1);
+        graphics_form.section("Game graphics");
+        let group = graphics_form.group(7);
         let graphics_stack = self.bind_settings_choice(
             &graphics_form.choice(
                 &group,
-                0,
+                3,
                 "Direct3D 11",
                 "Used by games you start next",
                 &stack_labels,
@@ -3383,41 +3403,40 @@ impl AppDelegate {
                 .api_stack_choices(limen_core::GraphicsApiFamily::D3d11)
                 .is_empty(),
         );
-        let group = graphics_form.group(7);
         let mut api_stacks = Vec::new();
         for (index, api, label, detail) in [
             (
-                0,
+                6,
                 limen_core::GraphicsApiFamily::Vulkan,
                 "Vulkan",
-                "Mac graphics driver · applies when Limen starts",
+                "Used by games you start next",
             ),
             (
-                1,
+                5,
                 limen_core::GraphicsApiFamily::OpenGl,
                 "OpenGL",
                 "Used by games you start next",
             ),
             (
-                2,
+                4,
                 limen_core::GraphicsApiFamily::D3d12,
                 "Direct3D 12",
                 "Used by games you start next",
             ),
             (
-                3,
+                0,
                 limen_core::GraphicsApiFamily::D3d8,
                 "Direct3D 8",
                 "Used by games you start next",
             ),
             (
-                4,
+                1,
                 limen_core::GraphicsApiFamily::D3d9,
                 "Direct3D 9",
                 "Used by games you start next",
             ),
             (
-                5,
+                2,
                 limen_core::GraphicsApiFamily::D3d10,
                 "Direct3D 10",
                 "Used by games you start next",
@@ -3432,22 +3451,32 @@ impl AppDelegate {
             picker.setEnabled(!model.api_stack_choices(api).is_empty());
             api_stacks.push((api, picker));
         }
+        graphics_form.section("Desktop graphics");
+        let group = graphics_form.group(1);
         let desktop = self.bind_settings_choice(
             &graphics_form.choice(
                 &group,
-                6,
+                0,
                 "Desktop",
                 "Changing it may reset the choices above",
                 &SettingsModel::desktop_labels(),
             ),
             sel!(selectDesktopProfile:),
         );
-        let group = graphics_form.group(option_count.max(1));
+        let advanced = SettingsForm::new(
+            mtm,
+            frame,
+            456.0,
+            "Advanced",
+            "Game compatibility and developer tools",
+        );
+        advanced.section("Game compatibility");
+        let group = advanced.group(option_count.max(1));
         let graphics_options = option_settings
             .into_iter()
             .enumerate()
             .map(|(index, option)| {
-                let row = graphics_form.choice(
+                let row = advanced.choice(
                     &group,
                     u32::try_from(index).expect("catalogue index fits u32"),
                     &option.label,
@@ -3477,7 +3506,7 @@ impl AppDelegate {
                 &group,
                 0,
                 "Shared folders",
-                "Appear in Limen at ~/Mac/Shared",
+                "Mac folders available in Limen",
                 &["No shared folders"],
             ),
             sel!(selectSharedFolder:),
@@ -3513,14 +3542,8 @@ impl AppDelegate {
              second. Choose Read only to keep games from changing a folder.",
             56.0,
         );
-        let advanced = SettingsForm::new(
-            mtm,
-            frame,
-            1020.0,
-            "Advanced",
-            "Diagnostics and developer tools",
-        );
-        let group = advanced.group(3);
+        advanced.section("Diagnostics");
+        let group = advanced.group(2);
         let fex_cache_policy = self.bind_settings_choice(
             &advanced.choice(
                 &group,
@@ -3531,26 +3554,17 @@ impl AppDelegate {
             ),
             sel!(selectFexCachePolicy:),
         );
-        let refresh_target = self.bind_settings_choice(
-            &advanced.choice(
-                &group,
-                1,
-                "Display refresh",
-                "Applies right away",
-                &SettingsModel::refresh_target_labels(),
-            ),
-            sel!(selectRefreshTarget:),
-        );
         let game_logs = self.bind_settings_choice(
             &advanced.choice(
                 &group,
-                2,
+                1,
                 "Game logs",
-                "Saved in machines/default/game-logs · next start",
+                "Save detailed logs · next start",
                 &SettingsModel::game_log_labels(),
             ),
             sel!(selectGameLogs:),
         );
+        advanced.section("Developer");
         let developer_group = advanced.group(3);
         let developer_ssh = self.bind_settings_choice(
             &advanced.choice(
@@ -3598,9 +3612,9 @@ impl AppDelegate {
             ),
             64.0,
         );
-        let vm = advanced.note("", 28.0);
-        let display = advanced.note("", 28.0);
-        let graphics = advanced.note("", 42.0);
+        let vm = advanced.note("", 56.0);
+        let display = advanced.note("", 42.0);
+        let graphics = advanced.note("", 64.0);
         let library = advanced.note("", 42.0);
         advanced.note("Disk Recovery is in the Limen menu.", 28.0);
         let session_logs = advanced.note(
@@ -3611,6 +3625,9 @@ impl AppDelegate {
             56.0,
         );
 
+        for form in [&general, &display_form, &graphics_form, &sharing, &advanced] {
+            form.finish();
+        }
         let panes = vec![
             general.view,
             display_form.view,
@@ -3691,6 +3708,7 @@ impl AppDelegate {
         }
         self.show_settings_pane(0);
         self.refresh_shared_folders();
+        self.refresh_settings_contents(true);
         views
     }
 
@@ -3795,6 +3813,18 @@ impl AppDelegate {
         pickers.shared_folders.setEnabled(count > 0);
         pickers.shared_folder_access.setEnabled(count > 0);
         pickers.remove_shared_folder.setEnabled(count > 0);
+        for picker in [&pickers.shared_folders, &pickers.shared_folder_access] {
+            picker.setToolTip(Some(&NSString::from_str(if count == 0 {
+                "Add a folder to share files with Limen."
+            } else {
+                "Choose a folder and who can change its files."
+            })));
+        }
+        pickers
+            .remove_shared_folder
+            .setToolTip(Some(&NSString::from_str(
+                "Select a shared folder to remove it.",
+            )));
         Self::select_picker(
             &pickers.shared_folder_access,
             model.shared_folder_access_index(selected),
@@ -3913,7 +3943,18 @@ impl AppDelegate {
         .chain(views.api_stacks.iter())
         {
             picker.setAutoenablesItems(false);
-            picker.setEnabled(true);
+            let unavailable = model.api_unavailable_reason(*api);
+            picker.setEnabled(unavailable.is_none());
+            let selected_reason = model
+                .selected_api_stack_index(*api)
+                .checked_sub(1)
+                .and_then(|index| model.api_stack_entries(*api).get(index).copied())
+                .and_then(|stack| model.api_stack_rejection(*api, stack));
+            picker.setToolTip(Some(&NSString::from_str(
+                unavailable
+                    .or(selected_reason.as_deref())
+                    .unwrap_or("Choose how games using this graphics API run."),
+            )));
             for (index, stack) in model.api_stack_entries(*api).iter().enumerate() {
                 if let Some(item) =
                     picker.itemAtIndex(isize::try_from(index + 1).expect("picker index fits"))
@@ -4467,6 +4508,11 @@ impl AppDelegate {
         }
         self.refresh_home(message);
         self.refresh_recovery();
+        self.refresh_settings_contents(false);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn refresh_settings_contents(&self, include_hidden: bool) {
         let Some(views) = self.ivars().settings_views.get() else {
             return;
         };
@@ -4477,7 +4523,7 @@ impl AppDelegate {
                 &limen_app::machine_storage::storage_summary(&self.ivars().disks)
                     .unwrap_or_else(|error| format!("Couldn't check storage: {error:#}")),
             ));
-        if !views.window.isVisible() {
+        if !include_hidden && !views.window.isVisible() {
             return;
         }
         let result = self
@@ -4604,9 +4650,13 @@ impl AppDelegate {
                                 } else {
                                     "Not available with the selected graphics mode."
                                 }));
-                            picker
-                                .picker
-                                .setToolTip(Some(&NSString::from_str(&option.description)));
+                            picker.picker.setToolTip(Some(&NSString::from_str(
+                                if option.supported {
+                                    &option.description
+                                } else {
+                                    "Not available with the selected graphics mode."
+                                },
+                            )));
                             Self::select_picker(&picker.picker, option.selected_index);
                         }
                     }
@@ -5334,6 +5384,104 @@ fn count_label(count: usize, one: &str, many: &str) -> String {
 /// a singleton lease, XPC, a guest disk or any access to the player's data
 /// root.
 #[allow(clippy::too_many_lines)] // One native view-factory check shares the same prohibited-activation app.
+fn check_settings_tree(view: &NSView, controls: &mut usize) -> Result<()> {
+    for child in &view.subviews() {
+        let frame = child.frame();
+        let bounds = view.bounds();
+        anyhow::ensure!(
+            frame.origin.x >= bounds.origin.x - 1.0
+                && frame.origin.y >= bounds.origin.y - 1.0
+                && frame.origin.x + frame.size.width <= bounds.origin.x + bounds.size.width + 1.0
+                && frame.origin.y + frame.size.height <= bounds.origin.y + bounds.size.height + 1.0,
+            "Settings child escapes its parent: {frame:?} in {bounds:?}"
+        );
+        if let Some(picker) = child.downcast_ref::<NSPopUpButton>() {
+            *controls += 1;
+            anyhow::ensure!(picker.action().is_some(), "Settings picker has no action");
+            anyhow::ensure!(
+                picker.isEnabled() || picker.toolTip().is_some(),
+                "disabled Settings picker has no explanation"
+            );
+            for item in &picker.itemArray() {
+                anyhow::ensure!(
+                    item.isEnabled() || item.toolTip().is_some(),
+                    "disabled Settings choice has no explanation: {}",
+                    item.title()
+                );
+            }
+        } else if let Some(button) = child.downcast_ref::<NSButton>() {
+            anyhow::ensure!(
+                button.action().is_some(),
+                "Settings button has no action: {}",
+                button.title()
+            );
+            anyhow::ensure!(
+                button.isEnabled() || button.toolTip().is_some(),
+                "disabled Settings button has no explanation: {}",
+                button.title()
+            );
+        }
+        check_settings_tree(&child, controls)?;
+    }
+    Ok(())
+}
+
+fn check_settings_panes(settings: &SettingsViews) -> Result<()> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace};
+    use objc2_foundation::NSDictionary;
+    let mut controls = 0;
+    for (index, pane) in settings.panes.iter().enumerate() {
+        let document = pane
+            .documentView()
+            .context("Settings pane has no document")?;
+        check_settings_tree(&document, &mut controls)?;
+        if let Some(directory) = std::env::var_os("LIMEN_NATIVE_VIEW_SNAPSHOT_DIR") {
+            let directory = PathBuf::from(directory);
+            std::fs::create_dir_all(&directory)?;
+            pane.setHidden(false);
+            for scale in [1_i32, 2] {
+                let size = document.bounds().size;
+                // SAFETY: AppKit allocates the bitmap; sizes are finite native
+                // view dimensions, and the empty property dictionary is valid.
+                #[allow(clippy::cast_possible_truncation)]
+                let bitmap = unsafe {
+                    NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                        NSBitmapImageRep::alloc(), std::ptr::null_mut(),
+                        (size.width * f64::from(scale)) as isize, (size.height * f64::from(scale)) as isize,
+                        8, 4, true, false, NSDeviceRGBColorSpace, 0, 0)
+                }.context("Settings snapshot allocation failed")?;
+                bitmap.setSize(size);
+                document.cacheDisplayInRect_toBitmapImageRep(document.bounds(), &bitmap);
+                let data = unsafe {
+                    bitmap.representationUsingType_properties(
+                        NSBitmapImageFileType::PNG,
+                        &NSDictionary::new(),
+                    )
+                }
+                .context("Settings snapshot encoding failed")?;
+                std::fs::write(
+                    directory.join(format!(
+                        "settings-{}-{scale}x.png",
+                        SETTINGS_PANES[index].1.to_lowercase()
+                    )),
+                    data.to_vec(),
+                )?;
+            }
+            pane.setHidden(index != 0);
+        }
+    }
+    anyhow::ensure!(
+        controls >= 30,
+        "Settings inventory lost controls: {controls}"
+    );
+    println!(
+        "Settings: {controls} pickers across all five panes; bounds, actions and disabled explanations checked"
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)] // One native factory check shares a prohibited-activation app.
 pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
     let mtm = MainThreadMarker::new().context("offscreen checks require the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
@@ -5461,6 +5609,7 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         "backup must default off on a fresh Settings root"
     );
     let pickers = &settings.preferences;
+    check_settings_panes(settings)?;
     anyhow::ensure!(
         pickers
             .cpu_cores
