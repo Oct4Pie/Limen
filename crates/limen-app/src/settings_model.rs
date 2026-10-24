@@ -47,6 +47,45 @@ impl SettingsModel {
     pub fn set_capabilities(&mut self, capabilities: Option<&limen_core::RuntimeCapabilities>) {
         self.capabilities = capabilities.cloned();
     }
+
+    /// Keep a saved but unsupported route from leaving a blank picker. Prefer
+    /// the API's shipped default, then the first supported catalogue route.
+    /// No report means no change, and a failed save restores all preferences.
+    /// # Errors
+    /// Returns preference-validation or persistence failures.
+    pub fn repair_unsupported_api_choices(&mut self) -> Result<Option<String>> {
+        if self.capabilities.is_none() {
+            return Ok(None);
+        }
+        let previous = self.preferences.clone();
+        let mut changed = Vec::new();
+        for (api, default) in FRESH_API_STACKS {
+            let choices = self.api_stack_choices(api);
+            let saved = self.preferences.graphics.stack_for_api(api);
+            if choices.is_empty() || choices.iter().any(|s| Some(s.id.as_str()) == saved) {
+                continue;
+            }
+            let id = choices
+                .iter()
+                .find(|s| s.id == default)
+                .unwrap_or(&choices[0])
+                .id
+                .clone();
+            self.preferences.graphics.api_stacks.insert(api, id);
+            changed.push(api_display_name(api));
+        }
+        if changed.is_empty() {
+            return Ok(None);
+        }
+        if let Err(error) = self.save() {
+            self.preferences = previous;
+            return Err(error);
+        }
+        Ok(Some(format!(
+            "{} reset to supported defaults.",
+            changed.join(", ")
+        )))
+    }
     /// Each picker names a complete implemented path. No API choice modifies
     /// the separately selected desktop profile.
     #[must_use]
@@ -1918,6 +1957,35 @@ mod tests {
             TEST_HOST,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn unsupported_saved_choices_reset_once_and_survive_reopen() {
+        let (mut model, root) = model();
+        model.select_desktop_profile(3).unwrap();
+        model.preferences.graphics.api_stacks.insert(
+            limen_core::GraphicsApiFamily::D3d12,
+            "vkd3d-proton-kosmickrisp".into(),
+        );
+        assert!(model.repair_unsupported_api_choices().unwrap().is_none());
+        let caps =
+            serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))
+                .unwrap();
+        model.set_capabilities(Some(&caps));
+        let notice = model.repair_unsupported_api_choices().unwrap().unwrap();
+        assert!(notice.contains("Direct3D 12"));
+        for (api, _) in FRESH_API_STACKS {
+            if !model.api_stack_choices(api).is_empty() {
+                assert!(model.selected_api_stack_index(api) > 0);
+            }
+        }
+        assert!(model.repair_unsupported_api_choices().unwrap().is_none());
+        assert_eq!(
+            model.preferences(),
+            SettingsModel::open(root, &default_catalogue_path().unwrap())
+                .unwrap()
+                .preferences()
+        );
     }
 
     #[test]

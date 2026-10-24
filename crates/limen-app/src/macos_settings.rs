@@ -4513,12 +4513,25 @@ impl AppDelegate {
 
     #[allow(clippy::too_many_lines)]
     fn refresh(&self, message: &str) {
+        let mut adjustment = None;
         if let Some(model) = self.ivars().model.borrow_mut().as_mut() {
             model.set_capabilities(self.ivars().controller.borrow().capabilities());
+            match model.repair_unsupported_api_choices() {
+                Ok(notice) => adjustment = notice,
+                Err(error) => eprintln!("could not reset unsupported graphics choices: {error:#}"),
+            }
         }
-        self.refresh_home(message);
+        if adjustment.is_some() {
+            let _ = self.publish_graphics_routes();
+        }
+        self.refresh_home(adjustment.as_deref().unwrap_or(message));
         self.refresh_recovery();
         self.refresh_settings_contents(false);
+        if let Some(notice) = adjustment
+            && let Some(views) = self.ivars().settings_views.get()
+        {
+            views.message.setStringValue(&NSString::from_str(&notice));
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -5564,6 +5577,13 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         .as_mut()
         .context("settings model absent")?
         .set_capabilities(Some(&capabilities));
+    delegate
+        .ivars()
+        .model
+        .borrow_mut()
+        .as_mut()
+        .context("settings model absent")?
+        .repair_unsupported_api_choices()?;
     delegate.refresh_settings_contents(true);
     let model = delegate.ivars().model.borrow();
     let model = model.as_ref().context("settings model absent")?;
