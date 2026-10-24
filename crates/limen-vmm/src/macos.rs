@@ -209,6 +209,7 @@ fn run_control_session(
             host_version: env!("CARGO_PKG_VERSION").to_owned(),
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
+            gamepad_forwarding: false,
             requested_features: vec![],
         },
     });

@@ -427,6 +427,7 @@ impl AgentSession {
                 minimum_protocol,
                 maximum_protocol,
                 requested_features,
+                gamepad_forwarding,
             } => {
                 if minimum_protocol > maximum_protocol
                     || !(*minimum_protocol..=*maximum_protocol).contains(&PROTOCOL_VERSION)
@@ -449,8 +450,8 @@ impl AgentSession {
                     if requested_features.contains(&AgentFeature::WindowOverview) {
                         features.push(AgentFeature::WindowOverview);
                     }
-                    self.gamepads_enabled = requested_features.contains(&AgentFeature::Gamepads)
-                        && Path::new("/run/limen/gamepads.sock").exists();
+                    self.gamepads_enabled =
+                        *gamepad_forwarding && Path::new("/run/limen/gamepads.sock").exists();
                     if self.gamepads_enabled {
                         features.push(AgentFeature::Gamepads);
                     }
@@ -933,6 +934,7 @@ mod tests {
             host_version: "test-host".to_owned(),
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
+            gamepad_forwarding: false,
             requested_features: vec![],
         };
         let response = session.handle(&request(1, hello), &mut source, &mut libraries);
@@ -962,6 +964,7 @@ mod tests {
                         host_version: "test-host".into(),
                         minimum_protocol: PROTOCOL_VERSION,
                         maximum_protocol: PROTOCOL_VERSION,
+                        gamepad_forwarding: false,
                         requested_features: if wants_overview {
                             vec![AgentFeature::WindowOverview]
                         } else {
@@ -979,11 +982,29 @@ mod tests {
                 panic!("expected a hello response");
             };
             assert!(features.contains(&AgentFeature::WindowControl));
+            assert!(!features.contains(&AgentFeature::Gamepads));
             assert_eq!(
                 features.contains(&AgentFeature::WindowOverview),
                 wants_overview
             );
         }
+    }
+
+    #[test]
+    fn gamepad_input_requires_handshake_and_explicit_opt_in() {
+        let mut session = AgentSession::default();
+        let mut source = FakeSource { calls: 0 };
+        let mut libraries = FakeLibrarySource::default();
+        let input = request(99, RequestCommand::SetGamepads { pads: [None; 4] });
+        let response = session.handle(&input, &mut source, &mut libraries);
+        assert!(
+            matches!(response.body, ResponseBody::Error { error } if error.code == "handshake-required")
+        );
+        session.handshake_complete = true;
+        let response = session.handle(&input, &mut source, &mut libraries);
+        assert!(
+            matches!(response.body, ResponseBody::Error { error } if error.code == "unsupported-feature")
+        );
     }
 
     #[test]
@@ -998,6 +1019,7 @@ mod tests {
                     host_version: "future".to_owned(),
                     minimum_protocol: PROTOCOL_VERSION + 1,
                     maximum_protocol: PROTOCOL_VERSION + 3,
+                    gamepad_forwarding: false,
                     requested_features: vec![],
                 },
             ),
@@ -1045,6 +1067,7 @@ mod tests {
             host_version: "test-host".to_owned(),
             minimum_protocol: PROTOCOL_VERSION,
             maximum_protocol: PROTOCOL_VERSION,
+            gamepad_forwarding: false,
             requested_features: vec![],
         };
         session.handle(&request(2, hello), &mut source, &mut libraries);
@@ -1072,6 +1095,7 @@ mod tests {
                     host_version: "test-host".to_owned(),
                     minimum_protocol: PROTOCOL_VERSION,
                     maximum_protocol: PROTOCOL_VERSION,
+                    gamepad_forwarding: false,
                     requested_features: vec![],
                 },
             ),

@@ -1019,7 +1019,8 @@ impl DirectControl {
                     host_version: env!("CARGO_PKG_VERSION").to_owned(),
                     minimum_protocol: PROTOCOL_VERSION,
                     maximum_protocol: PROTOCOL_VERSION,
-                    requested_features: vec![AgentFeature::WindowOverview, AgentFeature::Gamepads],
+                    requested_features: vec![AgentFeature::WindowOverview],
+                    gamepad_forwarding: true,
                 },
             });
             queue_message(console, memory, &hello)?;

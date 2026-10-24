@@ -159,6 +159,10 @@ pub enum RequestCommand {
         /// Only return newer feature names when this host can decode them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         requested_features: Vec<AgentFeature>,
+        /// Separate opt-in field: older agents ignore unknown Hello fields,
+        /// but cannot decode a new enum value in `requested_features`.
+        #[serde(default)]
+        gamepad_forwarding: bool,
     },
     GetCapabilities,
     GetSteamLibrary,
@@ -501,6 +505,53 @@ mod tests {
                 .get("requested_features")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn gamepad_opt_in_decodes_with_the_previous_hello_schema() {
+        // The old agent's internally tagged enum ignores unknown variant
+        // fields, while its enum-valued feature list rejects unknown names.
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        enum OldFeature {
+            WindowOverview,
+        }
+        #[derive(Deserialize)]
+        #[serde(tag = "name", rename_all = "kebab-case")]
+        enum OldCommand {
+            Hello {
+                host_version: String,
+                minimum_protocol: u16,
+                maximum_protocol: u16,
+                requested_features: Vec<OldFeature>,
+            },
+        }
+        let hello = RequestCommand::Hello {
+            host_version: "new-host".into(),
+            minimum_protocol: PROTOCOL_VERSION,
+            maximum_protocol: PROTOCOL_VERSION,
+            requested_features: vec![AgentFeature::WindowOverview],
+            gamepad_forwarding: true,
+        };
+        let encoded = serde_json::to_vec(&hello).unwrap();
+        let OldCommand::Hello {
+            host_version,
+            minimum_protocol,
+            maximum_protocol,
+            requested_features,
+        } = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(host_version, "new-host");
+        assert_eq!(
+            (minimum_protocol, maximum_protocol),
+            (PROTOCOL_VERSION, PROTOCOL_VERSION)
+        );
+        assert!(matches!(
+            requested_features.as_slice(),
+            [OldFeature::WindowOverview]
+        ));
+        let mut bad: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+        bad["requested_features"] = serde_json::json!(["gamepads"]);
+        assert!(serde_json::from_value::<OldCommand>(bad).is_err());
     }
 
     fn ping() -> Message {
