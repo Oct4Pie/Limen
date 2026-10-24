@@ -112,6 +112,14 @@ def download_asset(repository, tag, name, output):
         "--dir", output)
 
 
+def runtime_auxiliary_names():
+    version = (ROOT / "config/runtime-version").read_text().strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", version) or version in {".", ".."}:
+        raise ValueError("invalid runtime version")
+    return ("guest-notices.json", "guest-notices.tar.gz",
+            f"LimenRuntime-{version}-symbols.tar.zst")
+
+
 def previous_runtime(repository, current_tag, key_path, key_id):
     groups = github_json(f"repos/{repository}/releases?per_page=100")
     releases = sorted((r for page in groups for r in page if not r["draft"]),
@@ -132,7 +140,9 @@ def previous_runtime(repository, current_tag, key_path, key_id):
                 download_asset(repository, release["tag_name"], name, output)
             verify(output / "runtime-inputs.json", key_path, key_id)
             record = json.loads((output / "runtime-inputs.json").read_text())
-            if record["inputs"]["sha256"] == runtime_inputs()["sha256"]:
+            if (record["inputs"]["sha256"] == runtime_inputs()["sha256"]
+                    and set(record.get("auxiliary", {})) == set(runtime_auxiliary_names())
+                    and set(runtime_auxiliary_names()) <= names):
                 return release["tag_name"]
             # Compare the latest signed runtime rather than searching for an
             # older coincidental match after inputs changed.
@@ -172,16 +182,19 @@ def plan(tag, output):
 def reuse(tag, output):
     repository = os.environ["GITHUB_REPOSITORY"]
     output.mkdir(parents=True, exist_ok=False)
-    for name in ("runtime-inputs.json", "runtime-inputs.json.sig", "guest-notices.json", "guest-notices.tar.gz"):
+    for name in ("runtime-inputs.json", "runtime-inputs.json.sig"):
         download_asset(repository, tag, name, output)
     verify(output / "runtime-inputs.json", os.environ["LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY_PATH"],
            os.environ["LIMEN_RUNTIME_MANIFEST_KEY_ID"])
     record = json.loads((output / "runtime-inputs.json").read_text())
     if record["inputs"]["sha256"] != runtime_inputs()["sha256"]:
         raise ValueError("runtime inputs changed after planning")
-    for name in ("guest-notices.json", "guest-notices.tar.gz"):
+    if set(record.get("auxiliary", {})) != set(runtime_auxiliary_names()):
+        raise ValueError("runtime receipt lacks the complete notice/symbols identities")
+    for name in runtime_auxiliary_names():
+        download_asset(repository, tag, name, output)
         if record["auxiliary"][name] != {"sha256": digest(output / name), "size": (output / name).stat().st_size}:
-            raise ValueError("reused guest notice identity mismatch")
+            raise ValueError("reused runtime auxiliary identity mismatch")
     requirement = runtime_requirement.validate_record(record["requirement"],
         Path(ROOT / "config/runtime-version").read_text().strip(), True)
     json_file(output / "runtime-requirement.json", requirement)
@@ -261,7 +274,7 @@ def release_assets(runtime, app, output):
 def runtime_receipt(directory):
     record = {"schema_version": 1, "inputs": runtime_inputs(),
               "auxiliary": {name: {"sha256": digest(directory / name), "size": (directory / name).stat().st_size}
-                            for name in ("guest-notices.json", "guest-notices.tar.gz")},
+                            for name in runtime_auxiliary_names()},
               "requirement": json.loads((directory / "runtime-requirement.json").read_text())}
     json_file(directory / "runtime-inputs.json", record)
     sign(directory / "runtime-inputs.json", os.environ["LIMEN_RUNTIME_MANIFEST_KEY_ID"],

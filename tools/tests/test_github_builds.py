@@ -17,6 +17,37 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ReleasePolicyTests(unittest.TestCase):
+    def test_runtime_reuse_preserves_symbols_and_rejects_tampering(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);remote=root/'remote';remote.mkdir()
+            payload=b'full package fixture'
+            part=remote/'LimenRuntime-test.part000';part.write_bytes(payload)
+            requirement=dict(format_version=1,runtime_version='5',package_url='https://example.invalid/full',
+                package_size=len(payload),package_sha256=hashlib.sha256(payload).hexdigest(),
+                package_parts=[dict(url='https://example.invalid/'+part.name,size=len(payload),sha256=build.digest(part))])
+            for name in release.runtime_auxiliary_names(): (remote/name).write_bytes(name.encode())
+            record=dict(inputs={'sha256':'fixture'},requirement=requirement,auxiliary={
+                name:dict(size=(remote/name).stat().st_size,sha256=build.digest(remote/name))
+                for name in release.runtime_auxiliary_names()})
+            (remote/'runtime-inputs.json').write_text(json.dumps(record))
+            (remote/'runtime-inputs.json.sig').write_bytes(b'fixture signature')
+            def download(repository,tag,name,output):
+                import shutil
+                shutil.copyfile(remote/name,output/name)
+            def fetch(url,path,expected): path.write_bytes(payload)
+            with patch.object(release,'download_asset',side_effect=download),patch.object(release,'verify'), \
+                 patch.object(release,'runtime_inputs',return_value={'sha256':'fixture'}), \
+                 patch.object(release,'fetch',side_effect=fetch),patch.object(release,'run'), \
+                 patch.object(release.runtime_release_gate,'inspect_package'),patch.dict(os.environ,
+                    GITHUB_REPOSITORY='fixture/repo',LIMEN_RUNTIME_MANIFEST_PUBLIC_KEY_PATH='fixture.pub',
+                    LIMEN_RUNTIME_MANIFEST_KEY_ID='fixture'):
+                release.reuse('v0.1.0',root/'valid')
+                symbols=release.runtime_auxiliary_names()[-1]
+                self.assertEqual((root/'valid'/symbols).read_bytes(),(remote/symbols).read_bytes())
+                (remote/symbols).write_bytes(b'changed symbols')
+                with self.assertRaisesRegex(ValueError,'auxiliary identity'):
+                    release.reuse('v0.1.0',root/'tampered')
+
     def test_chunked_asset_scan_checks_complete_package_and_refuses_changed_part(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
