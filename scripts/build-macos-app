@@ -407,7 +407,7 @@ while test "$changed" = 1; do
     done
 done
 
-find "$contents" -type f -print | while IFS= read -r artifact; do
+find -L "$contents" -type f -print | while IFS= read -r artifact; do
     /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
     while IFS='|' read -r old new; do
         test -n "$old" || continue
@@ -509,7 +509,7 @@ done
 # even when compiler source paths are remapped. Keep function symbols; remove
 # debug information before scanning or signing. Apple's pinned converter stays
 # byte-for-byte unchanged, including its own signature.
-find -L "$contents" -type f -print | while IFS= read -r artifact; do
+find "$contents" -type f -print | while IFS= read -r artifact; do
     /usr/bin/lipo -archs "$artifact" >/dev/null 2>&1 || continue
     if test "$bundle_msc" = 1 && test "$artifact" = "$frameworks/libmetalirconverter.dylib"; then
         continue
