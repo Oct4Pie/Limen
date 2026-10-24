@@ -247,7 +247,7 @@ if test -n "$test_desktop_backend"; then
 fi
 cp "$app_binary" "$macos/Limen"
 cp "$vmm_binary" "$macos/limen-vmm"
-cp "$zstd_host_binary" "$macos/zstd"
+install -m 755 "$zstd_host_binary" "$macos/zstd"
 cp "$virgl_dir/server/virgl_render_server" "$macos/virgl_render_server"
 if test "$bundle_msc" = 1; then
     cp "$kosmickrisp_dir/bin/limen-msc-compile-worker" "$macos/limen-msc-compile-worker"
