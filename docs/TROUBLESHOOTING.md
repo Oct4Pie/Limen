@@ -303,7 +303,7 @@ Ctrl+Shift+V in the guest; copy again after changing the setting.
 
 ## Storage
 
-### "Your Mac is out of space — free space to continue"
+### "Your Mac is out of space"
 
 When your Mac's disk fills up, Limen pauses the VM instead of losing data.
 Free some space on the Mac, then press **Resume** (Limen also resumes by
@@ -320,8 +320,8 @@ free on the Mac. It can't be shrunk.
 ### Limen offers to check or recover the disk
 
 After a forced stop (power loss, a crash, or **Force Stop**) the Linux disk
-needs recovery before Play: Home says "Limen's disk needs repair before it can
-start" and offers **Check Disk** (look for problems) and **Recover** (repair
+needs a repair before Play: Home says "Limen's disk needs a repair because
+Limen didn't shut down cleanly" and offers **Check Disk** (look for problems) and **Recover** (repair
 it in place). The same tools are in the Limen menu → **Disk Recovery…**. Avoid
 forced stops; shut down from the guest or quit Limen normally (Cmd+Q asks
 Linux to shut down cleanly).

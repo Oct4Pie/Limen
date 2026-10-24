@@ -352,9 +352,9 @@ there is currently no normal Restore Backup action in the app.
   written, not its maximum size. Growing it needs only 1 GiB free on the Mac.
   Space freed inside Linux is returned to the Mac over time.
 - The disk can **only grow**; it can't be shrunk.
-- If your Mac runs out of space, Limen pauses Linux with "Your Mac is out of
-  space — free space to continue". Free space and press **Resume**. Limen
-  warns when the Mac has less than 20 GiB free.
+- If your Mac runs out of space, Limen pauses with "Your Mac is out of
+  space." Free up space and press **Resume**. Limen warns with "Your Mac is
+  almost out of space" when less than about 20 GB is free.
 
 ## Where Limen keeps its data
 
@@ -480,7 +480,7 @@ and start it again). Graphics routes apply to programs you open next.
 | Setting | What it does | When to change it |
 | --- | --- | --- |
 | **CPU cores** | CPU cores given to Linux. The limit keeps 2 cores for macOS. Next VM start. | Lower it if macOS feels sluggish while playing; raise it for CPU-heavy games. |
-| **Memory (MiB)** | Memory given to Linux. The limit keeps max(4 GiB, 25% of RAM) for macOS. Next VM start. | Raise it for games that run out of memory; lower it if macOS starts swapping. |
+| **Memory** | Memory Limen can use, in GB. Limen always leaves at least 4 GB or a quarter of your Mac's memory for macOS. Applies the next time Limen starts. | Raise it for games that run out of memory; lower it if macOS starts swapping. |
 | **Internet access** | Network for Linux (NAT through your Mac). On by default. Next VM start. | Turn off for offline testing. Developer SSH needs it on. |
 | **Sound** | Audio output from Linux to your Mac. On by default. Next VM start. | Turn off to rule out audio problems. |
 | **Keyboard and mouse** | Enables the guest keyboard and mouse devices. Normal sessions do not expose a gamepad. | Keep On; physical controller forwarding is not implemented. |
