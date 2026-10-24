@@ -383,10 +383,11 @@ impl AppDelegate {
                 self.mtm(),
                 &labels::outcome(record),
                 &format!(
-                    "{} · {}\n{}",
+                    "{} · {}\n{}\n\n{}",
                     date(self.mtm(), record.started_unix_seconds),
                     labels::length(record),
-                    labels::frame_rate(record)
+                    labels::frame_rate(record),
+                    labels::graphics_choice(record)
                 ),
                 &buttons,
             );

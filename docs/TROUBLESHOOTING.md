@@ -361,6 +361,17 @@ responding or couldn't start offers **Try Again with Diagnostics**. Close the
 game first if it's still open. You can also choose **Try Another Graphics
 Setting** when another supported option is available.
 
+After a game closes, its history also shows the graphics choice recorded
+for each program. A launcher and its game can use different choices. For
+example, Warframe includes Direct3D 12 support, so its game can use the
+Direct3D 12 graphics family even when its launcher uses your Direct3D 11
+choice. History explains that change. This records the program's graphics
+choice; missing records say that the choice hasn't been reported yet.
+
+Graphics choices missing from Settings aren't supported by the current
+setup or desktop profile. Start Limen once to check support. When you change
+the desktop, Limen refreshes the choices and tells you about any resets.
+
 
 Normal play keeps game logging minimal, because verbose Wine, DXVK and
 VKD3D-Proton logs can noticeably slow a game. When you want to report a
@@ -388,6 +399,7 @@ In Finder use **Go → Go to Folder…** and paste that path. The `proton`
 folder has Proton/Wine logs; `launcher` has Limen's launcher records; crash
 records are kept even with minimal logging. Limen's own session logs are in
 `~/Library/Application Support/Limen/Logs/`.
+Use **Settings → Advanced → Show Logs** to open the session logs in Finder.
 
 **Check the logs before attaching them.** They can contain your macOS user
 name, folder names, and Steam account or persona names. Search for and

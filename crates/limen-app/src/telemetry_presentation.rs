@@ -76,6 +76,52 @@ pub fn frame_rate(record: &SessionRecord) -> String {
     )
 }
 
+/// The loader's process choice is separate from a dynamically loaded-library
+/// observation. Keep that distinction in the label and retain each child.
+#[must_use]
+pub fn graphics_choice(record: &SessionRecord) -> String {
+    let rows: Vec<_> = record
+        .route
+        .actual
+        .iter()
+        .filter_map(|(key, value)| {
+            let name = key.strip_prefix("process:")?;
+            let mut fields = value.split('|');
+            let family = match fields.next()? {
+                "dxvk" => "DXVK",
+                "dxmt" => "DXMT",
+                "wined3d" => "WineD3D",
+                _ => return None,
+            };
+            let driver = match fields.next()? {
+                "kosmickrisp" => " / KosmicKrisp",
+                "moltenvk" => " / MoltenVK",
+                "lavapipe" => " / Software",
+                "" => "",
+                _ => return None,
+            };
+            let reason = match fields.next()? {
+                "d3d12-dxgi-rule" => {
+                    " It also requests Direct3D 12, which needs this graphics setting."
+                }
+                "mixed-apis-d3d11-route-lacks-d3d10" => {
+                    " It also requests Direct3D 10, which needs this graphics setting."
+                }
+                "d3d10-selection" | "d3d11-selection" | "mixed-apis-d3d11-route-supports-d3d10" => {
+                    ""
+                }
+                _ => return None,
+            };
+            Some(format!("{name}: {family}{driver}.{reason}"))
+        })
+        .collect();
+    if rows.is_empty() {
+        "Graphics choice hasn't been reported yet.".into()
+    } else {
+        rows.join("\n")
+    }
+}
+
 /// A plain overview of the frozen report; full technical fields and exact
 /// bytes remain available through Details. No unsanitized source text enters.
 #[must_use]
@@ -183,6 +229,27 @@ mod tests {
             "identity":{"steam_app_id":230_410,"executable_name":"game.exe","executable_sha256":null,"process_role":"game"},
             "route":{"requested":{},"actual":{},"spoofs":{},"lean":null,"graphics_pipeline_library":null},"versions":{},"outcomes":[],"windows_exception":null,"performance":{},"wsi":null,"unavailable":[]})).unwrap()
     }
+    #[test]
+    fn history_explains_the_d3d12_child_without_claiming_the_launcher_route() {
+        let mut record = record();
+        assert_eq!(
+            graphics_choice(&record),
+            "Graphics choice hasn't been reported yet."
+        );
+        record.route.actual.insert(
+            "process:Launcher.exe".into(),
+            "dxmt||d3d11-selection".into(),
+        );
+        record.route.actual.insert(
+            "process:Warframe.x64.exe".into(),
+            "dxvk|kosmickrisp|d3d12-dxgi-rule".into(),
+        );
+        assert_eq!(
+            graphics_choice(&record),
+            "Launcher.exe: DXMT.\nWarframe.x64.exe: DXVK / KosmicKrisp. It also requests Direct3D 12, which needs this graphics setting."
+        );
+    }
+
     #[test]
     fn history_uses_plain_outcomes_and_only_labelled_game_rates() {
         let mut record = record();

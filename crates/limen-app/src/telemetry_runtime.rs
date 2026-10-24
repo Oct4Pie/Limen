@@ -35,6 +35,17 @@ struct GuestSession {
     windows_exception: Option<String>,
     #[serde(default)]
     launch_failure: bool,
+    #[serde(default)]
+    process_routes: Vec<ProcessRoute>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessRoute {
+    program: String,
+    family: String,
+    device: String,
+    reason: String,
 }
 
 #[derive(Debug)]
@@ -69,6 +80,39 @@ fn unix_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn record_process_routes(record: &mut SessionRecord, routes: Vec<ProcessRoute>) -> Result<()> {
+    ensure!(routes.len() <= 16, "too many process routes");
+    for route in routes {
+        ensure!(
+            route.program.len() <= 120
+                && route.program.to_ascii_lowercase().ends_with(".exe")
+                && route
+                    .program
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " .()+-".contains(c))
+                && matches!(route.family.as_str(), "dxvk" | "dxmt" | "wined3d")
+                && matches!(
+                    route.device.as_str(),
+                    "" | "kosmickrisp" | "moltenvk" | "lavapipe"
+                )
+                && matches!(
+                    route.reason.as_str(),
+                    "d3d11-selection"
+                        | "d3d10-selection"
+                        | "d3d12-dxgi-rule"
+                        | "mixed-apis-d3d11-route-lacks-d3d10"
+                        | "mixed-apis-d3d11-route-supports-d3d10"
+                ),
+            "invalid process route"
+        );
+        record.route.actual.insert(
+            format!("process:{}", route.program),
+            format!("{}|{}|{}", route.family, route.device, route.reason),
+        );
+    }
+    Ok(())
 }
 
 impl SessionTelemetry {
@@ -353,6 +397,7 @@ impl SessionTelemetry {
             }
         });
         active.record.duration_ms = event.duration_ms;
+        record_process_routes(&mut active.record, event.process_routes)?;
         active.record.windows_exception = event
             .windows_exception
             .filter(|code| code.len() == 8 && code.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -544,8 +589,45 @@ mod tests {
             status,
             windows_exception: exception.map(str::to_owned),
             launch_failure: false,
+            process_routes: Vec::new(),
         }
     }
+    #[test]
+    fn process_choices_reach_history_without_claiming_loaded_drivers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let logs = dir.path().join("logs");
+        let mut runtime =
+            SessionTelemetry::new(store.clone(), &logs, "0.1.76", RouteSummary::default()).unwrap();
+        let id = "a".repeat(32);
+        let mut ended = event(&id, Some(0), None);
+        ended.process_routes.push(ProcessRoute {
+            program: "Warframe.x64.exe".into(),
+            family: "dxvk".into(),
+            device: "kosmickrisp".into(),
+            reason: "d3d12-dxgi-rule".into(),
+        });
+        runtime.observe_guest(&id, ended, Instant::now()).unwrap();
+        let record = store
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.session_id == id)
+            .unwrap();
+        assert_eq!(
+            record.route.actual["process:Warframe.x64.exe"],
+            "dxvk|kosmickrisp|d3d12-dxgi-rule"
+        );
+        assert!(!record.route.actual.contains_key("stack"));
+        assert!(
+            record
+                .unavailable
+                .iter()
+                .any(|v| v == "actual loaded graphics route")
+        );
+        assert!(crate::telemetry_presentation::graphics_choice(&record).contains("Direct3D 12"));
+    }
+
     #[test]
     fn final_guest_and_present_snapshots_join_before_finalizing() {
         let dir = tempfile::tempdir().unwrap();

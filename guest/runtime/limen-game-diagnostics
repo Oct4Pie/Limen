@@ -657,6 +657,7 @@ class GameSessionRecord:
                     for snapshot in directory.glob(old.stem + '.*.present.json'):
                         if snapshot.is_file() and not snapshot.is_symlink():
                             snapshot.unlink()
+                    old.with_suffix('.routes.log').unlink(missing_ok=True)
                 old.unlink()
             appid = env.get('SteamAppId', env.get('STEAM_COMPAT_APP_ID', ''))
             appid = int(appid) if appid.isascii() and appid.isdecimal() else None
@@ -664,6 +665,11 @@ class GameSessionRecord:
                 appid = None
             session_id = session_id or uuid.uuid4().hex
             self.path = directory / (session_id + '.json')
+            self.route_log = directory / (session_id + '.routes.log')
+            self.previous_route_log = env.get('LIMEN_D3D_ROUTE_LOG')
+            # Children inherit a launch-specific log, so simultaneous titles
+            # cannot claim one another's loader decisions.
+            env['LIMEN_D3D_ROUTE_LOG'] = 'Z:' + str(self.route_log).replace('/', '\\')
             def flag(key):
                 value = env.get(key)
                 return {'0': False, '1': True}.get(value)
@@ -716,6 +722,11 @@ class GameSessionRecord:
             return
         self.record['duration_ms'] = max(0, int((self.clock() - self.started) * 1000))
         self.record['status'] = status if isinstance(status, int) else -1
+        self.record['process_routes'] = self.process_routes(env)
+        if self.previous_route_log is None:
+            env.pop('LIMEN_D3D_ROUTE_LOG', None)
+        else:
+            env['LIMEN_D3D_ROUTE_LOG'] = self.previous_route_log
         # Exception evidence is optional. Never search arbitrary guest files.
         appid = self.record['steam_app_id']
         log_dir = env.get('PROTON_LOG_DIR')
@@ -740,6 +751,41 @@ class GameSessionRecord:
             self.write()
         except OSError as error:
             print(f'LIMEN_SESSION_RECORD_FAILED:{type(error).__name__}', file=sys.stderr, flush=True)
+
+    def process_routes(self, env):
+        """Loader choices, not proof of mapped drivers or rendered APIs."""
+        try:
+            descriptor = os.open(self.route_log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, 'rb') as stream:
+                meta = os.fstat(stream.fileno())
+                if not stat.S_ISREG(meta.st_mode):
+                    return []
+                stream.seek(max(0, meta.st_size - 65536))
+                lines = stream.read(65536).decode('utf-8', 'replace').splitlines()
+        except OSError:
+            return []
+        result = {}
+        for line in lines:
+            if not line.startswith('LIMEN_PROCESS_ROUTE:'):
+                continue
+            route_notice(line, env, self.path.parent.parent, emit=False, remember=False)
+            match = re.fullmatch(r'LIMEN_PROCESS_ROUTE:pid=[0-9a-f]+:image=L"(.+)":apis=([a-z0-9,]*):route=L"(.+)":device=L"([a-z]*)":reason=L"([a-z0-9-]+)"', line)
+            if not match:
+                continue
+            image, apis, path, device, reason = match.groups()
+            name = image.replace('\\\\', '/').rsplit('/', 1)[-1]
+            family = next((value for value in ('dxvk', 'dxmt', 'wined3d')
+                           if '\\\\' + value + '\\\\' in path), None)
+            if (not family or not 1 <= len(name) <= 120 or
+                    not re.fullmatch(r'[\w .()+-]+\.exe', name, re.I) or
+                    not any(api in apis.split(',') for api in ('d3d10', 'd3d11', 'd3d12')) or
+                    device not in ('', 'kosmickrisp', 'moltenvk', 'lavapipe') or
+                    reason not in ('d3d11-selection', 'd3d10-selection', 'd3d12-dxgi-rule',
+                                   'mixed-apis-d3d11-route-lacks-d3d10',
+                                   'mixed-apis-d3d11-route-supports-d3d10')):
+                continue
+            result[name] = dict(program=name, family=family, device=device, reason=reason)
+        return list(result.values())[-16:]
 
 
 def install_session_records(session_type):
