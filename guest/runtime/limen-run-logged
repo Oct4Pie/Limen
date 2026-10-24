@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import time
+import signal
 
 # Reserve room for limen-open-exe's own short headers and exit notices.
 LOG_BYTES = 16 * 1024 * 1024 - 16 * 1024
@@ -62,7 +63,7 @@ def run(path, command, limit=LOG_BYTES, startup_error_argv=None):
             # Detach the existing dialog with no inherited output pipes: waiting
             # for acknowledgement must not hold the failed launcher open.
             # The exception itself stays on stderr; the dialog stays short.
-            message = f'Try again. If it keeps happening, include this log in a bug report: {path}'
+            message = 'Try again. If it keeps happening, send a bug report from Limen.'
             try:
                 subprocess.Popen([*startup_error_argv, message], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -71,12 +72,27 @@ def run(path, command, limit=LOG_BYTES, startup_error_argv=None):
                 print(f'LIMEN_LAUNCHER_STARTUP_NOTICE_FAILED:{notice_error}', file=sys.stderr)
         raise  # Keep the original logger failure and exit status.
     with output:
+        stopped_at = None
+        previous_handlers = {}
+
+        def forward_signal(signum, _frame):
+            nonlocal stopped_at
+            stopped_at = stopped_at or time.monotonic()
+            try:
+                child.send_signal(signum)
+            except ProcessLookupError:
+                pass
+
+        for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            previous_handlers[signum] = signal.signal(signum, forward_signal)
         selector = selectors.DefaultSelector()
         selector.register(child.stdout, selectors.EVENT_READ)
         exited_at = None
         log_failed = False
         try:
             while selector.get_map() or child.poll() is None:
+                if stopped_at is not None and time.monotonic() - stopped_at >= 10 and child.poll() is None:
+                    child.kill()
                 if child.poll() is not None:
                     exited_at = exited_at or time.monotonic()
                     if time.monotonic() - exited_at > 1:
@@ -94,6 +110,8 @@ def run(path, command, limit=LOG_BYTES, startup_error_argv=None):
             status = child.wait()
             return status if status >= 0 else 128 - status
         finally:
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
             selector.close()
             child.stdout.close()
 

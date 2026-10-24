@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 RUNTIME = Path(__file__).resolve().parents[2] / 'guest/runtime'
@@ -40,7 +41,7 @@ class SteamLifecycleTests(unittest.TestCase):
         (self.helpers / 'readlink').write_text(
             '#!' + sys.executable + '\nimport os,sys\nprint(os.path.realpath(sys.argv[-1]))\n')
         (self.helpers / 'readlink').chmod(0o755)
-        for name in ('limen-steam', 'limen-steam-policy', 'limen-steam-observer'):
+        for name in ('limen-steam', 'limen-steam-policy', 'limen-steam-observer', 'limen-run-logged'):
             source = (RUNTIME / name).read_text()
             source = source.replace('export PATH=/usr/local/bin:/usr/bin:/bin',
                                     'export PATH=' + shlex.quote(str(self.helpers)) + ':/usr/bin:/bin')
@@ -88,6 +89,56 @@ class SteamLifecycleTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(len(self.record.read_text().splitlines()), 4)
         self.assertIn('LIMEN_STEAM_RESTART_LIMIT:', result.stderr)
+
+    def test_quit_request_prevents_a_racing_updater_restart_or_false_error(self):
+        for status in (42, 137, 143):
+            with self.subTest(status=status):
+                result = self.launch('touch .limen-quit-request\nexit ' + str(status))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('LIMEN_STEAM_QUIT_OBSERVED:', result.stderr)
+                self.assertNotIn('LIMEN_STEAM_UPDATE_RESTART:', result.stderr)
+
+    def test_new_launch_clears_previous_quit_intent(self):
+        (self.steam / '.limen-quit-request').touch()
+        result = self.launch('test ! -e .limen-quit-request\nexit 17')
+        self.assertEqual(result.returncode, 17, result.stderr)
+
+    def test_recording_cannot_silently_join_a_competing_launch(self):
+        self.script(self.helpers / 'flock', 'test "$1" != -n')
+        self.env['LIMEN_MSC_CAPTURE_SESSION'] = 'recording-1'
+        result = self.launch('exit 0')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('LIMEN_STEAM_RECORDING_REJECTED:', result.stderr)
+        self.assertFalse(self.record.exists())
+
+    def test_signal_to_logged_launcher_reaches_client_and_reaps_the_chain(self):
+        self.script(self.client, 'echo $$ > "$FIXTURE_STARTS"\nexec /bin/sleep 30')
+        self.env['DISPLAY'] = ':fixture'
+        # Use the real logger as the desktop does, with only interpreter/path
+        # adapters. Signal this fixture's launcher, never any named host process.
+        process = subprocess.Popen(['/bin/sh', str(self.helpers / 'limen-steam')],
+                                   env=self.env, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        client_pid = None
+        try:
+            deadline = time.monotonic() + 5
+            while not self.record.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(self.record.exists())
+            client_pid = int(self.record.read_text())
+            process.terminate()
+            _, errors = process.communicate(timeout=8)
+            self.assertEqual(process.returncode, 143, errors)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(client_pid, 0)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+            if client_pid:
+                try:
+                    os.kill(client_pid, 9)
+                except ProcessLookupError:
+                    pass
 
 
 if __name__ == '__main__':

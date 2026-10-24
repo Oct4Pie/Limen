@@ -41,7 +41,7 @@ class SteamSessionShutdownTests(unittest.TestCase):
 
     def test_client_exit_uses_its_session_env_and_never_signals_the_account(self):
         def finish(*args, **kwargs):
-            self.assertEqual(args[0], ['/usr/local/bin/limen-steam', '--quit'])
+            self.assertEqual(args[0], ['/usr/local/bin/limen-steam', '--quit', '--graceful'])
             env = kwargs['env']
             self.assertEqual(env['DISPLAY'], ':7')
             self.assertEqual(env['WAYLAND_DISPLAY'], 'wayland-9')

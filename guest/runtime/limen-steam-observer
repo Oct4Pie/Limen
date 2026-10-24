@@ -9,6 +9,8 @@ import sys
 import time
 import re
 import runpy
+import signal
+import struct
 
 MESSAGE = ("This version of Proton doesn’t run on Limen. In the game’s Properties > Compatibility, "
            "choose Limen Proton 11 or a version marked (ARM64).")
@@ -52,6 +54,20 @@ def observe(command, notice=None, proc=Path('/proc'), rootfs=Path('/usr/share/gu
         except Exception as error:
             print(f'LIMEN_ROUTE_NOTIFICATION_UNAVAILABLE:{error}', file=sys.stderr, flush=True)
     child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    stopped_at = None
+    previous_handlers = {}
+
+    def forward_signal(signum, _frame):
+        nonlocal stopped_at
+        stopped_at = stopped_at or time.monotonic()
+        if child.poll() is None:
+            try:
+                child.send_signal(signum)
+            except ProcessLookupError:
+                pass
+
+    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        previous_handlers[signum] = signal.signal(signum, forward_signal)
     started_at = time.monotonic()
     next_route_poll = 0.0
     print(f'LIMEN_STEAM_OBSERVER_STARTED:pid={child.pid}', file=sys.stderr, flush=True)
@@ -73,6 +89,8 @@ def observe(command, notice=None, proc=Path('/proc'), rootfs=Path('/usr/share/gu
     try:
         while selector.get_map() or child.poll() is None:
             now = time.monotonic()
+            if stopped_at is not None and now - stopped_at >= 3 and child.poll() is None:
+                child.kill()
             if route_notifications is not None and now >= next_route_poll:
                 try:
                     route_notifications.poll()
@@ -104,21 +122,127 @@ def observe(command, notice=None, proc=Path('/proc'), rootfs=Path('/usr/share/gu
                 check(tool)
         status = child.wait()
         status = status if status >= 0 else 128 - status
+        # A native client can finish while CEF/reaper still holds its pipe.
+        # Never run this for updater-42 or arbitrary observed commands.
+        native = Path(command[0])
+        if status != 42 and native.name == 'steam' and native.parent.name == 'steamrtarm64':
+            if not stop_helpers(os.getuid(), native.parent.parent, proc):
+                print('LIMEN_STEAM_HELPER_CLEANUP_FAILED', file=sys.stderr, flush=True)
         print(f'LIMEN_STEAM_OBSERVER_EXIT:pid={child.pid}:status={status}:'
               f'elapsed-seconds={time.monotonic() - started_at:.3f}', file=sys.stderr, flush=True)
         return status
     finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
         selector.close()
         child.stdout.close()
         if child.poll() is None:
             child.terminate()
-            child.wait(timeout=5)
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
 
 
 # Only desktop connection fields are copied from the existing Steam client.
 # Never execute its PATH/loader settings or print its environment.
 SESSION_ENV = {'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR',
                'DBUS_SESSION_BUS_ADDRESS', 'XAUTHORITY', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'}
+
+
+def steam_processes(uid, root, proc=Path('/proc')):
+    """Client UI/helpers only, under this installation and account; exclude zombies.
+
+    Preserve the kernel start time with each PID so fallback signals cannot hit
+    a reused PID. Never include Wine, a game, or an unrelated program's reaper.
+    """
+    root = root.resolve()
+    found = {}
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            if (entry / 'comm').read_text().strip() not in ('steam', 'steamwebhelper', 'reaper'):
+                continue
+            fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
+            if fields[0] == 'Z' or not (entry / 'exe').readlink().is_relative_to(root):
+                continue
+            found[int(entry.name)] = fields[19]  # /proc stat field 22: starttime
+        except (OSError, ValueError, IndexError):
+            continue  # A process can disappear during any read.
+    return found
+
+
+def wait_closed(uid, root, proc, timeout):
+    deadline = time.monotonic() + timeout
+    while steam_processes(uid, root, proc):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def stop_helpers(uid, root, proc=Path('/proc'), term_timeout=2, kill_timeout=1):
+    """Bounded fallback for an explicit Quit, never a window-close heuristic."""
+    for sig, timeout in ((signal.SIGTERM, term_timeout), (signal.SIGKILL, kill_timeout)):
+        targets = steam_processes(uid, root, proc)
+        for pid, started in targets.items():
+            if steam_processes(uid, root, proc).get(pid) != started:
+                continue
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        if wait_closed(uid, root, proc, timeout):
+            return True
+    return False
+
+
+def quit_client(native, proc=Path('/proc'), graceful=False, timeout=8):
+    root = native.parent.parent
+    uid = os.getuid()
+    if not steam_processes(uid, root, proc):
+        print('LIMEN_STEAM_ALREADY_CLOSED', flush=True)
+        return 0
+    # Do not execute a replacement script or an x86 client during shutdown.
+    with native.open('rb') as stream:
+        header = stream.read(20)
+    if len(header) != 20 or header[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<H', header, 18)[0] != 183:
+        raise ValueError('shutdown client is not AArch64 ELF')
+    # The owning launcher consumes this intent even if the client exits 42 or
+    # the fallback has to signal it. Leave it until the next *new* launch, so
+    # a late updater status cannot reopen Steam or show a false start error.
+    (root / '.limen-quit-request').touch(mode=0o600)
+    deadline = time.monotonic() + timeout
+    request = subprocess.Popen([str(native), '-shutdown'], cwd=root,
+                               stdin=subprocess.DEVNULL)
+    print('LIMEN_STEAM_QUIT_REQUESTED', flush=True)
+    try:
+        status = request.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        request.terminate()
+        try:
+            request.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            request.kill()
+            request.wait()
+        status = 124
+    if wait_closed(uid, root, proc, max(0, deadline - time.monotonic())):
+        print('LIMEN_STEAM_QUIT_COMPLETE', flush=True)
+        return 0
+    if graceful:
+        (root / '.limen-quit-request').unlink(missing_ok=True)
+        print(f'LIMEN_STEAM_QUIT_TIMEOUT:request-status={status}', flush=True)
+        return 1
+    print(f'LIMEN_STEAM_QUIT_FALLBACK:request-status={status}', flush=True)
+    if stop_helpers(uid, root, proc):
+        print('LIMEN_STEAM_QUIT_COMPLETE:fallback', flush=True)
+        return 0
+    print('LIMEN_STEAM_QUIT_FAILED:client-still-running', flush=True)
+    return 1
 
 
 def steam_clients(uid, proc=Path('/proc')):
@@ -165,7 +289,7 @@ def shutdown_session(user, proc=Path('/proc'), timeout=30):
     print('LIMEN_STEAM_SHUTDOWN_REQUESTED', flush=True)
     try:
         request = subprocess.run(
-            ['/usr/local/bin/limen-steam', '--quit'], env=env, cwd=account.pw_dir,
+            ['/usr/local/bin/limen-steam', '--quit', '--graceful'], env=env, cwd=account.pw_dir,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=max(0.01, deadline - time.monotonic()), check=False, **credentials)
         if request.returncode:
@@ -184,6 +308,16 @@ def shutdown_session(user, proc=Path('/proc'), timeout=30):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) in (3, 4) and sys.argv[1] == '--quit':
+        try:
+            if len(sys.argv) == 4 and sys.argv[3] != '--graceful':
+                raise ValueError('unknown quit option')
+            graceful = len(sys.argv) == 4
+            raise SystemExit(quit_client(Path(sys.argv[2]), graceful=graceful,
+                                         timeout=25 if graceful else 8))
+        except (OSError, ValueError) as error:
+            print(f'LIMEN_STEAM_QUIT_FAILED:{error}', file=sys.stderr)
+            raise SystemExit(1) from error
     if len(sys.argv) == 3 and sys.argv[1] == '--shutdown-session':
         try:
             raise SystemExit(shutdown_session(sys.argv[2]))

@@ -219,6 +219,12 @@ def menu(app_id: str) -> str:
         else:
             item("Hide", "Minimize()")
             item("Close", "Close()")
+    # Steam keeps running after its last window closes. Its permanent pin must
+    # offer a process shutdown even when the bridge has no window to close.
+    if app_id in ('steamwebhelper', 'steam', 'Steam'):
+        if len(lines) > 1:
+            lines.append('  separator')
+        item('Quit Steam', 'Exec("/usr/local/bin/limen-steam --quit")')
     if len(lines) == 1:
         # Nothing is running and nothing can be launched: an empty menu would
         # pop up as a stray empty frame, so offer the one honest entry.
@@ -258,6 +264,8 @@ def main(argv: list[str]) -> int:
     if command == "new":
         return launch(target)
     if command in ("hide", "quit"):
+        if command == 'quit' and target in ('steamwebhelper', 'steam', 'Steam'):
+            return subprocess.call(['/usr/local/bin/limen-steam', '--quit'])
         action = "minimize" if command == "hide" else "close"
         failures = 0
         for window in windows_for(target):

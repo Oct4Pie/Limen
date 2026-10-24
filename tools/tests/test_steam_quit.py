@@ -56,10 +56,21 @@ class SteamQuitTests(unittest.TestCase):
                 fields = notice.read_text().splitlines()
                 self.assertEqual(len(fields), 3, 'failure should show exactly one existing dialog')
                 self.assertEqual(fields[:2], ['--error', 'Steam Couldn’t ' + operation.capitalize()])
-                self.assertIn(str(log), fields[2])
+                self.assertEqual(fields[2], 'Try again. If it keeps happening, send a bug report from Limen.')
                 self.assertFalse((home / '.local/share/Steam').exists())
+                # The recording parent owns its single error dialog even when
+                # this logger fails before it could start the inner wrapper.
+                notice.unlink()
+                result = subprocess.run(
+                    ['/bin/sh', str(launcher), *arguments], cwd=root,
+                    env=dict(PATH=os.environ['PATH'], HOME=str(home), DISPLAY=':fixture',
+                             XDG_CACHE_HOME=str(cache), FIXTURE_NOTICE=str(notice),
+                             LIMEN_STEAM_DIALOG_OWNER='recording'),
+                    capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(notice.exists())
 
-    def test_start_failure_dialog_names_the_actual_custom_cache_log(self):
+    def test_start_failure_keeps_the_custom_cache_log_out_of_the_dialog(self):
         with tempfile.TemporaryDirectory(prefix='limen-steam-error-') as directory:
             root = Path(directory)
             helpers = root / 'bin'
@@ -91,7 +102,7 @@ class SteamQuitTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             log = cache / 'limen/log/steam-launch.log'
             self.assertIn('LIMEN_STEAM_NATIVE_CLIENT_REJECTED:', log.read_text())
-            self.assertIn(str(log), notice.read_text())
+            self.assertNotIn(str(log), notice.read_text())
             self.assertNotIn('~/.cache', notice.read_text())
 
     def test_menu_quit_only_requests_shutdown_of_running_client(self):
@@ -134,6 +145,18 @@ class SteamQuitTests(unittest.TestCase):
                    'echo unexpected >"$FIXTURE_FORBIDDEN"\nexit 93\n')
             script(bin_dir / "limen-quick-settings",
                    'printf "%s\\n" "$@" >"$FIXTURE_NOTICE"\n')
+            # Observer process-table / fallback behavior is covered below with
+            # private /proc data. Here exercise the actual shell's handoff,
+            # logging and failure dialog without executing a host Steam client.
+            (bin_dir / 'limen-steam-observer').write_text(
+                'import os, subprocess, sys\n'
+                'if os.environ["FIXTURE_RUNNING_STATUS"] == "1":\n'
+                '    print("LIMEN_STEAM_ALREADY_CLOSED", file=sys.stderr); sys.exit(0)\n'
+                'assert sys.argv[1] == "--quit"\n'
+                'assert len(sys.argv) == 3 or sys.argv[3:] == ["--graceful"]\n'
+                'status = subprocess.call([sys.argv[2], "-shutdown"], cwd=os.path.dirname(os.path.dirname(sys.argv[2])))\n'
+                'if status == 0: print("LIMEN_STEAM_QUIT_REQUESTED", file=sys.stderr)\n'
+                'sys.exit(status)\n')
 
             launcher = fixture / "limen-steam"
             source = (RUNTIME / "limen-steam").read_text(encoding="utf-8")
@@ -177,10 +200,8 @@ class SteamQuitTests(unittest.TestCase):
                 result = quit_client()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(record.read_text().splitlines(),
-                                 ["1", "-shutdown", str(client_root),
+                                 ["1", "-shutdown", str(client_root.resolve()),
                                   str(native.parent)])
-                self.assertEqual(queries.read_text().splitlines(),
-                                 ["-u", "73519", "-x", "steam"])
                 self.assertIn("LIMEN_STEAM_QUIT_REQUESTED", result.stderr)
                 self.assertFalse((client_root / "package").exists())
                 self.assertFalse((home / ".steam").exists())
@@ -197,7 +218,7 @@ class SteamQuitTests(unittest.TestCase):
                 self.assertNotIn("LIMEN_STEAM_QUIT_REQUESTED", result.stderr)
                 self.assertEqual(notice.read_text().splitlines()[:2],
                                  ["--error", "Steam Couldn’t Quit"])
-                self.assertIn(str(fixture / 'custom cache/limen/log/steam-quit.log'), notice.read_text())
+                self.assertNotIn(str(fixture), notice.read_text())
                 self.assertNotIn('~/.cache', notice.read_text())
                 self.assertFalse(forbidden.exists())
 

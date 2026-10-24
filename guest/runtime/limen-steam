@@ -18,19 +18,24 @@ fi
 user_home=${HOME:?HOME must name the desktop user home}
 log_dir="${XDG_CACHE_HOME:-$user_home/.cache}/limen/log"
 log_path="$log_dir/$log_name"
-# Desktop activation must not fail invisibly. Do not copy account/session
-# files or log input; this dialog reports only the launcher exit status.
+# Desktop activation must not fail invisibly. Keep technical detail in logs.
 temporary=
+observer_pid=
 finish_launch() {
     launch_status=$?
     trap - EXIT HUP INT TERM
+    if test -n "$observer_pid"; then
+        kill -TERM "$observer_pid" 2>/dev/null || true
+        wait "$observer_pid" 2>/dev/null || true
+    fi
     if test -n "$temporary" && test -d "$temporary"; then
         rm -rf "$temporary"
     fi
     if test "$launch_status" -ne 0 && test "$launch_status" -ne 130 \
-        && test "$launch_status" -ne 143 && test -n "${DISPLAY:-}"; then
+        && test "$launch_status" -ne 143 && test -n "${DISPLAY:-}" \
+        && test "${LIMEN_STEAM_DIALOG_OWNER:-steam}" != recording; then
         /usr/local/bin/limen-quick-settings --error "$failure_title" \
-            "Try again. If it keeps happening, include this log in a bug report: $log_path (error $launch_status)" || true
+            "Try again. If it keeps happening, send a bug report from Limen." || true
     fi
     exit "$launch_status"
 }
@@ -56,6 +61,12 @@ fex_target="$steam_root/compatibilitytools.d/limen-fex-2609"
 if test -n "${DISPLAY:-}"; then
     mkdir -p "$log_dir"
     if test "$logged" != 1; then
+        if test "${LIMEN_STEAM_DIALOG_OWNER:-steam}" = recording; then
+            # The recording launcher catches this status and owns one dialog,
+            # including a logger failure before the inner wrapper exists.
+            exec env LIMEN_STEAM_LOG_ACTIVE=1 python3 -I /usr/local/bin/limen-run-logged \
+                "$log_path" /bin/sh "$0" "$@"
+        fi
         exec env LIMEN_STEAM_LOG_ACTIVE=1 python3 -I /usr/local/bin/limen-run-logged \
             --startup-error-dialog /usr/local/bin/limen-quick-settings "$failure_title" \
             "$log_path" /bin/sh "$0" "$@"
@@ -64,37 +75,16 @@ fi
 
 # A desktop close can leave Steam running without a tray. Quit is a command
 # to that client, not a launch: do not seed, reconfigure or wait on its launch
-# lock. Valve owns any confirmation/cloud-sync work and the eventual shutdown.
+# lock. The observer waits for all client helpers and bounds a stuck shutdown.
 if test "$operation" = quit; then
-    if test "$#" -ne 1; then
-        echo 'LIMEN_STEAM_QUIT_REJECTED:--quit accepts no other arguments' >&2
+    if test "$#" -gt 2 || { test "$#" -eq 2 && test "$2" != --graceful; }; then
+        echo 'LIMEN_STEAM_QUIT_REJECTED:expected --quit [--graceful]' >&2
         exit 2
     fi
-    if pgrep -u "$(id -u)" -x steam >/dev/null 2>&1; then
-        :
-    else
-        process_status=$?
-        if test "$process_status" -eq 1; then
-            echo 'LIMEN_STEAM_ALREADY_CLOSED' >&2
-            exit 0
-        fi
-        echo "LIMEN_STEAM_QUIT_REJECTED:could not check client status ($process_status)" >&2
-        exit "$process_status"
-    fi
-    if ! test -x "$native_steam"; then
-        echo "LIMEN_STEAM_NATIVE_CLIENT_MISSING:$native_steam" >&2
-        exit 1
-    fi
-    client_type=$(file -b "$native_steam")
-    case "$client_type" in
-        *ELF*64-bit*AArch64*|*ELF*64-bit*ARM*aarch64*) ;;
-        *) echo "LIMEN_STEAM_NATIVE_CLIENT_REJECTED:$client_type" >&2; exit 1 ;;
-    esac
-    cd "$steam_root"
     export LD_LIBRARY_PATH="$steam_root/steamrtarm64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    "$native_steam" -shutdown
-    echo 'LIMEN_STEAM_QUIT_REQUESTED' >&2
-    exit 0
+    shift
+    python3 -I /usr/local/bin/limen-steam-observer --quit "$native_steam" "$@"
+    exit $?
 fi
 
 # Serialize only the initial copy/configuration, not the running Steam client.
@@ -248,6 +238,10 @@ export LD_LIBRARY_PATH="$native_library_path${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH
 # dock/window manager owns normal activation.
 exec 8>"$data_home/.limen-steam-launch.lock"
 if ! flock -n 8; then
+    if test -n "${LIMEN_MSC_CAPTURE_SESSION:-}"; then
+        echo 'LIMEN_STEAM_RECORDING_REJECTED:another launcher owns the client' >&2
+        exit 1
+    fi
     # The running client uses WM_CLASS steamwebhelper.steam. If its window was
     # closed to the tray, there is no X11 window to focus. Forward Steam's
     # open-main URI to that same client rather than swallowing the dock click.
@@ -262,7 +256,7 @@ if ! flock -n 8; then
         "$native_steam" "$@"
         exit $?
     fi
-    # Another launcher still owns the first-use setup lock. Let it finish.
+    # Another launcher still owns setup. Let it finish.
     exit 0
 fi
 
@@ -270,6 +264,7 @@ fi
 # restart contract used by Valve's steam.sh, not a launch failure. Re-enter
 # ONLY the native ARM64 client; the upstream root steam.sh still contains
 # x86 client selection and is not the Limen entry point.
+rm -f "$steam_root/.limen-quit-request"
 restart_count=0
 # CEF's accelerated ANGLE/OpenGL view currently fails DMA-BUF export on
 # Zink/Venus/KK and presents a black login window. Keep Steam's UI usable
@@ -287,10 +282,18 @@ while :; do
         *ELF*64-bit*AArch64*|*ELF*64-bit*ARM*aarch64*) ;;
         *) echo "LIMEN_STEAM_NATIVE_CLIENT_REJECTED:updated client is not ARM64" >&2; exit 1 ;;
     esac
-    if python3 -I /usr/local/bin/limen-steam-observer "$native_steam" "$@"; then
+    python3 -I /usr/local/bin/limen-steam-observer "$native_steam" "$@" &
+    observer_pid=$!
+    if wait "$observer_pid"; then
+        observer_pid=
         exit 0
     else
         launch_status=$?
+    fi
+    observer_pid=
+    if test -f "$steam_root/.limen-quit-request"; then
+        echo "LIMEN_STEAM_QUIT_OBSERVED:status=$launch_status" >&2
+        exit 0
     fi
     if test "$launch_status" -ne 42; then
         echo "LIMEN_STEAM_CLIENT_EXIT:$launch_status" >&2

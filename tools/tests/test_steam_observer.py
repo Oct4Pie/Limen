@@ -6,6 +6,8 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'guest/runtime/limen-steam-observer'
@@ -15,6 +17,21 @@ loader.exec_module(observer)
 
 
 class SteamObserverTests(unittest.TestCase):
+    def test_native_exit_cleans_helpers_but_updater_42_keeps_its_restart_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            native = root / 'steamrtarm64/steam'
+            native.parent.mkdir()
+            proc = root / 'proc'
+            proc.mkdir()
+            for status in (0, 17, 42):
+                native.write_text('#!/bin/sh\nexit ' + str(status) + '\n')
+                native.chmod(0o755)
+                with patch.object(observer, 'stop_helpers', return_value=True) as cleanup:
+                    self.assertEqual(observer.observe([str(native)], proc=proc,
+                        route_notifications=SimpleNamespace(poll=lambda: None)), status)
+                self.assertEqual(cleanup.call_count, 0 if status == 42 else 1)
+
     def test_only_the_x86_tool_without_rootfs_needs_notice(self):
         with tempfile.TemporaryDirectory() as directory:
             rootfs = Path(directory) / 'absent'

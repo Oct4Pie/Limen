@@ -131,9 +131,17 @@ class MenuTests(unittest.TestCase):
     def test_nothing_running_and_nothing_to_launch_is_still_a_valid_menu(self):
         DOCK.desktop_entry = lambda app_id: None
         DOCK.request = FakeBridge([])
-        menu = DOCK.menu("steam")
+        menu = DOCK.menu("unknown-app")
         self.assertIn('value = "No Windows"', menu)
         self.assertEqual(menu.count("item {"), 1)
+
+    def test_steam_always_has_a_real_quit_even_without_windows_or_bridge(self):
+        for windows in ([], [window(IDS[0], 'Steam', 'steamwebhelper')],
+                        [window(IDS[0], 'Steam', 'steamwebhelper'),
+                         window(IDS[1], 'Friends', 'steamwebhelper')]):
+            DOCK.request = FakeBridge(windows, error=True)
+            menu = DOCK.menu('steamwebhelper')
+            self.assertIn('value = "Quit Steam"; action = Exec("/usr/local/bin/limen-steam --quit")', menu)
 
     def test_window_ids_from_the_bridge_are_checked_before_they_reach_a_menu(self):
         DOCK.request = FakeBridge([
