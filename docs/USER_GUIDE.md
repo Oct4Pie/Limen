@@ -525,12 +525,12 @@ You can change the route for each API in Settings → Graphics.
 | WineD3D / pinned Zink / KosmicKrisp | OpenGL, D3D8–11 | Experimental | The default for OpenGL games |
 | Venus / MoltenVK, Venus / KosmicKrisp | Vulkan | Experimental | Native Vulkan games; MoltenVK is the default |
 | WineD3D / VirGL / ANGLE | OpenGL, D3D8/9/11 | Diagnostic | Older OpenGL games; needs the ANGLE desktop. Choose DXVK for newer Direct3D games |
-| LLVMpipe and Lavapipe routes | various | Diagnostic | Draw on the CPU; very slow, only to tell a driver bug from a game bug |
 
 Settings shows only routes supported by your current setup and desktop
 profile. Start Limen once to check graphics support. Changing the desktop
 refreshes these choices; Limen tells you if a saved choice needs resetting.
-D3D9 with WineD3D software rendering is available only with the Zink desktop.
+CPU rendering options are no longer offered in Settings. If you previously
+saved one, choose another graphics option before starting your game.
 
 **Experimental** means the route is available for testing and is not qualified.
 It does not establish that a particular game has run, and some paths can fail

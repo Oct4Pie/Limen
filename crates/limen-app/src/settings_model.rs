@@ -176,6 +176,9 @@ impl SettingsModel {
         if !stack.requirements.api_families.contains(&api) {
             return Some("doesn’t support this API".to_owned());
         }
+        if !crate::vm_service::player_graphics_route(stack) {
+            return Some("Choose another graphics option.".into());
+        }
         if !stack.launchable {
             return Some(
                 stack
@@ -1543,6 +1546,10 @@ impl SettingsModel {
                 .as_deref()
                 .unwrap_or("This graphics option isn’t available yet.")
         );
+        anyhow::ensure!(
+            crate::vm_service::player_graphics_route(stack),
+            "Choose another graphics option."
+        );
         self.preferences
             .graphics
             .api_stacks
@@ -2421,7 +2428,7 @@ mod tests {
         let error = model
             .change_and_save(|model| model.select_graphics_stack(software))
             .unwrap_err();
-        assert!(error.to_string().contains("drawable-count"));
+        assert!(error.to_string().contains("Choose another graphics option"));
         assert_eq!(model.preferences, before);
     }
 
@@ -2939,7 +2946,7 @@ mod tests {
             .catalogue
             .stacks
             .iter()
-            .filter(|stack| stack.launchable)
+            .filter(|stack| stack.launchable && crate::vm_service::player_graphics_route(stack))
         {
             for api in &stack.requirements.api_families {
                 if !stack.api_blockers.contains_key(api) {
@@ -3327,7 +3334,7 @@ mod tests {
             .insert(GraphicsApiFamily::D3d9, "dxvk-kosmickrisp".into());
         model.switch_desktop_profile(3).unwrap();
         assert!(
-            model
+            !model
                 .api_stack_choices(GraphicsApiFamily::D3d9)
                 .iter()
                 .any(|s| s.id == "wined3d-llvmpipe")
@@ -3497,14 +3504,11 @@ mod tests {
             .catalogue
             .stacks
             .iter()
-            .position(|s| s.id == "wined3d-llvmpipe")
+            .position(|s| s.id == "wined3d-gl")
             .unwrap();
         model.select_graphics_stack(index).unwrap();
-        assert_eq!(
-            model.selected_graphics_stack().unwrap().id,
-            "wined3d-llvmpipe"
-        );
-        assert!(model.selected_drawable_depth_index().is_err());
+        assert_eq!(model.selected_graphics_stack().unwrap().id, "wined3d-gl");
+        assert!(model.selected_drawable_depth_index().is_ok());
         for id in ["dxvk-gfxstream-moltenvk", "dxvk-gfxstream-kosmickrisp"] {
             let index = model
                 .catalogue
@@ -3514,10 +3518,60 @@ mod tests {
                 .unwrap();
             assert!(model.select_graphics_stack(index).is_err());
         }
-        assert_eq!(
-            model.selected_graphics_stack().unwrap().id,
-            "wined3d-llvmpipe"
-        );
+        assert_eq!(model.selected_graphics_stack().unwrap().id, "wined3d-gl");
+    }
+
+    #[test]
+    fn software_routes_stay_in_the_developer_catalogue_but_cannot_be_saved_or_booted() {
+        use limen_core::{DesktopProfile, GraphicsApiFamily};
+        let (mut model, _) = model();
+        let capabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))
+                .unwrap();
+        model.set_capabilities(Some(&capabilities));
+        let software: Vec<_> = model
+            .catalogue
+            .stacks
+            .iter()
+            .enumerate()
+            .filter(|(_, stack)| stack.host_target == "cpu-diagnostic")
+            .map(|(index, stack)| (index, stack.clone()))
+            .collect();
+        assert_eq!(software.len(), 6);
+        for desktop in [
+            DesktopProfile::VirglAngle,
+            DesktopProfile::ZinkVenusKosmickrisp,
+        ] {
+            model.preferences.graphics.desktop = desktop;
+            for (index, stack) in &software {
+                for &api in &stack.requirements.api_families {
+                    assert!(
+                        !model
+                            .api_stack_choices(api)
+                            .iter()
+                            .any(|s| s.id == stack.id)
+                    );
+                    assert!(model.api_stack_rejection(api, stack).is_some());
+                    model
+                        .preferences
+                        .graphics
+                        .api_stacks
+                        .insert(api, stack.id.clone());
+                    assert!(model.save().is_err());
+                    assert!(
+                        crate::vm_service::validate_desktop_stack(
+                            &model.preferences,
+                            stack,
+                            &model.catalogue
+                        )
+                        .is_err()
+                    );
+                    model.preferences.graphics.api_stacks.remove(&api);
+                }
+                assert!(model.select_graphics_stack(*index).is_err());
+            }
+            assert!(!model.api_stack_choices(GraphicsApiFamily::D3d11).is_empty());
+        }
     }
 
     #[test]

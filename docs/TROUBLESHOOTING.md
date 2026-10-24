@@ -202,8 +202,8 @@ second at intervals. Windowed mode (often Alt+Enter) is smoother but not
 fully fixed.
 
 The ANGLE desktop doesn't offer Neptune/DXMT or WineD3D for Direct3D 10.
-Those combinations failed the pre-release checks. D3D9 software rendering
-through WineD3D is also limited to Zink while a diagnostic hang is investigated.
+Those combinations failed the pre-release checks. CPU rendering options are
+no longer offered in Settings. Choose another option if you saved one earlier.
 Choose DXVK, or use the Zink desktop for Neptune/DXMT. WineD3D on ANGLE
 supports only older graphics features, even when a game uses the Direct3D 11 API.
 

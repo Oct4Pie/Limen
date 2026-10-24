@@ -821,6 +821,9 @@ pub(crate) fn desktop_route_compatible(
     desktop: limen_core::DesktopProfile,
     stack: &GraphicsStack,
 ) -> bool {
+    if !player_graphics_route(stack) {
+        return false;
+    }
     // Neptune requires the Zink desktop for reliable presentation.
     if stack.transport == "neptune" {
         return desktop == limen_core::DesktopProfile::ZinkVenusKosmickrisp;
@@ -828,6 +831,12 @@ pub(crate) fn desktop_route_compatible(
     stack.transport != "virgl"
         || (desktop != limen_core::DesktopProfile::ZinkVenusKosmickrisp
             && (desktop == limen_core::DesktopProfile::VirglCgl) == (stack.host_target == "cgl"))
+}
+
+/// CPU renderers remain available to the developer launcher for diagnosis.
+/// A successful software sample isn't a supported gaming graphics option.
+pub(crate) fn player_graphics_route(stack: &GraphicsStack) -> bool {
+    stack.host_target != "cpu-diagnostic"
 }
 
 pub(crate) fn desktop_api_route_compatible(
@@ -865,6 +874,10 @@ pub(crate) fn validate_desktop_stack(
         }),
     ) {
         let (api, route) = route?;
+        anyhow::ensure!(
+            player_graphics_route(route),
+            "Choose another graphics option in Settings."
+        );
         anyhow::ensure!(
             api.map_or_else(
                 || desktop_route_compatible(preferences.graphics.desktop, route),
@@ -932,6 +945,7 @@ pub(crate) fn api_profiles<'a>(
                 catalogue.stacks.iter().find(|choice| {
                     choice.id == id
                         && choice.launchable
+                        && player_graphics_route(choice)
                         && choice.requirements.api_families.contains(&api)
                         && !choice.api_blockers.contains_key(&api)
                 })
