@@ -987,9 +987,8 @@ impl RuntimeStore {
                 })
                 .collect();
             // Join every worker, including on failure: no downloader can outlive
-            // the setup lease or keep writing after the player cancels. Assembly
-            // below reports failures in order and retains earlier verified
-            // parts.
+            // the setup lease or keep writing after cancellation. Assembly
+            // below reports failures in order and retains earlier verified parts.
             for handle in handles {
                 match handle.join() {
                     Ok(Err(error)) => control.log(&format!("Part prefetch: {error:#}")),

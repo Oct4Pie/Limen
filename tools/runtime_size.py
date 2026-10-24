@@ -70,7 +70,7 @@ def pe_debug_bytes(path: Path) -> int:
 
 COMPONENTS = {
     "Proton/Wine": ("opt/limen/proton/",),
-    "FEX": ("usr/bin/FEX", "usr/lib/fex-emu/", "usr/share/fex-emu/"),
+    "FEX": ("usr/bin/FEX", "usr/lib/fex-emu/", "usr/lib/aarch64-linux-gnu/fex-emu/", "usr/share/fex-emu/"),
     "x86 compatibility root": ("opt/limen/x86-rootfs/",),
     "Steam client": ("opt/limen/steam/", "opt/limen/steam-client/"),
     "FEX Steam tool": ("opt/limen/fex-steam/",),
@@ -122,7 +122,8 @@ def measure(root: Path) -> dict:
                 "fonts": "fonts" in pieces,
                 "icons": "icons" in pieces,
                 "prewarm caches": any("prewarm" in p for p in pieces),
-                "Mesa libraries": ("mesa" in relative.lower() or "/dri/" in relative or "libvulkan_" in name),
+                "Mesa libraries": ("mesa" in relative.lower() or "/dri/" in relative
+                                   or name.startswith(("libvulkan_", "libgallium", "libEGL_mesa", "libGLX_mesa"))),
             }.items():
                 if matched:
                     categories[label] += size

@@ -10,6 +10,9 @@ use std::{env, iter, process::Command};
 
 pub(crate) fn tar_command() -> Result<Command> {
     let mut command = tool_command("/usr/bin/tar")?;
+    // macOS bsdtar ignores SIGPIPE in its decompressor child. Consume trailing
+    // padding (libarchive #2512), and list concatenated archives so member
+    // validation can reject hidden extras.
     #[cfg(target_os = "macos")]
     command.args(["--options", "read_concatenated_archives"]);
     Ok(command)
@@ -26,10 +29,6 @@ pub(crate) fn tool_command(program: &str) -> Result<Command> {
     )
     .context("could not form the runtime extractor search path")?;
     let mut command = Command::new(program);
-    // macOS bsdtar ignores SIGPIPE in its decompressor child. Stopping at
-    // the first tar terminator can therefore turn harmless trailing padding
-    // into a zstd exit 1 (libarchive #2512). Consume the whole stream. Listing
-    // concatenated archives also lets member validation reject hidden extras.
     command.env("PATH", search_path);
     Ok(command)
 }

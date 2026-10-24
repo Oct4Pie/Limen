@@ -318,6 +318,7 @@ runtime_lock_matches() {
 if test "$fex_only" = 0 &&
    runtime_lock_matches "$output_dir/build.lock" &&
    test -f "$output_dir/artifacts.lock" &&
+   python3 "$project_dir/tools/proton_portable_data.py" --output "$output_dir" --verify >/dev/null 2>&1 &&
    grep -Fq "$output_dir/files/lib/wine/aarch64-windows/msi.dll" "$output_dir/artifacts.lock" &&
    (cd "$output_dir" && shasum -a 256 -c artifacts.lock >/dev/null 2>&1) &&
    cmp -s "$output_dir/files/lib/wine/aarch64-windows/libarm64ecfex.dll" \
@@ -646,6 +647,8 @@ printf '%s %s\n' "$source_date_epoch" "$proton_description" \
     >"$build_dir/redist/version"
 rsync --delete -a "$build_dir/redist/" "$output_dir/"
 patch --directory "$output_dir" --strip 1 <"$offline_patch"
+python3 "$project_dir/tools/proton_portable_data.py" --build "$build_dir" \
+    --output "$output_dir" --image "$sdk_image" --jobs "$jobs"
 
 # Patch only Proton's generated DXVK source, leaving the pinned checkout
 # untouched. Rebuild both D3D11 ABIs used by the guest: PE32 WoW64 shares
@@ -829,6 +832,15 @@ git -C "$source_dir" submodule status --recursive >"$output_dir/submodules.lock"
         "$vkd3d_d3d12" \
         "$vkd3d_d3d12core"
 } >"$output_dir/artifacts.lock"
+python3 - "$output_dir" <<'PY_PORTABLE_LOCK'
+import json
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+with (root / "artifacts.lock").open("a") as lock:
+    for row in json.loads((root / "portable-data.json").read_text())["files"]:
+        lock.write(row["sha256"] + "  " + str(root / row["path"]) + "\n")
+PY_PORTABLE_LOCK
 
 file \
     "$output_dir/files/bin-arm64/wine" \
