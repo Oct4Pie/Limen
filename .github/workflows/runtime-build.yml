@@ -123,6 +123,8 @@ jobs:
           export LIMEN_RUNTIME_X86_PACKAGES="$GITHUB_WORKSPACE/build/runtime/x86-rootfs/packages.lock"
           export LIMEN_E2FSPROGS_PREFIX="$GITHUB_WORKSPACE/build/runtime/ext4-tools"
           scripts/build-guest-control
+          scripts/build-zstd-host
+          export PATH="$GITHUB_WORKSPACE/build/runtime/zstd-host/bin:$PATH"
           scripts/build-runtime-guest
           export LIMEN_GUEST_SEED="$LIMEN_RUNTIME_OUTPUT_ROOT/guest/runtime-root.ext4"
           export LIMEN_INITRD_NOTICES="$GITHUB_WORKSPACE/build/github/release-inputs/initrd-notices"

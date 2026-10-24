@@ -13,6 +13,13 @@ import tempfile
 
 
 POLICY = "gnu-tar-zstd-9-long27-v1"
+ENCODER_VERSION = "1.5.7"
+
+
+def check_encoder():
+    version = subprocess.check_output(["zstd", "--version"], text=True)
+    if "v" + ENCODER_VERSION + "," not in version and not version.rstrip().endswith("v" + ENCODER_VERSION):
+        raise ValueError("canonical seed encoding requires zstd " + ENCODER_VERSION)
 
 
 def cache_matches(archive: Path) -> bool:
@@ -21,7 +28,8 @@ def cache_matches(archive: Path) -> bool:
         return False
     try:
         record = json.loads(receipt.read_bytes())
-        if record.get("policy") != POLICY or record.get("size") != archive.stat().st_size:
+        if (record.get("policy") != POLICY or record.get("encoder_version") != ENCODER_VERSION
+                or record.get("size") != archive.stat().st_size):
             return False
         with archive.open("rb") as source:
             return hashlib.file_digest(source, "sha256").hexdigest() == record.get("sha256")
@@ -30,6 +38,7 @@ def cache_matches(archive: Path) -> bool:
 
 
 def pack(seed: Path, output: Path, receipt: Path | None = None) -> None:
+    check_encoder()
     if output.exists() or output.is_symlink():
         raise ValueError("refusing to overwrite seed archive")
     if seed.is_symlink() or not seed.is_file() or seed.stat().st_size <= 0:
@@ -63,7 +72,7 @@ def pack(seed: Path, output: Path, receipt: Path | None = None) -> None:
         if receipt:
             with output.open("rb") as source:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
-            receipt.write_text(json.dumps({"policy": POLICY, "size": output.stat().st_size,
+            receipt.write_text(json.dumps({"policy": POLICY, "encoder_version": ENCODER_VERSION, "size": output.stat().st_size,
                                            "sha256": digest}, sort_keys=True) + "\n")
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -71,6 +80,7 @@ def pack(seed: Path, output: Path, receipt: Path | None = None) -> None:
 
 def pack_symbols(root: Path, output: Path) -> None:
     """Archive debug files without the builder's uid, username or timestamps."""
+    check_encoder()
     if output.exists() or root.is_symlink() or not root.is_dir():
         raise ValueError("need a symbols tree and a fresh output")
     with output.open("xb") as destination:

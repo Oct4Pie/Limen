@@ -1,5 +1,6 @@
 """Exercise the builder's real archive block with a renamed developer seed."""
 import os
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -68,6 +69,10 @@ class RuntimeSeedArchiveTests(unittest.TestCase):
         receipt = archive.with_name(archive.name + ".compression.json")
         pack(self.seed, archive, receipt)
         self.assertTrue(cache_matches(archive))
+        record = json.loads(receipt.read_text())
+        receipt.write_text(json.dumps({**record, "encoder_version": "1.5.5"}))
+        self.assertFalse(cache_matches(archive))
+        receipt.write_text(json.dumps(record))
         data = archive.read_bytes()
         archive.write_bytes(bytes([data[0] ^ 1]) + data[1:])
         self.assertFalse(cache_matches(archive))
