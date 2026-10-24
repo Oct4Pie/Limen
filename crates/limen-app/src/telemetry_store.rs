@@ -640,6 +640,23 @@ pub struct ReportPreview {
     json: String,
 }
 impl ReportPreview {
+    /// Attach only a user-selected, metadata-free PNG produced by the native UI.
+    /// The full JSON, including these exact bytes, is previewed before export.
+    /// # Errors
+    /// Rejects oversized/non-PNG attachments or serialization errors.
+    pub fn with_screenshot(mut self, png: &[u8]) -> Result<Self> {
+        use base64::Engine;
+        ensure!(
+            png.len() <= 4 * 1024 * 1024 && png.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "invalid report screenshot"
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&self.json)?;
+        value["screenshot"] = serde_json::json!({
+            "format": "png", "base64": base64::engine::general_purpose::STANDARD.encode(png),
+        });
+        self.json = serde_json::to_string_pretty(&value)?;
+        Ok(self)
+    }
     /// # Errors
     ///
     /// Returns an error when there are too many log tails or the report cannot

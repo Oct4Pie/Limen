@@ -412,6 +412,7 @@ name = "limen-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "block2",
  "limen-core",
  "limen-disk-lease",

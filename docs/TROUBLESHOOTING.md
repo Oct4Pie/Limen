@@ -341,6 +341,18 @@ if an unsupported tool is used ([Note 0007](decisions/0007-x86-proton-tool-notic
 
 ## Reporting a problem
 
+Add a description and, if useful, choose a screenshot. Limen removes common
+personal details from the text and shows you the report before saving. Check
+the whole report and image, then choose **Save Report…**. **Details…** shows
+the exact saved contents. Nothing is sent when you save; there is no **Send**
+button until a destination exists.
+
+**View → Game History…** shows past sessions. A session that crashed, stopped
+responding or couldn't start offers **Try Again with Diagnostics**. Close the
+game first if it's still open. You can also choose **Try Another Graphics
+Setting** when another supported option is available.
+
+
 Normal play keeps game logging minimal, because verbose Wine, DXVK and
 VKD3D-Proton logs can noticeably slow a game. When you want to report a
 problem, run just that game in **diagnostics mode** while you reproduce it:

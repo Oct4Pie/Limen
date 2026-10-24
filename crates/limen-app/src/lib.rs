@@ -29,6 +29,7 @@ pub use storage_capacity::{disk_size_label, human_bytes, memory_label};
 mod storage_retention;
 pub mod telemetry;
 mod telemetry_present;
+pub mod telemetry_presentation;
 pub mod telemetry_runtime;
 pub mod telemetry_store;
 mod telemetry_upload;

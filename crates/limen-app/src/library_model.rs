@@ -144,6 +144,8 @@ impl LibraryReport {
 pub struct LibraryLaunchIntent {
     pub title_id: String,
     pub display_name: String,
+    /// Enable diagnostics only at the eventual Steam handoff, after setup.
+    pub diagnostics: bool,
     app_id: u32,
     waiting_since: Option<std::time::Instant>,
     request_id: Option<u64>,
@@ -164,6 +166,7 @@ impl LibraryLaunchIntent {
             app_id: crate::vm_service::steam_app_id(&title_id)?,
             title_id,
             display_name,
+            diagnostics: false,
             waiting_since: None,
             request_id: None,
         })

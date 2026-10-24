@@ -231,8 +231,31 @@ improve Limen?": "Share anonymous reports of how games run, so we know which
 ones need work. You can change this anytime in Settings. Choose **Share** or
 **Don't Share**; pressing Return or Escape picks neither. Change the answer
 later in Settings › General › **Share anonymous summaries**. **What is
-shared** → **Show Details…** lists exactly what is and isn't sent. The
-session history and report-preview screens are still being integrated.
+shared** → **Show Details…** lists exactly what is and isn't sent.
+
+Choose **View → Game History…** to see past sessions, even with the desktop
+closed. In **Library**, select a game and choose **Game History…** to see just
+that game's sessions. Each entry shows when you played, how long it lasted,
+and what happened. Frame rate appears when available, with its measurement
+source. Desktop redraws never count as game frames.
+
+After a crash, a stall or a failed start, open the session to choose **Try Again
+with Diagnostics**. It collects extra information for one launch of that game;
+the request expires after five minutes. Close the game first if it's still
+running. **Try Another Graphics Setting** appears when another supported choice
+is available. You choose the setting before playing again.
+
+Choose **Help → Report a Problem…**, or **Report a Problem…** for the selected
+game in Library. Add a description if you like. **Include a Screenshot** lets
+you choose an image; Limen doesn't take a screenshot of your screen. Review
+the scrubbed text and any image, then choose **Save Report…**. **Details…**
+shows the exact saved contents. Recent logs may include activity from other
+games, so check the whole report for anything private. A screenshot's contents
+aren't scrubbed; choose one you're comfortable sharing.
+
+Saving works without sharing permission or an internet connection. There is
+currently no report destination, so there is no **Send** button and the report
+stays on your Mac. Saving or cancelling a report never sends it.
 
 Venus measurements describe calls to the game's Vulkan present API. Neptune
 measurements describe dispatch by its presenter worker. Neither proves how

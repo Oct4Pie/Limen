@@ -6,6 +6,8 @@
 use crate::presentation_host::HomePresentationHost;
 use crate::settings_form::{ChoiceRow, SettingsForm};
 use crate::setup_view::SetupView;
+#[path = "macos_telemetry.rs"]
+mod telemetry_ui;
 use anyhow::{Context, Result};
 use limen_app::settings_model::{SettingsModel, default_application_support};
 use limen_app::setup_control::{SetupAction, SetupControl, SetupFailure, SetupProgress};
@@ -1125,32 +1127,7 @@ define_class!(
 
         #[unsafe(method(startSelectedGame:))]
         fn start_selected_game(&self, _sender: &AnyObject) {
-            let result = (|| -> Result<String> {
-                self.ensure_recovery_inactive()?;
-                anyhow::ensure!(self.ivars().pending_library_launch.borrow().is_none(),
-                    "A game is already starting. Check Steam.");
-                anyhow::ensure!(!self.ivars().termination_pending.get(),
-                    "Limen is shutting down.");
-                let LibrarySnapshot::Reported(report) = self.library_snapshot()? else {
-                    anyhow::bail!("Steam hasn't reported its library yet. Open Steam, then try again.");
-                };
-                let title_id = self.selected_library_title_id(&report)?;
-                let title = report.titles.iter().find(|title| title.title_id == title_id)
-                    .context("That game is no longer installed. Refresh the library.")?;
-                if title.graphics.is_err() {
-                    anyhow::bail!("This game's saved settings are damaged. Choose Use App Default to reset them.");
-                }
-                let intent = LibraryLaunchIntent::new(title_id, title.display_name.clone())?;
-                let message = format!("Getting ready to start {}…", intent.display_name);
-                *self.ivars().pending_library_launch.borrow_mut() = Some(intent);
-                if !self.ivars().controller.borrow().owns_process()
-                    && let Err(error) = self.request_default_vm_start()
-                {
-                    self.ivars().pending_library_launch.borrow_mut().take();
-                    return Err(error);
-                }
-                Ok(message)
-            })();
+            let result = self.queue_library_game(false);
             let message = result.unwrap_or_else(|error| format!("Couldn't start the game: {error:#}"));
             self.refresh_library();
             self.set_library_message(&message);
@@ -1351,6 +1328,34 @@ define_class!(
         fn show_library(&self, _sender: &AnyObject) {
             let views = self.prepare_library_window(self.mtm());
             views.window.makeKeyAndOrderFront(None);
+        }
+
+        #[unsafe(method(showGameHistory:))]
+        fn show_game_history(&self, _sender: &AnyObject) {
+            if let Err(error) = self.present_game_history(true) {
+                self.telemetry_error("Couldn't Open History", &error);
+            }
+        }
+
+        #[unsafe(method(showHistory:))]
+        fn show_history(&self, _sender: &AnyObject) {
+            if let Err(error) = self.present_game_history(false) {
+                self.telemetry_error("Couldn't Open History", &error);
+            }
+        }
+
+        #[unsafe(method(reportProblem:))]
+        fn report_problem(&self, _sender: &AnyObject) {
+            if let Err(error) = self.present_problem_report(false) {
+                self.telemetry_error("Couldn't Create Report", &error);
+            }
+        }
+
+        #[unsafe(method(reportGameProblem:))]
+        fn report_game_problem(&self, _sender: &AnyObject) {
+            if let Err(error) = self.present_problem_report(true) {
+                self.telemetry_error("Couldn't Create Report", &error);
+            }
         }
 
         #[unsafe(method(showSettings:))]
@@ -2649,6 +2654,7 @@ impl AppDelegate {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One native menu owns its item targets.
     fn create_main_menu(&self, mtm: MainThreadMarker) -> Retained<NSMenu> {
         let main_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Main"));
         let app_menu_item = unsafe {
@@ -2753,8 +2759,40 @@ impl AppDelegate {
         // SAFETY: this retained delegate implements showLibrary:.
         unsafe { library.setTarget(Some(self)) };
         view_menu.addItem(&library);
+        let history = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Game History…"),
+                Some(sel!(showHistory:)),
+                &NSString::from_str(""),
+            )
+        };
+        unsafe { history.setTarget(Some(self)) };
+        view_menu.addItem(&history);
         view_item.setSubmenu(Some(&view_menu));
         main_menu.addItem(&view_item);
+        let help_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Help"));
+        let help_item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Help"),
+                None,
+                &NSString::from_str(""),
+            )
+        };
+        let report = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Report a Problem…"),
+                Some(sel!(reportProblem:)),
+                &NSString::from_str(""),
+            )
+        };
+        unsafe { report.setTarget(Some(self)) };
+        help_menu.addItem(&report);
+        help_item.setSubmenu(Some(&help_menu));
+        main_menu.addItem(&help_item);
+        NSApplication::sharedApplication(mtm).setHelpMenu(Some(&help_menu));
         main_menu
     }
 
@@ -4034,6 +4072,15 @@ impl AppDelegate {
             );
             routes.setFrameSize(NSSize::new(148.0, 28.0));
             let selection_message = Self::add_multiline_label(&content, mtm, "", 4.0, 32.0);
+            // A separate row keeps the existing Play/settings controls clear.
+            content.setFrameSize(NSSize::new(720.0, 780.0));
+            for view in &content.subviews() {
+                let mut frame = view.frame();
+                frame.origin.y += 40.0;
+                view.setFrame(frame);
+            }
+            Self::make_button_at(self, &content, mtm, "Game History…", 28.0, 8.0, sel!(showGameHistory:));
+            Self::make_button_at(self, &content, mtm, "Report a Problem…", 284.0, 8.0, sel!(reportGameProblem:));
             LibraryViews {
                 window,
                 summary,
@@ -4879,6 +4926,42 @@ impl AppDelegate {
         }
     }
 
+    fn queue_library_game(&self, diagnostics: bool) -> Result<String> {
+        self.ensure_recovery_inactive()?;
+        anyhow::ensure!(
+            self.ivars().pending_library_launch.borrow().is_none(),
+            "A game is already starting. Check Steam."
+        );
+        anyhow::ensure!(
+            !self.ivars().termination_pending.get(),
+            "Limen is shutting down."
+        );
+        let LibrarySnapshot::Reported(report) = self.library_snapshot()? else {
+            anyhow::bail!("Steam hasn't reported its library yet. Open Steam, then try again.");
+        };
+        let title_id = self.selected_library_title_id(&report)?;
+        let title = report
+            .titles
+            .iter()
+            .find(|title| title.title_id == title_id)
+            .context("That game is no longer installed. Refresh the library.")?;
+        anyhow::ensure!(
+            title.graphics.is_ok(),
+            "This game's saved settings are damaged. Choose Use App Default to reset them."
+        );
+        let mut intent = LibraryLaunchIntent::new(title_id, title.display_name.clone())?;
+        intent.diagnostics = diagnostics;
+        let message = format!("Getting ready to start {}…", intent.display_name);
+        *self.ivars().pending_library_launch.borrow_mut() = Some(intent);
+        if !self.ivars().controller.borrow().owns_process()
+            && let Err(error) = self.request_default_vm_start()
+        {
+            self.ivars().pending_library_launch.borrow_mut().take();
+            return Err(error);
+        }
+        Ok(message)
+    }
+
     fn poll_library_launch(&self) {
         let result = (|| -> Result<Option<(String, bool)>> {
             let mut pending = self.ivars().pending_library_launch.borrow_mut();
@@ -4908,6 +4991,16 @@ impl AppDelegate {
                         delivery != limen_app::vm_service::LiveRoutes::NeedsRestart,
                         "Restart Limen to apply your saved settings, then choose Play again."
                     );
+                    if intent.diagnostics {
+                        limen_app::telemetry_presentation::request_diagnostics(
+                            &self.ivars().disks.default_disk_path(),
+                            app_id,
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs(),
+                        )?;
+                    }
                     let request_id = self
                         .ivars()
                         .controller
@@ -5322,6 +5415,15 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         "Home has no presentation layer"
     );
     let menu = delegate.create_main_menu(mtm);
+    telemetry_ui::check_offscreen(mtm)?;
+    anyhow::ensure!(
+        menu.itemWithTitle(&NSString::from_str("Help"))
+            .and_then(|item| item.submenu())
+            .is_some_and(|help| help
+                .itemWithTitle(&NSString::from_str("Report a Problem…"))
+                .is_some()),
+        "Report a Problem is unreachable"
+    );
     let view = menu
         .itemAtIndex(1)
         .and_then(|item| item.submenu())

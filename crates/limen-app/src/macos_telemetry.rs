@@ -1,0 +1,726 @@
+//! Native, local-only history and explicit problem-report export.
+use super::{
+    AppDelegate, Context, DefinedClass, LibrarySnapshot, MainThreadMarker, MainThreadOnly,
+    NSButton, NSFont, NSImage, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPoint, NSPopUpButton,
+    NSRect, NSScrollView, NSSize, NSString, NSView, Result, Retained,
+};
+use limen_app::{
+    telemetry::{Performance, RouteSummary, SessionIdentity, SessionRecord},
+    telemetry_presentation as labels,
+    telemetry_store::{ReportPreview, TelemetryStore},
+};
+use objc2::AnyThread;
+use objc2_app_kit::{
+    NSAlert, NSBitmapImageFileType, NSBitmapImageRep, NSImageScaling, NSImageView, NSSavePanel,
+    NSTextView,
+};
+use objc2_foundation::{NSData, NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary};
+use std::path::PathBuf;
+
+fn alert(mtm: MainThreadMarker, title: &str, message: &str, buttons: &[&str]) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(message));
+    for button in buttons {
+        alert.addButtonWithTitle(&NSString::from_str(button));
+    }
+    alert
+}
+
+fn text_view(
+    mtm: MainThreadMarker,
+    frame: NSRect,
+    text: &str,
+    editable: bool,
+) -> (Retained<NSScrollView>, Retained<NSTextView>) {
+    let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+    scroll.setHasVerticalScroller(true);
+    scroll.setAutohidesScrollers(true);
+    let view = NSTextView::initWithFrame(
+        NSTextView::alloc(mtm),
+        NSRect::new(NSPoint::ZERO, frame.size),
+    );
+    view.setRichText(false);
+    view.setEditable(editable);
+    view.setSelectable(true);
+    view.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+    view.setString(&NSString::from_str(text));
+    view.setVerticallyResizable(true);
+    view.setHorizontallyResizable(false);
+    view.setMinSize(NSSize::new(0.0, frame.size.height));
+    view.setMaxSize(NSSize::new(frame.size.width, f64::MAX));
+    // SAFETY: this view owns its AppKit-created text container.
+    if let Some(container) = unsafe { view.textContainer() } {
+        container.setContainerSize(NSSize::new(frame.size.width, f64::MAX));
+        container.setWidthTracksTextView(true);
+    }
+    scroll.setDocumentView(Some(&view));
+    (scroll, view)
+}
+
+fn add_session(picker: &NSPopUpButton, title: &str, mtm: MainThreadMarker) {
+    // NSPopUpButton's addItemWithTitle removes an existing duplicate title.
+    // Two same-minute sessions must still refer to distinct records.
+    let item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            None,
+            &NSString::from_str(""),
+        )
+    };
+    picker.menu().expect("popup has a menu").addItem(&item);
+    if picker.indexOfSelectedItem() < 0 {
+        picker.selectItemAtIndex(0);
+    }
+}
+
+fn report_form(
+    mtm: MainThreadMarker,
+) -> (Retained<NSView>, Retained<NSTextView>, Retained<NSButton>) {
+    let form = NSView::initWithFrame(
+        NSView::alloc(mtm),
+        NSRect::new(NSPoint::ZERO, NSSize::new(580.0, 170.0)),
+    );
+    let (scroll, description) = text_view(
+        mtm,
+        NSRect::new(NSPoint::new(0.0, 40.0), NSSize::new(580.0, 130.0)),
+        "",
+        true,
+    );
+    form.addSubview(&scroll);
+    let screenshot = unsafe {
+        NSButton::checkboxWithTitle_target_action(
+            &NSString::from_str("Include a Screenshot"),
+            None,
+            None,
+            mtm,
+        )
+    };
+    screenshot.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(580.0, 28.0)));
+    form.addSubview(&screenshot);
+    (form, description, screenshot)
+}
+
+fn report_review(
+    mtm: MainThreadMarker,
+    preview: &ReportPreview,
+    image: Option<&NSImage>,
+) -> Retained<NSAlert> {
+    let height = if image.is_some() { 540.0 } else { 360.0 };
+    let content = NSView::initWithFrame(
+        NSView::alloc(mtm),
+        NSRect::new(NSPoint::ZERO, NSSize::new(640.0, height)),
+    );
+    let (text, _) = text_view(
+        mtm,
+        NSRect::new(NSPoint::new(0.0, height - 360.0), NSSize::new(640.0, 360.0)),
+        &labels::report_overview(preview),
+        false,
+    );
+    content.addSubview(&text);
+    if let Some(image) = image {
+        let view = NSImageView::initWithFrame(
+            NSImageView::alloc(mtm),
+            NSRect::new(NSPoint::ZERO, NSSize::new(640.0, 170.0)),
+        );
+        view.setImage(Some(image));
+        view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        content.addSubview(&view);
+    }
+    // No report endpoint is configured. The summary receiver is not a report
+    // destination, and this flow has no network method or Send button.
+    let review = alert(
+        mtm,
+        "Review Your Report",
+        "Check this report and any screenshot for personal information. Details shows the exact saved contents.",
+        &["Save Report…", "Cancel", "Details…"],
+    );
+    review.setAccessoryView(Some(&content));
+    review
+}
+
+#[allow(clippy::too_many_lines)] // One native fixture shares the prohibited-activation app.
+pub(super) fn check_offscreen(mtm: MainThreadMarker) -> Result<()> {
+    let picker = NSPopUpButton::initWithFrame_pullsDown(
+        NSPopUpButton::alloc(mtm),
+        NSRect::new(NSPoint::ZERO, NSSize::new(580.0, 28.0)),
+        false,
+    );
+    for _ in 0..2 {
+        add_session(&picker, "Game · Oct 23, 2026 · Crashed · 42 min", mtm);
+    }
+    anyhow::ensure!(
+        picker.numberOfItems() == 2,
+        "history lost a duplicate session"
+    );
+    let (form, description, screenshot) = report_form(mtm);
+    anyhow::ensure!(
+        screenshot.state() == 0 && description.isEditable(),
+        "report defaults changed"
+    );
+    let prepare = alert(
+        mtm,
+        "Report a Problem",
+        "Describe what happened (optional). You'll review the report before saving it.",
+        &["Preview Report", "Cancel"],
+    );
+    prepare.setAccessoryView(Some(&form));
+    let history = alert(
+        mtm,
+        "Crashed",
+        "Oct 23, 2026 · 42 min\nAverage 100 fps (Vulkan present calls)",
+        &[
+            "Done",
+            "Report a Problem…",
+            "Try Again with Diagnostics",
+            "Try Another Graphics Setting",
+        ],
+    );
+    let body = "Report details\n".repeat(500);
+    let (scroll, text) = text_view(
+        mtm,
+        NSRect::new(NSPoint::ZERO, NSSize::new(640.0, 360.0)),
+        &body,
+        false,
+    );
+    let fixture: SessionRecord = serde_json::from_value(
+        serde_json::json!({"schema_version":1,"finalized":true,"session_id":"0".repeat(32),"started_unix_seconds":100,"duration_ms":2_520_000,
+        "identity":{"steam_app_id":230_410,"executable_name":"game.exe","executable_sha256":null,"process_role":"game"},
+        "route":{"requested":{},"actual":{},"spoofs":{},"lean":null,"graphics_pipeline_library":null},"versions":{},"outcomes":[],"windows_exception":null,"performance":{},"wsi":null,"unavailable":[]}),
+    )?;
+    let preview = ReportPreview::create(
+        &fixture,
+        &[(
+            String::new(),
+            "Game stopped responding.\nNo personal details in this fixture.".into(),
+        )],
+        "The game froze when I opened the menu.",
+        &[],
+    )?;
+    let review = report_review(mtm, &preview, None);
+    anyhow::ensure!(
+        review
+            .buttons()
+            .iter()
+            .all(|b| b.title().to_string() != "Send"),
+        "report unexpectedly offers network submission"
+    );
+    // SAFETY: these are AppKit-owned objects on the main thread.
+    if let (Some(layout), Some(container)) = (unsafe { text.layoutManager() }, unsafe {
+        text.textContainer()
+    }) {
+        layout.ensureLayoutForTextContainer(&container);
+    }
+    anyhow::ensure!(
+        text.string().to_string() == body
+            && !text.isEditable()
+            && text.isSelectable()
+            && scroll.hasVerticalScroller(),
+        "report preview is incomplete or editable"
+    );
+    for (name, dialog) in [
+        ("report-form", prepare),
+        ("history-recovery", history),
+        ("report-preview", review),
+    ] {
+        dialog.layout();
+        anyhow::ensure!(
+            !dialog.window().isVisible(),
+            "offscreen telemetry check became visible"
+        );
+        if let Some(directory) = std::env::var_os("LIMEN_NATIVE_VIEW_SNAPSHOT_DIR") {
+            let directory = PathBuf::from(directory);
+            std::fs::create_dir_all(&directory)?;
+            let content = dialog
+                .window()
+                .contentView()
+                .context("alert content missing")?;
+            let bitmap = content
+                .bitmapImageRepForCachingDisplayInRect(content.bounds())
+                .context("alert snapshot unavailable")?;
+            content.cacheDisplayInRect_toBitmapImageRep(content.bounds(), &bitmap);
+            // SAFETY: PNG accepts this empty property dictionary.
+            let data = unsafe {
+                bitmap.representationUsingType_properties(
+                    NSBitmapImageFileType::PNG,
+                    &NSDictionary::new(),
+                )
+            }
+            .context("alert snapshot encoding failed")?;
+            std::fs::write(directory.join(format!("{name}.png")), data.to_vec())?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::cast_precision_loss)] // Foundation uses double seconds for dates.
+fn date(mtm: MainThreadMarker, seconds: u64) -> String {
+    let formatter = NSDateFormatter::new();
+    formatter.setDateStyle(NSDateFormatterStyle::MediumStyle);
+    formatter.setTimeStyle(NSDateFormatterStyle::ShortStyle);
+    let _ = mtm;
+    formatter
+        .stringFromDate(&NSDate::dateWithTimeIntervalSince1970(seconds as f64))
+        .to_string()
+}
+
+impl AppDelegate {
+    pub(super) fn telemetry_error(&self, title: &str, error: &anyhow::Error) {
+        eprintln!("{title}: {error:#}");
+        alert(
+            self.mtm(),
+            title,
+            "Please try again. You can find more information in Limen's logs.",
+            &["OK"],
+        )
+        .runModal();
+    }
+
+    fn history_records(&self) -> Result<Vec<SessionRecord>> {
+        let mut records = TelemetryStore::open(self.ivars().disks.data_root())?.sessions()?;
+        for active in self.ivars().controller.borrow().active_session_records() {
+            records.retain(|r| r.session_id != active.session_id);
+            records.push(active.clone());
+        }
+        records.sort_by_key(|r| std::cmp::Reverse(r.started_unix_seconds));
+        Ok(records)
+    }
+
+    fn history_game(&self) -> Result<(String, String, u32)> {
+        let LibrarySnapshot::Reported(report) = self.library_snapshot()? else {
+            anyhow::bail!("No library report");
+        };
+        let id = self.selected_library_title_id(&report)?;
+        let title = report
+            .titles
+            .iter()
+            .find(|t| t.title_id == id)
+            .context("missing game")?;
+        let app_id = limen_app::vm_service::steam_app_id(&id)?;
+        Ok((id, title.display_name.clone(), app_id))
+    }
+
+    #[allow(clippy::too_many_lines)] // One modal flow retains its session and recovery selection.
+    pub(super) fn present_game_history(&self, per_game: bool) -> Result<()> {
+        let game = if per_game {
+            Some(self.history_game()?)
+        } else {
+            None
+        };
+        let records: Vec<_> = self
+            .history_records()?
+            .into_iter()
+            .filter(|r| {
+                game.as_ref()
+                    .is_none_or(|(_, _, id)| r.identity.steam_app_id == Some(*id))
+            })
+            .collect();
+        if records.is_empty() {
+            alert(
+                self.mtm(),
+                "No Games Played Yet",
+                "Your sessions will appear here after you play.",
+                &["OK"],
+            )
+            .runModal();
+            return Ok(());
+        }
+        let picker = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(self.mtm()),
+            NSRect::new(NSPoint::ZERO, NSSize::new(580.0, 28.0)),
+            false,
+        );
+        for record in &records {
+            let name = game.as_ref().map_or_else(
+                || record.identity.executable_name.as_deref().unwrap_or("Game"),
+                |(_, name, _)| name.as_str(),
+            );
+            add_session(
+                &picker,
+                &format!(
+                    "{name} · {} · {} · {}",
+                    date(self.mtm(), record.started_unix_seconds),
+                    labels::outcome(record),
+                    labels::length(record)
+                ),
+                self.mtm(),
+            );
+        }
+        loop {
+            let choose = alert(
+                self.mtm(),
+                "Game History",
+                "Choose a session to see how it went.",
+                &["View Session", "Done"],
+            );
+            choose.setAccessoryView(Some(&picker));
+            if choose.runModal() != 1000 {
+                break;
+            }
+            let index = usize::try_from(picker.indexOfSelectedItem())?;
+            let record = records.get(index).context("missing session")?;
+            let title_id = record.identity.steam_app_id.map(|id| format!("steam-{id}"));
+            let available = match self.library_snapshot()? {
+                LibrarySnapshot::Reported(report) => report
+                    .titles
+                    .iter()
+                    .any(|t| Some(&t.title_id) == title_id.as_ref()),
+                LibrarySnapshot::NotReported => false,
+            };
+            let title_id = title_id.unwrap_or_default();
+            let alternative =
+                available && !self.history_graphics_choices(&title_id, record)?.is_empty();
+            let retry = available && labels::can_retry(record);
+            let mut buttons = vec!["Done", "Report a Problem…"];
+            if retry {
+                buttons.push("Try Again with Diagnostics");
+            }
+            if retry && alternative {
+                buttons.push("Try Another Graphics Setting");
+            }
+            let detail = alert(
+                self.mtm(),
+                &labels::outcome(record),
+                &format!(
+                    "{} · {}\n{}",
+                    date(self.mtm(), record.started_unix_seconds),
+                    labels::length(record),
+                    labels::frame_rate(record)
+                ),
+                &buttons,
+            );
+            match detail.runModal() {
+                1001 => self.report_record(record)?,
+                1002 if retry => {
+                    self.retry_history_game(&title_id, true)?;
+                    break;
+                }
+                1003 if retry && alternative => {
+                    self.choose_history_graphics(&title_id, record)?;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn history_graphics_choices(
+        &self,
+        title_id: &str,
+        record: &SessionRecord,
+    ) -> Result<Vec<limen_app::library_model::LibraryStackChoice>> {
+        let LibrarySnapshot::Reported(report) = self.library_snapshot()? else {
+            return Ok(Vec::new());
+        };
+        let Some(title) = report.titles.iter().find(|t| t.title_id == title_id) else {
+            return Ok(Vec::new());
+        };
+        let previous = record.route.requested.get("stack");
+        let current = title.graphics.as_ref().ok().map(|g| &g.stack);
+        Ok(report
+            .stack_choices(title)
+            .into_iter()
+            .filter(|c| {
+                c.enabled
+                    && !c.selected
+                    && c.id
+                        .as_ref()
+                        .is_some_and(|id| Some(id) != previous && Some(id) != current)
+            })
+            .collect())
+    }
+
+    fn choose_history_graphics(&self, title_id: &str, record: &SessionRecord) -> Result<()> {
+        if !self.history_retry_ready(title_id)? {
+            return Ok(());
+        }
+        let choices = self.history_graphics_choices(title_id, record)?;
+        if choices.is_empty() {
+            return Ok(());
+        }
+        let picker = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(self.mtm()),
+            NSRect::new(NSPoint::ZERO, NSSize::new(580.0, 28.0)),
+            false,
+        );
+        for choice in &choices {
+            picker.addItemWithTitle(&NSString::from_str(&choice.label));
+        }
+        let choose = alert(
+            self.mtm(),
+            "Try Another Graphics Setting",
+            "Your choice applies the next time this game starts.",
+            &["Save and Play", "Cancel"],
+        );
+        choose.setAccessoryView(Some(&picker));
+        if choose.runModal() != 1000 {
+            return Ok(());
+        }
+        let choice = choices
+            .get(usize::try_from(picker.indexOfSelectedItem())?)
+            .context("missing graphics setting")?;
+        self.library_model()?.set_title_graphics_stack(
+            title_id,
+            choice.id.as_deref().context("missing graphics setting")?,
+            self.ivars().controller.borrow().capabilities(),
+        )?;
+        self.retry_history_game(title_id, false)
+    }
+
+    fn history_retry_ready(&self, title_id: &str) -> Result<bool> {
+        let app_id = limen_app::vm_service::steam_app_id(title_id)?;
+        if self
+            .history_records()?
+            .iter()
+            .any(|r| !r.finalized && r.identity.steam_app_id == Some(app_id))
+        {
+            alert(
+                self.mtm(),
+                "Close the Game First",
+                "Quit the game in Steam, then try again.",
+                &["OK"],
+            )
+            .runModal();
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn retry_history_game(&self, title_id: &str, diagnostics: bool) -> Result<()> {
+        // Retry goes through the same guarded launch flow as Play. No game input,
+        // forced process termination, Steam config or prefix replacement.
+        if !self.history_retry_ready(title_id)? {
+            return Ok(());
+        }
+        if diagnostics {
+            let confirm = alert(
+                self.mtm(),
+                "Try Again with Diagnostics",
+                "Limen will collect extra information for this launch. Nothing is sent automatically.",
+                &["Play", "Cancel"],
+            );
+            if confirm.runModal() != 1000 {
+                return Ok(());
+            }
+        }
+        let views = self.prepare_library_window(self.mtm());
+        *views.selected_title_id.borrow_mut() = Some(title_id.to_owned());
+        let message = self.queue_library_game(diagnostics)?;
+        self.refresh_library();
+        self.set_library_message(&message);
+        self.poll_library_launch();
+        Ok(())
+    }
+
+    pub(super) fn present_problem_report(&self, per_game: bool) -> Result<()> {
+        let mut records = self.history_records()?;
+        if per_game {
+            let (_, _, app_id) = self.history_game()?;
+            records.retain(|r| r.identity.steam_app_id == Some(app_id));
+        }
+        if records.is_empty() {
+            let record = SessionRecord {
+                schema_version: 1,
+                finalized: true,
+                session_id: "0".repeat(32),
+                started_unix_seconds: unix_now(),
+                duration_ms: 0,
+                identity: SessionIdentity::default(),
+                route: RouteSummary::default(),
+                versions: std::collections::BTreeMap::from([(
+                    "limen".into(),
+                    env!("CARGO_PKG_VERSION").into(),
+                )]),
+                outcomes: vec![],
+                windows_exception: None,
+                performance: Performance::default(),
+                wsi: None,
+                unavailable: vec!["No game session selected".into()],
+            };
+            return self.report_record(&record);
+        }
+        let picker = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(self.mtm()),
+            NSRect::new(NSPoint::ZERO, NSSize::new(580.0, 28.0)),
+            false,
+        );
+        for record in &records {
+            let name = record.identity.executable_name.as_deref().unwrap_or("Game");
+            add_session(
+                &picker,
+                &format!(
+                    "{name} · {} · {}",
+                    date(self.mtm(), record.started_unix_seconds),
+                    labels::outcome(record)
+                ),
+                self.mtm(),
+            );
+        }
+        let choose = alert(
+            self.mtm(),
+            "Report a Problem",
+            "Choose the session you'd like to report.",
+            &["Continue", "Cancel"],
+        );
+        choose.setAccessoryView(Some(&picker));
+        if choose.runModal() == 1000 {
+            self.report_record(&records[usize::try_from(picker.indexOfSelectedItem())?])?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)] // A single explicit prepare/preview/export flow owns the frozen bytes.
+    fn report_record(&self, record: &SessionRecord) -> Result<()> {
+        let mtm = self.mtm();
+        let (form, description, screenshot) = report_form(mtm);
+        let prepare = alert(
+            mtm,
+            "Report a Problem",
+            "Describe what happened (optional). You'll review the report before saving it.",
+            &["Preview Report", "Cancel"],
+        );
+        prepare.setAccessoryView(Some(&form));
+        if prepare.runModal() != 1000 {
+            return Ok(());
+        }
+        let png = if screenshot.state() == 1 {
+            self.choose_report_screenshot()?
+        } else {
+            None
+        };
+        if screenshot.state() == 1 && png.is_none() {
+            return Ok(());
+        }
+        let mut log_paths = Vec::new();
+        if let Some(path) = self.ivars().controller.borrow().session_log_path() {
+            for name in ["output.log", "markers.log", "session.txt"] {
+                log_paths.push(path.join(name));
+            }
+        }
+        let game_logs =
+            limen_app::vm_service::game_logs_dir(&self.ivars().disks.default_disk_path());
+        if let Some(id) = record.identity.steam_app_id {
+            log_paths.push(game_logs.join("proton").join(format!("steam-{id}.log")));
+        }
+        log_paths.push(game_logs.join("graphics-routes.log"));
+        let mut logs = Vec::new();
+        for path in log_paths {
+            match labels::log_tail(&path) {
+                Ok(Some(tail)) => logs.push(tail),
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("Report log omitted: {error:#}");
+                    logs.push((String::new(), "This log couldn't be read.".into()));
+                }
+            }
+        }
+        let mut personal = vec![
+            objc2_foundation::NSUserName().to_string(),
+            objc2_foundation::NSFullUserName().to_string(),
+            objc2_foundation::NSHomeDirectory().to_string(),
+        ];
+        personal.retain(|v| !v.is_empty());
+        let mut preview =
+            ReportPreview::create(record, &logs, &description.string().to_string(), &personal)?;
+        if let Some((bytes, _)) = &png {
+            preview = preview.with_screenshot(bytes)?;
+        }
+        let review = report_review(mtm, &preview, png.as_ref().map(|(_, image)| &**image));
+        loop {
+            match review.runModal() {
+                1000 => {}
+                1002 => {
+                    let (scroll, _) = text_view(
+                        mtm,
+                        NSRect::new(NSPoint::ZERO, NSSize::new(640.0, 360.0)),
+                        preview.contents(),
+                        false,
+                    );
+                    let details = alert(
+                        mtm,
+                        "Report Details",
+                        "These are the exact contents of the saved report.",
+                        &["Done"],
+                    );
+                    details.setAccessoryView(Some(&scroll));
+                    details.runModal();
+                    continue;
+                }
+                _ => return Ok(()),
+            }
+            let panel = NSSavePanel::savePanel(mtm);
+            panel.setTitle(Some(&NSString::from_str("Save Report")));
+            panel.setNameFieldStringValue(&NSString::from_str("Limen Report.json"));
+            if panel.runModal() != NSModalResponseOK {
+                continue;
+            }
+            let path = panel
+                .URL()
+                .and_then(|u| u.to_file_path())
+                .context("missing save destination")?;
+            if let Err(error) = preview.save(&path) {
+                eprintln!("Save report: {error:#}");
+                alert(
+                    mtm,
+                    "Couldn't Save Report",
+                    "Choose a new name or a different folder and try again.",
+                    &["OK"],
+                )
+                .runModal();
+                continue;
+            }
+            return Ok(());
+        }
+    }
+
+    fn choose_report_screenshot(&self) -> Result<Option<(Vec<u8>, Retained<NSImage>)>> {
+        let panel = NSOpenPanel::openPanel(self.mtm());
+        panel.setTitle(Some(&NSString::from_str("Choose a Screenshot")));
+        panel.setAllowsMultipleSelection(false);
+        panel.setCanChooseDirectories(false);
+        if panel.runModal() != NSModalResponseOK {
+            return Ok(None);
+        }
+        let path = panel
+            .URL()
+            .and_then(|u| u.to_file_path())
+            .context("missing screenshot")?;
+        anyhow::ensure!(
+            std::fs::metadata(&path)?.len() <= 8 * 1024 * 1024,
+            "screenshot too large"
+        );
+        let image = NSImage::initWithContentsOfFile(
+            NSImage::alloc(),
+            &NSString::from_str(&path.to_string_lossy()),
+        )
+        .context("invalid screenshot")?;
+        // Re-encode pixels rather than carrying filename, EXIF or source metadata.
+        let cg =
+            unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }
+                .context("missing screenshot pixels")?;
+        let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
+        // SAFETY: PNG accepts an empty property dictionary; no typed properties
+        // or borrowed buffers are passed to AppKit.
+        let data: Retained<NSData> = unsafe {
+            bitmap.representationUsingType_properties(
+                NSBitmapImageFileType::PNG,
+                &NSDictionary::new(),
+            )
+        }
+        .context("screenshot encoding failed")?;
+        let bytes = data.to_vec();
+        anyhow::ensure!(bytes.len() <= 4 * 1024 * 1024, "screenshot too large");
+        let image =
+            NSImage::initWithData(NSImage::alloc(), &data).context("screenshot preview failed")?;
+        Ok(Some((bytes, image)))
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
