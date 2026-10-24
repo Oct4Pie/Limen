@@ -134,6 +134,17 @@ def identity(program, app_id):
     return 'exe-' + hashlib.sha256(os.fsencode(str(Path(program).resolve()))).hexdigest()
 
 
+def rejection_environment(program, app_id):
+    """Attach a before-Wine failure to the same title as a successful launch."""
+    env = dict(os.environ)
+    env['LIMEN_ROUTE_TITLE_ID'] = identity(program, app_id)
+    if not re.fullmatch(r'[0-9a-f]{32}', env.get('LIMEN_STEAM_ROUTE_NOTICE_ID', '')):
+        env['LIMEN_STEAM_ROUTE_NOTICE_ID'] = uuid.uuid4().hex
+    env['LIMEN_STEAM_ROUTE_NOTICE_APPID'] = app_id if re.fullmatch(r'[1-9][0-9]{0,9}', app_id) and int(app_id) <= 0xffffffff else '480'
+    env['LIMEN_STEAM_ROUTE_NOTICE_PROGRAM'] = ''.join(c for c in Path(program).name if c.isprintable())[:120]
+    return env
+
+
 def observe(program, title_id, share=Path('/mnt/mac/Shared/LimenLogs')):
     if not share.is_dir():
         return
@@ -358,5 +369,6 @@ if __name__ == '__main__':
             print('export ' + key + '=' + shlex.quote(value))
     except (ValueError, OSError, IndexError) as error:
         diagnostics = runpy.run_path(str(Path(__file__).with_name('limen-game-diagnostics')))
-        diagnostics['route_notice'](f'LIMEN_GAME_PROFILE_REJECTED:requested=host-title-route:actual=none:reason={error}')
+        env = rejection_environment(sys.argv[3], sys.argv[2]) if len(sys.argv) > 3 else os.environ
+        diagnostics['route_notice'](f'LIMEN_GAME_PROFILE_REJECTED:requested=host-title-route:actual=none:reason={error}', env)
         raise SystemExit(2)

@@ -34,6 +34,13 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_rejected_standalone_launch_keeps_its_title_identity(self):
+        env = MODULE['rejection_environment']('/games/Example.exe', 'unknown')
+        self.assertEqual(env['LIMEN_ROUTE_TITLE_ID'], MODULE['identity']('/games/Example.exe', 'unknown'))
+        self.assertEqual(env['LIMEN_STEAM_ROUTE_NOTICE_PROGRAM'], 'Example.exe')
+        self.assertEqual(env['LIMEN_STEAM_ROUTE_NOTICE_APPID'], '480')
+        self.assertRegex(env['LIMEN_STEAM_ROUTE_NOTICE_ID'], r'^[0-9a-f]{32}$')
+
     def test_shared_vulkan_device_changes_ask_each_observed_api(self):
         profiles = dict(LIMEN_API_D3D11_PROFILE='dxvk-kosmickrisp', LIMEN_API_D3D9_PROFILE='dxvk-moltenvk', LIMEN_API_VULKAN_PROFILE='vulkan-software')
         choose = mock.Mock(side_effect=lambda _title, _current, alternate, *_args, **_kwargs: alternate)
