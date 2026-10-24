@@ -284,8 +284,10 @@ report sound problems with the game and route.
 
 ### My game controller doesn't work
 
-Mac game controllers are not yet forwarded into the guest. Use keyboard and
-mouse for now.
+After updating, connect the controller to your Mac first, then bring Limen’s game
+window to the front. Check Steam → Settings → Controller. If it doesn’t appear,
+disconnect it and connect it again. Up to four Xbox, DualSense or extended MFi
+controllers can connect; rumble isn’t available yet.
 
 ### Copy and paste doesn't work
 

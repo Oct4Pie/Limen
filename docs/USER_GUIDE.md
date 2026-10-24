@@ -160,7 +160,7 @@ What to expect:
   Replay process failures stop the launch.
 - **Anti-cheat games** are not expected to work. Don't use Limen for protected
   online play.
-- Mac game controllers are not forwarded yet; use keyboard and mouse.
+- **Game controllers.** Connect an Xbox, DualSense or extended MFi controller to your Mac with Bluetooth or USB. Limen forwards up to four controllers to Steam and games while its game window is active. Disconnecting one leaves the others connected.
 
 ### Experimental per-game shader recording
 
@@ -295,7 +295,7 @@ interrupts a program.
   display and desktop interface scaling. It is intended to sharpen the
   interface, not simply make all controls half-sized. A game's own resolution
   and scaling can differ. **Standard (1×)** is the default.
-- **Refresh rate**: Advanced → **Display refresh** (30, 60 or 120 Hz) changes
+- **Refresh rate**: Display → **Display refresh** (30, 60 or 120 Hz) changes
   the Linux display mode and the Mac presenter while running. It doesn't
   change your Mac display's own mode.
 - One Linux display is shown in one window; multiple displays aren't
@@ -506,13 +506,14 @@ and start it again). Graphics routes apply to programs you open next.
 
 ### General
 
+Controls are grouped under Hardware, Connections, Storage and Privacy. Hover over an unavailable choice for a short explanation.
+
 | Setting | What it does | When to change it |
 | --- | --- | --- |
 | **CPU cores** | CPU cores given to Linux. The limit keeps 2 cores for macOS. Next VM start. | Lower it if macOS feels sluggish while playing; raise it for CPU-heavy games. |
 | **Memory** | Memory Limen can use, in GB. Limen always leaves at least 4 GB or a quarter of your Mac's memory for macOS. Applies the next time Limen starts. | Raise it for games that run out of memory; lower it if macOS starts swapping. |
 | **Internet access** | Network for Linux (NAT through your Mac). On by default. Next VM start. | Turn off for offline testing. Developer SSH needs it on. |
 | **Sound** | Audio output from Linux to your Mac. On by default. Next VM start. | Turn off to rule out audio problems. |
-| **Keyboard and mouse** | Enables the guest keyboard and mouse devices. Normal sessions do not expose a gamepad. | Keep On; physical controller forwarding is not implemented. |
 | **Clipboard** | Shares copied text: Off (default), Mac → Limen, Limen → Mac or Both Directions. Applies immediately. | Turn on to paste between Mac and Linux. |
 | **Disk size** | Maximum size of the Linux disk: 32 GB to 1 TB. It only grows, at the next VM start, and uses only the space actually written. | When games need more room. You can't shrink it later. |
 | **Keep a backup before updates** | Keeps one pre-update disk copy until an observed boot and verified clean shutdown; an existing valid backup is reused. Off by default. | An additional retained copy, separate from automatic interrupted-update recovery; no normal Restore Backup action is provided yet. |
@@ -528,11 +529,12 @@ and start it again). Graphics routes apply to programs you open next.
 | **Interface scale** | Standard (1×, default) or Retina (2×), including desktop scaling. Next VM start. | Retina for a denser interface; game resolution and performance depend on the selected game/display settings. |
 | **Start in** | Windowed (default) or Full Screen. Next VM start. | If you always play full screen. |
 | **Window resizing** | Match Window Size (default) or Fixed Resolution. Next VM start. | Fixed if a game misbehaves when the desktop size changes. |
+| **Display refresh** | 30, 60 (default) or 120 Hz for the Linux display and Mac presenter. Applies while running. | 120 Hz on a ProMotion display; 30 Hz to save power. |
 
 ### Graphics
 
-The route pickers are **Direct3D 11**, **Vulkan**, **OpenGL**, **Direct3D
-12**, **Direct3D 8**, **Direct3D 9** and **Direct3D 10**. Each lists every
+The route pickers are **Direct3D 8**, **Direct3D 9**, **Direct3D 10**, **Direct3D
+11**, **Direct3D 12**, **OpenGL** and **Vulkan**. Each lists every
 route with its status; routes that can't run that API are disabled with a
 reason. Changes apply to programs you open next; programs already running
 keep their route. See [Graphics routes explained](#graphics-routes-explained).
@@ -542,7 +544,15 @@ Zink / Venus / KosmicKrisp (the default), VirGL / Apple OpenGL, or VirGL /
 ANGLE (legacy). Changing it needs a VM restart and resets API routes that
 don't work with the new desktop.
 
-The options below the pickers need a VM restart. They apply to **every game
+### Sharing
+
+**Shared folders** lists the Mac folders Linux can see, with **Access**
+(Read and Write, or Read Only) for the selected folder, and **Add Folder…** /
+**Remove**. See [Shared folders and clipboard](#shared-folders-and-clipboard).
+
+### Advanced
+
+Compatibility options are now in **Advanced → Game compatibility**. They need a restart. They apply to **every game
 in the session**, not to one title. To change something for a single game,
 use its Steam **Launch Options** instead, for example `VKD3D_FEATURE_LEVEL=12_1
 %command%`; launch options win over these settings. Each active option is
@@ -557,18 +567,11 @@ written to the game log.
 | **D3D12 shader model 6.6 (experimental)** | Reports shader model 6.6 although Metal lacks the 64-bit atomics it includes. | For D3D12 games that refuse to start without 6.6. Shaders that really use 64-bit atomics still fail. |
 | **Claim a D3D12 feature level (experimental)** | Claims 12_0 or 12_1 regardless of what the GPU can do. Effects the GPU can't do are dropped silently or fail. | Last resort for a game that refuses to start; per game, prefer launch options. |
 
-### Sharing
-
-**Shared folders** lists the Mac folders Linux can see, with **Access**
-(Read and Write, or Read Only) for the selected folder, and **Add Folder…** /
-**Remove**. See [Shared folders and clipboard](#shared-folders-and-clipboard).
-
-### Advanced
+**Diagnostics and Developer** contain the remaining tools.
 
 | Setting | What it does | When to change it |
 | --- | --- | --- |
 | **Translation cache** | FEX's cache of translated x86 code: Off (Recommended, the default) or On (256 MB, Cleared at Restart). Next VM start. | Leave off unless you are comparing performance. |
-| **Display refresh** | 30, 60 (default) or 120 Hz for the Linux display and Mac presenter. Applies while running. | 120 Hz on a ProMotion display; 30 Hz to save power. |
 | **Game logs** | **Minimal (Recommended)**, the default, keeps only crash records; **Detailed for Every Game (Slower)** logs Proton, Wine, DXVK and VKD3D-Proton for every program. Logs are saved in `machines/default/game-logs`. Next VM start. | Prefer diagnostics mode for one game. Use Detailed only when you can't, and switch back: it can slow games noticeably. |
 | **SSH access (developer)** | Lets you `ssh` into Linux from this Mac only (127.0.0.1, port 38722), with a key Limen creates. Off by default. Next VM start. Needs Internet access on. | Developers and detailed bug hunting. **Connect with SSH → Copy Command** gives the exact command. |
 | **Recovery console (developer)** | A private text console into Linux through a socket on your Mac. Off by default. Next VM start. | When the desktop doesn't start and a developer asks for it. |
