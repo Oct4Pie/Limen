@@ -144,6 +144,9 @@ download. Keep its index alongside the matching signed manifest. Full runtime
 assets and optional large deltas are split into verified 64 MiB parts below
 GitHub's 2 GiB asset limit. An immutable HTTPS mirror may provide the same
 part bytes and hashes; changing hosts must not change trust or verification.
+The signed runtime receipt also binds the symbols archive; unchanged-runtime
+reuse downloads and verifies that archive with its notices. An older receipt
+without the symbols identity cannot qualify for reuse.
 
 To prepare an optional delta, set `LIMEN_RUNTIME_DELTA_BASE_PACKAGE` to the
 exact reviewed previous full package when running `scripts/build-runtime-package`.

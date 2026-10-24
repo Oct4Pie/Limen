@@ -3,7 +3,7 @@
 ## 0.1.0 pre-release
 
 - Native macOS application for running Windows games on Apple silicon.
-- Guided installation and resumable supporting-software downloads.
+- Guided setup with smaller downloads that keep progress if your connection drops.
 - Steam desktop, direct Windows program launching, sound, folder sharing and
   text clipboard support.
 - Display controls, keyboard and mouse capture, and experimental controller
