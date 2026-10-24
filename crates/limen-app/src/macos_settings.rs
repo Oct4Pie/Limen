@@ -81,6 +81,22 @@ const KEY_F4: u16 = 62;
 
 const SETTINGS_TOOLBAR: &str = "Limen.Settings.Toolbar";
 const TELEMETRY_CHOICES: [&str; 3] = ["Not chosen", "Don't Share", "Share"];
+
+/// Keep capability/test diagnostics in the model inventory, not native tips.
+fn graphics_choice_help(reason: &str) -> &str {
+    if reason == "doesn’t support this API" {
+        "This option doesn’t support this type of game."
+    } else if reason == "start Limen to check availability" {
+        "Start Limen to check availability."
+    } else if reason == "needs the matching VirGL desktop" {
+        "Choose a matching desktop profile."
+    } else if reason == "not available in this version" || reason == "Not available in this version"
+    {
+        "This option isn’t available in this version of Limen."
+    } else {
+        "This graphics option isn’t supported by your current setup."
+    }
+}
 const SETTINGS_PANES: [(&str, &str, &str); 5] = [
     ("limen.settings.general", "General", "slider.horizontal.3"),
     ("limen.settings.display", "Display", "display"),
@@ -3974,9 +3990,10 @@ impl AppDelegate {
                 .and_then(|index| model.api_stack_entries(*api).get(index).copied())
                 .and_then(|stack| model.api_stack_rejection(*api, stack));
             picker.setToolTip(Some(&NSString::from_str(
-                unavailable
-                    .or(selected_reason.as_deref())
-                    .unwrap_or("Choose how games using this graphics API run."),
+                unavailable.or(selected_reason.as_deref()).map_or(
+                    "Choose how games using this graphics API run.",
+                    graphics_choice_help,
+                ),
             )));
             for (index, stack) in model.api_stack_entries(*api).iter().enumerate() {
                 if let Some(item) =
@@ -3984,7 +4001,13 @@ impl AppDelegate {
                 {
                     let reason = model.api_stack_rejection(*api, stack);
                     item.setEnabled(reason.is_none());
-                    item.setToolTip(reason.as_deref().map(NSString::from_str).as_deref());
+                    item.setToolTip(
+                        reason
+                            .as_deref()
+                            .map(graphics_choice_help)
+                            .map(NSString::from_str)
+                            .as_deref(),
+                    );
                 }
             }
         }

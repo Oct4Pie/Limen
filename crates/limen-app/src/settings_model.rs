@@ -2556,6 +2556,50 @@ mod tests {
         }
     }
 
+    /// Synthetic policy control, never reported as probed hardware support.
+    /// Satisfy each launchable stack's declared capability contract so no
+    /// currently unavailable host lane can hide a route from the product test.
+    fn route_matrix_capabilities(
+        model: &SettingsModel,
+        synthetic: bool,
+    ) -> limen_core::RuntimeCapabilities {
+        let mut capabilities: limen_core::RuntimeCapabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
+        if synthetic {
+            for stack in model
+                .catalogue
+                .stacks
+                .iter()
+                .filter(|stack| stack.launchable)
+            {
+                let backend = capabilities.backends.get_mut(&stack.backend).unwrap();
+                backend.available = true;
+                if !backend.translators.contains(&stack.translator) {
+                    backend.translators.push(stack.translator);
+                }
+                backend
+                    .features
+                    .extend(stack.requirements.backend_features.clone());
+                if let Some(vulkan) = backend.vulkan.as_mut() {
+                    let req = &stack.requirements;
+                    if let Some(minimum) = req.minimum_vulkan_api {
+                        vulkan.api_version = vulkan.api_version.max(minimum);
+                    }
+                    vulkan.features.extend(req.vulkan_features.clone());
+                    vulkan.extensions.extend(req.vulkan_extensions.clone());
+                    vulkan.properties.extend(req.vulkan_properties.clone());
+                    for (name, value) in &req.minimum_vulkan_limits {
+                        vulkan
+                            .limits
+                            .entry(name.clone())
+                            .and_modify(|old| *old = (*old).max(*value))
+                            .or_insert(*value);
+                    }
+                }
+            }
+        }
+        capabilities
+    }
+
     #[test]
     fn every_selectable_seven_api_route_product_is_boot_compatible() {
         use limen_core::GraphicsApiFamily;
@@ -2568,7 +2612,11 @@ mod tests {
             GraphicsApiFamily::OpenGl,
             GraphicsApiFamily::Vulkan,
         ];
-        fn walk(model: &mut SettingsModel, depth: usize) -> usize {
+        fn walk(
+            model: &mut SettingsModel,
+            depth: usize,
+            seen: &mut std::collections::BTreeSet<(GraphicsApiFamily, String)>,
+        ) -> usize {
             if depth == APIS.len() {
                 let stack = model.selected_graphics_stack().unwrap();
                 crate::vm_service::validate_desktop_stack(
@@ -2597,7 +2645,10 @@ mod tests {
                 let result = model.select_api_stack(api, choice);
                 if offered {
                     result.unwrap();
-                    count += walk(model, depth + 1);
+                    if choice > 0 {
+                        seen.insert((api, model.api_stack_entries(api)[choice - 1].id.clone()));
+                    }
+                    count += walk(model, depth + 1, seen);
                 } else {
                     assert!(result.is_err(), "disabled route accepted: {api:?}/{choice}");
                     assert_eq!(model.preferences, before);
@@ -2607,18 +2658,41 @@ mod tests {
             count
         }
         let mut total = 0;
-        for desktop in 1..=3 {
-            let (mut model, root) = model();
-            model.switch_desktop_profile(desktop).unwrap();
-            let capabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
-            model.set_capabilities(Some(&capabilities));
-            // Exercise all optional routes; don't let seeded choices hide a dimension.
-            model.preferences.graphics.api_stacks.clear();
-            let count = walk(&mut model, 0);
-            eprintln!("desktop {desktop}: {count} selectable seven-API route combinations");
-            total += count;
-            std::fs::remove_dir_all(root).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for synthetic in [false, true] {
+            for desktop in 1..=3 {
+                let (mut model, root) = model();
+                model.switch_desktop_profile(desktop).unwrap();
+                let capabilities = route_matrix_capabilities(&model, synthetic);
+                model.set_capabilities(Some(&capabilities));
+                // Exercise all optional routes; don't let seeded choices hide a dimension.
+                model.preferences.graphics.api_stacks.clear();
+                let count = walk(&mut model, 0, &mut seen);
+                eprintln!(
+                    "synthetic={synthetic} desktop {desktop}: {count} selectable seven-API route combinations"
+                );
+                total += count;
+                std::fs::remove_dir_all(root).unwrap();
+            }
         }
+        let (model, root) = model();
+        for stack in model
+            .catalogue
+            .stacks
+            .iter()
+            .filter(|stack| stack.launchable)
+        {
+            for api in &stack.requirements.api_families {
+                if !stack.api_blockers.contains_key(api) {
+                    assert!(
+                        seen.contains(&(*api, stack.id.clone())),
+                        "route missing from matrix: {api:?}/{}",
+                        stack.id
+                    );
+                }
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
         assert!(total > 1000, "route matrix unexpectedly shrank: {total}");
     }
 
@@ -2661,31 +2735,33 @@ mod tests {
             count
         }
         let mut count = 0;
-        for desktop in 1..=3 {
-            let (mut model, root) = model();
-            model.switch_desktop_profile(desktop).unwrap();
-            let capabilities = serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json")).unwrap();
-            model.set_capabilities(Some(&capabilities));
-            let ids: Vec<_> = model
-                .api_stack_choices(limen_core::GraphicsApiFamily::D3d11)
-                .iter()
-                .map(|s| s.id.clone())
-                .collect();
-            for id in ids {
-                let before = model.preferences.clone();
-                let choice = model
-                    .api_stack_entries(limen_core::GraphicsApiFamily::D3d11)
+        for synthetic in [false, true] {
+            for desktop in 1..=3 {
+                let (mut model, root) = model();
+                model.switch_desktop_profile(desktop).unwrap();
+                let capabilities = route_matrix_capabilities(&model, synthetic);
+                model.set_capabilities(Some(&capabilities));
+                let ids: Vec<_> = model
+                    .api_stack_choices(limen_core::GraphicsApiFamily::D3d11)
                     .iter()
-                    .position(|s| s.id == id)
-                    .unwrap()
-                    + 1;
-                model
-                    .select_api_stack(limen_core::GraphicsApiFamily::D3d11, choice)
-                    .unwrap();
-                count += walk(&mut model, 0);
-                model.preferences = before;
+                    .map(|s| s.id.clone())
+                    .collect();
+                for id in ids {
+                    let before = model.preferences.clone();
+                    let choice = model
+                        .api_stack_entries(limen_core::GraphicsApiFamily::D3d11)
+                        .iter()
+                        .position(|s| s.id == id)
+                        .unwrap()
+                        + 1;
+                    model
+                        .select_api_stack(limen_core::GraphicsApiFamily::D3d11, choice)
+                        .unwrap();
+                    count += walk(&mut model, 0);
+                    model.preferences = before;
+                }
+                std::fs::remove_dir_all(root).unwrap();
             }
-            std::fs::remove_dir_all(root).unwrap();
         }
         eprintln!("{count} route/compatibility-option products");
         assert!(count >= 1000);
