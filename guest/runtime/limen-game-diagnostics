@@ -743,9 +743,16 @@ class GameSessionRecord:
                             start = self.log_start[2]
                         stream.seek(max(start, meta.st_size - 65536))
                         tail = stream.read(65536).decode('utf-8', 'replace')
-                    matches = re.findall(r'(?:Unhandled exception|exception code|code=)[: =]*(?:0x)?([cC][0-9a-fA-F]{7})', tail, re.IGNORECASE)
+                    # Wine's terminal illegal-instruction message has no
+                    # numeric code (BioShock Demo). First-chance SEH traces
+                    # also contain code=...; those aren't evidence of a crash.
+                    matches = list(re.finditer(
+                        r'\bUnhandled (?:exception(?:\s+code)?[: =]+(?:0x)?(?P<code>c[0-9a-f]{7})\b'
+                        r'|(?P<illegal>illegal instruction) at address (?:0x)?[0-9a-f]+ '
+                        r'\(thread [0-9a-f]+\), starting debugger)',
+                        tail, re.IGNORECASE))
                     if matches:
-                        self.record['windows_exception'] = matches[-1].lower()
+                        self.record['windows_exception'] = (matches[-1].group('code') or 'c000001d').lower()
             except OSError:
                 pass
         try:

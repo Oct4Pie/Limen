@@ -274,6 +274,7 @@ closed. In **Library**, select a game and choose **Game History…** to see just
 that game's sessions. Each entry shows when you played, how long it lasted,
 and what happened. Frame rate appears when available, with its measurement
 source. Desktop redraws never count as game frames.
+A game can be recorded as crashed even if it closed before showing a window.
 
 After a crash, a stall or a failed start, open the session to choose **Try Again
 with Diagnostics**. It collects extra information for one launch of that game;

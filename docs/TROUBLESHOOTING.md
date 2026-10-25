@@ -384,7 +384,8 @@ button until a destination exists.
 **View → Game History…** shows past sessions. A session that crashed, stopped
 responding or couldn't start offers **Try Again with Diagnostics**. Close the
 game first if it's still open. You can also choose **Try Another Graphics
-Setting** when another supported option is available.
+Setting** when another supported option is available. If a game closes before
+showing a window, check its history too. A crash can still be recorded there.
 
 The next pre-release asks before replacing an incompatible graphics choice.
 Choose the suggested option, or keep yours. **Remember for this game** saves
