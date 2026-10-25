@@ -135,6 +135,11 @@ Limen Proton 11 or an entry marked `(ARM64)` (Steam → game → **Properties** 
 
 What to expect:
 
+- **History shows graphics preparation.** It records preparation observed
+  during that launch, including work reused from the cache. Missing
+  observations stay unavailable. New shaders still need preparation, so
+  first-launch pauses remain.
+
 - **First launches are slow.** Shaders are compiled the first time; a game
   can take minutes to reach its menu and stutter in new areas. Later launches
   can reuse compatible entries that remain cached. Current retention and

@@ -1,5 +1,12 @@
 # Troubleshooting and known issues
 
+### Graphics preparation counts in History
+
+History counts preparation observed during the launch, including cached work.
+A low count doesn't mean a game showed correct frames, and a high count doesn't
+mean every item caused a pause. Missing observations stay unavailable. New
+areas can still pause while their graphics are prepared.
+
 ## Limen can't check for updates
 
 Check your internet connection, then choose **Check for Updates…** in
