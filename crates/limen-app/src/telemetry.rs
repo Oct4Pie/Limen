@@ -288,6 +288,24 @@ pub struct RouteSummary {
     pub spoofs: BTreeMap<String, String>,
     pub lean: Option<bool>,
     pub graphics_pipeline_library: Option<bool>,
+    /// Host-observed stage selections, attributed by renderer worker/thread
+    /// and an exact executable name match. None means unobserved, never zero.
+    #[serde(default)]
+    pub compiler: Option<limen_core::CompileCounts>,
+    #[serde(default)]
+    /// Requested KK configuration for the VM; path counts above are actual
+    /// observations. Other lanes can run in the same VM.
+    pub compiler_policy: Option<CompilerPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompilerPolicy {
+    pub compiler: limen_core::ShaderCompiler,
+    /// Zero selects the driver's automatic CPU budget.
+    pub workers: u8,
+    pub lean: bool,
+    pub maximize_compilation: bool,
 }
 
 /// Local pacing diagnostics, deliberately absent from `UploadEvent`.
@@ -364,6 +382,12 @@ impl SessionRecord {
             actual_route: approved_route(self.route.actual.get("stack")),
             lean: self.route.lean,
             graphics_pipeline_library: self.route.graphics_pipeline_library,
+            compiler: self.route.compiler.clone(),
+            compiler_policy: self
+                .route
+                .compiler_policy
+                .clone()
+                .filter(|p| p.workers <= 16),
             windows_exception: self
                 .windows_exception
                 .clone()
@@ -423,6 +447,10 @@ pub struct UploadEvent {
     pub actual_route: Option<String>,
     pub lean: Option<bool>,
     pub graphics_pipeline_library: Option<bool>,
+    #[serde(default)]
+    pub compiler: Option<limen_core::CompileCounts>,
+    #[serde(default)]
+    pub compiler_policy: Option<CompilerPolicy>,
     pub windows_exception: Option<String>,
     pub performance: Performance,
 }

@@ -133,6 +133,10 @@ impl OutputSender {
                 state.activity_dirty = true;
                 // A failed end remains in the reliable diagnostic tail too.
                 activity_only = event.begin || event.result == 0;
+            } else if let Some(event) = limen_core::ShaderCompileEvent::from_log_line(&line.line) {
+                state.activity.compile(event);
+                state.activity_dirty = true;
+                activity_only = true;
             } else if let Some(event) = limen_core::RendererActivity::from_log_line(&line.line) {
                 activity_only = !matches!(
                     event.kind,
@@ -468,6 +472,9 @@ mod tests {
                         begin,
                         host_ns: if begin { 0 } else { 11 },
                         result: if !begin && operation == 17 { -1 } else { 0 },
+                        thread: Some(99),
+                        ring: None,
+                        timestamp_ns: None,
                     };
                     writeln!(
                         source,
@@ -476,6 +483,9 @@ mod tests {
                         serde_json::to_string(&event).unwrap()
                     )
                     .unwrap();
+                    if begin {
+                        source.push_str("LIMEN_SHADER_COMPILE:{\"worker\":42,\"thread\":99,\"path\":\"msc\",\"stages\":2,\"reason\":\"none\"}\n");
+                    }
                 }
             }
             source.push_str("LIMEN_PIPELINE_EVENT:{\"context\":7,\"worker\":42,\"operation\":7000,\"count\":5,\"begin\":true,\"host_ns\":0,\"result\":0}\n");
@@ -512,6 +522,7 @@ mod tests {
         assert!(batch.lines.len() <= MAX_LOG_LINES_PER_DRAIN + 3);
         let mut activity = batch.activity.unwrap();
         assert_eq!(activity.pipeline_totals(), (5, 12000, 66000));
+        assert_eq!(activity.compiles[&(42, 7, String::new())].msc, 12000);
         resume.send(()).unwrap();
         producer.join().unwrap();
         let final_batch = ingress.drain_batch_after_process_exit();

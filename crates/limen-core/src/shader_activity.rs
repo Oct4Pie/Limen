@@ -14,6 +14,101 @@ pub struct PipelineEvent {
     pub begin: bool,
     pub host_ns: u64,
     pub result: i32,
+    #[serde(default)]
+    pub thread: Option<u64>,
+    #[serde(default)]
+    pub ring: Option<u64>,
+    #[serde(default)]
+    pub timestamp_ns: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompilerPath {
+    Msc,
+    Msl,
+    MetaMsl,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompilerReason {
+    None,
+    Worker,
+    TransformFeedback,
+    Unsupported,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShaderCompileEvent {
+    pub worker: u32,
+    pub thread: u64,
+    pub path: CompilerPath,
+    pub stages: u32,
+    pub reason: CompilerReason,
+}
+
+impl ShaderCompileEvent {
+    #[must_use]
+    pub fn from_log_line(line: &str) -> Option<Self> {
+        let (_, payload) = line.split_once("LIMEN_SHADER_COMPILE:")?;
+        let event: Self = serde_json::from_str(payload).ok()?;
+        (event.worker > 0 && event.thread > 0 && event.stages > 0).then_some(event)
+    }
+}
+
+/// Stage selections, including cache hits. These are not compiler invocations.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompileCounts {
+    pub msc: u64,
+    pub msl: u64,
+    pub meta_msl: u64,
+    pub failed: u64,
+    pub worker_fallback: u64,
+    pub transform_feedback_fallback: u64,
+    pub unsupported_fallback: u64,
+    pub other_fallback: u64,
+}
+
+impl CompileCounts {
+    pub fn add_delta(&mut self, current: &Self, previous: &Self) {
+        macro_rules! add {
+            ($($field:ident),+) => { $(self.$field = self.$field.saturating_add(current.$field.saturating_sub(previous.$field));)+ };
+        }
+        add!(
+            msc,
+            msl,
+            meta_msl,
+            failed,
+            worker_fallback,
+            transform_feedback_fallback,
+            unsupported_fallback,
+            other_fallback
+        );
+    }
+
+    pub fn observe(&mut self, event: ShaderCompileEvent) {
+        let n = u64::from(event.stages);
+        let count = match event.path {
+            CompilerPath::Msc => &mut self.msc,
+            CompilerPath::Msl => &mut self.msl,
+            CompilerPath::MetaMsl => &mut self.meta_msl,
+            CompilerPath::Failed => &mut self.failed,
+        };
+        *count = count.saturating_add(n);
+        let reason = match event.reason {
+            CompilerReason::None => return,
+            CompilerReason::Worker => &mut self.worker_fallback,
+            CompilerReason::TransformFeedback => &mut self.transform_feedback_fallback,
+            CompilerReason::Unsupported => &mut self.unsupported_fallback,
+            CompilerReason::Other => &mut self.other_fallback,
+        };
+        *reason = reason.saturating_add(n);
+    }
 }
 
 impl PipelineEvent {
@@ -73,6 +168,9 @@ mod tests {
             begin: true,
             host_ns: 0,
             result: 0,
+            thread: None,
+            ring: None,
+            timestamp_ns: None,
         };
         let line = format!(
             "LIMEN_FENCE_TRACE context=2 ring={PIPELINE_EVENT_PREFIX}{}",

@@ -75,6 +75,8 @@ pub struct SessionTelemetry {
     started: Instant,
     pub last_error: Option<String>,
     upload_wakeup: Option<crate::telemetry_upload::UploadWakeup>,
+    compile_observations: BTreeMap<(u32, u32, String), limen_core::CompileCounts>,
+    compile_accounted: BTreeMap<(u32, u32, String), limen_core::CompileCounts>,
 }
 
 fn unix_seconds() -> u64 {
@@ -145,6 +147,8 @@ impl SessionTelemetry {
             started: Instant::now(),
             last_error: None,
             upload_wakeup: None,
+            compile_observations: BTreeMap::new(),
+            compile_accounted: BTreeMap::new(),
         };
         // Do not replay records belonging to previous guest boots. Existing
         // unfinished local summaries are separately closed as interrupted.
@@ -290,6 +294,7 @@ impl SessionTelemetry {
                 self.last_error = Some(error.to_string());
             }
         }
+        self.sync_compiles();
         let elapsed = self.started.elapsed();
         for (name, snapshot) in snapshots {
             if let Some(active) = self.active.get_mut(&snapshot.session_id)
@@ -540,6 +545,90 @@ impl SessionTelemetry {
         }
     }
 
+    pub(crate) fn observe_compiles(
+        &mut self,
+        observations: &BTreeMap<(u32, u32, String), limen_core::CompileCounts>,
+    ) {
+        self.compile_observations.clone_from(observations);
+        self.sync_compiles();
+    }
+
+    pub(crate) fn configure_compiler(&mut self, plan: &crate::vm_service::VmLaunchPlan) {
+        let get = |key| {
+            plan.environment
+                .get(std::ffi::OsStr::new(key))
+                .and_then(|v| v.to_str())
+        };
+        let compiler = match get("LIMEN_KK_SHADER_COMPILER") {
+            Some("msc") => limen_core::ShaderCompiler::Msc,
+            Some("msl") => limen_core::ShaderCompiler::Msl,
+            _ => return,
+        };
+        let Some(workers) = get("LIMEN_KK_MSC_WORKERS")
+            .and_then(|v| v.parse::<u8>().ok())
+            .filter(|v| *v <= 16)
+        else {
+            return;
+        };
+        let lean = match get("LIMEN_KK_MSC_LEAN") {
+            Some("1") => true,
+            Some("0") => false,
+            _ => return,
+        };
+        let maximize_compilation = match get("LIMEN_KK_MAXIMIZE_COMPILATION") {
+            Some("1") => true,
+            Some("0") => false,
+            _ => return,
+        };
+        self.requested.compiler_policy = Some(crate::telemetry::CompilerPolicy {
+            compiler,
+            workers,
+            lean,
+            maximize_compilation,
+        });
+    }
+
+    fn sync_compiles(&mut self) {
+        for (key, counts) in &self.compile_observations {
+            let name = &key.2;
+            let matching: Vec<_> = self
+                .active
+                .iter_mut()
+                .filter(|(_, active)| {
+                    active
+                        .record
+                        .identity
+                        .executable_name
+                        .as_ref()
+                        .is_some_and(|exe| exe.eq_ignore_ascii_case(name))
+                        || active.record.route.actual.keys().any(|key| {
+                            key.strip_prefix("process:")
+                                .is_some_and(|exe| exe.eq_ignore_ascii_case(name))
+                        })
+                })
+                .collect();
+            if matching.len() != 1 {
+                continue;
+            }
+            let (_, active) = matching.into_iter().next().expect("one matching session");
+            let previous = self.compile_accounted.entry(key.clone()).or_default();
+            if previous == counts {
+                continue;
+            }
+            active
+                .record
+                .route
+                .compiler
+                .get_or_insert_default()
+                .add_delta(counts, previous);
+            previous.clone_from(counts);
+            active
+                .record
+                .unavailable
+                .retain(|v| v != "compile stage counters");
+        }
+    }
+
     /// # Errors
     ///
     /// Returns an error when the final poll fails or a finished session
@@ -600,6 +689,130 @@ mod tests {
             process_routes: Vec::new(),
         }
     }
+    #[test]
+    fn compiler_policy_and_launcher_child_counts_reach_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let mut runtime = SessionTelemetry::new(
+            store.clone(),
+            &dir.path().join("logs"),
+            "test-build",
+            RouteSummary::default(),
+        )
+        .unwrap();
+        let plan = crate::vm_service::VmLaunchPlan {
+            executable: "unused".into(),
+            arguments: Vec::new(),
+            environment: [
+                ("LIMEN_KK_SHADER_COMPILER", "msc"),
+                ("LIMEN_KK_MSC_WORKERS", "0"),
+                ("LIMEN_KK_MSC_LEAN", "1"),
+                ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect(),
+        };
+        runtime.configure_compiler(&plan);
+        let id = "a".repeat(32);
+        let mut start = event(&id, None, None);
+        start.executable_name = "Launcher.exe".into();
+        start.process_routes.push(ProcessRoute {
+            program: "Warframe.x64.exe".into(),
+            family: "dxvk".into(),
+            device: "kosmickrisp".into(),
+            reason: "d3d12-dxgi-rule".into(),
+        });
+        runtime
+            .observe_guest(&id, start.clone(), Instant::now())
+            .unwrap();
+        runtime.observe_compiles(&BTreeMap::from([(
+            (42, 21, "warframe.X64.exe".into()),
+            limen_core::CompileCounts {
+                msc: 7,
+                ..Default::default()
+            },
+        )]));
+        start.status = Some(0);
+        runtime.observe_guest(&id, start, Instant::now()).unwrap();
+        let saved = store.sessions().unwrap().remove(0);
+        let upload = saved.upload_event().unwrap();
+        assert_eq!(upload.compiler.unwrap().msc, 7);
+        let policy = upload.compiler_policy.unwrap();
+        assert_eq!(policy.compiler, limen_core::ShaderCompiler::Msc);
+        assert_eq!(policy.workers, 0);
+        assert!(policy.lean);
+        assert!(!policy.maximize_compilation);
+    }
+
+    #[test]
+    fn compiler_counts_wait_for_identity_and_are_not_recounted_after_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path()).unwrap();
+        let mut runtime = SessionTelemetry::new(
+            store.clone(),
+            &dir.path().join("logs"),
+            "test-build",
+            RouteSummary::default(),
+        )
+        .unwrap();
+        let mut observations = BTreeMap::from([
+            (
+                (42, 21, "Warframe.exe".into()),
+                limen_core::CompileCounts {
+                    msc: 4,
+                    ..Default::default()
+                },
+            ),
+            (
+                (43, 22, "steam.exe".into()),
+                limen_core::CompileCounts {
+                    msc: 50,
+                    ..Default::default()
+                },
+            ),
+        ]);
+        runtime.observe_compiles(&observations);
+        let first = "a".repeat(32);
+        runtime
+            .observe_guest(&first, event(&first, None, None), Instant::now())
+            .unwrap();
+        runtime.observe_compiles(&observations);
+        runtime.observe_compiles(&observations);
+        assert_eq!(
+            runtime.active_records()[0]
+                .route
+                .compiler
+                .as_ref()
+                .unwrap()
+                .msc,
+            4
+        );
+        observations
+            .get_mut(&(42, 21, "Warframe.exe".into()))
+            .unwrap()
+            .msc += 2;
+        runtime.observe_compiles(&observations);
+        let record = &runtime.active_records()[0];
+        assert_eq!(record.route.compiler.as_ref().unwrap().msc, 6);
+        assert_eq!(record.upload_event().map(|e| e.compiler), None); // No outcome yet.
+        runtime
+            .observe_guest(&first, event(&first, Some(0), None), Instant::now())
+            .unwrap();
+        let saved = store.sessions().unwrap();
+        let saved = saved.iter().find(|r| r.session_id == first).unwrap();
+        assert_eq!(
+            saved.upload_event().unwrap().compiler.as_ref().unwrap().msc,
+            6
+        );
+        let second = "b".repeat(32);
+        runtime
+            .observe_guest(&second, event(&second, None, None), Instant::now())
+            .unwrap();
+        runtime.observe_compiles(&observations);
+        assert!(runtime.active_records()[0].route.compiler.is_none());
+    }
+
     #[test]
     fn process_choices_reach_history_without_claiming_loaded_drivers() {
         let dir = tempfile::tempdir().unwrap();

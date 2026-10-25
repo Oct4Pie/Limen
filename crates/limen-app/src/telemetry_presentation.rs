@@ -80,7 +80,7 @@ pub fn frame_rate(record: &SessionRecord) -> String {
 /// observation. Keep that distinction in the label and retain each child.
 #[must_use]
 pub fn graphics_choice(record: &SessionRecord) -> String {
-    let rows: Vec<_> = record
+    let mut rows: Vec<_> = record
         .route
         .actual
         .iter()
@@ -115,6 +115,12 @@ pub fn graphics_choice(record: &SessionRecord) -> String {
             Some(format!("{name}: {family}{driver}.{reason}"))
         })
         .collect();
+    if let Some(counts) = &record.route.compiler {
+        rows.push(format!(
+            "Graphics preparation: {} converted, {} compatibility, {} internal stages; {} failed.",
+            counts.msc, counts.msl, counts.meta_msl, counts.failed
+        ));
+    }
     if rows.is_empty() {
         "Graphics choice hasn't been reported yet.".into()
     } else {

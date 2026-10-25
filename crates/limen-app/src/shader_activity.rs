@@ -13,7 +13,7 @@ struct ContextActivity {
     created: Option<Instant>,
     name: String,
     worker: u32,
-    active: BTreeMap<u64, (Instant, u32)>,
+    active: BTreeMap<u64, (Instant, u32, Option<u64>)>,
     waiting: BTreeMap<(u8, u64), Instant>,
     completed: u64,
     host_ns: u64,
@@ -45,6 +45,9 @@ impl ContextActivity {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ShaderActivity {
     contexts: BTreeMap<u32, ContextActivity>,
+    /// Retain counts after context destruction; context IDs can be reused by
+    /// different workers. Unassociated observations stay in the raw VM log.
+    pub(crate) compiles: BTreeMap<(u32, u32, String), limen_core::CompileCounts>,
 }
 
 impl ShaderActivity {
@@ -71,7 +74,7 @@ impl ShaderActivity {
             let active = state
                 .active
                 .values()
-                .map(|(_, n)| u64::from(*n))
+                .map(|(_, n, _)| u64::from(*n))
                 .sum::<u64>();
             (
                 totals.0 + active,
@@ -107,12 +110,32 @@ impl ShaderActivity {
             state
                 .active
                 .entry(event.operation)
-                .or_insert((now, event.count));
-        } else if let Some((_, count)) = state.active.remove(&event.operation) {
+                .or_insert((now, event.count, event.thread));
+        } else if let Some((_, count, _)) = state.active.remove(&event.operation) {
             state.last_compile_activity = Some(now);
             state.completed = state.completed.saturating_add(u64::from(count));
             state.host_ns = state.host_ns.saturating_add(event.host_ns);
             state.last_progress = Some(now);
+        }
+    }
+
+    pub(crate) fn compile(&mut self, event: limen_core::ShaderCompileEvent) {
+        let matches: Vec<_> = self
+            .contexts
+            .iter()
+            .filter(|(_, state)| {
+                state.worker == event.worker
+                    && state
+                        .active
+                        .values()
+                        .any(|(_, _, thread)| *thread == Some(event.thread))
+            })
+            .collect();
+        if let [(context, state)] = matches.as_slice() {
+            self.compiles
+                .entry((event.worker, **context, state.name.clone()))
+                .or_default()
+                .observe(event);
         }
     }
 
@@ -222,7 +245,7 @@ impl ShaderActivity {
                 let active: u64 = state
                     .active
                     .values()
-                    .map(|(_, count)| u64::from(*count))
+                    .map(|(_, count, _)| u64::from(*count))
                     .sum();
                 let idle = now.saturating_duration_since(state.last_progress.unwrap_or(started));
                 let stalled = if idle >= NO_PROGRESS {
@@ -307,7 +330,63 @@ mod tests {
             begin,
             host_ns: 123,
             result: 0,
+            thread: None,
+            ring: None,
+            timestamp_ns: None,
         }
+    }
+
+    #[test]
+    fn compiler_counts_follow_the_exact_active_worker_thread_and_survive_destroy() {
+        let mut activity = ShaderActivity::default();
+        let now = Instant::now();
+        activity.renderer(
+            RendererActivity {
+                context: 21,
+                kind: RendererActivityKind::Created,
+                name: "limen-lane=kosmickrisp:game.exe".into(),
+                ring: 0,
+                fence: 0,
+                command: 0,
+            },
+            now,
+        );
+        let mut begin = event(21, 1, true);
+        begin.thread = Some(123);
+        activity.pipeline(begin, now);
+        let mut compile = limen_core::ShaderCompileEvent {
+            worker: 42,
+            thread: 999,
+            path: limen_core::CompilerPath::Msc,
+            stages: 2,
+            reason: limen_core::CompilerReason::None,
+        };
+        activity.compile(compile);
+        assert!(activity.compiles.is_empty());
+        compile.thread = 123;
+        activity.compile(compile);
+        let key = (42, 21, "game.exe".to_owned());
+        assert_eq!(activity.compiles[&key].msc, 2);
+        activity.lost(21);
+        assert_eq!(activity.compiles[&key].msc, 2);
+        activity.compile(compile);
+        assert_eq!(activity.compiles[&key].msc, 2);
+        activity.renderer(
+            RendererActivity {
+                context: 21,
+                kind: RendererActivityKind::Created,
+                name: "other.exe".into(),
+                ring: 0,
+                fence: 0,
+                command: 0,
+            },
+            now,
+        );
+        begin.operation = 2;
+        activity.pipeline(begin, now);
+        activity.compile(compile);
+        assert_eq!(activity.compiles[&key].msc, 2);
+        assert_eq!(activity.compiles[&(42, 21, "other.exe".into())].msc, 2);
     }
 
     #[test]

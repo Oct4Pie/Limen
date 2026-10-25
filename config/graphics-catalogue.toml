@@ -81,6 +81,10 @@ identity_artifacts = [
 
 [host_vulkan_lanes.kosmickrisp]
 driver_name = "KosmicKrisp"
+shader_compiler = "msc"
+msc_workers = 0 # Auto: online CPUs / 4, clamped to 2..8; 1..16 for diagnostics.
+msc_lean = true
+maximize_compilation = false
 library = "build/runtime/kosmickrisp/loader/lib/libvulkan.1.dylib"
 library_directories = [
   "build/runtime/kosmickrisp/loader/lib",

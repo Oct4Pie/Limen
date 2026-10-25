@@ -20,6 +20,12 @@ def catalogue(text):
                     "MoltenVK" if "moltenvk]" in line else "KosmicKrisp") + '"',
                     'library = "Frameworks/' + (
                         'libMoltenVK.dylib' if "moltenvk]" in line else 'libvulkan.1.dylib') + '"'))
+        if omit and any(line.startswith(key + " = ") for key in (
+            "shader_compiler", "msc_workers", "msc_lean", "maximize_compilation"
+        )):
+            # Compiler policy is a launch input, unlike checkout discovery
+            # paths. Dropping it silently restores the MSL driver default.
+            lines.append(line.split(" #", 1)[0])
         if not omit and not line.lstrip().startswith("#"):
             lines.append(line)
     return "\n".join(lines).strip() + "\n"

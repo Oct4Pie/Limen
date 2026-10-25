@@ -923,6 +923,9 @@ impl VmController {
             bail!("a VMM child may start only after disk preparation");
         }
         let mut command = plan.command();
+        if let Some(telemetry) = &mut self.session_telemetry {
+            telemetry.configure_compiler(plan);
+        }
         if self.session_logs_root.is_some() {
             // Only backend selectors and known driver paths; never dump argv,
             // environment, shared folders, guest-control credentials or title data.
@@ -943,7 +946,14 @@ impl VmController {
                     .collect::<Vec<_>>()
                     .join("\n"),
             );
-            for key in ["VIRGL_VULKAN_LIBRARY", "RENDER_SERVER_EXEC_PATH"] {
+            for key in [
+                "VIRGL_VULKAN_LIBRARY",
+                "RENDER_SERVER_EXEC_PATH",
+                "LIMEN_KK_SHADER_COMPILER",
+                "LIMEN_KK_MSC_WORKERS",
+                "LIMEN_KK_MSC_LEAN",
+                "LIMEN_KK_MAXIMIZE_COMPILATION",
+            ] {
                 if let Some(value) = plan.environment.get(std::ffi::OsStr::new(key)) {
                     let _ = write!(
                         self.session_selection,
@@ -1438,6 +1448,9 @@ impl VmController {
     fn apply_output_batch(&mut self, batch: crate::vm_output::VmOutputBatch) -> Result<()> {
         self.apply_log_lines(batch.lines)?;
         if let Some(activity) = batch.activity {
+            if let Some(telemetry) = &mut self.session_telemetry {
+                telemetry.observe_compiles(&activity.compiles);
+            }
             self.shader_activity.apply_ingress_snapshot(activity);
         }
         Ok(())
@@ -2155,6 +2168,9 @@ mod tests {
                 begin: true,
                 host_ns: 0,
                 result: 0,
+                thread: None,
+                ring: None,
+                timestamp_ns: None,
             },
             now,
         );
@@ -2188,6 +2204,9 @@ mod tests {
             begin: true,
             host_ns: 0,
             result: 0,
+            thread: None,
+            ring: None,
+            timestamp_ns: None,
         };
         let line = format!(
             "{}{}",

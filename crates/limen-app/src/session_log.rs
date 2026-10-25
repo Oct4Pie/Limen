@@ -16,7 +16,8 @@ const MARKER_BYTES: u64 = 512 * 1024;
 /// Status lines the app parses at a high rate (every pipeline, every
 /// second). `output.log` keeps them; the marker summary would otherwise be
 /// rewritten for each one once it is full.
-const STATUS_MARKERS: [&str; 5] = [
+const STATUS_MARKERS: [&str; 6] = [
+    "LIMEN_SHADER_COMPILE:",
     "LIMEN_PIPELINE_EVENT:",
     "LIMEN_METAL_CACHE:",
     "LIMEN_GPL:",

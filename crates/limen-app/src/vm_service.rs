@@ -322,6 +322,38 @@ pub fn build_bundle_launch_plan(
         artifacts.virgl_render_server.clone_from(server);
     }
     let mut environment = graphics_environment(&resolved.option_values, &artifacts);
+    // A game can choose KK even when the session/desktop uses MoltenVK.
+    // Resolve this from the signed catalogue, never the invoking shell.
+    if let Some(compiler) = catalogue
+        .host_vulkan_lanes
+        .get("kosmickrisp")
+        .and_then(|lane| lane.shader_compiler)
+    {
+        environment.insert(
+            "LIMEN_KK_SHADER_COMPILER".into(),
+            compiler.environment_value().into(),
+        );
+    }
+    if let Some(lane) = catalogue.host_vulkan_lanes.get("kosmickrisp") {
+        for (key, value) in [
+            (
+                "LIMEN_KK_MSC_WORKERS",
+                lane.msc_workers.map(|v| v.to_string()),
+            ),
+            (
+                "LIMEN_KK_MSC_LEAN",
+                lane.msc_lean.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "LIMEN_KK_MAXIMIZE_COMPILATION",
+                lane.maximize_compilation.map(|v| u8::from(v).to_string()),
+            ),
+        ] {
+            if let Some(value) = value {
+                environment.insert(key.into(), value.into());
+            }
+        }
+    }
     // A fullscreen game may own the current scanout buffer. Display policy
     // belongs here; the VMM must not guess compositor ownership from that buffer.
     environment.insert(
@@ -2303,6 +2335,21 @@ mod tests {
             .insert(limen_core::GraphicsApiFamily::D3d11, stack.id.clone());
         let plan = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
 
+        assert_eq!(
+            plan.environment
+                .get(&OsString::from("LIMEN_KK_SHADER_COMPILER")),
+            Some(&OsString::from("msc"))
+        );
+        for (key, value) in [
+            ("LIMEN_KK_MSC_WORKERS", "0"),
+            ("LIMEN_KK_MSC_LEAN", "1"),
+            ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
+        ] {
+            assert_eq!(
+                plan.environment.get(&OsString::from(key)),
+                Some(&OsString::from(value))
+            );
+        }
         assert_eq!(
             plan.environment
                 .get(&OsString::from("VIRGL_VULKAN_LIBRARY")),

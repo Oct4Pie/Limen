@@ -153,6 +153,7 @@ impl GraphicsCatalogue {
         }
         for (id, lane) in &self.host_vulkan_lanes {
             if id.trim().is_empty()
+                || lane.msc_workers.is_some_and(|v| v > 16)
                 || lane.driver_name.trim().is_empty()
                 || lane.library.trim().is_empty()
                 || lane
@@ -375,6 +376,16 @@ impl GraphicsStackRequirements {
 pub struct HostVulkanLaneDefinition {
     pub driver_name: String,
     pub library: String,
+    /// App-owned compiler policy, including sessions whose desktop uses a
+    /// different lane. MSL is retained for diagnostic catalogues only.
+    #[serde(default)]
+    pub shader_compiler: Option<ShaderCompiler>,
+    #[serde(default)]
+    pub msc_workers: Option<u8>,
+    #[serde(default)]
+    pub msc_lean: Option<bool>,
+    #[serde(default)]
+    pub maximize_compilation: Option<bool>,
     #[serde(default)]
     pub library_directories: Vec<String>,
     #[serde(default)]
@@ -385,6 +396,23 @@ pub struct HostVulkanLaneDefinition {
     pub artifact_manifests: Vec<ArtifactManifestDefinition>,
     #[serde(default)]
     pub identity_artifacts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShaderCompiler {
+    Msc,
+    Msl,
+}
+
+impl ShaderCompiler {
+    #[must_use]
+    pub const fn environment_value(self) -> &'static str {
+        match self {
+            Self::Msc => "msc",
+            Self::Msl => "msl",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

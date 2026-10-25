@@ -21,8 +21,8 @@ mod steam_library;
 pub mod updates;
 
 pub use shader_activity::{
-    PIPELINE_EVENT_PREFIX, PipelineEvent, RENDERER_ACTIVITY_PREFIX, RendererActivity,
-    RendererActivityKind,
+    CompileCounts, CompilerPath, CompilerReason, PIPELINE_EVENT_PREFIX, PipelineEvent,
+    RENDERER_ACTIVITY_PREFIX, RendererActivity, RendererActivityKind, ShaderCompileEvent,
 };
 
 pub use app_state::{
@@ -37,7 +37,7 @@ pub use capabilities::{
 pub use catalogue::{
     ArtifactManifestDefinition, CatalogueError, GraphicsCatalogue, GraphicsCatalogueReport,
     GraphicsOption, GraphicsStack, GraphicsStackAvailability, GraphicsStackRequirements,
-    GraphicsStackStatus, HostVulkanLaneDefinition,
+    GraphicsStackStatus, HostVulkanLaneDefinition, ShaderCompiler,
 };
 pub use disk_space::{
     DISK_SPACE_PREFIX, DISK_SPACE_RETRY_BYTES, DISK_SPACE_WARNING_BYTES, DiskSpaceReport,
