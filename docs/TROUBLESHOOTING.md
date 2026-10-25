@@ -13,6 +13,13 @@ listed here, please report it (see [Reporting a problem](#reporting-a-problem)).
 
 ## Games
 
+### The whole desktop stops updating
+
+This can happen while Steam downloads a game, even with no game open.
+Downloads may continue behind the frozen picture. Use Limen's Power button
+to shut down normally, then reopen it. Please report the freeze; there
+isn't a reliable fix yet.
+
 ### The first download stopped
 
 An update may spend a few minutes preparing files after downloading. Leave
