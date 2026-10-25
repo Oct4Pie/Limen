@@ -507,6 +507,11 @@ def begin_device_capture(env):
     # Do not modify os.environ: Steam, prefix setup and dependency helpers must
     # remain outside capture. This dictionary belongs only to Session.run.
     clear_device_capture(env)
+    # Steam deliberately omits immutable samplers from its DXVK recordings.
+    # Our complete per-device recorder rejects that filtered mode. A private
+    # opt-in capture must retain the dependencies needed to replay the game.
+    env.pop('FOSSILIZE_APPLICATION_INFO_FILTER_PATH', None)
+    env.pop('STEAM_FOSSILIZE_APPLICATION_INFO_FILTER_PATH', None)
     for key in list(env):
         if key.startswith(('STEAM_FOSSILIZE_', 'FOSSILIZE_')) and 'DUMP_PATH' in key:
             env.pop(key)
