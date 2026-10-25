@@ -109,6 +109,8 @@ msc_vertex_image_store_patch="$project_dir/patches/kosmickrisp/0145-kk-route-ver
 msc_vertex_image_store_patch_sha256=ca019208fbb1c97d94715b32f683c62d1053f01bb96f865fa5d3f0aa08ad0a16
 msc_lean_default_patch="$project_dir/patches/kosmickrisp/0146-kk-enable-repaired-lean-by-default.patch"
 msc_lean_default_patch_sha256=156a7aecde9d5eb5cb745121184b922d3b9f8540245582fc3accc651df9c23e7
+compiler_events_patch="$project_dir/patches/kosmickrisp/0147-compiler-path-events.patch"
+compiler_events_patch_sha256=e73945236d87fb061ac61ff31d585688729f956ee6bfa73c491e0c8d8f1d89c8
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -777,6 +779,10 @@ if test -n "$msc_sdk"; then
     git -C "$build_source_dir" apply "$msc_vertex_image_store_patch"
     test "$(shasum -a 256 "$msc_lean_default_patch" | awk '{print $1}')" = "$msc_lean_default_patch_sha256"
     git -C "$build_source_dir" apply "$msc_lean_default_patch"
+    test "$(shasum -a 256 "$compiler_events_patch" | awk '{print $1}')" = "$compiler_events_patch_sha256"
+    git -C "$build_source_dir" apply --check "$compiler_events_patch"
+    git -C "$build_source_dir" apply "$compiler_events_patch"
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$compiler_events_patch_sha256" | shasum -a 256 | awk '{print $1}')
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
     msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_worker_reuse_patch_sha256" "$msc_gpl_push_patch_sha256" "$msc_shadow_parity_patch_sha256" "$msc_integer_blend_patch_sha256" "$msc_derivative_patch_sha256" "$msc_clip_distance_patch_sha256" "$msc_meta_msl_patch_sha256" "$msc_worker_pool_patch_sha256" "$msc_no_unroll_patch_sha256" "$msc_xfb_patch_sha256" "$msc_key_diagnostics_patch_sha256" "$msc_lean_patch_sha256" "$msc_descriptor_arena_patch_sha256" "$msc_pending_waits_patch_sha256" "$msc_slot_blocks_patch_sha256" "$msc_lean_upgrade_patch_sha256" "$msc_same_queue_patch_sha256" "$pipeline_cache_export_patch_sha256" "$msc_vertex_image_store_patch_sha256" "$msc_lean_default_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
@@ -1061,6 +1067,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'msc_vertex_image_store_patch_sha256=%s\n' "$msc_vertex_image_store_patch_sha256"
         printf 'msc_lean_default_patch_sha256=%s\n' "$msc_lean_default_patch_sha256"
         printf 'msc_lean_default=1\n'
+        printf 'compiler_events_patch_sha256=%s\n' "$compiler_events_patch_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"
