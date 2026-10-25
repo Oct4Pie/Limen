@@ -836,16 +836,24 @@ pub(crate) fn desktop_route_compatible(
 /// CPU renderers remain available to the developer launcher for diagnosis.
 /// Player gates are stricter than the developer catalogue's launch contract.
 pub(crate) fn player_graphics_route(stack: &GraphicsStack) -> bool {
-    // Keep its developer route for repair; restore player exposure after
-    // matched frames.
-    stack.host_target != "cpu-diagnostic" && stack.id != "dxmt"
+    stack.host_target != "cpu-diagnostic"
 }
 
-pub(crate) fn player_api_route(stack: &GraphicsStack, api: limen_core::GraphicsApiFamily) -> bool {
-    // The same audit measured WineD3D/Zink D3D11 at 2.8 FPS. This gate is
-    // API-specific: it must not remove older Direct3D or native OpenGL choices.
+pub(crate) fn player_api_route(stack: &GraphicsStack, _api: limen_core::GraphicsApiFamily) -> bool {
     player_graphics_route(stack)
-        && !(stack.id == "wined3d-zink-kosmickrisp" && api == limen_core::GraphicsApiFamily::D3d11)
+}
+
+/// Working hardware routes stay selectable despite quality/performance defects.
+/// The warning also excludes them from automatic replacement/default selection.
+#[must_use]
+pub fn api_route_warning(api: limen_core::GraphicsApiFamily, id: &str) -> Option<&'static str> {
+    match id {
+        "dxmt" => Some("Some scenes may render incorrectly."),
+        "wined3d-zink-kosmickrisp" if api == limen_core::GraphicsApiFamily::D3d11 => {
+            Some("Low performance in recent tests.")
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn desktop_api_route_compatible(
@@ -946,6 +954,7 @@ pub(crate) fn api_profiles<'a>(
                         .filter(|id| {
                             catalogue.stacks.iter().any(|choice| {
                                 choice.id == *id
+                                    && api_route_warning(api, id).is_none()
                                     && (choice.transport != "venus"
                                         || choice.host_vulkan_lane == host_lane)
                             })
@@ -1504,12 +1513,13 @@ mod tests {
     }
 
     #[test]
-    fn quarantined_title_override_cannot_launch_or_rewrite_api_defaults() {
+    fn experimental_title_override_launches_without_rewriting_api_defaults() {
         let catalogue = GraphicsCatalogue::from_toml(include_str!(
             "../../../config/graphics-catalogue-product.toml"
         ))
         .unwrap();
         let mut preferences = preferences_with_legacy_desktop();
+        preferences.graphics.desktop = limen_core::DesktopProfile::ZinkVenusKosmickrisp;
         preferences.graphics.api_stacks.insert(
             limen_core::GraphicsApiFamily::D3d11,
             "dxvk-moltenvk".to_owned(),
@@ -1517,9 +1527,8 @@ mod tests {
         preferences.graphics.launch_override = Some("dxmt".to_owned());
         let mut command_line = String::new();
         append_api_profiles(&mut command_line, &catalogue, &preferences, "moltenvk").unwrap();
-        assert!(!command_line.contains("limen.api_profile_d3d11="));
-        // Confirmed legacy failures cannot reenter through inherited D3D11
-        // defaults or this unrelated DXMT title override.
+        assert!(command_line.contains("limen.api_profile_d3d11=dxmt"));
+        // The restored route still has no D3D10 transport.
         assert!(!command_line.contains("limen.api_profile_d3d10="));
         assert_eq!(
             preferences

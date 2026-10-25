@@ -293,7 +293,7 @@ impl LibraryModel {
                     settings
                         .api_stack_choices(api)
                         .into_iter()
-                        .map(|s| (s.id.clone(), s.label.clone())),
+                        .map(|s| (s.id.clone(), crate::settings_model::api_stack_label(api, s))),
                 );
                 let selected = title.as_ref().and_then(|t| {
                     t.graphics.api_stacks.get(&api).or_else(|| {
@@ -854,6 +854,48 @@ mod tests {
     }
 
     #[test]
+    fn experimental_title_choices_are_labeled_persisted_and_honored() {
+        use limen_core::{DesktopProfile, GraphicsApiFamily};
+        let root = tempdir().unwrap();
+        let model = model(root.path().to_owned());
+        let mut app = AppPreferences::default();
+        app.graphics.desktop = DesktopProfile::ZinkVenusKosmickrisp;
+        model.store.save_app(&app).unwrap();
+        let capabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))
+                .unwrap();
+        let api = GraphicsApiFamily::D3d11;
+        for id in ["dxmt", "wined3d-zink-kosmickrisp"] {
+            model
+                .set_title_api("steam-480", api, id, Some(&capabilities))
+                .unwrap();
+            let rows = model
+                .title_api_settings("steam-480", Some(&capabilities))
+                .unwrap();
+            let (_, choices, selected) = rows.iter().find(|(key, _, _)| *key == api).unwrap();
+            assert_eq!(choices[*selected].0, id);
+            assert!(
+                choices[*selected]
+                    .1
+                    .ends_with("(Experimental · Not recommended)")
+            );
+            let saved = model.store.load_title("steam-480").unwrap().unwrap();
+            assert_eq!(
+                limen_core::resolve_graphics_preferences_for_api(
+                    &model.catalogue,
+                    &app,
+                    Some(&saved),
+                    Some(api)
+                )
+                .unwrap()
+                .stack,
+                id
+            );
+            assert_eq!(model.store.load_app().unwrap(), app);
+        }
+    }
+
+    #[test]
     fn per_api_title_settings_inherit_publish_and_reset_independently() {
         use limen_core::GraphicsApiFamily;
         let root = tempdir().unwrap();
@@ -1001,7 +1043,7 @@ mod tests {
         };
         let title = &explicit.titles[0];
         let details = crate::library_presentation::title_route_details(title);
-        assert!(details.contains("D3D11: Not available (this game)"));
+        assert!(details.contains("D3D11: dxmt (this game)"));
         assert!(details.contains("Vulkan: venus-moltenvk (default)"));
         let rows = explicit.stack_choices(title);
         assert!(

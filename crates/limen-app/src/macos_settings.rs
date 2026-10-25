@@ -3714,6 +3714,15 @@ impl AppDelegate {
                 .api_stack_choices(limen_core::GraphicsApiFamily::D3d11)
                 .is_empty(),
         );
+        set_settings_route_tooltips(
+            &graphics_stack,
+            self.ivars()
+                .model
+                .borrow()
+                .as_ref()
+                .expect("settings model is open"),
+            limen_core::GraphicsApiFamily::D3d11,
+        );
         let mut api_stacks = Vec::new();
         for (index, api, label, detail) in [
             (
@@ -3760,6 +3769,7 @@ impl AppDelegate {
                 sel!(selectApiStack:),
             );
             picker.setEnabled(!model.api_stack_choices(api).is_empty());
+            set_settings_route_tooltips(&picker, model, api);
             api_stacks.push((api, picker));
         }
         graphics_form.section("Desktop graphics");
@@ -4264,7 +4274,14 @@ impl AppDelegate {
             picker.setAutoenablesItems(false);
             picker.setEnabled(!model.api_stack_choices(*api).is_empty());
             picker.setToolTip(Some(&NSString::from_str(
-                if model.api_stack_choices(*api).is_empty() {
+                if let Some(warning) = model
+                    .preferences()
+                    .graphics
+                    .stack_for_api(*api)
+                    .and_then(|id| limen_app::vm_service::api_route_warning(*api, id))
+                {
+                    warning
+                } else if model.api_stack_choices(*api).is_empty() {
                     "Start Limen to check graphics support."
                 } else {
                     "Choose how games using this graphics API run."
@@ -4787,12 +4804,13 @@ impl AppDelegate {
         let rows =
             model.title_api_settings(&id, self.ivars().controller.borrow().capabilities())?;
         let mut values = Vec::new();
-        for (index, (_, choices, selected)) in rows.iter().enumerate() {
+        for (index, (api, choices, selected)) in rows.iter().enumerate() {
             let picker = &views.apis[index];
             picker.removeAllItems();
             picker.setAutoenablesItems(false);
-            for (choice_index, (_, label)) in choices.iter().enumerate() {
+            for (choice_index, (id, label)) in choices.iter().enumerate() {
                 picker.addItemWithTitle(&NSString::from_str(label));
+                set_route_tooltip(picker, choice_index, *api, id);
                 if label == "Saved Choice Unavailable"
                     && let Some(item) = picker.itemAtIndex(isize::try_from(choice_index)?)
                 {
@@ -4811,7 +4829,11 @@ impl AppDelegate {
                     "No graphics setting is available for this game.",
                 )));
             } else {
-                picker.setToolTip(None);
+                picker.setToolTip(
+                    limen_app::vm_service::api_route_warning(*api, &choices[*selected].0)
+                        .map(NSString::from_str)
+                        .as_deref(),
+                );
             }
             values.push(choices.iter().map(|(id, _)| id.clone()).collect());
         }
@@ -5340,6 +5362,7 @@ impl AppDelegate {
                         for label in model.api_stack_labels(*api) {
                             picker.addItemWithTitle(&NSString::from_str(&label));
                         }
+                        set_settings_route_tooltips(picker, model, *api);
                         picker.setEnabled(!model.api_stack_choices(*api).is_empty());
                         Self::select_api_picker(picker, model.selected_api_stack_index(*api));
                     }
@@ -6332,6 +6355,32 @@ fn check_settings_tree(view: &NSView, controls: &mut usize) -> Result<()> {
     Ok(())
 }
 
+fn set_route_tooltip(
+    picker: &NSPopUpButton,
+    index: usize,
+    api: limen_core::GraphicsApiFamily,
+    id: &str,
+) {
+    if let Some(item) = picker.itemAtIndex(isize::try_from(index).expect("route count fits isize"))
+    {
+        item.setToolTip(
+            limen_app::vm_service::api_route_warning(api, id)
+                .map(NSString::from_str)
+                .as_deref(),
+        );
+    }
+}
+
+fn set_settings_route_tooltips(
+    picker: &NSPopUpButton,
+    model: &SettingsModel,
+    api: limen_core::GraphicsApiFamily,
+) {
+    for (index, stack) in model.api_stack_choices(api).iter().enumerate() {
+        set_route_tooltip(picker, index, api, &stack.id);
+    }
+}
+
 #[cfg(feature = "developer-tools")]
 fn snapshot_native_view(view: &NSView, name: &str) -> Result<()> {
     use objc2::AnyThread;
@@ -6363,6 +6412,65 @@ fn snapshot_native_view(view: &NSView, name: &str) -> Result<()> {
             directory.join(format!("{name}-{scale}x.png")),
             data.to_vec(),
         )?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "developer-tools")]
+fn check_route_warning(
+    picker: &NSPopUpButton,
+    api: limen_core::GraphicsApiFamily,
+    id: &str,
+) -> Result<()> {
+    let item = picker.selectedItem().context("route selection absent")?;
+    anyhow::ensure!(
+        item.isEnabled()
+            && item
+                .title()
+                .to_string()
+                .ends_with("(Experimental · Not recommended)")
+            && item.toolTip().map(|tip| tip.to_string()).as_deref()
+                == limen_app::vm_service::api_route_warning(api, id),
+        "working route warning missing: {id}"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "developer-tools")]
+fn check_settings_route_labels(delegate: &AppDelegate, settings: &SettingsViews) -> Result<()> {
+    let api = limen_core::GraphicsApiFamily::D3d11;
+    let saved = delegate
+        .ivars()
+        .model
+        .borrow()
+        .as_ref()
+        .context("settings absent")?
+        .preferences()
+        .graphics
+        .stack_for_api(api)
+        .context("default absent")?
+        .to_owned();
+    for id in ["dxmt", "wined3d-zink-kosmickrisp", saved.as_str()] {
+        {
+            let mut model = delegate.ivars().model.borrow_mut();
+            let model = model.as_mut().context("settings absent")?;
+            let index = model
+                .api_stack_choices(api)
+                .iter()
+                .position(|s| s.id == id)
+                .context("working route hidden")?;
+            model.select_api_stack(api, index + 1)?;
+            model.save()?;
+        }
+        delegate.refresh_settings_contents(true);
+        if id != saved {
+            check_route_warning(&settings.preferences.graphics_stack, api, id)?;
+            let pane = &settings.panes[2];
+            pane.setHidden(false);
+            let document = pane.documentView().context("graphics pane absent")?;
+            snapshot_native_view(&document, &format!("settings-graphics-{id}"))?;
+            pane.setHidden(true);
+        }
     }
     Ok(())
 }
@@ -6404,6 +6512,24 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
         "title controls missing or sheet ordered"
     );
     snapshot_native_view(content, "game-settings-custom")?;
+    for id in ["dxmt", "wined3d-zink-kosmickrisp"] {
+        let api = limen_core::GraphicsApiFamily::D3d11;
+        delegate.library_model()?.set_title_api(
+            "steam-230410",
+            api,
+            id,
+            Some(&serde_json::from_str(include_str!(
+                "../tests/fixtures/runtime5-capabilities.json"
+            ))?),
+        )?;
+        delegate.refresh_title_settings()?;
+        let picker = &views.apis[limen_app::settings_model::API_FAMILIES
+            .iter()
+            .position(|key| *key == api)
+            .context("D3D11 row absent")?];
+        check_route_warning(picker, api, id)?;
+        snapshot_native_view(content, &format!("game-settings-{id}"))?;
+    }
     let (alert, remember) = delegate.route_change_alert(
         "Warframe",
         "dxmt",
@@ -6694,6 +6820,7 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         .context("settings model absent")?
         .repair_unsupported_api_choices()?;
     delegate.refresh_settings_contents(true);
+    check_settings_route_labels(&delegate, settings)?;
     let model = delegate.ivars().model.borrow();
     let model = model.as_ref().context("settings model absent")?;
     anyhow::ensure!(

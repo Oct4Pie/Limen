@@ -115,12 +115,18 @@ impl SettingsModel {
             if choices.is_empty() || choices.iter().any(|s| Some(s.id.as_str()) == saved) {
                 continue;
             }
-            let id = choices
+            let recommended: Vec<_> = choices
+                .iter()
+                .filter(|s| crate::vm_service::api_route_warning(api, &s.id).is_none())
+                .collect();
+            let Some(replacement) = recommended
                 .iter()
                 .find(|s| s.id == default)
-                .unwrap_or(&choices[0])
-                .id
-                .clone();
+                .or_else(|| recommended.first())
+            else {
+                continue;
+            };
+            let id = replacement.id.clone();
             self.preferences.graphics.api_stacks.insert(api, id);
             changed.push(api_display_name(api));
         }
@@ -514,7 +520,7 @@ impl SettingsModel {
         }
         choices
             .iter()
-            .map(|stack| format!("{}{}", stack.label, status_suffix(stack.status)))
+            .map(|stack| api_stack_label(api, stack))
             .collect()
     }
 
@@ -1918,6 +1924,26 @@ pub fn api_display_name(api: limen_core::GraphicsApiFamily) -> &'static str {
 }
 
 /// Plain-language maturity for a picker label; stable paths need no suffix.
+pub(crate) fn api_stack_label(
+    api: limen_core::GraphicsApiFamily,
+    stack: &limen_core::GraphicsStack,
+) -> String {
+    let suffix = if crate::vm_service::api_route_warning(api, &stack.id).is_some() {
+        " (Experimental · Not recommended)"
+    } else {
+        status_suffix(stack.status)
+    };
+    // Keep the warning readable in the native picker's fixed-width control.
+    let label = if stack.id == "wined3d-zink-kosmickrisp"
+        && crate::vm_service::api_route_warning(api, &stack.id).is_some()
+    {
+        "WineD3D / Zink"
+    } else {
+        &stack.label
+    };
+    format!("{label}{suffix}")
+}
+
 fn status_suffix(status: limen_core::GraphicsStackStatus) -> &'static str {
     match status {
         limen_core::GraphicsStackStatus::Stable => "",
@@ -3212,6 +3238,12 @@ mod tests {
             .get_mut(&limen_core::GraphicsBackend::ZinkVenusKosmicKrisp)
             .unwrap()
             .available = false;
+        capabilities
+            .backends
+            .get_mut(&limen_core::GraphicsBackend::NeptuneDxmt)
+            .unwrap()
+            .features
+            .retain(|feature| feature != "arm64ec");
         model.set_capabilities(Some(&capabilities));
         assert!(
             !model
@@ -3347,7 +3379,7 @@ mod tests {
                 .any(|s| s.id == "wined3d-llvmpipe")
         );
         assert!(
-            !model
+            model
                 .api_stack_choices(GraphicsApiFamily::D3d11)
                 .iter()
                 .any(|s| s.id == "dxmt")
@@ -3505,7 +3537,8 @@ mod tests {
             .iter()
             .position(|s| s.id == "dxmt")
             .unwrap();
-        assert!(model.select_graphics_stack(index).is_err());
+        model.select_graphics_stack(index).unwrap();
+        assert_eq!(model.selected_graphics_stack().unwrap().id, "dxmt");
         let index = model
             .catalogue
             .stacks
@@ -3581,9 +3614,51 @@ mod tests {
     }
 
     #[test]
-    fn audit_quarantines_reject_saved_d3d11_routes_without_blocking_older_zink_apis() {
-        use limen_core::{DesktopProfile, GraphicsApiFamily};
+    fn experimental_routes_never_become_automatic_defaults() {
+        use limen_core::GraphicsApiFamily;
         let (mut model, _) = model();
+        let capabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))
+                .unwrap();
+        model.select_desktop_profile(3).unwrap();
+        model.set_capabilities(Some(&capabilities));
+        model.repair_unsupported_api_choices().unwrap();
+        let api = GraphicsApiFamily::D3d11;
+        // Make the only available D3D11 choices the two working, warned routes.
+        // A missing/invalid default must not automatically pick either one.
+        for stack in &mut model.catalogue.stacks {
+            if crate::vm_service::api_route_warning(api, &stack.id).is_none() {
+                stack.requirements.api_families.retain(|key| *key != api);
+            }
+        }
+        assert_eq!(model.api_stack_choices(api).len(), 2);
+        let before = model
+            .preferences
+            .graphics
+            .stack_for_api(api)
+            .unwrap()
+            .to_owned();
+        model.repair_unsupported_api_choices().unwrap();
+        assert_eq!(
+            model.preferences.graphics.stack_for_api(api),
+            Some(before.as_str())
+        );
+        model.preferences.graphics.api_stacks.remove(&api);
+        model
+            .catalogue
+            .default_api_stacks
+            .insert(api, "dxmt".into());
+        assert!(
+            crate::vm_service::api_profiles(&model.catalogue, &model.preferences, "kosmickrisp")
+                .iter()
+                .any(|(key, route)| *key == "d3d11" && route.is_none())
+        );
+    }
+
+    #[test]
+    fn working_routes_are_labeled_saved_and_launched_without_becoming_defaults() {
+        use limen_core::{DesktopProfile, GraphicsApiFamily};
+        let (mut model, root) = model();
         let capabilities =
             serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))
                 .unwrap();
@@ -3603,18 +3678,38 @@ mod tests {
                         .unwrap()
                         .launchable
                 );
+                let api = GraphicsApiFamily::D3d11;
+                let index = model.api_stack_choices(api).iter().position(|s| s.id == id);
+                if desktop == DesktopProfile::VirglAngle && id == "dxmt" {
+                    assert!(index.is_none(), "DXMT still requires the Zink desktop");
+                    continue;
+                }
+                let index = index.unwrap();
                 assert!(
-                    !model
-                        .api_stack_choices(GraphicsApiFamily::D3d11)
-                        .iter()
-                        .any(|stack| stack.id == id)
+                    model.api_stack_labels(api)[index]
+                        .ends_with("(Experimental · Not recommended)")
+                );
+                assert!(crate::vm_service::api_route_warning(api, id).is_some());
+                assert!(!FRESH_API_STACKS.contains(&(api, id)));
+                assert_ne!(
+                    model
+                        .catalogue
+                        .default_api_stacks
+                        .get(&api)
+                        .map(String::as_str),
+                    Some(id)
                 );
                 model
                     .preferences
                     .graphics
                     .api_stacks
                     .insert(GraphicsApiFamily::D3d11, id.into());
-                assert!(model.save().is_err());
+                model.save().unwrap();
+                model.repair_unsupported_api_choices().unwrap();
+                assert_eq!(model.preferences.graphics.stack_for_api(api), Some(id));
+                let reopened =
+                    SettingsModel::open(root.clone(), &default_catalogue_path().unwrap()).unwrap();
+                assert_eq!(reopened.preferences.graphics.stack_for_api(api), Some(id));
                 let profiles = crate::vm_service::api_profiles(
                     &model.catalogue,
                     &model.preferences,
@@ -3623,7 +3718,7 @@ mod tests {
                 assert!(
                     profiles
                         .iter()
-                        .any(|(api, route)| *api == "d3d11" && route.is_none())
+                        .any(|(api, route)| *api == "d3d11" && route.is_some_and(|s| s.id == id))
                 );
                 model
                     .preferences
