@@ -103,7 +103,7 @@ class TeardownOrderTests(unittest.TestCase):
     def test_account_teardown_follows_normal_request_even_on_timeout(self):
         source = (ROOT / 'guest/runtime/limen-runtime-init').read_text()
         function = 'stop_desktop_account() {' + source.split(
-            'stop_desktop_account() {', 1)[1].split('\nprepare_clock()', 1)[0]
+            'stop_desktop_account() {', 1)[1].split('\nprepare_internet()', 1)[0]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             helper = root / 'steam-stop'

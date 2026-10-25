@@ -40,7 +40,7 @@ test "$attempt" = 3
 
     def test_zombie_leader_does_not_hide_a_live_worker(self):
         source = INIT.read_text().split("stop_desktop_account() {", 1)[1].split(
-            "\nprepare_clock()", 1)[0]
+            "\nprepare_internet()", 1)[0]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             script = f'''

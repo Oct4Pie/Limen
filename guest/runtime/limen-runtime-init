@@ -66,6 +66,30 @@ trap 'runtime_init_exit $?' EXIT
 ulimit -Hn 1048576 2>/dev/null || echo 'LIMEN_RUNTIME_WARNING:nofile-hard-limit-unchanged'
 ulimit -Sn 1024 2>/dev/null || true
 
+prepare_clock() {
+    host_epoch=
+    for argument in $(cat /proc/cmdline); do
+        case "$argument" in
+            limen.host_epoch=*) host_epoch=${argument#limen.host_epoch=} ;;
+        esac
+    done
+    test -n "$host_epoch" || return 0
+
+    python3 -I -B -S - "$host_epoch" <<'PY'
+import sys
+import time
+
+epoch = float(sys.argv[1])
+time.clock_settime(time.CLOCK_REALTIME, epoch)
+print(f"LIMEN_CLOCK_READY:{int(time.time())}")
+PY
+}
+
+# Set wall time while root is still read-only. An early unlink with the
+# epoch-zero boot clock writes a tiny i_dtime; e2fsck interprets values below
+# the inode count as orphan-list pointers, even after a clean poweroff.
+prepare_clock
+
 # The bootstrap initramfs mounts the ext4 root read-only before switch_root.
 # Persistent runtime state, including the Wine prefix and graphics caches,
 # belongs on that root. FEX's cache is instead disabled by default or mounted
@@ -379,24 +403,6 @@ stop_desktop_account() {
     echo LIMEN_DESKTOP_STOP_END
 }
 
-prepare_clock() {
-    host_epoch=
-    for argument in $(cat /proc/cmdline); do
-        case "$argument" in
-            limen.host_epoch=*) host_epoch=${argument#limen.host_epoch=} ;;
-        esac
-    done
-    test -n "$host_epoch" || return 0
-
-    python3 - "$host_epoch" <<'PY'
-import sys
-import time
-
-epoch = float(sys.argv[1])
-time.clock_settime(time.CLOCK_REALTIME, epoch)
-print(f"LIMEN_CLOCK_READY:{int(time.time())}")
-PY
-}
 prepare_internet() {
     grep -qw limen.internet=1 /proc/cmdline || return 0
 
@@ -560,8 +566,6 @@ if ! configure_fex_cache; then
     exit 1
 fi
 
-
-prepare_clock
 
 # Independent of the graphical session and guest-agent channel. Both are
 # boot-only choices; a Settings save cannot start a server in a running VM.
