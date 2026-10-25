@@ -834,9 +834,18 @@ pub(crate) fn desktop_route_compatible(
 }
 
 /// CPU renderers remain available to the developer launcher for diagnosis.
-/// A successful software sample isn't a supported gaming graphics option.
+/// Player gates are stricter than the developer catalogue's launch contract.
 pub(crate) fn player_graphics_route(stack: &GraphicsStack) -> bool {
-    stack.host_target != "cpu-diagnostic"
+    // Keep its developer route for repair; restore player exposure after
+    // matched frames.
+    stack.host_target != "cpu-diagnostic" && stack.id != "dxmt"
+}
+
+pub(crate) fn player_api_route(stack: &GraphicsStack, api: limen_core::GraphicsApiFamily) -> bool {
+    // The same audit measured WineD3D/Zink D3D11 at 2.8 FPS. This gate is
+    // API-specific: it must not remove older Direct3D or native OpenGL choices.
+    player_graphics_route(stack)
+        && !(stack.id == "wined3d-zink-kosmickrisp" && api == limen_core::GraphicsApiFamily::D3d11)
 }
 
 pub(crate) fn desktop_api_route_compatible(
@@ -844,7 +853,8 @@ pub(crate) fn desktop_api_route_compatible(
     api: limen_core::GraphicsApiFamily,
     stack: &GraphicsStack,
 ) -> bool {
-    desktop_route_compatible(desktop, stack)
+    player_api_route(stack, api)
+        && desktop_route_compatible(desktop, stack)
         && !(desktop == limen_core::DesktopProfile::VirglAngle
             && api == limen_core::GraphicsApiFamily::D3d9
             && stack.id == "wined3d-llvmpipe")
@@ -945,7 +955,7 @@ pub(crate) fn api_profiles<'a>(
                 catalogue.stacks.iter().find(|choice| {
                     choice.id == id
                         && choice.launchable
-                        && player_graphics_route(choice)
+                        && player_api_route(choice, api)
                         && choice.requirements.api_families.contains(&api)
                         && !choice.api_blockers.contains_key(&api)
                 })
@@ -1494,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_title_override_wins_at_launch_without_rewriting_api_defaults() {
+    fn quarantined_title_override_cannot_launch_or_rewrite_api_defaults() {
         let catalogue = GraphicsCatalogue::from_toml(include_str!(
             "../../../config/graphics-catalogue-product.toml"
         ))
@@ -1507,7 +1517,7 @@ mod tests {
         preferences.graphics.launch_override = Some("dxmt".to_owned());
         let mut command_line = String::new();
         append_api_profiles(&mut command_line, &catalogue, &preferences, "moltenvk").unwrap();
-        assert!(command_line.contains("limen.api_profile_d3d11=dxmt"));
+        assert!(!command_line.contains("limen.api_profile_d3d11="));
         // Confirmed legacy failures cannot reenter through inherited D3D11
         // defaults or this unrelated DXMT title override.
         assert!(!command_line.contains("limen.api_profile_d3d10="));

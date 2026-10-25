@@ -521,8 +521,7 @@ You can change the route for each API in Settings → Graphics.
 | DXVK / Venus / MoltenVK | D3D11 | Experimental | Same translator on MoltenVK; MoltenVK can't run D3D8, D3D9 or D3D10 |
 | VKD3D-Proton / Venus / KosmicKrisp | D3D12 | Experimental | The default for Direct3D 12; feature level 11_1 |
 | Wine vkd3d FL 11_x / Venus / KosmicKrisp or MoltenVK | D3D12 | Experimental | Wine's own, simpler Direct3D 12 translator |
-| Neptune / DXMT | D3D11 | Experimental | Available with the Zink desktop; Direct3D 11 straight to Metal through DXMT |
-| WineD3D / pinned Zink / KosmicKrisp | OpenGL, D3D8–11 | Experimental | The default for OpenGL games |
+| WineD3D / pinned Zink / KosmicKrisp | OpenGL, D3D8–10 | Experimental | The default for OpenGL games |
 | Venus / MoltenVK, Venus / KosmicKrisp | Vulkan | Experimental | Native Vulkan games; MoltenVK is the default |
 | WineD3D / VirGL / ANGLE | OpenGL, D3D8/9/11 | Diagnostic | Older OpenGL games; needs the ANGLE desktop. Choose DXVK for newer Direct3D games |
 
@@ -531,6 +530,8 @@ profile. Start Limen once to check graphics support. Changing the desktop
 refreshes these choices; Limen tells you if a saved choice needs resetting.
 CPU rendering options are no longer offered in Settings. If you previously
 saved one, choose another graphics option before starting your game.
+DXMT and WineD3D/Zink for Direct3D 11 are temporarily unavailable while
+rendering and performance issues are repaired. Choose DXVK for Direct3D 11.
 
 **Experimental** means the route is available for testing and is not qualified.
 It does not establish that a particular game has run, and some paths can fail

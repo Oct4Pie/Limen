@@ -176,7 +176,7 @@ impl SettingsModel {
         if !stack.requirements.api_families.contains(&api) {
             return Some("doesn’t support this API".to_owned());
         }
-        if !crate::vm_service::player_graphics_route(stack) {
+        if !crate::vm_service::player_api_route(stack, api) {
             return Some("Choose another graphics option.".into());
         }
         if !stack.launchable {
@@ -2667,7 +2667,7 @@ mod tests {
     }
 
     #[test]
-    fn test_all_policy_seeds_zink_but_keeps_every_choice_selectable() {
+    fn test_all_policy_seeds_zink_but_respects_live_quarantines() {
         let root = tempdir().unwrap();
         let catalogue = root.path().join("graphics-catalogue.toml");
         std::fs::copy(default_catalogue_path().unwrap(), &catalogue).unwrap();
@@ -2686,10 +2686,9 @@ mod tests {
         model.set_capabilities(Some(&capabilities));
         model.save().unwrap();
         assert!(
-            model
+            !model
                 .api_stack_choices(limen_core::GraphicsApiFamily::D3d11)
-                .len()
-                > 1
+                .is_empty()
         );
         assert!(model.choice_unavailable_reason("desktop", 2).is_none());
         assert!(model.choice_unavailable_reason("input", 0).is_some());
@@ -2949,7 +2948,9 @@ mod tests {
             .filter(|stack| stack.launchable && crate::vm_service::player_graphics_route(stack))
         {
             for api in &stack.requirements.api_families {
-                if !stack.api_blockers.contains_key(api) {
+                if !stack.api_blockers.contains_key(api)
+                    && crate::vm_service::player_api_route(stack, *api)
+                {
                     assert!(
                         seen.contains(&(*api, stack.id.clone())),
                         "route missing from matrix: {api:?}/{}",
@@ -3203,9 +3204,14 @@ mod tests {
                 .iter()
                 .any(|s| s.id == "dxvk-kosmickrisp")
         );
-        let mut capabilities =
-            RuntimeCapabilities::from_toml(include_str!("../../../examples/capabilities.toml"))
+        let mut capabilities: RuntimeCapabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))
                 .unwrap();
+        capabilities
+            .backends
+            .get_mut(&limen_core::GraphicsBackend::ZinkVenusKosmicKrisp)
+            .unwrap()
+            .available = false;
         model.set_capabilities(Some(&capabilities));
         assert!(
             !model
@@ -3223,7 +3229,7 @@ mod tests {
         let index = model
             .api_stack_choices(GraphicsApiFamily::D3d11)
             .iter()
-            .position(|stack| stack.id == "dxmt")
+            .position(|stack| stack.id == "dxvk-kosmickrisp")
             .unwrap()
             + 1;
         model
@@ -3235,7 +3241,7 @@ mod tests {
                 .preferences()
                 .graphics
                 .stack_for_api(GraphicsApiFamily::D3d11),
-            Some("dxmt")
+            Some("dxvk-kosmickrisp")
         );
         assert_eq!(
             model.preferences().graphics.desktop,
@@ -3244,9 +3250,10 @@ mod tests {
         let text = std::fs::read_to_string(root.join("preferences.toml")).unwrap();
         assert!(!text.contains("\nstack ="));
         assert!(
-            model
+            !model
                 .api_stack_choices(GraphicsApiFamily::OpenGl)
-                .is_empty()
+                .iter()
+                .any(|stack| stack.id == "wined3d-zink-kosmickrisp")
         );
         let vulkan = capabilities.backends[&limen_core::GraphicsBackend::VenusMoltenVk]
             .vulkan
@@ -3340,7 +3347,7 @@ mod tests {
                 .any(|s| s.id == "wined3d-llvmpipe")
         );
         assert!(
-            model
+            !model
                 .api_stack_choices(GraphicsApiFamily::D3d11)
                 .iter()
                 .any(|s| s.id == "dxmt")
@@ -3498,8 +3505,7 @@ mod tests {
             .iter()
             .position(|s| s.id == "dxmt")
             .unwrap();
-        model.select_graphics_stack(index).unwrap();
-        assert_eq!(model.selected_graphics_stack().unwrap().id, "dxmt");
+        assert!(model.select_graphics_stack(index).is_err());
         let index = model
             .catalogue
             .stacks
@@ -3571,6 +3577,73 @@ mod tests {
                 assert!(model.select_graphics_stack(*index).is_err());
             }
             assert!(!model.api_stack_choices(GraphicsApiFamily::D3d11).is_empty());
+        }
+    }
+
+    #[test]
+    fn audit_quarantines_reject_saved_d3d11_routes_without_blocking_older_zink_apis() {
+        use limen_core::{DesktopProfile, GraphicsApiFamily};
+        let (mut model, _) = model();
+        let capabilities =
+            serde_json::from_str(include_str!("../tests/fixtures/runtime5-capabilities.json"))
+                .unwrap();
+        model.set_capabilities(Some(&capabilities));
+        for desktop in [
+            DesktopProfile::VirglAngle,
+            DesktopProfile::ZinkVenusKosmickrisp,
+        ] {
+            model.preferences.graphics.desktop = desktop;
+            for id in ["dxmt", "wined3d-zink-kosmickrisp"] {
+                assert!(
+                    model
+                        .catalogue
+                        .stacks
+                        .iter()
+                        .find(|stack| stack.id == id)
+                        .unwrap()
+                        .launchable
+                );
+                assert!(
+                    !model
+                        .api_stack_choices(GraphicsApiFamily::D3d11)
+                        .iter()
+                        .any(|stack| stack.id == id)
+                );
+                model
+                    .preferences
+                    .graphics
+                    .api_stacks
+                    .insert(GraphicsApiFamily::D3d11, id.into());
+                assert!(model.save().is_err());
+                let profiles = crate::vm_service::api_profiles(
+                    &model.catalogue,
+                    &model.preferences,
+                    "kosmickrisp",
+                );
+                assert!(
+                    profiles
+                        .iter()
+                        .any(|(api, route)| *api == "d3d11" && route.is_none())
+                );
+                model
+                    .preferences
+                    .graphics
+                    .api_stacks
+                    .remove(&GraphicsApiFamily::D3d11);
+            }
+            for api in [
+                GraphicsApiFamily::D3d8,
+                GraphicsApiFamily::D3d9,
+                GraphicsApiFamily::D3d10,
+                GraphicsApiFamily::OpenGl,
+            ] {
+                assert!(
+                    model
+                        .api_stack_choices(api)
+                        .iter()
+                        .any(|stack| stack.id == "wined3d-zink-kosmickrisp")
+                );
+            }
         }
     }
 

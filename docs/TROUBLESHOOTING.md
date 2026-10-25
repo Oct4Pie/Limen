@@ -204,7 +204,8 @@ fully fixed.
 The ANGLE desktop doesn't offer Neptune/DXMT or WineD3D for Direct3D 10.
 Those combinations failed the pre-release checks. CPU rendering options are
 no longer offered in Settings. Choose another option if you saved one earlier.
-Choose DXVK, or use the Zink desktop for Neptune/DXMT. WineD3D on ANGLE
+DXMT and WineD3D/Zink for Direct3D 11 are temporarily unavailable while
+rendering and performance issues are repaired. Choose DXVK. WineD3D on ANGLE
 supports only older graphics features, even when a game uses the Direct3D 11 API.
 
 ### Rockstar's launcher fails on Neptune/DXMT

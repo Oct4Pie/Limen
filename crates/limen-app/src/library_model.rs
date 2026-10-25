@@ -774,13 +774,20 @@ impl LibraryModel {
                     } else {
                         api.to_ascii_uppercase()
                     },
-                    title_override: stack.is_some_and(|stack| {
-                        requested_stack.as_deref() == Some(stack.id.as_str())
-                            || preferences.as_ref().is_some_and(|p| {
-                                p.graphics.api_stacks.iter().any(|(key, id)| {
-                                    format!("{key:?}").eq_ignore_ascii_case(api) && id == &stack.id
-                                })
-                            })
+                    title_override: preferences.as_ref().is_some_and(|p| {
+                        p.graphics
+                            .api_stacks
+                            .keys()
+                            .any(|key| format!("{key:?}").eq_ignore_ascii_case(api))
+                    }) || requested_stack.as_ref().is_some_and(|id| {
+                        self.catalogue.stacks.iter().any(|candidate| {
+                            &candidate.id == id
+                                && candidate
+                                    .requirements
+                                    .api_families
+                                    .iter()
+                                    .any(|key| format!("{key:?}").eq_ignore_ascii_case(api))
+                        })
                     }),
                     stack: stack.map(|stack| stack.id.clone()),
                 })
@@ -855,13 +862,21 @@ mod tests {
             .set_title_api(
                 "steam-480",
                 GraphicsApiFamily::D3d11,
-                "dxmt",
-                Some(&capabilities_with_dxmt_abi()),
+                "dxvk-kosmickrisp",
+                Some(
+                    &serde_json::from_str(include_str!(
+                        "../tests/fixtures/runtime5-capabilities.json"
+                    ))
+                    .unwrap(),
+                ),
             )
             .unwrap();
         let saved = model.store.load_title("steam-480").unwrap().unwrap();
         assert_eq!(saved.graphics.api_stacks.len(), 1);
-        assert_eq!(saved.graphics.api_stacks[&GraphicsApiFamily::D3d11], "dxmt");
+        assert_eq!(
+            saved.graphics.api_stacks[&GraphicsApiFamily::D3d11],
+            "dxvk-kosmickrisp"
+        );
         let app = model.store.load_app().unwrap();
         assert_eq!(
             limen_core::resolve_graphics_preferences_for_api(
@@ -872,7 +887,7 @@ mod tests {
             )
             .unwrap()
             .stack,
-            "dxmt"
+            "dxvk-kosmickrisp"
         );
         assert_eq!(
             limen_core::resolve_graphics_preferences_for_api(
@@ -986,7 +1001,7 @@ mod tests {
         };
         let title = &explicit.titles[0];
         let details = crate::library_presentation::title_route_details(title);
-        assert!(details.contains("D3D11: dxmt (this game)"));
+        assert!(details.contains("D3D11: Not available (this game)"));
         assert!(details.contains("Vulkan: venus-moltenvk (default)"));
         let rows = explicit.stack_choices(title);
         assert!(
