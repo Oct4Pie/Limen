@@ -46,7 +46,9 @@ test ! -e "$output" || {
 }
 
 python3 "$project_dir/tools/verify_desktop_seed.py" "$seed"
-python3 "$project_dir/tools/check_public_leaks.py" "$seed" "$kernel" "$initrd"
+# Scan the final package below: its recursive scan covers these exact inputs,
+# staged metadata, allocated files and raw ext4 bytes. Re-scanning the same
+# 32 GiB disk before and after compression adds no final-artifact coverage.
 
 mkdir -p "$(dirname -- "$output")"
 temporary=$(mktemp -d "$(dirname -- "$output")/.limen-runtime.XXXXXX")
@@ -138,7 +140,6 @@ manifest = {
 PY
 
 python3 "$project_dir/tools/public_material.py" provenance "$stage/manifest.json" "$stage/manifest.json"
-python3 "$project_dir/tools/check_public_leaks.py" "$stage"
 python3 "$project_dir/tools/runtime_release_gate.py" pack-stage \
     --stage "$stage" --output "$output" >/dev/null
 python3 "$project_dir/tools/check_public_leaks.py" "$output"
