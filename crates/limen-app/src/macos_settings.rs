@@ -4797,6 +4797,7 @@ impl AppDelegate {
                     && let Some(item) = picker.itemAtIndex(isize::try_from(choice_index)?)
                 {
                     item.setEnabled(false);
+                    item.setToolTip(Some(&NSString::from_str("Choose another graphics option.")));
                 }
             }
             Self::select_picker(picker, *selected);

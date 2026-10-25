@@ -245,8 +245,8 @@ Open standalone apps from the desktop; the Library's Play button starts
 Steam games.
 
 If a graphics choice is known to be incompatible, or a recorded session
-failed with that choice, Limen asks before changing it. Choose **Use DXVK** or
-**Keep DXMT**, for example. **Remember for this game** saves the answer for
+failed with that choice, Limen asks before changing it. Choose the suggested
+option to continue, or keep your setting. **Remember for this game** saves the answer for
 this game. Otherwise it applies to this launch only. Keeping an incompatible
 choice can stop the launch; Limen keeps your setting and offers problem
 reporting. Some games use more than one version of Direct3D. Keeping DXMT
