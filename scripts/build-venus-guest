@@ -154,6 +154,22 @@ test "$(shasum -a 256 "$present_telemetry_patch" | awk '{print $1}')" = \
     echo 'Venus present telemetry patch hash mismatch' >&2; exit 1
 }
 patches="$patches $feedback_tls_patch $ring_wait_patch $async_descriptors_patch $present_telemetry_patch"
+pipeline_status_patch="$project_dir/patches/mesa/0025-venus-deferred-pipeline-status.patch"
+test "$(shasum -a 256 "$pipeline_status_patch" | awk '{print $1}')" = \
+    60139f957206a7d550e1bad16206e51b3a9da2979753655828509fca62a78595 || {
+    echo 'Venus deferred pipeline status patch hash mismatch' >&2; exit 1
+}
+patches="$patches $pipeline_status_patch"
+if test "${LIMEN_VENUS_SYNC_PIPELINES:-1}" = 1; then
+    pipeline_modes_patch="$project_dir/patches/mesa/0026-venus-pipeline-creation-modes.patch"
+    test "$(shasum -a 256 "$pipeline_modes_patch" | awk '{print $1}')" = \
+        af5b70739aeb88d31e1fe56f4b834e2ffca00b6f0b330df911a95f9e0648e15c || {
+        echo 'Venus pipeline creation modes patch hash mismatch' >&2; exit 1
+    }
+    patches="$patches $pipeline_modes_patch"
+    expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+        src/virtio/vulkan/vn_pipeline.h | LC_ALL=C sort -u)
+fi
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/meson.build \
     src/virtio/vulkan/vn_device.h \
@@ -177,6 +193,7 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_renderer_virtgpu.c \
     src/virtio/vulkan/vn_ring.c \
     src/virtio/vulkan/vn_sync.c \
+    src/virtio/vulkan/vn_sync.h \
     src/virtio/vulkan/vn_wsi.c | LC_ALL=C sort -u)
 experimental_root=${LIMEN_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
 if test -n "$experimental_root"; then

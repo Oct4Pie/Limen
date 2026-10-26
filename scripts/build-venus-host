@@ -71,6 +71,8 @@ worker_waitid_patch="$project_dir/patches/virglrenderer/0034-ignore-nonexit-work
 worker_waitid_patch_sha256=5581cf666dceb1827fb40ac102268095c6f8242ea67c06a737d9b80e3e79c54c
 pipeline_timing_patch="$project_dir/patches/virglrenderer/0035-pipeline-thread-ring-timestamps.patch"
 pipeline_timing_patch_sha256=273816b6a9c6aab0b25e7ecbbd2e726cc4f9a8f555ab3e18bdbb1244719eb751
+deferred_failure_patch="$project_dir/patches/virglrenderer/0036-deferred-pipeline-failure-record.patch"
+deferred_failure_patch_sha256=2b3e3ebbadac74f81c76046057e28450e28063558e0a19de627c0aad764281ef
 lane_patch="$project_dir/patches/virglrenderer/0022-per-context-vulkan-lane.patch"
 lane_patch_sha256=7ac36b42d5b276f825cc1034082c7dda980039fb824e82a65343350f81dbac89
 bgra_patch="$project_dir/patches/virglrenderer/0023-neptune-bgra-present-exports.patch"
@@ -178,6 +180,10 @@ mkdir -p "$project_dir/build/upstream" "$project_dir/build/tools"
 if test ! -d "$source_dir/.git"; then
     git clone https://github.com/utmapp/virglrenderer "$source_dir"
     git -C "$source_dir" checkout "$revision"
+fi
+test "$(shasum -a 256 "$deferred_failure_patch" | awk '{print $1}')" = "$deferred_failure_patch_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$deferred_failure_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$deferred_failure_patch"
 fi
 test "$(shasum -a 256 "$pipeline_timing_patch" | awk '{print $1}')" = "$pipeline_timing_patch_sha256" || exit 1
 if git -C "$source_dir" apply --reverse --check "$pipeline_timing_patch" 2>/dev/null; then
@@ -398,6 +404,8 @@ git -C "$source_dir" apply --check "$worker_waitid_patch"
 git -C "$source_dir" apply "$worker_waitid_patch"
 git -C "$source_dir" apply --check "$pipeline_timing_patch"
 git -C "$source_dir" apply "$pipeline_timing_patch"
+git -C "$source_dir" apply --check "$deferred_failure_patch"
+git -C "$source_dir" apply "$deferred_failure_patch"
 export LDFLAGS="-L$epoxy_dir/lib -L$angle_dir/lib -Wl,-rpath,$epoxy_dir/lib -Wl,-rpath,$angle_dir/lib"
 
 scanout_patch_actual=$(shasum -a 256 "$scanout_patch" | awk '{print $1}')
@@ -420,7 +428,7 @@ dependency_inputs=$(
         shasum -a 256 "$pipeline_containment_patch"
         shasum -a 256 "$pipeline_patch"
         shasum -a 256 "$pipeline_activity_patch"
-        shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch" "$worker_waitid_patch" "$pipeline_timing_patch"
+        shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch" "$worker_waitid_patch" "$pipeline_timing_patch" "$deferred_failure_patch"
         printf '%s\n' "$lane_patch_sha256" "$bgra_patch_sha256"
         printf '%s\n' "$revision" "$moltenvk_sha256" "$epoxy_sha256" "$angle_hashes" "$host_memory_patch_sha256" "$host_memory_cleanup_patch_sha256" "$linear_caps_patch_sha256" "$exact_pitch_patch_sha256"
         printf '%s\n' "$scanout_patch_actual" "$library_patch_actual" "$worker_death_patch_actual" "$fatal_ring_patch_actual" "$stream_proxy_eof_patch_actual" "$proxy_readability_patch_sha256" "$shared_blob_map_patch_sha256" "$parked_fence_patch_sha256" "$pnext_patch_sha256" 'platforms=egl'
@@ -464,7 +472,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
     shasum -a 256 "$context_health_patch"
     shasum -a 256 "$pipeline_patch"
     shasum -a 256 "$pipeline_activity_patch"
-    shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch" "$worker_waitid_patch" "$pipeline_timing_patch"
+    shasum -a 256 "$null_pipeline_patch" "$cache_patch" "$cache_header" "$cache_checkpoint_patch" "$feedback_index_patch" "$query_version_patch" "$parallel_cache_patch" "$worker_waitid_patch" "$pipeline_timing_patch" "$deferred_failure_patch"
     shasum -a 256 "$lane_patch" "$bgra_patch"
     shasum -a 256 "$steamac_query_patch"
     shasum -a 256 "$pipeline_containment_patch"
