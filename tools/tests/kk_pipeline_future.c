@@ -1,0 +1,147 @@
+/* SPDX-License-Identifier: MIT */
+#include "../kk_pipeline_future.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#include <time.h>
+
+struct gate {
+   pthread_mutex_t mutex;
+   pthread_cond_t changed;
+   unsigned entered;
+   bool open;
+};
+struct payload {
+   struct gate *gate;
+   atomic_int *runs, *frees;
+   int32_t result;
+};
+
+static void gate_init(struct gate *g)
+{
+   memset(g, 0, sizeof(*g));
+   assert(!pthread_mutex_init(&g->mutex, NULL));
+   assert(!pthread_cond_init(&g->changed, NULL));
+}
+static void gate_wait_entered(struct gate *g, unsigned count)
+{
+   struct timespec deadline;
+   assert(!clock_gettime(CLOCK_REALTIME, &deadline));
+   deadline.tv_sec += 10;
+   pthread_mutex_lock(&g->mutex);
+   while (g->entered < count)
+      assert(!pthread_cond_timedwait(&g->changed, &g->mutex, &deadline));
+   pthread_mutex_unlock(&g->mutex);
+}
+static void gate_open(struct gate *g)
+{
+   pthread_mutex_lock(&g->mutex);
+   g->open = true;
+   pthread_cond_broadcast(&g->changed);
+   pthread_mutex_unlock(&g->mutex);
+}
+static void gate_finish(struct gate *g)
+{
+   pthread_cond_destroy(&g->changed);
+   pthread_mutex_destroy(&g->mutex);
+}
+static int32_t run(void *ptr)
+{
+   struct payload *p = ptr;
+   atomic_fetch_add(p->runs, 1);
+   if (p->gate) {
+      pthread_mutex_lock(&p->gate->mutex);
+      ++p->gate->entered;
+      pthread_cond_broadcast(&p->gate->changed);
+      while (!p->gate->open)
+         pthread_cond_wait(&p->gate->changed, &p->gate->mutex);
+      pthread_mutex_unlock(&p->gate->mutex);
+   }
+   return p->result;
+}
+static void destroy(void *ptr)
+{
+   struct payload *p = ptr;
+   atomic_fetch_add(p->frees, 1);
+   free(p);
+}
+static struct kk_future *submit(struct kk_future_pool *pool, const uint8_t *key,
+                                struct gate *gate, atomic_int *runs,
+                                atomic_int *frees, int32_t result)
+{
+   struct payload *p = malloc(sizeof(*p));
+   assert(p);
+   *p = (struct payload){gate, runs, frees, result};
+   struct kk_future *job = kk_future_submit(pool, key, p, run, destroy);
+   assert(job);
+   return job;
+}
+
+static void check_parallel_and_orphaned_running(void)
+{
+   struct kk_future_pool pool;
+   struct gate gate;
+   atomic_int runs = 0, frees = 0;
+   assert(kk_future_pool_init(&pool, 6));
+   gate_init(&gate);
+   struct kk_future *jobs[6];
+   for (unsigned i = 0; i < 6; ++i)
+      jobs[i] = submit(&pool, NULL, &gate, &runs, &frees, 0);
+   gate_wait_entered(&gate, 6);
+   for (unsigned i = 0; i < 6; ++i)
+      kk_future_unref(jobs[i]);
+   assert(atomic_load(&frees) == 0);
+   gate_open(&gate);
+   assert(kk_future_pool_drain(&pool) == 0);
+   kk_future_pool_finish(&pool);
+   assert(atomic_load(&runs) == 6 && atomic_load(&frees) == 6);
+   gate_finish(&gate);
+}
+
+static void check_cancel_promote_dedupe_failure(void)
+{
+   struct kk_future_pool pool;
+   struct gate gate;
+   atomic_int runs = 0, frees = 0;
+   uint8_t key[32] = {1}, other_key[32] = {1, 2};
+   assert(kk_future_pool_init(&pool, 1));
+   gate_init(&gate);
+   struct kk_future *blocker = submit(&pool, NULL, &gate, &runs, &frees, 0);
+   gate_wait_entered(&gate, 1);
+   struct kk_future *cancelled = submit(&pool, other_key, NULL, &runs, &frees, 4);
+   kk_future_unref(cancelled);
+   assert(atomic_load(&runs) == 1 && atomic_load(&frees) == 1);
+   struct kk_future *a = submit(&pool, key, NULL, &runs, &frees, -13);
+   struct kk_future *b = submit(&pool, key, NULL, &runs, &frees, 0);
+   assert(a == b && atomic_load(&frees) == 2);
+   kk_future_ref(a);
+   assert(kk_future_wait(a, true) == -13);
+   int32_t ready;
+   assert(kk_future_ready_result(a, &ready) && ready == -13);
+   assert(kk_future_wait(b, false) == -13);
+   assert(atomic_load(&runs) == 2);
+   struct kk_future *c = submit(&pool, key, NULL, &runs, &frees, 0);
+   assert(c == a && kk_future_wait(c, false) == -13);
+   kk_future_unref(c);
+   kk_future_unref(a);
+   kk_future_unref(b);
+   assert(atomic_load(&frees) == 3);
+   kk_future_unref(a);
+   assert(atomic_load(&frees) == 4);
+   gate_open(&gate);
+   assert(kk_future_wait(blocker, false) == 0);
+   kk_future_unref(blocker);
+   assert(kk_future_pool_drain(&pool) == -13);
+   kk_future_pool_finish(&pool);
+   assert(atomic_load(&frees) == 5);
+   gate_finish(&gate);
+}
+
+int main(void)
+{
+   for (unsigned i = 0; i < 50; ++i) {
+      check_parallel_and_orphaned_running();
+      check_cancel_promote_dedupe_failure();
+   }
+   puts("pipeline future controls: parallel, destroy, cancel, promote, dedupe, failure: pass");
+   return 0;
+}

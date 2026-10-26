@@ -11,3 +11,7 @@ applies to the launcher-policy adaptation; modified Mesa and virglrenderer
 files retain MIT. MoltenVK/SPIRV-Cross patches 0039–0048 retain Apache-2.0;
 `tools/tests/moltenvk_tb_read_nosb.comp` is a modified steamac test shader and
 says so in its header. Original author lines and file notices are preserved.
+
+The local future scheduler is independently implemented for MSC, following the
+reviewed queue, promotion and pending-destruction semantics; it doesn't copy
+steamac's MSL compile pool.

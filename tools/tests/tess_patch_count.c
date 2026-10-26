@@ -25,6 +25,19 @@ int main(int argc, char **argv) {
     VkDeviceCreateInfo di={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pEnabledFeatures=&features,.queueCreateInfoCount=1,.pQueueCreateInfos=&qi,
         .enabledExtensionCount=1,.ppEnabledExtensionNames=&device_ext};
+    uint32_t extension_count=0;
+    CHECK(vkEnumerateDeviceExtensionProperties(physical,NULL,&extension_count,NULL));
+    VkExtensionProperties *extensions=calloc(extension_count,sizeof(*extensions));
+    if (!extensions) return 2;
+    CHECK(vkEnumerateDeviceExtensionProperties(physical,NULL,&extension_count,extensions));
+    VkBool32 portability=VK_FALSE;
+    for (uint32_t i=0;i<extension_count;i++)
+        portability |= !strcmp(extensions[i].extensionName,device_ext);
+    free(extensions);
+    if (!portability) {
+        di.enabledExtensionCount=0;
+        di.ppEnabledExtensionNames=NULL;
+    }
     VkDevice device; CHECK(vkCreateDevice(physical,&di,NULL,&device));
     VkQueue queue;vkGetDeviceQueue(device,0,0,&queue);
     VkBuffer counts,indices,arguments; VkDeviceMemory counts_mem,indices_mem,args_mem;

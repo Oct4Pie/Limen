@@ -111,6 +111,14 @@ msc_lean_default_patch="$project_dir/patches/kosmickrisp/0146-kk-enable-repaired
 msc_lean_default_patch_sha256=156a7aecde9d5eb5cb745121184b922d3b9f8540245582fc3accc651df9c23e7
 compiler_events_patch="$project_dir/patches/kosmickrisp/0147-compiler-path-events.patch"
 compiler_events_patch_sha256=e73945236d87fb061ac61ff31d585688729f956ee6bfa73c491e0c8d8f1d89c8
+graphics_key_patch="$project_dir/patches/kosmickrisp/0148-complete-graphics-state-cache-key.patch"
+graphics_key_patch_sha256=293d93eac35953350744a2d8365818e46f0152d8b96b8241cc61b05272cac876
+pipeline_futures_patch="$project_dir/patches/kosmickrisp/0149-msc-pipeline-futures.patch"
+pipeline_futures_patch_sha256=810055800e1e5c2d47cd2f74a06109d44ee7fecf0d50433dedc25675cbb2ac21
+pipeline_future_source="$project_dir/tools/kk_pipeline_future.h"
+pipeline_future_source_sha256=3a3e013107f2629ef5c1a41736efc5329cc0b294f0ecde64260ace1644386f1f
+msc_futures_source="$project_dir/tools/kk_msc_futures.h"
+msc_futures_source_sha256=1c3d299e51363591c741a974c5f95b98638ffd68045eb76d18f4412cf7c17d9e
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -782,6 +790,16 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$compiler_events_patch" | awk '{print $1}')" = "$compiler_events_patch_sha256"
     git -C "$build_source_dir" apply --check "$compiler_events_patch"
     git -C "$build_source_dir" apply "$compiler_events_patch"
+    test "$(shasum -a 256 "$graphics_key_patch" | awk '{print $1}')" = "$graphics_key_patch_sha256"
+    git -C "$build_source_dir" apply --check "$graphics_key_patch"
+    git -C "$build_source_dir" apply "$graphics_key_patch"
+    test "$(shasum -a 256 "$pipeline_futures_patch" | awk '{print $1}')" = "$pipeline_futures_patch_sha256"
+    git -C "$build_source_dir" apply --check "$pipeline_futures_patch"
+    git -C "$build_source_dir" apply "$pipeline_futures_patch"
+    test "$(shasum -a 256 "$pipeline_future_source" | awk '{print $1}')" = "$pipeline_future_source_sha256"
+    test "$(shasum -a 256 "$msc_futures_source" | awk '{print $1}')" = "$msc_futures_source_sha256"
+    cp "$pipeline_future_source" "$build_source_dir/src/kosmickrisp/vulkan/kk_pipeline_future.h"
+    cp "$msc_futures_source" "$build_source_dir/src/kosmickrisp/vulkan/kk_msc_futures.h"
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
@@ -792,6 +810,7 @@ if test -n "$msc_sdk"; then
         src/compiler/nir/nir_serialize.h \
         src/vulkan/runtime/vk_nir.c src/vulkan/runtime/vk_pipeline_cache.c \
         src/kosmickrisp/vulkan/kk_msc_lean.h src/kosmickrisp/vulkan/kk_msc_dump.h \
+        src/kosmickrisp/vulkan/kk_pipeline_future.h src/kosmickrisp/vulkan/kk_msc_futures.h \
         src/kosmickrisp/vulkan/kk_msc_worker.h src/kosmickrisp/vulkan/kk_msc_push.h \
         src/kosmickrisp/vulkan/kk_msc_worker_transport.h \
         src/kosmickrisp/compiler/msl_nir_lower_common.c \
@@ -1069,6 +1088,10 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'msc_lean_default_patch_sha256=%s\n' "$msc_lean_default_patch_sha256"
         printf 'msc_lean_default=1\n'
         printf 'compiler_events_patch_sha256=%s\n' "$compiler_events_patch_sha256"
+        printf 'graphics_key_patch_sha256=%s\n' "$graphics_key_patch_sha256"
+        printf 'pipeline_futures_patch_sha256=%s\n' "$pipeline_futures_patch_sha256"
+        printf 'pipeline_future_source_sha256=%s\n' "$pipeline_future_source_sha256"
+        printf 'msc_futures_source_sha256=%s\n' "$msc_futures_source_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"
