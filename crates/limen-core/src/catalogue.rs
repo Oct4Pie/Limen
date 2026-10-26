@@ -153,7 +153,7 @@ impl GraphicsCatalogue {
         }
         for (id, lane) in &self.host_vulkan_lanes {
             if id.trim().is_empty()
-                || lane.msc_workers.is_some_and(|v| v > 16)
+                || !lane.compiler_budgets_valid()
                 || lane.driver_name.trim().is_empty()
                 || lane.library.trim().is_empty()
                 || lane
@@ -387,6 +387,16 @@ pub struct HostVulkanLaneDefinition {
     #[serde(default)]
     pub maximize_compilation: Option<bool>,
     #[serde(default)]
+    pub pipeline_futures: Option<bool>,
+    #[serde(default)]
+    pub pipeline_threads: Option<u8>,
+    #[serde(default)]
+    pub pipeline_promote: Option<bool>,
+    #[serde(default)]
+    pub pipeline_dedupe: Option<bool>,
+    #[serde(default)]
+    pub pipeline_guest_creation: Option<PipelineGuestCreation>,
+    #[serde(default)]
     pub library_directories: Vec<String>,
     #[serde(default)]
     pub manifest: Option<String>,
@@ -398,11 +408,38 @@ pub struct HostVulkanLaneDefinition {
     pub identity_artifacts: Vec<String>,
 }
 
+impl HostVulkanLaneDefinition {
+    fn compiler_budgets_valid(&self) -> bool {
+        self.msc_workers
+            .max(self.pipeline_threads)
+            .is_none_or(|v| v <= 16)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShaderCompiler {
     Msc,
     Msl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PipelineGuestCreation {
+    Sync,
+    UpstreamAsync,
+    Tracked,
+}
+
+impl PipelineGuestCreation {
+    #[must_use]
+    pub const fn environment_value(self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::UpstreamAsync => "upstream-async",
+            Self::Tracked => "tracked",
+        }
+    }
 }
 
 impl ShaderCompiler {

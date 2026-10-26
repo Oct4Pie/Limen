@@ -306,6 +306,19 @@ pub struct CompilerPolicy {
     pub workers: u8,
     pub lean: bool,
     pub maximize_compilation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline_futures: Option<PipelineFuturePolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PipelineFuturePolicy {
+    pub enabled: bool,
+    pub threads: u8,
+    pub promote: bool,
+    pub dedupe: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_creation: Option<limen_core::PipelineGuestCreation>,
 }
 
 /// Local pacing diagnostics, deliberately absent from `UploadEvent`.

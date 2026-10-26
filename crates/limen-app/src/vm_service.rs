@@ -348,6 +348,27 @@ pub fn build_bundle_launch_plan(
                 "LIMEN_KK_MAXIMIZE_COMPILATION",
                 lane.maximize_compilation.map(|v| u8::from(v).to_string()),
             ),
+            (
+                "LIMEN_KK_PIPELINE_FUTURES",
+                lane.pipeline_futures.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "LIMEN_KK_PIPELINE_THREADS",
+                lane.pipeline_threads.map(|v| v.to_string()),
+            ),
+            (
+                "LIMEN_KK_PIPELINE_PROMOTE",
+                lane.pipeline_promote.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "LIMEN_KK_PIPELINE_DEDUPE",
+                lane.pipeline_dedupe.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "VN_LIMEN_PIPELINE_CREATE",
+                lane.pipeline_guest_creation
+                    .map(|v| v.environment_value().to_owned()),
+            ),
         ] {
             if let Some(value) = value {
                 environment.insert(key.into(), value.into());
@@ -734,6 +755,25 @@ limen.vulkan_lane_qualified={} limen.fex_cache={} limen.cache_key={} limen.contr
     // 4x at the 2x desktop. Runtime 4 sessions predate the guest-side fix in
     // limen-desktop-session, so the host supplies it; 96 is right at 1x too.
     command_line.push_str(" QT_FONT_DPI=96");
+    if let Some(mode) = catalogue
+        .host_vulkan_lanes
+        .get("kosmickrisp")
+        .and_then(|lane| lane.pipeline_guest_creation)
+    {
+        command_line.push_str(" VN_LIMEN_PIPELINE_CREATE=");
+        command_line.push_str(mode.environment_value());
+    }
+    // Renderer-sync fences alone cannot report a deferred host compile error.
+    // Keep Venus's logical-device status probe paired with the host futures
+    // policy, including games routed to KK from another desktop lane.
+    if catalogue
+        .host_vulkan_lanes
+        .get("kosmickrisp")
+        .and_then(|lane| lane.pipeline_futures)
+        == Some(true)
+    {
+        command_line.push_str(" VN_LIMEN_PIPELINE_STATUS=1");
+    }
     // Show the Mac's local time on the desktop clock and to games; without
     // TZ the guest uses UTC.
     if let Some(zone) = std::fs::read_link("/etc/localtime")
@@ -1888,6 +1928,12 @@ mod tests {
         assert!(request.command_line.contains("limen.cache_key=sha256-"));
         assert!(request.command_line.contains("limen.control=1"));
         assert!(request.command_line.contains(" QT_FONT_DPI=96"));
+        assert!(
+            request
+                .command_line
+                .contains(" VN_LIMEN_PIPELINE_CREATE=sync")
+        );
+        assert!(!request.command_line.contains(" VN_LIMEN_PIPELINE_STATUS=1"));
         // Minimal logs are the default; the Mac log sink is still exposed.
         assert!(!request.command_line.contains(" PROTON_LOG="));
         assert!(!request.command_line.contains(" LIMEN_CRASH_DIAGNOSTICS=1"));
@@ -2344,6 +2390,11 @@ mod tests {
             ("LIMEN_KK_MSC_WORKERS", "0"),
             ("LIMEN_KK_MSC_LEAN", "1"),
             ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
+            ("LIMEN_KK_PIPELINE_FUTURES", "0"),
+            ("LIMEN_KK_PIPELINE_THREADS", "0"),
+            ("LIMEN_KK_PIPELINE_PROMOTE", "1"),
+            ("LIMEN_KK_PIPELINE_DEDUPE", "1"),
+            ("VN_LIMEN_PIPELINE_CREATE", "sync"),
         ] {
             assert_eq!(
                 plan.environment.get(&OsString::from(key)),

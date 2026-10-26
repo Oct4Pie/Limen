@@ -49,14 +49,56 @@ pub struct ShaderCompileEvent {
     pub path: CompilerPath,
     pub stages: u32,
     pub reason: CompilerReason,
+    #[serde(default)]
+    pub future: Option<u64>,
 }
 
 impl ShaderCompileEvent {
     #[must_use]
     pub fn from_log_line(line: &str) -> Option<Self> {
         let (_, payload) = line.split_once("LIMEN_SHADER_COMPILE:")?;
-        let event: Self = serde_json::from_str(payload).ok()?;
+        let mut event: Self = serde_json::from_str(payload).ok()?;
+        event.future = event.future.filter(|id| *id != 0);
         (event.worker > 0 && event.thread > 0 && event.stages > 0).then_some(event)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PipelineFuturePhase {
+    Enqueue,
+    Begin,
+    End,
+    Wait,
+    Discard,
+    Retire,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PipelineFutureEvent {
+    pub worker: u32,
+    pub id: u64,
+    pub creator_thread: u64,
+    pub thread: u64,
+    pub phase: PipelineFuturePhase,
+    pub count: u32,
+    pub result: i32,
+    pub elapsed_ns: u64,
+    pub timestamp_ns: u64,
+}
+
+impl PipelineFutureEvent {
+    #[must_use]
+    pub fn from_log_line(line: &str) -> Option<Self> {
+        let (_, payload) = line.split_once("LIMEN_PIPELINE_FUTURE:")?;
+        let event: Self = serde_json::from_str(payload).ok()?;
+        (event.worker > 0
+            && event.id > 0
+            && event.creator_thread > 0
+            && event.thread > 0
+            && event.count > 0)
+            .then_some(event)
     }
 }
 

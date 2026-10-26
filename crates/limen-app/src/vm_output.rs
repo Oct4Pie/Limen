@@ -133,6 +133,10 @@ impl OutputSender {
                 state.activity_dirty = true;
                 // A failed end remains in the reliable diagnostic tail too.
                 activity_only = event.begin || event.result == 0;
+            } else if let Some(event) = limen_core::PipelineFutureEvent::from_log_line(&line.line) {
+                state.activity.future(event, now);
+                state.activity_dirty = true;
+                activity_only = event.result >= 0;
             } else if let Some(event) = limen_core::ShaderCompileEvent::from_log_line(&line.line) {
                 state.activity.compile(event);
                 state.activity_dirty = true;

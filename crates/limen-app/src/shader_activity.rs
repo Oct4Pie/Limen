@@ -14,6 +14,8 @@ struct ContextActivity {
     name: String,
     worker: u32,
     active: BTreeMap<u64, (Instant, u32, Option<u64>)>,
+    futures: BTreeMap<u64, Instant>,
+    deferred: bool,
     waiting: BTreeMap<(u8, u64), Instant>,
     completed: u64,
     host_ns: u64,
@@ -29,6 +31,7 @@ struct ContextActivity {
 impl ContextActivity {
     fn compile_notice_shown(&self, now: Instant) -> bool {
         let compiling = !self.active.is_empty()
+            || !self.futures.is_empty()
             || self
                 .last_compile_activity
                 .is_some_and(|last| now.saturating_duration_since(last) < NOTICE_DELAY);
@@ -48,6 +51,7 @@ pub(crate) struct ShaderActivity {
     /// Retain counts after context destruction; context IDs can be reused by
     /// different workers. Unassociated observations stay in the raw VM log.
     pub(crate) compiles: BTreeMap<(u32, u32, String), limen_core::CompileCounts>,
+    future_owners: BTreeMap<(u32, u64), (u32, u32, String)>,
 }
 
 impl ShaderActivity {
@@ -91,6 +95,8 @@ impl ShaderActivity {
                 return;
             }
             state.active.clear();
+            state.futures.clear();
+            state.deferred = false;
             state.completed = 0;
             state.host_ns = 0;
             state.worker = event.worker;
@@ -120,6 +126,15 @@ impl ShaderActivity {
     }
 
     pub(crate) fn compile(&mut self, event: limen_core::ShaderCompileEvent) {
+        if let Some(id) = event.future {
+            if let Some(owner) = self.future_owners.get(&(event.worker, id)) {
+                self.compiles
+                    .entry(owner.clone())
+                    .or_default()
+                    .observe(event);
+            }
+            return;
+        }
         let matches: Vec<_> = self
             .contexts
             .iter()
@@ -136,6 +151,64 @@ impl ShaderActivity {
                 .entry((event.worker, **context, state.name.clone()))
                 .or_default()
                 .observe(event);
+        }
+    }
+
+    pub(crate) fn future(&mut self, event: limen_core::PipelineFutureEvent, now: Instant) {
+        use limen_core::PipelineFuturePhase as Phase;
+        let key = (event.worker, event.id);
+        if event.phase == Phase::Enqueue {
+            let mut matches: Vec<_> = self
+                .contexts
+                .iter()
+                .filter(|(_, state)| {
+                    state.worker == event.worker
+                        && state
+                            .active
+                            .values()
+                            .any(|(_, _, thread)| *thread == Some(event.creator_thread))
+                })
+                .collect();
+            // Late emulation upgrades are queued during recording, outside
+            // a create call. A renderer worker owns one context; use that
+            // identity only when exactly one named live context matches.
+            if matches.is_empty() {
+                matches = self
+                    .contexts
+                    .iter()
+                    .filter(|(_, state)| {
+                        state.worker == event.worker
+                            && state.created.is_some()
+                            && !state.name.is_empty()
+                    })
+                    .collect();
+            }
+            if let [(context, state)] = matches.as_slice() {
+                self.future_owners
+                    .insert(key, (event.worker, **context, state.name.clone()));
+            }
+        }
+        if let Some((worker, context, name)) = self.future_owners.get(&key)
+            && let Some(state) = self.contexts.get_mut(context)
+            && state.worker == *worker
+            && state.name == *name
+        {
+            match event.phase {
+                Phase::Enqueue | Phase::Begin => {
+                    state.deferred = true;
+                    state.futures.entry(event.id).or_insert(now);
+                    state.last_compile_activity = Some(now);
+                }
+                Phase::End | Phase::Discard => {
+                    state.futures.remove(&event.id);
+                    state.last_compile_activity = Some(now);
+                    state.last_progress = Some(now);
+                }
+                _ => {}
+            }
+        }
+        if matches!(event.phase, Phase::Discard | Phase::Retire) {
+            self.future_owners.remove(&key);
         }
     }
 
@@ -233,6 +306,7 @@ impl ShaderActivity {
                 state.name.clone()
             };
             let compiling = !state.active.is_empty()
+                || !state.futures.is_empty()
                 || state
                     .last_compile_activity
                     .is_some_and(|last| now.saturating_duration_since(last) < NOTICE_DELAY);
@@ -241,6 +315,9 @@ impl ShaderActivity {
                     || (!include_hidden && state.hidden_burst == Some(started))
                 {
                     continue;
+                }
+                if state.deferred {
+                    return Some(format!("Preparing graphics… {label}"));
                 }
                 let active: u64 = state
                     .active
@@ -282,6 +359,154 @@ impl ShaderActivity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_compiles_keep_their_owner_after_create_and_context_destruction() {
+        use limen_core::{
+            CompilerPath, CompilerReason, PipelineFutureEvent, PipelineFuturePhase,
+            ShaderCompileEvent,
+        };
+        let now = Instant::now();
+        let mut activity = ShaderActivity::default();
+        activity.renderer(
+            RendererActivity {
+                context: 21,
+                kind: RendererActivityKind::Created,
+                name: "game.exe".into(),
+                ring: 0,
+                fence: 0,
+                command: 0,
+            },
+            now,
+        );
+        let mut begin = event(21, 1, true);
+        begin.thread = Some(123);
+        activity.pipeline(begin, now);
+        let future = PipelineFutureEvent {
+            worker: 42,
+            id: 7,
+            creator_thread: 123,
+            thread: 123,
+            phase: PipelineFuturePhase::Enqueue,
+            count: 2,
+            result: 0,
+            elapsed_ns: 0,
+            timestamp_ns: 1,
+        };
+        activity.future(future, now);
+        activity.pipeline(
+            PipelineEvent {
+                begin: false,
+                ..begin
+            },
+            now,
+        );
+        assert!(activity.notice(now + Duration::from_secs(3)).is_some());
+        activity.future(
+            PipelineFutureEvent {
+                phase: PipelineFuturePhase::End,
+                ..future
+            },
+            now + Duration::from_secs(3),
+        );
+        assert_eq!(
+            activity.notice(now + Duration::from_secs(3)),
+            Some("Preparing graphics… game.exe".into())
+        );
+        activity.lost(21);
+        activity.compile(ShaderCompileEvent {
+            worker: 42,
+            thread: 999,
+            path: CompilerPath::Msc,
+            stages: 2,
+            reason: CompilerReason::None,
+            future: Some(7),
+        });
+        assert_eq!(activity.compiles[&(42, 21, "game.exe".into())].msc, 2);
+        activity.future(
+            PipelineFutureEvent {
+                phase: PipelineFuturePhase::Retire,
+                ..future
+            },
+            now,
+        );
+        assert!(activity.future_owners.is_empty());
+    }
+
+    #[test]
+    fn unknown_future_never_borrows_an_active_thread_identity() {
+        let now = Instant::now();
+        let mut activity = ShaderActivity::default();
+        let mut begin = event(21, 1, true);
+        begin.thread = Some(123);
+        activity.pipeline(begin, now);
+        activity.compile(limen_core::ShaderCompileEvent {
+            worker: 42,
+            thread: 123,
+            path: limen_core::CompilerPath::Failed,
+            stages: 1,
+            reason: limen_core::CompilerReason::Other,
+            future: Some(999),
+        });
+        assert!(activity.compiles.is_empty());
+    }
+
+    #[test]
+    fn late_future_uses_only_an_unambiguous_live_worker_context() {
+        use limen_core::{
+            CompilerPath, CompilerReason, PipelineFutureEvent, PipelineFuturePhase,
+            ShaderCompileEvent,
+        };
+        let now = Instant::now();
+        let mut activity = ShaderActivity::default();
+        activity.contexts.insert(
+            21,
+            ContextActivity {
+                created: Some(now),
+                worker: 42,
+                name: "game.exe".into(),
+                ..Default::default()
+            },
+        );
+        let queued = PipelineFutureEvent {
+            worker: 42,
+            id: 1,
+            creator_thread: 123,
+            thread: 123,
+            phase: PipelineFuturePhase::Enqueue,
+            count: 2,
+            result: 0,
+            elapsed_ns: 0,
+            timestamp_ns: 1,
+        };
+        activity.future(queued, now);
+        let compile = ShaderCompileEvent {
+            worker: 42,
+            thread: 999,
+            path: CompilerPath::Msc,
+            stages: 2,
+            reason: CompilerReason::None,
+            future: Some(1),
+        };
+        activity.compile(compile);
+        assert_eq!(activity.compiles[&(42, 21, "game.exe".into())].msc, 2);
+        activity.contexts.insert(
+            22,
+            ContextActivity {
+                created: Some(now),
+                worker: 42,
+                name: "other.exe".into(),
+                ..Default::default()
+            },
+        );
+        activity.future(PipelineFutureEvent { id: 2, ..queued }, now);
+        activity.compile(ShaderCompileEvent {
+            future: Some(2),
+            ..compile
+        });
+        assert_eq!(activity.compiles.len(), 1);
+        assert_eq!(activity.compiles[&(42, 21, "game.exe".into())].msc, 2);
+    }
     #[test]
     fn coalesced_snapshots_keep_event_times_and_ui_state_until_context_reuse() {
         let now = Instant::now();
@@ -360,6 +585,7 @@ mod tests {
             path: limen_core::CompilerPath::Msc,
             stages: 2,
             reason: limen_core::CompilerReason::None,
+            future: None,
         };
         activity.compile(compile);
         assert!(activity.compiles.is_empty());

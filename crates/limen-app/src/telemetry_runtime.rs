@@ -580,11 +580,36 @@ impl SessionTelemetry {
             Some("0") => false,
             _ => return,
         };
+        let pipeline_futures = (|| {
+            let boolean = |name| match get(name) {
+                Some("1") => Some(true),
+                Some("0") => Some(false),
+                _ => None,
+            };
+            Some(crate::telemetry::PipelineFuturePolicy {
+                enabled: boolean("LIMEN_KK_PIPELINE_FUTURES")?,
+                threads: get("LIMEN_KK_PIPELINE_THREADS")?
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|v| *v <= 16)?,
+                promote: boolean("LIMEN_KK_PIPELINE_PROMOTE")?,
+                dedupe: boolean("LIMEN_KK_PIPELINE_DEDUPE")?,
+                guest_creation: match get("VN_LIMEN_PIPELINE_CREATE") {
+                    Some("sync") => Some(limen_core::PipelineGuestCreation::Sync),
+                    Some("upstream-async") => {
+                        Some(limen_core::PipelineGuestCreation::UpstreamAsync)
+                    }
+                    Some("tracked") => Some(limen_core::PipelineGuestCreation::Tracked),
+                    _ => None,
+                },
+            })
+        })();
         self.requested.compiler_policy = Some(crate::telemetry::CompilerPolicy {
             compiler,
             workers,
             lean,
             maximize_compilation,
+            pipeline_futures,
         });
     }
 
@@ -708,6 +733,11 @@ mod tests {
                 ("LIMEN_KK_MSC_WORKERS", "0"),
                 ("LIMEN_KK_MSC_LEAN", "1"),
                 ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
+                ("LIMEN_KK_PIPELINE_FUTURES", "1"),
+                ("LIMEN_KK_PIPELINE_THREADS", "8"),
+                ("LIMEN_KK_PIPELINE_PROMOTE", "0"),
+                ("LIMEN_KK_PIPELINE_DEDUPE", "1"),
+                ("VN_LIMEN_PIPELINE_CREATE", "tracked"),
             ]
             .into_iter()
             .map(|(k, v)| (k.into(), v.into()))
@@ -743,6 +773,14 @@ mod tests {
         assert_eq!(policy.workers, 0);
         assert!(policy.lean);
         assert!(!policy.maximize_compilation);
+        let futures = policy.pipeline_futures.unwrap();
+        assert!(futures.enabled);
+        assert_eq!(futures.threads, 8);
+        assert!(!futures.promote && futures.dedupe);
+        assert_eq!(
+            futures.guest_creation,
+            Some(limen_core::PipelineGuestCreation::Tracked)
+        );
     }
 
     #[test]

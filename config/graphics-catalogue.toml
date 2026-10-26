@@ -85,6 +85,11 @@ shader_compiler = "msc"
 msc_workers = 0 # Auto: online CPUs / 4, clamped to 2..8; 1..16 for diagnostics.
 msc_lean = true
 maximize_compilation = false
+pipeline_futures = false # Experimental until async creation qualification.
+pipeline_threads = 0 # Automatic CPU budget; 1..16 for diagnostics.
+pipeline_promote = true
+pipeline_dedupe = true
+pipeline_guest_creation = "sync"
 library = "build/runtime/kosmickrisp/loader/lib/libvulkan.1.dylib"
 library_directories = [
   "build/runtime/kosmickrisp/loader/lib",

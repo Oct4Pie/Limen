@@ -21,7 +21,9 @@ def catalogue(text):
                     'library = "Frameworks/' + (
                         'libMoltenVK.dylib' if "moltenvk]" in line else 'libvulkan.1.dylib') + '"'))
         if omit and any(line.startswith(key + " = ") for key in (
-            "shader_compiler", "msc_workers", "msc_lean", "maximize_compilation"
+            "shader_compiler", "msc_workers", "msc_lean", "maximize_compilation",
+            "pipeline_futures", "pipeline_threads", "pipeline_promote", "pipeline_dedupe",
+            "pipeline_guest_creation"
         )):
             # Compiler policy is a launch input, unlike checkout discovery
             # paths. Dropping it silently restores the MSL driver default.
