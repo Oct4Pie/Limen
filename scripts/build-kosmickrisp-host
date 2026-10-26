@@ -85,6 +85,12 @@ msc_meta_msl_patch="$project_dir/patches/kosmickrisp/0130-msc-keep-vk-meta-on-ms
 msc_meta_msl_patch_sha256=1f75fe7f6341b46c84a765a959b9486775f5451d3c0381e8242d55dbbbbac887
 msc_worker_pool_patch="$project_dir/patches/kosmickrisp/0131-msc-shared-worker-pool.patch"
 msc_worker_pool_patch_sha256=f2af24f1955fdfa35fbc1873c6d3a451df1f61a95a70af2d59ef7c5be4468e4b
+msc_warm_workers_patch="$project_dir/patches/kosmickrisp/0150-msc-ready-worker-pool.patch"
+msc_warm_workers_patch_sha256=7b9074830bd85fe26b4cfb2704539ab12be4011a0e86d8375b078a189fb17915
+msc_audit_patch="$project_dir/patches/kosmickrisp/0151-msc-pipeline-audit.patch"
+msc_audit_patch_sha256=8691a6d1ed5f74aa51230906a6a7dcc976994a0d1d4c260ac7278537439c99dd
+msc_audit_source="$project_dir/tools/kk_msc_audit.h"
+msc_audit_source_sha256=aab54c5829d917a8700412c8e6f03c50bd7e8b40015aa53e31f3aeb29799c0d7
 msc_no_unroll_patch="$project_dir/patches/kosmickrisp/0132-msc-skip-dxil-loop-unroll.patch"
 msc_no_unroll_patch_sha256=09173c883f4fc543c27a2d88f1d95e839cca2ebaafb042815dfed3716a03a23a
 msc_xfb_patch="$project_dir/patches/kosmickrisp/0133-msc-preserve-transform-feedback.patch"
@@ -800,6 +806,15 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_futures_source" | awk '{print $1}')" = "$msc_futures_source_sha256"
     cp "$pipeline_future_source" "$build_source_dir/src/kosmickrisp/vulkan/kk_pipeline_future.h"
     cp "$msc_futures_source" "$build_source_dir/src/kosmickrisp/vulkan/kk_msc_futures.h"
+    test "$(shasum -a 256 "$msc_warm_workers_patch" | awk '{print $1}')" = "$msc_warm_workers_patch_sha256"
+    git -C "$build_source_dir" apply --check "$msc_warm_workers_patch"
+    git -C "$build_source_dir" apply "$msc_warm_workers_patch"
+    test "$(shasum -a 256 "$msc_audit_patch" | awk '{print $1}')" = "$msc_audit_patch_sha256"
+    test "$(shasum -a 256 "$msc_audit_source" | awk '{print $1}')" = "$msc_audit_source_sha256"
+    git -C "$build_source_dir" apply --check "$msc_audit_patch"
+    git -C "$build_source_dir" apply "$msc_audit_patch"
+    cp "$msc_audit_source" "$build_source_dir/src/kosmickrisp/vulkan/kk_msc_audit.h"
+    # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
@@ -811,6 +826,7 @@ if test -n "$msc_sdk"; then
         src/vulkan/runtime/vk_nir.c src/vulkan/runtime/vk_pipeline_cache.c \
         src/kosmickrisp/vulkan/kk_msc_lean.h src/kosmickrisp/vulkan/kk_msc_dump.h \
         src/kosmickrisp/vulkan/kk_pipeline_future.h src/kosmickrisp/vulkan/kk_msc_futures.h \
+        src/kosmickrisp/vulkan/kk_msc_audit.h \
         src/kosmickrisp/vulkan/kk_msc_worker.h src/kosmickrisp/vulkan/kk_msc_push.h \
         src/kosmickrisp/vulkan/kk_msc_worker_transport.h \
         src/kosmickrisp/compiler/msl_nir_lower_common.c \
@@ -1074,6 +1090,9 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'msc_clip_distance_patch_sha256=%s\n' "$msc_clip_distance_patch_sha256"
         printf 'msc_meta_msl_patch_sha256=%s\n' "$msc_meta_msl_patch_sha256"
         printf 'msc_worker_pool_patch_sha256=%s\n' "$msc_worker_pool_patch_sha256"
+        printf 'msc_warm_workers_patch_sha256=%s\n' "$msc_warm_workers_patch_sha256"
+        printf 'msc_audit_patch_sha256=%s\n' "$msc_audit_patch_sha256"
+        printf 'msc_audit_source_sha256=%s\n' "$msc_audit_source_sha256"
         printf 'msc_no_unroll_patch_sha256=%s\n' "$msc_no_unroll_patch_sha256"
         printf 'msc_xfb_admission_patch_sha256=%s\n' "$msc_xfb_patch_sha256"
         printf 'msc_key_diagnostics_patch_sha256=%s\n' "$msc_key_diagnostics_patch_sha256"

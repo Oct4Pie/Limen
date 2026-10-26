@@ -61,6 +61,7 @@ library = "Frameworks/libvulkan.1.dylib"
 shader_compiler = "msc"
 msc_workers = 0
 msc_lean = true
+msc_warm_workers = false
 maximize_compilation = false
 metal_async = false
 metal_inflight = 0

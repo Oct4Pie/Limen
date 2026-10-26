@@ -310,6 +310,8 @@ pub struct CompilerPolicy {
     pub pipeline_futures: Option<PipelineFuturePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metal_tasks: Option<MetalTaskPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_workers: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

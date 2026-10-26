@@ -345,6 +345,10 @@ pub fn build_bundle_launch_plan(
                 lane.msc_lean.map(|v| u8::from(v).to_string()),
             ),
             (
+                "LIMEN_KK_MSC_WARM_WORKERS",
+                lane.msc_warm_workers.map(|v| u8::from(v).to_string()),
+            ),
+            (
                 "LIMEN_KK_MAXIMIZE_COMPILATION",
                 lane.maximize_compilation.map(|v| u8::from(v).to_string()),
             ),
@@ -2383,10 +2387,8 @@ mod tests {
         let request = valid_request(directory.path());
 
         let mut preferences = preferences_with_legacy_desktop();
-        preferences
-            .graphics
-            .api_stacks
-            .insert(limen_core::GraphicsApiFamily::D3d11, stack.id.clone());
+        let api_stacks = &mut preferences.graphics.api_stacks;
+        api_stacks.insert(limen_core::GraphicsApiFamily::D3d11, stack.id.clone());
         let plan = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
 
         assert_eq!(
@@ -2400,6 +2402,7 @@ mod tests {
             ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
             ("LIMEN_KK_METAL_ASYNC", "0"),
             ("LIMEN_KK_METAL_INFLIGHT", "0"),
+            ("LIMEN_KK_MSC_WARM_WORKERS", "0"),
             ("LIMEN_KK_PIPELINE_FUTURES", "0"),
             ("LIMEN_KK_PIPELINE_THREADS", "0"),
             ("LIMEN_KK_PIPELINE_PROMOTE", "1"),
