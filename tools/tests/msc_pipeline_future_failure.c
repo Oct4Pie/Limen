@@ -48,8 +48,9 @@ exercise(VkDevice device, uint32_t family, const char *path,
       .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
          .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main" }, .layout = layout };
    VkPipeline pipeline = VK_NULL_HANDLE;
+   bool dedupe_test = !failure && getenv("LIMEN_FUTURE_TEST_DEDUPE");
    VkPipelineCache cache = VK_NULL_HANDLE;
-   if (failure && getenv("LIMEN_FUTURE_TEST_FLAGS")) {
+   if (dedupe_test || (failure && getenv("LIMEN_FUTURE_TEST_FLAGS"))) {
       VkPipelineCacheCreateInfo cache_info = { .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
       assert(vkCreatePipelineCache(device, &cache_info, NULL, &cache) == VK_SUCCESS);
    }
@@ -59,6 +60,15 @@ exercise(VkDevice device, uint32_t family, const char *path,
       assert(created < 0 && pipeline == VK_NULL_HANDLE);
    } else {
       assert(created == VK_SUCCESS && pipeline != VK_NULL_HANDLE);
+      VkPipeline peer = VK_NULL_HANDLE;
+      VkPipelineCache peer_cache = VK_NULL_HANDLE;
+      if (dedupe_test) {
+         VkPipelineCacheCreateInfo cache_info = { .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+         assert(vkCreatePipelineCache(device, &cache_info, NULL, &peer_cache) == VK_SUCCESS);
+         assert(vkCreateComputePipelines(device, peer_cache, 1, &pipeline_info,
+            NULL, &peer) == VK_SUCCESS);
+         puts("FUTURE_DEDUPE:two-identical-pipelines separate-api-caches=1");
+      }
       if (failure && getenv("LIMEN_FUTURE_TEST_FLAGS")) {
          /* The parent waits for this future's failed completion record before
           * releasing stdin. The device is still healthy: no draw has used it.
@@ -93,6 +103,10 @@ exercise(VkDevice device, uint32_t family, const char *path,
       assert(vkBeginCommandBuffer(cmd, &begin) == VK_SUCCESS);
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
       vkCmdDispatch(cmd, 1, 1, 1);
+      if (peer) {
+         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, peer);
+         vkCmdDispatch(cmd, 1, 1, 1);
+      }
       VkResult ended = vkEndCommandBuffer(cmd);
       printf("FUTURE_FAILURE:end=%d injected=%d\n", ended, failure);
       if (failure && !getenv("LIMEN_FUTURE_INJECT_HOST"))
@@ -118,7 +132,13 @@ exercise(VkDevice device, uint32_t family, const char *path,
       }
       vkDestroyCommandPool(device, pool, NULL);
       vkDestroyPipeline(device, pipeline, NULL);
+      if (peer)
+         vkDestroyPipeline(device, peer, NULL);
+      if (peer_cache)
+         vkDestroyPipelineCache(device, peer_cache, NULL);
    }
+   if (cache)
+      vkDestroyPipelineCache(device, cache, NULL);
    vkDestroyShaderModule(device, module, NULL);
    vkDestroyPipelineLayout(device, layout, NULL);
 }
@@ -153,6 +173,14 @@ int main(int argc, char **argv)
    free(families);
    assert(family < family_count);
    VkDevice a = make_device(physical, family), b = make_device(physical, family);
+   if (getenv("LIMEN_FUTURE_TEST_DEDUPE")) {
+      exercise(a, family, argv[1], false, asynchronous);
+      vkDestroyDevice(a, NULL);
+      vkDestroyDevice(b, NULL);
+      vkDestroyInstance(instance, NULL);
+      puts("FUTURE_DEDUPE:both-pipelines-submitted=1");
+      return 0;
+   }
    bool host_injection = getenv("LIMEN_FUTURE_INJECT_HOST") != NULL;
    if (!host_injection)
       assert(!setenv("LIMEN_KK_MSC_WORKER_TEST_FAULT", "converter-error", 1));
