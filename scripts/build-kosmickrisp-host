@@ -127,7 +127,7 @@ pipeline_futures_patch_sha256=8df141f506c68dbcf900124543deae40b820228bb3fe22a0ec
 pipeline_future_source="$project_dir/tools/kk_pipeline_future.h"
 pipeline_future_source_sha256=080bfb00191e19d1397a090c0905e8b3178b2553cbf95d47c39ba3fb6aaa3ee7
 msc_futures_source="$project_dir/tools/kk_msc_futures.h"
-msc_futures_source_sha256=a7965021f92b46af2fe39820d180a01466b5e691faf4d0ff6276fc17c787b93a
+msc_futures_source_sha256=f75934485d928a93ec1448bea1b312f0fd159b45f5300329b38d743e95154f9f
 draw_skip_patch="$project_dir/patches/kosmickrisp/0153-warframe-pending-draw-policy.patch"
 draw_skip_patch_sha256=68545b2a60cf005c9260c345923f7fbe58a811d74d7d38405ff8b4769917ee69
 draw_skip_source="$project_dir/tools/kk_draw_skip.h"
@@ -138,6 +138,8 @@ compile_qos_source="$project_dir/tools/kk_compile_qos.h"
 compile_qos_source_sha256=050e60968e66b47c53bee94012b5d566b395f368d233858511aaeb177bc8d96c
 observed_emulation_patch="$project_dir/patches/kosmickrisp/0155-observed-emulation-and-submit-guard.patch"
 observed_emulation_patch_sha256=c3fd9724f39eedf0ff327448ad7a0bbbd5c567cf54f6f4db1540216b01f6be73
+prewarm_completion_patch="$project_dir/patches/kosmickrisp/0156-prewarm-completion-barrier.patch"
+prewarm_completion_patch_sha256=326b18431cfd775f48eb6136f7fcf3823dcf6a8b8f6342e1161fc3a5df1f7689
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -843,6 +845,9 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$observed_emulation_patch" | awk '{print $1}')" = "$observed_emulation_patch_sha256"
     git -C "$build_source_dir" apply --check "$observed_emulation_patch"
     git -C "$build_source_dir" apply "$observed_emulation_patch"
+    test "$(shasum -a 256 "$prewarm_completion_patch" | awk '{print $1}')" = "$prewarm_completion_patch_sha256"
+    git -C "$build_source_dir" apply --check "$prewarm_completion_patch"
+    git -C "$build_source_dir" apply "$prewarm_completion_patch"
     # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
@@ -1148,6 +1153,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'compile_qos_patch_sha256=%s\n' "$compile_qos_patch_sha256"
         printf 'compile_qos_source_sha256=%s\n' "$compile_qos_source_sha256"
         printf 'observed_emulation_patch_sha256=%s\n' "$observed_emulation_patch_sha256"
+        printf 'prewarm_completion_patch_sha256=%s\n' "$prewarm_completion_patch_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"

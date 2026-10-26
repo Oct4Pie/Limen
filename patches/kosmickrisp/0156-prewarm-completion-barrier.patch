@@ -1,0 +1,44 @@
+Subject: [PATCH] kk: finish prewarm futures before Fossilize destroys pipelines
+
+A private timeline semaphore initial value is the bundled exact replayer's
+completion barrier. Venus acknowledges semaphore creation synchronously;
+prewarm uses synchronous pipeline creates on that same ring before issuing it.
+No extra device feature is enabled. Ordinary idle/destroy paths remain async.
+The marker is not a Vulkan extension or an upstream protocol proposal.
+
+Local integration for Limen's whole-pipeline futures only. ---
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -642,9 +642,21 @@
+ kk_CreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo *info,
+                     const VkAllocationCallbacks *alloc, VkSemaphore *out)
+ {
+-   VkResult result = vk_common_CreateSemaphore(device, info, alloc, out);
+    VK_FROM_HANDLE(kk_device, dev, device);
+    const VkSemaphoreTypeCreateInfo *type = vk_find_struct_const(info->pNext, SEMAPHORE_TYPE_CREATE_INFO);
++   /* Private product replayer barrier. Venus acknowledges this creation
++    * synchronously after all prewarm creates on the same ring. The semaphore
++    * uses an already-enabled feature and never participates in GPU work.
++    * Ordinary DeviceWaitIdle and pipeline destruction keep their behavior. */
++   if (type && type->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE &&
++       type->initialValue == UINT64_C(0x4c494d5000000000)) {
++      VkResult drained = kk_msc_prewarm_drain(dev);
++      if (drained != VK_SUCCESS) {
++         *out = VK_NULL_HANDLE;
++         return drained;
++      }
++   }
++   VkResult result = vk_common_CreateSemaphore(device, info, alloc, out);
+    if (result == VK_SUCCESS && dev->msc && dev->msc->draw_skip_mode && type &&
+        type->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE &&
+        type->initialValue == KK_DRAW_FRAME_MAGIC)
+--- a/src/kosmickrisp/vulkan/kk_msc.h
++++ b/src/kosmickrisp/vulkan/kk_msc.h
+@@ -82,6 +82,7 @@
+                                        struct kk_shader *shader);
+ VkResult kk_msc_future_status(struct kk_shader *shader, bool wait);
+ VkResult kk_msc_future_drain(struct kk_device *dev);
++VkResult kk_msc_prewarm_drain(struct kk_device *dev);
+ bool kk_msc_draw_can_skip(struct kk_cmd_buffer *cmd);
+ bool kk_msc_draw_ready(struct kk_cmd_buffer *cmd, bool may_skip);
+ bool kk_msc_strict(void);

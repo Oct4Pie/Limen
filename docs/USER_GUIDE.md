@@ -194,10 +194,11 @@ match the game's actual Vulkan application name. Limen applies capture only at
 the game launch boundary; Steam, driver discovery and prefix setup stay outside
 it. A diagnostic capture session and this option cannot be combined.
 
-After the capture, replace that option with
-`LIMEN_SHADER_PRECOMPILE=recorded %command%`. Before replay, Limen imports
-completed devices into the title's cache. Children that finish after the launcher
-returns can be collected on a later precompile. Failed, interrupted and
+Keep that option for later launches. Before starting the game, Limen imports
+completed devices into the title's cache and prepares their recorded pipelines.
+The first launch has no recording to prepare. Set `LIMEN_SHADER_PRECOMPILE=off`
+alongside the recording option to disable preparation explicitly. Children that
+finish after the launcher returns can be collected on a later launch. Failed, interrupted and
 incomplete recordings are never treated as ready, and repeated imports do not
 duplicate a recording.
 
@@ -209,8 +210,11 @@ Limen refuses another capture when that pending store is full. After completed
 recordings have been imported **and all game children have exited**, the named
 pending launch roots can be removed; the imported title cache is separate.
 
-The recorder and actual Vulkan loader chain pass CPU tests. Recording does
-not promise a stutter-free next launch.
+Preparation uses the recording's device settings and waits for compilation
+before the game starts. The experimental completion barrier currently requires
+timeline semaphores in that captured device; it stops preparation with an error
+if they're disabled. Warframe enables them. New scenes can still introduce
+unrecorded pipelines. The same-scene second-session gameplay check remains open.
 
 ### Diagnostics mode for one game
 

@@ -141,23 +141,31 @@ class ShaderCacheTests(unittest.TestCase):
             source = source[:source.index('# A crashing game')]
             source = source.replace('/proc/cmdline', str(cmdline)).replace(
                 '/mnt/mac/Shared/LimenSettings/graphics-routes.env', str(Path(home) / 'no-live-routes'))
-            source += '\npython3 - <<\'PY\'\nimport os,json\nprint(json.dumps({k:os.environ.get(k) for k in ["MESA_SHADER_CACHE_DIR", "LIMEN_STEAM_DRIVER_PROBE", "LIMEN_SHADER_CACHE_ROOT", "SteamAppId", "SteamGameId", "PROTON_LOG", "LIMEN_CRASH_DIAGNOSTICS"]}))\nPY\n'
+            source += '\npython3 - <<\'PY\'\nimport os,json\nprint(json.dumps({k:os.environ.get(k) for k in ["MESA_SHADER_CACHE_DIR", "LIMEN_STEAM_DRIVER_PROBE", "LIMEN_SHADER_CACHE_ROOT", "SteamAppId", "SteamGameId", "PROTON_LOG", "LIMEN_CRASH_DIAGNOSTICS", "LIMEN_SHADER_PRECOMPILE", "LIMEN_SHADER_PRECOMPILE_EXACT_ONLY"]}))\nPY\n'
             launcher = tool / 'proton-run'; launcher.write_text(source)
             discovery = str(Path(home) / 'Steam/shader_cache_temp_dir_d3d11_64')
-            for name, probe in [('d3ddriverquery64.exe', True), ('game.exe', False)]:
+            for name, probe, precompile in [('d3ddriverquery64.exe', True, 'available'),
+                                           ('game.exe', False, None), ('game.exe', False, 'off')]:
                 program = Path(home) / name; program.touch()
                 env = self.env(home) | dict(
                     PATH=os.environ['PATH'], LIMEN_STEAM_TOOL_ROOT=str(tool),
                     MESA_SHADER_CACHE_DIR=discovery, LIMEN_STEAM_DRIVER_PROBE='1',
                     PROTON_LOG='1', LIMEN_CRASH_DIAGNOSTICS='1',
-                    LIMEN_SHADER_PRECOMPILE='available' if probe else 'off')
+                    SteamAppId='42', STEAM_COMPAT_APP_ID='42', SteamGameId='42',
+                    LIMEN_SHADER_CAPTURE_APPLICATION='game.exe',
+                    STEAM_COMPAT_CLIENT_INSTALL_PATH=str(Path(home) / 'Steam'))
+                if precompile is not None:
+                    env['LIMEN_SHADER_PRECOMPILE'] = precompile
+                if probe:
+                    for key in ('SteamAppId', 'STEAM_COMPAT_APP_ID', 'SteamGameId'):
+                        env.pop(key)
                 result = subprocess.run(['sh', str(launcher), '--steam', 'run', str(program)],
                                         env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 value = json.loads(result.stdout.splitlines()[-1])
                 self.assertEqual(value['LIMEN_STEAM_DRIVER_PROBE'], '1' if probe else None)
-                self.assertEqual(value['SteamAppId'], None if probe else '480')
-                self.assertEqual(value['SteamGameId'], None if probe else '480')
+                self.assertEqual(value['SteamAppId'], None if probe else '42')
+                self.assertEqual(value['SteamGameId'], None if probe else '42')
                 if probe:
                     self.assertNotIn('PROFILE_NOTICE', result.stdout)
                     self.assertIn('PROFILE_NOTICE', result.stderr)
@@ -168,6 +176,11 @@ class ShaderCacheTests(unittest.TestCase):
                 else:
                     self.assertNotEqual(value['MESA_SHADER_CACHE_DIR'], discovery)
                     self.assertIsNotNone(value['LIMEN_SHADER_CACHE_ROOT'])
+                    self.assertEqual(value['LIMEN_SHADER_PRECOMPILE'], precompile or 'recorded')
+                    self.assertEqual(value['LIMEN_SHADER_PRECOMPILE_EXACT_ONLY'],
+                                     None if precompile else '1')
+                    if precompile is None:
+                        self.assertIn('no-available-databases:first-use-compilation-remains', result.stderr)
 
     def test_steam_restores_trusted_boot_cache_policy_after_sanitization(self):
         policy = runpy.run_path(str(ROOT / 'guest/runtime/limen-steam-policy'))

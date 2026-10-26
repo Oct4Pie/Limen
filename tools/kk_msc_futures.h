@@ -199,6 +199,18 @@ msc_future_pool_finish(struct kk_device *dev)
 }
 
 VkResult
+kk_msc_prewarm_drain(struct kk_device *dev)
+{
+   if (!dev->msc || !dev->msc->future_pool)
+      return VK_SUCCESS;
+   int64_t started = os_time_get_nano();
+   VkResult result = kk_future_pool_drain(dev->msc->future_pool);
+   fprintf(stderr, "LIMEN_PIPELINE_PREWARM_DRAIN:result=%d elapsed_ns=%lld\n",
+      result, (long long)(os_time_get_nano() - started));
+   return result;
+}
+
+VkResult
 kk_msc_future_drain(struct kk_device *dev)
 {
    if (!dev->msc || !dev->msc->future_pool ||

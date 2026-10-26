@@ -1006,6 +1006,12 @@ def precompile_leased(appid, env):
                             (mode == 'available' and p.name == 'steam_pipeline_cache.foz')))
     downloaded = sum(p.name == 'steam_pipeline_cache.foz' for p in databases)
     retained, sets, profiles = retained_recordings(appid, env, mode, jobs=True)
+    exact_only = env.get('LIMEN_SHADER_PRECOMPILE_EXACT_ONLY') == '1'
+    if exact_only:
+        # Automatic preparation must never guess the game's enabled features.
+        databases = []
+        downloaded = 0
+        retained = [job for job in retained if job['profile'] is not None]
     # Fossilize initializes one VkDevice from its first application record.
     # Keep independently captured sets in separate processes so a preceding
     # game's/session's profile cannot silently govern every imported set.
@@ -1036,6 +1042,10 @@ def precompile_leased(appid, env):
         if job['profile'] is not None:
             selected = exact_replayer(env)
             run_env['LIMEN_FOSSILIZE_DEVICE_PROFILE'] = str(job['profile'])
+            # Create acknowledgements order host futures before the completion
+            # barrier. Keep both controls inside the replay subprocess.
+            run_env['VN_LIMEN_PIPELINE_CREATE'] = 'sync'
+            run_env['LIMEN_FOSSILIZE_PREWARM'] = '1'
         print(f'LIMEN_SHADER_PRECOMPILE:replay-set={index}/{len(jobs)}:databases={len(job["databases"])}:'
               f'association={job["association"]}:exact-profile-requested={int(job["profile"] is not None)}',
               file=sys.stderr, flush=True)

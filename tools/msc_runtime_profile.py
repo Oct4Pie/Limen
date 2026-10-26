@@ -123,6 +123,28 @@ def transform_device(text):
         'bool limen_runtime_profile_accept_application(const VkApplicationInfo *app) {\n'
         '    auto &profile = limen_runtime_profile();\n'
         '    return profile.valid && profile.matches_application(app);\n'
+        '}\n'
+        'void limen_runtime_profile_prewarm_wait(VkDevice device) {\n'
+        '    const char *mode = getenv("LIMEN_FOSSILIZE_PREWARM");\n'
+        '    if (!mode || strcmp(mode, "1")) return;\n'
+        '    if (!limen_runtime_profile().enabled("timelineSemaphore")) {\n'
+        '        LOGE("LIMEN_PREWARM: unsupported captured profile: timelineSemaphore is disabled.\\n");\n'
+        '        exit(EXIT_FAILURE);\n'
+        '    }\n'
+        '    // Private completion marker understood by the bundled KK driver.\n'
+        '    // No feature or application identity is added to the captured device.\n'
+        '    VkSemaphoreTypeCreateInfo type = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };\n'
+        '    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;\n'
+        '    type.initialValue = UINT64_C(0x4c494d5000000000);\n'
+        '    VkSemaphoreCreateInfo info = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };\n'
+        '    info.pNext = &type;\n'
+        '    VkSemaphore semaphore = VK_NULL_HANDLE;\n'
+        '    VkResult result = vkCreateSemaphore(device, &info, nullptr, &semaphore);\n'
+        '    if (result != VK_SUCCESS) {\n'
+        '        LOGE("LIMEN_PREWARM: pipeline completion failed: %d\\n", int(result));\n'
+        '        exit(EXIT_FAILURE);\n'
+        '    }\n'
+        '    vkDestroySemaphore(device, semaphore, nullptr);\n'
         '}\n}\n')
     text = replace_once(text, "bool VulkanDevice::init_device(const Options &opts)\n{",
         "bool VulkanDevice::init_device(const Options &incoming_opts)\n{\n"
@@ -166,6 +188,14 @@ def transform_device(text):
 
 
 def transform_replay(text):
+    # Upstream normally destroys non-library pipelines immediately. With whole
+    # pipeline futures that cancels queued compilation. The product-only barrier
+    # runs before every destruction, including LRU resets and library teardown.
+    pattern = r'(?m)^(\s*)(vkDestroyPipeline\(device->get_device\(\), [^\n]+;)'
+    text, count = re.subn(pattern,
+        r'\1{ limen_runtime_profile_prewarm_wait(device->get_device()); \2 }', text)
+    if count != 5:
+        raise ValueError('reviewed Fossilize pipeline destruction sites differ')
     text = replace_once(text, "int main(int argc, char *argv[])\n{",
         "int main(int argc, char *argv[])\n{\n"
         "\t// Validate runtime data without loading Vulkan or dispatching a wrapper.\n"
@@ -209,7 +239,7 @@ def prepare(source, registry_path, output):
         "cli/limen_runtime_profile.hpp": generate(reg),
         "cli/device.cpp": transform_device(originals["cli/device.cpp"]),
         "cli/device.hpp": originals["cli/device.hpp"] +
-            "\nnamespace Fossilize {\nint limen_runtime_profile_inspect();\nbool limen_runtime_profile_accept_application(const VkApplicationInfo *app);\n}\n",
+            "\nnamespace Fossilize {\nint limen_runtime_profile_inspect();\nbool limen_runtime_profile_accept_application(const VkApplicationInfo *app);\nvoid limen_runtime_profile_prewarm_wait(VkDevice device);\n}\n",
         "cli/fossilize_replay.cpp": transform_replay(originals["cli/fossilize_replay.cpp"]),
         "cli/CMakeLists.txt": replace_once(originals["cli/CMakeLists.txt"],
             "target_include_directories(cli-utils PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})",
