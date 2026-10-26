@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "kk_pipeline_future.h"
 #include "vk_instance.h"
+#include "vk_alloc.h"
 
 struct kk_msc_future_data {
    struct kk_device *dev;
@@ -118,10 +119,20 @@ msc_future_destroy(void *ptr)
 static bool
 msc_future_pool_init(struct kk_device *dev)
 {
-   if (!debug_get_bool_option("LIMEN_KK_PIPELINE_FUTURES", false) || !kk_msc_requested()) {
-      fprintf(stderr, "LIMEN_PIPELINE_FUTURES:enabled=0 threads=0 promote=%d dedupe=%d\n",
+   const VkAllocationCallbacks *normal = vk_default_allocator();
+   const VkAllocationCallbacks *alloc = &dev->vk.alloc;
+   bool application_allocator = alloc->pUserData != normal->pUserData ||
+      alloc->pfnAllocation != normal->pfnAllocation ||
+      alloc->pfnReallocation != normal->pfnReallocation ||
+      alloc->pfnFree != normal->pfnFree ||
+      alloc->pfnInternalAllocation != normal->pfnInternalAllocation ||
+      alloc->pfnInternalFree != normal->pfnInternalFree;
+   if (!debug_get_bool_option("LIMEN_KK_PIPELINE_FUTURES", false) ||
+       !kk_msc_requested() || application_allocator) {
+      fprintf(stderr, "LIMEN_PIPELINE_FUTURES:enabled=0 threads=0 promote=%d dedupe=%d reason=%s\n",
          debug_get_bool_option("LIMEN_KK_PIPELINE_PROMOTE", true),
-         debug_get_bool_option("LIMEN_KK_PIPELINE_DEDUPE", true));
+         debug_get_bool_option("LIMEN_KK_PIPELINE_DEDUPE", true),
+         application_allocator ? "application-allocator" : "policy");
       return true;
    }
    unsigned automatic = CLAMP(sysconf(_SC_NPROCESSORS_ONLN) / 4, 2, 8);

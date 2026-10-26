@@ -8,6 +8,51 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <string.h>
+
+struct tracked_memory { void *base; size_t size; };
+static pthread_t allocation_thread;
+static atomic_uint wrong_allocation_thread;
+static void allocation_note(void) {
+   if (!pthread_equal(pthread_self(), allocation_thread))
+      atomic_fetch_add(&wrong_allocation_thread, 1);
+}
+static void *VKAPI_PTR tracked_allocate(void *user, size_t size, size_t alignment,
+                                       VkSystemAllocationScope scope) {
+   (void)user; (void)scope;
+   allocation_note();
+   if (alignment < sizeof(void *)) alignment = sizeof(void *);
+   if (size > SIZE_MAX - alignment - sizeof(struct tracked_memory)) return NULL;
+   void *base = malloc(size + alignment + sizeof(struct tracked_memory));
+   if (!base) return NULL;
+   uintptr_t address = ((uintptr_t)base + sizeof(struct tracked_memory) + alignment - 1) & ~(alignment - 1);
+   ((struct tracked_memory *)address)[-1] = (struct tracked_memory){base, size};
+   return (void *)address;
+}
+static void VKAPI_PTR tracked_free(void *user, void *memory) {
+   (void)user;
+   allocation_note();
+   if (memory) free(((struct tracked_memory *)memory)[-1].base);
+}
+static void *VKAPI_PTR tracked_reallocate(void *user, void *memory, size_t size,
+                                         size_t alignment, VkSystemAllocationScope scope) {
+   if (!size) { tracked_free(user, memory); return NULL; }
+   void *result = tracked_allocate(user, size, alignment, scope);
+   if (result && memory) {
+      size_t old = ((struct tracked_memory *)memory)[-1].size;
+      memcpy(result, memory, size < old ? size : old);
+      tracked_free(user, memory);
+   }
+   return result;
+}
+
+static const VkAllocationCallbacks *device_allocator(void) {
+   static const VkAllocationCallbacks callbacks = { .pfnAllocation = tracked_allocate,
+      .pfnReallocation = tracked_reallocate, .pfnFree = tracked_free };
+   return getenv("LIMEN_FUTURE_TEST_ALLOCATOR") ? &callbacks : NULL;
+}
 
 static VkDevice
 make_device(VkPhysicalDevice physical, uint32_t family)
@@ -18,7 +63,7 @@ make_device(VkPhysicalDevice physical, uint32_t family)
    VkDeviceCreateInfo info = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
       .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue };
    VkDevice device;
-   assert(vkCreateDevice(physical, &info, NULL, &device) == VK_SUCCESS);
+   assert(vkCreateDevice(physical, &info, device_allocator(), &device) == VK_SUCCESS);
 #ifdef LIMEN_USE_VOLK
    volkLoadDevice(device);
 #endif
@@ -60,6 +105,15 @@ exercise(VkDevice device, uint32_t family, const char *path,
       assert(created < 0 && pipeline == VK_NULL_HANDLE);
    } else {
       assert(created == VK_SUCCESS && pipeline != VK_NULL_HANDLE);
+      if (getenv("LIMEN_FUTURE_TEST_ALLOCATOR")) {
+         puts("FUTURE_ALLOCATOR:created-waiting-parent");
+         fflush(stdout);
+         assert(getchar() == 'c');
+         vkDestroyPipeline(device, pipeline, NULL);
+         vkDestroyShaderModule(device, module, NULL);
+         vkDestroyPipelineLayout(device, layout, NULL);
+         return;
+      }
       VkPipeline peer = VK_NULL_HANDLE;
       VkPipelineCache peer_cache = VK_NULL_HANDLE;
       if (dedupe_test) {
@@ -172,12 +226,18 @@ int main(int argc, char **argv)
    while (family < family_count && !(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT)) ++family;
    free(families);
    assert(family < family_count);
+   allocation_thread = pthread_self();
    VkDevice a = make_device(physical, family), b = make_device(physical, family);
-   if (getenv("LIMEN_FUTURE_TEST_DEDUPE")) {
+   if (getenv("LIMEN_FUTURE_TEST_DEDUPE") || getenv("LIMEN_FUTURE_TEST_ALLOCATOR")) {
       exercise(a, family, argv[1], false, asynchronous);
-      vkDestroyDevice(a, NULL);
-      vkDestroyDevice(b, NULL);
+      vkDestroyDevice(a, device_allocator());
+      vkDestroyDevice(b, device_allocator());
       vkDestroyInstance(instance, NULL);
+      if (getenv("LIMEN_FUTURE_TEST_ALLOCATOR")) {
+         unsigned wrong = atomic_load(&wrong_allocation_thread);
+         printf("FUTURE_ALLOCATOR:wrong-thread-callbacks=%u\n", wrong);
+         return wrong ? 1 : 0;
+      }
       puts("FUTURE_DEDUPE:both-pipelines-submitted=1");
       return 0;
    }
@@ -188,8 +248,8 @@ int main(int argc, char **argv)
    if (!host_injection)
       assert(!unsetenv("LIMEN_KK_MSC_WORKER_TEST_FAULT"));
    exercise(b, family, argv[1], false, asynchronous);
-   vkDestroyDevice(a, NULL);
-   vkDestroyDevice(b, NULL);
+   vkDestroyDevice(a, device_allocator());
+   vkDestroyDevice(b, device_allocator());
    vkDestroyInstance(instance, NULL);
    puts("FUTURE_FAILURE:contained=1 other_device_submits=1");
    return 0;
