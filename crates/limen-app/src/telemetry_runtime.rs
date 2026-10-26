@@ -615,6 +615,11 @@ impl SessionTelemetry {
                 Some("0") => Some(false),
                 _ => None,
             },
+            prune_emulation: match get("LIMEN_KK_MSC_PRUNE") {
+                Some("1") => Some(true),
+                Some("0") => Some(false),
+                _ => None,
+            },
             metal_tasks: (|| {
                 Some(crate::telemetry::MetalTaskPolicy {
                     asynchronous: match get("LIMEN_KK_METAL_ASYNC") {
@@ -751,6 +756,7 @@ mod tests {
                 ("LIMEN_KK_MSC_WORKERS", "0"),
                 ("LIMEN_KK_MSC_LEAN", "1"),
                 ("LIMEN_KK_MSC_WARM_WORKERS", "1"),
+                ("LIMEN_KK_MSC_PRUNE", "1"),
                 ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
                 ("LIMEN_KK_METAL_ASYNC", "1"),
                 ("LIMEN_KK_METAL_INFLIGHT", "4"),
@@ -798,6 +804,7 @@ mod tests {
         assert!(metal.asynchronous);
         assert_eq!(metal.inflight, 4);
         assert_eq!(policy.warm_workers, Some(true));
+        assert_eq!(policy.prune_emulation, Some(true));
         let futures = policy.pipeline_futures.unwrap();
         assert!(futures.enabled);
         assert_eq!(futures.threads, 8);

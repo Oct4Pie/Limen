@@ -349,6 +349,10 @@ pub fn build_bundle_launch_plan(
                 lane.msc_warm_workers.map(|v| u8::from(v).to_string()),
             ),
             (
+                "LIMEN_KK_MSC_PRUNE",
+                lane.msc_prune.map(|v| u8::from(v).to_string()),
+            ),
+            (
                 "LIMEN_KK_MAXIMIZE_COMPILATION",
                 lane.maximize_compilation.map(|v| u8::from(v).to_string()),
             ),
@@ -2384,25 +2388,21 @@ mod tests {
             .iter()
             .find(|candidate| candidate.id == "dxvk-kosmickrisp")
             .unwrap();
-        let request = valid_request(directory.path());
-
         let mut preferences = preferences_with_legacy_desktop();
         let api_stacks = &mut preferences.graphics.api_stacks;
         api_stacks.insert(limen_core::GraphicsApiFamily::D3d11, stack.id.clone());
+        let request = valid_request(directory.path());
         let plan = build_bundle_launch_plan(&resources, &preferences, stack, &request).unwrap();
 
-        assert_eq!(
-            plan.environment
-                .get(&OsString::from("LIMEN_KK_SHADER_COMPILER")),
-            Some(&OsString::from("msc"))
-        );
         for (key, value) in [
+            ("LIMEN_KK_SHADER_COMPILER", "msc"),
             ("LIMEN_KK_MSC_WORKERS", "0"),
             ("LIMEN_KK_MSC_LEAN", "1"),
             ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
             ("LIMEN_KK_METAL_ASYNC", "0"),
             ("LIMEN_KK_METAL_INFLIGHT", "0"),
             ("LIMEN_KK_MSC_WARM_WORKERS", "0"),
+            ("LIMEN_KK_MSC_PRUNE", "0"),
             ("LIMEN_KK_PIPELINE_FUTURES", "0"),
             ("LIMEN_KK_PIPELINE_THREADS", "0"),
             ("LIMEN_KK_PIPELINE_PROMOTE", "1"),

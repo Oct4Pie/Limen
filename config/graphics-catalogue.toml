@@ -85,6 +85,7 @@ shader_compiler = "msc"
 msc_workers = 0 # Auto: online CPUs / 4, clamped to 2..8; 1..16 for diagnostics.
 msc_lean = true
 msc_warm_workers = false # Prepare the bounded converter pool at device creation; Part 3 qualification.
+msc_prune = false # Experimental removal of emulation unavailable to the logical device.
 maximize_compilation = false
 metal_async = false # Experimental Metal task API; Part 3 qualification.
 metal_inflight = 0 # No explicit limit; async mode uses the device's advertised count.

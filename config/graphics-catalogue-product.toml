@@ -62,6 +62,7 @@ shader_compiler = "msc"
 msc_workers = 0
 msc_lean = true
 msc_warm_workers = false
+msc_prune = false
 maximize_compilation = false
 metal_async = false
 metal_inflight = 0

@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--fragment", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--matrix", action="store_true")
+    parser.add_argument("--prune-emulation", action="store_true",
+                        help="exercise removal of emulation unavailable to the logical device")
     parser.add_argument("--default-policy", action="store_true",
                         help="also require unset LEAN to use the repaired lean path")
     args = parser.parse_args()
@@ -61,7 +63,8 @@ def main():
                    LIMEN_KK_METAL_CACHE_DIR="0", MESA_SHADER_CACHE_DISABLE="true",
                    MESA_KK_EXPERIMENTAL="custom_border",
                    LIMEN_KK_SHADER_COMPILER="msc", LIMEN_KK_MSC_COMPARE="1", LIMEN_KK_GPL="1",
-                   LIMEN_KK_CACHE_LOG="1")
+                   LIMEN_KK_CACHE_LOG="1", LIMEN_KK_MSC_PRUNE=str(int(args.prune_emulation)),
+                   LIMEN_KK_MSC_AUDIT="1")
         if lean is not None:
             env["LIMEN_KK_MSC_LEAN"] = str(lean)
         argv = [str(fixtures[fixture]), *map(str, arguments)]
@@ -95,8 +98,18 @@ def main():
         else:
             passed = returncode == 0 and output_ok and bool(upgrades) == expect_upgrade
         passed = bool(passed and correct_driver and strict)
+        audits = [dict(x.split('=', 1) for x in line.split(':')[1:] if '=' in x)
+                  for line in stderr.splitlines() if line.startswith('LIMEN_MSC_AUDIT:')]
+        if args.prune_emulation:
+            def allowed(record):
+                border = int(record['custom-border-feature'])
+                return border | ((border and int(record['sampler-minmax-feature'])) << 1) | (int(record['view-min-lod-feature']) << 2)
+            passed = passed and bool(audits) and all(
+                a['prune'] == '1' and not (int(a['emulation']) & ~allowed(a)) for a in audits)
         row = dict(name=name, command=argv, returncode=returncode, passed=passed,
                    expected_failure=expect_failure, lean_setting=lean,
+                   prune_emulation=args.prune_emulation,
+                   executed_stage_policy=audits,
                    loaded_driver=sorted(map(str, loaded)),
                    correct_driver=correct_driver, strict_msc=bool(strict), summaries=summaries,
                    upgrades=upgrades)

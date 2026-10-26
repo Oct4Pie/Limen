@@ -387,6 +387,8 @@ pub struct HostVulkanLaneDefinition {
     #[serde(default)]
     pub msc_warm_workers: Option<bool>,
     #[serde(default)]
+    pub msc_prune: Option<bool>,
+    #[serde(default)]
     pub maximize_compilation: Option<bool>,
     #[serde(default)]
     pub metal_async: Option<bool>,
