@@ -48,7 +48,8 @@ msc_dump_patch_sha256=ff75f0f0528e5076e5ba3892a6ff63b9f5aebabed03625590dc93ae359
 msc_worker_patch="$project_dir/patches/kosmickrisp/0095-msc-isolated-compilation.patch"
 msc_worker_patch_sha256=82b037cdbb92bff52d9ae9fb4715aa7b606b1dc63c50245003666080378d5aee
 msc_worker_source="$project_dir/tools/msc_compile_worker.c"
-msc_worker_source_sha256=493185d6af158dd5f664b55a894b26495d20bdd6bc8a38a8cc2d253464586fce
+msc_worker_semantic_sha256=493185d6af158dd5f664b55a894b26495d20bdd6bc8a38a8cc2d253464586fce
+msc_worker_source_sha256=dd77578c39ae5c25fccc8fc4f1be93963eba848e65d480aec51aad3d17419628
 msc_min_lod_patch="$project_dir/patches/kosmickrisp/0100-msc-image-view-min-lod.patch"
 msc_min_lod_patch_sha256=88fbc70d45409cf7fbb0aaf32a1b6f8b48912bf1cc3a2f846b52ee878ac622df
 msc_sampler_lod_patch="$project_dir/patches/kosmickrisp/0101-msc-sampler-image-view-lod-order.patch"
@@ -124,13 +125,17 @@ graphics_key_patch_sha256=293d93eac35953350744a2d8365818e46f0152d8b96b8241cc61b0
 pipeline_futures_patch="$project_dir/patches/kosmickrisp/0149-msc-pipeline-futures.patch"
 pipeline_futures_patch_sha256=8df141f506c68dbcf900124543deae40b820228bb3fe22a0ec04a93d5b98871b
 pipeline_future_source="$project_dir/tools/kk_pipeline_future.h"
-pipeline_future_source_sha256=f033c9f21240440b86c0cc7524a404afe086f153a03401014dd8e6ae6a551203
+pipeline_future_source_sha256=ad5956b33af17b51eae914fb9f1ded27ce46857028d2c3dfd8014815ffd53c6c
 msc_futures_source="$project_dir/tools/kk_msc_futures.h"
-msc_futures_source_sha256=1200216e6b6c5006c6bf962a85605eabd8f6d86e2c728521baee3626bd108e5b
+msc_futures_source_sha256=d4141c4c11731aab6140bcb10a00d0ad1543e30e8547d814af60064308968a2e
 draw_skip_patch="$project_dir/patches/kosmickrisp/0153-warframe-pending-draw-policy.patch"
 draw_skip_patch_sha256=68545b2a60cf005c9260c345923f7fbe58a811d74d7d38405ff8b4769917ee69
 draw_skip_source="$project_dir/tools/kk_draw_skip.h"
 draw_skip_source_sha256=b9ff62e99afd57b0b39ecfdfcadab99b81372bd35ff2336bc3cd2c1fee334561
+compile_qos_patch="$project_dir/patches/kosmickrisp/0154-end-to-end-compile-qos.patch"
+compile_qos_patch_sha256=69af90f0558fd8512c562429ad022c31ee91af0427f254f84c2bfa5cef11e6b4
+compile_qos_source="$project_dir/tools/kk_compile_qos.h"
+compile_qos_source_sha256=050e60968e66b47c53bee94012b5d566b395f368d233858511aaeb177bc8d96c
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -220,7 +225,7 @@ patch70_sha256=2c711ca58bb0f2d7df33bf5cda7ce6459c0a34a927f66b265fe7967424588ff9
 render_restart_patch="$project_dir/patches/kosmickrisp/0136-defer-render-restart-after-barrier.patch"
 render_restart_patch_sha256=bdb918cb96b1622daa7f2aa0493020ec16e2cef4e5d4eb51c4ed5d6f8a678f89
 metal_cache_header="$project_dir/tools/limen_metal4_cache.h"
-metal_cache_header_sha256=225354638bcaf55f69bb654b04ce844991b7c4b4f95105eef4cf1634c82e34d4
+metal_cache_header_sha256=79ce03464cf4add0bff3a783253a7b4b01a98c4d7ffcafb540e5d0bfecbae53b
 patch72="$project_dir/patches/kosmickrisp/0072-opt-in-metal-source-request-logs.patch"
 patch72_sha256=7b92ecb725e9226e9eb52acc3ae0b570b12830b85dfd856d20611cdeb16e3d9e
 patch73="$project_dir/patches/kosmickrisp/0073-opt-in-gpl-driver-request-logs.patch"
@@ -828,11 +833,16 @@ if test -n "$msc_sdk"; then
     git -C "$build_source_dir" apply --check "$draw_skip_patch"
     git -C "$build_source_dir" apply "$draw_skip_patch"
     cp "$draw_skip_source" "$build_source_dir/src/kosmickrisp/vulkan/kk_draw_skip.h"
+    test "$(shasum -a 256 "$compile_qos_patch" | awk '{print $1}')" = "$compile_qos_patch_sha256"
+    test "$(shasum -a 256 "$compile_qos_source" | awk '{print $1}')" = "$compile_qos_source_sha256"
+    git -C "$build_source_dir" apply --check "$compile_qos_patch"
+    git -C "$build_source_dir" apply "$compile_qos_patch"
+    cp "$compile_qos_source" "$build_source_dir/src/kosmickrisp/vulkan/kk_compile_qos.h"
     # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
     msc_compiler_sha256=$(cat "$msc_patch" "$msc_graphics_patch" "$msc_descriptor_patch" "$msc_cache_patch" "$msc_graphics_io_patch" "$msc_vertex_patch" "$msc_sparse_patch" "$msc_address_patch" "$msc_pointer_patch" "$msc_coherence_patch" "$msc_address_vector_patch" "$msc_vertex_width_patch" "$msc_address_search_patch" "$msc_sparse_status_patch" "$msc_clip_admission_patch" "$msc_packed_vertex_patch" "$msc_vertex_clamp_patch" "$msc_dump_patch" | shasum -a 256 | awk '{print $1}')
-    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_source_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_worker_reuse_patch_sha256" "$msc_gpl_push_patch_sha256" "$msc_shadow_parity_patch_sha256" "$msc_integer_blend_patch_sha256" "$msc_derivative_patch_sha256" "$msc_clip_distance_patch_sha256" "$msc_meta_msl_patch_sha256" "$msc_worker_pool_patch_sha256" "$msc_no_unroll_patch_sha256" "$msc_xfb_patch_sha256" "$msc_key_diagnostics_patch_sha256" "$msc_lean_patch_sha256" "$msc_descriptor_arena_patch_sha256" "$msc_pending_waits_patch_sha256" "$msc_slot_blocks_patch_sha256" "$msc_lean_upgrade_patch_sha256" "$msc_same_queue_patch_sha256" "$pipeline_cache_export_patch_sha256" "$msc_vertex_image_store_patch_sha256" "$msc_lean_default_patch_sha256" "$msc_prune_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
+    msc_compiler_sha256=$(printf '%s\n' "$msc_compiler_sha256" "$msc_worker_patch_sha256" "$msc_worker_semantic_sha256" "$msc_min_lod_patch_sha256" "$msc_sampler_lod_patch_sha256" "$msc_cube_gradient_patch_sha256" "$msc_sparse_texel_patch_sha256" "$msc_null_texel_patch_sha256" "$msc_worker_fault_patch_sha256" "$msc_worker_rejection_patch_sha256" "$msc_worker_profile_patch_sha256" "$msc_vertex_recording_patch_sha256" "$msc_worker_reuse_patch_sha256" "$msc_gpl_push_patch_sha256" "$msc_shadow_parity_patch_sha256" "$msc_integer_blend_patch_sha256" "$msc_derivative_patch_sha256" "$msc_clip_distance_patch_sha256" "$msc_meta_msl_patch_sha256" "$msc_worker_pool_patch_sha256" "$msc_no_unroll_patch_sha256" "$msc_xfb_patch_sha256" "$msc_key_diagnostics_patch_sha256" "$msc_lean_patch_sha256" "$msc_descriptor_arena_patch_sha256" "$msc_pending_waits_patch_sha256" "$msc_slot_blocks_patch_sha256" "$msc_lean_upgrade_patch_sha256" "$msc_same_queue_patch_sha256" "$pipeline_cache_export_patch_sha256" "$msc_vertex_image_store_patch_sha256" "$msc_lean_default_patch_sha256" "$msc_prune_patch_sha256" "$msc_bundle_patch_sha256" "$msc_custom_border_patch_sha256" "$internal_metallib_patch_sha256" "$msc_sdk_manifest_sha256" | shasum -a 256 | awk '{print $1}')
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
         src/compiler/shader_info.h \
         src/compiler/nir/nir.h src/compiler/nir/nir_clone.c src/compiler/nir/nir_serialize.c \
@@ -841,6 +851,7 @@ if test -n "$msc_sdk"; then
         src/kosmickrisp/vulkan/kk_msc_lean.h src/kosmickrisp/vulkan/kk_msc_dump.h \
         src/kosmickrisp/vulkan/kk_pipeline_future.h src/kosmickrisp/vulkan/kk_msc_futures.h \
         src/kosmickrisp/vulkan/kk_msc_audit.h src/kosmickrisp/vulkan/kk_draw_skip.h \
+        src/kosmickrisp/vulkan/kk_compile_qos.h \
         src/kosmickrisp/vulkan/kk_cmd_meta.c \
         src/kosmickrisp/vulkan/kk_msc_worker.h src/kosmickrisp/vulkan/kk_msc_push.h \
         src/kosmickrisp/vulkan/kk_msc_worker_transport.h \
@@ -1129,6 +1140,8 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'msc_futures_source_sha256=%s\n' "$msc_futures_source_sha256"
         printf 'draw_skip_patch_sha256=%s\n' "$draw_skip_patch_sha256"
         printf 'draw_skip_source_sha256=%s\n' "$draw_skip_source_sha256"
+        printf 'compile_qos_patch_sha256=%s\n' "$compile_qos_patch_sha256"
+        printf 'compile_qos_source_sha256=%s\n' "$compile_qos_source_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"

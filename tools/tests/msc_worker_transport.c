@@ -32,7 +32,7 @@ static void timer(bool enabled)
 static void owned_worker(pid_t pid, int input, int output, bool force)
 {
    struct msc_worker *worker = calloc(1, sizeof(*worker)); CHECK(worker);
-   *worker = (struct msc_worker){pid, input, output};
+   *worker = (struct msc_worker){.pid = pid, .input = input, .output = output, .priority = -1};
    int64_t begin = msc_worker_now();
    msc_worker_destroy(worker);
    int64_t elapsed = msc_worker_now() - begin;
@@ -146,7 +146,7 @@ static void already_reaped(void)
    if (!gone) _exit(0);
    int status; CHECK(waitpid(gone, &status, 0) == gone);
    struct msc_worker *worker = calloc(1, sizeof(*worker)); CHECK(worker);
-   *worker = (struct msc_worker){gone, -1, -1};
+   *worker = (struct msc_worker){.pid = gone, .input = -1, .output = -1, .priority = -1};
    msc_worker_destroy(worker);
    CHECK(kill(survivor, 0) == 0);
    CHECK(kill(survivor, SIGTERM) == 0);

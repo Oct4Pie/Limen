@@ -63,6 +63,7 @@ msc_workers = 0
 msc_lean = true
 msc_warm_workers = false
 msc_prune = false
+compile_qos = false
 draw_skip = "off"
 draw_skip_wait_ms = 10
 draw_skip_min_frames = 0

@@ -10,6 +10,11 @@
 #include <string.h>
 #include <errno.h>
 #include <time.h>
+#include <stdio.h>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#include <unistd.h>
+#endif
 
 enum kk_future_state { KK_FUTURE_QUEUED, KK_FUTURE_RUNNING, KK_FUTURE_DONE };
 struct kk_future;
@@ -34,10 +39,76 @@ struct kk_future {
    int32_t result;
    unsigned published;
    unsigned urgent;
+#ifdef __APPLE__
+   pthread_t runner;
+   bool has_runner;
+   pthread_override_t qos_override;
+   int priority_fd;
+   uint64_t priority_sequence;
+#endif
    void *data;
    int32_t (*run)(void *);
    void (*destroy)(void *);
 };
+
+#ifdef __APPLE__
+static _Thread_local struct kk_future *kk_future_current;
+
+static bool
+kk_compile_qos_enabled(void)
+{
+   const char *value = getenv("LIMEN_KK_COMPILE_QOS");
+   return value && !strcmp(value, "1");
+}
+
+/* Called while holding the job's pool mutex. FD lifetime is protected by that
+ * same mutex: a completed request detaches before its worker can be reused. */
+static void
+kk_future_signal_priority(struct kk_future *job)
+{
+   if (job->priority_fd < 0) return;
+   ssize_t sent;
+   do { sent = write(job->priority_fd, &job->priority_sequence, sizeof(uint64_t)); }
+   while (sent < 0 && errno == EINTR);
+   if (sent != sizeof(uint64_t))
+      fprintf(stderr, "LIMEN_COMPILE_QOS:phase=notify-failed errno=%d\n", errno);
+}
+
+static inline bool
+kk_future_attach_priority(int fd, uint64_t sequence)
+{
+   struct kk_future *job = kk_future_current;
+   if (!job || !kk_compile_qos_enabled()) return false;
+   pthread_mutex_lock(&job->pool->mutex);
+   job->priority_fd = fd;
+   job->priority_sequence = sequence;
+   bool urgent = __atomic_load_n(&job->urgent, __ATOMIC_ACQUIRE);
+   if (urgent) kk_future_signal_priority(job);
+   pthread_mutex_unlock(&job->pool->mutex);
+   return urgent;
+}
+
+static inline void
+kk_future_detach_priority(void)
+{
+   struct kk_future *job = kk_future_current;
+   if (!job) return;
+   pthread_mutex_lock(&job->pool->mutex);
+   job->priority_fd = -1;
+   pthread_mutex_unlock(&job->pool->mutex);
+}
+
+static void
+kk_future_refresh_qos(void)
+{
+   if (kk_future_current && kk_compile_qos_enabled()) {
+      unsigned urgent = __atomic_load_n(&kk_future_current->urgent, __ATOMIC_ACQUIRE);
+      int result = pthread_set_qos_class_self_np(urgent ? QOS_CLASS_USER_INTERACTIVE :
+                                                QOS_CLASS_BACKGROUND, 0);
+      if (result) fprintf(stderr, "LIMEN_COMPILE_QOS:phase=set-failed error=%d\n", result);
+   }
+}
+#endif
 
 static void
 kk_future_unlink_queue(struct kk_future_pool *pool, struct kk_future *job)
@@ -95,8 +166,28 @@ kk_future_ref(struct kk_future *job)
 static void
 kk_future_execute(struct kk_future *job)
 {
+#ifdef __APPLE__
+   struct kk_future *previous = kk_future_current;
+   qos_class_t saved_qos;
+   int saved_relative;
+   pthread_get_qos_class_np(pthread_self(), &saved_qos, &saved_relative);
+   kk_future_current = job;
+   pthread_mutex_lock(&job->pool->mutex);
+   job->runner = pthread_self();
+   job->has_runner = true;
+   pthread_mutex_unlock(&job->pool->mutex);
+   kk_future_refresh_qos();
+#endif
    int32_t result = job->run(job->data);
    pthread_mutex_lock(&job->pool->mutex);
+#ifdef __APPLE__
+   job->has_runner = false;
+   job->priority_fd = -1;
+   if (job->qos_override) {
+      pthread_override_qos_class_end_np(job->qos_override);
+      job->qos_override = NULL;
+   }
+#endif
    job->result = result;
    job->state = KK_FUTURE_DONE;
    --job->pool->pending;
@@ -105,6 +196,12 @@ kk_future_execute(struct kk_future *job)
    __atomic_store_n(&job->published, 1, __ATOMIC_RELEASE);
    pthread_cond_broadcast(&job->pool->changed);
    pthread_mutex_unlock(&job->pool->mutex);
+#ifdef __APPLE__
+   kk_future_current = previous;
+   if (kk_compile_qos_enabled())
+      pthread_set_qos_class_self_np(saved_qos == QOS_CLASS_UNSPECIFIED ?
+                                  QOS_CLASS_DEFAULT : saved_qos, saved_relative);
+#endif
    kk_future_unref(job);
 }
 
@@ -166,6 +263,9 @@ kk_future_submit(struct kk_future_pool *pool, const uint8_t *key, void *data,
       return NULL;
    }
    job->pool = pool;
+#ifdef __APPLE__
+   job->priority_fd = -1;
+#endif
    job->data = data;
    job->run = run;
    job->destroy = destroy;
@@ -242,8 +342,18 @@ static void
 kk_future_prioritize(struct kk_future *job)
 {
    struct kk_future_pool *pool = job->pool;
-   __atomic_store_n(&job->urgent, 1, __ATOMIC_RELEASE);
+   bool first = !__atomic_exchange_n(&job->urgent, 1, __ATOMIC_ACQ_REL);
    pthread_mutex_lock(&pool->mutex);
+#ifdef __APPLE__
+   if (first && kk_compile_qos_enabled()) {
+      if (job->has_runner && !job->qos_override)
+         job->qos_override = pthread_override_qos_class_start_np(
+            job->runner, QOS_CLASS_USER_INTERACTIVE, 0);
+      kk_future_signal_priority(job);
+   }
+#else
+   (void)first;
+#endif
    if (job->state == KK_FUTURE_QUEUED && pool->head != job) {
       kk_future_unlink_queue(pool, job);
       job->queue_next = pool->head;

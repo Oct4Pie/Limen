@@ -348,6 +348,10 @@ pub fn build_bundle_launch_plan(
     if let Some(lane) = catalogue.host_vulkan_lanes.get("kosmickrisp") {
         for (key, value) in [
             (
+                "LIMEN_KK_COMPILE_QOS",
+                lane.compile_qos.map(|v| u8::from(v).to_string()),
+            ),
+            (
                 "LIMEN_KK_DRAW_SKIP",
                 lane.draw_skip.map(|v| v.driver_value().to_owned()),
             ),
@@ -2422,6 +2426,7 @@ mod tests {
             ("LIMEN_KK_MSC_WORKERS", "0"),
             ("LIMEN_KK_MSC_LEAN", "1"),
             ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
+            ("LIMEN_KK_COMPILE_QOS", "0"),
             ("LIMEN_KK_METAL_ASYNC", "0"),
             ("LIMEN_KK_METAL_INFLIGHT", "0"),
             ("LIMEN_KK_MSC_WARM_WORKERS", "0"),

@@ -14,6 +14,25 @@
 #include <pthread.h>
 #include <errno.h>
 #include <assert.h>
+#include <pthread/qos.h>
+#include <mach/mach.h>
+#include <mach/thread_info.h>
+
+static inline void limen_metal4_log_qos(const char *kind)
+{
+   const char *enabled = getenv("LIMEN_KK_COMPILE_QOS");
+   if (!enabled || strcmp(enabled, "1")) return;
+   thread_extended_info_data_t info = {0};
+   mach_msg_type_number_t count = THREAD_EXTENDED_INFO_COUNT;
+   thread_t port = pthread_mach_thread_np(pthread_self());
+   kern_return_t status = thread_info(port, THREAD_EXTENDED_INFO,
+                                     (thread_info_t)&info, &count);
+   uint64_t thread = 0;
+   pthread_threadid_np(NULL, &thread);
+   fprintf(stderr, "LIMEN_COMPILE_QOS:phase=metal-call kind=%s pid=%d thread=%llu assigned=%u current_priority=%d base_priority=%d mach_status=%d\n",
+      kind, getpid(), (unsigned long long)thread, qos_class_self(),
+      info.pth_curpri, info.pth_priority, status);
+}
 
 static const uint64_t limen_metal4_default_budget = 4ull * 1024 * 1024 * 1024;
 
@@ -144,6 +163,7 @@ limen_metal4_compute_task(id<MTL4Compiler> compiler, MTL4ComputePipelineDescript
 {
    LimenMetal4Tasks *tasks = limen_metal4_tasks(compiler);
    limen_metal4_task_enter(tasks);
+   limen_metal4_log_qos("compute");
    id<MTLComputePipelineState> result;
    if (!tasks->asynchronous) {
       result = [compiler newComputePipelineStateWithDescriptor:desc
@@ -174,6 +194,7 @@ limen_metal4_render_task(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *desc
 {
    LimenMetal4Tasks *tasks = limen_metal4_tasks(compiler);
    limen_metal4_task_enter(tasks);
+   limen_metal4_log_qos("render");
    id<MTLRenderPipelineState> result;
    if (!tasks->asynchronous) {
       result = link ?
@@ -866,6 +887,7 @@ limen_metal4_library(id<MTL4Compiler> compiler, NSString *source, MTLLanguageVer
    if (cache) __atomic_fetch_add(&cache->sourceCalls, 1, __ATOMIC_RELAXED);
    limen_metal4_source_log(cache, key, source, "begin", requestStarted, -1);
    double metalStarted = limen_metal4_clock();
+   limen_metal4_log_qos("source");
    id<MTLLibrary> library = [compiler newLibraryWithDescriptor:desc error:error];
    if (cache) __atomic_fetch_add(&cache->sourceMetalNs,
       (uint64_t)((limen_metal4_clock()-metalStarted)*1e9), __ATOMIC_RELAXED);

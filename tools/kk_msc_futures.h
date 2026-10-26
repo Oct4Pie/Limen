@@ -66,6 +66,14 @@ msc_future_run(void *ptr)
    VkResult result = VK_SUCCESS;
    const char *failure_app = getenv("LIMEN_KK_PIPELINE_TEST_FAIL_APP");
    const char *app_name = data->dev->vk.physical->instance->app_info.app_name;
+   const char *urgent_app = getenv("LIMEN_KK_PIPELINE_TEST_URGENT_APP");
+   if (urgent_app && app_name && !strcmp(urgent_app, app_name)) {
+      /* Exact-profile cost control only; doesn't simulate a rendered frame. */
+      kk_future_prioritize(kk_future_current);
+      kk_future_refresh_qos();
+      fprintf(stderr, "LIMEN_COMPILE_QOS:phase=diagnostic-urgent future=%llu\n",
+         (unsigned long long)data->id);
+   }
    const char *delay_app = getenv("LIMEN_KK_PIPELINE_TEST_DELAY_APP");
    if (delay_app && app_name && !strcmp(delay_app, app_name))
       usleep(MIN2(debug_get_num_option("LIMEN_KK_PIPELINE_TEST_DELAY_MS", 250), 2000) * 1000);
@@ -138,6 +146,7 @@ msc_future_destroy(void *ptr)
 static bool
 msc_future_pool_init(struct kk_device *dev)
 {
+   fprintf(stderr, "LIMEN_COMPILE_QOS:phase=policy enabled=%d\n", kk_compile_qos_enabled());
    msc_draw_skip_init(dev);
    const VkAllocationCallbacks *normal = vk_default_allocator();
    const VkAllocationCallbacks *alloc = &dev->vk.alloc;

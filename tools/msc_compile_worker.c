@@ -22,6 +22,9 @@ static int64_t profile_now(void)
 int main(int argc, char **argv)
 {
    if (argc != 2 || argv[1][0] != '/') return 2;
+   const char *qos = getenv("LIMEN_KK_COMPILE_QOS");
+   if (qos && !strcmp(qos, "1") &&
+       pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0)) return 2;
    const char *profile_value = getenv("LIMEN_KK_MSC_WORKER_PROFILE");
    bool profile = profile_value && !strcmp(profile_value, "1");
    int64_t started = profile ? profile_now() : 0;
