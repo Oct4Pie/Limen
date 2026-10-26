@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Local KK bridge helper. Exact source libraries can be reused in memory;
  * archive hits alone do not prove zero source compiler-service work.
+ * Async task admission additions:
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -12,6 +13,7 @@
 #include <time.h>
 #include <pthread.h>
 #include <errno.h>
+#include <assert.h>
 
 static const uint64_t limen_metal4_default_budget = 4ull * 1024 * 1024 * 1024;
 
@@ -51,6 +53,154 @@ static inline double limen_metal4_clock(void)
    struct timespec now;
    clock_gettime(CLOCK_MONOTONIC, &now);
    return now.tv_sec + now.tv_nsec / 1e9;
+}
+
+/* One admission gate per shared MTL4Compiler, never one compiler per worker.
+ * The native task wait stays on a pipeline worker; the render thread only
+ * waits when it actually needs that pipeline. App-wide admission is separate
+ * from this per-process Metal-device ceiling. */
+@interface LimenMetal4Tasks : NSObject {
+@public
+   NSCondition *condition;
+   NSUInteger active, limit;
+   BOOL asynchronous;
+}
+@end
+
+@implementation LimenMetal4Tasks
+- (instancetype)init {
+   self = [super init];
+   if (self) condition = [NSCondition new];
+   return self;
+}
+- (void)dealloc {
+   [condition release];
+   [super dealloc];
+}
+@end
+
+static char limen_metal4_tasks_key;
+
+static inline LimenMetal4Tasks *limen_metal4_tasks(id<MTL4Compiler> compiler)
+{
+   @synchronized (compiler) {
+      LimenMetal4Tasks *tasks = objc_getAssociatedObject(compiler, &limen_metal4_tasks_key);
+      if (!tasks) {
+         tasks = [[LimenMetal4Tasks new] autorelease];
+         const char *mode = getenv("LIMEN_KK_METAL_ASYNC");
+         tasks->asynchronous = mode && !strcmp(mode, "1");
+         const char *value = getenv("LIMEN_KK_METAL_INFLIGHT");
+         char *end = NULL;
+         unsigned long requested = value ? strtoul(value, &end, 10) : 0;
+         if (value && (!*value || *end || requested > 64)) requested = 0;
+         tasks->limit = requested;
+         if (!tasks->limit && tasks->asynchronous)
+            tasks->limit = MAX((NSUInteger)1,
+               MIN((NSUInteger)64, compiler.device.maximumConcurrentCompilationTaskCount));
+         objc_setAssociatedObject(compiler, &limen_metal4_tasks_key, tasks,
+                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+         fprintf(stderr, "LIMEN_METAL_TASKS:async=%d limit=%lu\n",
+                 tasks->asynchronous, (unsigned long)tasks->limit);
+      }
+      return tasks;
+   }
+}
+
+static inline void limen_metal4_task_enter(LimenMetal4Tasks *tasks)
+{
+   if (!tasks->limit) return;
+   [tasks->condition lock];
+   while (tasks->active >= tasks->limit) [tasks->condition wait];
+   tasks->active++;
+   [tasks->condition unlock];
+}
+
+static inline void limen_metal4_task_leave(LimenMetal4Tasks *tasks)
+{
+   if (!tasks->limit) return;
+   [tasks->condition lock];
+   assert(tasks->active);
+   tasks->active--;
+   [tasks->condition signal];
+   [tasks->condition unlock];
+}
+
+/* waitUntilCompleted waits for Metal's task; the condition also publishes the
+ * completion handler's retained result/error before this stack frame leaves. */
+static inline void limen_metal4_task_wait(id<MTL4CompilerTask> task,
+                                        NSCondition *ready, BOOL *completed)
+{
+   if (!task) return;
+   [task waitUntilCompleted];
+   [ready lock];
+   while (!*completed) [ready wait];
+   [ready unlock];
+   [task release];
+}
+
+static inline id<MTLComputePipelineState>
+limen_metal4_compute_task(id<MTL4Compiler> compiler, MTL4ComputePipelineDescriptor *desc,
+                          NSError **error)
+{
+   LimenMetal4Tasks *tasks = limen_metal4_tasks(compiler);
+   limen_metal4_task_enter(tasks);
+   id<MTLComputePipelineState> result;
+   if (!tasks->asynchronous) {
+      result = [compiler newComputePipelineStateWithDescriptor:desc
+                         compilerTaskOptions:nil error:error];
+   } else {
+      NSCondition *ready = [NSCondition new];
+      __block BOOL completed = NO;
+      __block id<MTLComputePipelineState> pipeline = nil;
+      __block NSError *failure = nil;
+      id<MTL4CompilerTask> task = [compiler newComputePipelineStateWithDescriptor:desc
+         compilerTaskOptions:nil completionHandler:^(id<MTLComputePipelineState> p, NSError *e) {
+            [ready lock];
+            pipeline = [p retain]; failure = [e retain]; completed = YES;
+            [ready signal]; [ready unlock];
+         }];
+      limen_metal4_task_wait(task, ready, &completed);
+      [ready release];
+      if (error) *error = [failure autorelease]; else [failure release];
+      result = pipeline;
+   }
+   limen_metal4_task_leave(tasks);
+   return result;
+}
+
+static inline id<MTLRenderPipelineState>
+limen_metal4_render_task(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *desc,
+                        MTL4RenderPipelineDynamicLinkingDescriptor *link, NSError **error)
+{
+   LimenMetal4Tasks *tasks = limen_metal4_tasks(compiler);
+   limen_metal4_task_enter(tasks);
+   id<MTLRenderPipelineState> result;
+   if (!tasks->asynchronous) {
+      result = link ?
+         [compiler newRenderPipelineStateWithDescriptor:desc dynamicLinkingDescriptor:link
+                      compilerTaskOptions:nil error:error] :
+         [compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+   } else {
+      NSCondition *ready = [NSCondition new];
+      __block BOOL completed = NO;
+      __block id<MTLRenderPipelineState> pipeline = nil;
+      __block NSError *failure = nil;
+      MTLNewRenderPipelineStateCompletionHandler done = ^(id<MTLRenderPipelineState> p, NSError *e) {
+         [ready lock];
+         pipeline = [p retain]; failure = [e retain]; completed = YES;
+         [ready signal]; [ready unlock];
+      };
+      id<MTL4CompilerTask> task = link ?
+         [compiler newRenderPipelineStateWithDescriptor:desc dynamicLinkingDescriptor:link
+                      compilerTaskOptions:nil completionHandler:done] :
+         [compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil completionHandler:done];
+      limen_metal4_task_wait(task, ready, &completed);
+      [ready release];
+      if (error) *error = [failure autorelease]; else [failure release];
+      result = pipeline;
+   }
+   limen_metal4_task_leave(tasks);
+   return result;
 }
 
 static char limen_metal4_archive_path_key;
@@ -783,7 +933,7 @@ limen_metal4_compute(id<MTL4Compiler> compiler, MTL4ComputePipelineDescriptor *d
    if (cache && cache->requestLogging)
       fprintf(stderr, "LIMEN_METAL_CACHE:kind=compute:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache->archives.count > 0);
    if (op.start) op.lookup = limen_metal4_clock();
-   id<MTLComputePipelineState> pipeline = [compiler newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+   id<MTLComputePipelineState> pipeline = limen_metal4_compute_task(compiler, desc, error);
    if (pipeline) limen_metal4_record_pipeline(cache, key);
    limen_metal4_end(cache, pipeline != nil, "compute", "miss", op);
    return pipeline;
@@ -826,9 +976,7 @@ limen_metal4_render_linked(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *de
    if (cache && cache->requestLogging)
       fprintf(stderr, "LIMEN_METAL_CACHE:kind=render:archive-hit=0:pipeline-compile-required=1:previously-seen=%d\n", cache->archives.count > 0);
    if (op.start) op.lookup = limen_metal4_clock();
-   id<MTLRenderPipelineState> pipeline = link ?
-      [compiler newRenderPipelineStateWithDescriptor:desc dynamicLinkingDescriptor:link compilerTaskOptions:nil error:error] :
-      [compiler newRenderPipelineStateWithDescriptor:desc compilerTaskOptions:nil error:error];
+   id<MTLRenderPipelineState> pipeline = limen_metal4_render_task(compiler, desc, link, error);
    if (pipeline) limen_metal4_record_pipeline(cache, key);
    limen_metal4_end(cache, pipeline != nil, "render", "miss", op);
    return pipeline;

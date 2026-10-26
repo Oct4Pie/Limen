@@ -308,6 +308,16 @@ pub struct CompilerPolicy {
     pub maximize_compilation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline_futures: Option<PipelineFuturePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metal_tasks: Option<MetalTaskPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetalTaskPolicy {
+    pub asynchronous: bool,
+    /// Zero uses the Metal device's advertised count when async is enabled.
+    pub inflight: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

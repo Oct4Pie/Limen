@@ -353,6 +353,14 @@ pub fn build_bundle_launch_plan(
                 lane.pipeline_futures.map(|v| u8::from(v).to_string()),
             ),
             (
+                "LIMEN_KK_METAL_ASYNC",
+                lane.metal_async.map(|v| u8::from(v).to_string()),
+            ),
+            (
+                "LIMEN_KK_METAL_INFLIGHT",
+                lane.metal_inflight.map(|v| v.to_string()),
+            ),
+            (
                 "LIMEN_KK_PIPELINE_THREADS",
                 lane.pipeline_threads.map(|v| v.to_string()),
             ),
@@ -2390,6 +2398,8 @@ mod tests {
             ("LIMEN_KK_MSC_WORKERS", "0"),
             ("LIMEN_KK_MSC_LEAN", "1"),
             ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
+            ("LIMEN_KK_METAL_ASYNC", "0"),
+            ("LIMEN_KK_METAL_INFLIGHT", "0"),
             ("LIMEN_KK_PIPELINE_FUTURES", "0"),
             ("LIMEN_KK_PIPELINE_THREADS", "0"),
             ("LIMEN_KK_PIPELINE_PROMOTE", "1"),

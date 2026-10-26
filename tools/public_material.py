@@ -23,7 +23,7 @@ def catalogue(text):
         if omit and any(line.startswith(key + " = ") for key in (
             "shader_compiler", "msc_workers", "msc_lean", "maximize_compilation",
             "pipeline_futures", "pipeline_threads", "pipeline_promote", "pipeline_dedupe",
-            "pipeline_guest_creation"
+            "pipeline_guest_creation", "metal_async", "metal_inflight"
         )):
             # Compiler policy is a launch input, unlike checkout discovery
             # paths. Dropping it silently restores the MSL driver default.

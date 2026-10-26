@@ -610,6 +610,19 @@ impl SessionTelemetry {
             lean,
             maximize_compilation,
             pipeline_futures,
+            metal_tasks: (|| {
+                Some(crate::telemetry::MetalTaskPolicy {
+                    asynchronous: match get("LIMEN_KK_METAL_ASYNC") {
+                        Some("1") => true,
+                        Some("0") => false,
+                        _ => return None,
+                    },
+                    inflight: get("LIMEN_KK_METAL_INFLIGHT")?
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|v| *v <= 64)?,
+                })
+            })(),
         });
     }
 
@@ -733,6 +746,8 @@ mod tests {
                 ("LIMEN_KK_MSC_WORKERS", "0"),
                 ("LIMEN_KK_MSC_LEAN", "1"),
                 ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
+                ("LIMEN_KK_METAL_ASYNC", "1"),
+                ("LIMEN_KK_METAL_INFLIGHT", "4"),
                 ("LIMEN_KK_PIPELINE_FUTURES", "1"),
                 ("LIMEN_KK_PIPELINE_THREADS", "8"),
                 ("LIMEN_KK_PIPELINE_PROMOTE", "0"),
@@ -773,6 +788,9 @@ mod tests {
         assert_eq!(policy.workers, 0);
         assert!(policy.lean);
         assert!(!policy.maximize_compilation);
+        let metal = policy.metal_tasks.unwrap();
+        assert!(metal.asynchronous);
+        assert_eq!(metal.inflight, 4);
         let futures = policy.pipeline_futures.unwrap();
         assert!(futures.enabled);
         assert_eq!(futures.threads, 8);

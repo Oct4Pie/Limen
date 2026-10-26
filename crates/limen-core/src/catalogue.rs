@@ -387,6 +387,10 @@ pub struct HostVulkanLaneDefinition {
     #[serde(default)]
     pub maximize_compilation: Option<bool>,
     #[serde(default)]
+    pub metal_async: Option<bool>,
+    #[serde(default)]
+    pub metal_inflight: Option<u8>,
+    #[serde(default)]
     pub pipeline_futures: Option<bool>,
     #[serde(default)]
     pub pipeline_threads: Option<u8>,
@@ -413,6 +417,7 @@ impl HostVulkanLaneDefinition {
         self.msc_workers
             .max(self.pipeline_threads)
             .is_none_or(|v| v <= 16)
+            && self.metal_inflight.is_none_or(|v| v <= 64)
     }
 }
 
@@ -522,6 +527,14 @@ mod tests {
     use std::collections::BTreeMap;
 
     const CATALOGUE: &str = include_str!("../../../config/graphics-catalogue.toml");
+
+    #[test]
+    fn metal_task_budget_rejects_values_above_the_driver_limit() {
+        let maximum = CATALOGUE.replace("metal_inflight = 0", "metal_inflight = 64");
+        assert!(GraphicsCatalogue::from_toml(&maximum).is_ok());
+        let invalid = CATALOGUE.replace("metal_inflight = 0", "metal_inflight = 65");
+        assert!(GraphicsCatalogue::from_toml(&invalid).is_err());
+    }
 
     #[test]
     fn parses_the_shared_user_facing_catalogue() {
