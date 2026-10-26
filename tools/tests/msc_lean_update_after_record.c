@@ -1,5 +1,6 @@
-/* Late update-after-bind descriptors must work without replaying a recorded
- * command buffer. Only the descriptor's sampler changes after vkEndCommandBuffer;
+/* Late update-after-bind descriptors must work when the application doesn't
+ * re-record its command buffer. The observed-use option may re-encode inside
+ * the driver. Only the sampler changes after vkEndCommandBuffer;
  * pipeline creation and recording happen before any custom sampler exists.
  * SPDX-License-Identifier: MIT */
 #define main texel_fixture_main
@@ -42,20 +43,31 @@ static void write_set(VkDevice d,VkDescriptorSet set,VkImageView view,VkSampler 
 }
 int main(int argc,char **argv) {
     if(argc!=6) return 2;
+#ifdef LIMEN_USE_VOLK
+    CHECK(volkInitialize());
+#endif
     unsigned kind=(unsigned)strtoul(argv[2],0,10),separate=(unsigned)strtoul(argv[3],0,10),
              minlod=(unsigned)strtoul(argv[4],0,10),reduction=(unsigned)strtoul(argv[5],0,10);
     REQUIRE(kind<3 && separate<2 && minlod==0 && reduction==0);
-    VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_3};
+    VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .pApplicationName="limen-lean-update-after-record",.apiVersion=VK_API_VERSION_1_3};
     const char *portability=VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
     VkInstanceCreateInfo ici={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app,
         .flags=VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR,.enabledExtensionCount=1,.ppEnabledExtensionNames=&portability};
     VkInstance instance;CHECK(vkCreateInstance(&ici,0,&instance));
+#ifdef LIMEN_USE_VOLK
+    volkLoadInstance(instance);
+#endif
     uint32_t count=1;VkPhysicalDevice physical;CHECK(vkEnumeratePhysicalDevices(instance,&count,&physical));REQUIRE(count==1);
     VkPhysicalDeviceDriverProperties driver={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 props={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&driver};
     vkGetPhysicalDeviceProperties2(physical,&props);
     fprintf(stderr,"driverID=%u driverName=%s\n",driver.driverID,driver.driverName);
+#ifdef LIMEN_USE_VOLK
+    REQUIRE(driver.driverID==VK_DRIVER_ID_MESA_VENUS);
+#else
     REQUIRE(driver.driverID==VK_DRIVER_ID_MESA_KOSMICKRISP);
+#endif
     VkPhysicalDeviceRobustness2FeaturesEXT robustness={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
     VkPhysicalDeviceImageViewMinLodFeaturesEXT minimum={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_MIN_LOD_FEATURES_EXT,.pNext=&robustness};
     VkPhysicalDeviceBorderColorSwizzleFeaturesEXT swizzle={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BORDER_COLOR_SWIZZLE_FEATURES_EXT,.pNext=&minimum};
@@ -82,7 +94,11 @@ int main(int argc,char **argv) {
         VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,VK_EXT_ROBUSTNESS_2_EXTENSION_NAME};
     VkDeviceCreateInfo di={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.pNext=&features,
         .queueCreateInfoCount=1,.pQueueCreateInfos=&qi,.enabledExtensionCount=5,.ppEnabledExtensionNames=extensions};
-    VkDevice d;CHECK(vkCreateDevice(physical,&di,0,&d));VkQueue queue;vkGetDeviceQueue(d,family,0,&queue);
+    VkDevice d;CHECK(vkCreateDevice(physical,&di,0,&d));
+#ifdef LIMEN_USE_VOLK
+    volkLoadDevice(d);
+#endif
+    VkQueue queue;vkGetDeviceQueue(d,family,0,&queue);
     PFN_vkCmdPushDescriptorSetKHR push=(PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(d,"vkCmdPushDescriptorSetKHR");REQUIRE(push);
     double color[2][4]={{0.25,0.5,0.75,1},{0.75,0.625,0.5,0.375}};
     double border_a[4]={3,-2,0.5,1.5},border_b[4]={1.25,0.75,-0.25,2};
@@ -171,7 +187,8 @@ int main(int argc,char **argv) {
     VkCommandPool commands;CHECK(vkCreateCommandPool(d,&cpi,0,&commands));
     VkCommandBufferAllocateInfo cai={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,.commandPool=commands,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1};
     VkCommandBuffer cmd;CHECK(vkAllocateCommandBuffers(d,&cai,&cmd));
-    VkCommandBufferBeginInfo bi={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};CHECK(vkBeginCommandBuffer(cmd,&bi));
+    VkCommandBufferBeginInfo bi={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags=getenv("LIMEN_UAB_ONE_TIME")?VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT:0};CHECK(vkBeginCommandBuffer(cmd,&bi));
     VkImageMemoryBarrier ib={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
         .oldLayout=VK_IMAGE_LAYOUT_UNDEFINED,.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,

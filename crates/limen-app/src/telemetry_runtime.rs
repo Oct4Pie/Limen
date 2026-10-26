@@ -638,6 +638,11 @@ impl SessionTelemetry {
         })();
         self.requested.compiler_policy = Some(crate::telemetry::CompilerPolicy {
             cold_draws: None,
+            observed_emulation: match get("LIMEN_KK_MSC_OBSERVED") {
+                Some("1") => Some(true),
+                Some("0") => Some(false),
+                _ => None,
+            },
             compile_qos: match get("LIMEN_KK_COMPILE_QOS") {
                 Some("1") => Some(true),
                 Some("0") => Some(false),
@@ -798,6 +803,7 @@ mod tests {
                 ("LIMEN_KK_MSC_PRUNE", "1"),
                 ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
                 ("LIMEN_KK_COMPILE_QOS", "1"),
+                ("LIMEN_KK_MSC_OBSERVED", "1"),
                 ("LIMEN_KK_METAL_ASYNC", "1"),
                 ("LIMEN_KK_METAL_INFLIGHT", "4"),
                 ("LIMEN_KK_PIPELINE_FUTURES", "1"),
@@ -850,6 +856,7 @@ mod tests {
         assert_eq!(policy.warm_workers, Some(true));
         assert_eq!(policy.prune_emulation, Some(true));
         assert_eq!(policy.compile_qos, Some(true));
+        assert_eq!(policy.observed_emulation, Some(true));
         assert_eq!(
             policy.cold_draws.map(|p| p.mode),
             Some(limen_core::ColdDrawMode::Bounded)

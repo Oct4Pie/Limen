@@ -74,6 +74,7 @@ static void late_begin_render_pass(VkCommandBuffer cmd, const VkRenderPassBeginI
 {
     if (!triggered) {
         triggered = true;
+        if (getenv("LIMEN_LEAN_TEST_DRAIN")) CHECK(vkDeviceWaitIdle(late_device));
         VkSamplerCustomBorderColorCreateInfoEXT custom = {
             .sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
             .customBorderColor = {.float32 = {0.25f, 0.5f, 0.75f, 1.0f}},

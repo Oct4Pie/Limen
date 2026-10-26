@@ -32,6 +32,7 @@ def main():
     parser.add_argument("--mode", choices=("msl", "msc", "both"), default="both")
     parser.add_argument("--allow-fallback", action="store_true",
                         help="Require explicit normal-request MSL fallback for live sparse status")
+    parser.add_argument("--observed-emulation", action="store_true")
     args = parser.parse_args()
     driver, converter, build, output = [getattr(args, name).resolve()
                                        for name in ("driver", "converter", "build", "output")]
@@ -43,6 +44,9 @@ def main():
                 VK_DRIVER_FILES=str(driver / "icd.d/kosmickrisp_mesa_icd.aarch64.json"),
                 LIMEN_KK_MSC_DYLIB=str(converter), LIMEN_KK_MSC_COMPARE="0" if args.allow_fallback else "1",
                 LIMEN_KK_CACHE_LOG="1", MESA_SHADER_CACHE_DISABLE="false")
+    if args.observed_emulation:
+        base.update(LIMEN_KK_MSC_OBSERVED='1', LIMEN_KK_MSC_LEAN='1',
+                    LIMEN_KK_MSC_PRUNE='1', LIMEN_KK_COMPILE_QOS='1')
     unused_status = args.status in ("capability-only", "colour-only")
     if unused_status:
         base["DXIL_DEBUG"] = "dump_module"

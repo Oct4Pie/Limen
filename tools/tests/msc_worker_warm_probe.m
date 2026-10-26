@@ -64,10 +64,24 @@ static void *second_device(void *unused)
    return NULL;
 }
 
+static atomic_uint reserved_entered, reserved_acquired;
+static unsigned promoted;
+static void *reserved_request(void *unused)
+{
+   (void)unused;
+   msc_waiter_urgent = &promoted;
+   atomic_store(&reserved_entered, 1);
+   struct msc_worker *worker = msc_worker_get(msc_worker_now() + 2000000000);
+   assert(worker);
+   atomic_store(&reserved_acquired, 1);
+   return worker;
+}
+
 __attribute__((visibility("default"))) int warm_probe(void)
 {
    assert(!msc_worker_profile_enabled());
    bool warm = msc_worker_warm_enabled(), bad = getenv("PROBE_BAD_READY");
+   bool reserve = getenv("PROBE_RESERVED");
    pthread_t other;
    if (warm && !bad) assert(!pthread_create(&other, NULL, second_device, NULL));
    bool ready = msc_worker_pool_hold(true);
@@ -80,9 +94,28 @@ __attribute__((visibility("default"))) int warm_probe(void)
       assert(ready);
       assert(before == (warm ? 4u : 0u));
       struct msc_worker *workers[4];
-      for (unsigned i = 0; i < 4; ++i) {
+      unsigned background = 0;
+      if (reserve) msc_waiter_urgent = &background;
+      for (unsigned i = 0; i < (reserve ? 3u : 4u); ++i) {
          workers[i] = msc_worker_get(msc_worker_now() + 2000000000);
          assert(workers[i]);
+      }
+      msc_waiter_urgent = NULL;
+      if (reserve) {
+         pthread_t request;
+         assert(!pthread_create(&request, NULL, reserved_request, NULL));
+         while (!atomic_load(&reserved_entered)) usleep(1000);
+         usleep(20000);
+         assert(!atomic_load(&reserved_acquired));
+         pthread_mutex_lock(&msc_pool.lock);
+         assert(msc_pool.idle_count == 1);
+         pthread_mutex_unlock(&msc_pool.lock);
+         __atomic_store_n(&promoted, 1, __ATOMIC_RELEASE);
+         msc_pool_priority_changed(NULL);
+         void *result;
+         assert(!pthread_join(request, &result));
+         assert(atomic_load(&reserved_acquired));
+         workers[3] = result;
       }
       for (unsigned i = 0; i < 4; ++i) {
          uint32_t request = 42, bytes = 0;
@@ -97,8 +130,8 @@ __attribute__((visibility("default"))) int warm_probe(void)
    }
    msc_worker_pool_hold(false);
    assert(msc_pool.live == 0 && msc_pool.idle_count == 0);
-   printf("warm=%d bad=%d spawns_before_requests=%u spawns_total=%u passed=1\n",
-          warm, bad, before, atomic_load(&spawns));
+   printf("warm=%d bad=%d reserved=%d spawns_before_requests=%u spawns_total=%u passed=1\n",
+          warm, bad, reserve, before, atomic_load(&spawns));
    return 0;
 }
 #endif

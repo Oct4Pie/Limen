@@ -44,14 +44,15 @@ msc_audit_stage(struct kk_device *dev, struct vk_shader_compile_info *info,
       if (info->set_layouts[s])
          uab |= !!(vk_to_kk_descriptor_set_layout(info->set_layouts[s])->flags &
                     VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT);
-   fprintf(stderr, "LIMEN_MSC_AUDIT:worker=%u:thread=%llu:future=%llu:stage=%u:key=%s:lean=%d:requested-lean=%s:prune=%d:view-min-lod-feature=%u:custom-border-feature=%u:sampler-minmax-feature=%u:emulation=%u:uab=%u:shader-flags=%u:compatibility=525:source-nir-instructions=%u:source-nir-textures=%u\n",
+   fprintf(stderr, "LIMEN_MSC_AUDIT:worker=%u:thread=%llu:future=%llu:stage=%u:key=%s:lean=%d:requested-lean=%s:prune=%d:view-min-lod-feature=%u:custom-border-feature=%u:sampler-minmax-feature=%u:emulation=%u:uab=%u:shader-flags=%u:compatibility=525:source-nir-instructions=%u:source-nir-textures=%u:observed-policy=%d:sparse-feature=%u\n",
            (unsigned)getpid(), (unsigned long long)thread,
            (unsigned long long)kk_pipeline_future_id, info->stage,
            key ? msc_key_string(key).UTF8String : "none", msc_lean(),
            getenv("LIMEN_KK_MSC_LEAN") ?: "unset", msc_prune(),
            dev->vk.enabled_features.minLod, dev->vk.enabled_features.customBorderColors,
            dev->vk.enabled_features.samplerFilterMinmax, emulation, uab,
-           info->flags, instructions, textures);
+           info->flags, instructions, textures, kk_msc_observed_enabled(),
+           dev->vk.enabled_features.sparseBinding);
 }
 
 static void

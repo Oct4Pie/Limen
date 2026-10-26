@@ -389,6 +389,8 @@ pub struct HostVulkanLaneDefinition {
     #[serde(default)]
     pub msc_prune: Option<bool>,
     #[serde(default)]
+    pub msc_observed: Option<bool>,
+    #[serde(default)]
     pub compile_qos: Option<bool>,
     #[serde(default)]
     pub draw_skip: Option<crate::ColdDrawMode>,

@@ -1,5 +1,8 @@
 /* Packed RGB32 and native R32 reads with offset, range, size, OOB and memory guards. */
 #include <vulkan/vulkan.h>
+#ifdef LIMEN_USE_VOLK
+#include "volk.h"
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -10,12 +10,14 @@ struct kk_msc_future_data {
    uint64_t id, creator_thread;
    uint32_t count;
    bool ran, full_emulation;
+   uint32_t target_emulation;
    uint64_t first_skip_ns, finished_ns;
    unsigned skipped_draws;
 };
 
 static bool msc_upgrade_compile(struct kk_device *dev,
-   struct kk_msc_recipe *recipe, struct vk_shader **out, const char **reason);
+   struct kk_msc_recipe *recipe, struct vk_shader **out, const char **reason,
+   uint32_t emulation);
 static uint64_t msc_future_thread(void);
 static void msc_draw_skip_init(struct kk_device *dev);
 
@@ -85,7 +87,7 @@ msc_future_run(void *ptr)
       if (result == VK_SUCCESS && data->full_emulation) {
          const char *reason = "MSC lean upgrade failed";
          kk_pipeline_future_id = data->id;
-         if (!msc_upgrade_compile(data->dev, recipe, data->out, &reason)) {
+         if (!msc_upgrade_compile(data->dev, recipe, data->out, &reason, data->target_emulation)) {
             result = VK_ERROR_UNKNOWN;
             fprintf(stderr, "LIMEN_KK_MSC lean-upgrade-failed reason=%s\n", reason);
          }
@@ -157,7 +159,7 @@ msc_future_pool_init(struct kk_device *dev)
       alloc->pfnInternalAllocation != normal->pfnInternalAllocation ||
       alloc->pfnInternalFree != normal->pfnInternalFree;
    if ((!debug_get_bool_option("LIMEN_KK_PIPELINE_FUTURES", false) &&
-        !dev->msc->draw_skip_mode) ||
+        !dev->msc->draw_skip_mode && !kk_msc_observed_enabled()) ||
        !kk_msc_requested() || application_allocator) {
       fprintf(stderr, "LIMEN_PIPELINE_FUTURES:enabled=0 threads=0 promote=%d dedupe=%d reason=%s\n",
          debug_get_bool_option("LIMEN_KK_PIPELINE_PROMOTE", true),

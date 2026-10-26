@@ -86,6 +86,7 @@ msc_workers = 0 # Auto: online CPUs / 4, clamped to 2..8; 1..16 for diagnostics.
 msc_lean = true
 msc_warm_workers = false # Prepare the bounded converter pool at device creation; Part 3 qualification.
 msc_prune = false # Experimental removal of emulation unavailable to the logical device.
+msc_observed = false # Experimental observed-object lean variants and submit-time guard.
 compile_qos = false # Experimental request-specific foreground/background priority.
 draw_skip = "off" # Warframe requires an explicit per-game opt-in.
 draw_skip_wait_ms = 10

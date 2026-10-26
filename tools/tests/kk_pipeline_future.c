@@ -175,6 +175,29 @@ static void check_urgent_queue_and_bounded_wait(void)
 
 int main(void)
 {
+#ifdef __APPLE__
+   /* With one background executor blocked, urgent work uses the reserved
+    * executor rather than waiting for a background compile to finish. */
+   assert(!setenv("LIMEN_KK_COMPILE_QOS", "1", 1));
+   struct kk_future_pool priority_pool;
+   struct gate background_gate;
+   atomic_int priority_runs = 0, priority_frees = 0;
+   gate_init(&background_gate);
+   assert(kk_future_pool_init(&priority_pool, 2));
+   struct kk_future *background = submit(&priority_pool, NULL, &background_gate,
+      &priority_runs, &priority_frees, 0);
+   gate_wait_entered(&background_gate, 1);
+   struct kk_future *urgent = submit(&priority_pool, NULL, NULL,
+      &priority_runs, &priority_frees, 0);
+   assert(kk_future_wait(urgent, false) == 0);
+   assert(atomic_load(&priority_runs) == 2);
+   gate_open(&background_gate);
+   assert(kk_future_wait(background, false) == 0);
+   kk_future_unref(urgent); kk_future_unref(background);
+   kk_future_pool_finish(&priority_pool);
+   gate_finish(&background_gate);
+   assert(!unsetenv("LIMEN_KK_COMPILE_QOS"));
+#endif
    check_urgent_queue_and_bounded_wait();
    for (unsigned i = 0; i < 50; ++i) {
       check_parallel_and_orphaned_running();

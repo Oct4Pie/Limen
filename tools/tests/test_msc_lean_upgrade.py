@@ -29,6 +29,8 @@ def main():
     parser.add_argument("--matrix", action="store_true")
     parser.add_argument("--prune-emulation", action="store_true",
                         help="exercise removal of emulation unavailable to the logical device")
+    parser.add_argument("--observed-emulation", action="store_true",
+                        help="require lean UAB recording and submit-time re-encoding")
     parser.add_argument("--default-policy", action="store_true",
                         help="also require unset LEAN to use the repaired lean path")
     args = parser.parse_args()
@@ -65,6 +67,17 @@ def main():
                    LIMEN_KK_SHADER_COMPILER="msc", LIMEN_KK_MSC_COMPARE="1", LIMEN_KK_GPL="1",
                    LIMEN_KK_CACHE_LOG="1", LIMEN_KK_MSC_PRUNE=str(int(args.prune_emulation)),
                    LIMEN_KK_MSC_AUDIT="1")
+        env.update(LIMEN_KK_MSC_OBSERVED=str(int(args.observed_emulation)),
+                   LIMEN_KK_COMPILE_QOS=str(int(args.observed_emulation)))
+        if args.observed_emulation:
+            env.update(LIMEN_LEAN_TEST_DRAIN='1', LIMEN_KK_FUTURE_WAIT_IDLE='1')
+            worker_logs = out / 'limen-diagnostics' / name
+            worker_logs.mkdir(parents=True, mode=0o700)
+            env['LIMEN_KK_MSC_WORKER_TEST_LOG_DIR'] = str(worker_logs)
+        if name.startswith('uab-one-time'):
+            env['LIMEN_UAB_ONE_TIME'] = '1'
+        if name == 'teardown-unused':
+            env['LIMEN_KK_TEST_REGISTER_HOLD_APP'] = 'limen-lean-update-after-record'
         if lean is not None:
             env["LIMEN_KK_MSC_LEAN"] = str(lean)
         argv = [str(fixtures[fixture]), *map(str, arguments)]
@@ -85,6 +98,7 @@ def main():
         upgrades = re.findall(r"^LIMEN_KK_MSC lean-upgrade .*complete=1$", stderr, re.M)
         loaded = {Path(line.split("> ", 1)[1]).resolve()
                   for line in stderr.splitlines() if line.startswith("dyld[") and "> " in line
+                  and line.count("dyld[") == 1
                   and line.endswith("/libvulkan_kosmickrisp.dylib")}
         correct_driver = loaded == {(selected_driver / "lib/libvulkan_kosmickrisp.dylib").resolve()}
         strict = ("LIMEN_KK_SHADER_COMPILER path=msc" in stderr or
@@ -106,9 +120,15 @@ def main():
                 return border | ((border and int(record['sampler-minmax-feature'])) << 1) | (int(record['view-min-lod-feature']) << 2)
             passed = passed and bool(audits) and all(
                 a['prune'] == '1' and not (int(a['emulation']) & ~allowed(a)) for a in audits)
+        if args.observed_emulation and fixture == 'msc_lean_update_after_record' and lean != 0:
+            passed = passed and 'LIMEN_MSC_SUBMIT:' in stderr and 'rerecord=1 recorded=0 current=1' in stderr
+            passed = passed and any(a['uab'] == '1' and a['emulation'] == '0' for a in audits)
+        if name == 'teardown-unused':
+            passed = passed and 'phase=test-register-held' in stderr and 'phase=preparation-not-enqueued' in stderr
         row = dict(name=name, command=argv, returncode=returncode, passed=passed,
                    expected_failure=expect_failure, lean_setting=lean,
                    prune_emulation=args.prune_emulation,
+                   observed_emulation=args.observed_emulation,
                    executed_stage_policy=audits,
                    loaded_driver=sorted(map(str, loaded)),
                    correct_driver=correct_driver, strict_msc=bool(strict), summaries=summaries,
@@ -139,11 +159,18 @@ def main():
         run(f"late-k{k}-s{s}-l{l}-r{r}", driver, "msc_lean_late_objects",
             compute_args(k, s, l, r), 1, expect_upgrade=True)
     for k, s in ([(k, s) for k in range(3) for s in range(2)] if args.matrix else [(0, 0)]):
-        run(f"uab-k{k}-s{s}", driver, "msc_lean_update_after_record", compute_args(k, s), 1)
+        run(f"uab-k{k}-s{s}", driver, "msc_lean_update_after_record", compute_args(k, s), 1,
+            expect_upgrade=args.observed_emulation)
+    if args.observed_emulation:
+        run("uab-one-time", driver, "msc_lean_update_after_record", compute_args(), 1,
+            expect_upgrade=True)
+        run("teardown-unused", driver, "msc_lean_update_after_record", compute_args(2), 1,
+            expect_upgrade=True)
     if args.default_policy:
         run("default-late", driver, "msc_lean_late_objects", compute_args(), None,
             expect_upgrade=True)
-        run("default-uab", driver, "msc_lean_update_after_record", compute_args(), None)
+        run("default-uab", driver, "msc_lean_update_after_record", compute_args(), None,
+            expect_upgrade=args.observed_emulation)
     if args.vertex and args.fragment:
         for mode in ("mono", "gpl", "gpl-lto"):
             run("graphics-" + mode, driver, "msc_lean_graphics_lifetime",

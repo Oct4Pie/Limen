@@ -38,12 +38,15 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(('DYLD_', 'VK_', 'MESA_', 'LIMEN_', 'PROBE_'))}
     env['LIMEN_KK_MSC_WORKERS'] = '4'
     rows = []
-    for warm, bad in [(False, False), (True, False), (True, True)]:
+    for warm, bad, reserve in [(False, False, False), (True, False, False),
+                               (True, True, False), (True, False, True)]:
         e = dict(env, LIMEN_KK_MSC_WARM_WORKERS=str(int(warm)))
         if bad:
             e['PROBE_BAD_READY'] = '1'
+        if reserve:
+            e.update(PROBE_RESERVED='1', LIMEN_KK_COMPILE_QOS='1')
         r = subprocess.run([str(out / 'launcher'), str(driver)], env=e, capture_output=True, text=True, timeout=15)
-        rows.append(dict(warm=warm, bad=bad, exit=r.returncode, stdout=r.stdout, stderr=r.stderr))
+        rows.append(dict(warm=warm, bad=bad, reserved=reserve, exit=r.returncode, stdout=r.stdout, stderr=r.stderr))
         print(r.stdout.strip())
         if r.returncode:
             raise RuntimeError(r.stderr)

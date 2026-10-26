@@ -18,10 +18,13 @@
 
 enum kk_future_state { KK_FUTURE_QUEUED, KK_FUTURE_RUNNING, KK_FUTURE_DONE };
 struct kk_future;
+struct kk_future_pool;
+struct kk_future_worker_arg { struct kk_future_pool *pool; bool urgent_only; };
 struct kk_future_pool {
    pthread_mutex_t mutex;
    pthread_cond_t changed;
    pthread_t workers[16];
+   struct kk_future_worker_arg worker_args[16];
    unsigned worker_count;
    unsigned pending;
    int32_t first_error;
@@ -45,6 +48,8 @@ struct kk_future {
    pthread_override_t qos_override;
    int priority_fd;
    uint64_t priority_sequence;
+   void (*priority_wakeup)(void *);
+   void *priority_wakeup_data;
 #endif
    void *data;
    int32_t (*run)(void *);
@@ -95,6 +100,18 @@ kk_future_detach_priority(void)
    if (!job) return;
    pthread_mutex_lock(&job->pool->mutex);
    job->priority_fd = -1;
+   pthread_mutex_unlock(&job->pool->mutex);
+}
+
+static inline void
+kk_future_set_priority_wakeup(void (*wakeup)(void *), void *data)
+{
+   struct kk_future *job = kk_future_current;
+   if (!job || !kk_compile_qos_enabled()) return;
+   pthread_mutex_lock(&job->pool->mutex);
+   job->priority_wakeup = wakeup;
+   job->priority_wakeup_data = data;
+   if (wakeup && __atomic_load_n(&job->urgent, __ATOMIC_ACQUIRE)) wakeup(data);
    pthread_mutex_unlock(&job->pool->mutex);
 }
 
@@ -183,6 +200,8 @@ kk_future_execute(struct kk_future *job)
 #ifdef __APPLE__
    job->has_runner = false;
    job->priority_fd = -1;
+   job->priority_wakeup = NULL;
+   job->priority_wakeup_data = NULL;
    if (job->qos_override) {
       pthread_override_qos_class_end_np(job->qos_override);
       job->qos_override = NULL;
@@ -208,10 +227,12 @@ kk_future_execute(struct kk_future *job)
 static void *
 kk_future_worker(void *data)
 {
-   struct kk_future_pool *pool = data;
+   struct kk_future_worker_arg *arg = data;
+   struct kk_future_pool *pool = arg->pool;
    pthread_mutex_lock(&pool->mutex);
    for (;;) {
-      while (!pool->head && !pool->stopping)
+      while (!pool->stopping && (!pool->head ||
+             (arg->urgent_only && !__atomic_load_n(&pool->head->urgent, __ATOMIC_ACQUIRE))))
          pthread_cond_wait(&pool->changed, &pool->mutex);
       if (!pool->head && pool->stopping)
          break;
@@ -237,8 +258,15 @@ kk_future_pool_init(struct kk_future_pool *pool, unsigned count)
       return false;
    }
    for (; pool->worker_count < count; ++pool->worker_count) {
+      struct kk_future_worker_arg *arg = &pool->worker_args[pool->worker_count];
+      arg->pool = pool;
+#ifdef __APPLE__
+      /* Background variant rebuilds must not occupy every executor when a
+       * draw needs a newly urgent job. A one-worker diagnostic stays serial. */
+      arg->urgent_only = count > 1 && pool->worker_count == count - 1 && kk_compile_qos_enabled();
+#endif
       if (pthread_create(&pool->workers[pool->worker_count], NULL,
-                         kk_future_worker, pool)) {
+                         kk_future_worker, arg)) {
          pthread_mutex_lock(&pool->mutex);
          pool->stopping = true;
          pthread_cond_broadcast(&pool->changed);
@@ -299,7 +327,10 @@ kk_future_submit(struct kk_future_pool *pool, const uint8_t *key, void *data,
       pool->head = job;
    pool->tail = job;
    ++pool->pending;
-   pthread_cond_signal(&pool->changed);
+   if (pool->worker_args[pool->worker_count - 1].urgent_only)
+      pthread_cond_broadcast(&pool->changed);
+   else
+      pthread_cond_signal(&pool->changed);
    pthread_mutex_unlock(&pool->mutex);
    return job;
 }
@@ -350,6 +381,7 @@ kk_future_prioritize(struct kk_future *job)
          job->qos_override = pthread_override_qos_class_start_np(
             job->runner, QOS_CLASS_USER_INTERACTIVE, 0);
       kk_future_signal_priority(job);
+      if (job->priority_wakeup) job->priority_wakeup(job->priority_wakeup_data);
    }
 #else
    (void)first;
@@ -360,8 +392,8 @@ kk_future_prioritize(struct kk_future *job)
       pool->head = job;
       if (!pool->tail)
          pool->tail = job;
-      pthread_cond_signal(&pool->changed);
    }
+   if (job->state == KK_FUTURE_QUEUED) pthread_cond_broadcast(&pool->changed);
    pthread_mutex_unlock(&pool->mutex);
 }
 

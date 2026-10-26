@@ -159,6 +159,9 @@ int main(int argc,char **argv) {
         CHECK(vkCreateComputePipelines(d,VK_NULL_HANDLE,1,&ci,0,&pipelines[i]));
     }
     fprintf(stderr,"MSC_CUSTOM_BORDER_PHASE end=pipelines\n");
+    /* The late-object control needs compiled lean shaders, not merely future
+     * handles. This opt-in diagnostic barrier is outside the measured path. */
+    if(getenv("LIMEN_LEAN_TEST_DRAIN")) CHECK(vkDeviceWaitIdle(d));
     fprintf(stderr,"MSC_LEAN_LATE_OBJECTS begin=objects-after-pipelines\n");
     VkImageViewMinLodCreateInfoEXT view_lod={.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT,.minLod=(float)minlod};
     VkImageViewCreateInfo vi={.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,.pNext=minlod?&view_lod:0,.image=image,
