@@ -104,6 +104,12 @@ finish rather than force-quitting it.
 
 ### A game is much slower than it should be
 
+Warframe's experimental **Cold-scene effects** setting may reduce freezes in
+new scenes by omitting effects while they're prepared. It defaults to Off and
+isn't recommended yet. If effects disappear, return it to Off and restart the
+game. **Protect one-off effects** can preserve some effects at the cost of
+waiting. See [the choices](USER_GUIDE.md#experimental-cold-scene-effects-warframe).
+
 Check the game's Steam **Launch Options** (Properties → **General**) for
 leftover debugging variables such as `PROTON_LOG=1`, `VKD3D_DEBUG=…`,
 `DXVK_LOG_LEVEL=…`, `WINEDEBUG=…` or `+fex`. They log on every frame or

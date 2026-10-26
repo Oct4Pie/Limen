@@ -675,6 +675,14 @@ impl TitlePreferences {
         if self.title_id.trim().is_empty() {
             return Err(PreferencesError::EmptyTitleId);
         }
+        if self.graphics.cold_draws.wait_ms > 100
+            || (self.title_id != "steam-230410"
+                && self.graphics.cold_draws != ColdDrawPolicy::default())
+        {
+            return Err(PreferencesError::InvalidOptionValue(
+                "cold-scene-effects".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -682,6 +690,8 @@ impl TitlePreferences {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TitleGraphicsOverrides {
+    #[serde(default)]
+    pub cold_draws: ColdDrawPolicy,
     #[serde(default)]
     pub stack: Option<String>,
     /// Absent APIs continue to follow the app. Keys and stack IDs use the
@@ -693,6 +703,45 @@ pub struct TitleGraphicsOverrides {
     pub acknowledged_routes: BTreeMap<GraphicsApiFamily, String>,
     #[serde(default)]
     pub option_values: BTreeMap<String, GraphicsOptionValue>,
+}
+
+/// Explicit Warframe-only experiment. No app-wide preference can enable it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColdDrawMode {
+    #[default]
+    Off,
+    SkipUntilReady,
+    Bounded,
+}
+
+impl ColdDrawMode {
+    #[must_use]
+    pub const fn driver_value(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::SkipUntilReady => "skip-until-ready",
+            Self::Bounded => "bounded",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ColdDrawPolicy {
+    pub mode: ColdDrawMode,
+    pub wait_ms: u8,
+    pub repeated_targets_only: bool,
+}
+
+impl Default for ColdDrawPolicy {
+    fn default() -> Self {
+        Self {
+            mode: ColdDrawMode::Off,
+            wait_ms: 10,
+            repeated_targets_only: false,
+        }
+    }
 }
 
 /// Optional title-local objective policy stored independently from the title's
@@ -1655,6 +1704,7 @@ mod tests {
                 stack: Some("dxmt".to_owned()),
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
+                cold_draws: ColdDrawPolicy::default(),
                 option_values: BTreeMap::from([(
                     "graphics-debug".to_owned(),
                     GraphicsOptionValue::Boolean(true),
@@ -1749,6 +1799,7 @@ mod tests {
                 stack: Some("dxmt".to_owned()),
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
+                cold_draws: ColdDrawPolicy::default(),
                 option_values: BTreeMap::new(),
             },
         };

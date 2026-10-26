@@ -173,6 +173,18 @@ What to expect:
   online play.
 - **Game controllers.** Connect an Xbox, DualSense or extended MFi controller to your Mac with Bluetooth or USB. Limen forwards up to four controllers to Steam and games while its game window is active. Disconnecting one leaves the others connected.
 
+### Experimental cold-scene effects (Warframe)
+
+Warframe's per-game Settings include **Cold-scene effects**, labelled
+**Experimental · Not recommended**: effects may be briefly missing.
+**Off** preserves every draw. **Skip until ready** lets the game continue while
+a new effect is prepared. **Wait briefly then skip** waits up to **Wait limit**
+(10 ms initially) before omitting that draw. **Protect one-off effects** waits
+for effects whose render target hasn't appeared in two frames; it can retain
+some stutter. Changes apply on the next game launch and appear in History.
+The default is Off. These choices are being tested; a cold-mission comparison
+is still needed before recommending them.
+
 ### Experimental per-game shader recording
 
 The updated runtime can record the Vulkan devices of one named game application.

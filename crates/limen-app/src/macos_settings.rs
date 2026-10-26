@@ -4676,15 +4676,20 @@ impl AppDelegate {
             window.setTitle(&NSString::from_str("Game Settings"));
             let viewport = window.contentView().expect("sheet content");
             let content = NSView::initWithFrame(NSView::alloc(mtm), viewport.bounds());
+            content.setFrameSize(NSSize::new(720.0, 826.0));
             let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), viewport.bounds());
             scroll.setDrawsBackground(false);
+            scroll.setHasVerticalScroller(true);
             scroll.setDocumentView(Some(&content));
+            let clip = scroll.contentView();
+            clip.scrollToPoint(NSPoint::new(0.0, 156.0));
+            scroll.reflectScrolledClipView(&clip);
             viewport.addSubview(&scroll);
             let mode = self.add_empty_picker(
                 &content,
                 mtm,
                 "Settings",
-                620.0,
+                776.0,
                 sel!(selectTitleSettingsMode:),
             );
             for label in ["Use Limen Settings", "Customize"] {
@@ -4695,7 +4700,7 @@ impl AppDelegate {
                 &content,
                 mtm,
                 "Changes apply the next time the game starts.",
-                568.0,
+                724.0,
                 40.0,
             );
             let mut api_rows = Vec::new();
@@ -4708,7 +4713,7 @@ impl AppDelegate {
                         NSRect::new(
                             NSPoint::new(
                                 0.0,
-                                526.0 - f64::from(u32::try_from(index).expect("seven APIs")) * 38.0,
+                                682.0 - f64::from(u32::try_from(index).expect("seven APIs")) * 38.0,
                             ),
                             NSSize::new(720.0, 32.0),
                         ),
@@ -4741,11 +4746,21 @@ impl AppDelegate {
                         &content,
                         mtm,
                         label,
-                        228.0 - f64::from(u32::try_from(index).expect("three options")) * 52.0,
+                        384.0 - f64::from(u32::try_from(index).expect("six options")) * 52.0,
                         sel!(selectTitleCompatibility:),
                     );
-                    picker.setTag(isize::try_from(index).expect("three options"));
+                    picker.setTag(isize::try_from(index).expect("six options"));
                     let hint = Self::add_multiline_label(&content, mtm, "", 0.0, 0.0);
+                    if option.id == "cold-scene-effects" {
+                        hint.setStringValue(&NSString::from_str("Experimental · Not recommended"));
+                        hint.setFrame(NSRect::new(
+                            NSPoint::new(28.0, 206.0),
+                            NSSize::new(664.0, 20.0),
+                        ));
+                        picker.setToolTip(Some(&NSString::from_str(
+                            "Effects may be briefly missing.",
+                        )));
+                    }
                     GraphicsOptionPicker {
                         id: option.id,
                         picker,
@@ -4867,7 +4882,7 @@ impl AppDelegate {
         for (position, index) in order.into_iter().enumerate() {
             views.api_rows[index].setFrameOrigin(NSPoint::new(
                 0.0,
-                526.0 - f64::from(u32::try_from(position)?) * 38.0,
+                682.0 - f64::from(u32::try_from(position)?) * 38.0,
             ));
         }
         let apis = observed.map_or_else(String::new, |t| {
@@ -6505,13 +6520,39 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
         "title settings lost mode or provisional choices"
     );
     let content = &views.content;
+    let api_bottom = views
+        .api_rows
+        .iter()
+        .map(|r| r.frame().origin.y)
+        .fold(f64::INFINITY, f64::min);
+    let options_top = views
+        .compatibility
+        .iter()
+        .map(|r| {
+            let f = r.picker.frame();
+            f.origin.y + f.size.height
+        })
+        .fold(0.0, f64::max);
+    anyhow::ensure!(api_bottom > options_top, "API and game-option rows overlap");
     let mut controls = 0;
     check_settings_tree(content, &mut controls)?;
     anyhow::ensure!(
-        controls == 11 && !views.window.isVisible(),
+        controls == 14 && !views.window.isVisible(),
         "title controls missing or sheet ordered"
     );
     snapshot_native_view(content, "game-settings-custom")?;
+    delegate.library_model()?.set_title_compatibility_option(
+        "steam-230410",
+        "cold-scene-effects",
+        1,
+    )?;
+    delegate.library_model()?.set_title_compatibility_option(
+        "steam-230410",
+        "cold-scene-protect",
+        1,
+    )?;
+    delegate.refresh_title_settings()?;
+    snapshot_native_view(content, "game-settings-cold-effects")?;
     for id in ["dxmt", "wined3d-zink-kosmickrisp"] {
         let api = limen_core::GraphicsApiFamily::D3d11;
         delegate.library_model()?.set_title_api(

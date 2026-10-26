@@ -160,6 +160,11 @@ test "$(shasum -a 256 "$pipeline_status_patch" | awk '{print $1}')" = \
     echo 'Venus deferred pipeline status patch hash mismatch' >&2; exit 1
 }
 patches="$patches $pipeline_status_patch"
+draw_frame_patch="$project_dir/patches/mesa/0027-venus-draw-frame-marker.patch"
+test "$(shasum -a 256 "$draw_frame_patch" | awk '{print $1}')" = \
+    b2592d58ea6cd4d31d4c9099cef211bcda44c6de2ecdc5409602168bef446de0 || {
+    echo 'Venus draw-frame marker patch hash mismatch' >&2; exit 1
+}
 if test "${LIMEN_VENUS_SYNC_PIPELINES:-1}" = 1; then
     pipeline_modes_patch="$project_dir/patches/mesa/0026-venus-pipeline-creation-modes.patch"
     test "$(shasum -a 256 "$pipeline_modes_patch" | awk '{print $1}')" = \
@@ -173,6 +178,7 @@ if test "${LIMEN_VENUS_SYNC_PIPELINES:-1}" = 1; then
         src/virtio/vulkan/vn_pipeline_dependency.h | LC_ALL=C sort -u)
 fi
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
+    src/virtio/vulkan/vn_wsi.h \
     src/virtio/vulkan/meson.build \
     src/virtio/vulkan/vn_device.h \
     src/virtio/vulkan/vn_present_telemetry.c \
@@ -197,6 +203,7 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_sync.c \
     src/virtio/vulkan/vn_sync.h \
     src/virtio/vulkan/vn_wsi.c | LC_ALL=C sort -u)
+patches="$patches $draw_frame_patch"
 experimental_root=${LIMEN_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")

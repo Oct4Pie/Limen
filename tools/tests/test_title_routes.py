@@ -34,6 +34,21 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_cold_draws_are_warframe_only_and_do_not_leak_to_another_title(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'routes.json'
+            profiles = dict.fromkeys(MODULE['KEYS'], '')
+            title = dict(profiles=profiles, cold_draws=dict(mode='bounded', wait_ms=10, repeated_targets_only=True))
+            snapshot = snapshot_v3(profiles, {'230410': title})
+            path.write_text(json.dumps(snapshot))
+            selected = MODULE['selection'](path, '230410')
+            self.assertEqual(selected['VN_LIMEN_DRAW_SKIP'], '1')
+            self.assertEqual(selected['LIMEN_COLD_DRAW_MIN_FRAMES'], '2')
+            self.assertEqual(MODULE['selection'](path, '7')['VN_LIMEN_DRAW_SKIP'], '0')
+            snapshot['titles']['7'] = snapshot['titles'].pop('230410')
+            path.write_text(json.dumps(snapshot))
+            with self.assertRaises(ValueError):
+                MODULE['selection'](path, '7')
     def test_rejected_standalone_launch_keeps_its_title_identity(self):
         env = MODULE['rejection_environment']('/games/Example.exe', 'unknown')
         self.assertEqual(env['LIMEN_ROUTE_TITLE_ID'], MODULE['identity']('/games/Example.exe', 'unknown'))

@@ -537,7 +537,7 @@ impl LibraryModel {
             );
         }
         let resolved = resolve_graphics_preferences(&self.catalogue, &app, title.as_ref())?;
-        TITLE_COMPATIBILITY_OPTIONS
+        let mut settings = TITLE_COMPATIBILITY_OPTIONS
             .iter()
             .map(|id| {
                 let option = self.compatibility_option(id)?;
@@ -570,7 +570,15 @@ impl LibraryModel {
                     restart_required: false,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        settings.extend(crate::cold_compilation::settings(
+            title_id,
+            title
+                .as_ref()
+                .map(|t| t.graphics.cold_draws)
+                .unwrap_or_default(),
+        ));
+        Ok(settings)
     }
 
     /// Save one title-local compatibility choice. Inherit removes only that
@@ -585,6 +593,9 @@ impl LibraryModel {
         option_id: &str,
         index: usize,
     ) -> Result<()> {
+        if crate::cold_compilation::OPTION_IDS.contains(&option_id) {
+            return crate::cold_compilation::save(&self.store, title_id, option_id, index);
+        }
         let values = compatibility_values(self.compatibility_option(option_id)?);
         let value = if index == 0 {
             None
@@ -621,6 +632,7 @@ impl LibraryModel {
         if title.graphics.stack.is_none()
             && title.graphics.api_stacks.is_empty()
             && title.graphics.option_values.is_empty()
+            && title.graphics.cold_draws == limen_core::ColdDrawPolicy::default()
         {
             self.store.remove_title(title_id)?;
         } else {
@@ -1140,6 +1152,7 @@ mod tests {
                     api_stacks: BTreeMap::new(),
                     acknowledged_routes: BTreeMap::new(),
                     option_values: BTreeMap::new(),
+                    cold_draws: limen_core::ColdDrawPolicy::default(),
                 },
             })
             .unwrap();
@@ -1316,8 +1329,14 @@ mod tests {
         let inherited = model
             .title_compatibility_settings(Some("steam-480"))
             .unwrap();
-        assert_eq!(inherited.len(), 3);
-        assert!(inherited.iter().all(|option| option.selected_index == 0));
+        assert_eq!(inherited.len(), 6);
+        assert!(
+            inherited
+                .iter()
+                .take(3)
+                .all(|option| option.selected_index == 0)
+        );
+        assert!(inherited.iter().skip(3).all(|option| !option.supported));
         assert_eq!(
             inherited[0].values,
             [
@@ -1368,6 +1387,7 @@ mod tests {
         assert_eq!(
             selected
                 .iter()
+                .take(3)
                 .map(|option| option.selected_index)
                 .collect::<Vec<_>>(),
             [1, 1, 3]

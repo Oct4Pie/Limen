@@ -25,6 +25,7 @@ struct Snapshot {
 #[serde(untagged)]
 enum TitleRoute {
     Profiles {
+        cold_draws: limen_core::ColdDrawPolicy,
         profiles: BTreeMap<String, String>,
         route_states: BTreeMap<String, crate::vm_service::ApiRouteState>,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -91,6 +92,7 @@ fn title_route(
     if title.graphics.stack.is_none()
         && title.graphics.api_stacks.is_empty()
         && title.graphics.option_values.is_empty()
+        && title.graphics.cold_draws == limen_core::ColdDrawPolicy::default()
     {
         return Ok(None);
     }
@@ -146,6 +148,7 @@ fn title_route(
         }
     }
     Ok(Some(TitleRoute::Profiles {
+        cold_draws: title.graphics.cold_draws,
         profiles: selected,
         route_states: states,
         compatibility_options: title.graphics.option_values,
@@ -235,6 +238,7 @@ pub fn publish_with_capabilities(
     capabilities: Option<&limen_core::RuntimeCapabilities>,
 ) -> Result<crate::vm_service::LiveRoutes> {
     use crate::vm_service::{GRAPHICS_ROUTES_FILE, LiveRoutes, guest_settings_dir};
+    crate::cold_compilation::publish(data_root, disk)?;
     let store = PreferencesStore::new(data_root.to_owned())?;
     let app = store.load_app()?;
     let dir = guest_settings_dir(disk);
@@ -534,6 +538,7 @@ mod tests {
             title_id: "steam-7".into(),
             graphics: TitleGraphicsOverrides {
                 stack: None,
+                cold_draws: limen_core::ColdDrawPolicy::default(),
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
                 option_values: BTreeMap::from([

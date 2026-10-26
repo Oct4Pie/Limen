@@ -136,8 +136,46 @@ static void check_cancel_promote_dedupe_failure(void)
    gate_finish(&gate);
 }
 
+static void check_urgent_queue_and_bounded_wait(void)
+{
+   struct kk_future_pool pool;
+   struct gate blocker_gate, urgent_gate;
+   atomic_int runs = 0, frees = 0;
+   assert(kk_future_pool_init(&pool, 1));
+   gate_init(&blocker_gate);
+   gate_init(&urgent_gate);
+   struct kk_future *blocker = submit(&pool, NULL, &blocker_gate, &runs, &frees, 0);
+   gate_wait_entered(&blocker_gate, 1);
+   struct kk_future *background = submit(&pool, NULL, NULL, &runs, &frees, 0);
+   struct kk_future *urgent = submit(&pool, NULL, &urgent_gate, &runs, &frees, -13);
+   kk_future_prioritize(urgent);
+   struct timespec deadline;
+   assert(!clock_gettime(CLOCK_REALTIME, &deadline));
+   int32_t result = 123;
+   assert(!kk_future_wait_until(urgent, &deadline, &result));
+   assert(result == 123 && atomic_load(&runs) == 1);
+   gate_open(&blocker_gate);
+   gate_wait_entered(&urgent_gate, 1);
+   /* The later urgent request was taken before the older background job. */
+   assert(atomic_load(&runs) == 2);
+   gate_open(&urgent_gate);
+   assert(kk_future_wait(urgent, false) == -13);
+   assert(kk_future_wait_until(urgent, &deadline, &result) && result == -13);
+   kk_future_unref(urgent);
+   assert(kk_future_wait(background, false) == 0);
+   kk_future_unref(background);
+   assert(kk_future_wait(blocker, false) == 0);
+   kk_future_unref(blocker);
+   assert(kk_future_pool_drain(&pool) == -13);
+   kk_future_pool_finish(&pool);
+   assert(atomic_load(&frees) == 3);
+   gate_finish(&blocker_gate);
+   gate_finish(&urgent_gate);
+}
+
 int main(void)
 {
+   check_urgent_queue_and_bounded_wait();
    for (unsigned i = 0; i < 50; ++i) {
       check_parallel_and_orphaned_running();
       check_cancel_promote_dedupe_failure();

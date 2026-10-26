@@ -33,6 +33,8 @@ struct GuestSession {
     requested_route: String,
     lean: Option<bool>,
     graphics_pipeline_library: Option<bool>,
+    #[serde(default)]
+    cold_draws: Option<limen_core::ColdDrawPolicy>,
     status: Option<i32>,
     windows_exception: Option<String>,
     #[serde(default)]
@@ -84,6 +86,35 @@ fn unix_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn record_cold_draw_policy(route: &mut RouteSummary, event: &GuestSession) {
+    let Some(policy) = event.cold_draws.filter(|p| p.wait_ms <= 100) else {
+        return;
+    };
+    if event.steam_app_id != Some(230_410) {
+        return;
+    }
+    if let Some(compiler) = &mut route.compiler_policy {
+        compiler.cold_draws = Some(policy);
+        if policy.mode != limen_core::ColdDrawMode::Off
+            && let Some(futures) = &mut compiler.pipeline_futures
+        {
+            futures.enabled = true;
+            futures.guest_creation = Some(limen_core::PipelineGuestCreation::Tracked);
+        }
+    }
+    route.requested.insert(
+        "cold-scene-effects".into(),
+        policy.mode.driver_value().into(),
+    );
+    route
+        .requested
+        .insert("cold-scene-wait-ms".into(), policy.wait_ms.to_string());
+    route.requested.insert(
+        "cold-scene-protect".into(),
+        policy.repeated_targets_only.to_string(),
+    );
 }
 
 fn record_process_routes(record: &mut SessionRecord, routes: Vec<ProcessRoute>) -> Result<()> {
@@ -360,6 +391,7 @@ impl SessionTelemetry {
         );
         let active = self.active.entry(name.to_owned()).or_insert_with(|| {
             let mut route = self.requested.clone();
+            record_cold_draw_policy(&mut route, &event);
             if let Some(title) = &event.title_id
                 && crate::game_settings::valid_title(title)
             {
@@ -605,6 +637,7 @@ impl SessionTelemetry {
             })
         })();
         self.requested.compiler_policy = Some(crate::telemetry::CompilerPolicy {
+            cold_draws: None,
             compiler,
             workers,
             lean,
@@ -731,6 +764,7 @@ mod tests {
             requested_route: "dxvk-kosmickrisp".into(),
             lean: Some(true),
             graphics_pipeline_library: Some(false),
+            cold_draws: None,
             status,
             windows_exception: exception.map(str::to_owned),
             launch_failure: false,
@@ -773,6 +807,10 @@ mod tests {
         runtime.configure_compiler(&plan);
         let id = "a".repeat(32);
         let mut start = event(&id, None, None);
+        start.cold_draws = Some(limen_core::ColdDrawPolicy {
+            mode: limen_core::ColdDrawMode::Bounded,
+            ..limen_core::ColdDrawPolicy::default()
+        });
         start.executable_name = "Launcher.exe".into();
         start.process_routes.push(ProcessRoute {
             program: "Warframe.x64.exe".into(),
@@ -805,6 +843,10 @@ mod tests {
         assert_eq!(metal.inflight, 4);
         assert_eq!(policy.warm_workers, Some(true));
         assert_eq!(policy.prune_emulation, Some(true));
+        assert_eq!(
+            policy.cold_draws.map(|p| p.mode),
+            Some(limen_core::ColdDrawMode::Bounded)
+        );
         let futures = policy.pipeline_futures.unwrap();
         assert!(futures.enabled);
         assert_eq!(futures.threads, 8);

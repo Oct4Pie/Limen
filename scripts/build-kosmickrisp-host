@@ -124,9 +124,13 @@ graphics_key_patch_sha256=293d93eac35953350744a2d8365818e46f0152d8b96b8241cc61b0
 pipeline_futures_patch="$project_dir/patches/kosmickrisp/0149-msc-pipeline-futures.patch"
 pipeline_futures_patch_sha256=8df141f506c68dbcf900124543deae40b820228bb3fe22a0ec04a93d5b98871b
 pipeline_future_source="$project_dir/tools/kk_pipeline_future.h"
-pipeline_future_source_sha256=3a3e013107f2629ef5c1a41736efc5329cc0b294f0ecde64260ace1644386f1f
+pipeline_future_source_sha256=f033c9f21240440b86c0cc7524a404afe086f153a03401014dd8e6ae6a551203
 msc_futures_source="$project_dir/tools/kk_msc_futures.h"
-msc_futures_source_sha256=02683c199fc024ac62d0dba324c40448b24d7b864e69bc126642fed476d93a67
+msc_futures_source_sha256=1200216e6b6c5006c6bf962a85605eabd8f6d86e2c728521baee3626bd108e5b
+draw_skip_patch="$project_dir/patches/kosmickrisp/0153-warframe-pending-draw-policy.patch"
+draw_skip_patch_sha256=68545b2a60cf005c9260c345923f7fbe58a811d74d7d38405ff8b4769917ee69
+draw_skip_source="$project_dir/tools/kk_draw_skip.h"
+draw_skip_source_sha256=b9ff62e99afd57b0b39ecfdfcadab99b81372bd35ff2336bc3cd2c1fee334561
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -819,6 +823,11 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$msc_prune_patch" | awk '{print $1}')" = "$msc_prune_patch_sha256"
     git -C "$build_source_dir" apply --check "$msc_prune_patch"
     git -C "$build_source_dir" apply "$msc_prune_patch"
+    test "$(shasum -a 256 "$draw_skip_patch" | awk '{print $1}')" = "$draw_skip_patch_sha256"
+    test "$(shasum -a 256 "$draw_skip_source" | awk '{print $1}')" = "$draw_skip_source_sha256"
+    git -C "$build_source_dir" apply --check "$draw_skip_patch"
+    git -C "$build_source_dir" apply "$draw_skip_patch"
+    cp "$draw_skip_source" "$build_source_dir/src/kosmickrisp/vulkan/kk_draw_skip.h"
     # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
@@ -831,7 +840,8 @@ if test -n "$msc_sdk"; then
         src/vulkan/runtime/vk_nir.c src/vulkan/runtime/vk_pipeline_cache.c \
         src/kosmickrisp/vulkan/kk_msc_lean.h src/kosmickrisp/vulkan/kk_msc_dump.h \
         src/kosmickrisp/vulkan/kk_pipeline_future.h src/kosmickrisp/vulkan/kk_msc_futures.h \
-        src/kosmickrisp/vulkan/kk_msc_audit.h \
+        src/kosmickrisp/vulkan/kk_msc_audit.h src/kosmickrisp/vulkan/kk_draw_skip.h \
+        src/kosmickrisp/vulkan/kk_cmd_meta.c \
         src/kosmickrisp/vulkan/kk_msc_worker.h src/kosmickrisp/vulkan/kk_msc_push.h \
         src/kosmickrisp/vulkan/kk_msc_worker_transport.h \
         src/kosmickrisp/compiler/msl_nir_lower_common.c \
@@ -1117,6 +1127,8 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'pipeline_futures_patch_sha256=%s\n' "$pipeline_futures_patch_sha256"
         printf 'pipeline_future_source_sha256=%s\n' "$pipeline_future_source_sha256"
         printf 'msc_futures_source_sha256=%s\n' "$msc_futures_source_sha256"
+        printf 'draw_skip_patch_sha256=%s\n' "$draw_skip_patch_sha256"
+        printf 'draw_skip_source_sha256=%s\n' "$draw_skip_source_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"

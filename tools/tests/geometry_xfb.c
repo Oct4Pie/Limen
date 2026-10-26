@@ -246,7 +246,7 @@ int main(int argc, char **argv) {
         geometry_only = 1;
     }
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "limen-geometry-xfb-regression", .apiVersion = VK_API_VERSION_1_2 };
+        .pApplicationName = getenv("LIMEN_FUTURE_TEST_APP") ? getenv("LIMEN_FUTURE_TEST_APP") : "limen-geometry-xfb-regression", .apiVersion = VK_API_VERSION_1_2 };
     VkInstanceCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app };
     VkInstance instance;

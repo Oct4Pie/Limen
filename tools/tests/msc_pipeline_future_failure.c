@@ -205,7 +205,7 @@ int main(int argc, char **argv)
 #endif
    bool asynchronous = atoi(argv[2]) != 0;
    VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-      .pApplicationName = "limen-pipeline-future-failure",
+      .pApplicationName = getenv("LIMEN_FUTURE_TEST_APP") ? getenv("LIMEN_FUTURE_TEST_APP") : "limen-pipeline-future-failure",
       .apiVersion = VK_API_VERSION_1_3 };
    VkInstanceCreateInfo info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
       .pApplicationInfo = &app };

@@ -314,6 +314,8 @@ pub struct CompilerPolicy {
     pub warm_workers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prune_emulation: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_draws: Option<limen_core::ColdDrawPolicy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

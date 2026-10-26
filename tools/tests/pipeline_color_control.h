@@ -113,6 +113,9 @@ static void color_control(VkPhysicalDevice physical, VkDevice device, uint32_t f
         VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd };
         CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE)); CHECK(vkQueueWaitIdle(queue));
         uint32_t expected = test == 1 ? 9 : 37;
+#ifdef LIMEN_COLOR_CONTROL_EXPECTED
+        expected = LIMEN_COLOR_CONTROL_EXPECTED(test);
+#endif
         for (unsigned i = 0; i < 16; i++) if (pixels[i] != expected) {
             fprintf(stderr, "color case %u pixel %u: got %u expected %u\n", test, i, pixels[i], expected); exit(1);
         }

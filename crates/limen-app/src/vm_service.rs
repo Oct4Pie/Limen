@@ -224,6 +224,17 @@ fn prepare_direct_boot(
         }
     }
     let mut launch = build_bundle_launch_plan(resources, preferences, stack, &request)?;
+    launch.environment.insert(
+        "LIMEN_KK_DRAW_POLICY_FILE".into(),
+        guest_settings_dir(
+            request
+                .disk
+                .as_deref()
+                .context("boot request has no disk")?,
+        )
+        .join(crate::cold_compilation::POLICY_FILE)
+        .into_os_string(),
+    );
     if preferences.vm.developer_ssh || preferences.vm.developer_console {
         launch.environment.insert(
             "LIMEN_DEVELOPER_ROOT".into(),
@@ -336,6 +347,18 @@ pub fn build_bundle_launch_plan(
     }
     if let Some(lane) = catalogue.host_vulkan_lanes.get("kosmickrisp") {
         for (key, value) in [
+            (
+                "LIMEN_KK_DRAW_SKIP",
+                lane.draw_skip.map(|v| v.driver_value().to_owned()),
+            ),
+            (
+                "LIMEN_KK_DRAW_SKIP_WAIT_MS",
+                lane.draw_skip_wait_ms.map(|v| v.to_string()),
+            ),
+            (
+                "LIMEN_KK_DRAW_SKIP_MIN_FRAMES",
+                lane.draw_skip_min_frames.map(|v| v.to_string()),
+            ),
             (
                 "LIMEN_KK_MSC_WORKERS",
                 lane.msc_workers.map(|v| v.to_string()),

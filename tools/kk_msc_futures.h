@@ -10,11 +10,14 @@ struct kk_msc_future_data {
    uint64_t id, creator_thread;
    uint32_t count;
    bool ran, full_emulation;
+   uint64_t first_skip_ns, finished_ns;
+   unsigned skipped_draws;
 };
 
 static bool msc_upgrade_compile(struct kk_device *dev,
    struct kk_msc_recipe *recipe, struct vk_shader **out, const char **reason);
 static uint64_t msc_future_thread(void);
+static void msc_draw_skip_init(struct kk_device *dev);
 
 static void
 msc_future_identity(struct kk_msc_future_data *data)
@@ -63,6 +66,9 @@ msc_future_run(void *ptr)
    VkResult result = VK_SUCCESS;
    const char *failure_app = getenv("LIMEN_KK_PIPELINE_TEST_FAIL_APP");
    const char *app_name = data->dev->vk.physical->instance->app_info.app_name;
+   const char *delay_app = getenv("LIMEN_KK_PIPELINE_TEST_DELAY_APP");
+   if (delay_app && app_name && !strcmp(delay_app, app_name))
+      usleep(MIN2(debug_get_num_option("LIMEN_KK_PIPELINE_TEST_DELAY_MS", 250), 2000) * 1000);
    static unsigned failure_injected;
    if (failure_app && *failure_app && app_name && !strcmp(failure_app, app_name) &&
        !__atomic_exchange_n(&failure_injected, 1, __ATOMIC_SEQ_CST))
@@ -101,6 +107,12 @@ msc_future_run(void *ptr)
       }
    }
    msc_future_event(data, "end", result, os_time_get_nano() - started);
+   __atomic_store_n(&data->finished_ns, os_time_get_nano(), __ATOMIC_RELEASE);
+   /* A skipped draw might never be issued again. Failure cannot depend on a
+    * later draw noticing the completed future. The guest status probe reports
+    * this device loss even when the last attempted draw was skipped. */
+   if (result < 0)
+      vk_device_set_lost(&data->dev->vk, "deferred pipeline compilation failed (%d)", result);
    msc_recipe_unref(data->dev, data->recipe);
    data->recipe = NULL;
    return result;
@@ -111,6 +123,11 @@ msc_future_destroy(void *ptr)
 {
    struct kk_msc_future_data *data = ptr;
    msc_future_event(data, data->ran ? "retire" : "discard", VK_SUCCESS, 0);
+   if (__atomic_load_n(&data->skipped_draws, __ATOMIC_ACQUIRE))
+      fprintf(stderr, "LIMEN_PIPELINE_SKIP:worker=%u future=%llu phase=complete draws=%u first_ns=%llu ready_ns=%llu\n",
+         getpid(), (unsigned long long)data->id, data->skipped_draws,
+         (unsigned long long)data->first_skip_ns,
+         (unsigned long long)data->finished_ns);
    for (unsigned i = 0; i < data->count; ++i)
       if (data->out[i])
          data->out[i]->ops->destroy(&data->dev->vk, data->out[i], &data->dev->vk.alloc);
@@ -121,6 +138,7 @@ msc_future_destroy(void *ptr)
 static bool
 msc_future_pool_init(struct kk_device *dev)
 {
+   msc_draw_skip_init(dev);
    const VkAllocationCallbacks *normal = vk_default_allocator();
    const VkAllocationCallbacks *alloc = &dev->vk.alloc;
    bool application_allocator = alloc->pUserData != normal->pUserData ||
@@ -129,7 +147,8 @@ msc_future_pool_init(struct kk_device *dev)
       alloc->pfnFree != normal->pfnFree ||
       alloc->pfnInternalAllocation != normal->pfnInternalAllocation ||
       alloc->pfnInternalFree != normal->pfnInternalFree;
-   if (!debug_get_bool_option("LIMEN_KK_PIPELINE_FUTURES", false) ||
+   if ((!debug_get_bool_option("LIMEN_KK_PIPELINE_FUTURES", false) &&
+        !dev->msc->draw_skip_mode) ||
        !kk_msc_requested() || application_allocator) {
       fprintf(stderr, "LIMEN_PIPELINE_FUTURES:enabled=0 threads=0 promote=%d dedupe=%d reason=%s\n",
          debug_get_bool_option("LIMEN_KK_PIPELINE_PROMOTE", true),
@@ -278,8 +297,9 @@ kk_msc_future_status(struct kk_shader *shader, bool wait)
    struct kk_future *job = shader->future;
    if (!job)
       return VK_SUCCESS;
-   if (wait)
+   if (wait) {
       return kk_future_wait(job, debug_get_bool_option("LIMEN_KK_PIPELINE_PROMOTE", true));
+   }
    int32_t result;
    return kk_future_ready_result(job, &result) ? result : VK_NOT_READY;
 }
@@ -304,3 +324,5 @@ kk_msc_future_resolve(struct kk_cmd_buffer *cmd, struct kk_shader *shader)
    }
    return container_of(data->out[shader->future_stage], struct kk_shader, vk);
 }
+
+#include "kk_draw_skip.h"

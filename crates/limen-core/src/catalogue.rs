@@ -389,6 +389,12 @@ pub struct HostVulkanLaneDefinition {
     #[serde(default)]
     pub msc_prune: Option<bool>,
     #[serde(default)]
+    pub draw_skip: Option<crate::ColdDrawMode>,
+    #[serde(default)]
+    pub draw_skip_wait_ms: Option<u8>,
+    #[serde(default)]
+    pub draw_skip_min_frames: Option<u8>,
+    #[serde(default)]
     pub maximize_compilation: Option<bool>,
     #[serde(default)]
     pub metal_async: Option<bool>,
@@ -422,6 +428,8 @@ impl HostVulkanLaneDefinition {
             .max(self.pipeline_threads)
             .is_none_or(|v| v <= 16)
             && self.metal_inflight.is_none_or(|v| v <= 64)
+            && self.draw_skip_wait_ms.is_none_or(|v| v <= 100)
+            && self.draw_skip_min_frames.is_none_or(|v| v == 0 || v == 2)
     }
 }
 

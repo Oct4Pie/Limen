@@ -219,6 +219,7 @@ case "$reuse_mesa" in
         if test "$desktop_zink" = 1; then
             venus_reuse_patches="$venus_reuse_patches 0007-venus-wsi-renderable-modifiers.patch 0008-venus-wsi-prime-native-linear-pitch.patch"
         fi
+        venus_reuse_patches="$venus_reuse_patches 0027-venus-draw-frame-marker.patch"
         for patch in $venus_reuse_patches; do
             patch_path="$project_dir/patches/mesa/$patch"
             patch_hash=$(shasum -a 256 "$patch_path" | awk '{print $1}')
@@ -827,7 +828,8 @@ write_runtime_manifest() {
         "$project_dir/patches/mesa/0023-venus-async-descriptor-sets-and-buffer-views.patch" \
         "$project_dir/patches/mesa/0024-venus-off-thread-present-telemetry.patch" \
         "$project_dir/patches/mesa/0025-venus-deferred-pipeline-status.patch" \
-        "$project_dir/patches/mesa/0026-venus-pipeline-creation-modes.patch"
+        "$project_dir/patches/mesa/0026-venus-pipeline-creation-modes.patch" \
+        "$project_dir/patches/mesa/0027-venus-draw-frame-marker.patch"
     case "$runtime_variant" in
         baseline|mesa-26.2.3|mesa-26.2-stable|vkd3d-3.0.1)
             write_component_patches venus \

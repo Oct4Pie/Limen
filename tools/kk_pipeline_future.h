@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <time.h>
 
 enum kk_future_state { KK_FUTURE_QUEUED, KK_FUTURE_RUNNING, KK_FUTURE_DONE };
 struct kk_future;
@@ -31,6 +33,7 @@ struct kk_future {
    enum kk_future_state state;
    int32_t result;
    unsigned published;
+   unsigned urgent;
    void *data;
    int32_t (*run)(void *);
    void (*destroy)(void *);
@@ -210,9 +213,12 @@ kk_future_ready_result(struct kk_future *job, int32_t *result)
    return true;
 }
 
+static void kk_future_prioritize(struct kk_future *job);
+
 static int32_t
 kk_future_wait(struct kk_future *job, bool promote)
 {
+   kk_future_prioritize(job);
    struct kk_future_pool *pool = job->pool;
    pthread_mutex_lock(&pool->mutex);
    if (promote && job->state == KK_FUTURE_QUEUED) {
@@ -227,6 +233,47 @@ kk_future_wait(struct kk_future *job, bool promote)
    int32_t result = job->result;
    pthread_mutex_unlock(&pool->mutex);
    return result;
+}
+
+/* Urgent jobs stay on the worker pool. Never execute a queued compile on a
+ * bounded-wait caller: doing so would turn its time limit into an unbounded
+ * compiler call. The legacy inline-promotion option remains separate. */
+static void
+kk_future_prioritize(struct kk_future *job)
+{
+   struct kk_future_pool *pool = job->pool;
+   __atomic_store_n(&job->urgent, 1, __ATOMIC_RELEASE);
+   pthread_mutex_lock(&pool->mutex);
+   if (job->state == KK_FUTURE_QUEUED && pool->head != job) {
+      kk_future_unlink_queue(pool, job);
+      job->queue_next = pool->head;
+      pool->head = job;
+      if (!pool->tail)
+         pool->tail = job;
+      pthread_cond_signal(&pool->changed);
+   }
+   pthread_mutex_unlock(&pool->mutex);
+}
+
+/* Absolute CLOCK_REALTIME deadline, shared across all stages in one draw.
+ * published result is checked even at timeout, including failed compiles. */
+static bool
+kk_future_wait_until(struct kk_future *job, const struct timespec *deadline,
+                     int32_t *result)
+{
+   struct kk_future_pool *pool = job->pool;
+   pthread_mutex_lock(&pool->mutex);
+   while (job->state != KK_FUTURE_DONE) {
+      int status = pthread_cond_timedwait(&pool->changed, &pool->mutex, deadline);
+      if (status == ETIMEDOUT)
+         break;
+      assert(status == 0);
+   }
+   bool ready = job->state == KK_FUTURE_DONE;
+   if (ready)
+      *result = job->result;
+   pthread_mutex_unlock(&pool->mutex);
+   return ready;
 }
 
 static int32_t
