@@ -75,6 +75,8 @@ msc_future_run(void *ptr)
             result = VK_ERROR_UNKNOWN;
             fprintf(stderr, "LIMEN_KK_MSC lean-upgrade-failed reason=%s\n", reason);
          }
+         kk_compiler_event(result == VK_SUCCESS ? "msc" : "failed",
+            data->count, result == VK_SUCCESS ? NULL : reason);
          kk_pipeline_future_id = 0;
       }
       for (unsigned i = 0; !data->full_emulation &&

@@ -7,7 +7,7 @@ review copy only.
 
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -32,10 +32,14 @@
+@@ -32,11 +32,15 @@
  #include "vk_graphics_state.h"
  #include "vk_nir_convert_ycbcr.h"
  #include "vk_pipeline.h"
@@ -17,11 +17,13 @@ review copy only.
  #include <pthread.h>
  #include <unistd.h>
  
+-static void
 +_Thread_local uint64_t kk_pipeline_future_id;
 +
- static void
++void
  kk_compiler_event(const char *path, unsigned stages, const char *reason)
  {
+    uint64_t thread = 0;
 @@ -47,8 +51,9 @@
        strstr(reason, "unsupported") ? "unsupported" : "other";
     char line[320];
@@ -59,12 +61,10 @@ review copy only.
                     struct vk_shader_compile_info *infos,
                     const struct vk_graphics_pipeline_state *state,
                     const struct vk_features *enabled_features,
-@@ -2628,8 +2640,193 @@
-    }
- 
+@@ -2630,6 +2642,191 @@
     return result;
-+}
-+
+ }
+ 
 +static _Thread_local bool kk_pipeline_sync;
 +
 +static VkResult
@@ -132,8 +132,8 @@ review copy only.
 +      out[i] = NULL;
 +   }
 +   return VK_ERROR_OUT_OF_HOST_MEMORY;
- }
- 
++}
++
 +static VkResult
 +kk_pending_pipeline_result(VkPipeline handle, VkPipelineCreateFlags2KHR flags)
 +{
@@ -281,6 +281,13 @@ review copy only.
  void gather_graphics_pipeline_create_info(
     const struct vk_graphics_pipeline_state *state, struct kk_shader **shaders,
     uint32_t shader_count);
+@@ -239,4 +251,6 @@
+ void kk_cmd_bind_compute_shader(struct kk_cmd_buffer *cmd,
+                                 struct kk_shader *shader);
+ 
++void kk_compiler_event(const char *path, unsigned stages, const char *reason);
++
+ #endif /* KK_SHADER_H */
 --- a/src/kosmickrisp/vulkan/kk_msc.m
 +++ b/src/kosmickrisp/vulkan/kk_msc.m
 @@ -628,6 +628,8 @@
