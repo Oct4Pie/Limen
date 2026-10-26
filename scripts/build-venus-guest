@@ -163,12 +163,14 @@ patches="$patches $pipeline_status_patch"
 if test "${LIMEN_VENUS_SYNC_PIPELINES:-1}" = 1; then
     pipeline_modes_patch="$project_dir/patches/mesa/0026-venus-pipeline-creation-modes.patch"
     test "$(shasum -a 256 "$pipeline_modes_patch" | awk '{print $1}')" = \
-        af5b70739aeb88d31e1fe56f4b834e2ffca00b6f0b330df911a95f9e0648e15c || {
+        1b536894f35bd2b709d3bece07ac724bda1fbe57f63e75bcdd29fd33f48c8a1d || {
         echo 'Venus pipeline creation modes patch hash mismatch' >&2; exit 1
     }
     patches="$patches $pipeline_modes_patch"
     expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
-        src/virtio/vulkan/vn_pipeline.h | LC_ALL=C sort -u)
+        src/virtio/vulkan/vn_pipeline.h \
+        src/virtio/vulkan/vn_ring.h \
+        src/virtio/vulkan/vn_pipeline_dependency.h | LC_ALL=C sort -u)
 fi
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/meson.build \
