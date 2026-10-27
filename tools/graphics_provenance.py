@@ -117,6 +117,9 @@ def host(virgl: Path, kk: Path, mvk: Path, cgl: Path | None = None) -> dict:
     result = {}
     for name, directory, lockname, builder, excluded in specs:
         required = recipe_patches(builder, excluded)
+        if name == 'virglrenderer':
+            required += [ROOT / 'tools/limen_compilation_policy.h',
+                         ROOT / 'tools/limen_host_compilation_policy.h']
         if name == 'virgl-cgl':
             required += [p for p in tracked_patches() if p.parent.name == 'virglrenderer']
         # Optional diagnostic patches have no default path in the recipe.

@@ -8,13 +8,13 @@ identity and both independent user choices; prefixes and saves never move.
 +++ b/src/venus/vkr_instance.c
 @@ -6,3 +6,4 @@
  #include "vkr_instance.h"
-+#include "limen_compilation_policy.h"
++#include "limen_host_compilation_policy.h"
  
  #include "venus-protocol/vn_protocol_renderer_instance.h"
 @@ -205,4 +206,10 @@
     create_info->pApplicationInfo = &app_info;
  
-+   if (!limen_apply_compilation_policy(app_info.pApplicationName ?
++   if (!limen_apply_host_compilation_policy(app_info.pApplicationName ?
 +                                        app_info.pApplicationName : "unknown")) {
 +      args->ret = VK_ERROR_INITIALIZATION_FAILED;
 +      return;

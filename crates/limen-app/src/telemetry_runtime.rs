@@ -107,7 +107,7 @@ fn record_cold_draw_policy(route: &mut RouteSummary, event: &GuestSession) {
             compiler.compile_qos = Some(faster);
             compiler.maximize_compilation = faster;
             if let Some(tasks) = &mut compiler.metal_tasks {
-                tasks.asynchronous = faster;
+                tasks.asynchronous &= faster;
             }
             if let Some(futures) = &mut compiler.pipeline_futures {
                 futures.enabled = faster;
@@ -812,6 +812,29 @@ impl SessionTelemetry {
 mod tests {
     use super::*;
     use crate::telemetry::ConsentChoice;
+    #[test]
+    fn faster_preparation_does_not_enable_a_disabled_metal_api_in_history() {
+        let mut route = RouteSummary {
+            compiler_policy: Some(
+                serde_json::from_value(serde_json::json!({
+                    "compiler": "msc", "workers": 4, "lean": true,
+                    "maximize_compilation": true,
+                    "metal_tasks": {"asynchronous": false, "inflight": 0},
+                    "pipeline_futures": {"enabled": false, "threads": 4,
+                        "promote": true, "dedupe": true, "guest_creation": "sync"}
+                }))
+                .unwrap(),
+            ),
+            ..RouteSummary::default()
+        };
+        let mut start = event("faster", None, None);
+        start.faster_shader_preparation = Some(true);
+        record_cold_draw_policy(&mut route, &start);
+        let policy = route.compiler_policy.unwrap();
+        assert_eq!(policy.faster_shader_preparation, Some(true));
+        assert!(!policy.metal_tasks.unwrap().asynchronous);
+        assert!(policy.pipeline_futures.unwrap().enabled);
+    }
     #[test]
     fn non_warframe_baseline_and_independent_skip_choice_reach_history() {
         let mut route = RouteSummary {

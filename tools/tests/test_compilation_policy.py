@@ -20,14 +20,16 @@ class CompilationPolicy(unittest.TestCase):
         for side in ('guest', 'host'):
             source = cls.directory / (side + '.c')
             body = ('return !limen_publish_compilation_policy(argv[1]);' if side == 'guest' else '''
-                if (!limen_apply_compilation_policy(argv[1])) return 1;
-                if (!limen_apply_compilation_policy(argv[1])) return 2;
+                if (!limen_apply_host_compilation_policy(argv[1])) return 1;
+                if (!limen_apply_host_compilation_policy(argv[1])) return 2;
                 const char *keys[] = {"LIMEN_KK_PIPELINE_FUTURES", "LIMEN_KK_MSC_OBSERVED",
-                    "LIMEN_KK_DRAW_SKIP", "MESA_SHADER_CACHE_DIR", "LIMEN_KK_GPL"};
-                for (unsigned i=0; i<5; i++) puts(getenv(keys[i]) ? getenv(keys[i]) : "unset");
+                    "LIMEN_KK_DRAW_SKIP", "MESA_SHADER_CACHE_DIR", "LIMEN_KK_GPL",
+                    "LIMEN_KK_METAL_ASYNC"};
+                for (unsigned i=0; i<6; i++) puts(getenv(keys[i]) ? getenv(keys[i]) : "unset");
                 return 0;''')
             source.write_text(('#define LIMEN_COMPILATION_POLICY_GUEST\n' if side == 'guest' else '') +
-                              '#include "limen_compilation_policy.h"\n' +
+                              '#include "' + ('limen_compilation_policy.h' if side == 'guest' else
+                                             'limen_host_compilation_policy.h') + '"\n' +
                               'int main(int argc, char **argv) { if(argc != 2) return 3; ' + body + '}\n')
             compiled = subprocess.run([compiler, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-D_DARWIN_C_SOURCE', '-Wall', '-Wextra',
                             '-Werror', '-I' + str(ROOT / 'tools'), str(source),
@@ -76,6 +78,16 @@ class CompilationPolicy(unittest.TestCase):
                         'limen-compile-v2 1 1 10 0 0 0 3\n', 'arbitrary text\n'):
             policy.write_text(content)
             self.assertNotEqual(self.host().returncode, 0)
+
+    def test_faster_preparation_respects_host_metal_api_ceiling(self):
+        for allowed in ('0', '1'):
+            for fast in ('0', '1'):
+                self.env['LIMEN_KK_METAL_ASYNC'] = allowed
+                self.publish(fast)
+                run = self.host()
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(run.stdout.splitlines()[5],
+                                 '1' if allowed == fast == '1' else '0')
 
     def test_gpl_is_independent_and_defaults_off_for_every_application(self):
         arms = set()
