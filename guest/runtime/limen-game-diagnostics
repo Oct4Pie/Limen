@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -840,17 +841,35 @@ def install_session_records(session_type):
         return
     def run_proc(session, args, local_env=None):
         env = session.env if local_env is None else local_env
+        record_env = env
         program = sys.argv[2] if len(sys.argv) > 2 else ''
         record = GameSessionRecord(env, program) if program and program in args else None
+        capture = capture_policy = None
         status = -1
         try:
+            if record and env.get('LIMEN_SHADER_CAPTURE_APPLICATION'):
+                # Direct desktop launches use Valve's runinprefix path, not
+                # the Steam adapter. Capture only the actual app call, after
+                # prefix helpers; don't mutate later helper environments.
+                # Steam's adapter already consumes this opt-in.
+                env = dict(env)
+                capture_policy = runpy.run_path(str(Path(__file__).with_name('limen-shader-cache')))
+                capture = capture_policy['begin_device_capture'](env)
+                local_env = env
             status = original(session, args, local_env)
             return status
         finally:
+            if capture is not None:
+                try:
+                    capture_policy['finish_device_capture'](capture, status)
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    print('LIMEN_SHADER_CAPTURE:queue-hint-failed:' + type(error).__name__,
+                          file=sys.stderr, flush=True)
             if record:
                 record.finish(status, env)
-                env.pop('LIMEN_VN_TELEMETRY_PREFIX', None)
-                env.pop('LIMEN_NPT_TELEMETRY_PREFIX', None)
+                for selected in (env, record_env):
+                    selected.pop('LIMEN_VN_TELEMETRY_PREFIX', None)
+                    selected.pop('LIMEN_NPT_TELEMETRY_PREFIX', None)
     run_proc._limen_session_records = True
     session_type.run_proc = run_proc
 

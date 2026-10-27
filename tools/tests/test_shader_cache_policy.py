@@ -31,6 +31,68 @@ CACHE = runpy.run_path(str(HELPER))
 
 
 class ShaderCacheTests(unittest.TestCase):
+    def test_recording_identity_rejects_paths_and_preserves_portable_cache_location(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = self.env(home)
+            program = str(Path(home) / 'Portable/App.exe')
+            title = CACHE['launch_identity']('', program)
+            self.assertRegex(title, '^exe-[0-9a-f]{64}$')
+            game = CACHE['environment'](env, '', program, False)
+            replay = CACHE['environment'](env, title, '/different/replayer', True)
+            self.assertEqual(game['LIMEN_SHADER_CACHE_ROOT'], replay['LIMEN_SHADER_CACHE_ROOT'])
+            self.assertEqual(str(CACHE['recording_namespace'](env, title)), game['LIMEN_SHADER_CACHE_ROOT'])
+            for invalid in ['../App.exe', 'exe-' + 'A' * 64, 'exe-' + 'a' * 63,
+                            '0', '042', '4294967296', '/tmp/App.exe']:
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    CACHE['recording_namespace'](env, invalid)
+
+    def test_real_portable_replay_keeps_app_settings_and_cache_arm(self):
+        from tools.tests import test_title_routes as routes
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            tool = root / 'tool'
+            tool.mkdir()
+            for name in ('limen-shader-cache', 'limen-game-diagnostics', 'limen-title-routes'):
+                shutil.copyfile(ROOT / 'guest/runtime' / name, tool / name)
+            (tool / 'graphics-profile-env').write_text('export VN_LIMEN_HOST_LANE=kosmickrisp\n')
+            cmdline = root / 'cmdline'
+            cmdline.write_text('limen.vulkan_lane=kosmickrisp')
+            title = CACHE['launch_identity']('', str(root / 'Portable/App.exe'))
+            profiles = dict.fromkeys(routes.MODULE['KEYS'], '')
+            profiles['LIMEN_API_D3D11_PROFILE'] = 'dxvk-kosmickrisp'
+            snapshot = routes.snapshot_v3(profiles)
+            snapshot['compilation_defaults'] = dict(faster_shader_preparation=True)
+            snapshot['titles'] = routes.snapshot_v3(profiles, {title: dict(
+                profiles=profiles, faster_shader_preparation=False)})['titles']
+            policy = root / 'routes.json'
+            policy.write_text(json.dumps(snapshot))
+            outer = self.env(home) | dict(PATH=os.environ['PATH'],
+                LIMEN_STEAM_TOOL_ROOT=str(tool), XDG_CACHE_HOME=home,
+                LIMEN_COMPILE_CACHE_BASE=home)
+            with mock.patch.dict(os.environ, outer):
+                selected = routes.MODULE['selection'](policy, title)
+            outer.update(selected)
+            expected = CACHE['environment'](outer, title, str(root/'Portable/App.exe'), False)
+            outer.update(expected)
+            # Execute the actual shell/cache replay path, stopping before Wine.
+            source = (ROOT / 'guest/runtime/proton-run').read_text()
+            source = source[:source.index('# A crashing game')]
+            source = source.replace('/proc/cmdline', str(cmdline)).replace(
+                '/mnt/mac/Shared/LimenSettings/graphics-title-routes.json', str(policy))
+            launcher = tool / 'proton-run'
+            launcher.write_text(source)
+            replayer = tool / 'native-replayer'
+            replayer.write_text('#!' + sys.executable + '\nimport os,json\n'
+                'print(json.dumps(dict(cache=os.environ["LIMEN_SHADER_CACHE_ROOT"],'
+                'faster=os.environ["LIMEN_FASTER_SHADER_PREPARATION"])))\n')
+            replayer.chmod(0o755)
+            result = subprocess.run(['sh', str(launcher), '--shader-replay', title, str(replayer)],
+                                    env=outer, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            actual = json.loads(result.stdout.splitlines()[-1])
+            self.assertEqual(actual['cache'], expected['LIMEN_SHADER_CACHE_ROOT'])
+            self.assertEqual(actual['faster'], '0')  # Per-app Off, not global On.
+
     def test_replay_recovers_only_zero_filled_record_tail_without_editing_source(self):
         magic = b'\x81FOSSILIZEDB\0\0\0\x06'
         record = b'0' * 39 + b'1' + struct.pack('<IIII', 2, 1, 0, 2) + b'{}'

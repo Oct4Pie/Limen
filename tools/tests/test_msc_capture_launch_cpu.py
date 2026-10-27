@@ -121,6 +121,12 @@ def automatic_cases(binary, capture_library, fossil_library, output):
              extra={'LIMEN_FOSSILIZE_CAPTURE_MODE': 'unknown'})
     run_case('application-context-mismatch', ['two-devices'], 0, 0,
              extra={'LIMEN_FOSSILIZE_CAPTURE_APPID': '230411'})
+    portable = 'exe-' + 'b' * 64
+    portable_control = 'limen-capture-v1\ncapture-' + 'a' * 32 + '\n' + portable + '\nkosmickrisp\n8\n536870912\n'
+    run_case('application-portable-title', ['two-devices'], 2, 2,
+             extra={'LIMEN_FOSSILIZE_CAPTURE_APPID': portable}, control=portable_control)
+    run_case('application-portable-control-mismatch', ['two-devices'], 0, 0,
+             extra={'LIMEN_FOSSILIZE_CAPTURE_APPID': 'exe-' + 'c' * 64}, control=portable_control)
     run_case('application-noncanonical-title', ['two-devices'], 0, 0,
              extra={'LIMEN_FOSSILIZE_CAPTURE_APPID': '0230410'})
     run_case('application-missing-control', ['two-devices'], 0, 0, mutation=lambda p: p.unlink())

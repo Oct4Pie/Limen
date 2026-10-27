@@ -32,11 +32,18 @@ static inline int limen_capture_context(void)
     const char *appid = getenv("LIMEN_FOSSILIZE_CAPTURE_APPID");
     const char *lane = getenv("LIMEN_FOSSILIZE_CAPTURE_LANE");
     if (!session || strlen(session) != 40 || strncmp(session, "capture-", 8) ||
-        !appid || !*appid || *appid == '0' || strlen(appid) > 10 || !lane ||
+        !appid || !*appid || !lane ||
         (strcmp(lane, "kosmickrisp") && strcmp(lane, "moltenvk") && strcmp(lane, "lavapipe")))
         return 0;
     for (const char *p = session + 8; *p; ++p)
         if ((*p < '0' || *p > '9') && (*p < 'a' || *p > 'f')) return 0;
+    if (!strncmp(appid, "exe-", 4)) {
+        if (strlen(appid) != 68) return 0;
+        for (const char *p = appid + 4; *p; ++p)
+            if ((*p < '0' || *p > '9') && (*p < 'a' || *p > 'f')) return 0;
+        return 1;
+    }
+    if (*appid == '0' || strlen(appid) > 10) return 0;
     uint64_t value = 0;
     for (const char *p = appid; *p; ++p) {
         if (*p < '0' || *p > '9') return 0;

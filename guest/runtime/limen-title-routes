@@ -177,8 +177,13 @@ def selection(path, app_id):
     if defaults or 'LIMEN_FASTER_SHADER_PREPARATION' in exports:
         # Only shader caches and capture/prewarm corpora move, never prefixes or saves.
         arm = 'fast-' + str(int(faster)) + '-draw-' + mode + '-gpl-' + background_mode
-        exports['XDG_CACHE_HOME'] = str(Path(os.environ.get('XDG_CACHE_HOME', str(Path.home()/'.cache'))) / 'limen-compile-arms' / arm)
-        if faster and re.fullmatch(r'[1-9][0-9]*', app_id):
+        # A replay is a child of the app launcher and inherits its selected
+        # arm. Retain the original base so replay and game don't nest arms.
+        cache_base = os.environ.get('LIMEN_COMPILE_CACHE_BASE') or os.environ.get(
+            'XDG_CACHE_HOME', str(Path.home()/'.cache'))
+        exports['LIMEN_COMPILE_CACHE_BASE'] = cache_base
+        exports['XDG_CACHE_HOME'] = str(Path(cache_base) / 'limen-compile-arms' / arm)
+        if faster:
             exports['LIMEN_SHADER_CAPTURE_APPLICATION'] = '*'
     acknowledgements = {} if title is None else title.get('acknowledged_routes', {})
     if not isinstance(acknowledgements, dict):

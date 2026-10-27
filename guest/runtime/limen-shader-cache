@@ -35,10 +35,24 @@ def root(env):
     return Path(env.get('XDG_CACHE_HOME', str(Path(env['HOME']) / '.cache'))) / 'limen/shaders/v1'
 
 
+def valid_recording_id(appid):
+    return isinstance(appid, str) and bool(
+        re.fullmatch(r'exe-[0-9a-f]{64}', appid) or
+        (re.fullmatch(r'[1-9][0-9]{0,9}', appid) and int(appid) <= 0xffffffff))
+
+
+def launch_identity(appid, program):
+    if valid_recording_id(appid):
+        return appid
+    return 'exe-' + hashlib.sha256(os.fsencode(os.path.realpath(program))).hexdigest()
+
+
 def title_id(appid, program):
-    if re.fullmatch(r'[1-9][0-9]*', appid) and int(appid) <= 0xffffffff:
+    if valid_recording_id(appid) and not appid.startswith('exe-'):
         return 'steam-' + appid
-    return 'portable-' + hashlib.sha256(os.fsencode(os.path.realpath(program))).hexdigest()[:24]
+    # Keep existing portable cache locations while using the full executable
+    # identity in recording manifests and per-app settings.
+    return 'portable-' + launch_identity(appid, program)[4:28]
 
 
 def policy(env):
@@ -73,6 +87,14 @@ def replay_apis(env, appid):
     return ''
 
 
+def non_vulkan_route(env):
+    return (not env.get('VN_LIMEN_HOST_LANE')
+            and not env.get('VK_DRIVER_FILES', '').endswith('/lvp_icd.json')
+            and env.get('LIMEN_GRAPHICS_PROFILE') in (
+                'dxmt', 'opengl-virgl', 'wined3d', 'wined3d-gl',
+                'virgl-cgl', 'opengl-software', 'wined3d-llvmpipe'))
+
+
 def environment(env, appid, program, replay):
     if env.get('LIMEN_STEAM_DRIVER_PROBE') == '1':
         print('LIMEN_SHADER_CACHE:Steam-driver-probe:preserve-discovery-directory', file=sys.stderr)
@@ -80,7 +102,7 @@ def environment(env, appid, program, replay):
     lane = env.get('VN_LIMEN_HOST_LANE', '')
     if env.get('VK_DRIVER_FILES', '').endswith('/lvp_icd.json'):
         lane = 'lavapipe'
-    if not lane and env.get('LIMEN_GRAPHICS_PROFILE') in ('dxmt', 'opengl-virgl', 'wined3d', 'wined3d-gl', 'virgl-cgl', 'opengl-software', 'wined3d-llvmpipe'):
+    if non_vulkan_route(env):
         print('LIMEN_SHADER_CACHE:no-Vulkan-consumer:profile=' + env['LIMEN_GRAPHICS_PROFILE'], file=sys.stderr)
         return {}
     if lane not in ('moltenvk', 'kosmickrisp', 'lavapipe'):
@@ -172,15 +194,15 @@ def execute(env, command):
 
 def recording_namespace(env, appid, lane=None):
     """A corpus follows the explicit title and effective Vulkan lane."""
-    if not re.fullmatch(r'[1-9][0-9]*', appid) or int(appid) > 0xffffffff:
-        raise ValueError('recordings require a Steam game ID')
+    if not valid_recording_id(appid):
+        raise ValueError('recordings require a Steam ID or executable identity')
     if lane is None:
         lane = env.get('VN_LIMEN_HOST_LANE', '')
         if env.get('VK_DRIVER_FILES', '').endswith('/lvp_icd.json'):
             lane = 'lavapipe'
     if lane not in ('moltenvk', 'kosmickrisp', 'lavapipe'):
         raise ValueError('recordings require an explicit Vulkan lane')
-    directory = root(env) / ('steam-' + appid) / lane
+    directory = root(env) / title_id(appid, '') / lane
     selected = env.get('LIMEN_SHADER_CACHE_ROOT')
     if selected and Path(selected) != directory:
         raise ValueError('recording title/lane differs from the active cache namespace')
@@ -460,15 +482,24 @@ def begin_device_capture(env):
         return None
     if not application:
         return None
+    if non_vulkan_route(env):
+        clear_device_capture(env)
+        print('LIMEN_SHADER_CAPTURE:skipped=no-Vulkan-consumer', file=sys.stderr, flush=True)
+        return None
     if not re.fullmatch(r'[ -~]{1,255}', application) or not application.strip():
         raise ValueError('capture application must be an exact printable Vulkan application name')
     if any(key.startswith('LIMEN_FOSSILIZE_CAPTURE_') or key in (
             'LIMEN_MSC_CAPTURE_SESSION', 'LIMEN_MSC_DEVICE_CAPTURE_DIR') for key in env):
         raise ValueError('automatic device capture conflicts with explicit diagnostic capture')
-    appid = env.get('STEAM_COMPAT_APP_ID', env.get('SteamAppId', ''))
-    for key in ('STEAM_COMPAT_APP_ID', 'SteamAppId'):
-        if env.get(key) not in (None, '', appid):
-            raise ValueError('capture app IDs disagree')
+    route = env.get('LIMEN_ROUTE_TITLE_ID', '')
+    if re.fullmatch(r'exe-[0-9a-f]{64}', route):
+        # Proton's fallback 480 is not a portable program's recording identity.
+        appid = route
+    else:
+        appid = env.get('STEAM_COMPAT_APP_ID', env.get('SteamAppId', ''))
+        for key in ('STEAM_COMPAT_APP_ID', 'SteamAppId'):
+            if env.get(key) not in (None, '', appid):
+                raise ValueError('capture app IDs disagree')
     namespace = recording_namespace(env, appid)
     lane = namespace.name
     tool = Path(env.get('LIMEN_STEAM_TOOL_ROOT', '/opt/limen/steam-compat'))
@@ -630,9 +661,7 @@ def reconcile_device_captures(appid, env):
                     or type(context.get('schema_version')) is not int or context['schema_version'] != 1
                     or context.get('session') != launch.name
                     or not re.fullmatch(r'capture-[0-9a-f]{32}', launch.name)
-                    or not isinstance(context.get('app_id'), str)
-                    or not re.fullmatch(r'[1-9][0-9]{0,9}', context['app_id'])
-                    or int(context['app_id']) > 0xffffffff
+                    or not valid_recording_id(context.get('app_id'))
                     or context.get('lane') not in ('kosmickrisp', 'moltenvk', 'lavapipe')
                     or not isinstance(context.get('application'), str)
                     or not re.fullmatch(r'[ -~]{1,255}', context['application'])
@@ -683,7 +712,7 @@ def reconcile_capture_queue(env):
                     for path in sorted(base.glob('capture-*'))]
     for context in contexts:
         appid, lane = context.get('app_id'), context.get('lane')
-        if (not isinstance(appid, str) or not re.fullmatch(r'[1-9][0-9]*', appid)
+        if (not valid_recording_id(appid)
                 or lane not in ('kosmickrisp', 'moltenvk', 'lavapipe')):
             raise ValueError('invalid pending capture title/lane')
         scoped = dict(env, VN_LIMEN_HOST_LANE=lane)
@@ -1065,15 +1094,18 @@ def precompile_leased(appid, env):
         return
     if mode not in ('available', 'recorded'):
         raise ValueError('LIMEN_SHADER_PRECOMPILE must be off, available or recorded')
-    if not re.fullmatch('[1-9][0-9]*', appid):
-        raise ValueError('precompile requires a Steam game ID')
+    if not valid_recording_id(appid):
+        raise ValueError('precompile requires a Steam ID or executable identity')
+    portable = appid.startswith('exe-')
     client = env.get('STEAM_COMPAT_CLIENT_INSTALL_PATH')
-    if not client:
+    if not client and not portable:
         raise ValueError('precompile requires the Steam client path')
-    client = Path(client)
-    replayer = client / 'steamrtarm64/fossilize_replay'
+    client = Path(client) if client else None
+    replayer = client / 'steamrtarm64/fossilize_replay' if client else None
     cache = env.get('STEAM_COMPAT_SHADER_PATH')
-    if cache:
+    if portable:
+        cache = None  # Only exact locally captured devices belong to this app.
+    elif cache:
         cache = Path(cache)
     else:
         install = Path(env.get('STEAM_COMPAT_INSTALL_PATH', ''))
@@ -1081,14 +1113,14 @@ def precompile_leased(appid, env):
             cache = install.parent.parent / 'shadercache' / appid
         else:
             cache = client / 'steamapps/shadercache' / appid
-    databases = sorted(p for p in cache.rglob('*.foz')
+    databases = sorted(p for p in (cache.rglob('*.foz') if cache else [])
                        if p.is_file() and p.stat().st_size > 16
                        and (p.name.startswith('steamapp') or
                             (mode == 'available' and p.name == 'steam_pipeline_cache.foz')))
     downloaded = sum(p.name == 'steam_pipeline_cache.foz' for p in databases)
     retained, sets, profiles = retained_recordings(appid, env, mode, jobs=True)
     exact_only = env.get('LIMEN_SHADER_PRECOMPILE_EXACT_ONLY') == '1'
-    if exact_only:
+    if exact_only or portable:
         # Automatic preparation must never guess the game's enabled features.
         databases = []
         downloaded = 0
@@ -1098,7 +1130,7 @@ def precompile_leased(appid, env):
     # game's/session's profile cannot silently govern every imported set.
     jobs = ([dict(databases=databases, profile=None, association='unverified')] if databases else []) + retained
     if any(job['profile'] is None for job in jobs):
-        if not replayer.is_file() or not os.access(replayer, os.X_OK):
+        if replayer is None or not replayer.is_file() or not os.access(replayer, os.X_OK):
             raise ValueError('native Steam shader replayer is unavailable')
     total = sum(len(job['databases']) for job in jobs)
     print(f'LIMEN_SHADER_PRECOMPILE:appid={appid}:scope={mode}:databases={total}:downloaded={downloaded}:'
@@ -1139,7 +1171,9 @@ def precompile_leased(appid, env):
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1] == 'replay-apis':
+        if sys.argv[1] == 'launch-identity':
+            print(launch_identity(sys.argv[2], sys.argv[3]))
+        elif sys.argv[1] == 'replay-apis':
             print(replay_apis(os.environ, sys.argv[2]))
         elif sys.argv[1] == 'environment':
             for key, value in environment(os.environ, sys.argv[2], sys.argv[3], sys.argv[4] == '1').items():

@@ -34,6 +34,28 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_replay_reuses_the_selected_cache_arm_instead_of_nesting_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'routes.json'
+            profiles = dict.fromkeys(MODULE['KEYS'], '')
+            snapshot = snapshot_v3(profiles)
+            snapshot['compilation_defaults'] = dict(faster_shader_preparation=True)
+            path.write_text(json.dumps(snapshot))
+            with mock.patch.dict(os.environ, XDG_CACHE_HOME=directory):
+                # Model the outer launch even if the developer's environment
+                # already contains an internal inherited marker.
+                os.environ.pop('LIMEN_COMPILE_CACHE_BASE', None)
+                first = MODULE['selection'](path, 'exe-' + 'a' * 64)
+                with mock.patch.dict(os.environ, first):
+                    second = MODULE['selection'](path, 'exe-' + 'a' * 64)
+                    self.assertEqual(second['XDG_CACHE_HOME'], first['XDG_CACHE_HOME'])
+                    self.assertEqual(second['LIMEN_SHADER_CAPTURE_APPLICATION'], '*')
+                    snapshot['compilation_defaults']['faster_shader_preparation'] = False
+                    path.write_text(json.dumps(snapshot))
+                    off = MODULE['selection'](path, 'exe-' + 'a' * 64)
+                    self.assertEqual(Path(off['XDG_CACHE_HOME']).parent,
+                                     Path(first['XDG_CACHE_HOME']).parent)
+
     def test_private_observation_does_not_require_the_mac_log_share(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve()

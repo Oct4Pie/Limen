@@ -178,8 +178,15 @@ limen_launch_overrides_route() {
 if test -e "$policy_snapshot"; then
     policy_title_id=unknown
     test -z "$steam_title_id" || policy_title_id=$steam_title_id
-    policy_exports=$(python3 -I "$launcher_dir/limen-title-routes" \
-        "$policy_snapshot" "$policy_title_id" "$program") || route_rejected 'LIMEN_GAME_PROFILE_REJECTED:requested=host-policy:actual=none:reason=policy-reader-failed'
+    if test "$shader_replay" = 1; then
+        # The replay executable is not the app whose pipelines we prepare.
+        # Select that app's saved policy without observing or gating the helper.
+        policy_exports=$(python3 -I "$launcher_dir/limen-title-routes" \
+            "$policy_snapshot" "$policy_title_id") || route_rejected 'LIMEN_GAME_PROFILE_REJECTED:requested=host-policy:actual=none:reason=policy-reader-failed'
+    else
+        policy_exports=$(python3 -I "$launcher_dir/limen-title-routes" \
+            "$policy_snapshot" "$policy_title_id" "$program") || route_rejected 'LIMEN_GAME_PROFILE_REJECTED:requested=host-policy:actual=none:reason=policy-reader-failed'
+    fi
     test -n "$policy_exports" || route_rejected 'LIMEN_GAME_PROFILE_REJECTED:requested=host-policy:actual=none:reason=empty-host-policy'
     manual_profile_keys=' '
     while IFS= read -r assignment; do
@@ -331,7 +338,14 @@ if test -n "${LIMEN_STEAM_TOOL_ROOT:-}" &&
     export LIMEN_D3D_HARDWARE_ICD="$VK_DRIVER_FILES"
 fi
 if test -f "$cache_helper"; then
-    cache_environment=$(python3 -I "$cache_helper" environment "$steam_title_id" "$program" "$shader_replay") || exit 2
+    shader_title_id=$(python3 -I "$cache_helper" launch-identity "$steam_title_id" "$program") || exit 2
+    if test "$shader_replay" = 0 && test -z "${LIMEN_ROUTE_TITLE_ID:-}"; then
+        case "$shader_title_id" in
+            exe-*) export LIMEN_ROUTE_TITLE_ID="$shader_title_id" ;;
+            *) export LIMEN_ROUTE_TITLE_ID="steam-$shader_title_id" ;;
+        esac
+    fi
+    cache_environment=$(python3 -I "$cache_helper" environment "$shader_title_id" "$program" "$shader_replay") || exit 2
     eval "$cache_environment"
 fi
 cache_exec() {
@@ -343,7 +357,7 @@ cache_exec() {
 if test "$shader_replay" = 1; then
     cache_exec python3 -I "$cache_helper" replay "$program" "$@"
 fi
-if test -n "$steam_verb" && test "$steam_driver_probe" = 0 && test -n "${LIMEN_SHADER_CACHE_ROOT:-}"; then
+if test "$steam_driver_probe" = 0 && test -n "${LIMEN_SHADER_CACHE_ROOT:-}"; then
     # The existing recording opt-in also prepares closed recordings on the
     # next launch. An explicit off remains off; first launch has no inputs.
     if test -n "${LIMEN_SHADER_CAPTURE_APPLICATION:-}" && test -z "${LIMEN_SHADER_PRECOMPILE+x}"; then
@@ -354,7 +368,7 @@ if test -n "$steam_verb" && test "$steam_driver_probe" = 0 && test -n "${LIMEN_S
     # pipelines before Wine starts. The replay uses the same saved route/lease.
     case "${LIMEN_SHADER_PRECOMPILE:-off}" in
         off) ;;
-        *) python3 -I "$cache_helper" precompile "$steam_title_id" || exit 2 ;;
+        *) python3 -I "$cache_helper" precompile "$shader_title_id" || exit 2 ;;
     esac
 fi
 # A crashing game otherwise starts winedbg. Under FEX its crash handler can
