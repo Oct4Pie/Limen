@@ -1437,6 +1437,23 @@ define_class!(
             }
         }
 
+        #[unsafe(method(closeSecondaryWindow:))]
+        fn close_secondary_window(&self, _sender: &AnyObject) {
+            if let Some(window) = NSApplication::sharedApplication(self.mtm()).keyWindow()
+                && self.is_secondary_window(&window)
+            {
+                window.performClose(None);
+            }
+        }
+
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            item.action() != Some(sel!(closeSecondaryWindow:))
+                || NSApplication::sharedApplication(self.mtm())
+                    .keyWindow()
+                    .is_some_and(|window| self.is_secondary_window(&window))
+        }
+
         #[unsafe(method(showLibrary:))]
         fn show_library(&self, _sender: &AnyObject) {
             let views = self.prepare_library_window(self.mtm());
@@ -2966,6 +2983,94 @@ impl AppDelegate {
     }
 
     #[allow(clippy::too_many_lines)] // One native menu owns its item targets.
+    /// A standard menu item sent through the responder chain.
+    fn menu_item(
+        mtm: MainThreadMarker,
+        title: &str,
+        action: objc2::runtime::Sel,
+        key: &str,
+    ) -> Retained<NSMenuItem> {
+        // SAFETY: AppKit retains the title, selector and key strings.
+        unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            )
+        }
+    }
+
+    fn submenu_item(mtm: MainThreadMarker, title: &str) -> Retained<NSMenuItem> {
+        // SAFETY: a title-only item with no action owns a submenu.
+        unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(title),
+                None,
+                &NSString::from_str(""),
+            )
+        }
+    }
+
+    fn is_secondary_window(&self, window: &NSWindow) -> bool {
+        self.ivars()
+            .home_views
+            .get()
+            .is_none_or(|home| !std::ptr::eq(&raw const *home.window, window))
+    }
+
+    fn edit_menu_item(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+        // Text fields only get ⌘C/⌘V/⌘Z through these items. Their nil
+        // target leaves them disabled over the guest display, so the
+        // presenter still receives those chords and sends them to the guest.
+        let edit_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Edit"));
+        edit_menu.addItem(&Self::menu_item(mtm, "Undo", sel!(undo:), "z"));
+        let redo = Self::menu_item(mtm, "Redo", sel!(redo:), "z");
+        redo.setKeyEquivalentModifierMask(
+            NSEventModifierFlags::Shift | NSEventModifierFlags::Command,
+        );
+        edit_menu.addItem(&redo);
+        edit_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        edit_menu.addItem(&Self::menu_item(mtm, "Cut", sel!(cut:), "x"));
+        edit_menu.addItem(&Self::menu_item(mtm, "Copy", sel!(copy:), "c"));
+        edit_menu.addItem(&Self::menu_item(mtm, "Paste", sel!(paste:), "v"));
+        edit_menu.addItem(&Self::menu_item(mtm, "Select All", sel!(selectAll:), "a"));
+        let edit_item = Self::submenu_item(mtm, "Edit");
+        edit_item.setSubmenu(Some(&edit_menu));
+        edit_item
+    }
+
+    fn window_menu_item(&self, mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+        let window_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Window"));
+        window_menu.addItem(&Self::menu_item(
+            mtm,
+            "Minimize",
+            sel!(performMiniaturize:),
+            "m",
+        ));
+        window_menu.addItem(&Self::menu_item(mtm, "Zoom", sel!(performZoom:), ""));
+        // Closing Limen's main window quits, so ⌘W closes only Library,
+        // Settings and other secondary windows. Over the guest it stays
+        // disabled and the chord reaches the guest as Control-W.
+        let close = Self::menu_item(mtm, "Close", sel!(closeSecondaryWindow:), "w");
+        // SAFETY: this retained delegate implements closeSecondaryWindow:.
+        unsafe { close.setTarget(Some(self)) };
+        window_menu.addItem(&close);
+        window_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        window_menu.addItem(&Self::menu_item(
+            mtm,
+            "Bring All to Front",
+            sel!(arrangeInFront:),
+            "",
+        ));
+        let window_item = Self::submenu_item(mtm, "Window");
+        window_item.setSubmenu(Some(&window_menu));
+        NSApplication::sharedApplication(mtm).setWindowsMenu(Some(&window_menu));
+        window_item
+    }
+
+    #[allow(clippy::too_many_lines)] // One factory owns the whole menu bar.
     fn create_main_menu(&self, mtm: MainThreadMarker) -> Retained<NSMenu> {
         let main_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Main"));
         let app_menu_item = unsafe {
@@ -2977,6 +3082,13 @@ impl AppDelegate {
             )
         };
         let app_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Limen"));
+        app_menu.addItem(&Self::menu_item(
+            mtm,
+            "About Limen",
+            sel!(orderFrontStandardAboutPanel:),
+            "",
+        ));
+        app_menu.addItem(&NSMenuItem::separatorItem(mtm));
         let settings = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -3002,6 +3114,19 @@ impl AppDelegate {
         unsafe { recovery.setTarget(Some(self)) };
         app_menu.addItem(&recovery);
         app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        app_menu.addItem(&Self::menu_item(mtm, "Hide Limen", sel!(hide:), "h"));
+        let hide_others = Self::menu_item(mtm, "Hide Others", sel!(hideOtherApplications:), "h");
+        hide_others.setKeyEquivalentModifierMask(
+            NSEventModifierFlags::Option | NSEventModifierFlags::Command,
+        );
+        app_menu.addItem(&hide_others);
+        app_menu.addItem(&Self::menu_item(
+            mtm,
+            "Show All",
+            sel!(unhideAllApplications:),
+            "",
+        ));
+        app_menu.addItem(&NSMenuItem::separatorItem(mtm));
         let quit = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -3013,6 +3138,7 @@ impl AppDelegate {
         app_menu.addItem(&quit);
         app_menu_item.setSubmenu(Some(&app_menu));
         main_menu.addItem(&app_menu_item);
+        main_menu.addItem(&Self::edit_menu_item(mtm));
         let view_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("View"));
         let view_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -3082,6 +3208,7 @@ impl AppDelegate {
         view_menu.addItem(&history);
         view_item.setSubmenu(Some(&view_menu));
         main_menu.addItem(&view_item);
+        main_menu.addItem(&self.window_menu_item(mtm));
         let help_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Help"));
         let help_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -7040,9 +7167,30 @@ pub fn check_offscreen(bundle_executable: &Path) -> Result<()> {
         "Report a Problem is unreachable"
     );
     let view = menu
-        .itemAtIndex(1)
+        .itemWithTitle(&NSString::from_str("View"))
         .and_then(|item| item.submenu())
         .context("View menu absent")?;
+    for (title, items) in [
+        (
+            "Edit",
+            &["Undo", "Redo", "Cut", "Copy", "Paste", "Select All"][..],
+        ),
+        (
+            "Window",
+            &["Minimize", "Zoom", "Close", "Bring All to Front"][..],
+        ),
+    ] {
+        let submenu = menu
+            .itemWithTitle(&NSString::from_str(title))
+            .and_then(|item| item.submenu())
+            .with_context(|| format!("{title} menu absent"))?;
+        for item in items {
+            anyhow::ensure!(
+                submenu.itemWithTitle(&NSString::from_str(item)).is_some(),
+                "{title} menu lacks {item}"
+            );
+        }
+    }
     anyhow::ensure!(
         view.itemWithTitle(&NSString::from_str("Library…"))
             .is_some(),
