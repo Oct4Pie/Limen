@@ -215,6 +215,16 @@ def rejection_environment(program, app_id):
 
 
 def observe(program, title_id, share=Path('/mnt/mac/Shared/LimenLogs')):
+    private_helper = Path(__file__).with_name('limen-app-discovery')
+    if private_helper.is_file():
+        try:
+            discovery = runpy.run_path(str(private_helper))
+            discovery['observe_program'](Path.home(), program, title_id,
+                                         os.environ.get('STEAM_COMPAT_DATA_PATH'))
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            # Inventory bookkeeping must not turn a valid app launch into a
+            # graphics failure, including when its metadata store is full.
+            print('LIMEN_APP_OBSERVATION_UNAVAILABLE:' + type(error).__name__, file=sys.stderr)
     if not share.is_dir():
         return
     apis = []  # Filled from per-launch loader decisions, not guessed from a file.

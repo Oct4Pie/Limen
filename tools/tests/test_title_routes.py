@@ -34,6 +34,27 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_private_observation_does_not_require_the_mac_log_share(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            program = home / 'App.exe'
+            program.write_bytes(b'fixture')
+            title_id = MODULE['identity'](str(program), 'unknown')
+            with mock.patch.object(Path, 'home', return_value=home):
+                MODULE['observe'](str(program), title_id, home / 'no-share')
+            record = home / '.local/share/limen/apps/observed' / (title_id + '.json')
+            self.assertEqual(json.loads(record.read_text())['program'], str(program))
+
+    def test_private_observation_failure_does_not_prevent_app_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            program = str(Path(directory) / 'App.exe')
+            unavailable = mock.Mock(side_effect=OSError('full disk'))
+            with mock.patch('runpy.run_path', return_value={'observe_program': unavailable}):
+                with contextlib.redirect_stderr(io.StringIO()) as messages:
+                    MODULE['observe'](program, MODULE['identity'](program, 'unknown'),
+                                      Path(directory) / 'no-share')
+            self.assertIn('LIMEN_APP_OBSERVATION_UNAVAILABLE:OSError', messages.getvalue())
+
     def test_catalogue_defaults_and_four_independent_cache_arms(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'routes.json'

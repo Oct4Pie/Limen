@@ -67,6 +67,9 @@ const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
 // admit one explicitly recognized structured report up to a still-bounded size.
 // Runtime 5's eight backend contracts currently serialize to about 87 KiB.
 const MAX_CAPABILITY_REPORT_BYTES: usize = 128 * 1024;
+// A bounded Library can contain 2,048 Steam entries and 1,024 desktop apps.
+// Admit its structured records up to the existing protocol payload ceiling.
+const MAX_LIBRARY_REPORT_BYTES: usize = limen_protocol::MAX_PAYLOAD_BYTES;
 pub(crate) const MAX_RETAINED_LOG_LINES: usize = 512;
 const MAX_PENDING_LOG_LINES: usize = 256;
 const MAX_LOG_LINES_PER_DRAIN: usize = 128;
@@ -420,10 +423,14 @@ fn pump_log_stream(
 }
 
 fn log_line_byte_limit(pending: &[u8]) -> usize {
-    const REPORT_PREFIXES: [&[u8]; 2] = [b"LIMEN_CAPABILITIES_REPORT:", b"LIMEN_WINDOW_REPORT:"];
-    if REPORT_PREFIXES
+    const LIBRARY_PREFIXES: [&[u8]; 2] = [b"LIMEN_STEAM_LIBRARY_REPORT:", b"LIMEN_WINDOW_REPORT:"];
+    if LIBRARY_PREFIXES
         .iter()
         .any(|prefix| pending.starts_with(prefix) || prefix.starts_with(pending))
+    {
+        MAX_LIBRARY_REPORT_BYTES
+    } else if pending.starts_with(b"LIMEN_CAPABILITIES_REPORT:")
+        || b"LIMEN_CAPABILITIES_REPORT:".starts_with(pending)
     {
         MAX_CAPABILITY_REPORT_BYTES
     } else {
@@ -659,18 +666,39 @@ mod tests {
 
     #[test]
     fn window_report_survives_large_titles_and_diagnostic_queue_noise() {
-        let payload = "x".repeat(MAX_LOG_LINE_BYTES + 1);
+        let payload = "x".repeat(MAX_CAPABILITY_REPORT_BYTES + 1);
+        for prefix in ["LIMEN_WINDOW_REPORT:", "LIMEN_STEAM_LIBRARY_REPORT:"] {
+            let source = format!("{}{prefix}{payload}\n", "renderer noise\n".repeat(2000));
+            let mut ingress =
+                VmOutputIngress::new(Cursor::new(Vec::<u8>::new()), Cursor::new(source));
+            let lines = ingress.drain_after_process_exit();
+            assert!(lines.iter().any(|line| line.line.starts_with(prefix)
+                && line.line.len() > MAX_CAPABILITY_REPORT_BYTES));
+        }
+    }
+
+    #[test]
+    fn oversized_library_report_does_not_hide_the_next_control_line() {
         let source = format!(
-            "{}LIMEN_WINDOW_REPORT:{payload}\n",
-            "renderer noise\n".repeat(2000)
+            "LIMEN_WINDOW_REPORT:{}\nLIMEN_LINUX_SHELL_READY\n",
+            "x".repeat(MAX_LIBRARY_REPORT_BYTES)
         );
         let mut ingress = VmOutputIngress::new(Cursor::new(Vec::<u8>::new()), Cursor::new(source));
         let lines = ingress.drain_after_process_exit();
         assert!(
             lines
                 .iter()
-                .any(|line| line.line.starts_with("LIMEN_WINDOW_REPORT:")
-                    && line.line.len() > MAX_LOG_LINE_BYTES)
+                .any(|line| line.line == "[VMM log line truncated]")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.line == "LIMEN_LINUX_SHELL_READY")
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.line.starts_with("LIMEN_WINDOW_REPORT:"))
         );
     }
 

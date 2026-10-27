@@ -94,8 +94,9 @@ pub struct WindowReport {
     pub app_launch_supported: bool,
     #[serde(default)]
     pub app_add_supported: bool,
-    #[serde(default)]
-    pub apps: Vec<LibraryApp>,
+    /// Omitted on routine polls; Some(empty) explicitly clears the catalogue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps: Option<Vec<LibraryApp>>,
     #[serde(default)]
     pub app_result: Option<AppRequestResult>,
     #[serde(default)]
@@ -530,7 +531,7 @@ mod tests {
     fn app_inventory_and_actions_are_absent_on_old_guests() {
         let report: WindowReport = serde_json::from_str(r#"{"windows":[],"message":""}"#).unwrap();
         assert!(!report.app_launch_supported && !report.app_add_supported);
-        assert!(report.apps.is_empty() && report.app_result.is_none());
+        assert!(report.apps.is_none() && report.app_result.is_none());
         let app = LibraryApp {
             title_id: format!("exe-{}", "a".repeat(64)),
             display_name: "Portable app".into(),

@@ -167,9 +167,14 @@ impl VmController {
                 "Limen needs an update to start this app from the Library."
             );
             anyhow::ensure!(
-                report.apps.iter().any(|app| app.title_id == *title_id
-                    && limen_protocol::valid_library_app(app)
-                    && app.installation_state == limen_core::AppInstallationState::Installed),
+                report
+                    .apps
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|app| app.title_id == *title_id
+                        && limen_protocol::valid_library_app(app)
+                        && app.installation_state == limen_core::AppInstallationState::Installed),
                 "This app is missing or isn’t ready. Refresh the Library."
             );
             anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
@@ -1590,15 +1595,23 @@ impl VmController {
         else {
             return false;
         };
-        if report.apps.len() > 1024 || !report.apps.iter().all(limen_protocol::valid_library_app) {
-            report.apps.clear();
+        if report.apps.is_none() {
+            report.apps = self
+                .windows
+                .as_ref()
+                .and_then(|previous| previous.apps.clone());
+        }
+        if report.apps.as_ref().is_some_and(|apps| {
+            apps.len() > 1024 || !apps.iter().all(limen_protocol::valid_library_app)
+        }) {
+            report.apps = Some(Vec::new());
             report.app_launch_supported = false;
             report.app_add_supported = false;
             report.message = "Couldn’t read the app list. Refresh the Library.".into();
             report.error = true;
         }
         let has_app_inventory =
-            !report.apps.is_empty() || report.app_launch_supported || report.app_add_supported;
+            report.apps.is_some() || report.app_launch_supported || report.app_add_supported;
         if self.windows.as_ref().map_or(has_app_inventory, |previous| {
             previous.apps != report.apps
                 || previous.app_launch_supported != report.app_launch_supported
@@ -1935,12 +1948,12 @@ mod tests {
         controller.windows = Some(WindowReport {
             app_launch_supported: true,
             app_add_supported: true,
-            apps: vec![LibraryApp {
+            apps: Some(vec![LibraryApp {
                 title_id: id.clone(),
                 display_name: "Installed program".into(),
                 installation_state: AppInstallationState::Missing,
                 sources: vec![AppSource::WindowsInstaller],
-            }],
+            }]),
             error: true, // a broken compositor list must not disable the chooser
             ..Default::default()
         });
@@ -1958,7 +1971,7 @@ mod tests {
                 .to_string()
                 .contains("missing")
         );
-        controller.windows.as_mut().unwrap().apps[0].installation_state =
+        controller.windows.as_mut().unwrap().apps.as_mut().unwrap()[0].installation_state =
             AppInstallationState::Installed;
         // The inventory passes; only the deliberately absent test transport refuses.
         assert!(
@@ -2000,12 +2013,12 @@ mod tests {
         let mut report = WindowReport {
             app_launch_supported: true,
             app_add_supported: true,
-            apps: vec![LibraryApp {
+            apps: Some(vec![LibraryApp {
                 title_id: format!("exe-{}", "b".repeat(64)),
                 display_name: "Portable".into(),
                 installation_state: limen_core::AppInstallationState::Installed,
                 sources: vec![AppSource::Added],
-            }],
+            }]),
             ..Default::default()
         };
         let line = |report: &WindowReport| crate::vm_output::VmLogLine {
@@ -2017,6 +2030,20 @@ mod tests {
         };
         controller.apply_log_lines(vec![line(&report)]).unwrap();
         let revision = controller.library_revision();
+        let mut delta = report.clone();
+        delta.apps = None;
+        controller.apply_log_lines(vec![line(&delta)]).unwrap();
+        assert_eq!(controller.library_revision(), revision);
+        assert_eq!(
+            controller
+                .guest_app_inventory()
+                .unwrap()
+                .apps
+                .as_ref()
+                .unwrap()
+                .len(),
+            1
+        );
         report.app_result = Some(AppRequestResult {
             request_id: 42,
             title_id: None,
@@ -2025,16 +2052,28 @@ mod tests {
         });
         controller.apply_log_lines(vec![line(&report)]).unwrap();
         assert_eq!(controller.library_revision(), revision);
-        report.apps[0].installation_state = limen_core::AppInstallationState::Missing;
+        report.apps.as_mut().unwrap()[0].installation_state =
+            limen_core::AppInstallationState::Missing;
         controller.apply_log_lines(vec![line(&report)]).unwrap();
         assert_eq!(controller.library_revision(), revision + 1);
-        report.apps[0].title_id = "exe-../../escape".into();
+        report.apps.as_mut().unwrap()[0].title_id = "exe-../../escape".into();
         controller.apply_log_lines(vec![line(&report)]).unwrap();
         let rejected = controller.guest_app_inventory().unwrap();
         assert!(
-            rejected.apps.is_empty()
+            rejected.apps.as_ref().unwrap().is_empty()
                 && !rejected.app_launch_supported
                 && !rejected.app_add_supported
+        );
+        report.apps = Some(Vec::new());
+        controller.apply_log_lines(vec![line(&report)]).unwrap();
+        assert!(
+            controller
+                .guest_app_inventory()
+                .unwrap()
+                .apps
+                .as_ref()
+                .unwrap()
+                .is_empty()
         );
     }
 
