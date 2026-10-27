@@ -75,6 +75,10 @@ deferred_failure_patch="$project_dir/patches/virglrenderer/0036-deferred-pipelin
 deferred_failure_patch_sha256=2b3e3ebbadac74f81c76046057e28450e28063558e0a19de627c0aad764281ef
 compute_trace_patch="$project_dir/patches/virglrenderer/0037-compute-pipeline-trace.patch"
 compute_trace_patch_sha256=6d0deed689251035c3249d65d976251a70bbdbdbbaee6d4e5dfe8b4572b388b9
+compilation_policy_patch="$project_dir/patches/virglrenderer/0038-app-compilation-policy.patch"
+compilation_policy_patch_sha256=af97894bc25909c8d8ee6f8614f1d30cd95a92716a95ef3c29f02594586c8ebf
+compilation_policy_header="$project_dir/tools/limen_compilation_policy.h"
+compilation_policy_header_sha256=c4002f5650ca7bac802b87e97c8a7df102e939561e70c592c3ec1249bb61ff0c
 lane_patch="$project_dir/patches/virglrenderer/0022-per-context-vulkan-lane.patch"
 lane_patch_sha256=7ac36b42d5b276f825cc1034082c7dda980039fb824e82a65343350f81dbac89
 bgra_patch="$project_dir/patches/virglrenderer/0023-neptune-bgra-present-exports.patch"
@@ -182,6 +186,11 @@ mkdir -p "$project_dir/build/upstream" "$project_dir/build/tools"
 if test ! -d "$source_dir/.git"; then
     git clone https://github.com/utmapp/virglrenderer "$source_dir"
     git -C "$source_dir" checkout "$revision"
+fi
+test "$(shasum -a 256 "$compilation_policy_patch" | awk '{print $1}')" = "$compilation_policy_patch_sha256" || exit 1
+test "$(shasum -a 256 "$compilation_policy_header" | awk '{print $1}')" = "$compilation_policy_header_sha256" || exit 1
+if git -C "$source_dir" apply --reverse --check "$compilation_policy_patch" 2>/dev/null; then
+    git -C "$source_dir" apply --reverse "$compilation_policy_patch"
 fi
 test "$(shasum -a 256 "$compute_trace_patch" | awk '{print $1}')" = "$compute_trace_patch_sha256" || exit 1
 if git -C "$source_dir" apply --reverse --check "$compute_trace_patch" 2>/dev/null; then
@@ -414,6 +423,9 @@ git -C "$source_dir" apply --check "$deferred_failure_patch"
 git -C "$source_dir" apply "$deferred_failure_patch"
 git -C "$source_dir" apply --check "$compute_trace_patch"
 git -C "$source_dir" apply "$compute_trace_patch"
+cp "$compilation_policy_header" "$source_dir/src/venus/limen_compilation_policy.h"
+git -C "$source_dir" apply --check "$compilation_policy_patch"
+git -C "$source_dir" apply "$compilation_policy_patch"
 export LDFLAGS="-L$epoxy_dir/lib -L$angle_dir/lib -Wl,-rpath,$epoxy_dir/lib -Wl,-rpath,$angle_dir/lib"
 
 scanout_patch_actual=$(shasum -a 256 "$scanout_patch" | awk '{print $1}')
@@ -424,6 +436,7 @@ stream_proxy_eof_patch_actual=$(shasum -a 256 "$stream_proxy_eof_patch" | awk '{
 dependency_inputs=$(
     {
         shasum -a 256 "$compute_trace_patch"
+        shasum -a 256 "$compilation_policy_patch" "$compilation_policy_header"
         shasum -a 256 "$0" "$project_dir/scripts/lib/public-build-env"
         printf '%s\n' "$CFLAGS" "$CXXFLAGS" "$OBJCFLAGS" "$OBJCXXFLAGS"
         printf '%s\n' "$memory_import_details_patch_sha256"
@@ -471,6 +484,7 @@ printf '%s\n' "$dependency_inputs" > "$build_dir/limen-dependency.inputs"
 {
     printf 'virglrenderer_revision=%s\nmoltenvk_sha256=%s\n' "$revision" "$moltenvk_sha256"
     shasum -a 256 "$compute_trace_patch"
+    shasum -a 256 "$compilation_policy_patch" "$compilation_policy_header"
     printf 'epoxy_sha256=%s\nangle_artifacts:\n%s\n' "$epoxy_sha256" "$angle_hashes"
     printf 'platforms=egl\n'
     shasum -a 256 "$memory_import_details_patch"

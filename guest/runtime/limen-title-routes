@@ -111,21 +111,36 @@ def selection(path, app_id):
         exports['LIMEN_VULKAN_LANE'] = lane
         exports['LIMEN_GRAPHICS_POLICY_GENERATION'] = str(generation)
     exports |= compatibility_exports(options)
+    defaults = snapshot.get('compilation_defaults', {})
+    if not isinstance(defaults, dict):
+        raise ValueError('invalid compilation defaults')
+    faster = defaults.get('faster_shader_preparation', False) if title is None else title.get(
+        'faster_shader_preparation', defaults.get('faster_shader_preparation', False))
+    if type(faster) is not bool:
+        raise ValueError('invalid faster shader preparation choice')
+    if defaults or (title is not None and 'faster_shader_preparation' in title):
+        exports['LIMEN_FASTER_SHADER_PREPARATION'] = '1' if faster else '0'
+        exports['VN_LIMEN_PIPELINE_CREATE'] = 'tracked' if faster else 'sync'
+        # A/B caches remain separate even when only cold-scene effects changes.
+        exports['LIMEN_SHADER_PRECOMPILE'] = 'recorded' if faster else 'off'
+        exports['LIMEN_SHADER_PRECOMPILE_EXACT_ONLY'] = '1'
     compute = None if title is None else title.get('compute_at_load')
+    if defaults or (title is not None and 'faster_shader_preparation' in title):
+        compute = faster
     if compute is not None:
-        if type(compute) is not bool or app_id != '230410':
-            raise ValueError('compute at load is available for Warframe only')
+        if type(compute) is not bool:
+            raise ValueError('invalid compute at load choice')
         config = os.environ.get('DXVK_CONFIG', '').strip().rstrip(';')
         exports['DXVK_CONFIG'] = config + ('; ' if config else '') + 'dxvk.enableComputePipelineLibrary = ' + ('True' if compute else 'False')
         exports['LIMEN_COMPUTE_AT_LOAD'] = '1' if compute else '0'
     background = False if title is None else title.get('background_shaders', False)
-    if type(background) is not bool or (background and app_id != '230410'):
-        raise ValueError('background shader preparation is available for Warframe only')
+    if type(background) is not bool:
+        raise ValueError('invalid background shader preparation choice')
     mode = ('on' if background else 'off') if title is None else title.get(
         'background_shader_mode', 'on' if background else 'off')
-    if mode not in ('off', 'on', 'auto') or (mode != 'off' and app_id != '230410'):
-        raise ValueError('background shader mode is available for Warframe only')
-    if app_id == '230410' and snapshot['schema_version'] == 3:
+    if mode not in ('off', 'on', 'auto'):
+        raise ValueError('invalid background shader mode')
+    if snapshot['schema_version'] == 3:
         # DXVK reads DXVK_CONFIG, not the historical diagnostic flag below.
         # Put the selected value last, preserving unrelated user settings.
         config = exports.get('DXVK_CONFIG', os.environ.get('DXVK_CONFIG', '')).strip().rstrip(';')
@@ -134,7 +149,11 @@ def selection(path, app_id):
         exports['DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'] = '0' if mode == 'off' else '1'
         exports['LIMEN_BACKGROUND_SHADER_PREPARATION'] = '0' if mode == 'off' else '1'
         exports['LIMEN_BACKGROUND_SHADER_MODE'] = mode
-    cold = {} if title is None else title.get('cold_draws', {})
+    cold = defaults.get('cold_draws', {}) if title is None else title.get('cold_draws', defaults.get('cold_draws', {}))
+    if cold is None:
+        cold = defaults.get('cold_draws', {})
+    if app_id == '230410' and defaults.get('warframe_skip_occlusion') and (title is None or 'cold_draws' not in title):
+        cold = dict(cold, skip_occlusion=True)
     if not isinstance(cold, dict):
         raise ValueError('invalid cold-scene effects policy')
     mode = cold.get('mode', 'off')
@@ -143,9 +162,8 @@ def selection(path, app_id):
     occlusion = cold.get('skip_occlusion', False)
     if (mode not in ('off', 'skip-until-ready', 'bounded') or type(wait) is not int
             or not 0 <= wait <= 100 or type(protect) is not bool
-            or type(occlusion) is not bool
-            or (app_id != '230410' and (mode != 'off' or wait != 10 or protect or occlusion))):
-        raise ValueError('cold-scene effects are available for Warframe only')
+            or type(occlusion) is not bool):
+        raise ValueError('invalid cold-scene effects choice')
     if snapshot['schema_version'] == 3 or cold:
         exports['VN_LIMEN_DRAW_SKIP'] = '1' if mode != 'off' else '0'
         exports['LIMEN_COLD_DRAW_MODE'] = mode
@@ -155,6 +173,12 @@ def selection(path, app_id):
         if mode != 'off':
             exports['VN_LIMEN_PIPELINE_CREATE'] = 'tracked'
             exports['VN_LIMEN_PIPELINE_STATUS'] = '1'
+    if defaults or 'LIMEN_FASTER_SHADER_PREPARATION' in exports:
+        # Only shader caches and capture/prewarm corpora move, never prefixes or saves.
+        arm = 'fast-' + str(int(faster)) + '-draw-' + mode
+        exports['XDG_CACHE_HOME'] = str(Path(os.environ.get('XDG_CACHE_HOME', str(Path.home()/'.cache'))) / 'limen-compile-arms' / arm)
+        if faster and re.fullmatch(r'[1-9][0-9]*', app_id):
+            exports['LIMEN_SHADER_CAPTURE_APPLICATION'] = '*'
     acknowledgements = {} if title is None else title.get('acknowledged_routes', {})
     if not isinstance(acknowledgements, dict):
         raise ValueError('invalid remembered graphics answers')

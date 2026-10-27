@@ -325,6 +325,8 @@ pub struct CompilerPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_at_load: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faster_shader_preparation: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cold_draws: Option<limen_core::ColdDrawPolicy>,
 }
 

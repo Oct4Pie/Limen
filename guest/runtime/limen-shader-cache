@@ -546,7 +546,8 @@ def finish_device_capture(context, status):
 def validate_capture_binding(directory, env, context, receipt):
     profile = inspect_enabled_profile(directory / 'profile.json', env)
     if (profile.get('session') != context['session']
-            or profile.get('application', {}).get('name') != context['application']
+            or (context['application'] != '*'
+                and profile.get('application', {}).get('name') != context['application'])
             or profile['capture_process'].get('pid') != receipt['pid']):
         raise ValueError('completed device profile differs from its launch/application/process')
 

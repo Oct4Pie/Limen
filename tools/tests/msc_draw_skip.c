@@ -146,8 +146,7 @@ int main(int argc,char **argv) {
     explicit_clear = !strcmp(argv[4],"clear");
     bool other = !strcmp(argv[4],"other");
     const char *app_name = other ? "OtherGame.exe" : "Warframe.x64.exe";
-    if (other) should_skip = false;
-    skip_occlusion = !other && getenv("LIMEN_KK_DRAW_SKIP_OCCLUSION") &&
+    skip_occlusion = getenv("LIMEN_KK_DRAW_SKIP_OCCLUSION") &&
         !strcmp(getenv("LIMEN_KK_DRAW_SKIP_OCCLUSION"),"1");
     if (!strcmp(argv[4],"fail") || !strcmp(argv[4],"fail-precise")) setenv("LIMEN_KK_PIPELINE_TEST_FAIL_APP",app_name,1);
     setenv("LIMEN_KK_DRAW_SKIP",argv[3],1);

@@ -14,6 +14,7 @@ struct Snapshot {
     schema_version: u8,
     generation: u64,
     lane: String,
+    compilation_defaults: limen_core::CompilationDefaults,
     profiles: BTreeMap<String, String>,
     route_states: BTreeMap<String, crate::vm_service::ApiRouteState>,
     compatibility_options: BTreeMap<String, GraphicsOptionValue>,
@@ -29,6 +30,7 @@ enum TitleRoute {
         background_shaders: bool,
         background_shader_mode: limen_core::BackgroundShaderMode,
         compute_at_load: Option<bool>,
+        faster_shader_preparation: bool,
         profiles: BTreeMap<String, String>,
         route_states: BTreeMap<String, crate::vm_service::ApiRouteState>,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -62,14 +64,10 @@ fn canonical_app_id(title: &str) -> Option<&str> {
     (number != 0 && number.to_string() == id).then_some(id)
 }
 
-fn title_route(
+fn load_title_preferences(
     store: &PreferencesStore,
     title_id: &str,
-    catalogue: &GraphicsCatalogue,
-    app: &AppPreferences,
-    lane: &str,
-    capabilities: Option<&limen_core::RuntimeCapabilities>,
-) -> Result<Option<TitleRoute>> {
+) -> Result<Option<limen_core::TitlePreferences>> {
     let path = store.title_preferences_path(title_id)?;
     if let Ok(metadata) = fs::symlink_metadata(&path) {
         anyhow::ensure!(
@@ -89,18 +87,33 @@ fn title_route(
             option.as_str(),
             "reported-gpu" | "d3d12-shader-model-66" | "d3d12-claimed-feature-level"
         ) {
-            bail!("The {option:?} option applies to all games. Change it in Settings instead.");
+            bail!("The {option:?} option applies to all apps. Change it in Settings instead.");
         }
     }
     if title.graphics.stack.is_none()
         && title.graphics.api_stacks.is_empty()
         && title.graphics.option_values.is_empty()
-        && title.graphics.cold_draws == limen_core::ColdDrawPolicy::default()
+        && title.graphics.cold_draws.is_none()
+        && title.graphics.faster_shader_preparation.is_none()
         && title.graphics.shader_preparation() == limen_core::BackgroundShaderMode::Off
         && title.graphics.compute_at_load.is_none()
     {
         return Ok(None);
     }
+    Ok(Some(title))
+}
+
+fn title_route(
+    store: &PreferencesStore,
+    title_id: &str,
+    catalogue: &GraphicsCatalogue,
+    app: &AppPreferences,
+    lane: &str,
+    capabilities: Option<&limen_core::RuntimeCapabilities>,
+) -> Result<Option<TitleRoute>> {
+    let Some(title) = load_title_preferences(store, title_id)? else {
+        return Ok(None);
+    };
     // The shared resolver validates the stored types and catalogue values.
     resolve_graphics_preferences(catalogue, app, Some(&title))?;
     let mut effective = app.clone();
@@ -153,11 +166,19 @@ fn title_route(
         }
     }
     Ok(Some(TitleRoute::Profiles {
-        cold_draws: title.graphics.cold_draws,
+        cold_draws: crate::cold_compilation::effective_policy(
+            catalogue,
+            Some(title_id),
+            &title.graphics,
+        ),
         background_shaders: title.graphics.shader_preparation()
             != limen_core::BackgroundShaderMode::Off,
         background_shader_mode: title.graphics.shader_preparation(),
         compute_at_load: title.graphics.compute_at_load,
+        faster_shader_preparation: title
+            .graphics
+            .faster_shader_preparation
+            .unwrap_or(catalogue.compilation_defaults.faster_shader_preparation),
         profiles: selected,
         route_states: states,
         compatibility_options: title.graphics.option_values,
@@ -312,6 +333,7 @@ pub fn publish_with_capabilities(
         schema_version: 3,
         generation,
         lane: lane.to_owned(),
+        compilation_defaults: catalogue.compilation_defaults.clone(),
         profiles: profiles(&catalogue, &app, lane),
         route_states: crate::vm_service::api_route_states(&catalogue, &app, lane),
         compatibility_options,
@@ -547,10 +569,11 @@ mod tests {
             title_id: "steam-7".into(),
             graphics: TitleGraphicsOverrides {
                 stack: None,
-                cold_draws: limen_core::ColdDrawPolicy::default(),
+                cold_draws: None,
                 background_shaders: false,
                 background_shader_mode: None,
                 compute_at_load: None,
+                faster_shader_preparation: None,
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
                 option_values: BTreeMap::from([

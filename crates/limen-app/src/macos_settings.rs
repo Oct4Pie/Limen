@@ -4650,7 +4650,7 @@ impl AppDelegate {
         );
         let remember = unsafe {
             NSButton::checkboxWithTitle_target_action(
-                &NSString::from_str("Remember for this game"),
+                &NSString::from_str("Remember for this app"),
                 None,
                 None,
                 self.mtm(),

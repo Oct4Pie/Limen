@@ -147,7 +147,8 @@ int main(int argc, char **argv) {
     const char *selection = getenv("LIMEN_FOSSILIZE_CAPTURE_MODE");
     if (!selection || strcmp(selection, "application"))
         setenv("LIMEN_FOSSILIZE_CAPTURE_PID", mode == "wrong-pid" ? "0" : pid, 1);
-    setenv("LIMEN_FOSSILIZE_CAPTURE_APPLICATION", mode == "wrong-app" ? "different.exe" : "cpu-fixture.exe", 1);
+    setenv("LIMEN_FOSSILIZE_CAPTURE_APPLICATION", mode == "wrong-app" ? "different.exe" :
+           mode == "wildcard" ? "*" : "cpu-fixture.exe", 1);
     if (loader_mode) {
         void *loader = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
         if (!loader) { fprintf(stderr, "%s\n", dlerror()); return 2; }

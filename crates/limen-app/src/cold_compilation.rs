@@ -1,4 +1,4 @@
-//! Warframe's explicit preparation and draw-omission experiments.
+//! Per-app compilation controls and inherited catalogue defaults.
 use crate::settings_model::GraphicsOptionSetting;
 use anyhow::{Context, Result, ensure};
 use limen_core::{
@@ -8,23 +8,31 @@ use limen_core::{
 use std::{fs, io::Write, path::Path};
 
 #[must_use]
-pub fn environment(disk: &Path) -> [(std::ffi::OsString, std::ffi::OsString); 2] {
+pub fn environment(disk: &Path) -> [(std::ffi::OsString, std::ffi::OsString); 3] {
     let settings = crate::vm_service::guest_settings_dir(disk);
-    [
+    let mut environment = [
         ("LIMEN_KK_DRAW_POLICY_FILE", POLICY_FILE),
         ("LIMEN_KK_GPL_POLICY_FILE", GPL_POLICY_FILE),
+        ("LIMEN_VKR_COMPILATION_POLICY_DIR", ""),
     ]
-    .map(|(key, file)| (key.into(), settings.join(file).into_os_string()))
+    .map(|(key, file)| (key.into(), settings.join(file).into_os_string()));
+    environment[2].1 = disk
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("game-logs/compilation-policies")
+        .into_os_string();
+    environment
 }
 
 pub const POLICY_FILE: &str = "cold-scene-effects.txt";
 pub const GPL_POLICY_FILE: &str = "shader-preparation.txt";
-pub const OPTION_IDS: [&str; 5] = [
+pub const OPTION_IDS: [&str; 6] = [
     "cold-scene-effects",
     "cold-scene-wait",
     "cold-scene-protect",
     "background-shader-preparation",
     "cold-scene-occlusion",
+    "faster-shader-preparation",
 ];
 const WAITS: [u8; 8] = [0, 1, 2, 5, 10, 16, 33, 100];
 
@@ -32,6 +40,7 @@ pub fn settings(
     title: Option<&str>,
     policy: ColdDrawPolicy,
     background: BackgroundShaderMode,
+    faster: bool,
 ) -> Vec<GraphicsOptionSetting> {
     let row = |id: &str, label: &str, description: &str, values: Vec<String>, selected_index| {
         GraphicsOptionSetting {
@@ -40,15 +49,22 @@ pub fn settings(
             description: description.into(),
             values,
             selected_index,
-            supported: title == Some("steam-230410"),
-            restart_required: id == "cold-scene-occlusion",
+            supported: title.is_some(),
+            restart_required: false,
         }
     };
     vec![
         row(
+            OPTION_IDS[5],
+            "Faster shader preparation",
+            "Prepare effects in the background. Applies when the app next starts.",
+            ["On", "Off"].map(str::to_owned).to_vec(),
+            usize::from(!faster),
+        ),
+        row(
             OPTION_IDS[3],
             "Background shader preparation",
-            "Experimental; may increase pauses. Restart the game after changing.",
+            "May increase pauses. Restart the app after changing.",
             ["Off", "On", "Auto"].map(str::to_owned).to_vec(),
             match background {
                 BackgroundShaderMode::Off => 0,
@@ -94,12 +110,8 @@ pub fn settings(
 }
 
 /// # Errors
-/// Rejects other games, invalid values and damaged preferences before saving.
+/// Rejects invalid values and damaged preferences before saving.
 pub fn save(store: &PreferencesStore, title_id: &str, option: &str, index: usize) -> Result<()> {
-    ensure!(
-        title_id == "steam-230410",
-        "This experiment is available for Warframe only."
-    );
     let mut title = store.load_title(title_id)?.unwrap_or(TitlePreferences {
         schema_version: 1,
         title_id: title_id.into(),
@@ -109,7 +121,14 @@ pub fn save(store: &PreferencesStore, title_id: &str, option: &str, index: usize
         title.title_id == title_id,
         "title preference identity mismatch"
     );
+    let catalogue = limen_core::GraphicsCatalogue::from_toml(include_str!(
+        "../../../config/graphics-catalogue-product.toml"
+    ))?;
+    let mut policy = effective_policy(&catalogue, Some(title_id), &title.graphics);
     match option {
+        "faster-shader-preparation" if index <= 1 => {
+            title.graphics.faster_shader_preparation = Some(index == 0);
+        }
         "background-shader-preparation" if index <= 2 => {
             title.graphics.background_shaders = index != 0;
             title.graphics.background_shader_mode = Some(match index {
@@ -119,7 +138,7 @@ pub fn save(store: &PreferencesStore, title_id: &str, option: &str, index: usize
             });
         }
         "cold-scene-effects" => {
-            title.graphics.cold_draws.mode = match index {
+            policy.mode = match index {
                 0 => ColdDrawMode::Off,
                 1 => ColdDrawMode::SkipUntilReady,
                 2 => ColdDrawMode::Bounded,
@@ -127,19 +146,36 @@ pub fn save(store: &PreferencesStore, title_id: &str, option: &str, index: usize
             }
         }
         "cold-scene-wait" => {
-            title.graphics.cold_draws.wait_ms =
-                *WAITS.get(index).context("Choose a wait limit.")?;
+            policy.wait_ms = *WAITS.get(index).context("Choose a wait limit.")?;
         }
         "cold-scene-protect" if index <= 1 => {
-            title.graphics.cold_draws.repeated_targets_only = index == 1;
+            policy.repeated_targets_only = index == 1;
         }
         "cold-scene-occlusion" if index <= 1 => {
-            title.graphics.cold_draws.skip_occlusion = index == 1;
+            policy.skip_occlusion = index == 1;
         }
         _ => anyhow::bail!("Choose a cold-scene effects option."),
     }
+    if option.starts_with("cold-scene-") {
+        title.graphics.cold_draws = Some(policy);
+    }
     store.save_title(&title)?;
     Ok(())
+}
+
+#[must_use]
+pub fn effective_policy(
+    catalogue: &limen_core::GraphicsCatalogue,
+    title_id: Option<&str>,
+    graphics: &TitleGraphicsOverrides,
+) -> ColdDrawPolicy {
+    graphics.cold_draws.unwrap_or_else(|| {
+        let mut policy = catalogue.compilation_defaults.cold_draws;
+        if title_id == Some("steam-230410") {
+            policy.skip_occlusion = catalogue.compilation_defaults.warframe_skip_occlusion;
+        }
+        policy
+    })
 }
 
 /// Publish a data-only policy consumed at the next Warframe device creation.
@@ -148,16 +184,42 @@ pub fn save(store: &PreferencesStore, title_id: &str, option: &str, index: usize
 pub fn publish(root: &Path, disk: &Path) -> Result<()> {
     let store = PreferencesStore::new(root.to_owned())?;
     let title = store.load_title("steam-230410")?;
-    let policy = title
-        .as_ref()
-        .map(|t| t.graphics.cold_draws)
-        .unwrap_or_default();
+    let catalogue = limen_core::GraphicsCatalogue::from_toml(include_str!(
+        "../../../config/graphics-catalogue-product.toml"
+    ))?;
+    let policy = effective_policy(
+        &catalogue,
+        Some("steam-230410"),
+        &title
+            .as_ref()
+            .map(|t| t.graphics.clone())
+            .unwrap_or_default(),
+    );
     let background = title
         .map(|t| t.graphics.shader_preparation())
         .unwrap_or_default();
     let dir = crate::vm_service::guest_settings_dir(disk);
     fs::create_dir_all(&dir)?;
     let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+    writeln!(
+        file,
+        "* {} {} {} 0",
+        catalogue
+            .compilation_defaults
+            .cold_draws
+            .mode
+            .driver_value(),
+        catalogue.compilation_defaults.cold_draws.wait_ms,
+        if catalogue
+            .compilation_defaults
+            .cold_draws
+            .repeated_targets_only
+        {
+            2
+        } else {
+            0
+        }
+    )?;
     writeln!(
         file,
         "Warframe.x64.exe {} {} {} {}",
@@ -187,73 +249,82 @@ pub fn publish(root: &Path, disk: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn auto_preparation_preserves_legacy_on_and_is_title_local() {
-        let legacy: TitleGraphicsOverrides =
-            serde_json::from_str(r#"{"background_shaders":true}"#).unwrap();
-        assert_eq!(legacy.shader_preparation(), BackgroundShaderMode::On);
-        let temp = tempfile::tempdir().unwrap();
-        let store = PreferencesStore::new(temp.path().to_owned()).unwrap();
-        save(&store, "steam-230410", OPTION_IDS[3], 2).unwrap();
-        let title = store.load_title("steam-230410").unwrap().unwrap();
-        assert_eq!(
-            title.graphics.shader_preparation(),
-            BackgroundShaderMode::Auto
-        );
-        assert!(save(&store, "steam-480", OPTION_IDS[3], 2).is_err());
-        let disk = temp.path().join("machines/default/runtime.ext4");
-        publish(temp.path(), &disk).unwrap();
-        assert_eq!(
-            fs::read_to_string(crate::vm_service::guest_settings_dir(&disk).join(GPL_POLICY_FILE))
-                .unwrap(),
-            "Warframe.x64.exe on\n"
-        );
+    fn catalogue() -> limen_core::GraphicsCatalogue {
+        limen_core::GraphicsCatalogue::from_toml(include_str!(
+            "../../../config/graphics-catalogue-product.toml"
+        ))
+        .unwrap()
     }
     #[test]
-    fn warframe_opt_in_is_persisted_published_and_reset_without_other_games() {
+    fn app_controls_are_independent_and_reset_to_catalogue_defaults() {
         let temp = tempfile::tempdir().unwrap();
         let store = PreferencesStore::new(temp.path().to_owned()).unwrap();
-        assert!(save(&store, "steam-480", OPTION_IDS[0], 1).is_err());
-        assert!(save(&store, "steam-230410", OPTION_IDS[0], 3).is_err());
-        save(&store, "steam-230410", OPTION_IDS[0], 2).unwrap();
-        save(&store, "steam-230410", OPTION_IDS[2], 1).unwrap();
-        save(&store, "steam-230410", OPTION_IDS[3], 1).unwrap();
-        save(&store, "steam-230410", OPTION_IDS[4], 1).unwrap();
-        assert!(save(&store, "steam-480", OPTION_IDS[4], 1).is_err());
+        let cat = catalogue();
+        assert!(cat.compilation_defaults.faster_shader_preparation);
+        for id in ["steam-231250", "steam-480"] {
+            let rows = settings(
+                Some(id),
+                effective_policy(&cat, Some(id), &TitleGraphicsOverrides::default()),
+                BackgroundShaderMode::Off,
+                true,
+            );
+            assert!(rows.iter().all(|r| r.supported));
+            assert_eq!(rows[0].label, "Faster shader preparation");
+            save(&store, id, "faster-shader-preparation", 1).unwrap();
+            let title = store.load_title(id).unwrap().unwrap();
+            assert_eq!(title.graphics.faster_shader_preparation, Some(false));
+            assert_eq!(
+                effective_policy(&cat, Some(id), &title.graphics).mode,
+                ColdDrawMode::SkipUntilReady
+            );
+            save(&store, id, "cold-scene-effects", 0).unwrap();
+            let title = store.load_title(id).unwrap().unwrap();
+            assert_eq!(title.graphics.cold_draws.unwrap().mode, ColdDrawMode::Off);
+            assert_eq!(title.graphics.faster_shader_preparation, Some(false));
+            assert!(save(&store, id, "faster-shader-preparation", 2).is_err());
+            store.remove_title(id).unwrap();
+            assert_eq!(
+                effective_policy(&cat, Some(id), &TitleGraphicsOverrides::default()).mode,
+                ColdDrawMode::SkipUntilReady
+            );
+        }
+    }
+    #[test]
+    fn visibility_exception_is_default_only_for_warframe() {
+        let cat = catalogue();
+        assert!(
+            effective_policy(
+                &cat,
+                Some("steam-230410"),
+                &TitleGraphicsOverrides::default()
+            )
+            .skip_occlusion
+        );
+        assert!(
+            !effective_policy(
+                &cat,
+                Some("steam-231250"),
+                &TitleGraphicsOverrides::default()
+            )
+            .skip_occlusion
+        );
+        let temp = tempfile::tempdir().unwrap();
         let disk = temp.path().join("machines/default/runtime.ext4");
         publish(temp.path(), &disk).unwrap();
-        let path = crate::vm_service::guest_settings_dir(&disk).join(POLICY_FILE);
-        let gpl_path = crate::vm_service::guest_settings_dir(&disk).join(GPL_POLICY_FILE);
-        let launch_environment = environment(&disk);
-        assert_eq!(launch_environment[1].0, "LIMEN_KK_GPL_POLICY_FILE");
-        assert_eq!(launch_environment[1].1, gpl_path.as_os_str());
+        let dir = crate::vm_service::guest_settings_dir(&disk);
         assert_eq!(
-            fs::read_to_string(&gpl_path).unwrap(),
-            "Warframe.x64.exe on\n"
+            fs::read_to_string(dir.join(POLICY_FILE)).unwrap(),
+            "* skip-until-ready 10 0 0\nWarframe.x64.exe skip-until-ready 10 0 1\n"
         );
         assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "Warframe.x64.exe bounded 10 2 1\n"
-        );
-        assert_eq!(
-            settings(
-                Some("steam-230410"),
-                ColdDrawPolicy::default(),
-                BackgroundShaderMode::Off
-            )[1]
-            .selected_index,
-            0
-        );
-        store.remove_title("steam-230410").unwrap();
-        publish(temp.path(), &disk).unwrap();
-        assert_eq!(
-            fs::read_to_string(&gpl_path).unwrap(),
+            fs::read_to_string(dir.join(GPL_POLICY_FILE)).unwrap(),
             "Warframe.x64.exe off\n"
         );
-        assert_eq!(
-            fs::read_to_string(path).unwrap(),
-            "Warframe.x64.exe off 10 0 0\n"
+        assert!(
+            environment(&disk)[2]
+                .1
+                .to_string_lossy()
+                .ends_with("game-logs/compilation-policies")
         );
-        assert!(store.load_title("steam-480").unwrap().is_none());
     }
 }

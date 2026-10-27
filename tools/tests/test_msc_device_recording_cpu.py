@@ -66,7 +66,7 @@ def main():
         raise SystemExit(compile_run.stderr)
     results = []
     cases = [
-        ("two-devices", 2, {}), ("concurrent", 4, {}), ("device-limit", 8, {}),
+        ("two-devices", 2, {}), ("wildcard", 1, {}), ("concurrent", 4, {}), ("device-limit", 8, {}),
         ("failed-create", 0, {}), ("unknown-pnext", 0, {}),
         ("wrong-pid", 0, {}), ("wrong-app", 0, {}), ("no-bridge", 0, {}),
         ("abort", 0, {}), ("leaked-device", 0, {}),

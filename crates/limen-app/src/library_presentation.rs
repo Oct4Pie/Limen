@@ -69,8 +69,7 @@ impl LibraryPresentation {
     pub fn from_snapshot(snapshot: &LibrarySnapshot) -> Self {
         match snapshot {
             LibrarySnapshot::NotReported => Self {
-                summary: "Start Limen to see your Steam games, then choose Refresh Library."
-                    .to_owned(),
+                summary: "Start Limen to see your apps, then choose Refresh Library.".to_owned(),
                 graphics_stacks: Vec::new(),
                 titles: Vec::new(),
             },
@@ -103,17 +102,12 @@ fn library_summary(
     installed_bytes: u64,
 ) -> String {
     if app_count > 0 {
-        let apps = if app_count == 1 {
+        let apps = if title_count == 1 {
             "1 app".into()
         } else {
-            format!("{app_count} apps")
+            format!("{title_count} apps")
         };
-        let games = title_count - app_count;
-        return match games {
-            0 => apps,
-            1 => format!("1 game · {apps}"),
-            count => format!("{count} games · {apps}"),
-        };
+        return apps;
     }
     match client {
         SteamClientEvidence::NotInstalled => "Steam isn’t installed.".to_owned(),
@@ -125,9 +119,9 @@ fn library_summary(
             recorded_account_count,
         } => {
             let games = match title_count {
-                0 => "No games installed".to_owned(),
-                1 => "1 game installed".to_owned(),
-                count => format!("{count} games installed"),
+                0 => "No apps installed".to_owned(),
+                1 => "1 app installed".to_owned(),
+                count => format!("{count} apps installed"),
             };
             let account = if *recorded_account_count == 0 {
                 " · Not signed in to Steam"
@@ -161,7 +155,7 @@ fn graphics_stack_line(stack: &LibraryGraphicsStack) -> String {
 fn title_line(title: &LibraryTitle) -> String {
     if let Err(error) = &title.graphics {
         return format!(
-            "{} · {} · {}. Choose Use App Default to reset this game.",
+            "{} · {} · {}. Choose Use App Default to reset this app.",
             title.display_name,
             byte_count_label(title.installed_bytes),
             error
@@ -172,7 +166,7 @@ fn title_line(title: &LibraryTitle) -> String {
     }
     let policy = title.requested_stack.as_ref().map_or_else(
         || "Uses your default graphics settings".to_owned(),
-        |stack| format!("Uses {stack} for this game where supported"),
+        |stack| format!("Uses {stack} for this app where supported"),
     );
     format!(
         "{} · {} · {policy}",
@@ -185,7 +179,7 @@ fn title_line(title: &LibraryTitle) -> String {
 #[must_use]
 pub fn title_route_details(title: &LibraryTitle) -> String {
     if let Err(error) = &title.graphics {
-        return format!("{error}\nChoose Use App Default to reset this game.");
+        return format!("{error}\nChoose Use App Default to reset this app.");
     }
     let mut lines = vec![
         title_line(title),
@@ -198,13 +192,13 @@ pub fn title_route_details(title: &LibraryTitle) -> String {
             route.api,
             route.stack.as_deref().unwrap_or("Not available"),
             if route.title_override {
-                "this game"
+                "this app"
             } else {
                 "default"
             },
         )
     }));
-    lines.push("\nChanges apply the next time the game starts.".into());
+    lines.push("\nChanges apply the next time the app starts.".into());
     lines.join("\n")
 }
 
@@ -225,7 +219,7 @@ mod tests {
     fn reports_guest_readiness_instead_of_claiming_an_unreported_library_is_empty() {
         assert_eq!(
             LibraryPresentation::from_snapshot(&LibrarySnapshot::NotReported).summary,
-            "Start Limen to see your Steam games, then choose Refresh Library."
+            "Start Limen to see your apps, then choose Refresh Library."
         );
     }
 
@@ -262,6 +256,6 @@ mod tests {
         assert!(presentation.graphics_stacks[0].contains("Unavailable"));
         assert!(presentation.graphics_stacks[0].contains("KosmicKrisp feature missing"));
         assert!(presentation.titles[0].contains("neptune-dxmt"));
-        assert!(presentation.titles[0].contains("for this game"));
+        assert!(presentation.titles[0].contains("for this app"));
     }
 }

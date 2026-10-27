@@ -38,6 +38,8 @@ struct GuestSession {
     #[serde(default)]
     compute_at_load: Option<bool>,
     #[serde(default)]
+    faster_shader_preparation: Option<bool>,
+    #[serde(default)]
     cold_draws: Option<limen_core::ColdDrawPolicy>,
     status: Option<i32>,
     windows_exception: Option<String>,
@@ -93,8 +95,20 @@ fn unix_seconds() -> u64 {
 }
 
 fn record_cold_draw_policy(route: &mut RouteSummary, event: &GuestSession) {
-    if event.steam_app_id != Some(230_410) {
-        return;
+    if let Some(faster) = event.faster_shader_preparation {
+        route
+            .requested
+            .insert("faster-shader-preparation".into(), faster.to_string());
+        if let Some(compiler) = &mut route.compiler_policy {
+            compiler.faster_shader_preparation = Some(faster);
+            compiler.warm_workers = Some(faster);
+            compiler.prune_emulation = Some(faster);
+            compiler.observed_emulation = Some(faster);
+            compiler.compile_qos = Some(faster);
+            if let Some(futures) = &mut compiler.pipeline_futures {
+                futures.enabled = faster;
+            }
+        }
     }
     if let Some(enabled) = event.compute_at_load {
         route
@@ -664,6 +678,7 @@ impl SessionTelemetry {
         self.requested.compiler_policy = Some(crate::telemetry::CompilerPolicy {
             background_shader_mode: None,
             compute_at_load: None,
+            faster_shader_preparation: None,
             query_audit: boolean("LIMEN_KK_QUERY_AUDIT"),
             cold_draws: None,
             observed_emulation: match get("LIMEN_KK_MSC_OBSERVED") {
@@ -804,6 +819,7 @@ mod tests {
             graphics_pipeline_library: Some(false),
             background_shader_mode: None,
             compute_at_load: None,
+            faster_shader_preparation: None,
             cold_draws: None,
             status,
             windows_exception: exception.map(str::to_owned),

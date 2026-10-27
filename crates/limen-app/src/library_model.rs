@@ -197,7 +197,7 @@ impl LibraryLaunchIntent {
         }
         anyhow::ensure!(
             owns_process,
-            "Limen stopped before the game could start. Choose Play to try again."
+            "Limen stopped before the app could start. Choose Play to try again."
         );
         let since = self.waiting_since.get_or_insert(now);
         if let Some(request_id) = self.request_id {
@@ -215,13 +215,13 @@ impl LibraryLaunchIntent {
                         .titles
                         .iter()
                         .any(|title| title.title_id == self.title_id),
-                    "This game is no longer installed."
+                    "This app is no longer installed."
                 );
             }
             if let Some(desktop) = desktop {
                 anyhow::ensure!(
                     desktop.steam_launch_supported,
-                    "Limen needs an update to start games from the Library. Start this game from Steam on the desktop instead."
+                    "Limen needs an update to start apps from the Library. Start this app from Steam on the desktop instead."
                 );
                 if library.is_some() {
                     return Ok(LibraryLaunchStep::SendSteam(self.app_id));
@@ -230,7 +230,7 @@ impl LibraryLaunchIntent {
         }
         anyhow::ensure!(
             now.saturating_duration_since(*since) < std::time::Duration::from_secs(60),
-            "Steam didn’t confirm that the game started. Check Steam on the desktop before trying again — it may already be starting."
+            "Steam didn’t confirm that the app started. Check Steam on the desktop before trying again — it may already be starting."
         );
         Ok(LibraryLaunchStep::Wait)
     }
@@ -573,14 +573,34 @@ impl LibraryModel {
             .collect::<Result<Vec<_>>>()?;
         settings.extend(crate::cold_compilation::settings(
             title_id,
-            title
-                .as_ref()
-                .map(|t| t.graphics.cold_draws)
-                .unwrap_or_default(),
+            title.as_ref().map_or_else(
+                || {
+                    crate::cold_compilation::effective_policy(
+                        &self.catalogue,
+                        title_id,
+                        &TitleGraphicsOverrides::default(),
+                    )
+                },
+                |t| {
+                    crate::cold_compilation::effective_policy(
+                        &self.catalogue,
+                        title_id,
+                        &t.graphics,
+                    )
+                },
+            ),
             title
                 .as_ref()
                 .map(|t| t.graphics.shader_preparation())
                 .unwrap_or_default(),
+            title
+                .as_ref()
+                .and_then(|t| t.graphics.faster_shader_preparation)
+                .unwrap_or(
+                    self.catalogue
+                        .compilation_defaults
+                        .faster_shader_preparation,
+                ),
         ));
         Ok(settings)
     }
@@ -636,7 +656,8 @@ impl LibraryModel {
         if title.graphics.stack.is_none()
             && title.graphics.api_stacks.is_empty()
             && title.graphics.option_values.is_empty()
-            && title.graphics.cold_draws == limen_core::ColdDrawPolicy::default()
+            && title.graphics.cold_draws.is_none()
+            && title.graphics.faster_shader_preparation.is_none()
             && title.graphics.shader_preparation() == limen_core::BackgroundShaderMode::Off
         {
             self.store.remove_title(title_id)?;
@@ -673,12 +694,12 @@ impl LibraryModel {
         capabilities: Option<&RuntimeCapabilities>,
         title_id: &str,
     ) -> Result<TitleLaunchConfiguration> {
-        let guest = guest.context("Start Limen first so it can find your Steam games.")?;
+        let guest = guest.context("Start Limen first so it can find your apps.")?;
         let installed = guest
             .titles
             .iter()
             .find(|title| title.title_id == title_id)
-            .context("This game is no longer installed.")?;
+            .context("This app is no longer installed.")?;
         let capabilities =
             capabilities.context("Limen hasn’t finished checking this Mac’s graphics support. Start Limen, then try again in a moment.")?;
         let app = self.store.load_app()?;
@@ -695,7 +716,7 @@ impl LibraryModel {
             .stack_capability_rejections(eligible, capabilities);
         if !reasons.is_empty() {
             bail!(
-                "{} isn’t available on this Mac: {}. Choose another graphics option for this game.",
+                "{} isn’t available on this Mac: {}. Choose another graphics option for this app.",
                 eligible.label,
                 reasons.join("; ")
             );
@@ -1035,7 +1056,7 @@ mod tests {
         let details = crate::library_presentation::title_route_details(title);
         assert!(details.contains("D3D11: dxvk-kosmickrisp (default)"));
         assert!(details.contains("Vulkan: venus-moltenvk (default)"));
-        assert!(details.contains("next time the game starts"));
+        assert!(details.contains("next time the app starts"));
         let presentation = crate::library_presentation::LibraryPresentation::from_snapshot(
             &LibrarySnapshot::Reported(inherited),
         );
@@ -1060,7 +1081,7 @@ mod tests {
         };
         let title = &explicit.titles[0];
         let details = crate::library_presentation::title_route_details(title);
-        assert!(details.contains("D3D11: dxmt (this game)"));
+        assert!(details.contains("D3D11: dxmt (this app)"));
         assert!(details.contains("Vulkan: venus-moltenvk (default)"));
         let rows = explicit.stack_choices(title);
         assert!(
@@ -1157,10 +1178,11 @@ mod tests {
                     api_stacks: BTreeMap::new(),
                     acknowledged_routes: BTreeMap::new(),
                     option_values: BTreeMap::new(),
-                    cold_draws: limen_core::ColdDrawPolicy::default(),
+                    cold_draws: None,
                     background_shaders: false,
                     background_shader_mode: None,
                     compute_at_load: None,
+                    faster_shader_preparation: None,
                 },
             })
             .unwrap();
@@ -1337,14 +1359,14 @@ mod tests {
         let inherited = model
             .title_compatibility_settings(Some("steam-480"))
             .unwrap();
-        assert_eq!(inherited.len(), 8);
+        assert_eq!(inherited.len(), 9);
         assert!(
             inherited
                 .iter()
                 .take(3)
                 .all(|option| option.selected_index == 0)
         );
-        assert!(inherited.iter().skip(3).all(|option| !option.supported));
+        assert!(inherited.iter().skip(3).all(|option| option.supported));
         assert_eq!(
             inherited[0].values,
             [

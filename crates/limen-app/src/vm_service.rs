@@ -1983,9 +1983,9 @@ mod tests {
         assert!(
             request
                 .command_line
-                .contains(" VN_LIMEN_PIPELINE_CREATE=sync")
+                .contains(" VN_LIMEN_PIPELINE_CREATE=tracked")
         );
-        assert!(!request.command_line.contains(" VN_LIMEN_PIPELINE_STATUS=1"));
+        assert!(request.command_line.contains(" VN_LIMEN_PIPELINE_STATUS=1"));
         // Minimal logs are the default; the Mac log sink is still exposed.
         assert!(!request.command_line.contains(" PROTON_LOG="));
         assert!(!request.command_line.contains(" LIMEN_CRASH_DIAGNOSTICS=1"));
@@ -2434,18 +2434,18 @@ mod tests {
             ("LIMEN_KK_SHADER_COMPILER", "msc"),
             ("LIMEN_KK_MSC_WORKERS", "0"),
             ("LIMEN_KK_MSC_LEAN", "1"),
-            ("LIMEN_KK_MAXIMIZE_COMPILATION", "0"),
-            ("LIMEN_KK_COMPILE_QOS", "0"),
-            ("LIMEN_KK_MSC_OBSERVED", "0"),
-            ("LIMEN_KK_METAL_ASYNC", "0"),
+            ("LIMEN_KK_MAXIMIZE_COMPILATION", "1"),
+            ("LIMEN_KK_COMPILE_QOS", "1"),
+            ("LIMEN_KK_MSC_OBSERVED", "1"),
+            ("LIMEN_KK_METAL_ASYNC", "1"),
             ("LIMEN_KK_METAL_INFLIGHT", "0"),
-            ("LIMEN_KK_MSC_WARM_WORKERS", "0"),
-            ("LIMEN_KK_MSC_PRUNE", "0"),
-            ("LIMEN_KK_PIPELINE_FUTURES", "0"),
+            ("LIMEN_KK_MSC_WARM_WORKERS", "1"),
+            ("LIMEN_KK_MSC_PRUNE", "1"),
+            ("LIMEN_KK_PIPELINE_FUTURES", "1"),
             ("LIMEN_KK_PIPELINE_THREADS", "0"),
             ("LIMEN_KK_PIPELINE_PROMOTE", "1"),
             ("LIMEN_KK_PIPELINE_DEDUPE", "1"),
-            ("VN_LIMEN_PIPELINE_CREATE", "sync"),
+            ("VN_LIMEN_PIPELINE_CREATE", "tracked"),
         ] {
             assert_eq!(
                 plan.environment.get(&OsString::from(key)),

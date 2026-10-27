@@ -1,0 +1,91 @@
+"""Exercise the actual guest/host policy bridge without a VM or GPU."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class CompilationPolicy(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.directory = Path(cls.temporary.name)
+        compiler = shutil.which('clang') or shutil.which('cc')
+        if not compiler:
+            raise unittest.SkipTest('C compiler required')
+        for side in ('guest', 'host'):
+            source = cls.directory / (side + '.c')
+            body = ('return !limen_publish_compilation_policy(argv[1]);' if side == 'guest' else '''
+                if (!limen_apply_compilation_policy(argv[1])) return 1;
+                if (!limen_apply_compilation_policy(argv[1])) return 2;
+                const char *keys[] = {"LIMEN_KK_PIPELINE_FUTURES", "LIMEN_KK_MSC_OBSERVED",
+                    "LIMEN_KK_DRAW_SKIP", "MESA_SHADER_CACHE_DIR"};
+                for (unsigned i=0; i<4; i++) puts(getenv(keys[i]) ? getenv(keys[i]) : "unset");
+                return 0;''')
+            source.write_text(('#define LIMEN_COMPILATION_POLICY_GUEST\n' if side == 'guest' else '') +
+                              '#include "limen_compilation_policy.h"\n' +
+                              'int main(int argc, char **argv) { if(argc != 2) return 3; ' + body + '}\n')
+            compiled = subprocess.run([compiler, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-D_DARWIN_C_SOURCE', '-Wall', '-Wextra',
+                            '-Werror', '-I' + str(ROOT / 'tools'), str(source),
+                            '-o', str(cls.directory / side)], capture_output=True, text=True)
+            if compiled.returncode:
+                raise AssertionError(compiled.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def setUp(self):
+        self.case = tempfile.TemporaryDirectory()
+        self.addCleanup(self.case.cleanup)
+        self.path = Path(self.case.name)
+        self.env = dict(os.environ, VN_LIMEN_COMPILATION_POLICY_DIR=str(self.path),
+                        LIMEN_VKR_COMPILATION_POLICY_DIR=str(self.path),
+                        MESA_SHADER_CACHE_DIR=str(self.path / 'cache'))
+
+    def publish(self, fast='1', draw='skip-until-ready'):
+        self.env.update(LIMEN_FASTER_SHADER_PREPARATION=fast, LIMEN_COLD_DRAW_MODE=draw)
+        subprocess.run([str(self.directory / 'guest'), 'Revelations'], env=self.env, check=True)
+        return next(self.path.glob('*.policy'))
+
+    def host(self):
+        return subprocess.run([str(self.directory / 'host'), 'Revelations'], env=self.env,
+                              capture_output=True, text=True)
+
+    def test_independent_choices_and_separate_idempotent_cache_arms(self):
+        arms = set()
+        for fast in ('0', '1'):
+            for draw in ('off', 'skip-until-ready'):
+                self.publish(fast, draw)
+                run = self.host()
+                self.assertEqual(run.returncode, 0, run.stderr)
+                flags = run.stdout.splitlines()
+                self.assertEqual(flags[:3], [fast, fast, draw])
+                self.assertEqual(flags[3].count('/app-'), 1)
+                arms.add(flags[3])
+        self.assertEqual(len(arms), 4)
+
+    def test_rejects_malformed_or_out_of_range_policy(self):
+        policy = self.publish()
+        for content in ('limen-compile-v1 1 1 101 0 0 0\n',
+                        'limen-compile-v1 1 1 10 0 0 0 EXTRA\n', 'arbitrary text\n'):
+            policy.write_text(content)
+            self.assertNotEqual(self.host().returncode, 0)
+
+    def test_rejects_symlink_and_shared_permissions(self):
+        policy = self.publish()
+        policy.chmod(0o644)
+        self.assertNotEqual(self.host().returncode, 0)
+        policy.chmod(0o600)
+        target = self.path / 'target'
+        policy.rename(target)
+        policy.symlink_to(target)
+        self.assertNotEqual(self.host().returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

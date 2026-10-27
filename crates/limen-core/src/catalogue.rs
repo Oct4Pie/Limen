@@ -14,6 +14,8 @@ pub struct GraphicsCatalogue {
     pub schema_version: u32,
     pub default_stack: String,
     #[serde(default)]
+    pub compilation_defaults: CompilationDefaults,
+    #[serde(default)]
     pub default_api_stacks: BTreeMap<GraphicsApiFamily, String>,
     #[serde(default)]
     pub options: BTreeMap<String, GraphicsOption>,
@@ -27,6 +29,28 @@ pub struct GraphicsCatalogue {
     #[serde(default)]
     pub qualification_contracts: BTreeMap<String, BackendRequirements>,
     pub stacks: Vec<GraphicsStack>,
+}
+
+/// Product policy; per-app overrides inherit these values when reset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompilationDefaults {
+    pub faster_shader_preparation: bool,
+    pub cold_draws: crate::ColdDrawPolicy,
+    pub warframe_skip_occlusion: bool,
+}
+
+impl Default for CompilationDefaults {
+    fn default() -> Self {
+        Self {
+            faster_shader_preparation: true,
+            cold_draws: crate::ColdDrawPolicy {
+                mode: crate::ColdDrawMode::SkipUntilReady,
+                ..crate::ColdDrawPolicy::default()
+            },
+            warframe_skip_occlusion: true,
+        }
+    }
 }
 
 impl GraphicsCatalogue {

@@ -675,16 +675,10 @@ impl TitlePreferences {
         if self.title_id.trim().is_empty() {
             return Err(PreferencesError::EmptyTitleId);
         }
-        if self.graphics.shader_preparation() != BackgroundShaderMode::Off
-            && self.title_id != "steam-230410"
-        {
-            return Err(PreferencesError::InvalidOptionValue(
-                "background-shader-preparation".into(),
-            ));
-        }
-        if self.graphics.cold_draws.wait_ms > 100
-            || (self.title_id != "steam-230410"
-                && self.graphics.cold_draws != ColdDrawPolicy::default())
+        if self
+            .graphics
+            .cold_draws
+            .is_some_and(|policy| policy.wait_ms > 100)
         {
             return Err(PreferencesError::InvalidOptionValue(
                 "cold-scene-effects".into(),
@@ -697,6 +691,8 @@ impl TitlePreferences {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TitleGraphicsOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faster_shader_preparation: Option<bool>,
     #[serde(default)]
     pub background_shaders: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -705,7 +701,7 @@ pub struct TitleGraphicsOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_at_load: Option<bool>,
     #[serde(default)]
-    pub cold_draws: ColdDrawPolicy,
+    pub cold_draws: Option<ColdDrawPolicy>,
     #[serde(default)]
     pub stack: Option<String>,
     /// Absent APIs continue to follow the app. Keys and stack IDs use the
@@ -1752,10 +1748,11 @@ mod tests {
                 stack: Some("dxmt".to_owned()),
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
-                cold_draws: ColdDrawPolicy::default(),
+                cold_draws: None,
                 background_shaders: false,
                 background_shader_mode: None,
                 compute_at_load: None,
+                faster_shader_preparation: None,
                 option_values: BTreeMap::from([(
                     "graphics-debug".to_owned(),
                     GraphicsOptionValue::Boolean(true),
@@ -1850,10 +1847,11 @@ mod tests {
                 stack: Some("dxmt".to_owned()),
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
-                cold_draws: ColdDrawPolicy::default(),
+                cold_draws: None,
                 background_shaders: false,
                 background_shader_mode: None,
                 compute_at_load: None,
+                faster_shader_preparation: None,
                 option_values: BTreeMap::new(),
             },
         };

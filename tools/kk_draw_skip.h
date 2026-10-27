@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Warframe-only experimental draw omission.
+ * Explicit per-app draw omission.
  * Included by kk_msc_futures.h; command side effects stay outside this gate.
  */
 #include "kk_image_view.h"
@@ -20,22 +20,25 @@ msc_draw_skip_init(struct kk_device *dev)
    unsigned wait = debug_get_num_option("LIMEN_KK_DRAW_SKIP_WAIT_MS", 10);
    unsigned frames = debug_get_num_option("LIMEN_KK_DRAW_SKIP_MIN_FRAMES", 0);
    bool occlusion = debug_get_bool_option("LIMEN_KK_DRAW_SKIP_OCCLUSION", false);
-   char saved_app[32], saved_mode[32];
+   char saved_app[32], saved_mode[32], selected_mode[32];
    const char *path = getenv("LIMEN_KK_DRAW_POLICY_FILE");
    /* The app atomically writes this small data file from the title's explicit
     * preference. There is no executable text or arbitrary environment map. */
-   FILE *file = path ? fopen(path, "r") : NULL;
+   FILE *file = path && !getenv("LIMEN_KK_APP_POLICY_APPLIED") ? fopen(path, "r") : NULL;
    if (file) {
-      unsigned saved_wait, saved_frames, saved_occlusion = 0;
-      if (fscanf(file, "%31s %31s %u %u %u", saved_app, saved_mode,
-                 &saved_wait, &saved_frames, &saved_occlusion) >= 4 &&
-          !strcmp(saved_app, "Warframe.x64.exe")) {
-         mode = saved_mode; wait = saved_wait; frames = saved_frames;
+      char line[256];
+      while (fgets(line, sizeof(line), file)) {
+         unsigned saved_wait, saved_frames, saved_occlusion = 0;
+         if (sscanf(line, "%31s %31s %u %u %u", saved_app, saved_mode,
+                    &saved_wait, &saved_frames, &saved_occlusion) < 4) continue;
+         if (strcmp(saved_app, "*") && (!app || strcmp(saved_app, app))) continue;
+         snprintf(selected_mode, sizeof(selected_mode), "%s", saved_mode);
+         mode = selected_mode; wait = saved_wait; frames = saved_frames;
          occlusion = saved_occlusion == 1;
       }
       fclose(file);
    }
-   bool allowed = app && !strcmp(app, "Warframe.x64.exe");
+   bool allowed = true;
    dev->msc->draw_skip_mode = allowed ? msc_draw_skip_mode(mode) : 0;
    dev->msc->draw_skip_wait_ms = MIN2(wait, 100);
    dev->msc->draw_skip_min_frames = frames == 2 ? 2 : 0;

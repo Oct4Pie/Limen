@@ -34,7 +34,39 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
-    def test_compute_at_load_is_explicit_warframe_only_and_keeps_gpl_off(self):
+    def test_catalogue_defaults_and_four_independent_cache_arms(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'routes.json'
+            profiles = dict.fromkeys(MODULE['KEYS'], '')
+            snapshot = snapshot_v3(profiles)
+            snapshot['compilation_defaults'] = dict(faster_shader_preparation=True,
+                warframe_skip_occlusion=True, cold_draws=dict(mode='skip-until-ready',
+                wait_ms=10, repeated_targets_only=False, skip_occlusion=False))
+            path.write_text(json.dumps(snapshot))
+            default = MODULE['selection'](path, '231250')
+            self.assertEqual(default['LIMEN_FASTER_SHADER_PREPARATION'], '1')
+            self.assertEqual(default['LIMEN_COLD_DRAW_MODE'], 'skip-until-ready')
+            self.assertEqual(default['LIMEN_COLD_DRAW_SKIP_OCCLUSION'], '0')
+            self.assertEqual(default['LIMEN_SHADER_CAPTURE_APPLICATION'], '*')
+            self.assertEqual(MODULE['selection'](path, '230410')['LIMEN_COLD_DRAW_SKIP_OCCLUSION'], '1')
+            arms = set()
+            for fast in (False, True):
+                for mode in ('off', 'skip-until-ready'):
+                    title = dict(profiles=profiles, faster_shader_preparation=fast,
+                                 cold_draws=dict(mode=mode))
+                    snapshot['titles'] = snapshot_v3(profiles, {'231250': title})['titles']
+                    path.write_text(json.dumps(snapshot))
+                    selected = MODULE['selection'](path, '231250')
+                    self.assertEqual(selected['LIMEN_FASTER_SHADER_PREPARATION'], str(int(fast)))
+                    self.assertEqual(selected['LIMEN_COLD_DRAW_MODE'], mode)
+                    self.assertEqual(selected['VN_LIMEN_PIPELINE_CREATE'],
+                                     'tracked' if fast or mode != 'off' else 'sync')
+                    self.assertIn('dxvk.enableComputePipelineLibrary = ' + ('True' if fast else 'False'), selected['DXVK_CONFIG'])
+                    self.assertTrue(selected['DXVK_CONFIG'].endswith('dxvk.enableGraphicsPipelineLibrary = False'))
+                    arms.add(selected['XDG_CACHE_HOME'])
+            self.assertEqual(len(arms), 4)
+
+    def test_compute_at_load_is_per_app_and_keeps_gpl_off(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'routes.json'
             profiles = dict.fromkeys(MODULE['KEYS'], '')
@@ -59,8 +91,7 @@ class TitleRoutes(unittest.TestCase):
             snapshot['titles']['7'] = snapshot['titles'].pop('230410')
             snapshot['titles']['7']['compute_at_load'] = True
             path.write_text(json.dumps(snapshot))
-            with self.assertRaises(ValueError):
-                MODULE['selection'](path, '7')
+            self.assertEqual(MODULE['selection'](path, '7')['LIMEN_COMPUTE_AT_LOAD'], '1')
     def test_background_preparation_sets_the_real_dxvk_option_and_stays_per_title(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'routes.json'
@@ -73,17 +104,17 @@ class TitleRoutes(unittest.TestCase):
             self.assertTrue(selected['DXVK_CONFIG'].endswith('dxvk.enableGraphicsPipelineLibrary = True'))
             self.assertIn('dxvk.hud = fps', selected['DXVK_CONFIG'])
             self.assertEqual(selected['DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'], '1')
-            self.assertNotIn('DXVK_CONFIG', MODULE['selection'](path, '7'))
+            self.assertEqual(MODULE['selection'](path, '7')['DXVK_CONFIG'],
+                             'dxvk.enableGraphicsPipelineLibrary = False')
             snapshot['titles'] = {}
             path.write_text(json.dumps(snapshot))
             self.assertEqual(MODULE['selection'](path, '230410')['DXVK_CONFIG'],
                              'dxvk.enableGraphicsPipelineLibrary = False')
             snapshot['titles'] = {'7': snapshot_v3(profiles, {'7': title})['titles']['7']}
             path.write_text(json.dumps(snapshot))
-            with self.assertRaises(ValueError):
-                MODULE['selection'](path, '7')
+            self.assertEqual(MODULE['selection'](path, '7')['LIMEN_BACKGROUND_SHADER_MODE'], 'on')
 
-    def test_cold_draws_are_warframe_only_and_do_not_leak_to_another_title(self):
+    def test_cold_draws_are_per_app_and_do_not_leak_to_another_title(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'routes.json'
             profiles = dict.fromkeys(MODULE['KEYS'], '')
@@ -98,9 +129,8 @@ class TitleRoutes(unittest.TestCase):
             self.assertEqual(MODULE['selection'](path, '7')['VN_LIMEN_DRAW_SKIP'], '0')
             snapshot['titles']['7'] = snapshot['titles'].pop('230410')
             path.write_text(json.dumps(snapshot))
-            with self.assertRaises(ValueError):
-                MODULE['selection'](path, '7')
-    def test_auto_preparation_sets_dxvk_auto_and_rejects_other_games(self):
+            self.assertEqual(MODULE['selection'](path, '7')['LIMEN_COLD_DRAW_SKIP_OCCLUSION'], '1')
+    def test_auto_preparation_sets_dxvk_auto_per_app(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'routes.json'
             profiles = dict.fromkeys(MODULE['KEYS'], '')
@@ -110,11 +140,10 @@ class TitleRoutes(unittest.TestCase):
             selected = MODULE['selection'](path, '230410')
             self.assertTrue(selected['DXVK_CONFIG'].endswith('dxvk.enableGraphicsPipelineLibrary = Auto'))
             self.assertEqual(selected['LIMEN_BACKGROUND_SHADER_MODE'], 'auto')
-            self.assertEqual(MODULE['selection'](path, '7').get('LIMEN_BACKGROUND_SHADER_MODE'), None)
+            self.assertEqual(MODULE['selection'](path, '7')['LIMEN_BACKGROUND_SHADER_MODE'], 'off')
             snapshot['titles']['7'] = snapshot['titles'].pop('230410')
             path.write_text(json.dumps(snapshot))
-            with self.assertRaises(ValueError):
-                MODULE['selection'](path, '7')
+            self.assertEqual(MODULE['selection'](path, '7')['LIMEN_BACKGROUND_SHADER_MODE'], 'auto')
     def test_rejected_standalone_launch_keeps_its_title_identity(self):
         env = MODULE['rejection_environment']('/games/Example.exe', 'unknown')
         self.assertEqual(env['LIMEN_ROUTE_TITLE_ID'], MODULE['identity']('/games/Example.exe', 'unknown'))

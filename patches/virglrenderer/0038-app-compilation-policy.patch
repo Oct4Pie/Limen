@@ -1,0 +1,24 @@
+Subject: [PATCH] vkr: apply named per-app compilation choices before driver creation
+
+Local Limen data-only control bridge. Apply policy in the isolated context
+process before driver options are cached. Cache arms follow the same app
+identity and both independent user choices; prefixes and saves never move.
+
+--- a/src/venus/vkr_instance.c
++++ b/src/venus/vkr_instance.c
+@@ -6,3 +6,4 @@
+ #include "vkr_instance.h"
++#include "limen_compilation_policy.h"
+ 
+ #include "venus-protocol/vn_protocol_renderer_instance.h"
+@@ -205,4 +206,10 @@
+    create_info->pApplicationInfo = &app_info;
+ 
++   if (!limen_apply_compilation_policy(app_info.pApplicationName ?
++                                        app_info.pApplicationName : "unknown")) {
++      args->ret = VK_ERROR_INITIALIZATION_FAILED;
++      return;
++   }
++
+    struct vkr_instance *instance = vkr_context_alloc_object(
+       ctx, sizeof(*instance), VK_OBJECT_TYPE_INSTANCE, args->pInstance);
