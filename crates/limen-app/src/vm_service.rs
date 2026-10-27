@@ -231,7 +231,7 @@ fn prepare_direct_boot(
                 .disk
                 .as_deref()
                 .context("boot request has no disk")?,
-        ));
+        )?);
     if preferences.vm.developer_ssh || preferences.vm.developer_console {
         launch.environment.insert(
             "LIMEN_DEVELOPER_ROOT".into(),

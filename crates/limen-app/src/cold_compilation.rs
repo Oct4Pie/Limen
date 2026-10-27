@@ -7,21 +7,29 @@ use limen_core::{
 };
 use std::{fs, io::Write, path::Path};
 
-#[must_use]
-pub fn environment(disk: &Path) -> [(std::ffi::OsString, std::ffi::OsString); 3] {
+/// Prepare persistent cache roots before starting isolated renderer processes.
+///
+/// # Errors
+/// Returns an error if the machine's cache or policy directories cannot be created.
+pub fn environment(disk: &Path) -> Result<[(std::ffi::OsString, std::ffi::OsString); 7]> {
     let settings = crate::vm_service::guest_settings_dir(disk);
-    let mut environment = [
-        ("LIMEN_KK_DRAW_POLICY_FILE", POLICY_FILE),
-        ("LIMEN_KK_GPL_POLICY_FILE", GPL_POLICY_FILE),
-        ("LIMEN_VKR_COMPILATION_POLICY_DIR", ""),
+    let machine = disk.parent().unwrap_or_else(|| Path::new("."));
+    let policy = machine.join("game-logs/compilation-policies");
+    let cache = machine.join("shader-caches");
+    fs::create_dir_all(&policy)?;
+    for name in ["mesa", "metal", "vkr", "xdg"] {
+        fs::create_dir_all(cache.join(name))?;
+    }
+    Ok([
+        ("LIMEN_KK_DRAW_POLICY_FILE", settings.join(POLICY_FILE)),
+        ("LIMEN_KK_GPL_POLICY_FILE", settings.join(GPL_POLICY_FILE)),
+        ("LIMEN_VKR_COMPILATION_POLICY_DIR", policy),
+        ("MESA_SHADER_CACHE_DIR", cache.join("mesa")),
+        ("LIMEN_KK_METAL_CACHE_DIR", cache.join("metal")),
+        ("LIMEN_VKR_CACHE_DIR", cache.join("vkr")),
+        ("XDG_CACHE_HOME", cache.join("xdg")),
     ]
-    .map(|(key, file)| (key.into(), settings.join(file).into_os_string()));
-    environment[2].1 = disk
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("game-logs/compilation-policies")
-        .into_os_string();
-    environment
+    .map(|(key, path)| (key.into(), path.into_os_string())))
 }
 
 pub const POLICY_FILE: &str = "cold-scene-effects.txt";
@@ -320,11 +328,16 @@ mod tests {
             fs::read_to_string(dir.join(GPL_POLICY_FILE)).unwrap(),
             "Warframe.x64.exe off\n"
         );
+        let environment = environment(&disk).unwrap();
         assert!(
-            environment(&disk)[2]
+            environment[2]
                 .1
                 .to_string_lossy()
                 .ends_with("game-logs/compilation-policies")
         );
+        for (_, path) in &environment[3..] {
+            assert!(Path::new(path).is_dir());
+            assert!(Path::new(path).starts_with(disk.parent().unwrap().join("shader-caches")));
+        }
     }
 }

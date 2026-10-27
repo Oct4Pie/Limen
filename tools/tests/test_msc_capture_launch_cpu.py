@@ -107,6 +107,7 @@ def automatic_cases(binary, capture_library, fossil_library, output):
                             vulkan_loader_seen=False))
 
     run_case('application-two-devices', ['two-devices'], 2, 2)
+    run_case('application-wildcard', ['wildcard'], 1, 1)
     run_case('application-concurrent-children', ['two-devices'] * 8, 8, 8, parallel=True)
     run_case('application-crash-reservations', ['abort'] * 8 + ['two-devices'], 0, 8)
     run_case('application-failed-reservations', ['failed-create'] * 8 + ['two-devices'], 0, 8)
