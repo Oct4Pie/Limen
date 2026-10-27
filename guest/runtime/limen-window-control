@@ -671,6 +671,7 @@ class WindowService:
         inventory = self.catalogue.snapshot()
         if inventory['ready'] and 'apps' in inventory:
             report['apps'] = inventory['apps']
+            report['unresolved_apps'] = inventory.get('unresolved_apps', [])
         report['app_launch_supported'] = False  # Owning-prefix live check pending.
         report['app_add_supported'] = self.chooser.supported()
         report['app_result'] = self.chooser.result

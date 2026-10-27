@@ -883,7 +883,7 @@ fn window_response_report(body: &ResponseBody) -> limen_protocol::WindowReport {
     match body {
         ResponseBody::Success {
             payload: ResponsePayload::WindowControl { report },
-        } => report.clone(),
+        } => report.as_ref().clone(),
         ResponseBody::Error { error } => limen_protocol::WindowReport {
             message: error.message.clone(),
             error: true,

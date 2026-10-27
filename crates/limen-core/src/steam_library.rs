@@ -72,6 +72,8 @@ pub enum AppInstallationState {
     NeedsUpdate,
     Missing,
     Unknown,
+    /// A launcher knows this app, but no executable has been identified yet.
+    NeedsSetup,
 }
 
 impl AppInstallationState {
@@ -83,6 +85,7 @@ impl AppInstallationState {
             Self::NeedsUpdate => "Needs an update",
             Self::Missing => "Missing",
             Self::Unknown => "Not ready",
+            Self::NeedsSetup => "Needs setup",
         }
     }
 }

@@ -606,14 +606,18 @@ impl AgentSession {
                     report.library_refresh_supported = true;
                     report.steam_library = Some(Box::new(library));
                     report.message = "Library refreshed.".into();
-                    success(ResponsePayload::WindowControl { report })
+                    success(ResponsePayload::WindowControl {
+                        report: Box::new(report),
+                    })
                 }
                 Err(message) => error("steam-library-failed", message, true),
             },
             RequestCommand::WindowControl { request } => match window_control(request) {
                 Ok(mut report) => {
                     report.library_refresh_supported = true;
-                    success(ResponsePayload::WindowControl { report })
+                    success(ResponsePayload::WindowControl {
+                        report: Box::new(report),
+                    })
                 }
                 Err(message) => error("window-control-unavailable", message, true),
             },

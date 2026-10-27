@@ -29,7 +29,11 @@ impl LibraryMenus {
                 .titles
                 .iter()
                 .map(|title| {
-                    let label = if title.graphics.is_err() {
+                    let label = if title.installation_state
+                        == limen_core::AppInstallationState::NeedsSetup
+                    {
+                        format!("{} — Needs setup", title.display_name)
+                    } else if title.graphics.is_err() {
                         format!("{} — needs reset", title.display_name)
                     } else {
                         title.display_name.clone()
@@ -39,7 +43,9 @@ impl LibraryMenus {
                 .collect(),
             selected_title_id: title.map(|title| title.title_id.clone()),
             stacks: title.map_or_else(Vec::new, |title| {
-                if title.graphics.is_err() {
+                if title.installation_state == limen_core::AppInstallationState::NeedsSetup {
+                    Vec::new()
+                } else if title.graphics.is_err() {
                     vec![crate::library_model::LibraryStackChoice {
                         id: None,
                         label: "Saved settings can’t be read".into(),
@@ -191,6 +197,13 @@ fn title_line(title: &LibraryTitle) -> String {
 /// Complete saved policy for the Library's selected-title details dialog.
 #[must_use]
 pub fn title_route_details(title: &LibraryTitle) -> String {
+    if title.installation_state == limen_core::AppInstallationState::NeedsSetup {
+        return format!(
+            "{} · Needs setup\nSource: {}\n\nChoose this app’s executable to finish setup.",
+            title.display_name,
+            title.sources.join(", ")
+        );
+    }
     if let Err(error) = &title.graphics {
         return format!("{error}\nChoose Use App Default to reset this app.");
     }

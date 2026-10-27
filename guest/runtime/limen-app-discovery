@@ -47,6 +47,37 @@ def program_identity(program):
     return 'exe-' + hashlib.sha256(os.fsencode(str(Path(program).resolve()))).hexdigest()
 
 
+def unresolved_app(name, source, identity, **metadata):
+    """Identify a source record without inventing an executable or settings ID."""
+    if source not in SOURCE_PRIORITY:
+        raise ValueError('unknown app discovery source')
+    name = ''.join(char for char in name if char.isprintable()).strip()
+    name = name.encode('utf-8')[:120].decode('utf-8', errors='ignore')
+    if not name:
+        raise ValueError('app display name is empty')
+    digest = hashlib.sha256(os.fsencode(source + '\0' + str(identity))).hexdigest()
+    return dict(metadata, name=name, source=source, discovery_id='discovery-' + digest)
+
+
+def public_unresolved_apps(records):
+    # Reader failures without an identified app remain diagnostics, not fake
+    # apps such as "itch installed apps" or a broken manifest filename.
+    result = {}
+    for record in records:
+        identity = record.get('discovery_id')
+        if identity is not None:
+            result[identity] = dict(discovery_id=identity, display_name=record['name'],
+                                    sources=[record['source']])
+    return sorted(result.values(), key=lambda app: (app['display_name'].casefold(), app['discovery_id']))
+
+
+def public_apps(entries):
+    result = [public_program_entry(record) for record in entries]
+    if len(result) > 1024:
+        raise ValueError('app catalogue exceeds 1024 entries')
+    return result
+
+
 def program_entry(program, name, sources, *, compat_data=None, launch_program=None):
     """Build private metadata; a prefix or shortcut is retained, never opened."""
     sources = sorted(set(sources))
@@ -233,7 +264,9 @@ def prefix_uninstall_programs(pfx):
                               and path.suffix.casefold() == '.exe' and not helper_program(path, name)] if directory and directory.is_dir() else []
                 target = candidates[0] if len(candidates) == 1 else icon_target
             if target is None:
-                unresolved.append(dict(name=name, source='windows-installer',
+                unresolved.append(unresolved_app(name, 'windows-installer',
+                                       str(Path(pfx).resolve()) + '\0' + hive + '\0' + record['key'],
+                                       compat_data=str(Path(pfx).parent.resolve()),
                                        reason='No unique program in the install record'))
                 continue
             # Wine's own system utilities are not user-installed programs.
@@ -283,7 +316,8 @@ def prefix_start_menu_programs(pfx):
                 target = case_path(working/link['relative_path'].replace('\\', '/'))
             if target is None or target.suffix.casefold() not in ('.exe', '.msi'):
                 if not helper_program(shortcut):
-                    unresolved.append(dict(name=shortcut.stem, source='start-menu',
+                    unresolved.append(unresolved_app(shortcut.stem, 'start-menu', shortcut.resolve(),
+                                           compat_data=str(pfx.parent.resolve()),
                                            reason='Shortcut target could not be resolved'))
                 continue
             entry = program_entry(target, shortcut.stem, ['start-menu'],
@@ -373,8 +407,18 @@ def prefix_epic_programs(pfx):
             if entry:
                 entries.append(entry)
         except (OSError, ValueError, TypeError, RuntimeError):
-            unresolved.append(dict(name=path.stem[:120], source='epic',
-                                   reason='Epic install record could not identify an app'))
+            try:
+                manifest = json_record(read_record(path, 1024**2))
+                name = launcher_text(manifest.get('DisplayName'))
+                launcher_text(manifest.get('AppName'))
+                if helper_program(name, name):
+                    continue
+                unresolved.append(unresolved_app(name, 'epic', path.resolve(),
+                    compat_data=str(Path(pfx).parent.resolve()),
+                    reason='Epic install record could not identify an executable'))
+            except (OSError, ValueError, TypeError, RuntimeError):
+                unresolved.append(dict(name=path.stem[:120], source='epic',
+                                       reason='Epic install record could not identify an app'))
     return entries, unresolved
 
 
@@ -438,7 +482,8 @@ def prefix_gog_programs(pfx):
                         reason='GOG Galaxy could not be located in this prefix'))
                 entries.append(entry)
         except (OSError, ValueError, TypeError, RuntimeError):
-            unresolved.append(dict(name=name, source='gog',
+            unresolved.append(unresolved_app(name, 'gog', str(Path(pfx).resolve()) + '\0' + product_id,
+                                   compat_data=str(Path(pfx).parent.resolve()),
                                    reason='GOG install record could not identify an app'))
     return entries, unresolved
 
@@ -469,7 +514,7 @@ def prefix_ubisoft_programs(pfx):
                     and target.suffix.casefold() == '.exe' and not helper_program(target, name)):
                 targets.add(target)
         if len(targets) != 1:
-            unresolved.append(dict(name=name, source='ubisoft',
+            unresolved.append(unresolved_app(name, 'ubisoft', str(Path(pfx).resolve()) + '\0' + product_id,
                 reason='Ubisoft install record has no unique executable',
                 launcher=dict(kind='ubisoft', product_id=product_id,
                               uri='uplay://launch/' + product_id),
@@ -552,7 +597,7 @@ def prefix_ea_programs(pfx):
             uri = ea_launch_uri(data)
             targets = declared_icons(pfx, directory, matches)
             if len(targets) != 1:
-                unresolved.append(dict(name=name, source='ea',
+                unresolved.append(unresolved_app(name, 'ea', str(directory),
                     reason='EA install record has no unique executable',
                     launcher=dict(kind='ea', uri=uri), compat_data=str(Path(pfx).parent.resolve())))
                 continue
@@ -675,7 +720,8 @@ def prefix_battle_net_programs(pfx):
         name = directory.name if directory else product['product_code']
         code = BATTLE_NET_CODES.get(product['product_code'].casefold())
         if not directory or code is None:
-            unresolved.append(dict(name=name, source='battle-net',
+            unresolved.append(unresolved_app(name, 'battle-net', str(Path(pfx).resolve()) + '\0' + product['uid'],
+                compat_data=str(Path(pfx).parent.resolve()),
                 reason='Battle.net product needs a matching installed app'))
             continue
         matches = [record for record in records
@@ -688,7 +734,7 @@ def prefix_battle_net_programs(pfx):
         if len(clients) == 1:
             launcher['program'] = str(next(iter(clients)))
         if len(targets) != 1:
-            unresolved.append(dict(name=name, source='battle-net',
+            unresolved.append(unresolved_app(name, 'battle-net', str(Path(pfx).resolve()) + '\0' + product['uid'],
                 reason='Battle.net install record has no unique executable',
                 launcher=launcher, compat_data=str(Path(pfx).parent.resolve())))
             continue
@@ -860,8 +906,14 @@ def prefix_itch_programs(pfx):
                         entry['source_state'] = 'downloading'
                     entries.append(entry)
             except (OSError, ValueError, TypeError, RuntimeError):
-                unresolved.append(dict(name=name, source='itch',
-                                       reason='itch install record could not identify an app'))
+                if isinstance(cave_id, str) and re.fullmatch(
+                        r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', cave_id):
+                    unresolved.append(unresolved_app(name, 'itch', str(user_data.resolve()) + '\0' + cave_id,
+                        compat_data=str(Path(pfx).parent.resolve()),
+                        reason='itch install record could not identify an executable'))
+                else:
+                    unresolved.append(dict(name=name, source='itch',
+                                           reason='itch install record could not identify an app'))
     return entries, unresolved
 
 
@@ -886,7 +938,8 @@ def steam_shortcut_programs(roots):
                     working = Path(shortcut['working_directory'].strip().strip('"'))
                     program = working/program if working.is_absolute() else None
                 if program is None:
-                    unresolved.append(dict(name=shortcut['name'], source='steam-shortcut',
+                    unresolved.append(unresolved_app(shortcut['name'], 'steam-shortcut',
+                                           str(account.resolve()) + '\0' + str(shortcut['steam_game_id']),
                                            reason='Shortcut has no absolute program path'))
                     continue
                 entry = program_entry(program, shortcut['name'], ['steam-shortcut'])
@@ -1051,6 +1104,7 @@ class Catalogue:
         self.discovered = []
         self.entries = []
         self.public = []
+        self.public_unresolved = []
         self.unresolved = []
         self.errors = []
         self.ready = False
@@ -1079,7 +1133,10 @@ class Catalogue:
                 stamp = saved_programs_stamp(self.home)
                 saved, errors = saved_programs(self.home)
                 entries = merge_programs(found['entries'] + saved)
-                public = [public_program_entry(record) for record in entries]
+                public = public_apps(entries)
+                unresolved = public_unresolved_apps(found['unresolved'])
+                if len(public) + len(unresolved) > 1024:
+                    raise ValueError('app catalogue exceeds 1024 entries')
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
                 with self.lock:
                     self.errors = [dict(source='catalogue', reason=type(error).__name__)]
@@ -1092,6 +1149,7 @@ class Catalogue:
                 self.discovered = found['entries']
                 self.entries = entries
                 self.public = public
+                self.public_unresolved = unresolved
                 self.saved_stamp = stamp
                 self.unresolved = found['unresolved']
                 self.errors = found['errors'] + errors
@@ -1118,7 +1176,9 @@ class Catalogue:
             if stamp != self.saved_stamp:
                 saved, errors = saved_programs(self.home)
                 entries = merge_programs(self.discovered + saved)
-            public = [public_program_entry(record) for record in entries]
+            public = public_apps(entries)
+            if len(public) + len(self.public_unresolved) > 1024:
+                raise ValueError('app catalogue exceeds 1024 entries')
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
             with self.lock:
                 self.errors = [item for item in self.errors if item.get('source') != 'status']
@@ -1150,6 +1210,8 @@ class Catalogue:
             result = dict(ready=self.ready, unresolved=len(self.unresolved), errors=len(self.errors))
             if include or self.changed:
                 result['apps'] = [dict(record, sources=list(record['sources'])) for record in self.public]
+                result['unresolved_apps'] = [dict(record, sources=list(record['sources']))
+                                             for record in self.public_unresolved]
                 self.changed = False
             return result
 

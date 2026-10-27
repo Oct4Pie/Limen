@@ -1601,19 +1601,34 @@ impl VmController {
                 .as_ref()
                 .and_then(|previous| previous.apps.clone());
         }
+        if report.unresolved_apps.is_none() {
+            report.unresolved_apps = self
+                .windows
+                .as_ref()
+                .and_then(|previous| previous.unresolved_apps.clone());
+        }
         if report.apps.as_ref().is_some_and(|apps| {
             apps.len() > 1024 || !apps.iter().all(limen_protocol::valid_library_app)
-        }) {
+        }) || report.unresolved_apps.as_ref().is_some_and(|apps| {
+            apps.len() > 1024 || !apps.iter().all(limen_protocol::valid_unresolved_app)
+        }) || report.apps.as_ref().map_or(0, Vec::len)
+            + report.unresolved_apps.as_ref().map_or(0, Vec::len)
+            > 1024
+        {
             report.apps = Some(Vec::new());
+            report.unresolved_apps = Some(Vec::new());
             report.app_launch_supported = false;
             report.app_add_supported = false;
             report.message = "Couldn’t read the app list. Refresh the Library.".into();
             report.error = true;
         }
-        let has_app_inventory =
-            report.apps.is_some() || report.app_launch_supported || report.app_add_supported;
+        let has_app_inventory = report.apps.is_some()
+            || report.unresolved_apps.is_some()
+            || report.app_launch_supported
+            || report.app_add_supported;
         if self.windows.as_ref().map_or(has_app_inventory, |previous| {
             previous.apps != report.apps
+                || previous.unresolved_apps != report.unresolved_apps
                 || previous.app_launch_supported != report.app_launch_supported
                 || previous.app_add_supported != report.app_add_supported
         }) {
@@ -2003,6 +2018,58 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("aren’t available")
+        );
+    }
+
+    #[test]
+    fn unresolved_inventory_preserves_deltas_and_rejects_bad_ids() {
+        use limen_protocol::{AppSource, UnresolvedApp, WindowReport};
+        let mut controller = super::VmController::new();
+        let mut report = WindowReport {
+            unresolved_apps: Some(vec![UnresolvedApp {
+                discovery_id: format!("discovery-{}", "c".repeat(64)),
+                display_name: "Installed app".into(),
+                sources: vec![AppSource::Ea],
+            }]),
+            ..Default::default()
+        };
+        let line = |report: &WindowReport| crate::vm_output::VmLogLine {
+            stream: crate::vm_output::VmLogStream::StandardError,
+            line: format!(
+                "LIMEN_WINDOW_REPORT:{}",
+                serde_json::to_string(report).unwrap()
+            ),
+        };
+        controller.apply_log_lines(vec![line(&report)]).unwrap();
+        let revision = controller.library_revision();
+        let mut delta = report.clone();
+        delta.unresolved_apps = None;
+        controller.apply_log_lines(vec![line(&delta)]).unwrap();
+        assert_eq!(controller.library_revision(), revision);
+        assert_eq!(
+            controller
+                .guest_app_inventory()
+                .unwrap()
+                .unresolved_apps
+                .as_ref()
+                .unwrap()
+                .len(),
+            1
+        );
+        report.unresolved_apps.as_mut().unwrap()[0].discovery_id = "exe-not-a-discovery".into();
+        controller.apply_log_lines(vec![line(&report)]).unwrap();
+        let rejected = controller.guest_app_inventory().unwrap();
+        assert!(rejected.error && rejected.unresolved_apps.as_ref().unwrap().is_empty());
+        report.unresolved_apps = Some(Vec::new());
+        controller.apply_log_lines(vec![line(&report)]).unwrap();
+        assert!(
+            controller
+                .guest_app_inventory()
+                .unwrap()
+                .unresolved_apps
+                .as_ref()
+                .unwrap()
+                .is_empty()
         );
     }
 

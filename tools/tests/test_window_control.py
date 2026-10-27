@@ -182,7 +182,10 @@ class AppChooserTests(unittest.TestCase):
             catalogue = unittest.mock.Mock()
             app = dict(title_id='exe-' + 'b' * 64, display_name='App',
                        installation_state='missing', sources=['windows-installer'])
-            catalogue.snapshot.return_value = dict(ready=True, apps=[app], unresolved=0, errors=0)
+            unresolved = dict(discovery_id='discovery-' + 'c' * 64,
+                              display_name='Installed app', sources=['ea'])
+            catalogue.snapshot.return_value = dict(ready=True, apps=[app],
+                unresolved_apps=[unresolved], unresolved=1, errors=0)
             service.catalogue = catalogue
             service.chooser.catalogue = catalogue
             with patch.object(CONTROL.os, 'getuid', return_value=1000), \
@@ -193,6 +196,7 @@ class AppChooserTests(unittest.TestCase):
             self.assertTrue(report['app_add_supported'])
             self.assertFalse(report['app_launch_supported'])
             self.assertEqual(report['apps'], [app])
+            self.assertEqual(report['unresolved_apps'], [unresolved])
             catalogue.refresh.assert_called_once()
             catalogue.poll.assert_called_once()
 

@@ -165,6 +165,7 @@ struct LibraryViews {
     last_launch_result: RefCell<Option<limen_protocol::SteamLaunchResult>>,
     last_app_result: RefCell<Option<limen_protocol::AppRequestResult>>,
     play: Retained<NSButton>,
+    settings: Retained<NSButton>,
     add_app: Retained<NSButton>,
 }
 
@@ -1561,6 +1562,8 @@ define_class!(
                 let LibrarySnapshot::Reported(report) = self.library_snapshot()? else { anyhow::bail!("Choose an app first."); };
                 let id = self.selected_library_title_id(&report)?;
                 let title = report.titles.iter().find(|t| t.title_id == id).context("App unavailable")?;
+                anyhow::ensure!(title.installation_state != limen_core::AppInstallationState::NeedsSetup,
+                    "Choose this app’s executable to finish setup.");
                 let views = self.create_title_settings_window(self.mtm());
                 *views.title_id.borrow_mut() = id;
                 views.window.setTitle(&NSString::from_str(&format!("{} Settings", title.display_name)));
@@ -4360,7 +4363,7 @@ impl AppDelegate {
                 140.0,
                 sel!(startSelectedGame:),
             );
-            Self::make_button_at(
+            let settings = Self::make_button_at(
                 self,
                 &content,
                 mtm,
@@ -4440,6 +4443,7 @@ impl AppDelegate {
                 last_launch_result: RefCell::new(None),
                 last_app_result: RefCell::new(None),
                 play,
+                settings,
                 add_app,
             }
         })
@@ -5779,6 +5783,7 @@ impl AppDelegate {
                 views.stack_picker.removeAllItems();
                 views.stack_picker.setEnabled(false);
                 views.play.setEnabled(false);
+                views.settings.setEnabled(false);
                 for option in &views.compatibility_options {
                     option.picker.setEnabled(false);
                 }
@@ -6093,11 +6098,23 @@ impl AppDelegate {
                 }
             }
         }
+        let apps = controller.guest_app_inventory().and_then(|report| {
+            (report.apps.is_some() || report.unresolved_apps.is_some()).then(|| {
+                let mut apps = report.apps.clone().unwrap_or_default();
+                apps.extend(
+                    report
+                        .unresolved_apps
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(limen_protocol::UnresolvedApp::as_library_app),
+                );
+                apps
+            })
+        });
         model.snapshot_with_apps(
             inventory.as_ref(),
-            controller
-                .guest_app_inventory()
-                .and_then(|report| report.apps.as_deref()),
+            apps.as_deref(),
             controller.capabilities(),
         )
     }
@@ -6231,6 +6248,22 @@ impl AppDelegate {
             }) && self.ivars().pending_library_launch.borrow().is_none()
                 && !self.ivars().termination_pending.get(),
         );
+        views.settings.setEnabled(selected.is_some_and(|title| {
+            title.installation_state != limen_core::AppInstallationState::NeedsSetup
+        }));
+        if let Some(title) = selected
+            && title.installation_state == limen_core::AppInstallationState::NeedsSetup
+        {
+            views.titles.setStringValue(&NSString::from_str(&format!(
+                "Needs setup · Source: {}",
+                title.sources.join(", ")
+            )));
+            for option in &views.compatibility_options {
+                option.picker.setEnabled(false);
+            }
+            self.set_library_message("Choose this app’s executable to finish setup.");
+            return;
+        }
         if let Some(title) = selected {
             let message = if title.title_id.starts_with("exe-") {
                 "Open this app from the desktop."
@@ -6719,6 +6752,31 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
         .contentView()
         .context("Library content absent")?;
     snapshot_native_view(&library_content, "game-library")?;
+    let discovery_id = format!("discovery-{}", "b".repeat(64));
+    let unresolved = limen_protocol::LibraryApp {
+        title_id: discovery_id.clone(),
+        display_name: "Example Launcher App".into(),
+        installation_state: limen_core::AppInstallationState::NeedsSetup,
+        sources: vec![limen_protocol::AppSource::Ubisoft],
+    };
+    let snapshot = delegate.library_model()?.snapshot_with_apps(
+        Some(&inventory),
+        Some(&[unresolved]),
+        None,
+    )?;
+    *library.selected_title_id.borrow_mut() = Some(discovery_id);
+    delegate.refresh_library_selection(&snapshot);
+    anyhow::ensure!(
+        !library.play.isEnabled()
+            && !library.settings.isEnabled()
+            && library.titles.stringValue().to_string() == "Needs setup · Source: Ubisoft Connect"
+            && library
+                .title_picker
+                .titleOfSelectedItem()
+                .is_some_and(|title| title.to_string() == "Example Launcher App — Needs setup"),
+        "unresolved install was hidden or given playable/settings controls"
+    );
+    snapshot_native_view(&library_content, "library-needs-setup")?;
     Ok(())
 }
 

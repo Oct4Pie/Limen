@@ -97,6 +97,9 @@ pub struct WindowReport {
     /// Omitted on routine polls; Some(empty) explicitly clears the catalogue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps: Option<Vec<LibraryApp>>,
+    /// Separate from executable inventory so older hosts can ignore these rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unresolved_apps: Option<Vec<UnresolvedApp>>,
     #[serde(default)]
     pub app_result: Option<AppRequestResult>,
     #[serde(default)]
@@ -121,6 +124,32 @@ pub struct LibraryApp {
     pub display_name: String,
     pub installation_state: limen_core::AppInstallationState,
     pub sources: Vec<AppSource>,
+}
+
+/// A known install record with no identified executable; never launchable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnresolvedApp {
+    pub discovery_id: String,
+    pub display_name: String,
+    pub sources: Vec<AppSource>,
+}
+
+impl UnresolvedApp {
+    #[must_use]
+    pub fn as_library_app(&self) -> LibraryApp {
+        LibraryApp {
+            title_id: self.discovery_id.clone(),
+            display_name: self.display_name.clone(),
+            installation_state: limen_core::AppInstallationState::NeedsSetup,
+            sources: self.sources.clone(),
+        }
+    }
+}
+
+#[must_use]
+pub fn valid_unresolved_app(app: &UnresolvedApp) -> bool {
+    valid_discovery_app_id(&app.discovery_id) && valid_library_app(&app.as_library_app())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,9 +207,22 @@ pub fn valid_library_app_id(id: &str) -> bool {
     })
 }
 
+/// Discovery identities cannot be used as executable/settings identities.
+#[must_use]
+pub fn valid_discovery_app_id(id: &str) -> bool {
+    id.strip_prefix("discovery-").is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
 #[must_use]
 pub fn valid_library_app(app: &LibraryApp) -> bool {
-    valid_library_app_id(&app.title_id)
+    (valid_library_app_id(&app.title_id)
+        || (valid_discovery_app_id(&app.title_id)
+            && app.installation_state == limen_core::AppInstallationState::NeedsSetup))
         && !app.display_name.trim().is_empty()
         && app.display_name.len() <= 120
         && !app.display_name.chars().any(char::is_control)
@@ -307,7 +349,7 @@ pub enum ResponseBody {
 pub enum ResponsePayload {
     GamepadsSet,
     WindowControl {
-        report: WindowReport,
+        report: Box<WindowReport>,
     },
     Hello {
         agent_version: String,
@@ -526,6 +568,49 @@ mod tests {
     use super::*;
     use limen_core::SteamLibraryReport;
     use std::io::Cursor;
+
+    #[test]
+    fn unresolved_installs_do_not_change_the_older_app_wire_schema() {
+        #[derive(Deserialize)]
+        struct OlderReport {
+            windows: Vec<GuestWindow>,
+            apps: Option<Vec<LibraryApp>>,
+        }
+        let app = UnresolvedApp {
+            discovery_id: format!("discovery-{}", "c".repeat(64)),
+            display_name: "Installed app".into(),
+            sources: vec![AppSource::Ea],
+        };
+        assert!(valid_unresolved_app(&app));
+        let report = WindowReport {
+            apps: Some(Vec::new()),
+            unresolved_apps: Some(vec![app]),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("needs-setup"));
+        let older: OlderReport = serde_json::from_str(&json).unwrap();
+        assert!(older.windows.is_empty() && older.apps.unwrap().is_empty());
+        let old: WindowReport = serde_json::from_str(r#"{"windows":[],"message":""}"#).unwrap();
+        assert!(old.unresolved_apps.is_none());
+    }
+
+    #[test]
+    fn discovery_identity_is_inventory_only_and_never_claims_ready() {
+        let mut app = LibraryApp {
+            title_id: format!("discovery-{}", "a".repeat(64)),
+            display_name: "Installed app".into(),
+            installation_state: limen_core::AppInstallationState::NeedsSetup,
+            sources: vec![AppSource::Ubisoft],
+        };
+        assert!(valid_library_app(&app));
+        assert!(!valid_library_app_id(&app.title_id));
+        app.installation_state = limen_core::AppInstallationState::Installed;
+        assert!(!valid_library_app(&app));
+        for id in ["discovery-../app", "discovery-", "discovery-ABC"] {
+            assert!(!valid_discovery_app_id(id));
+        }
+    }
 
     #[test]
     fn app_inventory_and_actions_are_absent_on_old_guests() {

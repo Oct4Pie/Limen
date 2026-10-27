@@ -482,6 +482,9 @@ impl LibraryModel {
                 limen_protocol::valid_library_app(app) && seen.insert(&app.title_id),
                 "Invalid or duplicate app in the Library report"
             );
+            if limen_protocol::valid_discovery_app_id(&app.title_id) {
+                continue;
+            }
             inventory
                 .titles
                 .retain(|title| title.title_id != app.title_id);
@@ -494,6 +497,23 @@ impl LibraryModel {
         }
         let mut snapshot = self.snapshot_with_capabilities(Some(&inventory), capabilities)?;
         if let LibrarySnapshot::Reported(report) = &mut snapshot {
+            // Source-record identities describe unresolved installs, never an
+            // executable. Don't load/create title preferences for these IDs.
+            report.titles.extend(
+                apps.iter()
+                    .filter(|app| limen_protocol::valid_discovery_app_id(&app.title_id))
+                    .map(|app| LibraryTitle {
+                        title_id: app.title_id.clone(),
+                        display_name: app.display_name.clone(),
+                        installed_bytes: 0,
+                        installation_state: app.installation_state,
+                        sources: Vec::new(),
+                        graphics: Err("Choose this app’s executable to finish setup.".into()),
+                        uses_title_override: false,
+                        requested_stack: None,
+                        api_routes: Vec::new(),
+                    }),
+            );
             for title in &mut report.titles {
                 if let Some(app) = apps.iter().find(|app| app.title_id == title.title_id) {
                     title.sources = app
@@ -1094,6 +1114,36 @@ mod tests {
                 .as_path(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn unresolved_discoveries_have_no_settings_or_graphics_route() {
+        let directory = tempdir().unwrap();
+        let model = model(directory.path().to_owned());
+        let id = format!("discovery-{}", "a".repeat(64));
+        let app = limen_protocol::LibraryApp {
+            title_id: id.clone(),
+            display_name: "Installed app".into(),
+            installation_state: limen_core::AppInstallationState::NeedsSetup,
+            sources: vec![limen_protocol::AppSource::Ubisoft],
+        };
+        let snapshot = model.snapshot_with_apps(None, Some(&[app]), None).unwrap();
+        let LibrarySnapshot::Reported(report) = &snapshot else {
+            panic!("missing inventory");
+        };
+        let title = &report.titles[0];
+        assert_eq!(title.installation_state.label(), "Needs setup");
+        assert!(!title.uses_title_override);
+        assert!(title.api_routes.is_empty());
+        let menus = crate::library_presentation::LibraryMenus::from_snapshot(&snapshot, Some(&id));
+        assert_eq!(
+            menus.titles,
+            vec![(id, "Installed app — Needs setup".into())]
+        );
+        assert!(menus.stacks.is_empty());
+        let details = crate::library_presentation::title_route_details(title);
+        assert!(details.contains("Source: Ubisoft Connect"));
+        assert!(!details.contains("reset"));
     }
 
     #[test]
