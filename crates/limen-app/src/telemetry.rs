@@ -323,6 +323,8 @@ pub struct CompilerPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_shader_mode: Option<limen_core::BackgroundShaderMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute_at_load: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cold_draws: Option<limen_core::ColdDrawPolicy>,
 }
 

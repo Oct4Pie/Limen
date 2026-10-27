@@ -43,6 +43,12 @@ def tracked_patches() -> list[Path]:
 def recipe_patches(builder: str, exclude: tuple[str, ...] = ()) -> list[Path]:
     text = (ROOT / 'scripts' / builder).read_text()
     names = re.findall(r'patches/[A-Za-z0-9_./-]+\.patch', text)
+    if builder == 'build-dxvk-compat':
+        # The isolated proton-stable comparison profile requires its own output
+        # directory and cannot be assembled as the shipping 3.1.1 component.
+        # These backports belong to that comparison, not the default recipe.
+        exclude += ('0005-dxvk-reject-unsupported-pipeline-statistics.patch',
+                    '0008-dxvk-flush-cache-on-last-reference.patch')
     return list(dict.fromkeys(ROOT / name for name in names if Path(name).name not in exclude))
 
 

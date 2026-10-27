@@ -701,6 +701,9 @@ pub struct TitleGraphicsOverrides {
     pub background_shaders: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_shader_mode: Option<BackgroundShaderMode>,
+    /// Private compute-at-load candidate. None preserves DXVK's Auto behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute_at_load: Option<bool>,
     #[serde(default)]
     pub cold_draws: ColdDrawPolicy,
     #[serde(default)]
@@ -1752,6 +1755,7 @@ mod tests {
                 cold_draws: ColdDrawPolicy::default(),
                 background_shaders: false,
                 background_shader_mode: None,
+                compute_at_load: None,
                 option_values: BTreeMap::from([(
                     "graphics-debug".to_owned(),
                     GraphicsOptionValue::Boolean(true),
@@ -1849,6 +1853,7 @@ mod tests {
                 cold_draws: ColdDrawPolicy::default(),
                 background_shaders: false,
                 background_shader_mode: None,
+                compute_at_load: None,
                 option_values: BTreeMap::new(),
             },
         };

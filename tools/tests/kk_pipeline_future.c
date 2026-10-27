@@ -179,6 +179,40 @@ int main(void)
    /* With one background executor blocked, urgent work uses the reserved
     * executor rather than waiting for a background compile to finish. */
    assert(!setenv("LIMEN_KK_COMPILE_QOS", "1", 1));
+   {
+      struct kk_future_pool burst_pool;
+      struct gate burst_gate;
+      atomic_int burst_runs = 0, burst_frees = 0;
+      struct kk_future *jobs[503];
+      gate_init(&burst_gate);
+      assert(kk_future_pool_init(&burst_pool, 4));
+      for (unsigned i = 0; i < 3; ++i)
+         jobs[i] = submit(&burst_pool, NULL, &burst_gate, &burst_runs, &burst_frees, 0);
+      gate_wait_entered(&burst_gate, 3);
+      for (unsigned i = 3; i < 503; ++i)
+         jobs[i] = submit(&burst_pool, NULL, NULL, &burst_runs, &burst_frees, 0);
+      pthread_mutex_lock(&burst_pool.mutex);
+      unsigned pending = burst_pool.pending;
+      pthread_mutex_unlock(&burst_pool.mutex);
+      assert(pending == 503 && atomic_load(&burst_runs) == 3);
+      struct timespec start, finish;
+      clock_gettime(CLOCK_MONOTONIC, &start);
+      assert(kk_future_wait(jobs[502], false) == 0);
+      clock_gettime(CLOCK_MONOTONIC, &finish);
+      assert(atomic_load(&burst_runs) == 4); // none of the 499 older jobs won
+      long long urgent_ns = (finish.tv_sec - start.tv_sec) * 1000000000ll
+                          + finish.tv_nsec - start.tv_nsec;
+      printf("pipeline burst: background_pending=%u urgent_wait_ns=%lld older_background_started=0\n",
+             pending, urgent_ns);
+      gate_open(&burst_gate);
+      for (unsigned i = 0; i < 503; ++i) {
+         assert(kk_future_wait(jobs[i], false) == 0);
+         kk_future_unref(jobs[i]);
+      }
+      kk_future_pool_finish(&burst_pool);
+      gate_finish(&burst_gate);
+      assert(atomic_load(&burst_frees) == 503);
+   }
    struct kk_future_pool priority_pool;
    struct gate background_gate;
    atomic_int priority_runs = 0, priority_frees = 0;

@@ -204,6 +204,10 @@ expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/vn_sync.h \
     src/virtio/vulkan/vn_wsi.c | LC_ALL=C sort -u)
 patches="$patches $draw_frame_patch"
+compute_trace_patch="$project_dir/patches/mesa/0028-venus-compute-pipeline-trace.patch"
+test "$(shasum -a 256 "$compute_trace_patch" | awk '{print $1}')" = \
+    abf33516400bb3d26183769b24c531ac8000773ea8e0d99662cd65dc84f60a2d || exit 1
+patches="$patches $compute_trace_patch"
 experimental_root=${LIMEN_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")

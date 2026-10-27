@@ -125,6 +125,7 @@ if test -n "$proton_frozen"; then
         wine_msi_amd64_host_patch_sha256:proton/0006-wine-msi-amd64-custom-action-host.patch \
         wine_arm64_system_info_patch_sha256:proton/0007-upstream-wine-arm64-native-system-info.patch \
         dxvk_cache_lifetime_patch_sha256:proton/0008-dxvk-flush-cache-on-last-reference.patch \
+        dxvk_compute_patch_sha256:dxvk/0001-compute-precompile-without-gpl.patch \
         wine_per_process_routes_patch_sha256:proton/0010-wine-per-process-d3d-routes.patch \
         wine_follow_unscaled_output_patch_sha256:proton/0011-wine-follow-unscaled-output-mode.patch \
         fex_process_config_path_patch_sha256:fex/0013-upstream-fix-process-config-path.patch
@@ -219,7 +220,7 @@ case "$reuse_mesa" in
         if test "$desktop_zink" = 1; then
             venus_reuse_patches="$venus_reuse_patches 0007-venus-wsi-renderable-modifiers.patch 0008-venus-wsi-prime-native-linear-pitch.patch"
         fi
-        venus_reuse_patches="$venus_reuse_patches 0027-venus-draw-frame-marker.patch"
+        venus_reuse_patches="$venus_reuse_patches 0027-venus-draw-frame-marker.patch 0028-venus-compute-pipeline-trace.patch"
         for patch in $venus_reuse_patches; do
             patch_path="$project_dir/patches/mesa/$patch"
             patch_hash=$(shasum -a 256 "$patch_path" | awk '{print $1}')
@@ -743,7 +744,8 @@ write_runtime_manifest() {
         "$project_dir/patches/proton/0006-wine-msi-amd64-custom-action-host.patch" \
         "$project_dir/patches/proton/0007-upstream-wine-arm64-native-system-info.patch" \
         "$project_dir/patches/proton/0010-wine-per-process-d3d-routes.patch" \
-        "$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch"
+        "$project_dir/patches/proton/0011-wine-follow-unscaled-output-mode.patch" \
+        "$project_dir/patches/dxvk/0001-compute-precompile-without-gpl.patch"
     if test "$runtime_variant" = fex-2610-candidate; then
         write_component_patches proton "$project_dir/patches/proton/0009-dxvk-seq-cst-cache-flush.patch"
     else
@@ -829,7 +831,8 @@ write_runtime_manifest() {
         "$project_dir/patches/mesa/0024-venus-off-thread-present-telemetry.patch" \
         "$project_dir/patches/mesa/0025-venus-deferred-pipeline-status.patch" \
         "$project_dir/patches/mesa/0026-venus-pipeline-creation-modes.patch" \
-        "$project_dir/patches/mesa/0027-venus-draw-frame-marker.patch"
+        "$project_dir/patches/mesa/0027-venus-draw-frame-marker.patch" \
+        "$project_dir/patches/mesa/0028-venus-compute-pipeline-trace.patch"
     case "$runtime_variant" in
         baseline|mesa-26.2.3|mesa-26.2-stable|vkd3d-3.0.1)
             write_component_patches venus \

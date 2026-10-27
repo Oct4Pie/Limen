@@ -34,6 +34,33 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_compute_at_load_is_explicit_warframe_only_and_keeps_gpl_off(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'routes.json'
+            profiles = dict.fromkeys(MODULE['KEYS'], '')
+            title = dict(profiles=profiles, compute_at_load=True, background_shaders=False)
+            snapshot = snapshot_v3(profiles, {'230410': title})
+            path.write_text(json.dumps(snapshot))
+            with mock.patch.dict(os.environ, DXVK_CONFIG='dxvk.hud = fps'):
+                selected = MODULE['selection'](path, '230410')
+            self.assertIn('dxvk.enableComputePipelineLibrary = True', selected['DXVK_CONFIG'])
+            self.assertTrue(selected['DXVK_CONFIG'].endswith('dxvk.enableGraphicsPipelineLibrary = False'))
+            self.assertIn('dxvk.hud = fps', selected['DXVK_CONFIG'])
+            self.assertEqual(selected['LIMEN_COMPUTE_AT_LOAD'], '1')
+            self.assertNotIn('LIMEN_COMPUTE_AT_LOAD', MODULE['selection'](path, '7'))
+            for value in [False, None]:
+                snapshot['titles']['230410']['compute_at_load'] = value
+                path.write_text(json.dumps(snapshot))
+                selected = MODULE['selection'](path, '230410')
+                if value is False:
+                    self.assertIn('dxvk.enableComputePipelineLibrary = False', selected['DXVK_CONFIG'])
+                else:
+                    self.assertNotIn('enableComputePipelineLibrary', selected['DXVK_CONFIG'])
+            snapshot['titles']['7'] = snapshot['titles'].pop('230410')
+            snapshot['titles']['7']['compute_at_load'] = True
+            path.write_text(json.dumps(snapshot))
+            with self.assertRaises(ValueError):
+                MODULE['selection'](path, '7')
     def test_background_preparation_sets_the_real_dxvk_option_and_stays_per_title(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'routes.json'

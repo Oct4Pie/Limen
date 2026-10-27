@@ -36,6 +36,8 @@ struct GuestSession {
     #[serde(default)]
     background_shader_mode: Option<limen_core::BackgroundShaderMode>,
     #[serde(default)]
+    compute_at_load: Option<bool>,
+    #[serde(default)]
     cold_draws: Option<limen_core::ColdDrawPolicy>,
     status: Option<i32>,
     windows_exception: Option<String>,
@@ -93,6 +95,14 @@ fn unix_seconds() -> u64 {
 fn record_cold_draw_policy(route: &mut RouteSummary, event: &GuestSession) {
     if event.steam_app_id != Some(230_410) {
         return;
+    }
+    if let Some(enabled) = event.compute_at_load {
+        route
+            .requested
+            .insert("compute-at-load".into(), enabled.to_string());
+        if let Some(compiler) = &mut route.compiler_policy {
+            compiler.compute_at_load = Some(enabled);
+        }
     }
     if let Some(mode) = event.background_shader_mode {
         route.requested.insert(
@@ -653,6 +663,7 @@ impl SessionTelemetry {
         })();
         self.requested.compiler_policy = Some(crate::telemetry::CompilerPolicy {
             background_shader_mode: None,
+            compute_at_load: None,
             query_audit: boolean("LIMEN_KK_QUERY_AUDIT"),
             cold_draws: None,
             observed_emulation: match get("LIMEN_KK_MSC_OBSERVED") {
@@ -792,6 +803,7 @@ mod tests {
             lean: Some(true),
             graphics_pipeline_library: Some(false),
             background_shader_mode: None,
+            compute_at_load: None,
             cold_draws: None,
             status,
             windows_exception: exception.map(str::to_owned),
@@ -844,6 +856,7 @@ mod tests {
         });
         start.executable_name = "Launcher.exe".into();
         start.background_shader_mode = Some(limen_core::BackgroundShaderMode::Auto);
+        start.compute_at_load = Some(true);
         start.process_routes.push(ProcessRoute {
             program: "Warframe.x64.exe".into(),
             family: "dxvk".into(),
@@ -866,6 +879,7 @@ mod tests {
         let upload = saved.upload_event().unwrap();
         assert_eq!(upload.compiler.unwrap().msc, 7);
         let policy = upload.compiler_policy.unwrap();
+        assert_eq!(policy.compute_at_load, Some(true));
         assert_eq!(
             policy.background_shader_mode,
             Some(limen_core::BackgroundShaderMode::Auto)

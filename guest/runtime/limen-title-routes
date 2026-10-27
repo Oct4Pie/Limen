@@ -111,6 +111,13 @@ def selection(path, app_id):
         exports['LIMEN_VULKAN_LANE'] = lane
         exports['LIMEN_GRAPHICS_POLICY_GENERATION'] = str(generation)
     exports |= compatibility_exports(options)
+    compute = None if title is None else title.get('compute_at_load')
+    if compute is not None:
+        if type(compute) is not bool or app_id != '230410':
+            raise ValueError('compute at load is available for Warframe only')
+        config = os.environ.get('DXVK_CONFIG', '').strip().rstrip(';')
+        exports['DXVK_CONFIG'] = config + ('; ' if config else '') + 'dxvk.enableComputePipelineLibrary = ' + ('True' if compute else 'False')
+        exports['LIMEN_COMPUTE_AT_LOAD'] = '1' if compute else '0'
     background = False if title is None else title.get('background_shaders', False)
     if type(background) is not bool or (background and app_id != '230410'):
         raise ValueError('background shader preparation is available for Warframe only')
@@ -121,7 +128,7 @@ def selection(path, app_id):
     if app_id == '230410' and snapshot['schema_version'] == 3:
         # DXVK reads DXVK_CONFIG, not the historical diagnostic flag below.
         # Put the selected value last, preserving unrelated user settings.
-        config = os.environ.get('DXVK_CONFIG', '').strip().rstrip(';')
+        config = exports.get('DXVK_CONFIG', os.environ.get('DXVK_CONFIG', '')).strip().rstrip(';')
         value = {'on': 'True', 'off': 'False', 'auto': 'Auto'}[mode]
         exports['DXVK_CONFIG'] = config + ('; ' if config else '') + 'dxvk.enableGraphicsPipelineLibrary = ' + value
         exports['DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'] = '0' if mode == 'off' else '1'

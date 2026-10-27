@@ -28,6 +28,7 @@ enum TitleRoute {
         cold_draws: limen_core::ColdDrawPolicy,
         background_shaders: bool,
         background_shader_mode: limen_core::BackgroundShaderMode,
+        compute_at_load: Option<bool>,
         profiles: BTreeMap<String, String>,
         route_states: BTreeMap<String, crate::vm_service::ApiRouteState>,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -96,6 +97,7 @@ fn title_route(
         && title.graphics.option_values.is_empty()
         && title.graphics.cold_draws == limen_core::ColdDrawPolicy::default()
         && title.graphics.shader_preparation() == limen_core::BackgroundShaderMode::Off
+        && title.graphics.compute_at_load.is_none()
     {
         return Ok(None);
     }
@@ -155,6 +157,7 @@ fn title_route(
         background_shaders: title.graphics.shader_preparation()
             != limen_core::BackgroundShaderMode::Off,
         background_shader_mode: title.graphics.shader_preparation(),
+        compute_at_load: title.graphics.compute_at_load,
         profiles: selected,
         route_states: states,
         compatibility_options: title.graphics.option_values,
@@ -547,6 +550,7 @@ mod tests {
                 cold_draws: limen_core::ColdDrawPolicy::default(),
                 background_shaders: false,
                 background_shader_mode: None,
+                compute_at_load: None,
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
                 option_values: BTreeMap::from([

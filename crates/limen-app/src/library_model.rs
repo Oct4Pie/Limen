@@ -1160,6 +1160,7 @@ mod tests {
                     cold_draws: limen_core::ColdDrawPolicy::default(),
                     background_shaders: false,
                     background_shader_mode: None,
+                    compute_at_load: None,
                 },
             })
             .unwrap();
