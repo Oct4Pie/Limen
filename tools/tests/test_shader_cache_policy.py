@@ -344,7 +344,7 @@ class ShaderCacheTests(unittest.TestCase):
                                '"VN_LIMEN_PIPELINE_CREATE")}))\n')
             program.chmod(0o755)
             for lane, icd, expected, completion in (
-                    ('kosmickrisp', '/pinned/virtio_icd.json', '1', 'kk-futures-marker'),
+                    ('kosmickrisp', '/pinned/virtio_icd.json', '2', 'kk-futures-binary-role'),
                     ('moltenvk', '/pinned/virtio_icd.json', '0', 'driver-create'),
                     # A guest software ICD takes precedence over a stale host lane.
                     ('kosmickrisp', '/pinned/lvp_icd.json', '0', 'driver-create')):

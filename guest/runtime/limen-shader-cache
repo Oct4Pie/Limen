@@ -1026,7 +1026,8 @@ def replay(program, args):
             os.environ['LIMEN_FOSSILIZE_PREWARM'] = '0'
             completion = 'driver-create'
         elif lane == 'kosmickrisp':
-            completion = 'kk-futures-marker'
+            os.environ['LIMEN_FOSSILIZE_PREWARM'] = '2'
+            completion = 'kk-futures-binary-role'
         else:
             raise ValueError('exact-prewarm-needs-effective-Vulkan-lane')
         print(f'LIMEN_SHADER_REPLAY:lane={lane}:completion={completion}',

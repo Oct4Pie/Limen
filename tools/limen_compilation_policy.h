@@ -45,6 +45,8 @@ limen_publish_compilation_policy(const char *name)
    const char *background = getenv("LIMEN_BACKGROUND_SHADER_MODE");
    unsigned gpl = background && !strcmp(background, "on") ? 1 :
                   background && !strcmp(background, "auto") ? 2 : 0;
+   const char *prewarm = getenv("LIMEN_FOSSILIZE_PREWARM");
+   bool replay = prewarm && !strcmp(prewarm, "2");
    char path[512], temporary[512];
    snprintf(path, sizeof(path), "%s/%016" PRIx64 ".policy", directory,
             limen_compilation_name_key(name));
@@ -53,10 +55,13 @@ limen_publish_compilation_policy(const char *name)
    if (fd < 0) return false;
    FILE *file = fdopen(fd, "w");
    if (!file) { close(fd); unlink(temporary); return false; }
-   int written = fprintf(file, "limen-compile-v2 %u %u %u %u %u %u %u\n",
+   int written = fprintf(file, "limen-compile-v%u %u %u %u %u %u %u %u",
+      replay ? 3 : 2,
       !fast || !strcmp(fast, "1"), draw, wait ? (unsigned)atoi(wait) : 10,
       frames && !strcmp(frames, "2") ? 2 : 0,
       occlusion && !strcmp(occlusion, "1"), trace && !strcmp(trace, "1"), gpl);
+   if (replay && fprintf(file, " 1") < 0) written = -1;
+   if (fputc('\n', file) == EOF) written = -1;
    bool ok = written > 0 && !ferror(file);
    if (fclose(file)) ok = false;
    if (ok) ok = rename(temporary, path) == 0;
@@ -91,6 +96,7 @@ limen_apply_compilation_policy(const char *name)
 {
    const char *directory = getenv("LIMEN_VKR_COMPILATION_POLICY_DIR");
    if (!directory || !*directory) return true;
+   setenv("LIMEN_KK_PREWARM_REPLAY", "0", 1);
    char path[4096];
    int count = snprintf(path, sizeof(path), "%s/%016" PRIx64 ".policy", directory,
                         limen_compilation_name_key(name));
@@ -106,12 +112,15 @@ limen_apply_compilation_policy(const char *name)
        st.st_nlink != 1 || (st.st_mode & 077)) { close(fd); return false; }
    FILE *file = fdopen(fd, "r");
    if (!file) { close(fd); return false; }
-   unsigned fast, draw, wait, frames, occlusion, trace, gpl;
+   unsigned version, fast, draw, wait, frames, occlusion, trace, gpl, replay = 0;
    char extra;
-   int parsed = fscanf(file, "limen-compile-v2 %u %u %u %u %u %u %u %c",
-                        &fast, &draw, &wait, &frames, &occlusion, &trace, &gpl, &extra);
+   int parsed = fscanf(file, "limen-compile-v%u %u %u %u %u %u %u %u",
+                        &version, &fast, &draw, &wait, &frames, &occlusion, &trace, &gpl);
+   bool valid = parsed == 8 && (version == 2 || version == 3);
+   if (valid && version == 3) valid = fscanf(file, " %u", &replay) == 1 && replay == 1;
+   if (valid) valid = fscanf(file, " %c", &extra) == EOF;
    fclose(file);
-   if (parsed != 7 || fast > 1 || draw > 2 || wait > 100 ||
+   if (!valid || fast > 1 || draw > 2 || wait > 100 ||
        (frames != 0 && frames != 2) || occlusion > 1 || trace > 1 || gpl > 2) return false;
    const char *faster_options[] = { "LIMEN_KK_PIPELINE_FUTURES", "LIMEN_KK_COMPILE_QOS",
       "LIMEN_KK_MSC_WARM_WORKERS", "LIMEN_KK_MSC_PRUNE", "LIMEN_KK_MSC_OBSERVED",
@@ -126,6 +135,7 @@ limen_apply_compilation_policy(const char *name)
    setenv("LIMEN_VKR_COMPUTE_TRACE", trace ? "1" : "0", 1);
    setenv("LIMEN_KK_GPL", gpl ? "1" : "0", 1);
    setenv("LIMEN_KK_APP_POLICY_APPLIED", "1", 1);
+   setenv("LIMEN_KK_PREWARM_REPLAY", replay ? "1" : "0", 1);
    char arm[128];
    snprintf(arm, sizeof(arm), "app-%016" PRIx64 "-fast-%u-draw-%u-gpl-%u",
             limen_compilation_name_key(name), fast, draw, gpl);
@@ -133,8 +143,8 @@ limen_apply_compilation_policy(const char *name)
    limen_policy_cache_arm("LIMEN_KK_METAL_CACHE_DIR", arm);
    limen_policy_cache_arm("LIMEN_VKR_CACHE_DIR", arm);
    limen_policy_cache_arm("XDG_CACHE_HOME", arm);
-   fprintf(stderr, "LIMEN_COMPILATION_POLICY:source=app application=%s faster=%u draw=%u wait_ms=%u frames=%u occlusion=%u gpl=%u cache_arm=%s\n",
-           name, fast, draw, wait, frames, occlusion, gpl, arm);
+   fprintf(stderr, "LIMEN_COMPILATION_POLICY:source=app application=%s faster=%u draw=%u wait_ms=%u frames=%u occlusion=%u gpl=%u prewarm=%u cache_arm=%s\n",
+           name, fast, draw, wait, frames, occlusion, gpl, replay, arm);
    return true;
 }
 #endif

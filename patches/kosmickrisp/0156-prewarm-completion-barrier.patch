@@ -1,15 +1,17 @@
 Subject: [PATCH] kk: finish prewarm futures before Fossilize destroys pipelines
 
-A private timeline semaphore initial value is the bundled exact replayer's
-completion barrier. Venus acknowledges semaphore creation synchronously;
-prewarm uses synchronous pipeline creates on that same ring before issuing it.
-No extra device feature is enabled. Ordinary idle/destroy paths remain async.
+A private prewarm context uses an ordinary binary semaphore creation as its
+completion barrier. Limen's versioned guest/host policy selects that role;
+games never select it. Venus acknowledges creation synchronously after the
+prewarm pipeline creates on the same ring. No device feature is required.
+Retain the old timeline marker for explicitly paired legacy replay builds.
+Ordinary idle/destroy paths remain async.
 The marker is not a Vulkan extension or an upstream protocol proposal.
 
 Local integration for Limen's whole-pipeline futures only. ---
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -642,9 +642,21 @@
+@@ -642,9 +642,24 @@
  kk_CreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo *info,
                      const VkAllocationCallbacks *alloc, VkSemaphore *out)
  {
@@ -17,11 +19,14 @@ Local integration for Limen's whole-pipeline futures only. ---
     VK_FROM_HANDLE(kk_device, dev, device);
     const VkSemaphoreTypeCreateInfo *type = vk_find_struct_const(info->pNext, SEMAPHORE_TYPE_CREATE_INFO);
 +   /* Private product replayer barrier. Venus acknowledges this creation
-+    * synchronously after all prewarm creates on the same ring. The semaphore
-+    * uses an already-enabled feature and never participates in GPU work.
++    * synchronously after all prewarm creates on the same ring. A normal binary
++    * semaphore in the isolated prewarm role needs no captured device feature.
 +    * Ordinary DeviceWaitIdle and pipeline destruction keep their behavior. */
-+   if (type && type->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE &&
-+       type->initialValue == UINT64_C(0x4c494d5000000000)) {
++   bool binary_replay = debug_get_bool_option("LIMEN_KK_PREWARM_REPLAY", false) &&
++      (!type || type->semaphoreType == VK_SEMAPHORE_TYPE_BINARY);
++   bool legacy_timeline = type && type->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE &&
++      type->initialValue == UINT64_C(0x4c494d5000000000);
++   if (binary_replay || legacy_timeline) {
 +      VkResult drained = kk_msc_prewarm_drain(dev);
 +      if (drained != VK_SUCCESS) {
 +         *out = VK_NULL_HANDLE;

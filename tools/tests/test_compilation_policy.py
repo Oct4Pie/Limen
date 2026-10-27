@@ -24,8 +24,8 @@ class CompilationPolicy(unittest.TestCase):
                 if (!limen_apply_host_compilation_policy(argv[1])) return 2;
                 const char *keys[] = {"LIMEN_KK_PIPELINE_FUTURES", "LIMEN_KK_MSC_OBSERVED",
                     "LIMEN_KK_DRAW_SKIP", "MESA_SHADER_CACHE_DIR", "LIMEN_KK_GPL",
-                    "LIMEN_KK_METAL_ASYNC"};
-                for (unsigned i=0; i<6; i++) puts(getenv(keys[i]) ? getenv(keys[i]) : "unset");
+                    "LIMEN_KK_METAL_ASYNC", "LIMEN_KK_PREWARM_REPLAY"};
+                for (unsigned i=0; i<7; i++) puts(getenv(keys[i]) ? getenv(keys[i]) : "unset");
                 return 0;''')
             source.write_text(('#define LIMEN_COMPILATION_POLICY_GUEST\n' if side == 'guest' else '') +
                               '#include "' + ('limen_compilation_policy.h' if side == 'guest' else
@@ -99,6 +99,43 @@ class CompilationPolicy(unittest.TestCase):
             self.assertEqual(run.stdout.splitlines()[4], '0' if mode == 'off' else '1')
             arms.add(run.stdout.splitlines()[3])
         self.assertEqual(len(arms), 3)
+
+    def test_private_replay_role_preserves_game_options_and_cache_arm(self):
+        self.publish()
+        baseline = self.host()
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(baseline.stdout.splitlines()[6], '0')
+        self.env['LIMEN_FOSSILIZE_PREWARM'] = '2'
+        policy = self.publish()
+        self.assertTrue(policy.read_text().startswith('limen-compile-v3 '))
+        replay = self.host()
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(replay.stdout.splitlines()[:6], baseline.stdout.splitlines()[:6])
+        self.assertEqual(replay.stdout.splitlines()[6], '1')
+        self.assertIn('prewarm=1', replay.stderr)
+        # Inherited host state cannot turn an ordinary game into a replay.
+        self.env.pop('LIMEN_FOSSILIZE_PREWARM')
+        self.env['LIMEN_KK_PREWARM_REPLAY'] = '1'
+        policy = self.publish()
+        self.assertTrue(policy.read_text().startswith('limen-compile-v2 '))
+        game = self.host()
+        self.assertEqual(game.returncode, 0, game.stderr)
+        self.assertEqual(game.stdout.splitlines()[6], '0')
+        policy.unlink()
+        missing = self.host()
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        self.assertEqual(missing.stdout.splitlines()[6], '0')
+
+    def test_rejects_invalid_replay_role_and_unknown_policy_version(self):
+        policy = self.publish()
+        for content in ('limen-compile-v3 1 1 10 0 0 0 0\n',
+                        'limen-compile-v3 1 1 10 0 0 0 0 0\n',
+                        'limen-compile-v3 1 1 10 0 0 0 0 2\n',
+                        'limen-compile-v3 1 1 10 0 0 0 0 1 extra\n',
+                        'limen-compile-v4 1 1 10 0 0 0 0 1\n'):
+            with self.subTest(content=content):
+                policy.write_text(content)
+                self.assertNotEqual(self.host().returncode, 0)
 
     def test_rejects_symlink_and_shared_permissions(self):
         policy = self.publish()
