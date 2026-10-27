@@ -7,6 +7,15 @@ static int scenario;
 
 static void VKAPI_CALL unused_entrypoint(void) {}
 
+static VkBool32 VKAPI_CALL
+debug_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+              VkDebugUtilsMessageTypeFlagsEXT types,
+              const VkDebugUtilsMessengerCallbackDataEXT *data, void *user)
+{
+   (void)severity; (void)types; (void)data; (void)user;
+   return VK_FALSE;
+}
+
 static PFN_vkVoidFunction VKAPI_CALL
 get_proc(VkInstance instance, const char *name)
 {
@@ -37,8 +46,13 @@ int main(int argc, char **argv)
    assert(argc == 2);
    scenario = atoi(argv[1]);
    if (!limen_apply_host_compilation_policy("cpu-mvk")) return 10;
-   VkBaseInStructure previous = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO };
-   const char *names[2] = { "VK_KHR_portability_enumeration", NULL };
+   VkDebugUtilsMessengerCreateInfoEXT previous = {
+      .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+      .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT,
+      .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT,
+      .pfnUserCallback = debug_message,
+   };
+   const char *names[2] = { VK_EXT_DEBUG_UTILS_EXTENSION_NAME, NULL };
    VkInstanceCreateInfo info = {
       .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
       .pNext = &previous,
