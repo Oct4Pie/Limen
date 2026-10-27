@@ -114,6 +114,9 @@ waiting. See [the choices](USER_GUIDE.md#experimental-cold-scene-effects-warfram
 cold-scene pauses, but may briefly hide objects. It's a separate experimental
 option, Off by default. Turn it off and restart if objects remain missing.
 
+Keep **Background shader preparation** Off for the current Warframe candidate.
+Its On test increased stutters because graphics linking still blocks play.
+
 Check the game's Steam **Launch Options** (Properties → **General**) for
 leftover debugging variables such as `PROTON_LOG=1`, `VKD3D_DEBUG=…`,
 `DXVK_LOG_LEVEL=…`, `WINEDEBUG=…` or `+fex`. They log on every frame or

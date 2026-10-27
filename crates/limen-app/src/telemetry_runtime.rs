@@ -34,6 +34,8 @@ struct GuestSession {
     lean: Option<bool>,
     graphics_pipeline_library: Option<bool>,
     #[serde(default)]
+    background_shader_mode: Option<limen_core::BackgroundShaderMode>,
+    #[serde(default)]
     cold_draws: Option<limen_core::ColdDrawPolicy>,
     status: Option<i32>,
     windows_exception: Option<String>,
@@ -89,12 +91,21 @@ fn unix_seconds() -> u64 {
 }
 
 fn record_cold_draw_policy(route: &mut RouteSummary, event: &GuestSession) {
-    let Some(policy) = event.cold_draws.filter(|p| p.wait_ms <= 100) else {
-        return;
-    };
     if event.steam_app_id != Some(230_410) {
         return;
     }
+    if let Some(mode) = event.background_shader_mode {
+        route.requested.insert(
+            "background-shader-preparation".into(),
+            mode.driver_value().into(),
+        );
+        if let Some(compiler) = &mut route.compiler_policy {
+            compiler.background_shader_mode = Some(mode);
+        }
+    }
+    let Some(policy) = event.cold_draws.filter(|p| p.wait_ms <= 100) else {
+        return;
+    };
     if let Some(compiler) = &mut route.compiler_policy {
         compiler.cold_draws = Some(policy);
         if policy.mode != limen_core::ColdDrawMode::Off
@@ -641,6 +652,7 @@ impl SessionTelemetry {
             })
         })();
         self.requested.compiler_policy = Some(crate::telemetry::CompilerPolicy {
+            background_shader_mode: None,
             query_audit: boolean("LIMEN_KK_QUERY_AUDIT"),
             cold_draws: None,
             observed_emulation: match get("LIMEN_KK_MSC_OBSERVED") {
@@ -779,6 +791,7 @@ mod tests {
             requested_route: "dxvk-kosmickrisp".into(),
             lean: Some(true),
             graphics_pipeline_library: Some(false),
+            background_shader_mode: None,
             cold_draws: None,
             status,
             windows_exception: exception.map(str::to_owned),
@@ -830,6 +843,7 @@ mod tests {
             ..limen_core::ColdDrawPolicy::default()
         });
         start.executable_name = "Launcher.exe".into();
+        start.background_shader_mode = Some(limen_core::BackgroundShaderMode::Auto);
         start.process_routes.push(ProcessRoute {
             program: "Warframe.x64.exe".into(),
             family: "dxvk".into(),
@@ -852,6 +866,10 @@ mod tests {
         let upload = saved.upload_event().unwrap();
         assert_eq!(upload.compiler.unwrap().msc, 7);
         let policy = upload.compiler_policy.unwrap();
+        assert_eq!(
+            policy.background_shader_mode,
+            Some(limen_core::BackgroundShaderMode::Auto)
+        );
         assert_eq!(policy.compiler, limen_core::ShaderCompiler::Msc);
         assert_eq!(policy.workers, 0);
         assert!(policy.lean);

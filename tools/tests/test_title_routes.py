@@ -73,6 +73,21 @@ class TitleRoutes(unittest.TestCase):
             path.write_text(json.dumps(snapshot))
             with self.assertRaises(ValueError):
                 MODULE['selection'](path, '7')
+    def test_auto_preparation_sets_dxvk_auto_and_rejects_other_games(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'routes.json'
+            profiles = dict.fromkeys(MODULE['KEYS'], '')
+            title = dict(profiles=profiles, background_shaders=True, background_shader_mode='auto')
+            snapshot = snapshot_v3(profiles, {'230410': title})
+            path.write_text(json.dumps(snapshot))
+            selected = MODULE['selection'](path, '230410')
+            self.assertTrue(selected['DXVK_CONFIG'].endswith('dxvk.enableGraphicsPipelineLibrary = Auto'))
+            self.assertEqual(selected['LIMEN_BACKGROUND_SHADER_MODE'], 'auto')
+            self.assertEqual(MODULE['selection'](path, '7').get('LIMEN_BACKGROUND_SHADER_MODE'), None)
+            snapshot['titles']['7'] = snapshot['titles'].pop('230410')
+            path.write_text(json.dumps(snapshot))
+            with self.assertRaises(ValueError):
+                MODULE['selection'](path, '7')
     def test_rejected_standalone_launch_keeps_its_title_identity(self):
         env = MODULE['rejection_environment']('/games/Example.exe', 'unknown')
         self.assertEqual(env['LIMEN_ROUTE_TITLE_ID'], MODULE['identity']('/games/Example.exe', 'unknown'))

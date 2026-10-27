@@ -579,7 +579,8 @@ impl LibraryModel {
                 .unwrap_or_default(),
             title
                 .as_ref()
-                .is_some_and(|t| t.graphics.background_shaders),
+                .map(|t| t.graphics.shader_preparation())
+                .unwrap_or_default(),
         ));
         Ok(settings)
     }
@@ -636,7 +637,7 @@ impl LibraryModel {
             && title.graphics.api_stacks.is_empty()
             && title.graphics.option_values.is_empty()
             && title.graphics.cold_draws == limen_core::ColdDrawPolicy::default()
-            && !title.graphics.background_shaders
+            && title.graphics.shader_preparation() == limen_core::BackgroundShaderMode::Off
         {
             self.store.remove_title(title_id)?;
         } else {
@@ -1158,6 +1159,7 @@ mod tests {
                     option_values: BTreeMap::new(),
                     cold_draws: limen_core::ColdDrawPolicy::default(),
                     background_shaders: false,
+                    background_shader_mode: None,
                 },
             })
             .unwrap();

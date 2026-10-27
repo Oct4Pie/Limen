@@ -682,6 +682,7 @@ class GameSessionRecord:
                 requested_route=env.get('LIMEN_GRAPHICS_PROFILE', '')[:96],
                 lean=flag('LIMEN_KK_MSC_LEAN'),
                 graphics_pipeline_library=flag('DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'),
+                background_shader_mode=env.get('LIMEN_BACKGROUND_SHADER_MODE'),
                 cold_draws=(dict(mode=env['LIMEN_COLD_DRAW_MODE'],
                     wait_ms=int(env.get('LIMEN_COLD_DRAW_WAIT_MS', '10')),
                     repeated_targets_only=env.get('LIMEN_COLD_DRAW_MIN_FRAMES') == '2',

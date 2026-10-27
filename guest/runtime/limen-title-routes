@@ -114,14 +114,19 @@ def selection(path, app_id):
     background = False if title is None else title.get('background_shaders', False)
     if type(background) is not bool or (background and app_id != '230410'):
         raise ValueError('background shader preparation is available for Warframe only')
+    mode = ('on' if background else 'off') if title is None else title.get(
+        'background_shader_mode', 'on' if background else 'off')
+    if mode not in ('off', 'on', 'auto') or (mode != 'off' and app_id != '230410'):
+        raise ValueError('background shader mode is available for Warframe only')
     if app_id == '230410' and snapshot['schema_version'] == 3:
         # DXVK reads DXVK_CONFIG, not the historical diagnostic flag below.
         # Put the selected value last, preserving unrelated user settings.
         config = os.environ.get('DXVK_CONFIG', '').strip().rstrip(';')
-        value = 'True' if background else 'False'
+        value = {'on': 'True', 'off': 'False', 'auto': 'Auto'}[mode]
         exports['DXVK_CONFIG'] = config + ('; ' if config else '') + 'dxvk.enableGraphicsPipelineLibrary = ' + value
-        exports['DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'] = '1' if background else '0'
-        exports['LIMEN_BACKGROUND_SHADER_PREPARATION'] = '1' if background else '0'
+        exports['DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'] = '0' if mode == 'off' else '1'
+        exports['LIMEN_BACKGROUND_SHADER_PREPARATION'] = '0' if mode == 'off' else '1'
+        exports['LIMEN_BACKGROUND_SHADER_MODE'] = mode
     cold = {} if title is None else title.get('cold_draws', {})
     if not isinstance(cold, dict):
         raise ValueError('invalid cold-scene effects policy')

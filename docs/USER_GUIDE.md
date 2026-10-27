@@ -193,8 +193,10 @@ the game after changing it. It doesn't skip compute work.
 ### Experimental per-game shader recording
 
 Warframe's Game Settings also offers **Background shader preparation**.
-It prepares shader libraries earlier and applies after restarting the game.
-The experimental default is Off while the live comparison remains open.
+It applies after restarting the game. **On** prepares shader libraries early;
+**Auto** also allows the game to optimize pipelines during play. Both are
+experimental. The GPL On mission test increased stutters, so keep this Off
+while its asynchronous linking fix and Auto comparison are unfinished.
 
 The updated runtime can record the Vulkan devices of one named game application.
 For a developer-controlled Warframe capture, the launch option is

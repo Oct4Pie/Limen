@@ -785,6 +785,7 @@ struct limen_metal4_operation {
    double start, entered, lookup, prepared;
    NSUInteger probes;
    BOOL gated;
+   char state_key[65];
 };
 
 static inline struct limen_metal4_operation limen_metal4_begin(LimenMetal4Cache *cache)
@@ -806,11 +807,12 @@ static inline void limen_metal4_end(LimenMetal4Cache *cache, BOOL miss,
    double ended = limen_metal4_clock();
    uint64_t thread = 0;
    pthread_threadid_np(NULL, &thread);
-   fprintf(stderr, "LIMEN_METAL_CACHE_TIMING:kind=%s:worker=%u:thread=%llu:reuse=%s:probes=%zu:prepare-ms=%.6f:gate-ms=%.6f:lookup-ms=%.6f:create-ms=%.6f:checkpoint-ms=%.6f:total-ms=%.6f\n",
+   fprintf(stderr, "LIMEN_METAL_CACHE_TIMING:kind=%s:worker=%u:thread=%llu:reuse=%s:probes=%zu:prepare-ms=%.6f:gate-ms=%.6f:lookup-ms=%.6f:create-ms=%.6f:checkpoint-ms=%.6f:total-ms=%.6f:state-key=%s\n",
       kind, (unsigned)getpid(), (unsigned long long)thread, reuse, (size_t)op.probes,
       op.prepared ? (op.prepared-op.start)*1000 : 0,
       (op.entered-(op.prepared ?: op.start))*1000, ((op.lookup ?: finished)-op.entered)*1000,
-      op.lookup ? (finished-op.lookup)*1000 : 0, (ended-finished)*1000, (ended-op.start)*1000);
+      op.lookup ? (finished-op.lookup)*1000 : 0, (ended-finished)*1000, (ended-op.start)*1000,
+      op.state_key[0] ? op.state_key : "unavailable");
 }
 
 static inline void limen_metal4_source_finished(LimenMetal4Cache *cache, double started, BOOL hit)
@@ -941,6 +943,11 @@ limen_metal4_compute(id<MTL4Compiler> compiler, MTL4ComputePipelineDescriptor *d
    struct limen_metal4_operation op = limen_metal4_begin(cache);
    NSString *selector = limen_metal4_function_selector(desc.computeFunctionDescriptor);
    NSString *key = selector ? limen_metal4_source_key([@"compute:" stringByAppendingString:selector]) : nil;
+   if (op.start && selector) {
+      NSString *state = limen_metal4_source_key([NSString stringWithFormat:@"compute:%@:%lu",
+         selector, (unsigned long)desc.maxTotalThreadsPerThreadgroup]);
+      snprintf(op.state_key, sizeof(op.state_key), "%s", state.UTF8String);
+   }
    for (id<MTL4Archive> archive in limen_metal4_candidates(cache, key)) {
       op.probes++;
       id<MTLComputePipelineState> pipeline = [archive newComputePipelineStateWithDescriptor:desc error:NULL];
@@ -982,6 +989,31 @@ limen_metal4_render_linked(id<MTL4Compiler> compiler, MTL4PipelineDescriptor *de
       }
    }
    NSString *key = identity ? limen_metal4_source_key(identity) : nil;
+   if (op.start && identity && [desc isKindOfClass:[MTL4RenderPipelineDescriptor class]]) {
+      MTL4RenderPipelineDescriptor *render = (MTL4RenderPipelineDescriptor *)desc;
+      /* This diagnostic includes every fixed descriptor field assigned by KK's
+       * bridge, plus all function selectors. It does not change the archive's
+       * broad lookup key. Unknown function identities stay unclassified. */
+      NSMutableString *state = [identity mutableCopy];
+      [state appendFormat:@":topology=%lu:samples=%lu:raster=%d:amplification=%lu",
+         (unsigned long)render.inputPrimitiveTopology, (unsigned long)render.rasterSampleCount,
+         render.rasterizationEnabled, (unsigned long)render.maxVertexAmplificationCount];
+      for (unsigned i = 0; i < 8; ++i)
+         [state appendFormat:@":color%u=%lu", i, (unsigned long)render.colorAttachments[i].pixelFormat];
+      BOOL known = YES;
+      unsigned stage = 0;
+      for (id functions in @[(render.vertexStaticLinkingDescriptor.functionDescriptors ?: @[]),
+                             (render.fragmentStaticLinkingDescriptor.functionDescriptors ?: @[])]) {
+         [state appendFormat:@":static%u", stage++];
+         for (id function in functions) {
+            NSString *helper = limen_metal4_function_selector(function);
+            if (!helper) { known = NO; break; }
+            [state appendFormat:@":%@", helper];
+         }
+      }
+      if (known) snprintf(op.state_key, sizeof(op.state_key), "%s",
+         limen_metal4_source_key(state).UTF8String);
+   }
    for (id<MTL4Archive> archive in limen_metal4_candidates(cache, key)) {
       op.probes++;
       id<MTLRenderPipelineState> pipeline = link ?

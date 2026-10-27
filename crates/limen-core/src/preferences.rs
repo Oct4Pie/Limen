@@ -675,7 +675,9 @@ impl TitlePreferences {
         if self.title_id.trim().is_empty() {
             return Err(PreferencesError::EmptyTitleId);
         }
-        if self.graphics.background_shaders && self.title_id != "steam-230410" {
+        if self.graphics.shader_preparation() != BackgroundShaderMode::Off
+            && self.title_id != "steam-230410"
+        {
             return Err(PreferencesError::InvalidOptionValue(
                 "background-shader-preparation".into(),
             ));
@@ -697,6 +699,8 @@ impl TitlePreferences {
 pub struct TitleGraphicsOverrides {
     #[serde(default)]
     pub background_shaders: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_shader_mode: Option<BackgroundShaderMode>,
     #[serde(default)]
     pub cold_draws: ColdDrawPolicy,
     #[serde(default)]
@@ -710,6 +714,38 @@ pub struct TitleGraphicsOverrides {
     pub acknowledged_routes: BTreeMap<GraphicsApiFamily, String>,
     #[serde(default)]
     pub option_values: BTreeMap<String, GraphicsOptionValue>,
+}
+
+impl TitleGraphicsOverrides {
+    #[must_use]
+    pub fn shader_preparation(&self) -> BackgroundShaderMode {
+        self.background_shader_mode
+            .unwrap_or(if self.background_shaders {
+                BackgroundShaderMode::On
+            } else {
+                BackgroundShaderMode::Off
+            })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackgroundShaderMode {
+    #[default]
+    Off,
+    On,
+    Auto,
+}
+
+impl BackgroundShaderMode {
+    #[must_use]
+    pub const fn driver_value(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Auto => "auto",
+        }
+    }
 }
 
 /// Explicit Warframe-only experiment. No app-wide preference can enable it.
@@ -1715,6 +1751,7 @@ mod tests {
                 acknowledged_routes: BTreeMap::new(),
                 cold_draws: ColdDrawPolicy::default(),
                 background_shaders: false,
+                background_shader_mode: None,
                 option_values: BTreeMap::from([(
                     "graphics-debug".to_owned(),
                     GraphicsOptionValue::Boolean(true),
@@ -1811,6 +1848,7 @@ mod tests {
                 acknowledged_routes: BTreeMap::new(),
                 cold_draws: ColdDrawPolicy::default(),
                 background_shaders: false,
+                background_shader_mode: None,
                 option_values: BTreeMap::new(),
             },
         };
