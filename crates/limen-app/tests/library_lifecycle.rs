@@ -55,6 +55,7 @@ fn snapshot() -> LibrarySnapshot {
             display_name: "Spacewar".into(),
             installed_bytes: 100,
             installation_state: limen_core::AppInstallationState::Installed,
+            sources: vec!["Steam".into()],
             graphics: Ok(ResolvedGraphicsPreferences {
                 stack: "route".into(),
                 objective: SelectionObjective::Compatibility,

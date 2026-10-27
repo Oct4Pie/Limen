@@ -196,6 +196,7 @@ pub fn title_route_details(title: &LibraryTitle) -> String {
     }
     let mut lines = vec![
         title_line(title),
+        format!("Source: {}", title.sources.join(", ")),
         String::new(),
         "Graphics used at next launch:".into(),
     ];
@@ -255,6 +256,7 @@ mod tests {
                 display_name: "Spacewar".to_owned(),
                 installed_bytes: 100,
                 installation_state: limen_core::AppInstallationState::Installed,
+                sources: vec!["Steam".into()],
                 graphics: Ok(ResolvedGraphicsPreferences {
                     stack: "neptune-dxmt".to_owned(),
                     objective: SelectionObjective::Compatibility,

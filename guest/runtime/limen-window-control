@@ -11,11 +11,13 @@ import ctypes as C
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import threading
 import uuid
@@ -434,6 +436,73 @@ class SteamLauncher:
             self.result['message'] = f'Couldn’t reach Steam ({error.strerror or error}). Open Steam in Limen and try again.'
 
 
+class AppChooser:
+    """One desktop-owned chooser; its reply contains an identity, never a path."""
+    def __init__(self, catalogue):
+        self.catalogue = catalogue
+        self.helper = Path(__file__).with_name('limen-add-app')
+        self.child = None
+        self.output = None
+        self.result = None
+
+    def supported(self):
+        return os.getuid() != 0 and self.helper.is_file()
+
+    def choose(self, request):
+        request_id = request.get('request_id')
+        if type(request_id) is not int or not 0 < request_id <= 0xffffffffffffffff:
+            raise ValueError('Invalid Add App request identity')
+        if not self.supported():
+            raise ValueError('Add App isn’t available. Update Limen and try again.')
+        self.poll()
+        if self.result and self.result['request_id'] == request_id:
+            return
+        if self.child is not None:
+            raise ValueError('Finish choosing an app in Limen first.')
+        self.result = dict(request_id=request_id, title_id=None, error=False,
+                           message='Choose an app in Limen.')
+        try:
+            # An anonymous regular file cannot fill a pipe or block the socket
+            # loop. Only the bounded identity reply is read after child exit.
+            self.output = tempfile.TemporaryFile()
+            self.child = subprocess.Popen(
+                [sys.executable, '-I', str(self.helper)], stdin=subprocess.DEVNULL,
+                stdout=self.output, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            if self.output is not None:
+                self.output.close()
+                self.output = None
+            self.result.update(error=True, message='Couldn’t open Add App. Try again.')
+
+    def poll(self):
+        if self.child is None or self.child.poll() is None:
+            return
+        try:
+            if self.child.returncode:
+                raise ValueError('chooser failed')
+            self.output.seek(0)
+            raw = self.output.read(4097)
+            if len(raw) > 4096:
+                raise ValueError('chooser reply too large')
+            reply = json.loads(raw)
+            title_id = reply.get('title_id')
+            if reply.get('cancelled') is True and title_id is None:
+                self.result.update(message='No app added.')
+            elif (reply.get('cancelled') is False and isinstance(title_id, str)
+                  and len(title_id) == 68 and title_id.startswith('exe-')
+                  and all(c in '0123456789abcdef' for c in title_id[4:])):
+                self.result.update(title_id=title_id, message='App added. Refreshing the Library…')
+                self.catalogue.refresh()
+            else:
+                raise ValueError('invalid chooser identity')
+        except (OSError, ValueError, AttributeError, TypeError):
+            self.result.update(error=True, message='Couldn’t add this app. Try again.')
+        finally:
+            self.output.close()
+            self.output = None
+            self.child = None
+
+
 class GuestControls:
     """Coalesced, bounded work in the full desktop session environment.
 
@@ -555,12 +624,25 @@ class WindowService:
     entire connection, its window IDs and termination approvals; never replay
     a possibly delivered action. The next request starts a fresh epoch.
     """
-    def __init__(self):
+    def __init__(self, home=None):
         self.bridge = None
         self.steam = SteamLauncher()
         self.controls = GuestControls()
+        discovery = runpy.run_path(str(Path(__file__).with_name('limen-app-discovery')))
+        self.catalogue = discovery['Catalogue'](home or Path.home())
+        self.catalogue.refresh()
+        self.chooser = AppChooser(self.catalogue)
 
     def request(self, request):
+        action = request.get('action')
+        if action == 'launch-app':
+            raise ValueError('Start this app from the Limen desktop for now.')
+        if action == 'add-app':
+            self.chooser.choose(request)
+        elif action == 'refresh-library':
+            self.catalogue.refresh()
+        self.chooser.poll()
+        self.catalogue.poll()
         control_action = request.get('action') in ('read-guest-controls', 'set-guest-control')
         if request.get('action') == 'read-guest-controls':
             self.controls.read()
@@ -570,7 +652,8 @@ class WindowService:
             if self.bridge is None:
                 self.bridge = Bridge()
             launching = request.get('action') == 'launch-steam'
-            report = self.bridge.request({'action': 'list'} if launching or control_action else request)
+            report = self.bridge.request({'action': 'list'} if launching or control_action
+                                         or action in ('add-app', 'refresh-library') else request)
             if launching:
                 self.steam.launch(request)
             self.steam.poll()
@@ -585,6 +668,12 @@ class WindowService:
             print(message, file=sys.stderr, flush=True)
             report = {'windows': [], 'message': message, 'error': True}
         report['guest_controls'] = self.controls.snapshot()
+        inventory = self.catalogue.snapshot()
+        if inventory['ready'] and 'apps' in inventory:
+            report['apps'] = inventory['apps']
+        report['app_launch_supported'] = False  # Owning-prefix live check pending.
+        report['app_add_supported'] = self.chooser.supported()
+        report['app_result'] = self.chooser.result
         return report
 
 
@@ -615,6 +704,7 @@ def main():
                 try:
                     client.sendall(json.dumps(response, ensure_ascii=False).encode() + b'\n')
                 except OSError as error:
+                    service.catalogue.undelivered()
                     print(f'Window control client reply failed: {error}', file=sys.stderr, flush=True)
 
 

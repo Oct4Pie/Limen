@@ -128,6 +128,75 @@ class Compositor:
         assert not self.thread.is_alive()
 
 
+class AppChooserTests(unittest.TestCase):
+    def test_chooser_only_runs_the_chooser_and_accepts_a_bounded_identity_reply(self):
+        catalogue = unittest.mock.Mock()
+        chooser = CONTROL.AppChooser(catalogue)
+        child = unittest.mock.Mock(returncode=0)
+        child.poll.return_value = None
+        with patch.object(CONTROL.os, 'getuid', return_value=1000), \
+             patch.object(CONTROL.subprocess, 'Popen', return_value=child) as spawn:
+            chooser.choose(dict(request_id=41))
+            self.assertEqual(spawn.call_args.args[0],
+                             [sys.executable, '-I', str(chooser.helper)])
+            chooser.choose(dict(request_id=41))
+            self.assertEqual(spawn.call_count, 1)
+            with self.assertRaisesRegex(ValueError, 'Finish choosing'):
+                chooser.choose(dict(request_id=42))
+            title_id = 'exe-' + 'a' * 64
+            chooser.output.write(CONTROL.json.dumps(dict(title_id=title_id, cancelled=False)).encode())
+            child.poll.return_value = 0
+            chooser.poll()
+            self.assertEqual(chooser.result['title_id'], title_id)
+            self.assertFalse(chooser.result['error'])
+            self.assertIsNone(chooser.child)
+            catalogue.refresh.assert_called_once()
+            chooser.choose(dict(request_id=41))
+            self.assertEqual(spawn.call_count, 1)
+
+    def test_cancel_failure_and_malformed_replies_do_not_add_an_app(self):
+        for raw, status, error in [
+            (b'{"title_id":null,"cancelled":true}', 0, False),
+            (b'[]', 0, True), (b'x' * 4097, 0, True),
+            (b'{"title_id":"exe-../../bad","cancelled":false}', 0, True),
+            (b'', 1, True),
+        ]:
+            with self.subTest(raw=raw[:40], status=status):
+                catalogue = unittest.mock.Mock()
+                chooser = CONTROL.AppChooser(catalogue)
+                child = unittest.mock.Mock(returncode=status)
+                child.poll.return_value = None
+                with patch.object(CONTROL.os, 'getuid', return_value=1000), \
+                     patch.object(CONTROL.subprocess, 'Popen', return_value=child):
+                    chooser.choose(dict(request_id=1))
+                    chooser.output.write(raw)
+                    child.poll.return_value = status
+                    chooser.poll()
+                self.assertEqual(chooser.result['error'], error)
+                self.assertIsNone(chooser.result['title_id'])
+                catalogue.refresh.assert_not_called()
+
+    def test_inventory_and_chooser_survive_a_missing_compositor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = CONTROL.WindowService(home=Path(directory))
+            catalogue = unittest.mock.Mock()
+            app = dict(title_id='exe-' + 'b' * 64, display_name='App',
+                       installation_state='missing', sources=['windows-installer'])
+            catalogue.snapshot.return_value = dict(ready=True, apps=[app], unresolved=0, errors=0)
+            service.catalogue = catalogue
+            service.chooser.catalogue = catalogue
+            with patch.object(CONTROL.os, 'getuid', return_value=1000), \
+                 patch.object(CONTROL, 'Bridge', side_effect=OSError('missing')), \
+                 patch('sys.stderr'):
+                report = service.request(dict(action='refresh-library'))
+            self.assertTrue(report['error'])
+            self.assertTrue(report['app_add_supported'])
+            self.assertFalse(report['app_launch_supported'])
+            self.assertEqual(report['apps'], [app])
+            catalogue.refresh.assert_called_once()
+            catalogue.poll.assert_called_once()
+
+
 class WindowControlTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -162,7 +231,7 @@ class WindowControlTests(unittest.TestCase):
             spawn.assert_not_called()
 
     def test_partial_wayland_timeout_reports_error_and_reconnects_with_new_ids(self):
-        service = CONTROL.WindowService()
+        service = CONTROL.WindowService(home=Path(self.directory.name) / 'home')
         service.bridge = self.bridge
         old = service.request({'action': 'list'})['windows'][0]['id']
         self.compositor.stall_next_sync = True
@@ -190,7 +259,7 @@ class WindowControlTests(unittest.TestCase):
                 replacement.close()
 
     def test_missing_compositor_does_not_disable_future_requests(self):
-        service = CONTROL.WindowService()
+        service = CONTROL.WindowService(home=Path(self.directory.name) / 'home')
         with tempfile.TemporaryDirectory() as directory, \
              patch.dict(os.environ, XDG_RUNTIME_DIR=directory, WAYLAND_DISPLAY='missing'), \
              patch('sys.stderr'):
@@ -201,7 +270,7 @@ class WindowControlTests(unittest.TestCase):
     def test_server_survives_a_client_read_timeout_and_disconnected_reply(self):
         with tempfile.TemporaryDirectory() as directory:
             compositor = Compositor(directory)
-            env = {**os.environ, 'XDG_RUNTIME_DIR': directory, 'WAYLAND_DISPLAY': 'wayland-test'}
+            env = {**os.environ, 'HOME': directory, 'XDG_RUNTIME_DIR': directory, 'WAYLAND_DISPLAY': 'wayland-test'}
             child = subprocess.Popen([sys.executable, LOADER.path], env=env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             try:

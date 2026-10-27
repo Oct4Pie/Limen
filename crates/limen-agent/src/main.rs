@@ -601,11 +601,11 @@ impl AgentSession {
                 request: limen_protocol::WindowRequest::RefreshLibrary,
             } => match libraries.load() {
                 Ok(library) => {
-                    let mut report =
-                        window_control(&limen_protocol::WindowRequest::List).unwrap_or_default();
+                    let mut report = window_control(&limen_protocol::WindowRequest::RefreshLibrary)
+                        .unwrap_or_default();
                     report.library_refresh_supported = true;
                     report.steam_library = Some(Box::new(library));
-                    report.message = "Steam library refreshed.".into();
+                    report.message = "Library refreshed.".into();
                     success(ResponsePayload::WindowControl { report })
                 }
                 Err(message) => error("steam-library-failed", message, true),

@@ -163,7 +163,9 @@ struct LibraryViews {
     menus: RefCell<LibraryMenus>,
     last_guest_revision: Cell<u64>,
     last_launch_result: RefCell<Option<limen_protocol::SteamLaunchResult>>,
+    last_app_result: RefCell<Option<limen_protocol::AppRequestResult>>,
     play: Retained<NSButton>,
+    add_app: Retained<NSButton>,
 }
 
 struct DependencyViews {
@@ -1403,6 +1405,18 @@ define_class!(
             if let Err(error) = result {
                 eprintln!("Library refresh: {error:#}");
                 self.set_library_message("Couldn’t refresh the Library. Try again.");
+            }
+        }
+
+        #[unsafe(method(addLibraryApp:))]
+        fn add_library_app(&self, _sender: &AnyObject) {
+            let result = self.ivars().controller.borrow_mut().request_add_app();
+            match result {
+                Ok(_) => self.set_library_message("Choose an app in Limen."),
+                Err(error) => {
+                    eprintln!("Add App: {error:#}");
+                    self.set_library_message("Couldn’t open Add App. Start Limen, then try again.");
+                }
             }
         }
 
@@ -4392,6 +4406,19 @@ impl AppDelegate {
                 sel!(reportGameProblem:),
             );
             let selection_message = Self::add_multiline_label(&content, mtm, "", 8.0, 40.0);
+            let add_app = Self::make_button_at(
+                self,
+                &content,
+                mtm,
+                "Add App…",
+                532.0,
+                140.0,
+                sel!(addLibraryApp:),
+            );
+            add_app.setFrame(NSRect::new(
+                NSPoint::new(532.0, 140.0),
+                NSSize::new(160.0, 28.0),
+            ));
             // Legacy actions remain callable for automation, but all visible
             // editing now belongs to the per-game sheet.
             let detached = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
@@ -4411,7 +4438,9 @@ impl AppDelegate {
                 menus: RefCell::new(LibraryMenus::default()),
                 last_guest_revision: Cell::new(u64::MAX),
                 last_launch_result: RefCell::new(None),
+                last_app_result: RefCell::new(None),
                 play,
+                add_app,
             }
         })
     }
@@ -5706,6 +5735,14 @@ impl AppDelegate {
         views
             .last_guest_revision
             .set(self.ivars().controller.borrow().library_revision());
+        views.add_app.setEnabled(
+            self.ivars()
+                .controller
+                .borrow()
+                .guest_app_inventory()
+                .is_some_and(|report| report.app_add_supported)
+                && !self.ivars().termination_pending.get(),
+        );
         let snapshot = self.library_snapshot();
         match snapshot {
             Ok(snapshot) => {
@@ -5997,6 +6034,19 @@ impl AppDelegate {
             *views.last_launch_result.borrow_mut() = Some(result.clone());
             self.set_library_message(&result.message);
         }
+        if let Some(views) = self.ivars().library_views.get()
+            && let Some(result) = self
+                .ivars()
+                .controller
+                .borrow()
+                .guest_app_inventory()
+                .and_then(|report| report.app_result.as_ref())
+                .cloned()
+            && views.last_app_result.borrow().as_ref() != Some(&result)
+        {
+            *views.last_app_result.borrow_mut() = Some(result.clone());
+            self.set_library_message(&result.message);
+        }
     }
 
     fn library_model(&self) -> Result<LibraryModel> {
@@ -6037,12 +6087,19 @@ impl AppDelegate {
                         title_id: title.title_id,
                         display_name: title.name,
                         installed_bytes: 0,
-                        installation_state: limen_core::AppInstallationState::Installed,
+                        // An old observation has no current guest path check.
+                        installation_state: limen_core::AppInstallationState::Unknown,
                     });
                 }
             }
         }
-        model.snapshot_with_capabilities(inventory.as_ref(), controller.capabilities())
+        model.snapshot_with_apps(
+            inventory.as_ref(),
+            controller
+                .guest_app_inventory()
+                .and_then(|report| report.apps.as_deref()),
+            controller.capabilities(),
+        )
     }
 
     fn selected_library_title_id(

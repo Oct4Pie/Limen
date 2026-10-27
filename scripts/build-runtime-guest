@@ -891,6 +891,8 @@ write_runtime_manifest() {
         /usr/local/bin/limen-steam-record \
         /usr/local/bin/limen-steam-policy \
         /usr/local/bin/limen-title-routes \
+        /usr/local/bin/limen-app-discovery \
+        /usr/local/bin/limen-add-app \
         /usr/local/bin/limen-shader-cache \
         /usr/local/bin/limen-steam-prefix \
         /opt/limen/steam-compat/proton \
@@ -903,6 +905,7 @@ write_runtime_manifest() {
         /opt/limen/steam-compat/steam-runtime-packages.json \
         /opt/limen/steam-compat-diagnostics/steam-runtime-packages.json \
         /opt/limen/steam-compat/limen-title-routes \
+        /opt/limen/steam-compat/limen-app-discovery \
         /opt/limen/steam-compat/limen-shader-cache \
         /opt/limen/steam-compat/limen-fossilize-replay \
         /opt/limen/steam-compat/proton-run \
@@ -1067,6 +1070,8 @@ install -m 0755 "$project_dir/guest/runtime/limen-steam-policy" "$stage/usr/loca
 install -d "$stage/usr/local/share/limen"
 install -m 0644 "$project_dir/config/steam-runtime-packages.json" "$stage/usr/local/share/limen/steam-runtime-packages.json"
 install -m 0755 "$project_dir/guest/runtime/limen-title-routes" "$stage/usr/local/bin/limen-title-routes"
+install -m 0755 "$project_dir/guest/runtime/limen-app-discovery" "$stage/usr/local/bin/limen-app-discovery"
+install -m 0755 "$project_dir/guest/runtime/limen-add-app" "$stage/usr/local/bin/limen-add-app"
 install -m 0755 "$project_dir/guest/runtime/limen-shader-cache" "$stage/usr/local/bin/limen-shader-cache"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-prefix" "$stage/usr/local/bin/limen-steam-prefix"
 install -d "$stage/opt/limen/steam-compat"
@@ -1086,7 +1091,7 @@ for helper in limen-deps limen-deps-wine limen_deps_host.py; do
 done
 ln -s limen-deps-wine "$stage/usr/local/bin/limen-deps-wineserver"
 ln -s limen-deps-wine "$stage/opt/limen/steam-compat/limen-deps-wineserver"
-for helper in limen-steam-policy limen-title-routes proton-run graphics-profile-env limen-pe-apis limen-proton-steam limen-game-diagnostics limen-shader-cache limen-fossilize-replay; do
+for helper in limen-steam-policy limen-title-routes limen-app-discovery proton-run graphics-profile-env limen-pe-apis limen-proton-steam limen-game-diagnostics limen-shader-cache limen-fossilize-replay; do
     install -m 0755 "$project_dir/guest/runtime/$helper" "$stage/opt/limen/steam-compat/$helper"
 done
 # Copy only the admitted private component, never its build tree or test DLLs.
@@ -1489,6 +1494,8 @@ fi
         "$project_dir/guest/runtime/limen-steam-policy" \
         "$project_dir/config/steam-runtime-packages.json" \
         "$project_dir/guest/runtime/limen-title-routes" \
+        "$project_dir/guest/runtime/limen-app-discovery" \
+        "$project_dir/guest/runtime/limen-add-app" \
         "$project_dir/guest/runtime/limen-shader-cache" \
         "$project_dir/guest/runtime/limen-fossilize-replay" \
         "$project_dir/guest/runtime/limen-steam-observer" \

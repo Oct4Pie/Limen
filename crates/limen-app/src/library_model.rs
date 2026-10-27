@@ -81,6 +81,8 @@ pub struct LibraryTitle {
     pub display_name: String,
     pub installed_bytes: u64,
     pub installation_state: limen_core::AppInstallationState,
+    /// Source labels belong in details, not in the app picker.
+    pub sources: Vec<String>,
     /// A failed record has no graphics route; other titles remain resolvable.
     pub graphics: std::result::Result<ResolvedGraphicsPreferences, String>,
     pub uses_title_override: bool,
@@ -453,6 +455,61 @@ impl LibraryModel {
             graphics_stacks: self.graphics_stacks(capabilities),
             titles,
         }))
+    }
+
+    /// Merge guest-discovered programs with Steam and old desktop observations.
+    /// The current guest's readiness and name replace stale observations of
+    /// the same executable. Paths and launch arguments never reach this model.
+    ///
+    /// # Errors
+    /// Rejects malformed or duplicate app identities and invalid preferences.
+    pub fn snapshot_with_apps(
+        &self,
+        guest: Option<&SteamLibraryReport>,
+        apps: Option<&[limen_protocol::LibraryApp]>,
+        capabilities: Option<&RuntimeCapabilities>,
+    ) -> Result<LibrarySnapshot> {
+        let Some(apps) = apps else {
+            return self.snapshot_with_capabilities(guest, capabilities);
+        };
+        anyhow::ensure!(apps.len() <= 1024, "Too many apps in the Library report");
+        let mut seen = std::collections::BTreeSet::new();
+        let mut inventory = guest
+            .cloned()
+            .unwrap_or_else(SteamLibraryReport::unavailable);
+        for app in apps {
+            anyhow::ensure!(
+                limen_protocol::valid_library_app(app) && seen.insert(&app.title_id),
+                "Invalid or duplicate app in the Library report"
+            );
+            inventory
+                .titles
+                .retain(|title| title.title_id != app.title_id);
+            inventory.titles.push(limen_core::SteamInstalledTitle {
+                title_id: app.title_id.clone(),
+                display_name: app.display_name.clone(),
+                installed_bytes: 0,
+                installation_state: app.installation_state,
+            });
+        }
+        let mut snapshot = self.snapshot_with_capabilities(Some(&inventory), capabilities)?;
+        if let LibrarySnapshot::Reported(report) = &mut snapshot {
+            for title in &mut report.titles {
+                if let Some(app) = apps.iter().find(|app| app.title_id == title.title_id) {
+                    title.sources = app
+                        .sources
+                        .iter()
+                        .map(|source| source.label().into())
+                        .collect();
+                    title.sources.sort();
+                    title.sources.dedup();
+                }
+            }
+            report.titles.sort_by_cached_key(|title| {
+                (title.display_name.to_lowercase(), title.title_id.clone())
+            });
+        }
+        Ok(snapshot)
     }
 
     /// Persist one explicit title stack only after the guest has proved that
@@ -852,6 +909,11 @@ impl LibraryModel {
             display_name: title.display_name.clone(),
             installed_bytes: title.installed_bytes,
             installation_state: title.installation_state,
+            sources: vec![if title.title_id.starts_with("steam-") {
+                "Steam".into()
+            } else {
+                "Opened from the desktop".into()
+            }],
             graphics,
             uses_title_override,
             requested_stack,
@@ -1032,6 +1094,61 @@ mod tests {
                 .as_path(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn discovered_apps_replace_stale_observations_and_keep_source_details() {
+        let directory = tempdir().unwrap();
+        let model = model(directory.path().to_owned());
+        let id = format!("exe-{}", "a".repeat(64));
+        let mut steam = report();
+        steam.titles.push(limen_core::SteamInstalledTitle {
+            title_id: id.clone(),
+            display_name: "Old observation".into(),
+            installed_bytes: 0,
+            installation_state: limen_core::AppInstallationState::Unknown,
+        });
+        let app = limen_protocol::LibraryApp {
+            title_id: id.clone(),
+            display_name: "Installed app".into(),
+            installation_state: limen_core::AppInstallationState::Missing,
+            sources: vec![
+                limen_protocol::AppSource::WindowsInstaller,
+                limen_protocol::AppSource::StartMenu,
+            ],
+        };
+        let snapshot = model
+            .snapshot_with_apps(Some(&steam), Some(std::slice::from_ref(&app)), None)
+            .unwrap();
+        let LibrarySnapshot::Reported(merged) = &snapshot else {
+            panic!("missing inventory")
+        };
+        let found: Vec<_> = merged
+            .titles
+            .iter()
+            .filter(|title| title.title_id == id)
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].display_name, "Installed app");
+        assert_eq!(
+            found[0].installation_state,
+            limen_core::AppInstallationState::Missing
+        );
+        assert_eq!(found[0].sources, ["Start Menu", "Windows installer"]);
+        let details = crate::library_presentation::title_route_details(found[0]);
+        assert!(details.contains("Source: Start Menu, Windows installer"));
+        let menus = crate::library_presentation::LibraryMenus::from_snapshot(&snapshot, Some(&id));
+        assert!(
+            menus
+                .titles
+                .iter()
+                .any(|(key, name)| key == &id && name == "Installed app")
+        );
+        assert!(
+            model
+                .snapshot_with_apps(None, Some(&[app.clone(), app]), None)
+                .is_err()
+        );
     }
 
     #[test]
