@@ -296,7 +296,7 @@ feature bits. Default off. No upstream code copied.
  {
     struct kk_shader *compiled[2] = {0};
     const struct vk_graphics_pipeline_state *state =
-@@ -2499,81 +2547,136 @@
+@@ -2499,81 +2547,137 @@
           return false;
        }
        bool ok = msc_compile_stage(dev, &info, state, &dev->vk.alloc,
@@ -367,7 +367,8 @@ feature bits. Default off. No upstream code copied.
 +               msc_future_identity(data);
 +               msc_future_event(data, "enqueue", VK_SUCCESS, 0);
 +               recipe->upgrade_jobs[mask] = kk_future_submit(dev->msc->future_pool,
-+                  NULL, data, msc_future_run, msc_future_destroy);
++                  NULL, recipe->count == 1 && recipe->infos[0].stage == MESA_SHADER_COMPUTE,
++                  data, msc_future_run, msc_future_destroy);
 +            }
 +         }
 +         struct kk_future *job = recipe->upgrade_jobs[mask];
