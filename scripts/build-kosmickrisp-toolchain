@@ -4,16 +4,17 @@ set -eu
 
 project_dir=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 . "$project_dir/scripts/lib/public-build-env"
-toolchain_dir="$project_dir/build/toolchains/kosmickrisp-test"
+toolchain_dir=${LIMEN_KOSMICKRISP_TOOLCHAIN_DIR:-"$project_dir/build/toolchains/kosmickrisp-test"}
+build_python=${LIMEN_KOSMICKRISP_BUILD_PYTHON:-python3.14}
 python_prefix="$toolchain_dir/python"
 translator_prefix="$toolchain_dir/spirv-llvm-translator"
 translator_source="$project_dir/build/upstream/spirv-llvm-translator-23.1.1"
-translator_build="$project_dir/build/build/spirv-llvm-translator-23.1.1"
+translator_build="$toolchain_dir/build-spirv-llvm-translator"
 translator_revision=c808623558686b7b285cabfa71542a93a5390f55
 llvm_prefix=/opt/homebrew/opt/llvm
 requirements="$project_dir/tools/requirements-kosmickrisp-host.txt"
 
-for command in cmake git python3 shasum; do
+for command in cmake git "$build_python" shasum; do
     command -v "$command" >/dev/null 2>&1 || {
         printf '%s\n' "missing required command: $command" >&2
         exit 1
@@ -23,19 +24,23 @@ test "$(uname -m)" = arm64 || {
     printf '%s\n' 'KosmicKrisp host toolchain requires ARM64 macOS' >&2
     exit 1
 }
-test "$(python3 --version 2>&1)" = "Python 3.14.7" || {
-    printf '%s\n' "expected Python 3.14.7, got $(python3 --version 2>&1)" >&2
+test "$("$build_python" --version 2>&1)" = "Python 3.14.9" || {
+    printf '%s\n' "expected Python 3.14.9, got $("$build_python" --version 2>&1)" >&2
     exit 1
 }
-test "$("$llvm_prefix/bin/llvm-config" --version)" = 23.1.1 || {
-    printf '%s\n' 'KosmicKrisp toolchain requires Homebrew LLVM 23.1.1' >&2
+test "$("$llvm_prefix/bin/llvm-config" --version)" = 23.1.4 || {
+    printf '%s\n' 'KosmicKrisp toolchain requires Homebrew LLVM 23.1.4' >&2
     exit 1
 }
 
 mkdir -p "$toolchain_dir" "$project_dir/build/upstream" "$project_dir/build/build"
 if test ! -x "$python_prefix/bin/python3"; then
-    python3 -m venv "$python_prefix"
+    "$build_python" -m venv "$python_prefix"
 fi
+test "$("$python_prefix/bin/python3" --version 2>&1)" = 'Python 3.14.9' || {
+    printf '%s\n' 'existing toolchain Python changed; use a fresh toolchain directory' >&2
+    exit 1
+}
 "$python_prefix/bin/python3" -m pip install --quiet --require-hashes -r "$requirements"
 test "$("$python_prefix/bin/meson" --version)" = 1.12.0
 case "$("$python_prefix/bin/ninja" --version)" in
@@ -67,7 +72,9 @@ cmake -S "$translator_source" -B "$translator_build" \
     "-DCMAKE_C_FLAGS=$CFLAGS" "-DCMAKE_CXX_FLAGS=$CXXFLAGS" \
     -DCMAKE_INSTALL_PREFIX="$translator_prefix" \
     -DLLVM_DIR="$llvm_prefix/lib/cmake/llvm"
-cmake --build "$translator_build" --parallel 6
+jobs=${LIMEN_BUILD_JOBS:-2}
+case "$jobs" in ''|*[!0-9]*|0) echo 'LIMEN_BUILD_JOBS must be a positive integer' >&2; exit 2;; esac
+cmake --build "$translator_build" --parallel "$jobs"
 rm -rf "$translator_prefix"
 cmake --install "$translator_build"
 

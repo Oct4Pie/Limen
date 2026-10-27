@@ -449,7 +449,7 @@ src/vulkan/runtime/vk_queue.c
 src/vulkan/runtime/vk_queue.h
 src/vulkan/runtime/vk_shader.h
 src/vulkan/wsi/wsi_common_metal.c'
-toolchain_dir="$project_dir/build/toolchains/kosmickrisp-test"
+toolchain_dir=${LIMEN_KOSMICKRISP_TOOLCHAIN_DIR:-"$project_dir/build/toolchains/kosmickrisp-test"}
 llvm_prefix=/opt/homebrew/opt/llvm
 spirv_tools_prefix=/opt/homebrew/opt/spirv-tools
 jobs=${LIMEN_BUILD_JOBS:-2}
@@ -499,6 +499,10 @@ case "${LIMEN_KOSMICKRISP_REUSE_TOOLCHAIN:-0}" in
         requirements_sha256=$(shasum -a 256 "$project_dir/tools/requirements-kosmickrisp-host.txt" | awk '{print $1}')
         grep -qx "requirements_sha256=$requirements_sha256" "$toolchain_dir/build.lock"
         grep -qx 'spirv_llvm_translator_revision=c808623558686b7b285cabfa71542a93a5390f55' "$toolchain_dir/build.lock"
+        test "$("$toolchain_dir/python/bin/python3" --version 2>&1)" = 'Python 3.14.9'
+        test "$("$llvm_prefix/bin/llvm-config" --version)" = 23.1.4
+        grep -qx 'python=Python 3.14.9' "$toolchain_dir/build.lock"
+        grep -qx 'llvm=23.1.4' "$toolchain_dir/build.lock"
         ;;
     *) echo 'LIMEN_KOSMICKRISP_REUSE_TOOLCHAIN must be 0 or 1' >&2; exit 2 ;;
 esac
