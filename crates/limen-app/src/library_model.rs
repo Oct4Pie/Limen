@@ -602,6 +602,11 @@ impl LibraryModel {
                         .faster_shader_preparation,
                 ),
         ));
+        settings.sort_by_key(|option| match option.id.as_str() {
+            "faster-shader-preparation" => 0,
+            "cold-scene-effects" => 1,
+            _ => 2,
+        });
         Ok(settings)
     }
 
@@ -1397,15 +1402,26 @@ mod tests {
             .title_compatibility_settings(Some("steam-480"))
             .unwrap();
         assert_eq!(inherited.len(), 9);
+        assert_eq!(inherited[0].id, "faster-shader-preparation");
+        assert_eq!(inherited[1].id, "cold-scene-effects");
         assert!(
             inherited
                 .iter()
+                .skip(2)
                 .take(3)
                 .all(|option| option.selected_index == 0)
         );
-        assert!(inherited.iter().skip(3).all(|option| option.supported));
+        assert!(
+            inherited
+                .iter()
+                .filter(|option| !matches!(
+                    option.id.as_str(),
+                    "reported-gpu" | "d3d12-shader-model-66" | "d3d12-claimed-feature-level"
+                ))
+                .all(|option| option.supported)
+        );
         assert_eq!(
-            inherited[0].values,
+            inherited[2].values,
             [
                 "Use Limen Settings",
                 "This Mac",
@@ -1414,9 +1430,9 @@ mod tests {
                 "Intel Arc A770"
             ]
         );
-        assert_eq!(inherited[1].values, ["Use Limen Settings", "Off", "On"]);
+        assert_eq!(inherited[3].values, ["Use Limen Settings", "Off", "On"]);
         assert_eq!(
-            inherited[2].values,
+            inherited[4].values,
             [
                 "Use Limen Settings",
                 "Use Available Features",
@@ -1454,6 +1470,7 @@ mod tests {
         assert_eq!(
             selected
                 .iter()
+                .skip(2)
                 .take(3)
                 .map(|option| option.selected_index)
                 .collect::<Vec<_>>(),
@@ -1480,7 +1497,7 @@ mod tests {
         assert_eq!(
             model
                 .title_compatibility_settings(Some("steam-480"))
-                .unwrap()[0]
+                .unwrap()[2]
                 .selected_index,
             0
         );

@@ -71,8 +71,8 @@ pub fn settings(
         ),
         row(
             OPTION_IDS[3],
-            "Background shader preparation",
-            "May increase pauses. Restart the app after changing.",
+            "Extra shader preparation",
+            "Can add pauses. Normally leave Off.",
             ["Off", "On", "Auto"].map(str::to_owned).to_vec(),
             match background {
                 BackgroundShaderMode::Off => 0,

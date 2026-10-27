@@ -285,6 +285,7 @@ defaults to **Skip until ready**: a new effect may appear a moment late while
 its shaders prepare. Choose **Off** to wait for every effect instead. Changing
 either choice keeps a separate set of prepared shaders, so the first launch
 with a new combination can take longer. Reset restores both defaults.
+Leave **Extra shader preparation** Off for normal play; it can add pauses.
 
 If a graphics choice is known to be incompatible, or a recorded session
 failed with that choice, Limen asks before changing it. Choose the suggested

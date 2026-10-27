@@ -146,7 +146,7 @@ fi
 dxvk_cache_patch_sha256=$(shasum -a 256 "$dxvk_cache_patch" | awk '{print $1}')
 dxvk_compute_patch="$project_dir/patches/dxvk/0001-compute-precompile-without-gpl.patch"
 dxvk_compute_patch_sha256=$(shasum -a 256 "$dxvk_compute_patch" | awk '{print $1}')
-test "$dxvk_compute_patch_sha256" = bef2ae646ce40475af0fc796270a1d83834c4c61d6385155eadb71d22847d880 || exit 1
+test "$dxvk_compute_patch_sha256" = 1f9d19f4029dc4d799faf5a32c5aa6bb66f76134976e06ae4c8bbc383a18022f || exit 1
 wine_msi_patch="$project_dir/patches/proton/0006-wine-msi-amd64-custom-action-host.patch"
 wine_msi_patch_sha256=$(shasum -a 256 "$wine_msi_patch" | awk '{print $1}')
 wine_system_info_patch="$project_dir/patches/proton/0007-upstream-wine-arm64-native-system-info.patch"

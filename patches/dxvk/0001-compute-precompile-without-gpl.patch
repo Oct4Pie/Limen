@@ -4,10 +4,11 @@ Subject: [PATCH] dxvk: allow opt-in compute precompile independently of GPL
 Based on DXVK 3.1.1 b1a1c99 and applies to Proton a676404 as well.
 A compute-only library is an ordinary pipeline, so GPL admission need not
 exclude it. Retain the existing metadata checks, especially specialization.
-Auto preserves previous behaviour. True is a private Warframe candidate.
+Auto preserves previous behaviour. True precompiles eligible compute shaders.
 DXVK_LIMEN_COMPUTE_TRACE=1 logs guest-clock shader registration, load compile,
 and first use with pipeline handles. It does not claim host readiness.
 
+Local integration; a human reviews and writes any upstream submission.
 
 --- a/dxvk.conf
 +++ b/dxvk.conf

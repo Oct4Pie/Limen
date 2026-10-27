@@ -57,7 +57,7 @@ test -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)"
 source_date_epoch=$(git -C "$source_dir" show -s --format=%ct "$revision")
 shared_clear_patch_sha256=$(shasum -a 256 "$shared_clear_patch" | awk '{print $1}')
 compute_patch_sha256=$(shasum -a 256 "$compute_patch" | awk '{print $1}')
-test "$compute_patch_sha256" = bef2ae646ce40475af0fc796270a1d83834c4c61d6385155eadb71d22847d880 || exit 1
+test "$compute_patch_sha256" = 1f9d19f4029dc4d799faf5a32c5aa6bb66f76134976e06ae4c8bbc383a18022f || exit 1
 extra_patch_hashes=$(for file in $extra_patches; do shasum -a 256 "$file"; done)
 cross_file_sha256=$(shasum -a 256 "$cross_file" | awk '{print $1}')
 builder_sha256=$(shasum -a 256 "$0" | awk '{print $1}')
