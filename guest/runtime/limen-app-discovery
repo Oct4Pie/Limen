@@ -1016,10 +1016,30 @@ def observe_program(home, program, title_id, compat_data=None):
 
 
 def add_program(home, program):
-    path = Path(program)
+    path = Path(program).resolve()
     if path.suffix.casefold() not in ('.exe', '.msi', '.lnk') or not path.is_file():
         raise ValueError('Choose a Windows app, installer or shortcut.')
     record = program_entry(path, path.stem, ['added'])
+    # A shortcut within a known prefix has the same settings identity as its
+    # target. Keep the link itself for ShellExecute (arguments/working dir),
+    # and never pick an arbitrary prefix for a link outside that prefix.
+    if path.suffix.casefold() == '.lnk':
+        owner = next((parent.parent for parent in path.parents
+                      if parent.name == 'drive_c' and parent.parent.name == 'pfx'
+                      and (parent.parent/'system.reg').is_file()), None)
+        if owner is not None:
+            link = shell_link(read_record(path, 1024**2))
+            target = windows_target(owner, link.get('target'))
+            if target is None and link.get('relative_path'):
+                working = windows_target(owner, link.get('working_directory')) or path.parent
+                target = case_path(working/link['relative_path'].replace('\\', '/'))
+            if target is not None and target.suffix.casefold() in ('.exe', '.msi'):
+                record = program_entry(target, path.stem, ['added'],
+                                       compat_data=owner.parent, launch_program=path)
+            else:
+                record['source_state'] = 'unknown'
+        else:
+            record['source_state'] = 'unknown'
     return save_program(home, record, 'added')
 
 
