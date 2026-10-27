@@ -206,9 +206,11 @@ Pending captures use the guest's `$XDG_CACHE_HOME/limen/shader-captures/v1`
 (`~/build/limen/shader-captures/v1` by default). At most two pending launches
 are admitted across all titles. Each launch reserves at most eight devices,
 with up to 512 MiB of pipeline data and 1 MiB of profile data per device.
-Limen refuses another capture when that pending store is full. After completed
-recordings have been imported **and all game children have exited**, the named
-pending launch roots can be removed; the imported title cache is separate.
+Limen automatically retires completed pending launches after importing every
+device and checking that all capture children have exited. It also collects
+closed launches when switching titles. Interrupted recordings stay available
+for diagnosis; a full store of those recordings still stops another capture.
+The imported title cache is separate.
 
 Preparation uses the recording's device settings and waits for compilation
 before the game starts. The experimental completion barrier currently requires

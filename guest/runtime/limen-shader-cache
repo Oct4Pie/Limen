@@ -382,8 +382,9 @@ def device_recording_receipt(directory, env, *, inspect_profile=True):
 
 
 # Capture is an explicit development opt-in, scoped to the actual game child.
-# Pending launch roots are outside driver-cache eviction and never auto-deleted:
-# a Wine child can outlive Session.run. Two roots bound the total reservation to
+# Pending launch roots are outside driver-cache eviction. Retire only verified
+# imported captures after every tagged child exits; Session.run alone isn't
+# enough. Two roots bound the total reservation to
 # 8 GiB of FOZ plus 16 MiB of profiles, even across different titles.
 CAPTURE_PENDING_LIMIT = 2
 CAPTURE_LAYER_MANIFESTS = {
@@ -485,6 +486,8 @@ def begin_device_capture(env):
         regular_file(layers / library)
     exact_replayer(env)
     base = capture_root(env)
+    if base.exists() and len(list(base.glob('capture-*'))) >= CAPTURE_PENDING_LIMIT:
+        reconcile_capture_queue(env)
     with capture_lock(base):
         if len(list(base.glob('capture-*'))) >= CAPTURE_PENDING_LIMIT:
             raise ValueError('pending capture store is full; precompile completed recordings, '
@@ -548,6 +551,65 @@ def validate_capture_binding(directory, env, context, receipt):
         raise ValueError('completed device profile differs from its launch/application/process')
 
 
+def capture_children_alive(context):
+    """Never infer child exit from wrapper return or a closed Vulkan device."""
+    proc = Path('/proc')
+    if not (proc / 'self/environ').is_file():
+        return True
+    tag = b'LIMEN_MSC_CAPTURE_SESSION=' + context['session'].encode()
+    if os.environ.get('LIMEN_MSC_CAPTURE_SESSION') == context['session']:
+        return True
+    # The collection helper's own control ancestors precede capture setup.
+    # In particular sshd-session is intentionally non-dumpable; treating our
+    # inspection connection as an unknown game would prevent all retirement.
+    ancestors, parent = set(), os.getppid()
+    try:
+        while parent > 1 and parent not in ancestors:
+            ancestors.add(parent)
+            status = (proc / str(parent) / 'status').read_text()
+            parent = int(next(line.split()[1] for line in status.splitlines()
+                              if line.startswith('PPid:')))
+    except (OSError, StopIteration, ValueError):
+        return True
+    for process in proc.iterdir():
+        if not process.name.isdecimal():
+            continue
+        try:
+            if process.stat().st_uid != os.getuid():
+                continue
+            if tag in (process / 'environ').read_bytes().split(b'\0'):
+                return True
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError:
+            if int(process.name) in ancestors:
+                continue
+            return True  # Inspection failure must preserve pending state.
+    return False
+
+
+def retire_imported_capture(launch, context, sources):
+    """Called under capture_lock after every successful device import."""
+    queued = launch / 'queued.json'
+    if not queued.exists():
+        return
+    hint = strict_recording_json(queued)
+    if (hint.get('schema_version') != 1 or hint.get('wrapper_finished') is not True
+            or hint.get('children_finished') is not False):
+        raise ValueError('invalid capture completion hint')
+    # Preserve failed recorders and orphaned reservations for diagnosis.
+    if any(not (source / 'complete.json').is_file() for source in sources):
+        return
+    expected = {'.reserve-' + source.name.rsplit('-', 1)[-1] for source in sources}
+    if {p.name for p in (launch / 'devices').glob('.reserve-*')} != expected:
+        return
+    if capture_children_alive(context):
+        return
+    shutil.rmtree(launch)
+    print(f'LIMEN_SHADER_CAPTURE:retired:session={context["session"]}:'
+          'reason=all-devices-imported-and-capture-children-exited', file=sys.stderr, flush=True)
+
+
 def reconcile_device_captures(appid, env):
     """Import only closed, launch-bound devices; never wait for game children."""
     namespace = recording_namespace(env, appid)
@@ -608,7 +670,25 @@ def reconcile_device_captures(appid, env):
                 imported.append(import_device_recording(
                     appid, namespace.name, source, env,
                     retained_name=launch.name + '-' + source.name, capture_context=context))
+            retire_imported_capture(launch, context, candidates)
     return imported
+
+
+def reconcile_capture_queue(env):
+    """Free completed slots even when the next launch is a different title."""
+    base = capture_root(env)
+    with capture_lock(base):
+        contexts = [strict_recording_json(path / 'launch.json')
+                    for path in sorted(base.glob('capture-*'))]
+    for context in contexts:
+        appid, lane = context.get('app_id'), context.get('lane')
+        if (not isinstance(appid, str) or not re.fullmatch(r'[1-9][0-9]*', appid)
+                or lane not in ('kosmickrisp', 'moltenvk', 'lavapipe')):
+            raise ValueError('invalid pending capture title/lane')
+        scoped = dict(env, VN_LIMEN_HOST_LANE=lane)
+        scoped.pop('LIMEN_SHADER_CACHE_ROOT', None)
+        scoped.pop('VK_DRIVER_FILES', None)  # CPU profile inspection only.
+        reconcile_device_captures(appid, scoped)
 
 
 def import_device_recording(appid, lane, source, env, *, retained_name=None, capture_context=None):
