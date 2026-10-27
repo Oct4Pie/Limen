@@ -187,6 +187,10 @@ is still needed before recommending them.
 
 ### Experimental per-game shader recording
 
+Warframe's Game Settings also offers **Background shader preparation**.
+It prepares shader libraries earlier and applies after restarting the game.
+The experimental default is Off while the live comparison remains open.
+
 The updated runtime can record the Vulkan devices of one named game application.
 For a developer-controlled Warframe capture, the launch option is
 `LIMEN_SHADER_CAPTURE_APPLICATION=Warframe.x64.exe %command%`. The value must

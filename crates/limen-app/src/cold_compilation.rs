@@ -1,4 +1,4 @@
-//! Warframe's explicit draw-omission experiment. No global player setting.
+//! Warframe's explicit preparation and draw-omission experiments.
 use crate::settings_model::GraphicsOptionSetting;
 use anyhow::{Context, Result, ensure};
 use limen_core::{
@@ -6,15 +6,31 @@ use limen_core::{
 };
 use std::{fs, io::Write, path::Path};
 
+#[must_use]
+pub fn environment(disk: &Path) -> [(std::ffi::OsString, std::ffi::OsString); 2] {
+    let settings = crate::vm_service::guest_settings_dir(disk);
+    [
+        ("LIMEN_KK_DRAW_POLICY_FILE", POLICY_FILE),
+        ("LIMEN_KK_GPL_POLICY_FILE", GPL_POLICY_FILE),
+    ]
+    .map(|(key, file)| (key.into(), settings.join(file).into_os_string()))
+}
+
 pub const POLICY_FILE: &str = "cold-scene-effects.txt";
-pub const OPTION_IDS: [&str; 3] = [
+pub const GPL_POLICY_FILE: &str = "shader-preparation.txt";
+pub const OPTION_IDS: [&str; 4] = [
     "cold-scene-effects",
     "cold-scene-wait",
     "cold-scene-protect",
+    "background-shader-preparation",
 ];
 const WAITS: [u8; 8] = [0, 1, 2, 5, 10, 16, 33, 100];
 
-pub fn settings(title: Option<&str>, policy: ColdDrawPolicy) -> Vec<GraphicsOptionSetting> {
+pub fn settings(
+    title: Option<&str>,
+    policy: ColdDrawPolicy,
+    background: bool,
+) -> Vec<GraphicsOptionSetting> {
     let row = |id: &str, label: &str, description: &str, values: Vec<String>, selected_index| {
         GraphicsOptionSetting {
             id: id.into(),
@@ -27,6 +43,13 @@ pub fn settings(title: Option<&str>, policy: ColdDrawPolicy) -> Vec<GraphicsOpti
         }
     };
     vec![
+        row(
+            OPTION_IDS[3],
+            "Background shader preparation",
+            "Prepare effects earlier. Experimental; restart the game after changing.",
+            ["Off", "On"].map(str::to_owned).to_vec(),
+            usize::from(background),
+        ),
         row(
             OPTION_IDS[0],
             "Cold-scene effects",
@@ -74,6 +97,9 @@ pub fn save(store: &PreferencesStore, title_id: &str, option: &str, index: usize
         "title preference identity mismatch"
     );
     match option {
+        "background-shader-preparation" if index <= 1 => {
+            title.graphics.background_shaders = index == 1;
+        }
         "cold-scene-effects" => {
             title.graphics.cold_draws.mode = match index {
                 0 => ColdDrawMode::Off,
@@ -100,10 +126,12 @@ pub fn save(store: &PreferencesStore, title_id: &str, option: &str, index: usize
 /// Returns preference, validation or atomic-publication failures.
 pub fn publish(root: &Path, disk: &Path) -> Result<()> {
     let store = PreferencesStore::new(root.to_owned())?;
-    let policy = store
-        .load_title("steam-230410")?
+    let title = store.load_title("steam-230410")?;
+    let policy = title
+        .as_ref()
         .map(|t| t.graphics.cold_draws)
         .unwrap_or_default();
+    let background = title.is_some_and(|t| t.graphics.background_shaders);
     let dir = crate::vm_service::guest_settings_dir(disk);
     fs::create_dir_all(&dir)?;
     let mut file = tempfile::NamedTempFile::new_in(&dir)?;
@@ -116,6 +144,15 @@ pub fn publish(root: &Path, disk: &Path) -> Result<()> {
     )?;
     file.as_file().sync_all()?;
     file.persist(dir.join(POLICY_FILE)).map_err(|e| e.error)?;
+    let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+    writeln!(
+        file,
+        "Warframe.x64.exe {}",
+        if background { "on" } else { "off" }
+    )?;
+    file.as_file().sync_all()?;
+    file.persist(dir.join(GPL_POLICY_FILE))
+        .map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -130,19 +167,32 @@ mod tests {
         assert!(save(&store, "steam-230410", OPTION_IDS[0], 3).is_err());
         save(&store, "steam-230410", OPTION_IDS[0], 2).unwrap();
         save(&store, "steam-230410", OPTION_IDS[2], 1).unwrap();
+        save(&store, "steam-230410", OPTION_IDS[3], 1).unwrap();
         let disk = temp.path().join("machines/default/runtime.ext4");
         publish(temp.path(), &disk).unwrap();
         let path = crate::vm_service::guest_settings_dir(&disk).join(POLICY_FILE);
+        let gpl_path = crate::vm_service::guest_settings_dir(&disk).join(GPL_POLICY_FILE);
+        let launch_environment = environment(&disk);
+        assert_eq!(launch_environment[1].0, "LIMEN_KK_GPL_POLICY_FILE");
+        assert_eq!(launch_environment[1].1, gpl_path.as_os_str());
+        assert_eq!(
+            fs::read_to_string(&gpl_path).unwrap(),
+            "Warframe.x64.exe on\n"
+        );
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "Warframe.x64.exe bounded 10 2\n"
         );
         assert_eq!(
-            settings(Some("steam-230410"), ColdDrawPolicy::default())[0].selected_index,
+            settings(Some("steam-230410"), ColdDrawPolicy::default(), false)[1].selected_index,
             0
         );
         store.remove_title("steam-230410").unwrap();
         publish(temp.path(), &disk).unwrap();
+        assert_eq!(
+            fs::read_to_string(&gpl_path).unwrap(),
+            "Warframe.x64.exe off\n"
+        );
         assert_eq!(
             fs::read_to_string(path).unwrap(),
             "Warframe.x64.exe off 10 0\n"

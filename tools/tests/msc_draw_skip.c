@@ -144,6 +144,20 @@ int main(int argc,char **argv) {
     volkLoadInstance(instance);
 #endif
     uint32_t count=1;VkPhysicalDevice physical;CHECK(vkEnumeratePhysicalDevices(instance,&count,&physical));
+    const char *expect_gpl = getenv("LIMEN_EXPECT_GPL");
+    if (expect_gpl) {
+        uint32_t extension_count = 0;
+        CHECK(vkEnumerateDeviceExtensionProperties(physical, NULL, &extension_count, NULL));
+        VkExtensionProperties *extensions = calloc(extension_count, sizeof(*extensions));
+        assert(extensions);
+        CHECK(vkEnumerateDeviceExtensionProperties(physical, NULL, &extension_count, extensions));
+        bool found = false;
+        for (uint32_t i = 0; i < extension_count; ++i)
+            found |= !strcmp(extensions[i].extensionName, "VK_EXT_graphics_pipeline_library");
+        free(extensions);
+        assert(found == !strcmp(expect_gpl, "1"));
+        fprintf(stderr, "LIMEN_GPL_POLICY_CONTROL:application=%s expected=%s actual=%u\n", app_name, expect_gpl, found);
+    }
     uint32_t families=0;vkGetPhysicalDeviceQueueFamilyProperties(physical,&families,NULL);
     VkQueueFamilyProperties *props=calloc(families,sizeof(*props));assert(props);
     vkGetPhysicalDeviceQueueFamilyProperties(physical,&families,props);

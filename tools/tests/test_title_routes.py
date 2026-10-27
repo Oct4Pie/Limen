@@ -34,6 +34,28 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_background_preparation_sets_the_real_dxvk_option_and_stays_per_title(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'routes.json'
+            profiles = dict.fromkeys(MODULE['KEYS'], '')
+            title = dict(profiles=profiles, background_shaders=True)
+            snapshot = snapshot_v3(profiles, {'230410': title})
+            path.write_text(json.dumps(snapshot))
+            with mock.patch.dict(os.environ, DXVK_CONFIG='dxvk.hud = fps; dxvk.enableGraphicsPipelineLibrary = False'):
+                selected = MODULE['selection'](path, '230410')
+            self.assertTrue(selected['DXVK_CONFIG'].endswith('dxvk.enableGraphicsPipelineLibrary = True'))
+            self.assertIn('dxvk.hud = fps', selected['DXVK_CONFIG'])
+            self.assertEqual(selected['DXVK_ENABLE_GRAPHICS_PIPELINE_LIBRARY'], '1')
+            self.assertNotIn('DXVK_CONFIG', MODULE['selection'](path, '7'))
+            snapshot['titles'] = {}
+            path.write_text(json.dumps(snapshot))
+            self.assertEqual(MODULE['selection'](path, '230410')['DXVK_CONFIG'],
+                             'dxvk.enableGraphicsPipelineLibrary = False')
+            snapshot['titles'] = {'7': snapshot_v3(profiles, {'7': title})['titles']['7']}
+            path.write_text(json.dumps(snapshot))
+            with self.assertRaises(ValueError):
+                MODULE['selection'](path, '7')
+
     def test_cold_draws_are_warframe_only_and_do_not_leak_to_another_title(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'routes.json'

@@ -140,6 +140,8 @@ observed_emulation_patch="$project_dir/patches/kosmickrisp/0155-observed-emulati
 observed_emulation_patch_sha256=c3fd9724f39eedf0ff327448ad7a0bbbd5c567cf54f6f4db1540216b01f6be73
 prewarm_completion_patch="$project_dir/patches/kosmickrisp/0156-prewarm-completion-barrier.patch"
 prewarm_completion_patch_sha256=326b18431cfd775f48eb6136f7fcf3823dcf6a8b8f6342e1161fc3a5df1f7689
+title_gpl_patch="$project_dir/patches/kosmickrisp/0157-title-gpl-policy.patch"
+title_gpl_patch_sha256=12767cdd9abf520e15eaa5972e71790f1ac8bf537e08b08cd8b5dce6a76b21a2
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -848,6 +850,9 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$prewarm_completion_patch" | awk '{print $1}')" = "$prewarm_completion_patch_sha256"
     git -C "$build_source_dir" apply --check "$prewarm_completion_patch"
     git -C "$build_source_dir" apply "$prewarm_completion_patch"
+    test "$(shasum -a 256 "$title_gpl_patch" | awk '{print $1}')" = "$title_gpl_patch_sha256"
+    git -C "$build_source_dir" apply --check "$title_gpl_patch"
+    git -C "$build_source_dir" apply "$title_gpl_patch"
     # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
@@ -1154,6 +1159,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'compile_qos_source_sha256=%s\n' "$compile_qos_source_sha256"
         printf 'observed_emulation_patch_sha256=%s\n' "$observed_emulation_patch_sha256"
         printf 'prewarm_completion_patch_sha256=%s\n' "$prewarm_completion_patch_sha256"
+        printf 'title_gpl_patch_sha256=%s\n' "$title_gpl_patch_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"

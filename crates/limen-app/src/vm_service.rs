@@ -224,17 +224,14 @@ fn prepare_direct_boot(
         }
     }
     let mut launch = build_bundle_launch_plan(resources, preferences, stack, &request)?;
-    launch.environment.insert(
-        "LIMEN_KK_DRAW_POLICY_FILE".into(),
-        guest_settings_dir(
+    launch
+        .environment
+        .extend(crate::cold_compilation::environment(
             request
                 .disk
                 .as_deref()
                 .context("boot request has no disk")?,
-        )
-        .join(crate::cold_compilation::POLICY_FILE)
-        .into_os_string(),
-    );
+        ));
     if preferences.vm.developer_ssh || preferences.vm.developer_console {
         launch.environment.insert(
             "LIMEN_DEVELOPER_ROOT".into(),

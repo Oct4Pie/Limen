@@ -577,6 +577,9 @@ impl LibraryModel {
                 .as_ref()
                 .map(|t| t.graphics.cold_draws)
                 .unwrap_or_default(),
+            title
+                .as_ref()
+                .is_some_and(|t| t.graphics.background_shaders),
         ));
         Ok(settings)
     }
@@ -633,6 +636,7 @@ impl LibraryModel {
             && title.graphics.api_stacks.is_empty()
             && title.graphics.option_values.is_empty()
             && title.graphics.cold_draws == limen_core::ColdDrawPolicy::default()
+            && !title.graphics.background_shaders
         {
             self.store.remove_title(title_id)?;
         } else {
@@ -1153,6 +1157,7 @@ mod tests {
                     acknowledged_routes: BTreeMap::new(),
                     option_values: BTreeMap::new(),
                     cold_draws: limen_core::ColdDrawPolicy::default(),
+                    background_shaders: false,
                 },
             })
             .unwrap();
@@ -1329,7 +1334,7 @@ mod tests {
         let inherited = model
             .title_compatibility_settings(Some("steam-480"))
             .unwrap();
-        assert_eq!(inherited.len(), 6);
+        assert_eq!(inherited.len(), 7);
         assert!(
             inherited
                 .iter()

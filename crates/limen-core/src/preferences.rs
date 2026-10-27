@@ -675,6 +675,11 @@ impl TitlePreferences {
         if self.title_id.trim().is_empty() {
             return Err(PreferencesError::EmptyTitleId);
         }
+        if self.graphics.background_shaders && self.title_id != "steam-230410" {
+            return Err(PreferencesError::InvalidOptionValue(
+                "background-shader-preparation".into(),
+            ));
+        }
         if self.graphics.cold_draws.wait_ms > 100
             || (self.title_id != "steam-230410"
                 && self.graphics.cold_draws != ColdDrawPolicy::default())
@@ -690,6 +695,8 @@ impl TitlePreferences {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TitleGraphicsOverrides {
+    #[serde(default)]
+    pub background_shaders: bool,
     #[serde(default)]
     pub cold_draws: ColdDrawPolicy,
     #[serde(default)]
@@ -1705,6 +1712,7 @@ mod tests {
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
                 cold_draws: ColdDrawPolicy::default(),
+                background_shaders: false,
                 option_values: BTreeMap::from([(
                     "graphics-debug".to_owned(),
                     GraphicsOptionValue::Boolean(true),
@@ -1800,6 +1808,7 @@ mod tests {
                 api_stacks: BTreeMap::new(),
                 acknowledged_routes: BTreeMap::new(),
                 cold_draws: ColdDrawPolicy::default(),
+                background_shaders: false,
                 option_values: BTreeMap::new(),
             },
         };

@@ -4746,15 +4746,15 @@ impl AppDelegate {
                         &content,
                         mtm,
                         label,
-                        384.0 - f64::from(u32::try_from(index).expect("six options")) * 52.0,
+                        384.0 - f64::from(u32::try_from(index).expect("seven options")) * 52.0,
                         sel!(selectTitleCompatibility:),
                     );
-                    picker.setTag(isize::try_from(index).expect("six options"));
+                    picker.setTag(isize::try_from(index).expect("seven options"));
                     let hint = Self::add_multiline_label(&content, mtm, "", 0.0, 0.0);
                     if option.id == "cold-scene-effects" {
                         hint.setStringValue(&NSString::from_str("Experimental · Not recommended"));
                         hint.setFrame(NSRect::new(
-                            NSPoint::new(28.0, 206.0),
+                            NSPoint::new(28.0, picker.frame().origin.y - 22.0),
                             NSSize::new(664.0, 20.0),
                         ));
                         picker.setToolTip(Some(&NSString::from_str(
@@ -6537,7 +6537,7 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
     let mut controls = 0;
     check_settings_tree(content, &mut controls)?;
     anyhow::ensure!(
-        controls == 14 && !views.window.isVisible(),
+        controls == 15 && !views.window.isVisible(),
         "title controls missing or sheet ordered"
     );
     snapshot_native_view(content, "game-settings-custom")?;
@@ -6553,6 +6553,13 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
     )?;
     delegate.refresh_title_settings()?;
     snapshot_native_view(content, "game-settings-cold-effects")?;
+    delegate.library_model()?.set_title_compatibility_option(
+        "steam-230410",
+        "background-shader-preparation",
+        1,
+    )?;
+    delegate.refresh_title_settings()?;
+    snapshot_native_view(content, "game-settings-shader-preparation")?;
     for id in ["dxmt", "wined3d-zink-kosmickrisp"] {
         let api = limen_core::GraphicsApiFamily::D3d11;
         delegate.library_model()?.set_title_api(
