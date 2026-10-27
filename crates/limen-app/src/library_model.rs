@@ -1334,7 +1334,7 @@ mod tests {
         let inherited = model
             .title_compatibility_settings(Some("steam-480"))
             .unwrap();
-        assert_eq!(inherited.len(), 7);
+        assert_eq!(inherited.len(), 8);
         assert!(
             inherited
                 .iter()

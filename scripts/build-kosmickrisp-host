@@ -131,7 +131,7 @@ msc_futures_source_sha256=dba5da14ef5a0a173f7eee026776536b9327993171828996a0c50a
 draw_skip_patch="$project_dir/patches/kosmickrisp/0153-warframe-pending-draw-policy.patch"
 draw_skip_patch_sha256=68545b2a60cf005c9260c345923f7fbe58a811d74d7d38405ff8b4769917ee69
 draw_skip_source="$project_dir/tools/kk_draw_skip.h"
-draw_skip_source_sha256=2ffe6fa047259e63e8ba0ae7e186b26d67952a3089df42d0af13688a408f7aa2
+draw_skip_source_sha256=71430d04a467f6922a3ccfe0310d8e28b60049283bddbb471cf3bea3ef60346c
 compile_qos_patch="$project_dir/patches/kosmickrisp/0154-end-to-end-compile-qos.patch"
 compile_qos_patch_sha256=69af90f0558fd8512c562429ad022c31ee91af0427f254f84c2bfa5cef11e6b4
 compile_qos_source="$project_dir/tools/kk_compile_qos.h"
@@ -144,6 +144,8 @@ title_gpl_patch="$project_dir/patches/kosmickrisp/0157-title-gpl-policy.patch"
 title_gpl_patch_sha256=12767cdd9abf520e15eaa5972e71790f1ac8bf537e08b08cd8b5dce6a76b21a2
 wait_reasons_patch="$project_dir/patches/kosmickrisp/0158-first-use-wait-reasons.patch"
 wait_reasons_patch_sha256=e2d06b254281b6608fd0674421dc1b68a4b271e198cea992f082503db88cf34d
+occlusion_skip_patch="$project_dir/patches/kosmickrisp/0159-warframe-occlusion-draw-opt-in.patch"
+occlusion_skip_patch_sha256=c460e79d97a174aa34df2b60cb940b0613566b3012c807fc51c063420bc112ce
 msc_bundle_patch="$project_dir/patches/kosmickrisp/0160-msc-bundle-relative-converter-and-worker.patch"
 msc_bundle_patch_sha256=9502167e4204f07cce8f94296687b3a41da17ad588c5953076e5c9e46671b7a2
 msc_bundler="$project_dir/tools/msc_bundle.py"
@@ -858,6 +860,9 @@ if test -n "$msc_sdk"; then
     test "$(shasum -a 256 "$wait_reasons_patch" | awk '{print $1}')" = "$wait_reasons_patch_sha256"
     git -C "$build_source_dir" apply --check "$wait_reasons_patch"
     git -C "$build_source_dir" apply "$wait_reasons_patch"
+    test "$(shasum -a 256 "$occlusion_skip_patch" | awk '{print $1}')" = "$occlusion_skip_patch_sha256"
+    git -C "$build_source_dir" apply --check "$occlusion_skip_patch"
+    git -C "$build_source_dir" apply "$occlusion_skip_patch"
     # Worker preparation changes scheduling only, not AIR identity.
     # Observability doesn't change shader semantics. Pin 0147 in build.lock
     # without invalidating existing converted stages solely for new logging.
@@ -1166,6 +1171,7 @@ cp "$build_dir/src/kosmickrisp/libkk/libkk_metallib.json" "$output_dir/libkk-met
         printf 'prewarm_completion_patch_sha256=%s\n' "$prewarm_completion_patch_sha256"
         printf 'title_gpl_patch_sha256=%s\n' "$title_gpl_patch_sha256"
         printf 'wait_reasons_patch_sha256=%s\n' "$wait_reasons_patch_sha256"
+        printf 'occlusion_skip_patch_sha256=%s\n' "$occlusion_skip_patch_sha256"
         printf 'msc_worker_source_sha256=%s\n' "$msc_worker_source_sha256"
         printf 'msc_image_view_min_lod_patch_sha256=%s\n' "$msc_min_lod_patch_sha256"
         printf 'msc_sampler_view_lod_order_patch_sha256=%s\n' "$msc_sampler_lod_patch_sha256"

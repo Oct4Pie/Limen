@@ -60,12 +60,14 @@ class TitleRoutes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / 'routes.json'
             profiles = dict.fromkeys(MODULE['KEYS'], '')
-            title = dict(profiles=profiles, cold_draws=dict(mode='bounded', wait_ms=10, repeated_targets_only=True))
+            title = dict(profiles=profiles, cold_draws=dict(mode='bounded', wait_ms=10, repeated_targets_only=True, skip_occlusion=True))
             snapshot = snapshot_v3(profiles, {'230410': title})
             path.write_text(json.dumps(snapshot))
             selected = MODULE['selection'](path, '230410')
             self.assertEqual(selected['VN_LIMEN_DRAW_SKIP'], '1')
             self.assertEqual(selected['LIMEN_COLD_DRAW_MIN_FRAMES'], '2')
+            self.assertEqual(selected['LIMEN_COLD_DRAW_SKIP_OCCLUSION'], '1')
+            self.assertEqual(MODULE['selection'](path, '7')['LIMEN_COLD_DRAW_SKIP_OCCLUSION'], '0')
             self.assertEqual(MODULE['selection'](path, '7')['VN_LIMEN_DRAW_SKIP'], '0')
             snapshot['titles']['7'] = snapshot['titles'].pop('230410')
             path.write_text(json.dumps(snapshot))

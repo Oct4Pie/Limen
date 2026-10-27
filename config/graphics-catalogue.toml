@@ -92,6 +92,7 @@ query_audit = false # Diagnostic query scopes and command-buffer draw counts.
 draw_skip = "off" # Warframe requires an explicit per-game opt-in.
 draw_skip_wait_ms = 10
 draw_skip_min_frames = 0
+draw_skip_occlusion = false # Warframe-only explicit opt-in; visibility results may omit draws.
 maximize_compilation = false
 metal_async = false # Experimental Metal task API; Part 3 qualification.
 metal_inflight = 0 # No explicit limit; async mode uses the device's advertised count.

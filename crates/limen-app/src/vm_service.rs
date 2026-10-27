@@ -369,6 +369,10 @@ pub fn build_bundle_launch_plan(
                 lane.draw_skip_min_frames.map(|v| v.to_string()),
             ),
             (
+                "LIMEN_KK_DRAW_SKIP_OCCLUSION",
+                lane.draw_skip_occlusion.map(|v| u8::from(v).to_string()),
+            ),
+            (
                 "LIMEN_KK_MSC_WORKERS",
                 lane.msc_workers.map(|v| v.to_string()),
             ),

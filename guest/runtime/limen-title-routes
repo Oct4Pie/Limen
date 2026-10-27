@@ -128,15 +128,18 @@ def selection(path, app_id):
     mode = cold.get('mode', 'off')
     wait = cold.get('wait_ms', 10)
     protect = cold.get('repeated_targets_only', False)
+    occlusion = cold.get('skip_occlusion', False)
     if (mode not in ('off', 'skip-until-ready', 'bounded') or type(wait) is not int
             or not 0 <= wait <= 100 or type(protect) is not bool
-            or (app_id != '230410' and (mode != 'off' or wait != 10 or protect))):
+            or type(occlusion) is not bool
+            or (app_id != '230410' and (mode != 'off' or wait != 10 or protect or occlusion))):
         raise ValueError('cold-scene effects are available for Warframe only')
     if snapshot['schema_version'] == 3 or cold:
         exports['VN_LIMEN_DRAW_SKIP'] = '1' if mode != 'off' else '0'
         exports['LIMEN_COLD_DRAW_MODE'] = mode
         exports['LIMEN_COLD_DRAW_WAIT_MS'] = str(wait)
         exports['LIMEN_COLD_DRAW_MIN_FRAMES'] = '2' if protect else '0'
+        exports['LIMEN_COLD_DRAW_SKIP_OCCLUSION'] = '1' if occlusion else '0'
         if mode != 'off':
             exports['VN_LIMEN_PIPELINE_CREATE'] = 'tracked'
             exports['VN_LIMEN_PIPELINE_STATUS'] = '1'

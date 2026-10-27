@@ -23,6 +23,7 @@ static VkCommandBuffer recorded;
 static unsigned test_index;
 static bool should_skip, use_query;
 static bool precise_query, statistics_query;
+static bool skip_occlusion;
 static bool protect_targets;
 static bool explicit_clear;
 static VkQueryPool queries;
@@ -68,16 +69,28 @@ static VkResult submit(VkQueue q, uint32_t n, const VkSubmitInfo *info, VkFence 
 static VkResult wait_and_repeat(VkQueue queue) {
     VkResult r = vkQueueWaitIdle(queue); if (r != VK_SUCCESS) return r;
     if (test_index == 0) {
-        uint32_t expected = should_skip && !use_query && !protect_targets ? 9 : 37;
+        bool omitted = should_skip && !protect_targets &&
+            (!use_query || (skip_occlusion && !statistics_query));
+        uint32_t expected = omitted ? 9 : 37;
         if (explicit_clear) expected = 11;
         for (unsigned i = 0; i < 16; ++i) assert(mapped[i] == expected);
 #ifndef LIMEN_USE_VOLK
         if (!explicit_clear) {
-            if (should_skip && !use_query && !protect_targets) assert(draw_elapsed_ns < 100000000ull);
+            if (omitted) assert(draw_elapsed_ns < 100000000ull);
             else assert(draw_elapsed_ns > 150000000ull);
         }
 #endif
         printf("DRAW_SKIP:first_pixels=%u draw_ms=%.3f query=%d\n",expected,draw_elapsed_ns/1e6,use_query);
+        if (use_query) {
+            uint64_t samples = UINT64_MAX;
+            CHECK(vkGetQueryPoolResults(test_device,queries,0,1,sizeof(samples),&samples,
+                sizeof(samples),VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT));
+            if (omitted) assert(samples == 0);
+            else if (precise_query) assert(samples == 16);
+            else if (statistics_query) assert(samples == 3);
+            else assert(samples > 0);
+            printf("DRAW_SKIP:first_query=%llu omitted=%d\n",(unsigned long long)samples,omitted);
+        }
     }
     /* Diagnostic device-idle drain completes compile futures as well as GPU
      * work. Queue idle alone deliberately does not wait for skipped work.
@@ -126,7 +139,7 @@ int main(int argc,char **argv) {
 #endif
     should_skip = strcmp(argv[3],"off") != 0;
     use_query = !strcmp(argv[4],"query");
-    precise_query = !strcmp(argv[4],"precise");
+    precise_query = !strcmp(argv[4],"precise") || !strcmp(argv[4],"fail-precise");
     statistics_query = !strcmp(argv[4],"statistics");
     use_query |= precise_query || statistics_query;
     protect_targets = !strcmp(argv[4],"frames");
@@ -134,7 +147,9 @@ int main(int argc,char **argv) {
     bool other = !strcmp(argv[4],"other");
     const char *app_name = other ? "OtherGame.exe" : "Warframe.x64.exe";
     if (other) should_skip = false;
-    if (!strcmp(argv[4],"fail")) setenv("LIMEN_KK_PIPELINE_TEST_FAIL_APP",app_name,1);
+    skip_occlusion = !other && getenv("LIMEN_KK_DRAW_SKIP_OCCLUSION") &&
+        !strcmp(getenv("LIMEN_KK_DRAW_SKIP_OCCLUSION"),"1");
+    if (!strcmp(argv[4],"fail") || !strcmp(argv[4],"fail-precise")) setenv("LIMEN_KK_PIPELINE_TEST_FAIL_APP",app_name,1);
     setenv("LIMEN_KK_DRAW_SKIP",argv[3],1);
     setenv("LIMEN_KK_DRAW_SKIP_WAIT_MS","10",1);
     setenv("LIMEN_KK_DRAW_SKIP_MIN_FRAMES",protect_targets ? "2" : "0",1);

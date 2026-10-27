@@ -18,11 +18,12 @@ pub fn environment(disk: &Path) -> [(std::ffi::OsString, std::ffi::OsString); 2]
 
 pub const POLICY_FILE: &str = "cold-scene-effects.txt";
 pub const GPL_POLICY_FILE: &str = "shader-preparation.txt";
-pub const OPTION_IDS: [&str; 4] = [
+pub const OPTION_IDS: [&str; 5] = [
     "cold-scene-effects",
     "cold-scene-wait",
     "cold-scene-protect",
     "background-shader-preparation",
+    "cold-scene-occlusion",
 ];
 const WAITS: [u8; 8] = [0, 1, 2, 5, 10, 16, 33, 100];
 
@@ -39,7 +40,7 @@ pub fn settings(
             values,
             selected_index,
             supported: title == Some("steam-230410"),
-            restart_required: false,
+            restart_required: id == "cold-scene-occlusion",
         }
     };
     vec![
@@ -76,6 +77,13 @@ pub fn settings(
             "Wait for effects whose targets haven't appeared in two frames.",
             ["Off", "On"].map(str::to_owned).to_vec(),
             usize::from(policy.repeated_targets_only),
+        ),
+        row(
+            OPTION_IDS[4],
+            "Skip visibility-tested effects",
+            "Reduce cold-scene pauses. Objects may briefly disappear while effects prepare.",
+            ["Off", "On"].map(str::to_owned).to_vec(),
+            usize::from(policy.skip_occlusion),
         ),
     ]
 }
@@ -115,6 +123,9 @@ pub fn save(store: &PreferencesStore, title_id: &str, option: &str, index: usize
         "cold-scene-protect" if index <= 1 => {
             title.graphics.cold_draws.repeated_targets_only = index == 1;
         }
+        "cold-scene-occlusion" if index <= 1 => {
+            title.graphics.cold_draws.skip_occlusion = index == 1;
+        }
         _ => anyhow::bail!("Choose a cold-scene effects option."),
     }
     store.save_title(&title)?;
@@ -137,10 +148,11 @@ pub fn publish(root: &Path, disk: &Path) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(&dir)?;
     writeln!(
         file,
-        "Warframe.x64.exe {} {} {}",
+        "Warframe.x64.exe {} {} {} {}",
         policy.mode.driver_value(),
         policy.wait_ms,
-        if policy.repeated_targets_only { 2 } else { 0 }
+        if policy.repeated_targets_only { 2 } else { 0 },
+        u8::from(policy.skip_occlusion)
     )?;
     file.as_file().sync_all()?;
     file.persist(dir.join(POLICY_FILE)).map_err(|e| e.error)?;
@@ -168,6 +180,8 @@ mod tests {
         save(&store, "steam-230410", OPTION_IDS[0], 2).unwrap();
         save(&store, "steam-230410", OPTION_IDS[2], 1).unwrap();
         save(&store, "steam-230410", OPTION_IDS[3], 1).unwrap();
+        save(&store, "steam-230410", OPTION_IDS[4], 1).unwrap();
+        assert!(save(&store, "steam-480", OPTION_IDS[4], 1).is_err());
         let disk = temp.path().join("machines/default/runtime.ext4");
         publish(temp.path(), &disk).unwrap();
         let path = crate::vm_service::guest_settings_dir(&disk).join(POLICY_FILE);
@@ -181,7 +195,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "Warframe.x64.exe bounded 10 2\n"
+            "Warframe.x64.exe bounded 10 2 1\n"
         );
         assert_eq!(
             settings(Some("steam-230410"), ColdDrawPolicy::default(), false)[1].selected_index,
@@ -195,7 +209,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(path).unwrap(),
-            "Warframe.x64.exe off 10 0\n"
+            "Warframe.x64.exe off 10 0 0\n"
         );
         assert!(store.load_title("steam-480").unwrap().is_none());
     }

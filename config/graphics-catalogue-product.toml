@@ -69,6 +69,7 @@ query_audit = false
 draw_skip = "off"
 draw_skip_wait_ms = 10
 draw_skip_min_frames = 0
+draw_skip_occlusion = false # Warframe-only explicit opt-in; visibility results may omit draws.
 maximize_compilation = false
 metal_async = false
 metal_inflight = 0

@@ -739,6 +739,7 @@ pub struct ColdDrawPolicy {
     pub mode: ColdDrawMode,
     pub wait_ms: u8,
     pub repeated_targets_only: bool,
+    pub skip_occlusion: bool,
 }
 
 impl Default for ColdDrawPolicy {
@@ -747,6 +748,7 @@ impl Default for ColdDrawPolicy {
             mode: ColdDrawMode::Off,
             wait_ms: 10,
             repeated_targets_only: false,
+            skip_occlusion: false,
         }
     }
 }

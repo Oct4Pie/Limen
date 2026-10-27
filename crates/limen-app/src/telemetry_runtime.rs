@@ -115,6 +115,10 @@ fn record_cold_draw_policy(route: &mut RouteSummary, event: &GuestSession) {
         "cold-scene-protect".into(),
         policy.repeated_targets_only.to_string(),
     );
+    route.requested.insert(
+        "cold-scene-occlusion".into(),
+        policy.skip_occlusion.to_string(),
+    );
 }
 
 fn record_process_routes(record: &mut SessionRecord, routes: Vec<ProcessRoute>) -> Result<()> {
@@ -822,6 +826,7 @@ mod tests {
         let mut start = event(&id, None, None);
         start.cold_draws = Some(limen_core::ColdDrawPolicy {
             mode: limen_core::ColdDrawMode::Bounded,
+            skip_occlusion: true,
             ..limen_core::ColdDrawPolicy::default()
         });
         start.executable_name = "Launcher.exe".into();
@@ -862,6 +867,7 @@ mod tests {
             policy.cold_draws.map(|p| p.mode),
             Some(limen_core::ColdDrawMode::Bounded)
         );
+        assert_eq!(policy.cold_draws.map(|p| p.skip_occlusion), Some(true));
         let futures = policy.pipeline_futures.unwrap();
         assert!(futures.enabled);
         assert_eq!(futures.threads, 8);

@@ -401,6 +401,8 @@ pub struct HostVulkanLaneDefinition {
     #[serde(default)]
     pub draw_skip_min_frames: Option<u8>,
     #[serde(default)]
+    pub draw_skip_occlusion: Option<bool>,
+    #[serde(default)]
     pub maximize_compilation: Option<bool>,
     #[serde(default)]
     pub metal_async: Option<bool>,

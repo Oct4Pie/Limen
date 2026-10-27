@@ -185,6 +185,11 @@ some stutter. Changes apply on the next game launch and appear in History.
 The default is Off. These choices are being tested; a cold-mission comparison
 is still needed before recommending them.
 
+**Skip visibility-tested effects** is a separate Warframe-only option, Off by
+default. It lets Cold-scene effects skip draws used to test whether an object
+is visible. Objects may briefly disappear while their effects prepare. Restart
+the game after changing it. It doesn't skip compute work.
+
 ### Experimental per-game shader recording
 
 Warframe's Game Settings also offers **Background shader preparation**.
