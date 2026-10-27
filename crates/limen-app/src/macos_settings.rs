@@ -1387,7 +1387,7 @@ define_class!(
         fn refresh_library_action(&self, _sender: &AnyObject) {
             if !self.ivars().controller.borrow().owns_process() {
                 self.refresh_library_contents();
-                self.set_library_message("Start Limen to look for installed apps and apps.");
+                self.set_library_message("Start Limen to look for installed apps.");
                 return;
             }
             let result = (|| -> Result<()> {
