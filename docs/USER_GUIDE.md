@@ -195,8 +195,8 @@ the game after changing it. It doesn't skip compute work.
 Warframe's Game Settings also offers **Background shader preparation**.
 It applies after restarting the game. **On** prepares shader libraries early;
 **Auto** also allows the game to optimize pipelines during play. Both are
-experimental. The GPL On mission test increased stutters, so keep this Off
-while its asynchronous linking fix and Auto comparison are unfinished.
+experimental and increased stutters in testing. Keep this Off for the current
+candidate.
 
 The updated runtime can record the Vulkan devices of one named game application.
 For a developer-controlled Warframe capture, the launch option is
