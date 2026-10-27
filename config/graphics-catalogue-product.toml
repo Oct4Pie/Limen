@@ -65,6 +65,7 @@ msc_warm_workers = false
 msc_prune = false
 msc_observed = false
 compile_qos = false
+query_audit = false
 draw_skip = "off"
 draw_skip_wait_ms = 10
 draw_skip_min_frames = 0

@@ -193,6 +193,10 @@ impl ShaderActivity {
             && state.worker == *worker
             && state.name == *name
         {
+            self.compiles
+                .entry((*worker, *context, name.clone()))
+                .or_default()
+                .observe_first_use(event);
             match event.phase {
                 Phase::Enqueue | Phase::Begin => {
                     state.deferred = true;
@@ -392,6 +396,7 @@ mod tests {
             result: 0,
             elapsed_ns: 0,
             timestamp_ns: 1,
+            usage: None,
         };
         activity.future(future, now);
         activity.pipeline(
@@ -478,6 +483,7 @@ mod tests {
             result: 0,
             elapsed_ns: 0,
             timestamp_ns: 1,
+            usage: None,
         };
         activity.future(queued, now);
         let compile = ShaderCompileEvent {

@@ -612,12 +612,12 @@ impl SessionTelemetry {
             Some("0") => false,
             _ => return,
         };
+        let boolean = |name| match get(name) {
+            Some("1") => Some(true),
+            Some("0") => Some(false),
+            _ => None,
+        };
         let pipeline_futures = (|| {
-            let boolean = |name| match get(name) {
-                Some("1") => Some(true),
-                Some("0") => Some(false),
-                _ => None,
-            };
             Some(crate::telemetry::PipelineFuturePolicy {
                 enabled: boolean("LIMEN_KK_PIPELINE_FUTURES")?,
                 threads: get("LIMEN_KK_PIPELINE_THREADS")?
@@ -637,6 +637,7 @@ impl SessionTelemetry {
             })
         })();
         self.requested.compiler_policy = Some(crate::telemetry::CompilerPolicy {
+            query_audit: boolean("LIMEN_KK_QUERY_AUDIT"),
             cold_draws: None,
             observed_emulation: match get("LIMEN_KK_MSC_OBSERVED") {
                 Some("1") => Some(true),

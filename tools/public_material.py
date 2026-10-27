@@ -24,7 +24,7 @@ def catalogue(text):
             "shader_compiler", "msc_workers", "msc_lean", "maximize_compilation",
             "pipeline_futures", "pipeline_threads", "pipeline_promote", "pipeline_dedupe",
             "pipeline_guest_creation", "metal_async", "metal_inflight", "msc_warm_workers", "msc_prune",
-            "draw_skip", "draw_skip_wait_ms", "draw_skip_min_frames", "compile_qos", "msc_observed"
+            "draw_skip", "draw_skip_wait_ms", "draw_skip_min_frames", "compile_qos", "msc_observed", "query_audit"
         )):
             # Compiler policy is a launch input, unlike checkout discovery
             # paths. Dropping it silently restores the MSL driver default.

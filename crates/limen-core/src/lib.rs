@@ -22,8 +22,8 @@ pub mod updates;
 
 pub use shader_activity::{
     CompileCounts, CompilerPath, CompilerReason, PIPELINE_EVENT_PREFIX, PipelineEvent,
-    PipelineFutureEvent, PipelineFuturePhase, RENDERER_ACTIVITY_PREFIX, RendererActivity,
-    RendererActivityKind, ShaderCompileEvent,
+    PipelineFutureEvent, PipelineFuturePhase, PipelineUse, PipelineWaitCounts, PipelineWaitReason,
+    RENDERER_ACTIVITY_PREFIX, RendererActivity, RendererActivityKind, ShaderCompileEvent,
 };
 
 pub use app_state::{

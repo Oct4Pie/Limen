@@ -349,6 +349,10 @@ pub fn build_bundle_launch_plan(
                 lane.compile_qos.map(|v| u8::from(v).to_string()),
             ),
             (
+                "LIMEN_KK_QUERY_AUDIT",
+                lane.query_audit.map(|v| u8::from(v).to_string()),
+            ),
+            (
                 "LIMEN_KK_MSC_OBSERVED",
                 lane.msc_observed.map(|v| u8::from(v).to_string()),
             ),

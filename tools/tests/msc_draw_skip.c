@@ -22,6 +22,7 @@ static uint32_t *mapped;
 static VkCommandBuffer recorded;
 static unsigned test_index;
 static bool should_skip, use_query;
+static bool precise_query, statistics_query;
 static bool protect_targets;
 static bool explicit_clear;
 static VkQueryPool queries;
@@ -41,7 +42,7 @@ static VkResult map_pixels(VkDevice d, VkDeviceMemory m, VkDeviceSize o,
 static void draw(VkCommandBuffer cmd, uint32_t n, uint32_t instances,
                  uint32_t first, uint32_t first_instance) {
     if (use_query) {
-        vkCmdBeginQuery(cmd, queries, 0, 0);
+        vkCmdBeginQuery(cmd, queries, 0, precise_query ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
     }
     uint64_t start = now_ns();
     if (!explicit_clear) vkCmdDraw(cmd,n,instances,first,first_instance);
@@ -91,8 +92,10 @@ static VkResult wait_and_repeat(VkQueue queue) {
         uint64_t visible = 0;
         CHECK(vkGetQueryPoolResults(test_device,queries,0,1,sizeof(visible),&visible,
             sizeof(visible),VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT));
-        /* The query has no PRECISE flag: Vulkan permits a Boolean result. */
+        /* Boolean, precise and IA-statistics queries keep their results exact. */
         assert(visible > 0);
+        if (precise_query) assert(visible == 16);
+        if (statistics_query) assert(visible == 3);
     }
     if (frame_marker) {
         VkSemaphoreSignalInfo signal = {.sType=VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
@@ -123,6 +126,9 @@ int main(int argc,char **argv) {
 #endif
     should_skip = strcmp(argv[3],"off") != 0;
     use_query = !strcmp(argv[4],"query");
+    precise_query = !strcmp(argv[4],"precise");
+    statistics_query = !strcmp(argv[4],"statistics");
+    use_query |= precise_query || statistics_query;
     protect_targets = !strcmp(argv[4],"frames");
     explicit_clear = !strcmp(argv[4],"clear");
     bool other = !strcmp(argv[4],"other");
@@ -168,8 +174,10 @@ int main(int argc,char **argv) {
         .queueFamilyIndex=family,.queueCount=1,.pQueuePriorities=&priority};
     VkPhysicalDeviceTimelineSemaphoreFeatures timeline={
         .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,.timelineSemaphore=VK_TRUE};
+    VkPhysicalDeviceFeatures enabled={.occlusionQueryPrecise=precise_query,
+        .pipelineStatisticsQuery=statistics_query};
     VkDeviceCreateInfo dci={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.pNext=&timeline,
-        .queueCreateInfoCount=1,.pQueueCreateInfos=&qci};
+        .queueCreateInfoCount=1,.pQueueCreateInfos=&qci,.pEnabledFeatures=&enabled};
     VkDevice device;CHECK(vkCreateDevice(physical,&dci,NULL,&device));
 #ifdef LIMEN_USE_VOLK
     volkLoadDevice(device);
@@ -182,7 +190,8 @@ int main(int argc,char **argv) {
         CHECK(vkCreateSemaphore(device,&info,NULL,&frame_marker));
     }
     VkQueryPoolCreateInfo qi={.sType=VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-        .queryType=VK_QUERY_TYPE_OCCLUSION,.queryCount=1};
+        .queryType=statistics_query ? VK_QUERY_TYPE_PIPELINE_STATISTICS : VK_QUERY_TYPE_OCCLUSION,
+        .queryCount=1,.pipelineStatistics=statistics_query ? VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_VERTICES_BIT : 0};
     if(use_query)CHECK(vkCreateQueryPool(device,&qi,NULL,&queries));
     color_control(physical,device,family,argv[1],argv[2]);
     if(use_query)vkDestroyQueryPool(device,queries,NULL);

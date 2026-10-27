@@ -60,12 +60,18 @@ bool
 kk_msc_draw_can_skip(struct kk_cmd_buffer *cmd)
 {
    struct kk_msc_device *msc = kk_cmd_buffer_device(cmd)->msc;
+   cmd->msc_wait_reason = "skip-disabled";
+   if (cmd->msc_meta_depth) { cmd->msc_wait_reason = "meta"; return false; }
    if (!msc || !msc->draw_skip_mode) return false;
-   if (cmd->msc_meta_depth) return false;
    struct kk_graphics_state *gfx = &cmd->state.gfx;
-   if (gfx->pipeline_statistics || gfx->occlusion.mode != MTL_VISIBILITY_RESULT_MODE_DISABLED ||
-       gfx->xfb.enabled)
+   if (gfx->pipeline_statistics) { cmd->msc_wait_reason = "pipeline-statistics"; return false; }
+   if (gfx->xfb.enabled) { cmd->msc_wait_reason = "xfb"; return false; }
+   if (gfx->occlusion.mode != MTL_VISIBILITY_RESULT_MODE_DISABLED) {
+      cmd->msc_wait_reason = gfx->occlusion.mode == MTL_VISIBILITY_RESULT_MODE_COUNTING ?
+         "occlusion-precise" : "occlusion-boolean";
       return false;
+   }
+   cmd->msc_wait_reason = "ready";
    if (!msc->draw_skip_min_frames) return true;
    bool seen = true, attached = false;
    simple_mtx_lock(&msc->lock);
@@ -81,13 +87,62 @@ kk_msc_draw_can_skip(struct kk_cmd_buffer *cmd)
    seen &= msc_draw_target_seen(depth, epoch, msc->draw_skip_min_frames);
    seen &= msc_draw_target_seen(stencil, epoch, msc->draw_skip_min_frames);
    simple_mtx_unlock(&msc->lock);
-   return attached && seen;
+   if (!attached || !seen) { cmd->msc_wait_reason = "target-not-repeated"; return false; }
+   return true;
+}
+
+uint32_t
+kk_msc_query_mask(struct kk_cmd_buffer *cmd)
+{
+   struct kk_graphics_state *gfx = &cmd->state.gfx;
+   return (cmd->msc_meta_depth ? 1u : 0u) |
+      (gfx->occlusion.mode == MTL_VISIBILITY_RESULT_MODE_COUNTING ? 2u : 0u) |
+      (gfx->occlusion.mode == MTL_VISIBILITY_RESULT_MODE_BOOLEAN ? 4u : 0u) |
+      (gfx->pipeline_statistics ? 8u : 0u) | (gfx->xfb.enabled ? 16u : 0u);
+}
+
+void
+kk_msc_draw_audit(struct kk_cmd_buffer *cmd, bool admitted)
+{
+   if (!debug_get_bool_option("LIMEN_KK_QUERY_AUDIT", false)) return;
+   uint32_t mask = kk_msc_query_mask(cmd);
+   for (unsigned i = 0; i < 5; ++i) if (mask & (1u << i)) {
+      cmd->msc_query_attempted[i]++;
+      if (admitted) cmd->msc_query_admitted[i]++;
+      else cmd->msc_query_skipped[i]++;
+   }
+}
+
+void
+kk_msc_query_audit_end(struct kk_cmd_buffer *cmd)
+{
+   if (!cmd->msc_draw_index || !debug_get_bool_option("LIMEN_KK_QUERY_AUDIT", false)) return;
+   static const char *names[5] = {"meta", "occlusion-precise", "occlusion-boolean", "pipeline-statistics", "xfb"};
+   /* Count command-encoding attempts/admissions, not displayed GPU draws.
+    * Multiple active query bits may count the same draw. Recording identity
+    * distinguishes reset/reuse and submit-time re-encoding. */
+   for (unsigned i = 0; i < 5; ++i) {
+      char line[512];
+      int size = snprintf(line, sizeof(line), "LIMEN_QUERY_DRAWS:{\"worker\":%u,\"command_buffer\":%llu,\"recording\":%llu,\"reason\":\"%s\",\"draw_commands\":%llu,\"attempted\":%llu,\"admitted\":%llu,\"skipped\":%llu}\n",
+         (unsigned)getpid(), (unsigned long long)(uintptr_t)cmd,
+         (unsigned long long)cmd->msc_recording_id, names[i],
+         (unsigned long long)cmd->msc_draw_index,
+         (unsigned long long)cmd->msc_query_attempted[i],
+         (unsigned long long)cmd->msc_query_admitted[i],
+         (unsigned long long)cmd->msc_query_skipped[i]);
+      if (size > 0 && size < (int)sizeof(line)) {
+         ssize_t written;
+         do { written = write(STDERR_FILENO, line, size); } while (written < 0 && errno == EINTR);
+      }
+   }
 }
 
 bool
 kk_msc_draw_ready(struct kk_cmd_buffer *cmd, bool may_skip)
 {
    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+   if (!may_skip && cmd->msc_wait_reason && !strcmp(cmd->msc_wait_reason, "ready"))
+      cmd->msc_wait_reason = "other-caller";
    if (!dev->msc || !dev->msc->draw_skip_mode) return true;
    struct kk_future *pending[MESA_SHADER_STAGES];
    unsigned count = 0;
@@ -127,23 +182,27 @@ kk_msc_draw_ready(struct kk_cmd_buffer *cmd, bool may_skip)
          kk_future_ready_result(pending[i], &result);
       if (ready && result < 0) {
          if (dev->msc->draw_skip_mode == 2)
-            msc_future_event(wait_data, "wait", result, os_time_get_nano() - wait_started);
+            msc_future_use_event(wait_data, "wait", result, os_time_get_nano() - wait_started,
+                                 "bounded-timeout", cmd);
          vk_command_buffer_set_error(&cmd->vk, VK_ERROR_DEVICE_LOST);
          vk_device_set_lost(&dev->vk, "failed graphics pipeline cannot be skipped");
          return false;
       }
       if (!ready) pending[unfinished++] = pending[i];
    }
-   if (dev->msc->draw_skip_mode == 2)
-      msc_future_event(wait_data, "wait", unfinished ? VK_NOT_READY : VK_SUCCESS,
-                        os_time_get_nano() - wait_started);
+   if (dev->msc->draw_skip_mode == 2) {
+      __atomic_store_n(&wait_data->first_use_recorded, 1, __ATOMIC_RELEASE);
+      msc_future_use_event(wait_data, "wait", unfinished ? VK_NOT_READY : VK_SUCCESS,
+                           os_time_get_nano() - wait_started,
+                           unfinished ? "bounded-timeout" : "ready", cmd);
+   }
    if (!unfinished) return true;
    for (unsigned i = 0; i < unfinished; ++i) {
       struct kk_msc_future_data *data = pending[i]->data;
       uint64_t zero = 0, now = os_time_get_nano();
       if (__atomic_compare_exchange_n(&data->first_skip_ns, &zero, now, false,
                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-         msc_future_event(data, "first-skip", VK_NOT_READY, 0);
+         msc_future_use_event(data, "first-skip", VK_NOT_READY, 0, "skip-pending", cmd);
       __atomic_fetch_add(&data->skipped_draws, 1, __ATOMIC_RELAXED);
    }
    return false;

@@ -120,6 +120,29 @@ pub fn graphics_choice(record: &SessionRecord) -> String {
             "Graphics preparation: {} converted, {} compatibility, {} internal stages; {} failed.",
             counts.msc, counts.msl, counts.meta_msl, counts.failed
         ));
+        for (reason, wait) in &counts.first_use_waits {
+            use limen_core::PipelineWaitReason as Reason;
+            let label = match reason {
+                Reason::OcclusionPrecise => "Counted visibility checks",
+                Reason::OcclusionBoolean => "Visibility checks",
+                Reason::PipelineStatistics => "Graphics counters",
+                Reason::Compute => "Compute effects",
+                Reason::Meta => "Internal graphics work",
+                Reason::Xfb => "Geometry capture",
+                Reason::BoundedTimeout => "Brief effect waits",
+                Reason::SkipDisabled => "Effects with skipping off",
+                Reason::TargetNotRepeated => "Protected one-off effects",
+                Reason::Ready => "Effects ready within the wait limit",
+                _ => "Other effect waits",
+            };
+            rows.push(format!(
+                "{label}: {} waits, {:.1} ms total, {:.1} ms longest; {} over 50 ms.",
+                wait.count,
+                std::time::Duration::from_nanos(wait.total_ns).as_secs_f64() * 1000.0,
+                std::time::Duration::from_nanos(wait.max_ns).as_secs_f64() * 1000.0,
+                wait.over_50_ms
+            ));
+        }
     }
     if rows.is_empty() {
         "Graphics choice hasn't been reported yet.".into()

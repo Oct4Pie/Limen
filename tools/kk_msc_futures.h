@@ -13,6 +13,8 @@ struct kk_msc_future_data {
    uint32_t target_emulation;
    uint64_t first_skip_ns, finished_ns;
    unsigned skipped_draws;
+   unsigned first_use_recorded;
+   uint64_t first_use_ns;
 };
 
 static bool msc_upgrade_compile(struct kk_device *dev,
@@ -52,6 +54,24 @@ msc_future_event(struct kk_msc_future_data *data, const char *phase,
       do {
          written = write(STDERR_FILENO, line, size);
       } while (written < 0 && errno == EINTR);
+   }
+}
+
+static void
+msc_future_use_event(struct kk_msc_future_data *data, const char *phase,
+                     VkResult result, int64_t elapsed, const char *reason,
+                     struct kk_cmd_buffer *cmd)
+{
+   char line[1024];
+   int size = snprintf(line, sizeof(line), "LIMEN_PIPELINE_FUTURE:{\"worker\":%u,\"id\":%llu,\"creator_thread\":%llu,\"thread\":%llu,\"phase\":\"%s\",\"count\":%u,\"result\":%d,\"elapsed_ns\":%lld,\"timestamp_ns\":%lld,\"use\":{\"reason\":\"%s\",\"command_buffer\":%llu,\"recording\":%llu,\"draw\":%llu,\"queries\":%u}}\n",
+      (unsigned)getpid(), (unsigned long long)data->id,
+      (unsigned long long)data->creator_thread, (unsigned long long)msc_future_thread(),
+      phase, data->count, result, (long long)elapsed, (long long)os_time_get_nano(), reason,
+      (unsigned long long)(uintptr_t)cmd, (unsigned long long)cmd->msc_recording_id,
+      (unsigned long long)cmd->msc_draw_index, kk_msc_query_mask(cmd));
+   if (size > 0 && size < (int)sizeof(line)) {
+      ssize_t written;
+      do { written = write(STDERR_FILENO, line, size); } while (written < 0 && errno == EINTR);
    }
 }
 
@@ -134,10 +154,10 @@ msc_future_destroy(void *ptr)
    struct kk_msc_future_data *data = ptr;
    msc_future_event(data, data->ran ? "retire" : "discard", VK_SUCCESS, 0);
    if (__atomic_load_n(&data->skipped_draws, __ATOMIC_ACQUIRE))
-      fprintf(stderr, "LIMEN_PIPELINE_SKIP:worker=%u future=%llu phase=complete draws=%u first_ns=%llu ready_ns=%llu\n",
+      fprintf(stderr, "LIMEN_PIPELINE_SKIP:worker=%u future=%llu phase=complete draws=%u first_ns=%llu ready_ns=%llu first_use_ns=%llu\n",
          getpid(), (unsigned long long)data->id, data->skipped_draws,
          (unsigned long long)data->first_skip_ns,
-         (unsigned long long)data->finished_ns);
+         (unsigned long long)data->finished_ns, (unsigned long long)data->first_use_ns);
    for (unsigned i = 0; i < data->count; ++i)
       if (data->out[i])
          data->out[i]->ops->destroy(&data->dev->vk, data->out[i], &data->dev->vk.alloc);
@@ -148,6 +168,8 @@ msc_future_destroy(void *ptr)
 static bool
 msc_future_pool_init(struct kk_device *dev)
 {
+   fprintf(stderr, "LIMEN_QUERY_AUDIT:enabled=%d\n",
+      debug_get_bool_option("LIMEN_KK_QUERY_AUDIT", false));
    fprintf(stderr, "LIMEN_COMPILE_QOS:phase=policy enabled=%d\n", kk_compile_qos_enabled());
    msc_draw_skip_init(dev);
    const VkAllocationCallbacks *normal = vk_default_allocator();
@@ -328,23 +350,35 @@ kk_msc_future_status(struct kk_shader *shader, bool wait)
 }
 
 struct kk_shader *
-kk_msc_future_resolve(struct kk_cmd_buffer *cmd, struct kk_shader *shader)
+kk_msc_future_resolve(struct kk_cmd_buffer *cmd, struct kk_shader *shader,
+                      const char *reason)
 {
    if (!shader || !shader->future)
       return shader;
    struct kk_future *job = shader->future;
    struct kk_msc_future_data *data = job->data;
    int32_t ready;
-   if (kk_future_ready_result(job, &ready) && ready == VK_SUCCESS)
+   if (kk_future_ready_result(job, &ready) && ready == VK_SUCCESS) {
+      if (!__atomic_exchange_n(&data->first_use_recorded, 1, __ATOMIC_ACQ_REL))
+         msc_future_use_event(data, "ready", VK_SUCCESS, 0, "ready", cmd);
+      uint64_t zero = 0, now = os_time_get_nano();
+      __atomic_compare_exchange_n(&data->first_use_ns, &zero, now, false,
+                                  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
       return container_of(data->out[shader->future_stage], struct kk_shader, vk);
+   }
+   __atomic_store_n(&data->first_use_recorded, 1, __ATOMIC_RELEASE);
    int64_t started = os_time_get_nano();
    VkResult result = kk_msc_future_status(shader, true);
-   msc_future_event(data, "wait", result, os_time_get_nano() - started);
+   msc_future_use_event(data, "wait", result, os_time_get_nano() - started,
+                        reason ? reason : "other-caller", cmd);
    if (result != VK_SUCCESS) {
       vk_command_buffer_set_error(&cmd->vk, VK_ERROR_DEVICE_LOST);
       vk_device_set_lost(&data->dev->vk, "deferred pipeline compilation failed (%d)", result);
       return NULL;
    }
+   uint64_t zero = 0, now = os_time_get_nano();
+   __atomic_compare_exchange_n(&data->first_use_ns, &zero, now, false,
+                               __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
    return container_of(data->out[shader->future_stage], struct kk_shader, vk);
 }
 

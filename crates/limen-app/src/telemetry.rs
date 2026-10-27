@@ -319,6 +319,8 @@ pub struct CompilerPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compile_qos: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_audit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cold_draws: Option<limen_core::ColdDrawPolicy>,
 }
 
