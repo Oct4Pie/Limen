@@ -483,6 +483,388 @@ def prefix_ubisoft_programs(pfx):
     return entries, unresolved
 
 
+def prefix_uninstall_records(pfx):
+    records = []
+    for hive, filename in [('HKLM', 'system.reg'), ('HKCU', 'user.reg')]:
+        try:
+            records += uninstall_entries(read_record(Path(pfx)/filename), hive)
+        except FileNotFoundError:
+            pass
+    return records
+
+
+def declared_icons(pfx, directory, records):
+    targets = set()
+    for record in records:
+        target = windows_target(pfx, record.get('DisplayIcon'), record['view'])
+        if (target and target.is_relative_to(directory) and target.suffix.casefold() == '.exe'
+                and not helper_program(target, record['DisplayName'])):
+            targets.add(target)
+    return targets
+
+
+def ea_launch_uri(data):
+    from xml.etree import ElementTree
+    if len(data) > 1024**2:
+        raise ValueError('EA installer record exceeds size limit')
+    text = data.decode('utf-16' if data.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig')
+    if '<!DOCTYPE' in text.upper() or '<!ENTITY' in text.upper():
+        raise ValueError('EA installer records cannot contain XML entities')
+    root = ElementTree.fromstring(text)
+    values = root.findall('./contentIDs/contentID')
+    if not 1 <= len(values) <= 64:
+        raise ValueError('EA record has no bounded content IDs')
+    ids = list(dict.fromkeys(launcher_text(value.text) for value in values))
+    uri = 'origin2://game/launch?offerIds=' + ','.join(quote(value, safe='') for value in ids)
+    if len(uri) > 4096:
+        raise ValueError('EA launcher URI exceeds size limit')
+    return uri
+
+
+def prefix_ea_programs(pfx):
+    records = prefix_uninstall_records(pfx)
+    directories = {}
+    for record in records:
+        directory = windows_target(pfx, record.get('InstallLocation'), record['view'])
+        if directory:
+            directories.setdefault(directory, []).append(record)
+    # Check the client's declared conventional library, plus registry-linked
+    # custom install locations. Do not recursively search other disks.
+    for root in [Path(pfx)/'drive_c/Program Files/EA Games',
+                 Path(pfx)/'drive_c/Program Files (x86)/EA Games']:
+        for directory in bounded_children(root, 2048):
+            if directory.is_dir():
+                directories.setdefault(directory.resolve(), [])
+    entries, unresolved = [], []
+    for directory, matches in directories.items():
+        name = matches[0]['DisplayName'] if matches else directory.name
+        try:
+            metadata = case_path(directory/'__Installer/installerdata.xml')
+            if not metadata.is_relative_to(directory.resolve()):
+                raise ValueError('EA installer record is outside its install directory')
+            data = read_record(metadata, 1024**2)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RuntimeError):
+            unresolved.append(dict(name=name, source='ea', reason='EA installer record could not be read'))
+            continue
+        try:
+            uri = ea_launch_uri(data)
+            targets = declared_icons(pfx, directory, matches)
+            if len(targets) != 1:
+                unresolved.append(dict(name=name, source='ea',
+                    reason='EA install record has no unique executable',
+                    launcher=dict(kind='ea', uri=uri), compat_data=str(Path(pfx).parent.resolve())))
+                continue
+            entry = program_entry(targets.pop(), name, ['ea'], compat_data=Path(pfx).parent)
+            if entry:
+                entry['launcher'] = dict(kind='ea', uri=uri)
+                entries.append(entry)
+        except (ValueError, TypeError, RuntimeError, SyntaxError, ImportError):
+            unresolved.append(dict(name=name, source='ea', reason='EA installer record could not identify an app'))
+    return entries, unresolved
+
+
+def protobuf_fields(data):
+    """Bounded wire reader for Battle.net's selected product.db messages."""
+    if len(data) > MAX_RECORD_BYTES:
+        raise ValueError('launcher database exceeds size limit')
+    offset = 0
+    count = 0
+    def integer():
+        nonlocal offset
+        result = 0
+        for index in range(10):
+            if offset >= len(data):
+                raise ValueError('truncated launcher integer')
+            value = data[offset]
+            offset += 1
+            if index == 9 and value > 1:
+                raise ValueError('launcher integer exceeds 64 bits')
+            result |= (value & 127) << (index * 7)
+            if not value & 128:
+                return result
+        raise ValueError('launcher integer exceeds 64 bits')
+    while offset < len(data):
+        count += 1
+        if count > MAX_FIELDS:
+            raise ValueError('too many launcher database fields')
+        tag = integer()
+        number, wire = tag >> 3, tag & 7
+        if not 0 < number < 2**29:
+            raise ValueError('invalid launcher database field')
+        if wire == 0:
+            value = integer()
+        elif wire in (1, 2, 5):
+            size = integer() if wire == 2 else (8 if wire == 1 else 4)
+            if size > len(data) - offset:
+                raise ValueError('truncated launcher database value')
+            value = data[offset:offset + size]
+            offset += size
+        else:
+            raise ValueError('unsupported launcher database wire type')
+        yield number, wire, value
+
+
+def protobuf_message(data, selected):
+    fields = {}
+    for number, wire, value in protobuf_fields(data):
+        if number not in selected:
+            continue
+        if selected[number] != wire or number in fields:
+            raise ValueError('ambiguous launcher database field')
+        fields[number] = value
+    return fields
+
+
+def battle_net_records(data):
+    result = []
+    for number, wire, value in protobuf_fields(data):
+        if number != 1:
+            continue
+        if wire != 2 or len(result) >= 2048:
+            raise ValueError('invalid or excessive Battle.net products')
+        product = protobuf_message(value, {1: 2, 2: 2, 3: 2, 4: 2})
+        code = launcher_text(product.get(2, b'').decode('utf-8'))
+        if code.casefold() in ('agent', 'bna'):
+            continue
+        settings = protobuf_message(product.get(3, b''), {1: 2})
+        state = protobuf_message(product.get(4, b''), {1: 2})
+        base = protobuf_message(state.get(1, b''), {1: 0, 2: 0})
+        if any(value not in (0, 1) for value in base.values()):
+            raise ValueError('invalid Battle.net installation state')
+        result.append(dict(uid=launcher_text(product.get(1, b'').decode('utf-8')),
+            product_code=code, install_path=settings.get(1, b'').decode('utf-8'),
+            state='installed' if base.get(1) == 1 and base.get(2) == 1 else
+                'downloading' if base.get(1) == 0 else
+                'needs-update' if base.get(1) == 1 and base.get(2) == 0 else 'unknown'))
+    return result
+
+
+BATTLE_NET_CODES = {
+    's1': 'S1', 's2': 'S2', 'wow': 'WoW', 'wow_classic': 'WoW_wow_classic',
+    'wow_classic_era': 'WoW_wow_classic_era', 'pro': 'Pro', 'w1': 'W1',
+    'w1r': 'W1R', 'w2bn': 'W2BN', 'w2r': 'W2R', 'w3': 'W3', 'gryphon': 'GRY',
+    'hsb': 'WTCG', 'hero': 'Hero', 'd3cn': 'D3CN', 'd3': 'D3', 'fenris': 'Fen',
+    'viper': 'VIPR', 'odin': 'ODIN', 'lazarus': 'LAZR', 'zeus': 'ZEUS',
+    'auks': 'AUKS', 'codhq': 'CODHQ', 'rtro': 'RTRO', 'wlby': 'WLBY',
+    'osi': 'OSI', 'fore': 'FORE', 'anbs': 'ANBS',
+}
+
+
+def prefix_battle_net_programs(pfx):
+    database = Path(pfx)/'drive_c/ProgramData/Battle.net/Agent/product.db'
+    try:
+        products = battle_net_records(read_record(database))
+    except FileNotFoundError:
+        return [], []
+    records = prefix_uninstall_records(pfx)
+    clients = set()
+    for record in records:
+        command = record.get('UninstallString')
+        if not isinstance(command, str) or not re.search(r'--?uid=(?:"battle\.net"|battle\.net)(?:\s|$)', command, re.I):
+            continue
+        directory = windows_target(pfx, record.get('InstallLocation'), record['view'])
+        if directory:
+            client = case_path(directory/'Battle.net.exe')
+            if client.is_file():
+                clients.add(client)
+    entries, unresolved = [], []
+    for product in products:
+        directory = windows_target(pfx, product['install_path'])
+        name = directory.name if directory else product['product_code']
+        code = BATTLE_NET_CODES.get(product['product_code'].casefold())
+        if not directory or code is None:
+            unresolved.append(dict(name=name, source='battle-net',
+                reason='Battle.net product needs a matching installed app'))
+            continue
+        matches = [record for record in records
+                   if windows_target(pfx, record.get('InstallLocation'), record['view']) == directory]
+        if len(matches) == 1:
+            name = matches[0]['DisplayName']
+        targets = declared_icons(pfx, directory, matches)
+        launcher = dict(kind='battle-net', product_id=code,
+                        arguments=['--exec=launch ' + code])
+        if len(clients) == 1:
+            launcher['program'] = str(next(iter(clients)))
+        if len(targets) != 1:
+            unresolved.append(dict(name=name, source='battle-net',
+                reason='Battle.net install record has no unique executable',
+                launcher=launcher, compat_data=str(Path(pfx).parent.resolve())))
+            continue
+        entry = program_entry(targets.pop(), name, ['battle-net'], compat_data=Path(pfx).parent)
+        if entry:
+            entry['launcher'] = launcher
+            entry['source_state'] = product['state'] if len(clients) == 1 else 'unknown'
+            if len(clients) != 1:
+                unresolved.append(dict(name=name, source='battle-net',
+                    reason='Battle.net client could not be located in this prefix'))
+            entries.append(entry)
+    return entries, unresolved
+
+
+def itch_caves(database):
+    """Read only installed-app columns; never copy the credential-bearing DB."""
+    database = Path(database)
+    descriptor = os.open(database, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        import sqlite3
+    except ImportError:
+        os.close(descriptor)
+        raise
+    connection = None
+    def check_sidecars():
+        for suffix in ('-wal', '-journal'):
+            sidecar = database.with_name(database.name + suffix)
+            if sidecar.exists() and sidecar.stat().st_size:
+                raise ValueError('Close itch and refresh the Library to read its database')
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RECORD_BYTES:
+            raise ValueError('itch database is not a bounded regular file')
+        check_sidecars()
+        remaining = getattr(DISCOVERY_IO, 'remaining', None)
+        if remaining is not None:
+            if info.st_size > remaining:
+                raise ValueError('itch database exceeds the remaining scan budget')
+            DISCOVERY_IO.remaining -= info.st_size
+        # immutable avoids even SQLite's creation of a shared-memory sidecar.
+        # Active WAL/journal files above are refused, rather than ignored.
+        connection = sqlite3.connect('file:' + quote(str(database), safe='/') +
+                                     '?mode=ro&immutable=1', uri=True, timeout=0)
+        connection.execute('PRAGMA query_only=ON')
+        connection.execute('PRAGMA trusted_schema=OFF')
+        connection.execute('PRAGMA cache_size=-2048')
+        if hasattr(connection, 'setlimit'):
+            connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1024**2)
+        steps = 0
+        def limit_steps():
+            nonlocal steps
+            steps += 1
+            return steps > 100
+        connection.set_progress_handler(limit_steps, 1000)
+        schema = connection.execute(
+            "SELECT name,type,sql FROM sqlite_master WHERE name IN ('caves','games','install_locations')").fetchall()
+        if (len(schema) != 3 or any(kind != 'table' or 'VIRTUAL TABLE' in (sql or '').upper()
+                                    for _name, kind, sql in schema)):
+            raise ValueError('unsupported itch install database schema')
+        allowed = {'caves', 'games', 'install_locations'}
+        def authorize(action, table, column, _database, _source):
+            if action == sqlite3.SQLITE_SELECT or (action == sqlite3.SQLITE_READ and table in allowed):
+                return sqlite3.SQLITE_OK
+            return sqlite3.SQLITE_DENY
+        connection.set_authorizer(authorize)
+        query = '''SELECT c.id,c.game_id,g.title,c.install_folder_name,
+                          c.custom_install_folder,l.path,c.verdict,c.morphing
+                   FROM caves c LEFT JOIN games g ON g.id=c.game_id
+                   LEFT JOIN install_locations l ON l.id=c.install_location_id LIMIT 1025'''
+        rows, retained_bytes = [], 0
+        for row in connection.execute(query):
+            retained_bytes += sum(len(value.encode('utf-8')) if isinstance(value, str)
+                                  else len(value) if isinstance(value, bytes) else 8 for value in row)
+            if len(rows) >= 1024 or retained_bytes > MAX_RECORD_BYTES:
+                raise ValueError('itch install records exceed discovery limits')
+            rows.append(row)
+        current = database.stat()
+        check_sidecars()
+        if ((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) !=
+                (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)):
+            raise ValueError('itch database changed while being read')
+        return rows
+    except sqlite3.Error as error:
+        raise ValueError('itch install database could not be read') from error
+    finally:
+        if connection is not None:
+            connection.close()
+        os.close(descriptor)
+
+
+def itch_client(user_data):
+    root = Path(user_data)/'broth/butler'
+    version = read_record(root/'.chosen-version', 256).decode('utf-8').strip()
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', version):
+        raise ValueError('invalid itch component version')
+    folder = root/'versions'/version
+    if not folder.resolve().is_relative_to((root/'versions').resolve()):
+        raise ValueError('itch component is outside its declared directory')
+    read_record(folder/'.installed', 4096)
+    executable = folder/'butler.exe'
+    if not executable.is_file() or not executable.resolve().is_relative_to(folder.resolve()):
+        raise ValueError('itch launch component is unavailable')
+    return executable
+
+
+def prefix_itch_programs(pfx):
+    entries, unresolved = [], []
+    for user in bounded_children(Path(pfx)/'drive_c/users'):
+        if not user.is_dir():
+            continue
+        user_data = user/'AppData/Roaming/itch'
+        try:
+            rows = itch_caves(user_data/'db/butler.db')
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, ImportError):
+            unresolved.append(dict(name='itch installed apps', source='itch',
+                                   reason='Close itch and refresh the Library to read its install records'))
+            continue
+        try:
+            client = itch_client(user_data)
+        except (OSError, ValueError):
+            client = None
+        for cave_id, game_id, name, folder, custom, location, verdict, morphing in rows:
+            name = name if isinstance(name, str) and name.strip() else 'itch app'
+            try:
+                if (not isinstance(cave_id, str) or not re.fullmatch(
+                        r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', cave_id)
+                        or type(game_id) is not int or not 0 < game_id < 2**63
+                        or type(morphing) is not int or morphing not in (0, 1)):
+                    raise ValueError('invalid itch install identity')
+                directory = windows_target(pfx, custom)
+                if directory is None:
+                    base = windows_target(pfx, location)
+                    relative = PureWindowsPath(folder) if isinstance(folder, str) else None
+                    if (not base or not relative or relative.drive or relative.root
+                            or '..' in relative.parts):
+                        raise ValueError('itch install directory is unavailable')
+                    directory = case_path(base.joinpath(*relative.parts))
+                parsed = json_record(verdict.encode() if isinstance(verdict, str) else verdict)
+                candidates = parsed.get('candidates')
+                if not isinstance(candidates, list) or len(candidates) > 256:
+                    raise ValueError('itch launch targets are missing or excessive')
+                targets = {}
+                for candidate in candidates:
+                    if (not isinstance(candidate, dict) or candidate.get('flavor') != 'windows'
+                            or not isinstance(candidate.get('windowsInfo'), dict)
+                            or candidate['windowsInfo'].get('installerType')):
+                        continue
+                    target = installed_target(directory, candidate.get('path'))
+                    if not helper_program(target, name):
+                        targets[target] = candidate['path']
+                if len(targets) != 1:
+                    raise ValueError('itch record has no unique Windows executable')
+                target, relative_target = next(iter(targets.items()))
+                entry = program_entry(target, name, ['itch'], compat_data=Path(pfx).parent)
+                if entry:
+                    launcher = dict(kind='itch', cave_id=cave_id, game_id=game_id)
+                    if client:
+                        windows_data = str(PureWindowsPath('C:/', *user_data.relative_to(Path(pfx)/'drive_c').parts))
+                        launcher.update(program=str(client.resolve()), arguments=[
+                            '--dbpath', windows_data + '\\db\\butler.db', 'launch',
+                            '--cave', cave_id, '--target', relative_target,
+                            '--prereqs-dir', windows_data + '\\prereqs'])
+                    entry['launcher'] = launcher
+                    if not client:
+                        entry['source_state'] = 'unknown'
+                    elif morphing:
+                        entry['source_state'] = 'downloading'
+                    entries.append(entry)
+            except (OSError, ValueError, TypeError, RuntimeError):
+                unresolved.append(dict(name=name, source='itch',
+                                       reason='itch install record could not identify an app'))
+    return entries, unresolved
+
+
 def steam_shortcut_programs(roots):
     entries, unresolved = [], []
     for root in roots:
@@ -536,12 +918,13 @@ def _discover_programs(home):
         # every source; release it before inspecting the next prefix.
         DISCOVERY_IO.registry_cache = {}
         for reader in [prefix_uninstall_programs, prefix_start_menu_programs,
-                       prefix_epic_programs, prefix_gog_programs, prefix_ubisoft_programs]:
+                       prefix_epic_programs, prefix_gog_programs, prefix_ubisoft_programs,
+                       prefix_ea_programs, prefix_battle_net_programs, prefix_itch_programs]:
             try:
                 found, unknown = reader(pfx)
                 entries += found
                 unresolved += unknown
-            except (OSError, ValueError, UnicodeError) as error:
+            except (OSError, ValueError, UnicodeError, TypeError, RuntimeError, ImportError) as error:
                 # One broken source must not hide other prefixes. The caller
                 # retains incomplete-discovery counts for the status report.
                 errors.append(dict(source=reader.__name__, reason=type(error).__name__))
@@ -654,7 +1037,7 @@ class Catalogue:
         self.changed = True
         self.worker = None
         self.rescan = False
-        self.last_status = 0.0
+        self.last_status = None
         self.saved_stamp = None
 
     def refresh(self):
@@ -701,7 +1084,8 @@ class Catalogue:
 
     def poll(self):
         with self.lock:
-            if not self.ready or self.worker is not None or time.monotonic() - self.last_status < 2:
+            if (not self.ready or self.worker is not None
+                    or (self.last_status is not None and time.monotonic() - self.last_status < 2)):
                 return
             self.last_status = time.monotonic()
             self.worker = threading.Thread(target=self._status, args=(list(self.entries),), daemon=True)
@@ -958,12 +1342,19 @@ def registry_records(data, hive, key_pattern, names):
 
 def uninstall_entries(data, hive):
     """Read both registry views and hives; never run an UninstallString."""
+    cache = getattr(DISCOVERY_IO, 'registry_cache', None)
+    cache_key = ('uninstall', id(data), hive)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]  # Source readers treat these shared rows as read-only.
     records = registry_records(data, hive,
         r'Software\\(?:Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Uninstall\\[^\\]+',
         ['DisplayName', 'InstallLocation', 'DisplayIcon', 'SystemComponent',
          'Publisher', 'UninstallString'])
-    return [r for r in records if isinstance(r.get('DisplayName'), str)
-            and r['DisplayName'].strip() and not r.get('SystemComponent')]
+    records = [r for r in records if isinstance(r.get('DisplayName'), str)
+               and r['DisplayName'].strip() and not r.get('SystemComponent')]
+    if cache is not None:
+        cache[cache_key] = records
+    return records
 
 
 def shell_link(data):
