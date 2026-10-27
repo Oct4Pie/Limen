@@ -900,6 +900,8 @@ write_runtime_manifest() {
         /opt/limen/steam-compat-diagnostics/toolmanifest.vdf \
         /opt/limen/steam-compat-diagnostics/compatibilitytool.vdf \
         /opt/limen/steam-compat/limen-steam-policy \
+        /opt/limen/steam-compat/steam-runtime-packages.json \
+        /opt/limen/steam-compat-diagnostics/steam-runtime-packages.json \
         /opt/limen/steam-compat/limen-title-routes \
         /opt/limen/steam-compat/limen-shader-cache \
         /opt/limen/steam-compat/limen-fossilize-replay \
@@ -1115,6 +1117,10 @@ install -m 0644 "$project_dir/guest/runtime/steam-compat/toolmanifest.vdf" "$pro
 install -d -m 0755 "$stage/opt/limen/steam-compat-diagnostics"
 install -m 0755 "$project_dir/guest/runtime/steam-compat-diagnostics/proton" "$stage/opt/limen/steam-compat-diagnostics/proton"
 install -m 0644 "$project_dir/guest/runtime/steam-compat-diagnostics/toolmanifest.vdf" "$project_dir/guest/runtime/steam-compat-diagnostics/compatibilitytool.vdf" "$stage/opt/limen/steam-compat-diagnostics/"
+for tool in steam-compat steam-compat-diagnostics; do
+    install -m 0644 "$project_dir/config/steam-runtime-packages.json" \
+        "$stage/opt/limen/$tool/steam-runtime-packages.json"
+done
 install -m 0755 "$project_dir/guest/runtime/proton-loader-watch" \
     "$stage/usr/local/bin/proton-loader-watch"
 install -m 0755 "$project_dir/guest/runtime/limen-desktop-session" \

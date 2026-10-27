@@ -70,6 +70,8 @@ ASSETS = {
 # healthy while failing only after the native Steam updater completed.
 REQUIRED_PATHS = (
     "/usr/local/share/limen/steam-runtime-packages.json",
+    "/opt/limen/steam-compat/steam-runtime-packages.json",
+    "/opt/limen/steam-compat-diagnostics/steam-runtime-packages.json",
     "/usr/sbin/sshd",
     "/usr/lib/openssh/sshd-session",
     "/usr/lib/openssh/sshd-auth",

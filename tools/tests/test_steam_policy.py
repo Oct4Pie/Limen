@@ -25,6 +25,21 @@ loader.exec_module(policy)
 
 
 class SteamPolicyTests(unittest.TestCase):
+    def test_relocated_steam_tool_loads_its_adjacent_package_catalogue(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tool = Path(temporary) / 'compat-tool'
+            tool.mkdir()
+            source = tool / 'limen-steam-policy'
+            source.write_text(Path(loader.path).read_text())
+            data = tool / 'steam-runtime-packages.json'
+            data.write_text(json.dumps({'native': ['9999999'], 'library_only': []}))
+            relocated_loader = SourceFileLoader('relocated_steam_policy', str(source))
+            relocated = importlib.util.module_from_spec(
+                importlib.util.spec_from_loader(relocated_loader.name, relocated_loader))
+            relocated_loader.exec_module(relocated)
+            self.assertEqual(relocated.NATIVE_TOOLS, {'9999999'})
+            self.assertEqual(relocated._tools_file, data.resolve())
+
     def test_mapping_preserves_unrelated_bytes_and_other_app_metadata(self):
         text = '// untouched comment\n"InstallConfigStore" { "Software" { "Valve" { "Steam" {\n' \
             '"AccountSecret" "never logged"\n"CompatToolMapping" { "0" { "name" "other" } ' \
