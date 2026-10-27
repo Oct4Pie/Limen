@@ -49,6 +49,13 @@ class GuestProfileValidation(unittest.TestCase):
     def test_complete_success_is_eligible(self):
         self.assertIs(validate_capture(self.value, self.reg, "warframe"), self.value)
 
+    def test_v2_named_game_capture_remains_eligible(self):
+        self.value.update(schema=2, origin='limen-vkCreateDevice-capture-v2')
+        self.value['application']['present'] = True
+        self.assertIs(validate_capture(self.value, self.reg, 'warframe'), self.value)
+        self.value['application']['present'] = False
+        self.reject()
+
     def test_probe_and_launcher_are_not_games(self):
         for name in ("d3ddriverquery64.exe", "Launcher.exe", "vulkaninfo", "re4.exe"):
             self.value["application"]["name"] = name
@@ -263,6 +270,27 @@ class NativeCaptureControls(unittest.TestCase):
     def test_downstream_mutation_cannot_change_observed_input(self):
         value = self.capture("mutate")
         self.assertEqual(value["device"]["feature_chain"][1]["fields"]["minLod"], 1)
+
+    def test_optional_instance_metadata_and_raw_api_are_preserved(self):
+        for mode in ('null-names', 'empty-names', 'api-zero', 'api-10', 'no-app'):
+            with self.subTest(mode=mode):
+                value = self.capture(mode)
+                self.assertEqual((value['schema'], value['origin']),
+                                 (2, 'limen-vkCreateDevice-capture-v2'))
+                app = value['application']
+                if mode == 'null-names':
+                    self.assertIsNone(app['name']); self.assertIsNone(app['engine'])
+                    self.assertTrue(app['present'])
+                elif mode == 'empty-names':
+                    self.assertEqual((app['name'], app['engine']), ('', ''))
+                    self.assertTrue(app['present'])
+                elif mode == 'api-zero':
+                    self.assertEqual(app['api_version'], 0)
+                elif mode == 'api-10':
+                    self.assertEqual(app['api_version'], 1 << 22)
+                else:
+                    self.assertEqual(app, dict(present=False, name=None, engine=None,
+                                              version=0, engine_version=0, api_version=0))
 
     def test_actual_driver_error_is_preserved(self):
         value = self.capture("failure")

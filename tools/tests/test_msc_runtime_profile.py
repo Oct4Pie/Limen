@@ -255,6 +255,55 @@ class RuntimeProfileTests(unittest.TestCase):
     def test_missing_application_record(self):
         self.run_profile(mode="missing-application", accepted=False)
 
+    def test_native_vulkan_10_and_zero_api_keep_the_raw_requested_version(self):
+        for requested in (0, 1 << 22):
+            with self.subTest(requested=requested):
+                value = copy.deepcopy(self.example)
+                value['application']['api_version'] = requested
+                value['device'].update(extensions=[], feature_chain=[], core_source='pEnabledFeatures')
+                result, _ = self.run_profile(value, mode='application-identity',
+                    path=self.out / ('native-api-' + str(requested) + '.json'))
+                self.assertEqual(result['application_api'], requested)
+
+    def test_v2_metadata_preserves_null_and_explicit_empty_names(self):
+        for name, engine in ((None, None), ('', ''), ('native-app', None)):
+            with self.subTest(name=name, engine=engine):
+                value = copy.deepcopy(self.example)
+                value.update(schema=2, origin='limen-vkCreateDevice-capture-v2')
+                value['application'].update(present=True, name=name, engine=engine)
+                result, _ = self.run_profile(value, mode='application-identity',
+                    path=self.out / ('native-names-' + str(name) + '-' + str(engine) + '.json'))
+                self.assertEqual(result['name_null'], name is None)
+                self.assertEqual(result['engine_null'], engine is None)
+
+    def test_v2_absent_application_info_matches_only_absent_record(self):
+        value = copy.deepcopy(self.example)
+        value.update(schema=2, origin='limen-vkCreateDevice-capture-v2')
+        value['application'] = dict(present=False, name=None, engine=None,
+                                    version=0, engine_version=0, api_version=0)
+        value['device'].update(extensions=[], feature_chain=[], core_source='pEnabledFeatures')
+        self.run_profile(value, mode='missing-application')
+
+    def test_legacy_empty_names_resolve_from_archive_without_changing_features(self):
+        value = copy.deepcopy(self.example)
+        value['application'].update(name='', engine='')
+        result, _ = self.run_profile(value, mode='legacy-null-presence')
+        self.assertEqual(result['robust'], 1)
+        self.assertTrue(result['null_descriptor'])
+        self.assertTrue(result['name_null'])
+        self.assertTrue(result['engine_null'])
+
+    def test_v2_invalid_presence_names_and_versions_are_rejected(self):
+        changes = [dict(present='true'), dict(name=True), dict(engine=12),
+                   dict(present=False), dict(api_version=1), dict(api_version=(1 << 29) | (1 << 22))]
+        for index, change in enumerate(changes):
+            with self.subTest(change=change):
+                value = copy.deepcopy(self.example)
+                value.update(schema=2, origin='limen-vkCreateDevice-capture-v2')
+                value['application']['present'] = True
+                value['application'].update(change)
+                self.run_profile(value, accepted=False, path=self.out / ('invalid-v2-' + str(index) + '.json'))
+
 
 if __name__ == "__main__":
     unittest.main()

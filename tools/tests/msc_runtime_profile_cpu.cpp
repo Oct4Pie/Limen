@@ -53,14 +53,31 @@ int main(int argc, char **argv) {
             accepted = profile.matches_application(&app);
         }
         if (mode == "missing-application") accepted = profile.matches_application(nullptr);
+        if (mode == "application-identity") {
+            auto app = profile.application_info();
+            accepted = profile.matches_application(&app);
+        }
+        if (mode == "legacy-null-presence") {
+            auto app = profile.application_info();
+            app.pApplicationName = nullptr;
+            app.pEngineName = nullptr;
+            accepted = profile.matches_application(&app);
+            // A later record cannot silently change the resolved presence.
+            app.pEngineName = "";
+            accepted = accepted && !profile.matches_application(&app);
+        }
     }
+    auto application = profile.application_info();
     float priority = loaded && profile.queues().size() > 1 ? profile.queues()[1].pQueuePriorities[1] : -1.0f;
     printf("{\"loaded\":%s,\"accepted\":%s,\"feature_queries\":%u,"
            "\"robust\":%u,\"geometry\":%u,\"null_descriptor\":%s,"
-           "\"extensions\":%zu,\"queues\":%zu,\"second_priority\":%.9g}\n",
+           "\"extensions\":%zu,\"queues\":%zu,\"second_priority\":%.9g,"
+           "\"application_api\":%u,\"name_null\":%s,\"engine_null\":%s}\n",
            loaded ? "true" : "false", accepted ? "true" : "false", feature_queries,
            profile.features2.features.robustBufferAccess, profile.features2.features.geometryShader,
            profile.enabled("nullDescriptor") ? "true" : "false", profile.extensions().size(),
-           profile.queues().size(), double(priority));
+           profile.queues().size(), double(priority), application.apiVersion,
+           application.pApplicationName ? "false" : "true",
+           application.pEngineName ? "false" : "true");
     return accepted ? 0 : 1;
 }

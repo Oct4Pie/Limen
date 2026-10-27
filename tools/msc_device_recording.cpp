@@ -40,7 +40,7 @@ uint64_t budget(const char *name, uint64_t maximum) {
     return !errno && !*end && n && n <= maximum ? n : 0;
 }
 bool selected(const VkApplicationInfo *app) {
-    return app && limen_capture_selected(app->pApplicationName);
+    return limen_capture_selected(app ? app->pApplicationName : nullptr);
 }
 bool small_file(int dir, const char *name, const void *data, size_t size) {
     int fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -199,7 +199,8 @@ struct LimenDeviceRecording::Impl {
         database->directory = directory;
         database->maximum_bytes = max_bytes;
         database->maximum_entries = max_entries;
-        if (!state->record_application_info(*app) || !state->record_physical_device_features(features)) return;
+        if ((app && !state->record_application_info(*app)) ||
+            !state->record_physical_device_features(features)) return;
         state->set_limen_recording_limits(max_calls, MAX_PENDING_PEAK);
         state->set_database_enable_compression(false);
         state->set_database_enable_checksum(false);

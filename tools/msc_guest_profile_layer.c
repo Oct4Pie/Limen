@@ -22,6 +22,7 @@ typedef struct instance_state {
     VkInstance instance;
     PFN_vkGetInstanceProcAddr gipa;
     char *name, *engine;
+    int application_present;
     uint32_t version, engine_version, api_version;
     struct instance_state *next;
 } instance_state;
@@ -46,6 +47,12 @@ static void json_string(FILE *out, const char *value)
         else fputc(*p, out);
     }
     fputc('"', out);
+}
+
+static void json_optional_string(FILE *out, const char *value)
+{
+    if (value) json_string(out, value);
+    else fputs("null", out);
 }
 
 static instance_state *instance_for(void *handle)
@@ -105,7 +112,7 @@ static FILE *capture_begin(instance_state *state, VkPhysicalDevice physical,
     struct utsname system;
     memset(&system, 0, sizeof(system));
     if (uname(&system) != 0) *complete = 0;
-    fputs("{\"schema\":1,\"origin\":\"limen-vkCreateDevice-capture-v1\",\"registry_sha256\":", out);
+    fputs("{\"schema\":2,\"origin\":\"limen-vkCreateDevice-capture-v2\",\"registry_sha256\":", out);
     json_string(out, LIMEN_PROFILE_REGISTRY_SHA256);
 #ifdef LIMEN_MSC_PROFILE_CPU_CONTROL
     fputs(",\"synthetic\":true", out);
@@ -117,8 +124,9 @@ static FILE *capture_begin(instance_state *state, VkPhysicalDevice physical,
     fprintf(out, ",\"process\":{\"pid\":%ld,\"platform\":", (long)getpid());
     json_string(out, system.sysname);
     fputs(",\"machine\":", out); json_string(out, system.machine);
-    fputs("},\"application\":{\"name\":", out); json_string(out, state->name);
-    fputs(",\"engine\":", out); json_string(out, state->engine);
+    fprintf(out, "},\"application\":{\"present\":%s,\"name\":", state->application_present ? "true" : "false");
+    json_optional_string(out, state->name);
+    fputs(",\"engine\":", out); json_optional_string(out, state->engine);
     fprintf(out, ",\"version\":%u,\"engine_version\":%u,\"api_version\":%u}",
             state->version, state->engine_version, state->api_version);
 
@@ -229,14 +237,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInf
     instance_state *state = calloc(1, sizeof(*state));
     if (!state) return VK_ERROR_OUT_OF_HOST_MEMORY;
     const VkApplicationInfo *app = info->pApplicationInfo;
-    state->name = strdup(app && app->pApplicationName ? app->pApplicationName : "");
-    state->engine = strdup(app && app->pEngineName ? app->pEngineName : "");
-    if (!state->name || !state->engine) {
+    state->application_present = app != NULL;
+    state->name = app && app->pApplicationName ? strdup(app->pApplicationName) : NULL;
+    state->engine = app && app->pEngineName ? strdup(app->pEngineName) : NULL;
+    if (app && ((app->pApplicationName && !state->name) || (app->pEngineName && !state->engine))) {
         free(state->name); free(state->engine); free(state); return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     state->version = app ? app->applicationVersion : 0;
     state->engine_version = app ? app->engineVersion : 0;
-    state->api_version = app ? app->apiVersion : VK_API_VERSION_1_0;
+    state->api_version = app ? app->apiVersion : 0;
     VkResult result = create(info, allocator, instance);
     if (result != VK_SUCCESS) { free(state->name); free(state->engine); free(state); return result; }
     state->key = *(void **)*instance; state->instance = *instance; state->gipa = gipa;

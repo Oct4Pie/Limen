@@ -81,12 +81,17 @@ int main(int argc, char **argv)
         .pApplicationName = !strcmp(argv[1], "probe") ? "d3ddriverquery64.exe" : "Warframe.x64.exe",
         .pEngineName = "DXVK", .apiVersion = VK_API_VERSION_1_3,
         .applicationVersion = 42, .engineVersion = VK_MAKE_VERSION(3,0,0) };
+    if (!strcmp(argv[1], "null-names")) { app.pApplicationName = NULL; app.pEngineName = NULL; }
+    if (!strcmp(argv[1], "empty-names")) { app.pApplicationName = ""; app.pEngineName = ""; }
+    if (!strcmp(argv[1], "api-zero")) app.apiVersion = 0;
+    if (!strcmp(argv[1], "api-10")) app.apiVersion = VK_API_VERSION_1_0;
     VkLayerInstanceLink ilink = { .pfnNextGetInstanceProcAddr = mock_gipa };
     VkLayerInstanceCreateInfo ichain = { .sType = VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO,
         .function = VK_LAYER_LINK_INFO, .u.pLayerInfo = &ilink };
     VkInstanceCreateInfo instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pNext = &ichain, .pApplicationInfo = &app };
     VkInstance instance;
+    if (!strcmp(argv[1], "no-app")) instance_info.pApplicationInfo = NULL;
     assert(vkCreateInstance(&instance_info, NULL, &instance) == VK_SUCCESS);
     assert(!ichain.u.pLayerInfo);
     assert(vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties") ==

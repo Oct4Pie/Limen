@@ -100,8 +100,11 @@ def validate_capture(capture, reg, game):
     for key in ("process", "application", "device", "physical_device"):
         if not isinstance(capture.get(key), dict):
             raise ValueError(f"missing or invalid {key} object")
-    if capture.get("schema") != SCHEMA or capture.get("origin") != ORIGIN:
+    if (capture.get("schema"), capture.get("origin")) not in (
+            (1, ORIGIN), (2, "limen-vkCreateDevice-capture-v2")):
         raise ValueError("not an actual device-create capture")
+    if capture["schema"] == 2 and capture["application"].get("present") is not True:
+        raise ValueError("game-bound capture requires application metadata")
     if capture.get("synthetic") is not False:
         raise ValueError("synthetic capture or missing production-capture marker")
     if (capture.get("complete") is not True

@@ -19,6 +19,12 @@ int main(void)
     for (unsigned i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
         assert(!setenv("LIMEN_FOSSILIZE_CAPTURE_APPID", valid[i], 1));
         assert(limen_capture_selected("app.exe"));
+        assert(limen_capture_selected(NULL));
+        assert(!setenv("LIMEN_FOSSILIZE_CAPTURE_APPLICATION", "app.exe", 1));
+        assert(limen_capture_selected("app.exe"));
+        assert(!limen_capture_selected(NULL));
+        assert(!limen_capture_selected("other.exe"));
+        assert(!setenv("LIMEN_FOSSILIZE_CAPTURE_APPLICATION", "*", 1));
     }
     const char *invalid[] = { "", "0", "042", "4294967296", "../app.exe",
         "exe-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",

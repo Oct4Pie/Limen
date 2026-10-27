@@ -145,10 +145,11 @@ int main(int argc, char **argv) {
     loader_mode = mode == "loader";
     char pid[32]; snprintf(pid, sizeof(pid), "%ld", long(getpid()));
     const char *selection = getenv("LIMEN_FOSSILIZE_CAPTURE_MODE");
+    const char *metadata = getenv("LIMEN_CPU_APPLICATION_CASE");
     if (!selection || strcmp(selection, "application"))
         setenv("LIMEN_FOSSILIZE_CAPTURE_PID", mode == "wrong-pid" ? "0" : pid, 1);
     setenv("LIMEN_FOSSILIZE_CAPTURE_APPLICATION", mode == "wrong-app" ? "different.exe" :
-           mode == "wildcard" ? "*" : "cpu-fixture.exe", 1);
+           mode == "wildcard" || metadata ? "*" : "cpu-fixture.exe", 1);
     if (loader_mode) {
         void *loader = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
         if (!loader) { fprintf(stderr, "%s\n", dlerror()); return 2; }
@@ -174,8 +175,14 @@ int main(int argc, char **argv) {
     link.u.pLayerInfo = mode == "no-bridge" ? &lower : &upper;
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "cpu-fixture.exe"; app.pEngineName = "DXVK"; app.apiVersion = VK_API_VERSION_1_3;
+    if (metadata && !strcmp(metadata, "null-names")) { app.pApplicationName = nullptr; app.pEngineName = nullptr; }
+    if (metadata && !strcmp(metadata, "null-engine")) app.pEngineName = nullptr;
+    if (metadata && !strcmp(metadata, "empty-names")) { app.pApplicationName = ""; app.pEngineName = ""; }
+    if (metadata && !strcmp(metadata, "api-zero")) app.apiVersion = 0;
+    if (metadata && !strcmp(metadata, "api-10")) app.apiVersion = VK_API_VERSION_1_0;
     VkInstanceCreateInfo info = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pNext = loader_mode ? nullptr : &link; info.pApplicationInfo = &app;
+    if (metadata && !strcmp(metadata, "no-app")) info.pApplicationInfo = nullptr;
     auto create = reinterpret_cast<PFN_vkCreateInstance>(fossil_gipa(VK_NULL_HANDLE, "vkCreateInstance"));
     VkInstance instance;
     assert(create(&info, nullptr, &instance) == VK_SUCCESS);

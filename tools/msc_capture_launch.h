@@ -56,8 +56,8 @@ static inline int limen_capture_selected(const char *application)
 {
     const char *name = getenv("LIMEN_FOSSILIZE_CAPTURE_APPLICATION");
     const char *pid = getenv("LIMEN_FOSSILIZE_CAPTURE_PID");
-    if (!name || !*name || strlen(name) > 4096 || !application ||
-        (strcmp(name, "*") && strcmp(name, application)))
+    if (!name || !*name || strlen(name) > 4096 ||
+        (strcmp(name, "*") && (!application || strcmp(name, application))))
         return 0;
     int mode = limen_capture_mode();
     if (mode == 2) return !pid && limen_capture_context();

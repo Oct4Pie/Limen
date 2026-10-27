@@ -154,7 +154,32 @@ def transform_device(text):
         "\t    incoming_opts.null_device) return false;\n"
         "\tVkApplicationInfo guest_app = guest_profile.application_info();\n"
         "\tOptions opts = incoming_opts;\n"
-        "\topts.application_info = &guest_app;")
+        "\topts.application_info = guest_profile.application_present() ? &guest_app : nullptr;")
+    text = replace_once(text,
+        "\tuint32_t target_api_version = opts.application_info ? opts.application_info->apiVersion : instance_api_version;",
+        "\tuint32_t target_api_version = guest_profile.effective_api_version();")
+    text = replace_once(text,
+        "\tinstance_info.pApplicationInfo = opts.application_info ? opts.application_info : &app;",
+        "\tinstance_info.pApplicationInfo = opts.application_info;")
+    text = replace_once(text,
+        '\tVkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };\n'
+        '\tapp.apiVersion = instance_api_version;\n'
+        '\tapp.pApplicationName = "Fossilize Replayer";\n'
+        '\tapp.pEngineName = "Fossilize";\n', '')
+    text = replace_once(text,
+        "filter_instance_extension(ext.extensionName, instance_info.pApplicationInfo->apiVersion)",
+        "filter_instance_extension(ext.extensionName, target_api_version)")
+    text = replace_once(text,
+        "\tif (!opts.application_info)\n\t\ttarget_api_version = instance_api_version < gpu_api_version ? instance_api_version : gpu_api_version;",
+        "\t// Missing application metadata requests Vulkan 1.0, not the host maximum.")
+    # Core 1.1 query names may be absent on an API-1.0 instance. Upstream
+    # enables the KHR instance extension; use its identical query entrypoints.
+    aliases = ['Features', 'Properties', 'FormatProperties', 'ImageFormatProperties',
+               'QueueFamilyProperties', 'MemoryProperties', 'SparseImageFormatProperties']
+    text = replace_once(text, "\tvolkLoadInstance(instance);",
+        "\tvolkLoadInstance(instance);\n" + '\n'.join(
+            f'\tif (!vkGetPhysicalDevice{name}2) vkGetPhysicalDevice{name}2 = vkGetPhysicalDevice{name}2KHR;'
+            for name in aliases))
     start = text.index("\tfor (auto &ext : device_ext_props)\n")
     end = text.index("\n\tsupports_pipeline_feedback =", start)
     text = text[:start] + (

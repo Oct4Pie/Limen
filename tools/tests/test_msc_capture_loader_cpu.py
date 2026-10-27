@@ -67,12 +67,14 @@ def main():
                              'LD_PRELOAD', 'FOSSILIZE_DUMP_SYNC', 'FOSSILIZE_DUMP_SIGSEGV',
                              'FOSSILIZE_PRECOMPILE_QA')}
     cases = [
-        ('ordered', 'VK_LAYER_fossilize:VK_LAYER_LIMEN_msc_device_capture', 2),
-        ('reversed', 'VK_LAYER_LIMEN_msc_device_capture:VK_LAYER_fossilize', 0),
-        ('disabled', '', 0),
+        ('ordered', 'VK_LAYER_fossilize:VK_LAYER_LIMEN_msc_device_capture', 2, None),
+        ('reversed', 'VK_LAYER_LIMEN_msc_device_capture:VK_LAYER_fossilize', 0, None),
+        ('disabled', '', 0, None),
     ]
+    cases += [(name, 'VK_LAYER_fossilize:VK_LAYER_LIMEN_msc_device_capture', 2, name)
+              for name in ('null-names', 'null-engine', 'empty-names', 'api-zero', 'api-10', 'no-app')]
     results = []
-    for name, order, expected_count in cases:
+    for name, order, expected_count, metadata in cases:
         case = output / name
         bound = case / 'devices'
         bound.mkdir(parents=True, mode=0o700)
@@ -87,6 +89,8 @@ def main():
                            LIMEN_FOSSILIZE_CAPTURE_DIR=str(bound),
                            LIMEN_FOSSILIZE_CAPTURE_APPID='230410', LIMEN_FOSSILIZE_CAPTURE_LANE='kosmickrisp',
                            LIMEN_MSC_CAPTURE_SESSION=session)
+        if metadata:
+            environment['LIMEN_CPU_APPLICATION_CASE'] = metadata
         run = subprocess.run([str(app), str(loader), 'unused', 'loader'], cwd=case,
                              env=environment, capture_output=True, text=True, timeout=20)
         (case / 'run.log').write_text(run.stdout + run.stderr)
@@ -115,6 +119,21 @@ def main():
             row = expected[shaders[0]]
             assert profile['synthetic'] is True and profile['complete'] is True
             assert profile['vkCreateDevice_result'] == 0 and profile['session'] == session
+            assert profile['schema'] == 2
+            app_info = profile['application']
+            if metadata == 'null-names':
+                assert app_info['name'] is None and app_info['engine'] is None
+            elif metadata == 'null-engine':
+                assert app_info['engine'] is None
+            elif metadata == 'empty-names':
+                assert app_info['name'] == '' and app_info['engine'] == ''
+            elif metadata == 'api-zero':
+                assert app_info['api_version'] == 0
+            elif metadata == 'api-10':
+                assert app_info['api_version'] == 1 << 22
+            elif metadata == 'no-app':
+                assert app_info == dict(present=False, name=None, engine=None,
+                                        version=0, engine_version=0, api_version=0)
             assert profile['process']['pid'] == receipt['pid'] == row['pid']
             assert profile['device']['core_features']['geometryShader'] == row['geometry']
             assert receipt['association'] == 'successful-vkCreateDevice'

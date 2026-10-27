@@ -61,6 +61,47 @@ def main():
         ("missing-application", [], 1, 0),
         ("malformed-application", [b"{"], 1, 0),
     ]
+    cases = [(*case, profile) for case in cases]
+    # Derived metadata-only CPU fixtures, never device captures or GPU replay.
+    # Clear device features so no source game's enablement is claimed here.
+    def metadata_fixture(name, engine, api, *, present=True, legacy=False):
+        value = copy.deepcopy(profile)
+        value['session'] = 'cpu-optional-application-metadata'
+        value.update(schema=1 if legacy else 2,
+                     origin='limen-vkCreateDevice-capture-v1' if legacy else 'limen-vkCreateDevice-capture-v2')
+        value['application'] = dict(name=name, engine=engine, version=0, engine_version=0, api_version=api)
+        if not legacy:
+            value['application']['present'] = present
+        value['device'].update(extensions=[], feature_chain=[], core_source='none',
+                              core_features=dict.fromkeys(value['device']['core_features'], 0))
+        info = dict(applicationVersion=0, engineVersion=0, apiVersion=api) if present else {}
+        if present and name is not None:
+            info['applicationName'] = name
+        if present and engine is not None:
+            info['engineName'] = engine
+        record = dict(version=6, applicationInfo=info, physicalDeviceFeatures=dict(robustBufferAccess=0))
+        return value, record
+    for name, engine, api, label in (
+            ('cpu-native', None, 0, 'zero-api-null-engine'),
+            ('cpu-native', None, 1 << 22, 'vulkan-10-null-engine'),
+            (None, None, 1 << 22, 'null-names'),
+            ('', '', 0, 'explicit-empty-names')):
+        value, record = metadata_fixture(name, engine, api)
+        cases.append((label, [record], 0, 1, value))
+    value, record = metadata_fixture(None, None, 0, present=False)
+    cases.append(('absent-app-info', [record], 0, 1, value))
+    explicit = copy.deepcopy(record)
+    explicit['applicationInfo'] = dict(apiVersion=0, applicationVersion=0, engineVersion=0)
+    cases.append(('absent-then-explicit-app-info', [record, explicit], 1, 1, value))
+    value, record = metadata_fixture('', '', 1 << 22, legacy=True)
+    record['applicationInfo'].pop('applicationName')
+    record['applicationInfo'].pop('engineName')
+    cases.append(('legacy-null-names', [record], 0, 1, value))
+    changed = copy.deepcopy(record)
+    changed['applicationInfo']['engineName'] = ''
+    cases.append(('legacy-null-then-empty-engine', [record, changed], 1, 1, value))
+    value, record = metadata_fixture('', '', 1 << 22, present=False, legacy=True)
+    cases.append(('legacy-absent-app-info', [record], 0, 1, value))
     # This double is generated only in the disposable test directory, never in
     # the runtime header/production patch. The full real application loop runs.
     device = (source / "cli/device.cpp").read_text()
@@ -88,14 +129,20 @@ def main():
     environment = dict(os.environ, LIMEN_FOSSILIZE_DEVICE_PROFILE=str(out / "profile.json"),
                        LD_DEBUG="libs")
     environment.pop("LD_PRELOAD", None)
-    for name, entries, code, boundaries in cases:
+    for name, entries, code, boundaries, case_profile in cases:
         path = out / (name + ".foz")
         archive(path, entries)
+        env = dict(environment)
+        if case_profile is not profile:
+            profile_path = out / (name + '-cpu-fixture.json')
+            profile_path.write_text(json.dumps(case_profile))
+            env['LIMEN_FOSSILIZE_DEVICE_PROFILE'] = str(profile_path)
         run = subprocess.run([str(cpu_binary), "--num-threads", "1", str(path)],
-                             cwd=out, env=environment, capture_output=True, text=True, timeout=30)
+                             cwd=out, env=env, capture_output=True, text=True, timeout=30)
         log = run.stdout + run.stderr
         (out / (name + ".log")).write_text(log)
         observed = dict(name=name, returncode=run.returncode,
+                        derived_metadata_cpu_fixture=case_profile is not profile,
                         cpu_device_boundaries=log.count(BOUNDARY),
                         vulkan_loader_seen="libvulkan" in log.lower(),
                         production_success_marker="LIMEN_FOSSILIZE_RUNTIME_PROFILE " in log)
