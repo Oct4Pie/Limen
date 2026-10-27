@@ -6,10 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Version 2 adds the distinct immutable-image staging state.  It must not be
-/// collapsed into `NotInstalled`: the app can then tell a fresh guest from one
-/// whose native client is genuinely absent.
-pub const STEAM_LIBRARY_REPORT_SCHEMA_VERSION: u32 = 2;
+/// Version 3 adds per-app readiness. Version 2 introduced immutable-image
+/// staging, distinct from a client that is genuinely absent.
+pub const STEAM_LIBRARY_REPORT_SCHEMA_VERSION: u32 = 3;
 
 /// Read-only Steam inventory returned by the unprivileged guest's control
 /// agent. All title identifiers are safe Limen title IDs (`steam-<appid>`).
@@ -58,6 +57,34 @@ pub struct SteamInstalledTitle {
     pub title_id: String,
     pub display_name: String,
     pub installed_bytes: u64,
+    #[serde(default)]
+    pub installation_state: AppInstallationState,
+}
+
+/// Filesystem-observed readiness, independent of the selected graphics route.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppInstallationState {
+    /// Default keeps older reports readable; new discovery must inspect state.
+    #[default]
+    Installed,
+    Downloading,
+    NeedsUpdate,
+    Missing,
+    Unknown,
+}
+
+impl AppInstallationState {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Installed => "Installed",
+            Self::Downloading => "Downloading",
+            Self::NeedsUpdate => "Needs an update",
+            Self::Missing => "Missing",
+            Self::Unknown => "Not ready",
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1914,6 +1914,7 @@ mod tests {
             title_id: "steam-480".into(),
             display_name: "Spacewar".into(),
             installed_bytes: 1,
+            installation_state: limen_core::AppInstallationState::Installed,
         });
         let report = limen_protocol::WindowReport {
             steam_library: Some(Box::new(library.clone())),
@@ -1958,6 +1959,7 @@ mod tests {
             title_id: "steam-480".into(),
             display_name: "Spacewar".into(),
             installed_bytes: 1,
+            installation_state: limen_core::AppInstallationState::Installed,
         });
         controller.steam_library = Some(library);
         controller.last_steam_launch = Some((480, std::time::Instant::now()));

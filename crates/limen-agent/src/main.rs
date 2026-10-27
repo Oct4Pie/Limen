@@ -255,12 +255,26 @@ impl FilesystemSteamLibrarySource {
         let mut directories = Vec::new();
         add_steamapps_directory(&mut directories, &primary, &home);
         let library_folders = primary.join("libraryfolders.vdf");
+        match std::fs::symlink_metadata(&library_folders) {
+            Ok(metadata) if !metadata.is_file() || metadata.len() > 1024 * 1024 => {
+                return Err(
+                    "Steam library folders must be a regular file no larger than 1 MiB".into(),
+                );
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("could not inspect Steam library folders: {error}"));
+            }
+            _ => {}
+        }
         let source = match std::fs::read_to_string(&library_folders) {
             Ok(source) => source,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(directories),
             Err(error) => return Err(format!("could not read Steam library folders: {error}")),
         };
         for path in vdf_values(&source, "path") {
+            if directories.len() >= 64 {
+                return Err("Steam lists more than 64 libraries".into());
+            }
             let candidate = PathBuf::from(path).join("steamapps");
             add_steamapps_directory(&mut directories, &candidate, &home);
         }
@@ -325,6 +339,9 @@ impl SteamLibrarySource for FilesystemSteamLibrarySource {
                 }
                 let source = std::fs::read_to_string(entry.path())
                     .map_err(|error| format!("could not read Steam manifest: {error}"))?;
+                if is_steam_compatibility_package(&steamapps, &source) {
+                    continue;
+                }
                 if let Some(title) = parse_installed_title(&source)
                     && !titles
                         .iter()
@@ -353,18 +370,25 @@ impl SteamLibrarySource for FilesystemSteamLibrarySource {
     }
 }
 
-fn add_steamapps_directory(directories: &mut Vec<PathBuf>, path: &Path, home: &Path) {
+fn add_steamapps_directory(directories: &mut Vec<PathBuf>, path: &Path, _home: &Path) {
     let Ok(path) = std::fs::canonicalize(path) else {
         return;
     };
-    if path.starts_with(home) && !directories.contains(&path) {
+    if path.is_dir() && !directories.contains(&path) {
         directories.push(path);
     }
 }
 
 fn parse_installed_title(source: &str) -> Option<SteamInstalledTitle> {
     let app_id = vdf_values(source, "appid").into_iter().next()?;
-    if app_id.is_empty() || !app_id.bytes().all(|byte| byte.is_ascii_digit()) {
+    let numeric_id = app_id.parse::<u32>().ok()?;
+    if numeric_id == 0 || numeric_id.to_string() != app_id {
+        return None;
+    }
+    let packages: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
+        serde_json::from_str(include_str!("../../../config/steam-runtime-packages.json"))
+            .expect("bundled Steam tool IDs are valid JSON");
+    if packages.values().any(|group| group.contains_key(&app_id)) {
         return None;
     }
     let display_name = vdf_values(source, "name").into_iter().next().map_or_else(
@@ -380,7 +404,45 @@ fn parse_installed_title(source: &str) -> Option<SteamInstalledTitle> {
         title_id: format!("steam-{app_id}"),
         display_name,
         installed_bytes,
+        installation_state: steam_installation_state(source),
     })
+}
+
+fn is_steam_compatibility_package(steamapps: &Path, source: &str) -> bool {
+    let Some(directory) = vdf_values(source, "installdir").into_iter().next() else {
+        return false;
+    };
+    if directory.is_empty()
+        || matches!(directory.as_str(), "." | "..")
+        || directory.contains(['/', '\\'])
+    {
+        return false;
+    }
+    let install = steamapps.join("common").join(directory);
+    ["toolmanifest.vdf", "compatibilitytool.vdf"]
+        .iter()
+        .any(|name| {
+            std::fs::symlink_metadata(install.join(name)).is_ok_and(|metadata| metadata.is_file())
+        })
+}
+
+fn steam_installation_state(source: &str) -> limen_core::AppInstallationState {
+    use limen_core::AppInstallationState;
+    let flags = vdf_values(source, "StateFlags")
+        .first()
+        .and_then(|value| value.parse::<u32>().ok());
+    match flags {
+        // Running is compatible with fully installed; update bits are not.
+        Some(4 | 68) => AppInstallationState::Installed,
+        Some(flags) if flags & ((1 << 8) | (1 << 10) | (0x1f << 19)) != 0 => {
+            AppInstallationState::Downloading
+        }
+        Some(flags) if flags & ((1 << 1) | (1 << 9)) != 0 => AppInstallationState::NeedsUpdate,
+        Some(flags) if flags & (1 | (1 << 5) | (1 << 7) | (1 << 11)) != 0 => {
+            AppInstallationState::Missing
+        }
+        _ => AppInstallationState::Unknown,
+    }
 }
 
 fn vdf_values(source: &str, wanted_key: &str) -> Vec<String> {
@@ -836,10 +898,75 @@ mod tests {
         std::fs::write(
             path,
             format!(
-                "\"AppState\"\n{{\n  \"appid\" \"{app_id}\"\n  \"name\" \"{name}\"\n  \"SizeOnDisk\" \"{size}\"\n}}\n"
+                "\"AppState\"\n{{\n  \"appid\" \"{app_id}\"\n  \"name\" \"{name}\"\n  \"StateFlags\" \"4\"\n  \"SizeOnDisk\" \"{size}\"\n}}\n"
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn installed_state_handles_updates_running_and_missing_flags() {
+        use limen_core::AppInstallationState;
+        for (flags, expected) in [
+            ("4", AppInstallationState::Installed),
+            ("68", AppInstallationState::Installed),
+            ("6", AppInstallationState::NeedsUpdate),
+            ("516", AppInstallationState::NeedsUpdate),
+            ("1048580", AppInstallationState::Downloading),
+            ("260", AppInstallationState::Downloading),
+            ("1", AppInstallationState::Missing),
+            ("36", AppInstallationState::Missing),
+            ("0", AppInstallationState::Unknown),
+            ("broken", AppInstallationState::Unknown),
+        ] {
+            let source = format!("\"appid\" \"231250\"\n\"StateFlags\" \"{flags}\"\n");
+            assert_eq!(
+                parse_installed_title(&source).unwrap().installation_state,
+                expected
+            );
+        }
+        assert_eq!(
+            parse_installed_title("\"appid\" \"231250\"")
+                .unwrap()
+                .installation_state,
+            AppInstallationState::Unknown
+        );
+        for appid in [
+            "228980",
+            "4427310",
+            "4628740",
+            "3127680",
+            "0",
+            "00480",
+            "4294967296",
+        ] {
+            assert!(
+                parse_installed_title(&format!("\"appid\" \"{appid}\"\n\"StateFlags\" \"4\"\n"))
+                    .is_none()
+            );
+        }
+        // Steam marks this playable benchmark Tool too; it is not a runtime package.
+        assert!(parse_installed_title("\"appid\" \"3132990\"\n\"StateFlags\" \"4\"\n").is_some());
+    }
+
+    #[test]
+    fn compatibility_manifests_hide_future_runtime_packages_without_name_guesses() {
+        let directory = tempdir().unwrap();
+        let steamapps = directory.path();
+        let install = steamapps.join("common/Future Runtime");
+        std::fs::create_dir_all(&install).unwrap();
+        let source = "\"installdir\" \"Future Runtime\"";
+        assert!(!is_steam_compatibility_package(steamapps, source));
+        std::fs::write(install.join("toolmanifest.vdf"), "metadata").unwrap();
+        assert!(is_steam_compatibility_package(steamapps, source));
+        assert!(!is_steam_compatibility_package(
+            steamapps,
+            "\"installdir\" \"../Future Runtime\""
+        ));
+        assert!(!is_steam_compatibility_package(
+            steamapps,
+            "\"installdir\" \"..\\\\Future Runtime\""
+        ));
     }
 
     #[test]
@@ -848,7 +975,7 @@ mod tests {
         let home = temporary.path().join("home");
         let steam = home.join(".local/share/Steam");
         let primary = steam.join("steamapps");
-        let second_library = home.join("Games/SteamLibrary");
+        let second_library = temporary.path().join("external/SteamLibrary");
         std::fs::create_dir_all(steam.join("steamrtarm64")).unwrap();
         std::fs::create_dir_all(steam.join("config")).unwrap();
         std::fs::create_dir_all(&primary).unwrap();
@@ -894,11 +1021,13 @@ mod tests {
                         title_id: "steam-480".to_owned(),
                         display_name: "Spacewar".to_owned(),
                         installed_bytes: 100,
+                        installation_state: limen_core::AppInstallationState::Installed,
                     },
                     SteamInstalledTitle {
                         title_id: "steam-570".to_owned(),
                         display_name: "Dota 2".to_owned(),
                         installed_bytes: 200,
+                        installation_state: limen_core::AppInstallationState::Installed,
                     },
                 ],
                 installed_bytes: 300,

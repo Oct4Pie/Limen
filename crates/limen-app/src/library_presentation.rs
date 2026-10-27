@@ -76,7 +76,13 @@ impl LibraryPresentation {
             LibrarySnapshot::Reported(report) => Self {
                 summary: library_summary(
                     &report.client,
-                    report.titles.len(),
+                    report
+                        .titles
+                        .iter()
+                        .filter(|title| {
+                            title.installation_state == limen_core::AppInstallationState::Installed
+                        })
+                        .count(),
                     report
                         .titles
                         .iter()
@@ -153,6 +159,13 @@ fn graphics_stack_line(stack: &LibraryGraphicsStack) -> String {
 }
 
 fn title_line(title: &LibraryTitle) -> String {
+    if title.installation_state != limen_core::AppInstallationState::Installed {
+        return format!(
+            "{} · {}",
+            title.display_name,
+            title.installation_state.label()
+        );
+    }
     if let Err(error) = &title.graphics {
         return format!(
             "{} · {} · {}. Choose Use App Default to reset this app.",
@@ -241,6 +254,7 @@ mod tests {
                 title_id: "steam-480".to_owned(),
                 display_name: "Spacewar".to_owned(),
                 installed_bytes: 100,
+                installation_state: limen_core::AppInstallationState::Installed,
                 graphics: Ok(ResolvedGraphicsPreferences {
                     stack: "neptune-dxmt".to_owned(),
                     objective: SelectionObjective::Compatibility,

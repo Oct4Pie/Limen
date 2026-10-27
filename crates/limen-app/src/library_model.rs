@@ -80,6 +80,7 @@ pub struct LibraryTitle {
     pub title_id: String,
     pub display_name: String,
     pub installed_bytes: u64,
+    pub installation_state: limen_core::AppInstallationState,
     /// A failed record has no graphics route; other titles remain resolvable.
     pub graphics: std::result::Result<ResolvedGraphicsPreferences, String>,
     pub uses_title_override: bool,
@@ -210,13 +211,12 @@ impl LibraryLaunchIntent {
             }
         } else {
             if let Some(library) = library {
-                anyhow::ensure!(
-                    library
-                        .titles
-                        .iter()
-                        .any(|title| title.title_id == self.title_id),
-                    "This app is no longer installed."
-                );
+                let title = library
+                    .titles
+                    .iter()
+                    .find(|title| title.title_id == self.title_id)
+                    .context("This app is no longer installed.")?;
+                ensure_app_ready(title)?;
             }
             if let Some(desktop) = desktop {
                 anyhow::ensure!(
@@ -700,6 +700,7 @@ impl LibraryModel {
             .iter()
             .find(|title| title.title_id == title_id)
             .context("This app is no longer installed.")?;
+        ensure_app_ready(installed)?;
         let capabilities =
             capabilities.context("Limen hasn’t finished checking this Mac’s graphics support. Start Limen, then try again in a moment.")?;
         let app = self.store.load_app()?;
@@ -845,12 +846,23 @@ impl LibraryModel {
             title_id: title.title_id.clone(),
             display_name: title.display_name.clone(),
             installed_bytes: title.installed_bytes,
+            installation_state: title.installation_state,
             graphics,
             uses_title_override,
             requested_stack,
             api_routes,
         }
     }
+}
+
+fn ensure_app_ready(title: &limen_core::SteamInstalledTitle) -> Result<()> {
+    anyhow::ensure!(
+        title.installation_state == limen_core::AppInstallationState::Installed,
+        "{}: {}. Check its launcher on the desktop.",
+        title.display_name,
+        title.installation_state.label()
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1001,6 +1013,7 @@ mod tests {
                 title_id: "steam-480".to_owned(),
                 display_name: "Spacewar".to_owned(),
                 installed_bytes: 100,
+                installation_state: limen_core::AppInstallationState::Installed,
             }],
             installed_bytes: 100,
         }
@@ -1014,6 +1027,29 @@ mod tests {
                 .as_path(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn unready_apps_stay_visible_but_cannot_launch() {
+        let directory = tempfile::tempdir().unwrap();
+        let model = model(directory.path().to_path_buf());
+        for state in [
+            limen_core::AppInstallationState::Downloading,
+            limen_core::AppInstallationState::NeedsUpdate,
+            limen_core::AppInstallationState::Missing,
+            limen_core::AppInstallationState::Unknown,
+        ] {
+            let mut guest = report();
+            guest.titles[0].installation_state = state;
+            let LibrarySnapshot::Reported(snapshot) = model.snapshot(Some(&guest)).unwrap() else {
+                panic!("unready apps must stay in the Library");
+            };
+            assert_eq!(snapshot.titles[0].installation_state, state);
+            let error = model
+                .launch_configuration(Some(&guest), None, "steam-480")
+                .unwrap_err();
+            assert!(error.to_string().contains(state.label()));
+        }
     }
 
     fn capabilities_with_dxmt_abi() -> RuntimeCapabilities {
@@ -1208,6 +1244,7 @@ mod tests {
             title_id: "steam-7".into(),
             display_name: "Working title".into(),
             installed_bytes: 200,
+            installation_state: limen_core::AppInstallationState::Installed,
         });
         guest.installed_bytes = 300;
         store

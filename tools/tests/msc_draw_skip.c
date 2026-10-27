@@ -21,7 +21,7 @@
 static uint32_t *mapped;
 static VkCommandBuffer recorded;
 static unsigned test_index;
-static bool should_skip, use_query;
+static bool should_skip, use_query, synchronous_baseline;
 static bool precise_query, statistics_query;
 static bool skip_occlusion;
 static bool protect_targets;
@@ -75,7 +75,7 @@ static VkResult wait_and_repeat(VkQueue queue) {
         if (explicit_clear) expected = 11;
         for (unsigned i = 0; i < 16; ++i) assert(mapped[i] == expected);
 #ifndef LIMEN_USE_VOLK
-        if (!explicit_clear) {
+        if (!explicit_clear && !synchronous_baseline) {
             if (omitted) assert(draw_elapsed_ns < 100000000ull);
             else assert(draw_elapsed_ns > 150000000ull);
         }
@@ -138,6 +138,10 @@ int main(int argc,char **argv) {
     CHECK(volkInitialize());
 #endif
     should_skip = strcmp(argv[3],"off") != 0;
+    /* The blocking baseline finishes creation before draw. The artificial
+     * deferred-worker delay therefore isn't a draw-time expectation there. */
+    synchronous_baseline = !strcmp(argv[4], "sync");
+    assert(!synchronous_baseline || !should_skip);
     use_query = !strcmp(argv[4],"query");
     precise_query = !strcmp(argv[4],"precise") || !strcmp(argv[4],"fail-precise");
     statistics_query = !strcmp(argv[4],"statistics");

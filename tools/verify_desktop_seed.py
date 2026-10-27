@@ -69,6 +69,7 @@ ASSETS = {
 # desktop/Steam closure that has previously caused a packaged app to look
 # healthy while failing only after the native Steam updater completed.
 REQUIRED_PATHS = (
+    "/usr/local/share/limen/steam-runtime-packages.json",
     "/usr/sbin/sshd",
     "/usr/lib/openssh/sshd-session",
     "/usr/lib/openssh/sshd-auth",

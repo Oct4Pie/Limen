@@ -87,6 +87,6 @@ pub use selection::{
     resolve_graphics_stack_from_store, select_backend,
 };
 pub use steam_library::{
-    STEAM_LIBRARY_REPORT_SCHEMA_VERSION, SteamClientEvidence, SteamInstalledTitle,
-    SteamLibraryReport,
+    AppInstallationState, STEAM_LIBRARY_REPORT_SCHEMA_VERSION, SteamClientEvidence,
+    SteamInstalledTitle, SteamLibraryReport,
 };

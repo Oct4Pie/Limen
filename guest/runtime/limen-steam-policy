@@ -22,8 +22,11 @@ TOOL = "limen-proton-11.0-2c"
 DIAGNOSTICS_TOOL = TOOL + "-diagnostics"
 # These are native compatibility/runtime packages, not games. Their files can
 # be absent during an update, so manifest discovery alone isn't sufficient.
-NATIVE_TOOLS = {'1070560', '1391110', '1628350', '4183110', '4185400',
-                '1493710', '2805730', '3127680'}
+_tools_file = next(path for path in (
+    Path('/usr/local/share/limen/steam-runtime-packages.json'),
+    Path(__file__).resolve().parents[2] / 'config/steam-runtime-packages.json',
+) if path.is_file())
+NATIVE_TOOLS = set(json.loads(_tools_file.read_text())['native'])
 PATH = ("InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping")
 TOKEN = re.compile(r'\s+|//[^\n]*|"(?:\\.|[^"\\])*"|[{}]|[^\s{}"]+')
 

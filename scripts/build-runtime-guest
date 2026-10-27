@@ -1062,6 +1062,8 @@ install -m 0755 "$project_dir/guest/runtime/limen-exe-icon" "$stage/usr/local/bi
 install -m 0755 "$project_dir/guest/runtime/limen-game-diagnostics" "$stage/usr/local/bin/limen-game-diagnostics"
 install -m 0755 "$project_dir/guest/runtime/limen-run-logged" "$stage/usr/local/bin/limen-run-logged"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-policy" "$stage/usr/local/bin/limen-steam-policy"
+install -d "$stage/usr/local/share/limen"
+install -m 0644 "$project_dir/config/steam-runtime-packages.json" "$stage/usr/local/share/limen/steam-runtime-packages.json"
 install -m 0755 "$project_dir/guest/runtime/limen-title-routes" "$stage/usr/local/bin/limen-title-routes"
 install -m 0755 "$project_dir/guest/runtime/limen-shader-cache" "$stage/usr/local/bin/limen-shader-cache"
 install -m 0755 "$project_dir/guest/runtime/limen-steam-prefix" "$stage/usr/local/bin/limen-steam-prefix"
@@ -1479,6 +1481,7 @@ fi
         "$project_dir/guest/runtime/limen-game-diagnostics" \
         "$project_dir/guest/runtime/limen-run-logged" \
         "$project_dir/guest/runtime/limen-steam-policy" \
+        "$project_dir/config/steam-runtime-packages.json" \
         "$project_dir/guest/runtime/limen-title-routes" \
         "$project_dir/guest/runtime/limen-shader-cache" \
         "$project_dir/guest/runtime/limen-fossilize-replay" \

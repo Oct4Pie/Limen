@@ -105,8 +105,17 @@ fn record_cold_draw_policy(route: &mut RouteSummary, event: &GuestSession) {
             compiler.prune_emulation = Some(faster);
             compiler.observed_emulation = Some(faster);
             compiler.compile_qos = Some(faster);
+            compiler.maximize_compilation = faster;
+            if let Some(tasks) = &mut compiler.metal_tasks {
+                tasks.asynchronous = faster;
+            }
             if let Some(futures) = &mut compiler.pipeline_futures {
                 futures.enabled = faster;
+                futures.guest_creation = Some(if faster {
+                    limen_core::PipelineGuestCreation::Tracked
+                } else {
+                    limen_core::PipelineGuestCreation::Sync
+                });
             }
         }
     }
@@ -803,6 +812,44 @@ impl SessionTelemetry {
 mod tests {
     use super::*;
     use crate::telemetry::ConsentChoice;
+    #[test]
+    fn non_warframe_baseline_and_independent_skip_choice_reach_history() {
+        let mut route = RouteSummary {
+            compiler_policy: Some(
+                serde_json::from_value(serde_json::json!({
+                    "compiler": "msc", "workers": 4, "lean": true,
+                    "maximize_compilation": true,
+                    "metal_tasks": {"asynchronous": true, "inflight": 0},
+                    "pipeline_futures": {"enabled": true, "threads": 4,
+                        "promote": true, "dedupe": true, "guest_creation": "tracked"}
+                }))
+                .unwrap(),
+            ),
+            ..RouteSummary::default()
+        };
+        let mut start = event("baseline", None, None);
+        start.steam_app_id = Some(231_250);
+        start.title_id = Some("steam-231250".into());
+        start.faster_shader_preparation = Some(false);
+        start.cold_draws = Some(limen_core::ColdDrawPolicy::default());
+        record_cold_draw_policy(&mut route, &start);
+        let policy = route.compiler_policy.as_ref().unwrap();
+        assert!(!policy.maximize_compilation);
+        assert!(!policy.metal_tasks.as_ref().unwrap().asynchronous);
+        assert!(!policy.pipeline_futures.as_ref().unwrap().enabled);
+        assert_eq!(
+            policy.pipeline_futures.as_ref().unwrap().guest_creation,
+            Some(limen_core::PipelineGuestCreation::Sync)
+        );
+        start.cold_draws.as_mut().unwrap().mode = limen_core::ColdDrawMode::SkipUntilReady;
+        record_cold_draw_policy(&mut route, &start);
+        let policy = route.compiler_policy.unwrap();
+        assert_eq!(policy.faster_shader_preparation, Some(false));
+        assert!(!policy.maximize_compilation);
+        assert!(policy.pipeline_futures.as_ref().unwrap().enabled);
+        assert_eq!(route.requested["faster-shader-preparation"], "false");
+        assert_eq!(route.requested["cold-scene-effects"], "skip-until-ready");
+    }
     fn event(id: &str, status: Option<i32>, exception: Option<&str>) -> GuestSession {
         GuestSession {
             schema_version: 1,

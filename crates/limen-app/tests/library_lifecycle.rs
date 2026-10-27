@@ -22,6 +22,7 @@ fn guest() -> SteamLibraryReport {
             title_id: "steam-480".into(),
             display_name: "Spacewar".into(),
             installed_bytes: 100,
+            installation_state: limen_core::AppInstallationState::Installed,
         }],
         ..SteamLibraryReport::unavailable()
     }
@@ -53,6 +54,7 @@ fn snapshot() -> LibrarySnapshot {
             title_id: "steam-480".into(),
             display_name: "Spacewar".into(),
             installed_bytes: 100,
+            installation_state: limen_core::AppInstallationState::Installed,
             graphics: Ok(ResolvedGraphicsPreferences {
                 stack: "route".into(),
                 objective: SelectionObjective::Compatibility,
