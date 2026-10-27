@@ -3039,7 +3039,7 @@ impl AppDelegate {
         let history = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
-                &NSString::from_str("Game History…"),
+                &NSString::from_str("History…"),
                 Some(sel!(showHistory:)),
                 &NSString::from_str(""),
             )
@@ -4332,12 +4332,12 @@ impl AppDelegate {
             window.setTitle(&NSString::from_str("Library"));
             window.center();
             let content = window.contentView().expect("library content");
-            Self::add_label(&content, mtm, "Games and apps", 330.0);
+            Self::add_label(&content, mtm, "Apps", 330.0);
             let summary = Self::add_multiline_label(&content, mtm, "", 286.0, 36.0);
             let title_picker = self.add_empty_picker(
                 &content,
                 mtm,
-                "Game or App",
+                "App",
                 240.0,
                 sel!(selectLibraryTitle:),
             );
@@ -4382,7 +4382,7 @@ impl AppDelegate {
                 self,
                 &content,
                 mtm,
-                "Game History…",
+                "History…",
                 28.0,
                 60.0,
                 sel!(showGameHistory:),

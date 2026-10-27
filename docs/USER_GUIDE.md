@@ -295,7 +295,7 @@ choice can stop the launch; Limen keeps your setting and offers problem
 reporting. Some games use more than one version of Direct3D. Keeping DXMT
 can stop a game that also needs Direct3D 12.
 
-**Game History…** shows the graphics choices recorded for that session's
+**History…** shows the graphics choices recorded for that session's
 programs. Your current Settings sheet describes the next launch.
 
 ## Session records and privacy in the next pre-release
@@ -312,9 +312,9 @@ ones need work. You can change this anytime in Settings. Choose **Share** or
 later in Settings › General › **Share anonymous summaries**. **What is
 shared** → **Show Details…** lists exactly what is and isn't sent.
 
-Choose **View → Game History…** to see past sessions, even with the desktop
-closed. In **Library**, select a game and choose **Game History…** to see just
-that game's sessions. Each entry shows when you played, how long it lasted,
+Choose **View → History…** to see past sessions, even with the desktop
+closed. In **Library**, select an app and choose **History…** to see just
+its sessions. Each entry shows when it ran, how long it lasted,
 and what happened. Frame rate appears when available, with its measurement
 source. Desktop redraws never count as game frames.
 A game can be recorded as crashed even if it closed before showing a window.
