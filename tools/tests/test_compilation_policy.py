@@ -23,8 +23,8 @@ class CompilationPolicy(unittest.TestCase):
                 if (!limen_apply_compilation_policy(argv[1])) return 1;
                 if (!limen_apply_compilation_policy(argv[1])) return 2;
                 const char *keys[] = {"LIMEN_KK_PIPELINE_FUTURES", "LIMEN_KK_MSC_OBSERVED",
-                    "LIMEN_KK_DRAW_SKIP", "MESA_SHADER_CACHE_DIR"};
-                for (unsigned i=0; i<4; i++) puts(getenv(keys[i]) ? getenv(keys[i]) : "unset");
+                    "LIMEN_KK_DRAW_SKIP", "MESA_SHADER_CACHE_DIR", "LIMEN_KK_GPL"};
+                for (unsigned i=0; i<5; i++) puts(getenv(keys[i]) ? getenv(keys[i]) : "unset");
                 return 0;''')
             source.write_text(('#define LIMEN_COMPILATION_POLICY_GUEST\n' if side == 'guest' else '') +
                               '#include "limen_compilation_policy.h"\n' +
@@ -71,10 +71,22 @@ class CompilationPolicy(unittest.TestCase):
 
     def test_rejects_malformed_or_out_of_range_policy(self):
         policy = self.publish()
-        for content in ('limen-compile-v1 1 1 101 0 0 0\n',
-                        'limen-compile-v1 1 1 10 0 0 0 EXTRA\n', 'arbitrary text\n'):
+        for content in ('limen-compile-v2 1 1 101 0 0 0 0\n',
+                        'limen-compile-v2 1 1 10 0 0 0 0 EXTRA\n',
+                        'limen-compile-v2 1 1 10 0 0 0 3\n', 'arbitrary text\n'):
             policy.write_text(content)
             self.assertNotEqual(self.host().returncode, 0)
+
+    def test_gpl_is_independent_and_defaults_off_for_every_application(self):
+        arms = set()
+        for mode in ('off', 'on', 'auto'):
+            self.env['LIMEN_BACKGROUND_SHADER_MODE'] = mode
+            self.publish('0', 'off')
+            run = self.host()
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout.splitlines()[4], '0' if mode == 'off' else '1')
+            arms.add(run.stdout.splitlines()[3])
+        self.assertEqual(len(arms), 3)
 
     def test_rejects_symlink_and_shared_permissions(self):
         policy = self.publish()

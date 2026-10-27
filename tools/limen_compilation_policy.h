@@ -42,6 +42,9 @@ limen_publish_compilation_policy(const char *name)
    const char *frames = getenv("LIMEN_COLD_DRAW_MIN_FRAMES");
    const char *occlusion = getenv("LIMEN_COLD_DRAW_SKIP_OCCLUSION");
    const char *trace = getenv("VN_LIMEN_COMPUTE_TRACE");
+   const char *background = getenv("LIMEN_BACKGROUND_SHADER_MODE");
+   unsigned gpl = background && !strcmp(background, "on") ? 1 :
+                  background && !strcmp(background, "auto") ? 2 : 0;
    char path[512], temporary[512];
    snprintf(path, sizeof(path), "%s/%016" PRIx64 ".policy", directory,
             limen_compilation_name_key(name));
@@ -50,10 +53,10 @@ limen_publish_compilation_policy(const char *name)
    if (fd < 0) return false;
    FILE *file = fdopen(fd, "w");
    if (!file) { close(fd); unlink(temporary); return false; }
-   int written = fprintf(file, "limen-compile-v1 %u %u %u %u %u %u\n",
+   int written = fprintf(file, "limen-compile-v2 %u %u %u %u %u %u %u\n",
       !fast || !strcmp(fast, "1"), draw, wait ? (unsigned)atoi(wait) : 10,
       frames && !strcmp(frames, "2") ? 2 : 0,
-      occlusion && !strcmp(occlusion, "1"), trace && !strcmp(trace, "1"));
+      occlusion && !strcmp(occlusion, "1"), trace && !strcmp(trace, "1"), gpl);
    bool ok = written > 0 && !ferror(file);
    if (fclose(file)) ok = false;
    if (ok) ok = rename(temporary, path) == 0;
@@ -103,13 +106,13 @@ limen_apply_compilation_policy(const char *name)
        st.st_nlink != 1 || (st.st_mode & 077)) { close(fd); return false; }
    FILE *file = fdopen(fd, "r");
    if (!file) { close(fd); return false; }
-   unsigned fast, draw, wait, frames, occlusion, trace;
+   unsigned fast, draw, wait, frames, occlusion, trace, gpl;
    char extra;
-   int parsed = fscanf(file, "limen-compile-v1 %u %u %u %u %u %u %c",
-                        &fast, &draw, &wait, &frames, &occlusion, &trace, &extra);
+   int parsed = fscanf(file, "limen-compile-v2 %u %u %u %u %u %u %u %c",
+                        &fast, &draw, &wait, &frames, &occlusion, &trace, &gpl, &extra);
    fclose(file);
-   if (parsed != 6 || fast > 1 || draw > 2 || wait > 100 ||
-       (frames != 0 && frames != 2) || occlusion > 1 || trace > 1) return false;
+   if (parsed != 7 || fast > 1 || draw > 2 || wait > 100 ||
+       (frames != 0 && frames != 2) || occlusion > 1 || trace > 1 || gpl > 2) return false;
    const char *faster_options[] = { "LIMEN_KK_PIPELINE_FUTURES", "LIMEN_KK_COMPILE_QOS",
       "LIMEN_KK_MSC_WARM_WORKERS", "LIMEN_KK_MSC_PRUNE", "LIMEN_KK_MSC_OBSERVED",
       "LIMEN_KK_METAL_ASYNC", "LIMEN_KK_MAXIMIZE_COMPILATION" };
@@ -121,16 +124,17 @@ limen_apply_compilation_policy(const char *name)
    setenv("LIMEN_KK_DRAW_SKIP_MIN_FRAMES", frames ? "2" : "0", 1);
    setenv("LIMEN_KK_DRAW_SKIP_OCCLUSION", occlusion ? "1" : "0", 1);
    setenv("LIMEN_VKR_COMPUTE_TRACE", trace ? "1" : "0", 1);
+   setenv("LIMEN_KK_GPL", gpl ? "1" : "0", 1);
    setenv("LIMEN_KK_APP_POLICY_APPLIED", "1", 1);
    char arm[128];
-   snprintf(arm, sizeof(arm), "app-%016" PRIx64 "-fast-%u-draw-%u",
-            limen_compilation_name_key(name), fast, draw);
+   snprintf(arm, sizeof(arm), "app-%016" PRIx64 "-fast-%u-draw-%u-gpl-%u",
+            limen_compilation_name_key(name), fast, draw, gpl);
    limen_policy_cache_arm("MESA_SHADER_CACHE_DIR", arm);
    limen_policy_cache_arm("LIMEN_KK_METAL_CACHE_DIR", arm);
    limen_policy_cache_arm("LIMEN_VKR_CACHE_DIR", arm);
    limen_policy_cache_arm("XDG_CACHE_HOME", arm);
-   fprintf(stderr, "LIMEN_COMPILATION_POLICY:source=app application=%s faster=%u draw=%u wait_ms=%u frames=%u occlusion=%u cache_arm=%s\n",
-           name, fast, draw, wait, frames, occlusion, arm);
+   fprintf(stderr, "LIMEN_COMPILATION_POLICY:source=app application=%s faster=%u draw=%u wait_ms=%u frames=%u occlusion=%u gpl=%u cache_arm=%s\n",
+           name, fast, draw, wait, frames, occlusion, gpl, arm);
    return true;
 }
 #endif

@@ -140,6 +140,7 @@ def selection(path, app_id):
         'background_shader_mode', 'on' if background else 'off')
     if mode not in ('off', 'on', 'auto'):
         raise ValueError('invalid background shader mode')
+    background_mode = mode
     if snapshot['schema_version'] == 3:
         # DXVK reads DXVK_CONFIG, not the historical diagnostic flag below.
         # Put the selected value last, preserving unrelated user settings.
@@ -175,7 +176,7 @@ def selection(path, app_id):
             exports['VN_LIMEN_PIPELINE_STATUS'] = '1'
     if defaults or 'LIMEN_FASTER_SHADER_PREPARATION' in exports:
         # Only shader caches and capture/prewarm corpora move, never prefixes or saves.
-        arm = 'fast-' + str(int(faster)) + '-draw-' + mode
+        arm = 'fast-' + str(int(faster)) + '-draw-' + mode + '-gpl-' + background_mode
         exports['XDG_CACHE_HOME'] = str(Path(os.environ.get('XDG_CACHE_HOME', str(Path.home()/'.cache'))) / 'limen-compile-arms' / arm)
         if faster and re.fullmatch(r'[1-9][0-9]*', app_id):
             exports['LIMEN_SHADER_CAPTURE_APPLICATION'] = '*'

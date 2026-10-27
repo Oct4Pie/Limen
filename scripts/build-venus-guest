@@ -213,7 +213,7 @@ compilation_policy_header="$project_dir/tools/limen_compilation_policy.h"
 test "$(shasum -a 256 "$compilation_policy_patch" | awk '{print $1}')" = \
     08b4ae1fde088b7ed217d63c18e6b2fe2d29feafd530f1441cc9289887b14903 || exit 1
 test "$(shasum -a 256 "$compilation_policy_header" | awk '{print $1}')" = \
-    c4002f5650ca7bac802b87e97c8a7df102e939561e70c592c3ec1249bb61ff0c || exit 1
+    d80a23806bb7d6eb57acf02cab9bec7bfe25e6dd082c282d3a2da33fd9265d73 || exit 1
 patches="$patches $compilation_policy_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
     src/virtio/vulkan/limen_compilation_policy.h | LC_ALL=C sort -u)
