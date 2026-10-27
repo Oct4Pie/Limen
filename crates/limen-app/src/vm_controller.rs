@@ -60,6 +60,7 @@ pub struct VmController {
     library_revision: u64,
     steam_launch_sequence: u64,
     last_steam_launch: Option<(u32, Instant)>,
+    last_app_launch: Option<(String, Instant)>,
     session_logs_root: Option<PathBuf>,
     session_log: Option<crate::session_log::SessionLog>,
     session_selection: String,
@@ -90,6 +91,14 @@ impl VmController {
         self.window_report_at
             .filter(|at| at.elapsed() < Duration::from_secs(5))?;
         self.windows.as_ref()?.guest_controls.as_ref()
+    }
+
+    /// App inventory and chooser support do not depend on the window-list bridge.
+    #[must_use]
+    pub fn guest_app_inventory(&self) -> Option<&limen_protocol::WindowReport> {
+        self.window_report_at
+            .filter(|at| at.elapsed() < Duration::from_secs(5))?;
+        self.windows.as_ref()
     }
 
     #[must_use]
@@ -140,6 +149,50 @@ impl VmController {
                 .is_some_and(|report| report.gamepads_supported)
     }
 
+    fn validate_app_request(&self, request: &limen_protocol::WindowRequest) -> Result<()> {
+        if let limen_protocol::WindowRequest::LaunchApp {
+            title_id,
+            request_id,
+        } = request
+        {
+            anyhow::ensure!(
+                limen_protocol::valid_library_app_id(title_id) && *request_id != 0,
+                "Invalid app launch identity"
+            );
+            let report = self
+                .guest_app_inventory()
+                .context("App controls aren’t available yet.")?;
+            anyhow::ensure!(
+                report.app_launch_supported,
+                "Limen needs an update to start this app from the Library."
+            );
+            anyhow::ensure!(
+                report.apps.iter().any(|app| app.title_id == *title_id
+                    && limen_protocol::valid_library_app(app)
+                    && app.installation_state == limen_core::AppInstallationState::Installed),
+                "This app is missing or isn’t ready. Refresh the Library."
+            );
+            anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
+            anyhow::ensure!(
+                self.last_app_launch
+                    .as_ref()
+                    .is_none_or(|(previous, at)| previous != title_id
+                        || at.elapsed() >= Duration::from_secs(5)),
+                "This app is already starting. Check its window on the desktop."
+            );
+        }
+        if let limen_protocol::WindowRequest::AddApp { request_id } = request {
+            anyhow::ensure!(*request_id != 0, "Invalid Add App request identity");
+            anyhow::ensure!(
+                self.guest_app_inventory()
+                    .is_some_and(|report| report.app_add_supported),
+                "Limen needs an update to add apps from the Library."
+            );
+            anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
+        }
+        Ok(())
+    }
+
     /// Send a compositor request over the owned VMM's control pipe.
     ///
     /// # Errors
@@ -158,6 +211,12 @@ impl VmController {
                 "Volume and brightness aren’t available yet. Start or update Limen, then try again."
             );
             anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
+        } else if matches!(
+            request,
+            limen_protocol::WindowRequest::LaunchApp { .. }
+                | limen_protocol::WindowRequest::AddApp { .. }
+        ) {
+            self.validate_app_request(request)?;
         } else {
             anyhow::ensure!(
                 self.guest_windows().is_some(),
@@ -190,21 +249,21 @@ impl VmController {
             anyhow::ensure!(
                 self.guest_windows()
                     .is_some_and(|report| report.steam_launch_supported),
-                "Limen needs an update to start games from the Library. Start this game from Steam on the desktop instead."
+                "Limen needs an update to start apps from the Library. Start this app from Steam on the desktop instead."
             );
             anyhow::ensure!(
                 self.steam_library.as_ref().is_some_and(|library| library
                     .titles
                     .iter()
                     .any(|title| title.title_id == format!("steam-{app_id}"))),
-                "This game is no longer installed."
+                "This app is no longer installed."
             );
             anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
             anyhow::ensure!(
                 self.last_steam_launch
                     .is_none_or(|(previous, at)| previous != *app_id
                         || at.elapsed() >= Duration::from_secs(5)),
-                "This game was just sent to Steam. Check Steam on the desktop."
+                "This app was just sent to Steam. Check Steam on the desktop."
             );
         }
         if let limen_protocol::WindowRequest::Terminate { id } = request {
@@ -219,6 +278,9 @@ impl VmController {
             .window_request(request)?;
         if let limen_protocol::WindowRequest::LaunchSteam { app_id, .. } = request {
             self.last_steam_launch = Some((*app_id, Instant::now()));
+        }
+        if let limen_protocol::WindowRequest::LaunchApp { title_id, .. } = request {
+            self.last_app_launch = Some((title_id.clone(), Instant::now()));
         }
         if let limen_protocol::WindowRequest::Close { id } = request
             && self
@@ -239,6 +301,31 @@ impl VmController {
         self.steam_launch_sequence = self.steam_launch_sequence.wrapping_add(1).max(1);
         let request_id = self.steam_launch_sequence;
         self.request_window(&limen_protocol::WindowRequest::LaunchSteam { app_id, request_id })?;
+        Ok(request_id)
+    }
+
+    /// Request a reported Windows program without sending paths or arguments.
+    ///
+    /// # Errors
+    /// Refuses old guests, unknown/missing apps, stale reports or no transport.
+    pub fn request_app_launch(&mut self, title_id: &str) -> Result<u64> {
+        self.steam_launch_sequence = self.steam_launch_sequence.wrapping_add(1).max(1);
+        let request_id = self.steam_launch_sequence;
+        self.request_window(&limen_protocol::WindowRequest::LaunchApp {
+            title_id: title_id.to_owned(),
+            request_id,
+        })?;
+        Ok(request_id)
+    }
+
+    /// Open the guest file chooser; selecting a program never executes it.
+    ///
+    /// # Errors
+    /// Refuses old guests, stale reports, shutdown or unavailable transport.
+    pub fn request_add_app(&mut self) -> Result<u64> {
+        self.steam_launch_sequence = self.steam_launch_sequence.wrapping_add(1).max(1);
+        let request_id = self.steam_launch_sequence;
+        self.request_window(&limen_protocol::WindowRequest::AddApp { request_id })?;
         Ok(request_id)
     }
 
@@ -1084,6 +1171,7 @@ impl VmController {
         self.capabilities = None;
         self.steam_library = None;
         self.last_steam_launch = None;
+        self.last_app_launch = None;
         self.library_revision = self.library_revision.wrapping_add(1);
         self.display_report = None;
     }
@@ -1495,17 +1583,38 @@ impl VmController {
         if line.stream != VmLogStream::StandardError {
             return false;
         }
-        let Some(report) = line
+        let Some(mut report) = line
             .line
             .strip_prefix("LIMEN_WINDOW_REPORT:")
             .and_then(|source| serde_json::from_str::<limen_protocol::WindowReport>(source).ok())
         else {
             return false;
         };
+        if report.apps.len() > 1024 || !report.apps.iter().all(limen_protocol::valid_library_app) {
+            report.apps.clear();
+            report.app_launch_supported = false;
+            report.app_add_supported = false;
+            report.message = "Couldn’t read the app list. Refresh the Library.".into();
+            report.error = true;
+        }
+        let has_app_inventory =
+            !report.apps.is_empty() || report.app_launch_supported || report.app_add_supported;
+        if self.windows.as_ref().map_or(has_app_inventory, |previous| {
+            previous.apps != report.apps
+                || previous.app_launch_supported != report.app_launch_supported
+                || previous.app_add_supported != report.app_add_supported
+        }) {
+            self.library_revision = self.library_revision.wrapping_add(1);
+        }
         if report.error {
             self.window_notice = Some(report.message.clone());
         }
         if let Some(result) = &report.steam_launch_result
+            && result.error
+        {
+            self.window_notice = Some(result.message.clone());
+        }
+        if let Some(result) = &report.app_result
             && result.error
         {
             self.window_notice = Some(result.message.clone());
@@ -1799,6 +1908,134 @@ mod tests {
         assert!(!controller.owns_process());
         assert!(!disks.default_disk_path().exists());
         assert!(!disks.data_root().exists());
+    }
+
+    #[test]
+    fn app_launch_requires_fresh_inventory_and_never_accepts_paths() {
+        use limen_core::AppInstallationState;
+        use limen_protocol::{AppSource, LibraryApp, WindowReport};
+        let mut controller = super::VmController::new();
+        let id = format!("exe-{}", "a".repeat(64));
+        controller.windows = Some(WindowReport::default());
+        controller.window_report_at = Some(Instant::now());
+        assert!(
+            controller
+                .request_app_launch(&id)
+                .unwrap_err()
+                .to_string()
+                .contains("needs an update")
+        );
+        assert!(
+            controller
+                .request_add_app()
+                .unwrap_err()
+                .to_string()
+                .contains("needs an update")
+        );
+        controller.windows = Some(WindowReport {
+            app_launch_supported: true,
+            app_add_supported: true,
+            apps: vec![LibraryApp {
+                title_id: id.clone(),
+                display_name: "Installed program".into(),
+                installation_state: AppInstallationState::Missing,
+                sources: vec![AppSource::WindowsInstaller],
+            }],
+            error: true, // a broken compositor list must not disable the chooser
+            ..Default::default()
+        });
+        assert!(
+            controller
+                .request_app_launch("/tmp/program.exe")
+                .unwrap_err()
+                .to_string()
+                .contains("identity")
+        );
+        assert!(
+            controller
+                .request_app_launch(&id)
+                .unwrap_err()
+                .to_string()
+                .contains("missing")
+        );
+        controller.windows.as_mut().unwrap().apps[0].installation_state =
+            AppInstallationState::Installed;
+        // The inventory passes; only the deliberately absent test transport refuses.
+        assert!(
+            controller
+                .request_app_launch(&id)
+                .unwrap_err()
+                .to_string()
+                .contains("isn’t running")
+        );
+        assert!(
+            controller
+                .request_add_app()
+                .unwrap_err()
+                .to_string()
+                .contains("isn’t running")
+        );
+        controller.last_app_launch = Some((id.clone(), Instant::now()));
+        assert!(
+            controller
+                .request_app_launch(&id)
+                .unwrap_err()
+                .to_string()
+                .contains("already starting")
+        );
+        controller.window_report_at = Instant::now().checked_sub(Duration::from_secs(6));
+        assert!(
+            controller
+                .request_app_launch(&id)
+                .unwrap_err()
+                .to_string()
+                .contains("aren’t available")
+        );
+    }
+
+    #[test]
+    fn app_inventory_changes_invalidate_menus_but_results_do_not() {
+        use limen_protocol::{AppRequestResult, AppSource, LibraryApp, WindowReport};
+        let mut controller = super::VmController::new();
+        let mut report = WindowReport {
+            app_launch_supported: true,
+            app_add_supported: true,
+            apps: vec![LibraryApp {
+                title_id: format!("exe-{}", "b".repeat(64)),
+                display_name: "Portable".into(),
+                installation_state: limen_core::AppInstallationState::Installed,
+                sources: vec![AppSource::Added],
+            }],
+            ..Default::default()
+        };
+        let line = |report: &WindowReport| crate::vm_output::VmLogLine {
+            stream: crate::vm_output::VmLogStream::StandardError,
+            line: format!(
+                "LIMEN_WINDOW_REPORT:{}",
+                serde_json::to_string(report).unwrap()
+            ),
+        };
+        controller.apply_log_lines(vec![line(&report)]).unwrap();
+        let revision = controller.library_revision();
+        report.app_result = Some(AppRequestResult {
+            request_id: 42,
+            title_id: None,
+            message: "Chooser closed".into(),
+            error: false,
+        });
+        controller.apply_log_lines(vec![line(&report)]).unwrap();
+        assert_eq!(controller.library_revision(), revision);
+        report.apps[0].installation_state = limen_core::AppInstallationState::Missing;
+        controller.apply_log_lines(vec![line(&report)]).unwrap();
+        assert_eq!(controller.library_revision(), revision + 1);
+        report.apps[0].title_id = "exe-../../escape".into();
+        controller.apply_log_lines(vec![line(&report)]).unwrap();
+        let rejected = controller.guest_app_inventory().unwrap();
+        assert!(
+            rejected.apps.is_empty()
+                && !rejected.app_launch_supported
+                && !rejected.app_add_supported
+        );
     }
 
     #[test]

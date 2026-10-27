@@ -49,6 +49,17 @@ pub enum WindowRequest {
         app_id: u32,
         request_id: u64,
     },
+    /// Resolve an inventory identity inside the guest, never a host command.
+    /// Send only when the guest advertises `app_launch_supported`.
+    LaunchApp {
+        title_id: String,
+        request_id: u64,
+    },
+    /// Open the guest's file chooser. Selecting a file adds it; it does not run.
+    /// Send only when the guest advertises `app_add_supported`.
+    AddApp {
+        request_id: u64,
+    },
     /// Send only when a fresh report contains `guest_controls`.
     ReadGuestControls,
     SetGuestControl {
@@ -80,6 +91,14 @@ pub struct WindowReport {
     #[serde(default)]
     pub steam_library: Option<Box<SteamLibraryReport>>,
     #[serde(default)]
+    pub app_launch_supported: bool,
+    #[serde(default)]
+    pub app_add_supported: bool,
+    #[serde(default)]
+    pub apps: Vec<LibraryApp>,
+    #[serde(default)]
+    pub app_result: Option<AppRequestResult>,
+    #[serde(default)]
     pub guest_controls: Option<GuestControlsReport>,
 }
 
@@ -90,6 +109,82 @@ pub struct SteamLaunchResult {
     pub app_id: u32,
     pub message: String,
     pub error: bool,
+}
+
+/// Windows-program inventory. Executable paths, prefix locations and launcher
+/// arguments stay in the guest; the host can request only a reported identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryApp {
+    pub title_id: String,
+    pub display_name: String,
+    pub installation_state: limen_core::AppInstallationState,
+    pub sources: Vec<AppSource>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppSource {
+    SteamShortcut,
+    WindowsInstaller,
+    StartMenu,
+    Epic,
+    Gog,
+    Ea,
+    BattleNet,
+    Ubisoft,
+    Itch,
+    Portable,
+    Added,
+}
+
+impl AppSource {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SteamShortcut => "Steam shortcut",
+            Self::WindowsInstaller => "Windows installer",
+            Self::StartMenu => "Start Menu",
+            Self::Epic => "Epic Games",
+            Self::Gog => "GOG Galaxy",
+            Self::Ea => "EA app",
+            Self::BattleNet => "Battle.net",
+            Self::Ubisoft => "Ubisoft Connect",
+            Self::Itch => "itch",
+            Self::Portable => "Opened from the desktop",
+            Self::Added => "Added by you",
+        }
+    }
+}
+
+/// A chooser/launch handoff result is not proof that a program rendered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppRequestResult {
+    pub request_id: u64,
+    pub title_id: Option<String>,
+    pub message: String,
+    pub error: bool,
+}
+
+#[must_use]
+pub fn valid_library_app_id(id: &str) -> bool {
+    id.strip_prefix("exe-").is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+#[must_use]
+pub fn valid_library_app(app: &LibraryApp) -> bool {
+    valid_library_app_id(&app.title_id)
+        && !app.display_name.trim().is_empty()
+        && app.display_name.len() <= 120
+        && !app.display_name.chars().any(char::is_control)
+        && !app.sources.is_empty()
+        && app.sources.len() <= 16
 }
 
 /// Controls of the guest's services, never the host's output devices.
@@ -430,6 +525,45 @@ mod tests {
     use super::*;
     use limen_core::SteamLibraryReport;
     use std::io::Cursor;
+
+    #[test]
+    fn app_inventory_and_actions_are_absent_on_old_guests() {
+        let report: WindowReport = serde_json::from_str(r#"{"windows":[],"message":""}"#).unwrap();
+        assert!(!report.app_launch_supported && !report.app_add_supported);
+        assert!(report.apps.is_empty() && report.app_result.is_none());
+        let app = LibraryApp {
+            title_id: format!("exe-{}", "a".repeat(64)),
+            display_name: "Portable app".into(),
+            installation_state: limen_core::AppInstallationState::Installed,
+            sources: vec![AppSource::WindowsInstaller, AppSource::StartMenu],
+        };
+        assert!(valid_library_app(&app));
+        let json = serde_json::to_value(&app).unwrap();
+        assert!(json.get("path").is_none() && json.get("prefix").is_none());
+        assert_eq!(serde_json::from_value::<LibraryApp>(json).unwrap(), app);
+        for title_id in [
+            "exe-../program",
+            "steam-480",
+            "exe-ABC",
+            "",
+            "exe-$(command)",
+        ] {
+            assert!(!valid_library_app_id(title_id));
+        }
+        for request in [
+            WindowRequest::LaunchApp {
+                title_id: app.title_id,
+                request_id: 42,
+            },
+            WindowRequest::AddApp { request_id: 43 },
+        ] {
+            let json = serde_json::to_vec(&request).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<WindowRequest>(&json).unwrap(),
+                request
+            );
+        }
+    }
 
     #[test]
     fn guest_controls_old_report_does_not_advertise_new_actions() {
