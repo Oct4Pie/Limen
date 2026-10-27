@@ -1544,7 +1544,7 @@ define_class!(
         #[unsafe(method(showTitleSettings:))]
         fn show_title_settings(&self, _sender: &AnyObject) {
             let result = (|| -> Result<()> {
-                let LibrarySnapshot::Reported(report) = self.library_snapshot()? else { anyhow::bail!("Choose a app first."); };
+                let LibrarySnapshot::Reported(report) = self.library_snapshot()? else { anyhow::bail!("Choose an app first."); };
                 let id = self.selected_library_title_id(&report)?;
                 let title = report.titles.iter().find(|t| t.title_id == id).context("App unavailable")?;
                 let views = self.create_title_settings_window(self.mtm());

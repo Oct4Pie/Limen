@@ -418,7 +418,7 @@ class SteamLauncher:
             raise ValueError('Steam is still opening a game. Check Steam in Limen.')
         self.result = {
             'request_id': request_id, 'app_id': app_id, 'error': False,
-            'message': 'Opening the game in Steam. If Steam asks you to sign in, do that in Limen first.',
+            'message': 'Opening the app in Steam. If Steam asks you to sign in, do that in Limen first.',
         }
         try:
             log = Path(os.environ['XDG_RUNTIME_DIR']) / 'limen-steam-launch.log'

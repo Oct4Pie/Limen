@@ -54,7 +54,7 @@ class LibrarySteamLaunchTests(unittest.TestCase):
         self.assertNotIn('shell', kwargs)
         self.assertNotIn('env', kwargs)
         self.assertTrue(kwargs['start_new_session'])
-        self.assertIn('Opening the game in Steam', self.launcher.result['message'])
+        self.assertIn('Opening the app in Steam', self.launcher.result['message'])
         self.child.kill.assert_not_called()
         self.child.terminate.assert_not_called()
         self.child.wait.assert_not_called()
