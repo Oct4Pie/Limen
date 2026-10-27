@@ -244,14 +244,15 @@ def windows_target(pfx, value, view='64'):
     if not isinstance(value, str) or len(value) > MAX_STRING or '\0' in value:
         return None
     value = re.sub(r',\s*-?[0-9]+\s*$', '', value.strip()).strip('"')
+    profile = PureWindowsPath('C:/')/'users'/'steamuser'
     variables = {
         'programfiles': r'C:\Program Files',
         'programfiles(x86)': r'C:\Program Files (x86)',
         'programw6432': r'C:\Program Files', 'systemdrive': 'C:',
         'systemroot': r'C:\windows', 'windir': r'C:\windows',
-        'programdata': r'C:\ProgramData', 'userprofile': r'C:' r'\users\steamuser',
-        'appdata': r'C:' r'\users\steamuser\AppData\Roaming',
-        'localappdata': r'C:' r'\users\steamuser\AppData\Local',
+        'programdata': r'C:\ProgramData', 'userprofile': str(profile),
+        'appdata': str(profile/'AppData'/'Roaming'),
+        'localappdata': str(profile/'AppData'/'Local'),
     }
     if view == '32' and (Path(pfx)/'drive_c/Program Files (x86)').is_dir():
         variables['programfiles'] = variables['programfiles(x86)']
