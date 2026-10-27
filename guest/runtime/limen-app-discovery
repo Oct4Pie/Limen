@@ -1,0 +1,258 @@
+#!/usr/bin/python3 -I
+"""Bounded readers for installed-app records. Reading never runs a program.
+
+Binary KeyValues layout: ValveSoftware/source-sdk-2013 KeyValues::ReadAsBinary.
+Shell links: Microsoft's MS-SHLLINK sections 2.1, 2.3 and 2.4.
+These readers are not wired into Library discovery until the installer/prefix
+check has established the live launch contract.
+"""
+from pathlib import Path
+import os
+import re
+import stat
+import struct
+
+
+MAX_RECORD_BYTES = 16 * 1024 * 1024
+MAX_FIELDS = 32768
+MAX_STRING = 65536
+
+
+def read_record(path, limit=MAX_RECORD_BYTES):
+    """Reject special files and overlarge records before allocating their body."""
+    path = Path(path)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ValueError('app record is not a bounded regular file')
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('app record grew beyond its size limit')
+    return data
+
+
+class BinaryReader:
+    def __init__(self, data):
+        if len(data) > MAX_RECORD_BYTES:
+            raise ValueError('app record exceeds size limit')
+        self.data, self.offset = data, 0
+
+    def take(self, count):
+        if count < 0 or self.offset + count > len(self.data):
+            raise ValueError('truncated app record')
+        result = self.data[self.offset:self.offset + count]
+        self.offset += count
+        return result
+
+    def integer(self, width):
+        return int.from_bytes(self.take(width), 'little')
+
+    def string(self):
+        end = self.data.find(b'\0', self.offset, self.offset + MAX_STRING + 1)
+        if end < 0:
+            raise ValueError('unterminated app string')
+        result = self.take(end - self.offset).decode('utf-8')
+        self.take(1)
+        return result
+
+
+def binary_keyvalues(data):
+    """Read the KeyValues1 types Steam shortcuts use, without guessing types."""
+    reader = BinaryReader(data)
+    fields = 0
+
+    def block(depth):
+        nonlocal fields
+        if depth > 16:
+            raise ValueError('app record nesting exceeds limit')
+        result = {}
+        while True:
+            kind = reader.integer(1)
+            if kind == 8:
+                return result
+            fields += 1
+            if fields > MAX_FIELDS:
+                raise ValueError('app record has too many fields')
+            key = reader.string()
+            if key in result:
+                raise ValueError('duplicate app record field')
+            if kind == 0:
+                value = block(depth + 1)
+            elif kind == 1:
+                value = reader.string()
+            elif kind in (2, 4, 6):
+                value = reader.integer(4)
+            elif kind == 3:
+                value = struct.unpack('<f', reader.take(4))[0]
+            elif kind == 7:
+                value = reader.integer(8)
+            else:
+                raise ValueError('unsupported binary app record type')
+            result[key] = value
+
+    result = block(0)
+    if reader.offset != len(data):
+        raise ValueError('trailing app record bytes')
+    return result
+
+
+def steam_shortcuts(data):
+    root = binary_keyvalues(data)
+    shortcuts = root.get('shortcuts')
+    if not isinstance(shortcuts, dict):
+        raise ValueError('Steam shortcuts object is missing')
+    result = []
+    for index, value in shortcuts.items():
+        if not index.isascii() or not index.isdecimal() or not isinstance(value, dict):
+            raise ValueError('invalid Steam shortcut entry')
+        fields = {key.casefold(): field for key, field in value.items()}
+        appid = fields.get('appid')
+        name, executable = fields.get('appname'), fields.get('exe')
+        if (type(appid) is not int or not 0 < appid <= 0xffffffff
+                or not isinstance(name, str) or not name.strip()
+                or not isinstance(executable, str) or not executable.strip()):
+            raise ValueError('incomplete Steam shortcut identity')
+        # Steam owns its launch options and compatibility policy. Preserve its
+        # stored shortcut AppID instead of reconstructing it from a guessed CRC.
+        result.append(dict(name=name, executable=executable,
+                           steam_game_id=(appid << 32) | 0x02000000,
+                           working_directory=fields.get('startdir', ''),
+                           source='steam-shortcut'))
+    return result
+
+
+def wine_unquote(value):
+    if not value.startswith('"'):
+        raise ValueError('registry value is not quoted')
+    result, offset = [], 1
+    escapes = {'a': '\a', 'b': '\b', 'n': '\n', 'r': '\r', 't': '\t',
+               'v': '\v', 'f': '\f', 'e': '\x1b', '\\': '\\', '"': '"',
+               '[': '[', ']': ']'}
+    while offset < len(value):
+        char = value[offset]
+        offset += 1
+        if char == '"':
+            if value[offset:].strip():
+                raise ValueError('trailing registry string bytes')
+            return ''.join(result).encode('utf-16-le', 'surrogatepass').decode('utf-16-le')
+        if char == '\\':
+            if offset == len(value):
+                break
+            char = value[offset]
+            offset += 1
+            if char == 'x':
+                match = re.match('[0-9a-fA-F]{1,4}', value[offset:])
+                if not match:
+                    raise ValueError('invalid registry Unicode escape')
+                digits = match[0]
+                char = chr(int(digits, 16))
+                offset += len(digits)
+            elif char in '01234567':
+                digits = re.match('[0-7]{0,2}', value[offset:])[0]
+                char = chr(int(char + digits, 8))
+                offset += len(digits)
+            elif char in escapes:
+                char = escapes[char]
+            else:
+                raise ValueError('unsupported registry escape')
+        result.append(char)
+    raise ValueError('unterminated registry string')
+
+
+def uninstall_entries(data, hive):
+    """Read both registry views from Wine's files; never run UninstallString."""
+    if len(data) > MAX_RECORD_BYTES or hive not in ('HKLM', 'HKCU'):
+        raise ValueError('invalid registry source')
+    text = data.decode('utf-8-sig')
+    default_view = '32' if re.search(r'^#arch=win32\s*$', text, re.M) else '64'
+    records, current = [], None
+    for line in text.splitlines():
+        if line.startswith('['):
+            match = re.fullmatch(r'\[(.*)\](?:\s+[0-9]+)?', line)
+            current = None
+            if match:
+                key = wine_unquote('"' + match[1].replace('"', '\\"') + '"')
+                if re.fullmatch(r'Software\\(?:Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Uninstall\\[^\\]+', key, re.I):
+                    current = dict(hive=hive, view='32' if '\\wow6432node\\' in key.casefold() else default_view, key=key)
+                    records.append(current)
+                    if len(records) > MAX_FIELDS:
+                        raise ValueError('too many installed-app entries')
+            continue
+        if current is None or not line.startswith('"'):
+            continue
+        match = re.fullmatch(r'"([A-Za-z]+)"=(.*)', line)
+        if not match:
+            continue
+        field, value = match.groups()
+        fields = {name.casefold(): name for name in (
+            'DisplayName', 'InstallLocation', 'DisplayIcon', 'SystemComponent')}
+        field = fields.get(field.casefold())
+        if field is None:
+            continue
+        for tag in ('str:', 'str(2):'):
+            if value.startswith(tag):
+                value = value[len(tag):]
+                break
+        if value.startswith('"'):
+            current[field] = wine_unquote(value)
+        elif field == 'SystemComponent' and re.fullmatch(r'dword:[0-9a-fA-F]{8}', value):
+            current[field] = int(value[6:], 16)
+    return [r for r in records if r.get('DisplayName') and not r.get('SystemComponent')]
+
+
+def shell_link(data):
+    """Extract local LinkInfo and StringData; unresolved targets stay unresolved."""
+    reader = BinaryReader(data)
+    header = reader.take(76)
+    if (int.from_bytes(header[:4], 'little') != 76
+            or header[4:20] != bytes.fromhex('0114020000000000c000000000000046')):
+        raise ValueError('invalid shell-link header')
+    flags = int.from_bytes(header[20:24], 'little')
+    if flags & 1:
+        reader.take(reader.integer(2))
+    target = None
+    if flags & 2:
+        start = reader.offset
+        size = reader.integer(4)
+        if size < 28:
+            raise ValueError('invalid shell-link LinkInfo size')
+        reader.take(size - 4)
+        info = data[start:start + size]
+        header_size, info_flags = struct.unpack_from('<II', info, 4)
+        if header_size < 28 or header_size > len(info):
+            raise ValueError('invalid shell-link LinkInfo header')
+
+        def info_string(offset, wide):
+            if offset < header_size or offset >= len(info):
+                raise ValueError('shell-link string offset outside LinkInfo')
+            step = 2 if wide else 1
+            end = offset
+            while end + step <= len(info) and info[end:end + step] != b'\0' * step:
+                end += step
+                if end - offset > MAX_STRING:
+                    raise ValueError('shell-link string exceeds limit')
+            if end + step > len(info):
+                raise ValueError('unterminated shell-link string')
+            return info[offset:end].decode('utf-16-le' if wide else 'cp1252')
+
+        if info_flags & 1 and not flags & 0x100:  # ForceNoLinkInfo
+            wide = header_size >= 36
+            base_offset, suffix_offset = struct.unpack_from('<II', info, 28) if wide else (
+                struct.unpack_from('<I', info, 16)[0], struct.unpack_from('<I', info, 24)[0])
+            if wide and not base_offset:
+                wide = False
+                base_offset = struct.unpack_from('<I', info, 16)[0]
+                suffix_offset = struct.unpack_from('<I', info, 24)[0]
+            base, suffix = info_string(base_offset, wide), info_string(suffix_offset, wide)
+            target = base if not suffix or base.casefold().endswith(suffix.casefold()) else base.rstrip('\\') + '\\' + suffix.lstrip('\\')
+    result = dict(target=target)
+    for bit, name in [(4, 'name'), (8, 'relative_path'), (16, 'working_directory'),
+                      (32, 'arguments'), (64, 'icon')]:
+        if flags & bit:
+            count = reader.integer(2)
+            if count > MAX_STRING // 2:
+                raise ValueError('shell-link StringData exceeds limit')
+            result[name] = reader.take(count * (2 if flags & 128 else 1)).decode(
+                'utf-16-le' if flags & 128 else 'cp1252')
+    return result

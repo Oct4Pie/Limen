@@ -1705,8 +1705,8 @@ define_class!(
             let result = (|| -> Result<String> {
                 // Reset must not load the very record it is meant to repair.
                 let views = self.ivars().library_views.get().context("library window is not open")?;
-                anyhow::ensure!(views.title_picker.indexOfSelectedItem() >= 0, "choose a app first");
-                let title_id = views.selected_title_id.borrow().clone().context("choose a app first")?;
+                anyhow::ensure!(views.title_picker.indexOfSelectedItem() >= 0, "choose an app first");
+                let title_id = views.selected_title_id.borrow().clone().context("choose an app first")?;
                 {
                     let controller = self.ivars().controller.borrow();
                     let report = controller.steam_library().context("Steam hasn't reported its library yet")?;
@@ -4334,13 +4334,8 @@ impl AppDelegate {
             let content = window.contentView().expect("library content");
             Self::add_label(&content, mtm, "Apps", 330.0);
             let summary = Self::add_multiline_label(&content, mtm, "", 286.0, 36.0);
-            let title_picker = self.add_empty_picker(
-                &content,
-                mtm,
-                "App",
-                240.0,
-                sel!(selectLibraryTitle:),
-            );
+            let title_picker =
+                self.add_empty_picker(&content, mtm, "App", 240.0, sel!(selectLibraryTitle:));
             let titles = Self::add_multiline_label(&content, mtm, "", 188.0, 40.0);
             let play = Self::make_button_at(
                 self,
@@ -5758,7 +5753,7 @@ impl AppDelegate {
         self.ensure_recovery_inactive()?;
         anyhow::ensure!(
             self.ivars().pending_library_launch.borrow().is_none(),
-            "A app is already starting. Check Steam."
+            "An app is already starting. Check Steam."
         );
         anyhow::ensure!(
             !self.ivars().termination_pending.get(),

@@ -93,7 +93,7 @@ class LibrarySteamLaunchTests(unittest.TestCase):
     def test_outstanding_children_are_bounded_without_termination(self):
         for number in range(1, 9):
             self.launcher.launch(self.request(request_id=number))
-        with self.assertRaisesRegex(ValueError, 'still opening a game'):
+        with self.assertRaisesRegex(ValueError, 'still opening an app'):
             self.launcher.launch(self.request(request_id=9))
         self.assertEqual(self.spawn.call_count, 8)
         self.child.kill.assert_not_called()

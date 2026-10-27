@@ -397,7 +397,7 @@ class SteamLauncher:
             elif status and self.result and self.result['request_id'] == request_id:
                 self.result = {
                     'request_id': request_id, 'app_id': app_id, 'error': True,
-                    'message': f'Steam couldn’t start the game (error {status}). Open Steam in Limen to check.',
+                    'message': f'Steam couldn’t start the app (error {status}). Open Steam in Limen to check.',
                 }
         self.children = active
 
@@ -415,7 +415,7 @@ class SteamLauncher:
                 raise ValueError('Steam launch request identity was reused')
             return
         if len(self.children) >= 8:
-            raise ValueError('Steam is still opening a game. Check Steam in Limen.')
+            raise ValueError('Steam is still opening an app. Check Steam in Limen.')
         self.result = {
             'request_id': request_id, 'app_id': app_id, 'error': False,
             'message': 'Opening the app in Steam. If Steam asks you to sign in, do that in Limen first.',
