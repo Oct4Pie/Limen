@@ -200,11 +200,18 @@ case "$reuse_mesa" in
             echo 'Mesa reuse is limited to the explicit stable candidate' >&2; exit 2
         }
         zink_reuse=${LIMEN_RUNTIME_ZINK_ROOT:-"$project_dir/build/runtime/zink-stable-$desktop_zink-guest"}
-        test "$(sed -n 's/^mesa_revision=//p' "$venus_runtime/build.lock")" = "$venus_revision"
-        test "$(sed -n 's/^mesa_revision=//p' "$zink_reuse/build.lock")" = "$venus_revision"
-        test "$(sed -n 's/^desktop_shadow=//p' "$zink_reuse/build.lock")" = "$desktop_zink"
-        test "$(sed -n 's/^desktop_wsi_experiment=//p' "$venus_runtime/build.lock")" = "$desktop_zink"
-        test "$(sed -n 's/^experimental_post_patch_sha256=//p' "$zink_reuse/build.lock")" = none
+        require_mesa_record() {
+            actual_record_value=$(sed -n "s/^$2=//p" "$1")
+            test "$actual_record_value" = "$3" || {
+                printf '%s\n' "runtime component mismatch: $1: $2 expected $3, got $actual_record_value" >&2
+                exit 1
+            }
+        }
+        require_mesa_record "$venus_runtime/build.lock" mesa_revision "$venus_revision"
+        require_mesa_record "$zink_reuse/build.lock" mesa_revision "$venus_revision"
+        require_mesa_record "$zink_reuse/build.lock" desktop_shadow "$desktop_zink"
+        require_mesa_record "$venus_runtime/build.lock" desktop_wsi_experiment "$desktop_zink"
+        require_mesa_record "$zink_reuse/build.lock" experimental_post_patch_sha256 none
         patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0005-zink-update-pipeline-on-vertex-elements-change.patch" | awk '{print $1}')
         grep -Fqx "vertex_pipeline_patch_sha256=$patch_hash" "$zink_reuse/build.lock"
         patch_hash=$(shasum -a 256 "$project_dir/patches/mesa/0014-tc-failed-buffer-map.patch" | awk '{print $1}')
