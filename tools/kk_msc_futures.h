@@ -311,7 +311,8 @@ kk_msc_defer(struct kk_device *dev, uint32_t count,
    }
    msc_future_event(data, "enqueue", VK_SUCCESS, 0);
    struct kk_future *job = kk_future_submit(dev->msc->future_pool,
-      keyed ? key : NULL, data, msc_future_run, msc_future_destroy);
+      keyed ? key : NULL, count == 1 && infos[0].stage == MESA_SHADER_COMPUTE,
+      data, msc_future_run, msc_future_destroy);
    if (!job) {
       for (unsigned i = 0; i < count; ++i) {
          out[i]->ops->destroy(&dev->vk, out[i], alloc);

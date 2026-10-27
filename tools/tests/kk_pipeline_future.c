@@ -71,7 +71,7 @@ static struct kk_future *submit(struct kk_future_pool *pool, const uint8_t *key,
    struct payload *p = malloc(sizeof(*p));
    assert(p);
    *p = (struct payload){gate, runs, frees, result};
-   struct kk_future *job = kk_future_submit(pool, key, p, run, destroy);
+   struct kk_future *job = kk_future_submit(pool, key, false, p, run, destroy);
    assert(job);
    return job;
 }
@@ -173,6 +173,57 @@ static void check_urgent_queue_and_bounded_wait(void)
    gate_finish(&urgent_gate);
 }
 
+struct ordered_payload {
+   unsigned id, *order;
+   atomic_uint *cursor;
+};
+
+static int32_t ordered_run(void *ptr)
+{
+   struct ordered_payload *p = ptr;
+   p->order[atomic_fetch_add(p->cursor, 1)] = p->id;
+   return 0;
+}
+
+static void check_compute_queue(bool qos)
+{
+   assert(!setenv("LIMEN_KK_COMPILE_QOS", qos ? "1" : "0", 1));
+   struct kk_future_pool pool;
+   struct gate gate;
+   atomic_int runs = 0, frees = 0;
+   atomic_uint cursor = 0;
+   unsigned order[5] = {0};
+   assert(kk_future_pool_init(&pool, 1));
+   gate_init(&gate);
+   struct kk_future *blocker = submit(&pool, NULL, &gate, &runs, &frees, 0);
+   gate_wait_entered(&gate, 1);
+   struct kk_future *jobs[6];
+   for (unsigned i = 0; i < 6; ++i) {
+      struct ordered_payload *data = malloc(sizeof(*data));
+      assert(data);
+      *data = (struct ordered_payload){i, order, &cursor};
+      jobs[i] = kk_future_submit(&pool, NULL, i == 2 || i == 3 || i == 5,
+                                 data, ordered_run, free);
+      assert(jobs[i]);
+   }
+   kk_future_unref(jobs[5]); // queued compute cancellation must unlink normally
+   kk_future_prioritize(jobs[4]); // urgent graphics still wins over compute
+   gate_open(&gate);
+   assert(kk_future_pool_drain(&pool) == 0);
+   const unsigned expected_on[] = {4, 2, 3, 0, 1};
+   const unsigned expected_off[] = {4, 0, 1, 2, 3};
+   assert(atomic_load(&cursor) == 5);
+   assert(!memcmp(order, qos ? expected_on : expected_off, sizeof(order)));
+   for (unsigned i = 0; i < 5; ++i)
+      kk_future_unref(jobs[i]);
+   kk_future_unref(blocker);
+   kk_future_pool_finish(&pool);
+   gate_finish(&gate);
+   assert(atomic_load(&runs) == 1 && atomic_load(&frees) == 1);
+   printf("compute queue: qos=%u urgent-first=pass compute-fifo=pass cancel=pass\n", qos);
+   assert(!unsetenv("LIMEN_KK_COMPILE_QOS"));
+}
+
 int main(void)
 {
 #ifdef __APPLE__
@@ -232,6 +283,8 @@ int main(void)
    gate_finish(&background_gate);
    assert(!unsetenv("LIMEN_KK_COMPILE_QOS"));
 #endif
+   check_compute_queue(false);
+   check_compute_queue(true);
    check_urgent_queue_and_bounded_wait();
    for (unsigned i = 0; i < 50; ++i) {
       check_parallel_and_orphaned_running();

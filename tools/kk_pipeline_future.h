@@ -37,6 +37,7 @@ struct kk_future {
    struct kk_future *queue_next, *hash_next;
    uint8_t key[32];
    bool keyed;
+   bool compute;
    unsigned refs;
    enum kk_future_state state;
    int32_t result;
@@ -282,7 +283,7 @@ kk_future_pool_init(struct kk_future_pool *pool, unsigned count)
 }
 
 static struct kk_future *
-kk_future_submit(struct kk_future_pool *pool, const uint8_t *key, void *data,
+kk_future_submit(struct kk_future_pool *pool, const uint8_t *key, bool compute, void *data,
                   int32_t (*run)(void *), void (*destroy)(void *))
 {
    struct kk_future *job = calloc(1, sizeof(*job));
@@ -291,6 +292,7 @@ kk_future_submit(struct kk_future_pool *pool, const uint8_t *key, void *data,
       return NULL;
    }
    job->pool = pool;
+   job->compute = compute;
 #ifdef __APPLE__
    job->priority_fd = -1;
 #endif
@@ -321,11 +323,22 @@ kk_future_submit(struct kk_future_pool *pool, const uint8_t *key, void *data,
       job->hash_next = pool->buckets[key[0]];
       pool->buckets[key[0]] = job;
    }
-   if (pool->tail)
+   const char *qos = getenv("LIMEN_KK_COMPILE_QOS");
+   if (compute && qos && !strcmp(qos, "1")) {
+      /* Compute cannot skip first use. Keep urgent requests first, followed
+       * by FIFO compute work, ahead of speculative graphics variants. */
+      struct kk_future **link = &pool->head;
+      while (*link && ((*link)->compute ||
+             __atomic_load_n(&(*link)->urgent, __ATOMIC_ACQUIRE)))
+         link = &(*link)->queue_next;
+      job->queue_next = *link;
+      *link = job;
+   } else if (pool->tail)
       pool->tail->queue_next = job;
    else
       pool->head = job;
-   pool->tail = job;
+   if (!job->queue_next)
+      pool->tail = job;
    ++pool->pending;
    if (pool->worker_args[pool->worker_count - 1].urgent_only)
       pthread_cond_broadcast(&pool->changed);
