@@ -47,6 +47,14 @@ class ShaderCacheTests(unittest.TestCase):
                     CACHE['recording_namespace'](env, invalid)
 
     def test_real_portable_replay_keeps_app_settings_and_cache_arm(self):
+        self.portable_replay_case(False)
+
+    def test_exact_portable_replay_orders_creates_after_app_on_policy(self):
+        actual = self.portable_replay_case(True, exact=True)
+        self.assertEqual(actual['create'], 'sync')
+        self.assertEqual(actual['prewarm'], '2')
+
+    def portable_replay_case(self, faster, exact=False):
         from tools.tests import test_title_routes as routes
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)
@@ -63,12 +71,16 @@ class ShaderCacheTests(unittest.TestCase):
             snapshot = routes.snapshot_v3(profiles)
             snapshot['compilation_defaults'] = dict(faster_shader_preparation=True)
             snapshot['titles'] = routes.snapshot_v3(profiles, {title: dict(
-                profiles=profiles, faster_shader_preparation=False)})['titles']
+                profiles=profiles, faster_shader_preparation=faster)})['titles']
             policy = root / 'routes.json'
             policy.write_text(json.dumps(snapshot))
             outer = self.env(home) | dict(PATH=os.environ['PATH'],
                 LIMEN_STEAM_TOOL_ROOT=str(tool), XDG_CACHE_HOME=home,
                 LIMEN_COMPILE_CACHE_BASE=home)
+            if exact:
+                # The outer precompile request sets sync before app settings.
+                # The final replay entry must restore it after those settings.
+                outer.update(VN_LIMEN_PIPELINE_CREATE='sync', LIMEN_FOSSILIZE_PREWARM='1')
             with mock.patch.dict(os.environ, outer):
                 selected = routes.MODULE['selection'](policy, title)
             outer.update(selected)
@@ -84,14 +96,17 @@ class ShaderCacheTests(unittest.TestCase):
             replayer = tool / 'native-replayer'
             replayer.write_text('#!' + sys.executable + '\nimport os,json\n'
                 'print(json.dumps(dict(cache=os.environ["LIMEN_SHADER_CACHE_ROOT"],'
-                'faster=os.environ["LIMEN_FASTER_SHADER_PREPARATION"])))\n')
+                'faster=os.environ["LIMEN_FASTER_SHADER_PREPARATION"],'
+                'create=os.environ.get("VN_LIMEN_PIPELINE_CREATE"),'
+                'prewarm=os.environ.get("LIMEN_FOSSILIZE_PREWARM"))))\n')
             replayer.chmod(0o755)
             result = subprocess.run(['sh', str(launcher), '--shader-replay', title, str(replayer)],
                                     env=outer, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             actual = json.loads(result.stdout.splitlines()[-1])
             self.assertEqual(actual['cache'], expected['LIMEN_SHADER_CACHE_ROOT'])
-            self.assertEqual(actual['faster'], '0')  # Per-app Off, not global On.
+            self.assertEqual(actual['faster'], str(int(faster)))
+            return actual
 
     def test_replay_recovers_only_zero_filled_record_tail_without_editing_source(self):
         magic = b'\x81FOSSILIZEDB\0\0\0\x06'
@@ -352,7 +367,7 @@ class ShaderCacheTests(unittest.TestCase):
                     env = self.env(home) | dict(VN_LIMEN_HOST_LANE=lane,
                         VK_DRIVER_FILES=icd, LIMEN_FOSSILIZE_PREWARM='1',
                         LIMEN_FOSSILIZE_DEVICE_PROFILE=str(profile),
-                        VN_LIMEN_PIPELINE_CREATE='sync')
+                        VN_LIMEN_PIPELINE_CREATE='tracked')
                     result = subprocess.run([sys.executable, '-I', str(HELPER),
                         'replay', str(program)], env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)

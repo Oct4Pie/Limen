@@ -1019,6 +1019,11 @@ def replay(program, args):
     # synchronous pipeline-create calls without it. Do not require a feature
     # absent from an exact captured device on those drivers.
     if os.environ.get('LIMEN_FOSSILIZE_PREWARM') == '1':
+        # App settings were applied after precompile_leased's environment.
+        # Restore enqueue acknowledgements here, after that final policy pass,
+        # so the completion barrier cannot overtake creates on another ring.
+        # KK futures still compile concurrently after each acknowledged enqueue.
+        os.environ['VN_LIMEN_PIPELINE_CREATE'] = 'sync'
         lane = os.environ.get('VN_LIMEN_HOST_LANE', '')
         if os.environ.get('VK_DRIVER_FILES', '').endswith('/lvp_icd.json'):
             lane = 'lavapipe'
