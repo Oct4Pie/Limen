@@ -332,6 +332,44 @@ class ShaderCacheTests(unittest.TestCase):
             env['LIMEN_SHADER_REPLAY_SCOPE'] = 'unknown'
             self.assertNotEqual(run(downloaded).returncode, 0)
 
+    def test_exact_replay_completion_follows_effective_driver_without_editing_profile(self):
+        with tempfile.TemporaryDirectory() as home:
+            profile = Path(home) / 'device.json'
+            captured = b'{"timelineSemaphore":false}'
+            profile.write_bytes(captured)
+            program = Path(home) / 'replayer'
+            program.write_text('#!' + sys.executable + '\nimport os,json\n'
+                               'print(json.dumps({k:os.environ.get(k) for k in '
+                               '("LIMEN_FOSSILIZE_PREWARM","LIMEN_FOSSILIZE_DEVICE_PROFILE",'
+                               '"VN_LIMEN_PIPELINE_CREATE")}))\n')
+            program.chmod(0o755)
+            for lane, icd, expected, completion in (
+                    ('kosmickrisp', '/pinned/virtio_icd.json', '1', 'kk-futures-marker'),
+                    ('moltenvk', '/pinned/virtio_icd.json', '0', 'driver-create'),
+                    # A guest software ICD takes precedence over a stale host lane.
+                    ('kosmickrisp', '/pinned/lvp_icd.json', '0', 'driver-create')):
+                with self.subTest(lane=lane, icd=icd):
+                    env = self.env(home) | dict(VN_LIMEN_HOST_LANE=lane,
+                        VK_DRIVER_FILES=icd, LIMEN_FOSSILIZE_PREWARM='1',
+                        LIMEN_FOSSILIZE_DEVICE_PROFILE=str(profile),
+                        VN_LIMEN_PIPELINE_CREATE='sync')
+                    result = subprocess.run([sys.executable, '-I', str(HELPER),
+                        'replay', str(program)], env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    child = json.loads(result.stdout)
+                    self.assertEqual(child['LIMEN_FOSSILIZE_PREWARM'], expected)
+                    self.assertEqual(child['LIMEN_FOSSILIZE_DEVICE_PROFILE'], str(profile))
+                    self.assertEqual(child['VN_LIMEN_PIPELINE_CREATE'], 'sync')
+                    self.assertIn('completion=' + completion, result.stderr)
+                    self.assertEqual(profile.read_bytes(), captured)
+            env['VN_LIMEN_HOST_LANE'] = 'unknown'
+            env['VK_DRIVER_FILES'] = '/pinned/unknown.json'
+            result = subprocess.run([sys.executable, '-I', str(HELPER), 'replay', str(program)],
+                                    env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, '')
+            self.assertIn('exact-prewarm-needs-effective-Vulkan-lane', result.stderr)
+
 
     def recording(self, directory, name='pipelines.1.foz', payload=b'{}'):
         directory.mkdir(parents=True, exist_ok=True)

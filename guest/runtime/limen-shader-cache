@@ -1014,6 +1014,23 @@ def replay_cache_input(argument, env):
 
 
 def replay(program, args):
+    # proton-run has now resolved the title's actual replay route. The private
+    # completion marker drains KK futures only; ordinary drivers complete their
+    # synchronous pipeline-create calls without it. Do not require a feature
+    # absent from an exact captured device on those drivers.
+    if os.environ.get('LIMEN_FOSSILIZE_PREWARM') == '1':
+        lane = os.environ.get('VN_LIMEN_HOST_LANE', '')
+        if os.environ.get('VK_DRIVER_FILES', '').endswith('/lvp_icd.json'):
+            lane = 'lavapipe'
+        if lane in ('moltenvk', 'lavapipe'):
+            os.environ['LIMEN_FOSSILIZE_PREWARM'] = '0'
+            completion = 'driver-create'
+        elif lane == 'kosmickrisp':
+            completion = 'kk-futures-marker'
+        else:
+            raise ValueError('exact-prewarm-needs-effective-Vulkan-lane')
+        print(f'LIMEN_SHADER_REPLAY:lane={lane}:completion={completion}',
+              file=sys.stderr, flush=True)
     # Steam may queue several titles. Serialize replay jobs across processes;
     # each job then compiles on every guest CPU. The work is Metal compilation
     # on the Mac, one pipeline per replay thread at a time, so two threads left
