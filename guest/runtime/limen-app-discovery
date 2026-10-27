@@ -3,8 +3,9 @@
 
 Binary KeyValues layout: ValveSoftware/source-sdk-2013 KeyValues::ReadAsBinary.
 Shell links: Microsoft's MS-SHLLINK sections 2.1, 2.3 and 2.4.
-These readers are not wired into Library discovery until the installer/prefix
-check has established the live launch contract.
+The desktop service publishes the bounded catalogue. Readers retain launcher
+handoffs as private data, never execute them. Generic Library launching stays
+disabled until the installer/prefix check establishes the live launch contract.
 """
 from pathlib import Path, PureWindowsPath
 import hashlib
@@ -16,11 +17,14 @@ import struct
 import tempfile
 import threading
 import time
+from urllib.parse import quote
 
 
 MAX_RECORD_BYTES = 16 * 1024 * 1024
 MAX_FIELDS = 32768
 MAX_STRING = 65536
+MAX_SCAN_BYTES = 64 * 1024**2
+DISCOVERY_IO = threading.local()
 SOURCE_PRIORITY = {
     'portable': 10, 'windows-installer': 20, 'start-menu': 40,
     'epic': 70, 'gog': 70, 'ea': 70, 'battle-net': 70, 'ubisoft': 70, 'itch': 70,
@@ -90,6 +94,9 @@ def merge_programs(records):
         # An explicit Add chooses the launcher, but does not discard a known
         # installer-owned prefix when the added record has no prefix yet.
         merged['compat_data'] = winner.get('compat_data') or other.get('compat_data')
+        for field in ('launcher', 'source_state'):
+            if field not in merged and field in other:
+                merged[field] = other[field]
         result[key] = merged
     return sorted(result.values(), key=lambda entry: (entry['display_name'].casefold(), entry['title_id']))
 
@@ -100,6 +107,8 @@ def public_program_entry(record):
         state = 'installed' if Path(record['program']).is_file() else 'missing'
     except OSError:
         state = 'unknown'
+    if state == 'installed' and record.get('source_state') in ('downloading', 'needs-update', 'unknown'):
+        state = record['source_state']
     return dict(title_id=record['title_id'], display_name=record['display_name'],
                 installation_state=state,
                 sources=record['sources'])
@@ -284,6 +293,196 @@ def prefix_start_menu_programs(pfx):
     return entries, unresolved
 
 
+def json_record(data):
+    def unique_fields(pairs):
+        if len(pairs) > MAX_FIELDS:
+            raise ValueError('too many launcher record fields')
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate launcher record field')
+            result[key] = value
+        return result
+    if len(data) > 1024**2:
+        raise ValueError('launcher record exceeds size limit')
+    result = json.loads(data, object_pairs_hook=unique_fields)
+    if not isinstance(result, dict):
+        raise ValueError('launcher record is not an object')
+    return result
+
+
+def launcher_text(value):
+    if (not isinstance(value, str) or not value.strip() or len(value) > 256
+            or not all(char.isprintable() for char in value)):
+        raise ValueError('launcher identity is missing or invalid')
+    return value
+
+
+def installed_target(directory, relative):
+    """Resolve a declared executable, never guess among a directory's files."""
+    if not isinstance(relative, str) or len(relative) > MAX_STRING or '\0' in relative:
+        raise ValueError('invalid installed program path')
+    path = PureWindowsPath(relative)
+    if path.drive or path.root or not path.parts:
+        raise ValueError('installed program path is not relative')
+    directory = Path(directory).resolve()
+    target = case_path(directory.joinpath(*path.parts))
+    if not target.is_relative_to(directory) or target.suffix.casefold() != '.exe':
+        raise ValueError('installed program is outside its declared directory')
+    return target
+
+
+def epic_program(data, pfx):
+    """Epic's .item manifest identifies an executable and full client URI."""
+    record = json_record(data)
+    categories = record.get('AppCategories', [])
+    if not isinstance(categories, list) or not all(isinstance(value, str) for value in categories):
+        raise ValueError('invalid Epic app categories')
+    if 'addons' in categories and 'addons/launchable' not in categories:
+        return None
+    for field in ('bIsApplication', 'bIsExecutable', 'bIsIncompleteInstall'):
+        if field in record and type(record[field]) is not bool:
+            raise ValueError('invalid Epic installation state')
+    if record.get('bIsApplication') is False or record.get('bIsExecutable') is False:
+        return None
+    identifiers = [launcher_text(record.get(field)) for field in (
+        'CatalogNamespace', 'CatalogItemId', 'AppName')]
+    name = launcher_text(record.get('DisplayName'))
+    directory = windows_target(pfx, record.get('InstallLocation'))
+    if directory is None:
+        raise ValueError('Epic install directory could not be resolved')
+    target = installed_target(directory, record.get('LaunchExecutable'))
+    entry = program_entry(target, name, ['epic'], compat_data=Path(pfx).parent)
+    if entry:
+        entry['launcher'] = dict(kind='epic', product_id=identifiers[2],
+            uri='com.epicgames.launcher://apps/' + '%3A'.join(quote(value, safe='') for value in identifiers)
+                + '?action=launch&silent=true')
+        if record.get('bIsIncompleteInstall'):
+            entry['source_state'] = 'downloading'
+    return entry
+
+
+def prefix_epic_programs(pfx):
+    directory = Path(pfx)/'drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests'
+    entries, unresolved = [], []
+    for path in bounded_children(directory, 2048):
+        if path.suffix.casefold() != '.item':
+            continue
+        try:
+            entry = epic_program(read_record(path, 1024**2), pfx)
+            if entry:
+                entries.append(entry)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            unresolved.append(dict(name=path.stem[:120], source='epic',
+                                   reason='Epic install record could not identify an app'))
+    return entries, unresolved
+
+
+def prefix_gog_programs(pfx):
+    """GOG's installer registry identifies the local goggame play-task file."""
+    installed, client_records = [], []
+    for hive, filename in [('HKLM', 'system.reg'), ('HKCU', 'user.reg')]:
+        try:
+            data = read_record(Path(pfx)/filename)
+        except FileNotFoundError:
+            continue
+        installed += [record for record in uninstall_entries(data, hive)
+                      if isinstance(record.get('Publisher'), str)
+                      and record['Publisher'].casefold() == 'gog.com']
+        client_records += registry_records(data, hive,
+            r'Software\\(?:Wow6432Node\\)?GOG\.com\\GalaxyClient\\paths', ['client'])
+    clients = set()
+    for record in client_records:
+        directory = windows_target(pfx, record.get('client'), record['view'])
+        if directory:
+            client = case_path(directory/'GalaxyClient.exe')
+            if client.is_file():
+                clients.add(client)
+    entries, unresolved = [], []
+    for record in installed:
+        name = record['DisplayName']
+        match = re.fullmatch(r'([1-9][0-9]{0,19})_is1', record['key'].rsplit('\\', 1)[-1], re.I)
+        if not match or helper_program('', name):
+            continue
+        try:
+            product_id = match[1]
+            directory = windows_target(pfx, record.get('InstallLocation'), record['view'])
+            if directory is None:
+                raise ValueError('GOG install directory is unavailable')
+            info = json_record(read_record(directory/('goggame-' + product_id + '.info'), 1024**2))
+            if info.get('gameId') != product_id:
+                raise ValueError('GOG play-task identity differs from the install record')
+            tasks = info.get('playTasks')
+            if not isinstance(tasks, list) or len(tasks) > 256:
+                raise ValueError('GOG play tasks are missing or exceed the limit')
+            targets = {installed_target(directory, task.get('path')) for task in tasks
+                       if isinstance(task, dict) and task.get('isPrimary') is True
+                       and (task.get('type') == 'FileTask' or
+                            (type(task.get('type')) is int and task['type'] == 0))}
+            if len(targets) != 1:
+                raise ValueError('GOG record has no unique primary executable')
+            # An offline GOG installer need not have Galaxy installed. Its
+            # executable still belongs to its installer prefix, without a
+            # fictional Galaxy launch route.
+            sources = ['gog'] if client_records else ['windows-installer']
+            entry = program_entry(targets.pop(), name, sources, compat_data=Path(pfx).parent)
+            if entry:
+                if len(clients) == 1:
+                    entry['launcher'] = dict(kind='gog', product_id=product_id,
+                        program=str(next(iter(clients))), arguments=[
+                            '/launchViaAutostart', '/gameId=' + product_id,
+                            '/command=runGame', '/path=' + record['InstallLocation']])
+                elif client_records:
+                    entry['source_state'] = 'unknown'
+                    unresolved.append(dict(name=name, source='gog',
+                        reason='GOG Galaxy could not be located in this prefix'))
+                entries.append(entry)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            unresolved.append(dict(name=name, source='gog',
+                                   reason='GOG install record could not identify an app'))
+    return entries, unresolved
+
+
+def prefix_ubisoft_programs(pfx):
+    installed, uninstall = [], []
+    for hive, filename in [('HKLM', 'system.reg'), ('HKCU', 'user.reg')]:
+        try:
+            data = read_record(Path(pfx)/filename)
+        except FileNotFoundError:
+            continue
+        installed += registry_records(data, hive,
+            r'Software\\(?:Wow6432Node\\)?Ubisoft\\Launcher\\Installs\\[1-9][0-9]{0,19}',
+            ['InstallDir'])
+        uninstall += uninstall_entries(data, hive)
+    entries, unresolved = [], []
+    for record in installed:
+        product_id = record['key'].rsplit('\\', 1)[-1]
+        directory = windows_target(pfx, record.get('InstallDir'), record['view'])
+        name = directory.name if directory else 'Ubisoft app ' + product_id
+        matches = [item for item in uninstall
+                   if item['key'].rsplit('\\', 1)[-1].casefold() == 'uplay install ' + product_id]
+        targets = set()
+        for item in matches:
+            name = item['DisplayName']
+            target = windows_target(pfx, item.get('DisplayIcon'), item['view'])
+            if (directory and target and target.is_relative_to(directory)
+                    and target.suffix.casefold() == '.exe' and not helper_program(target, name)):
+                targets.add(target)
+        if len(targets) != 1:
+            unresolved.append(dict(name=name, source='ubisoft',
+                reason='Ubisoft install record has no unique executable',
+                launcher=dict(kind='ubisoft', product_id=product_id,
+                              uri='uplay://launch/' + product_id),
+                compat_data=str(Path(pfx).parent.resolve())))
+            continue
+        entry = program_entry(targets.pop(), name, ['ubisoft'], compat_data=Path(pfx).parent)
+        if entry:
+            entry['launcher'] = dict(kind='ubisoft', product_id=product_id,
+                                     uri='uplay://launch/' + product_id)
+            entries.append(entry)
+    return entries, unresolved
+
+
 def steam_shortcut_programs(roots):
     entries, unresolved = [], []
     for root in roots:
@@ -317,18 +516,34 @@ def steam_shortcut_programs(roots):
 
 def discover_programs(home):
     """Read declared sources only; never search an entire disk or start Wine."""
+    previous = (getattr(DISCOVERY_IO, 'remaining', None),
+                getattr(DISCOVERY_IO, 'registry_cache', None))
+    DISCOVERY_IO.remaining = MAX_SCAN_BYTES
+    DISCOVERY_IO.registry_cache = None
+    try:
+        return _discover_programs(home)
+    finally:
+        DISCOVERY_IO.remaining, DISCOVERY_IO.registry_cache = previous
+
+
+def _discover_programs(home):
     roots, libraries = steam_directories(home)
     entries, unresolved = steam_shortcut_programs(roots)
     errors = []
     for pfx in prefix_directories(home, libraries):
-        for reader in [prefix_uninstall_programs, prefix_start_menu_programs]:
+        # Every launcher reads a few fields from the same Wine hives. Keep
+        # one bounded snapshot per prefix rather than rereading all hives for
+        # every source; release it before inspecting the next prefix.
+        DISCOVERY_IO.registry_cache = {}
+        for reader in [prefix_uninstall_programs, prefix_start_menu_programs,
+                       prefix_epic_programs, prefix_gog_programs, prefix_ubisoft_programs]:
             try:
                 found, unknown = reader(pfx)
                 entries += found
                 unresolved += unknown
             except (OSError, ValueError, UnicodeError) as error:
                 # One broken source must not hide other prefixes. The caller
-                # displays incomplete discovery instead of claiming all apps.
+                # retains incomplete-discovery counts for the status report.
                 errors.append(dict(source=reader.__name__, reason=type(error).__name__))
     return dict(entries=merge_programs(entries), unresolved=unresolved, errors=errors)
 
@@ -550,14 +765,26 @@ class Catalogue:
 def read_record(path, limit=MAX_RECORD_BYTES):
     """Reject special files and overlarge records before allocating their body."""
     path = Path(path)
+    cache = getattr(DISCOVERY_IO, 'registry_cache', None)
+    cache_key = (str(path), limit)
+    cached = cache.get(cache_key) if cache is not None and path.name in ('system.reg', 'user.reg') else None
+    if cached is not None:
+        return cached
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as stream:
         info = os.fstat(stream.fileno())
+        remaining = getattr(DISCOVERY_IO, 'remaining', None)
+        if remaining is not None:
+            limit = min(limit, remaining)
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise ValueError('app record is not a bounded regular file')
         data = stream.read(limit + 1)
+        if remaining is not None:
+            DISCOVERY_IO.remaining = max(0, remaining - len(data))
     if len(data) > limit:
         raise ValueError('app record grew beyond its size limit')
+    if cache is not None and path.name in ('system.reg', 'user.reg'):
+        cache[cache_key] = data
     return data
 
 
@@ -689,12 +916,13 @@ def wine_unquote(value):
     raise ValueError('unterminated registry string')
 
 
-def uninstall_entries(data, hive):
-    """Read both registry views from Wine's files; never run UninstallString."""
+def registry_records(data, hive, key_pattern, names):
+    """Read only selected sections and fields of Wine's text registry files."""
     if len(data) > MAX_RECORD_BYTES or hive not in ('HKLM', 'HKCU'):
         raise ValueError('invalid registry source')
     text = data.decode('utf-8-sig')
     default_view = '32' if re.search(r'^#arch=win32\s*$', text, re.M) else '64'
+    fields = {name.casefold(): name for name in names}
     records, current = [], None
     for line in text.splitlines():
         if line.startswith('['):
@@ -702,7 +930,7 @@ def uninstall_entries(data, hive):
             current = None
             if match:
                 key = wine_unquote('"' + match[1].replace('"', '\\"') + '"')
-                if re.fullmatch(r'Software\\(?:Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Uninstall\\[^\\]+', key, re.I):
+                if re.fullmatch(key_pattern, key, re.I):
                     current = dict(hive=hive, view='32' if '\\wow6432node\\' in key.casefold() else default_view, key=key)
                     records.append(current)
                     if len(records) > MAX_FIELDS:
@@ -710,13 +938,11 @@ def uninstall_entries(data, hive):
             continue
         if current is None or not line.startswith('"'):
             continue
-        match = re.fullmatch(r'"([A-Za-z]+)"=(.*)', line)
+        match = re.fullmatch(r'("(?:\\.|[^"\\])*")=(.*)', line)
         if not match:
             continue
         field, value = match.groups()
-        fields = {name.casefold(): name for name in (
-            'DisplayName', 'InstallLocation', 'DisplayIcon', 'SystemComponent')}
-        field = fields.get(field.casefold())
+        field = fields.get(wine_unquote(field).casefold())
         if field is None:
             continue
         for tag in ('str:', 'str(2):'):
@@ -725,9 +951,19 @@ def uninstall_entries(data, hive):
                 break
         if value.startswith('"'):
             current[field] = wine_unquote(value)
-        elif field == 'SystemComponent' and re.fullmatch(r'dword:[0-9a-fA-F]{8}', value):
+        elif re.fullmatch(r'dword:[0-9a-fA-F]{8}', value):
             current[field] = int(value[6:], 16)
-    return [r for r in records if r.get('DisplayName') and not r.get('SystemComponent')]
+    return records
+
+
+def uninstall_entries(data, hive):
+    """Read both registry views and hives; never run an UninstallString."""
+    records = registry_records(data, hive,
+        r'Software\\(?:Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Uninstall\\[^\\]+',
+        ['DisplayName', 'InstallLocation', 'DisplayIcon', 'SystemComponent',
+         'Publisher', 'UninstallString'])
+    return [r for r in records if isinstance(r.get('DisplayName'), str)
+            and r['DisplayName'].strip() and not r.get('SystemComponent')]
 
 
 def shell_link(data):
