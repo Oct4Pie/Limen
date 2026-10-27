@@ -7,6 +7,7 @@ These readers are not wired into Library discovery until the installer/prefix
 check has established the live launch contract.
 """
 from pathlib import Path
+import hashlib
 import os
 import re
 import stat
@@ -16,6 +17,84 @@ import struct
 MAX_RECORD_BYTES = 16 * 1024 * 1024
 MAX_FIELDS = 32768
 MAX_STRING = 65536
+SOURCE_PRIORITY = {
+    'portable': 10, 'windows-installer': 20, 'start-menu': 40,
+    'epic': 70, 'gog': 70, 'ea': 70, 'battle-net': 70, 'ubisoft': 70, 'itch': 70,
+    'steam-shortcut': 80, 'added': 100,
+}
+
+
+def helper_program(program, name=''):
+    stem = Path(program).stem.casefold()
+    if stem in ('steam', 'steamclient_loader', 'services', 'winedevice', 'wineboot', 'winedbg'):
+        return True
+    if re.match(r'^(?:setup|install(?:er)?(?:[-_.0-9]|$)|unins|uninstall|vcredist|vc_redist|dxsetup|dotnet|'
+                r'ndp[0-9]|unitycrashhandler|crashreport|crashpad|werfault|'
+                r'd3ddriverquery|vulkandriverquery|gldriverquery)', stem):
+        return True
+    return bool(re.search(r'\bredistributable\b|\.net (?:framework|runtime)\b', name, re.I))
+
+
+def program_identity(program):
+    return 'exe-' + hashlib.sha256(os.fsencode(str(Path(program).resolve()))).hexdigest()
+
+
+def program_entry(program, name, sources, *, compat_data=None, launch_program=None):
+    """Build private metadata; a prefix or shortcut is retained, never opened."""
+    sources = sorted(set(sources))
+    if not sources or any(source not in SOURCE_PRIORITY for source in sources):
+        raise ValueError('unknown app discovery source')
+    resolved = Path(program).resolve()
+    if 'added' not in sources and (helper_program(program, name) or helper_program(resolved, name)):
+        return None
+    program = resolved
+    name = ''.join(char for char in name if char.isprintable()).strip()
+    name = name.encode('utf-8')[:120].decode('utf-8', errors='ignore')
+    if not name:
+        raise ValueError('app display name is empty')
+    return dict(title_id=program_identity(program), display_name=name,
+                installation_state='installed' if program.is_file() else 'missing',
+                sources=sources, program=str(program),
+                compat_data=str(Path(compat_data).resolve()) if compat_data else None,
+                launch_program=str(Path(launch_program).resolve()) if launch_program else str(program))
+
+
+def merge_programs(records):
+    """One executable has one settings ID even when several sources find it."""
+    result = {}
+    for count, record in enumerate(records, 1):
+        if count > MAX_FIELDS:
+            raise ValueError('too many app source records')
+        if record is None:
+            continue
+        program = Path(record['program'])
+        if not program.is_absolute() or record['title_id'] != program_identity(program):
+            raise ValueError('app identity disagrees with its executable')
+        if not record['sources'] or any(source not in SOURCE_PRIORITY for source in record['sources']):
+            raise ValueError('unknown app discovery source')
+        key = record['title_id']
+        previous = result.get(key)
+        if previous is None:
+            result[key] = dict(record)
+            if len(result) > 1024:
+                raise ValueError('app catalogue exceeds 1024 entries')
+            continue
+        priority = lambda item: max(SOURCE_PRIORITY[source] for source in item['sources'])
+        winner, other = (record, previous) if priority(record) > priority(previous) else (previous, record)
+        merged = dict(winner)
+        merged['sources'] = sorted(set(previous['sources']) | set(record['sources']))
+        # An explicit Add chooses the launcher, but does not discard a known
+        # installer-owned prefix when the added record has no prefix yet.
+        merged['compat_data'] = winner.get('compat_data') or other.get('compat_data')
+        result[key] = merged
+    return sorted(result.values(), key=lambda entry: (entry['display_name'].casefold(), entry['title_id']))
+
+
+def public_program_entry(record):
+    """Project only the fields in the host's LibraryApp wire contract."""
+    return dict(title_id=record['title_id'], display_name=record['display_name'],
+                installation_state='installed' if Path(record['program']).is_file() else 'missing',
+                sources=record['sources'])
 
 
 def read_record(path, limit=MAX_RECORD_BYTES):
