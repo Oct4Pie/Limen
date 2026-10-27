@@ -30,6 +30,7 @@ SOURCE_PRIORITY = {
     'epic': 70, 'gog': 70, 'ea': 70, 'battle-net': 70, 'ubisoft': 70, 'itch': 70,
     'steam-shortcut': 80, 'added': 100,
 }
+LAUNCHER_SOURCES = {'epic', 'gog', 'ea', 'battle-net', 'ubisoft', 'itch'}
 
 
 def helper_program(program, name=''):
@@ -47,6 +48,10 @@ def program_identity(program):
     return 'exe-' + hashlib.sha256(os.fsencode(str(Path(program).resolve()))).hexdigest()
 
 
+def valid_discovery_id(identity):
+    return isinstance(identity, str) and re.fullmatch(r'discovery-[0-9a-f]{64}', identity) is not None
+
+
 def unresolved_app(name, source, identity, **metadata):
     """Identify a source record without inventing an executable or settings ID."""
     if source not in SOURCE_PRIORITY:
@@ -59,13 +64,14 @@ def unresolved_app(name, source, identity, **metadata):
     return dict(metadata, name=name, source=source, discovery_id='discovery-' + digest)
 
 
-def public_unresolved_apps(records):
+def public_unresolved_apps(records, entries=()):
     # Reader failures without an identified app remain diagnostics, not fake
     # apps such as "itch installed apps" or a broken manifest filename.
     result = {}
+    linked = {identity for entry in entries for identity in entry.get('discovery_ids', [])}
     for record in records:
         identity = record.get('discovery_id')
-        if identity is not None:
+        if identity is not None and identity not in linked:
             result[identity] = dict(discovery_id=identity, display_name=record['name'],
                                     sources=[record['source']])
     return sorted(result.values(), key=lambda app: (app['display_name'].casefold(), app['discovery_id']))
@@ -111,6 +117,17 @@ def merge_programs(records):
             raise ValueError('app identity disagrees with its executable')
         if not record['sources'] or any(source not in SOURCE_PRIORITY for source in record['sources']):
             raise ValueError('unknown app discovery source')
+        name = record.get('display_name')
+        if (not isinstance(name, str) or not name.strip() or len(name.encode('utf-8')) > 120
+                or not all(char.isprintable() for char in name)):
+            raise ValueError('invalid saved app name')
+        links = record.get('discovery_ids', [])
+        if not isinstance(links, list) or len(links) > 256 or not all(map(valid_discovery_id, links)):
+            raise ValueError('invalid linked install identity')
+        active = record.get('active_discovery_id')
+        if active is not None and (not valid_discovery_id(active) or active not in links
+                                   or record.get('linked_source') not in SOURCE_PRIORITY):
+            raise ValueError('invalid active install link')
         key = record['title_id']
         previous = result.get(key)
         if previous is None:
@@ -122,10 +139,15 @@ def merge_programs(records):
         winner, other = (record, previous) if priority(record) > priority(previous) else (previous, record)
         merged = dict(winner)
         merged['sources'] = sorted(set(previous['sources']) | set(record['sources']))
+        links = sorted(set(previous.get('discovery_ids', [])) | set(links))
+        if len(links) > 256:
+            raise ValueError('too many linked install identities')
+        if links:
+            merged['discovery_ids'] = links
         # An explicit Add chooses the launcher, but does not discard a known
         # installer-owned prefix when the added record has no prefix yet.
         merged['compat_data'] = winner.get('compat_data') or other.get('compat_data')
-        for field in ('launcher', 'source_state'):
+        for field in ('launcher', 'source_state', 'active_discovery_id', 'linked_source'):
             if field not in merged and field in other:
                 merged[field] = other[field]
         result[key] = merged
@@ -140,9 +162,49 @@ def public_program_entry(record):
         state = 'unknown'
     if state == 'installed' and record.get('source_state') in ('downloading', 'needs-update', 'unknown'):
         state = record['source_state']
+    if state == 'installed':
+        launcher = record.get('launcher')
+        required = record.get('linked_source') in LAUNCHER_SOURCES or bool(
+            set(record['sources']) & LAUNCHER_SOURCES)
+        if required and not isinstance(launcher, dict):
+            state = 'unknown'
+        elif isinstance(launcher, dict) and launcher.get('kind') in ('gog', 'battle-net', 'itch'):
+            client = launcher.get('program')
+            try:
+                available = isinstance(client, str) and Path(client).is_file()
+            except OSError:
+                available = False
+            if not available:
+                state = 'unknown'
     return dict(title_id=record['title_id'], display_name=record['display_name'],
                 installation_state=state,
                 sources=record['sources'])
+
+
+def refresh_source_links(entries, discovered, unresolved):
+    """Keep a manual executable choice; refresh its source-owned handoff/state."""
+    by_id = {record['discovery_id']: record for record in unresolved if record.get('discovery_id')}
+    result = []
+    for entry in entries:
+        record = dict(entry)
+        active = record.get('active_discovery_id')
+        if active:
+            reference = by_id.get(active)
+            if reference is None:
+                # The launcher may now identify this exact executable itself.
+                matches = [item for item in discovered if item['title_id'] == record['title_id']
+                           and record.get('linked_source') in item['sources']
+                           and item.get('compat_data') == record.get('compat_data')]
+                if len(matches) == 1:
+                    reference = matches[0]
+            if reference is not None:
+                record.pop('launcher', None)
+                record.pop('source_state', None)
+                for field in ('launcher', 'source_state'):
+                    if field in reference:
+                        record[field] = reference[field]
+        result.append(record)
+    return result
 
 
 def bounded_children(directory, limit=4096):
@@ -243,6 +305,11 @@ def prefix_directories(home, libraries):
                 if len(prefixes) > 256:
                     raise ValueError('too many Windows prefixes')
     return sorted(prefixes)
+
+
+def uninstall_discovery_id(pfx, record):
+    identity = str(Path(pfx).resolve()) + '\0' + record['hive'] + '\0' + record['key']
+    return unresolved_app(record['DisplayName'], 'windows-installer', identity)['discovery_id']
 
 
 def prefix_uninstall_programs(pfx):
@@ -471,6 +538,12 @@ def prefix_gog_programs(pfx):
             sources = ['gog'] if client_records else ['windows-installer']
             entry = program_entry(targets.pop(), name, sources, compat_data=Path(pfx).parent)
             if entry:
+                # This GOG task resolves the same uninstall record that the
+                # generic reader may have been unable to resolve by itself.
+                entry['discovery_ids'] = [uninstall_discovery_id(pfx, record)]
+                if client_records:
+                    entry['discovery_ids'].append(unresolved_app(name, 'gog',
+                        str(Path(pfx).resolve()) + '\0' + product_id)['discovery_id'])
                 if len(clients) == 1:
                     entry['launcher'] = dict(kind='gog', product_id=product_id,
                         program=str(next(iter(clients))), arguments=[
@@ -482,7 +555,10 @@ def prefix_gog_programs(pfx):
                         reason='GOG Galaxy could not be located in this prefix'))
                 entries.append(entry)
         except (OSError, ValueError, TypeError, RuntimeError):
-            unresolved.append(unresolved_app(name, 'gog', str(Path(pfx).resolve()) + '\0' + product_id,
+            source = 'gog' if client_records else 'windows-installer'
+            identity = str(Path(pfx).resolve()) + '\0' + (
+                product_id if client_records else record['hive'] + '\0' + record['key'])
+            unresolved.append(unresolved_app(name, source, identity,
                                    compat_data=str(Path(pfx).parent.resolve()),
                                    reason='GOG install record could not identify an app'))
     return entries, unresolved
@@ -940,6 +1016,7 @@ def steam_shortcut_programs(roots):
                 if program is None:
                     unresolved.append(unresolved_app(shortcut['name'], 'steam-shortcut',
                                            str(account.resolve()) + '\0' + str(shortcut['steam_game_id']),
+                                           steam_game_id=shortcut['steam_game_id'],
                                            reason='Shortcut has no absolute program path'))
                     continue
                 entry = program_entry(program, shortcut['name'], ['steam-shortcut'])
@@ -1003,6 +1080,9 @@ def private_state_directory(home, kind, create=False):
 
 def save_program(home, record, kind):
     record, = merge_programs([record])
+    payload = json.dumps(record, ensure_ascii=False, sort_keys=True) + '\n'
+    if len(payload.encode('utf-8')) > 16384:
+        raise ValueError('Saved app metadata exceeds its size limit.')
     directory = private_state_directory(home, kind, create=True)
     destination = directory/(record['title_id'] + '.json')
     temporary = None
@@ -1010,8 +1090,7 @@ def save_program(home, record, kind):
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory,
                                          prefix='.', delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump(record, stream, ensure_ascii=False, sort_keys=True)
-            stream.write('\n')
+            stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination)
@@ -1068,32 +1147,86 @@ def observe_program(home, program, title_id, compat_data=None):
         save_program(home, record, 'observed')
 
 
-def add_program(home, program):
+def program_prefix(program):
+    return next((parent.parent for parent in Path(program).resolve().parents
+                 if parent.name == 'drive_c' and parent.parent.name == 'pfx'
+                 and (parent.parent/'system.reg').is_file()), None)
+
+
+def added_program_record(program, compat_data=None):
     path = Path(program).resolve()
     if path.suffix.casefold() not in ('.exe', '.msi', '.lnk') or not path.is_file():
         raise ValueError('Choose a Windows app, installer or shortcut.')
-    record = program_entry(path, path.stem, ['added'])
+    owner = program_prefix(path)
+    context = Path(compat_data).resolve()/'pfx' if compat_data else owner
+    if owner is not None and context is not None and owner != context:
+        raise ValueError('Choose an app from this installation’s prefix.')
+    record = program_entry(path, path.stem, ['added'],
+                           compat_data=context.parent if context else None)
     # A shortcut within a known prefix has the same settings identity as its
     # target. Keep the link itself for ShellExecute (arguments/working dir),
     # and never pick an arbitrary prefix for a link outside that prefix.
     if path.suffix.casefold() == '.lnk':
-        owner = next((parent.parent for parent in path.parents
-                      if parent.name == 'drive_c' and parent.parent.name == 'pfx'
-                      and (parent.parent/'system.reg').is_file()), None)
-        if owner is not None:
+        if context is not None:
             link = shell_link(read_record(path, 1024**2))
-            target = windows_target(owner, link.get('target'))
+            target = windows_target(context, link.get('target'))
             if target is None and link.get('relative_path'):
-                working = windows_target(owner, link.get('working_directory')) or path.parent
+                working = windows_target(context, link.get('working_directory')) or path.parent
                 target = case_path(working/link['relative_path'].replace('\\', '/'))
             if target is not None and target.suffix.casefold() in ('.exe', '.msi'):
                 record = program_entry(target, path.stem, ['added'],
-                                       compat_data=owner.parent, launch_program=path)
+                                       compat_data=context.parent, launch_program=path)
             else:
                 record['source_state'] = 'unknown'
         else:
             record['source_state'] = 'unknown'
+    return record
+
+
+def save_added_program(home, record):
+    """Preserve this executable's prior source links, independently of other apps."""
+    path = private_state_directory(home, 'added')/(record['title_id'] + '.json')
+    try:
+        previous = json.loads(read_record(path, 16384))
+    except FileNotFoundError:
+        return save_program(home, record, 'added')
+    if (not isinstance(previous, dict) or previous.get('title_id') != record['title_id']
+            or not isinstance(previous.get('sources'), list) or 'added' not in previous['sources']):
+        raise ValueError('Saved app identity differs from its store.')
+    record, = merge_programs([record, previous])
     return save_program(home, record, 'added')
+
+
+def add_program(home, program):
+    return save_added_program(home, added_program_record(program))
+
+
+def link_program(home, discovery_id, program):
+    """Bind a currently identified install to an explicitly chosen executable."""
+    if not valid_discovery_id(discovery_id):
+        raise ValueError('Invalid installed app identity.')
+    found = discover_programs(home)
+    matches = [record for record in found['unresolved'] if record.get('discovery_id') == discovery_id]
+    if not matches or any(
+            any(record.get(key) != matches[0].get(key) for key in ('source', 'compat_data', 'launcher', 'steam_game_id'))
+            for record in matches[1:]):
+        raise ValueError('This install changed. Refresh the Library and try again.')
+    install = matches[0]
+    record = added_program_record(program, install.get('compat_data'))
+    target = Path(record['program'])
+    owner = program_prefix(target)
+    context = record.get('compat_data')
+    if owner is not None and context and owner != Path(context)/'pfx':
+        raise ValueError('Choose an app from this installation’s prefix.')
+    if target.suffix.casefold() != '.exe' or not target.is_file():
+        raise ValueError('Choose the installed Windows app, not its installer.')
+    record.update(display_name=install['name'],
+                  sources=sorted({'added', install['source']}), discovery_ids=[discovery_id],
+                  active_discovery_id=discovery_id, linked_source=install['source'])
+    for key in ('launcher', 'steam_game_id'):
+        if key in install:
+            record[key] = install[key]
+    return save_added_program(home, record)
 
 
 class Catalogue:
@@ -1133,8 +1266,9 @@ class Catalogue:
                 stamp = saved_programs_stamp(self.home)
                 saved, errors = saved_programs(self.home)
                 entries = merge_programs(found['entries'] + saved)
+                entries = refresh_source_links(entries, found['entries'], found['unresolved'])
                 public = public_apps(entries)
-                unresolved = public_unresolved_apps(found['unresolved'])
+                unresolved = public_unresolved_apps(found['unresolved'], entries)
                 if len(public) + len(unresolved) > 1024:
                     raise ValueError('app catalogue exceeds 1024 entries')
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
@@ -1176,8 +1310,10 @@ class Catalogue:
             if stamp != self.saved_stamp:
                 saved, errors = saved_programs(self.home)
                 entries = merge_programs(self.discovered + saved)
+            entries = refresh_source_links(entries, self.discovered, self.unresolved)
             public = public_apps(entries)
-            if len(public) + len(self.public_unresolved) > 1024:
+            unresolved = public_unresolved_apps(self.unresolved, entries)
+            if len(public) + len(unresolved) > 1024:
                 raise ValueError('app catalogue exceeds 1024 entries')
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
             with self.lock:
@@ -1196,8 +1332,9 @@ class Catalogue:
                 self.errors = [error for error in self.errors if error.get('source') not in ('observed', 'added', 'status')] + errors
             else:
                 self.errors = [error for error in self.errors if error.get('source') != 'status']
-            if public != self.public:
+            if public != self.public or unresolved != self.public_unresolved:
                 self.public = public
+                self.public_unresolved = unresolved
                 self.changed = True
             again = self.rescan
             self.rescan = False
@@ -1226,6 +1363,11 @@ class Catalogue:
         if found is None or not Path(found['program']).is_file():
             raise ValueError('This app is missing. Refresh the Library.')
         return found
+
+    def can_link(self, discovery_id):
+        with self.lock:
+            return valid_discovery_id(discovery_id) and any(
+                record['discovery_id'] == discovery_id for record in self.public_unresolved)
 
 
 def read_record(path, limit=MAX_RECORD_BYTES):

@@ -10,6 +10,7 @@ Wire layout follows wlr-protocols' MIT-licensed unstable/v1 specification.
 import ctypes as C
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import signal
@@ -444,6 +445,7 @@ class AppChooser:
         self.child = None
         self.output = None
         self.result = None
+        self.discovery_id = None
 
     def supported(self):
         return os.getuid() != 0 and self.helper.is_file()
@@ -454,19 +456,31 @@ class AppChooser:
             raise ValueError('Invalid Add App request identity')
         if not self.supported():
             raise ValueError('Add App isn’t available. Update Limen and try again.')
+        discovery_id = request.get('discovery_id') if request.get('action') == 'link-app' else None
+        if request.get('action') == 'link-app' and (
+                not isinstance(discovery_id, str) or not re.fullmatch(r'discovery-[0-9a-f]{64}', discovery_id)):
+            raise ValueError('Invalid installed app identity')
         self.poll()
         if self.result and self.result['request_id'] == request_id:
+            if self.discovery_id != discovery_id:
+                raise ValueError('App request identity was reused')
             return
+        if discovery_id is not None and not self.catalogue.can_link(discovery_id):
+            raise ValueError('This install changed. Refresh the Library and try again.')
         if self.child is not None:
             raise ValueError('Finish choosing an app in Limen first.')
         self.result = dict(request_id=request_id, title_id=None, error=False,
                            message='Choose an app in Limen.')
+        self.discovery_id = discovery_id
         try:
             # An anonymous regular file cannot fill a pipe or block the socket
             # loop. Only the bounded identity reply is read after child exit.
             self.output = tempfile.TemporaryFile()
+            command = [sys.executable, '-I', str(self.helper)]
+            if discovery_id:
+                command += ['--link-app', discovery_id]
             self.child = subprocess.Popen(
-                [sys.executable, '-I', str(self.helper)], stdin=subprocess.DEVNULL,
+                command, stdin=subprocess.DEVNULL,
                 stdout=self.output, stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             if self.output is not None:
@@ -487,16 +501,19 @@ class AppChooser:
             reply = json.loads(raw)
             title_id = reply.get('title_id')
             if reply.get('cancelled') is True and title_id is None:
-                self.result.update(message='No app added.')
+                self.result.update(message='No app linked.' if self.discovery_id else 'No app added.')
             elif (reply.get('cancelled') is False and isinstance(title_id, str)
                   and len(title_id) == 68 and title_id.startswith('exe-')
                   and all(c in '0123456789abcdef' for c in title_id[4:])):
-                self.result.update(title_id=title_id, message='App added. Refreshing the Library…')
+                self.result.update(title_id=title_id, message=(
+                    'App linked. Refreshing the Library…' if self.discovery_id else
+                    'App added. Refreshing the Library…'))
                 self.catalogue.refresh()
             else:
                 raise ValueError('invalid chooser identity')
         except (OSError, ValueError, AttributeError, TypeError):
-            self.result.update(error=True, message='Couldn’t add this app. Try again.')
+            self.result.update(error=True, message=(
+                'Couldn’t link this app. Try again.' if self.discovery_id else 'Couldn’t add this app. Try again.'))
         finally:
             self.output.close()
             self.output = None
@@ -637,7 +654,7 @@ class WindowService:
         action = request.get('action')
         if action == 'launch-app':
             raise ValueError('Start this app from the Limen desktop for now.')
-        if action == 'add-app':
+        if action in ('add-app', 'link-app'):
             self.chooser.choose(request)
         elif action == 'refresh-library':
             self.catalogue.refresh()
@@ -653,7 +670,7 @@ class WindowService:
                 self.bridge = Bridge()
             launching = request.get('action') == 'launch-steam'
             report = self.bridge.request({'action': 'list'} if launching or control_action
-                                         or action in ('add-app', 'refresh-library') else request)
+                                         or action in ('add-app', 'link-app', 'refresh-library') else request)
             if launching:
                 self.steam.launch(request)
             self.steam.poll()
@@ -674,6 +691,7 @@ class WindowService:
             report['unresolved_apps'] = inventory.get('unresolved_apps', [])
         report['app_launch_supported'] = False  # Owning-prefix live check pending.
         report['app_add_supported'] = self.chooser.supported()
+        report['app_link_supported'] = self.chooser.supported()
         report['app_result'] = self.chooser.result
         return report
 

@@ -129,6 +129,37 @@ class Compositor:
 
 
 class AppChooserTests(unittest.TestCase):
+    def test_link_chooser_requires_current_identity_and_only_passes_that_identity(self):
+        catalogue = unittest.mock.Mock()
+        chooser = CONTROL.AppChooser(catalogue)
+        identity = 'discovery-' + 'd' * 64
+        child = unittest.mock.Mock(returncode=0)
+        child.poll.return_value = None
+        request = dict(action='link-app', discovery_id=identity, request_id=43)
+        with patch.object(CONTROL.os, 'getuid', return_value=1000), \
+             patch.object(CONTROL.subprocess, 'Popen', return_value=child) as spawn:
+            catalogue.can_link.return_value = False
+            with self.assertRaisesRegex(ValueError, 'Refresh'):
+                chooser.choose(request)
+            spawn.assert_not_called()
+            catalogue.can_link.return_value = True
+            for bad in [None, '../prefix', 'exe-' + 'e' * 64]:
+                with self.assertRaises(ValueError):
+                    chooser.choose(dict(request, discovery_id=bad))
+            chooser.choose(request)
+            self.assertEqual(spawn.call_args.args[0],
+                [sys.executable, '-I', str(chooser.helper), '--link-app', identity])
+            with self.assertRaisesRegex(ValueError, 'reused'):
+                chooser.choose(dict(action='add-app', request_id=43))
+            chooser.output.write(CONTROL.json.dumps(dict(title_id='exe-' + 'e' * 64, cancelled=False)).encode())
+            child.poll.return_value = 0
+            chooser.poll()
+            self.assertEqual(chooser.result['message'], 'App linked. Refreshing the Library…')
+            self.assertFalse(chooser.result['error'])
+            catalogue.can_link.return_value = False
+            chooser.choose(request)  # The same completed handoff is idempotent.
+            self.assertEqual(spawn.call_count, 1)
+
     def test_chooser_only_runs_the_chooser_and_accepts_a_bounded_identity_reply(self):
         catalogue = unittest.mock.Mock()
         chooser = CONTROL.AppChooser(catalogue)
@@ -194,6 +225,7 @@ class AppChooserTests(unittest.TestCase):
                 report = service.request(dict(action='refresh-library'))
             self.assertTrue(report['error'])
             self.assertTrue(report['app_add_supported'])
+            self.assertTrue(report['app_link_supported'])
             self.assertFalse(report['app_launch_supported'])
             self.assertEqual(report['apps'], [app])
             self.assertEqual(report['unresolved_apps'], [unresolved])

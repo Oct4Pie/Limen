@@ -195,6 +195,34 @@ impl VmController {
             );
             anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
         }
+        if let limen_protocol::WindowRequest::LinkApp {
+            discovery_id,
+            request_id,
+        } = request
+        {
+            anyhow::ensure!(
+                limen_protocol::valid_discovery_app_id(discovery_id) && *request_id != 0,
+                "Invalid installed app identity"
+            );
+            let report = self
+                .guest_app_inventory()
+                .context("App controls aren’t available yet.")?;
+            anyhow::ensure!(
+                report.app_link_supported,
+                "Update Limen to link installed apps."
+            );
+            anyhow::ensure!(
+                report
+                    .unresolved_apps
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|app| &app.discovery_id == discovery_id
+                        && limen_protocol::valid_unresolved_app(app)),
+                "This install changed. Refresh the Library and try again."
+            );
+            anyhow::ensure!(self.stop_requested_at.is_none(), "Limen is shutting down.");
+        }
         Ok(())
     }
 
@@ -220,6 +248,7 @@ impl VmController {
             request,
             limen_protocol::WindowRequest::LaunchApp { .. }
                 | limen_protocol::WindowRequest::AddApp { .. }
+                | limen_protocol::WindowRequest::LinkApp { .. }
         ) {
             self.validate_app_request(request)?;
         } else {
@@ -331,6 +360,20 @@ impl VmController {
         self.steam_launch_sequence = self.steam_launch_sequence.wrapping_add(1).max(1);
         let request_id = self.steam_launch_sequence;
         self.request_window(&limen_protocol::WindowRequest::AddApp { request_id })?;
+        Ok(request_id)
+    }
+
+    /// Link a fresh unresolved install without accepting a host path or command.
+    ///
+    /// # Errors
+    /// Refuses old guests, stale/unknown identities, shutdown or no transport.
+    pub fn request_link_app(&mut self, discovery_id: &str) -> Result<u64> {
+        self.steam_launch_sequence = self.steam_launch_sequence.wrapping_add(1).max(1);
+        let request_id = self.steam_launch_sequence;
+        self.request_window(&limen_protocol::WindowRequest::LinkApp {
+            discovery_id: discovery_id.into(),
+            request_id,
+        })?;
         Ok(request_id)
     }
 
@@ -1619,18 +1662,21 @@ impl VmController {
             report.unresolved_apps = Some(Vec::new());
             report.app_launch_supported = false;
             report.app_add_supported = false;
+            report.app_link_supported = false;
             report.message = "Couldn’t read the app list. Refresh the Library.".into();
             report.error = true;
         }
         let has_app_inventory = report.apps.is_some()
             || report.unresolved_apps.is_some()
             || report.app_launch_supported
-            || report.app_add_supported;
+            || report.app_add_supported
+            || report.app_link_supported;
         if self.windows.as_ref().map_or(has_app_inventory, |previous| {
             previous.apps != report.apps
                 || previous.unresolved_apps != report.unresolved_apps
                 || previous.app_launch_supported != report.app_launch_supported
                 || previous.app_add_supported != report.app_add_supported
+                || previous.app_link_supported != report.app_link_supported
         }) {
             self.library_revision = self.library_revision.wrapping_add(1);
         }
@@ -2019,6 +2065,57 @@ mod tests {
                 .to_string()
                 .contains("aren’t available")
         );
+    }
+
+    #[test]
+    fn linking_requires_a_fresh_supported_unresolved_install() {
+        use limen_protocol::{AppSource, UnresolvedApp, WindowReport, WindowRequest};
+        let mut controller = super::VmController::new();
+        let id = format!("discovery-{}", "a".repeat(64));
+        let request = WindowRequest::LinkApp {
+            discovery_id: id.clone(),
+            request_id: 1,
+        };
+        controller.windows = Some(WindowReport {
+            app_add_supported: true,
+            unresolved_apps: Some(vec![UnresolvedApp {
+                discovery_id: id.clone(),
+                display_name: "App".into(),
+                sources: vec![AppSource::Ea],
+            }]),
+            ..Default::default()
+        });
+        controller.window_report_at = Some(std::time::Instant::now());
+        assert!(controller.validate_app_request(&request).is_err()); // Old helper.
+        controller.windows.as_mut().unwrap().app_link_supported = true;
+        assert!(controller.validate_app_request(&request).is_ok());
+        for discovery_id in ["../app".into(), format!("discovery-{}", "b".repeat(64))] {
+            assert!(
+                controller
+                    .validate_app_request(&WindowRequest::LinkApp {
+                        discovery_id,
+                        request_id: 2
+                    })
+                    .is_err()
+            );
+        }
+        assert!(
+            controller
+                .validate_app_request(&WindowRequest::LinkApp {
+                    discovery_id: id,
+                    request_id: 0
+                })
+                .is_err()
+        );
+        controller.window_report_at = Some(
+            std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(6))
+                .expect("test clock range"),
+        );
+        assert!(controller.validate_app_request(&request).is_err());
+        controller.window_report_at = Some(std::time::Instant::now());
+        controller.stop_requested_at = Some(std::time::Instant::now());
+        assert!(controller.validate_app_request(&request).is_err());
     }
 
     #[test]

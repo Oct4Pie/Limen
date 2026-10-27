@@ -60,6 +60,12 @@ pub enum WindowRequest {
     AddApp {
         request_id: u64,
     },
+    /// Link a reported unresolved install using a guest-owned file chooser.
+    /// Never a path/command; requires `app_link_supported` from a fresh report.
+    LinkApp {
+        discovery_id: String,
+        request_id: u64,
+    },
     /// Send only when a fresh report contains `guest_controls`.
     ReadGuestControls,
     SetGuestControl {
@@ -94,6 +100,8 @@ pub struct WindowReport {
     pub app_launch_supported: bool,
     #[serde(default)]
     pub app_add_supported: bool,
+    #[serde(default)]
+    pub app_link_supported: bool,
     /// Omitted on routine polls; Some(empty) explicitly clears the catalogue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps: Option<Vec<LibraryApp>>,
@@ -615,7 +623,9 @@ mod tests {
     #[test]
     fn app_inventory_and_actions_are_absent_on_old_guests() {
         let report: WindowReport = serde_json::from_str(r#"{"windows":[],"message":""}"#).unwrap();
-        assert!(!report.app_launch_supported && !report.app_add_supported);
+        assert!(
+            !report.app_launch_supported && !report.app_add_supported && !report.app_link_supported
+        );
         assert!(report.apps.is_none() && report.app_result.is_none());
         let app = LibraryApp {
             title_id: format!("exe-{}", "a".repeat(64)),
@@ -642,6 +652,10 @@ mod tests {
                 request_id: 42,
             },
             WindowRequest::AddApp { request_id: 43 },
+            WindowRequest::LinkApp {
+                discovery_id: format!("discovery-{}", "a".repeat(64)),
+                request_id: 44,
+            },
         ] {
             let json = serde_json::to_vec(&request).unwrap();
             assert_eq!(

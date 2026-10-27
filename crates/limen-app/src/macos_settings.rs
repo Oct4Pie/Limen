@@ -164,6 +164,7 @@ struct LibraryViews {
     last_guest_revision: Cell<u64>,
     last_launch_result: RefCell<Option<limen_protocol::SteamLaunchResult>>,
     last_app_result: RefCell<Option<limen_protocol::AppRequestResult>>,
+    pending_app_selection: RefCell<Option<String>>,
     play: Retained<NSButton>,
     settings: Retained<NSButton>,
     add_app: Retained<NSButton>,
@@ -1411,12 +1412,27 @@ define_class!(
 
         #[unsafe(method(addLibraryApp:))]
         fn add_library_app(&self, _sender: &AnyObject) {
-            let result = self.ivars().controller.borrow_mut().request_add_app();
+            if let Some(views) = self.ivars().library_views.get() {
+                views.pending_app_selection.borrow_mut().take();
+            }
+            let discovery_id = self.ivars().library_views.get()
+                .and_then(|views| views.selected_title_id.borrow().clone())
+                .filter(|id| limen_protocol::valid_discovery_app_id(id));
+            let linking = discovery_id.is_some();
+            let result = if let Some(id) = discovery_id {
+                self.ivars().controller.borrow_mut().request_link_app(&id)
+            } else {
+                self.ivars().controller.borrow_mut().request_add_app()
+            };
             match result {
                 Ok(_) => self.set_library_message("Choose an app in Limen."),
                 Err(error) => {
                     eprintln!("Add App: {error:#}");
-                    self.set_library_message("Couldn’t open Add App. Start Limen, then try again.");
+                    self.set_library_message(if linking {
+                        "Couldn’t open Link App. Refresh the Library, then try again."
+                    } else {
+                        "Couldn’t open Add App. Start Limen, then try again."
+                    });
                 }
             }
         }
@@ -1474,6 +1490,7 @@ define_class!(
                     .library_views
                     .get()
                     .context("library window is not open")?;
+                views.pending_app_selection.borrow_mut().take();
                 let index = usize::try_from(views.title_picker.indexOfSelectedItem())
                     .context("no installed title was selected")?;
                 let title_id = views.menus.borrow().titles.get(index)
@@ -4442,6 +4459,7 @@ impl AppDelegate {
                 last_guest_revision: Cell::new(u64::MAX),
                 last_launch_result: RefCell::new(None),
                 last_app_result: RefCell::new(None),
+                pending_app_selection: RefCell::new(None),
                 play,
                 settings,
                 add_app,
@@ -6050,6 +6068,11 @@ impl AppDelegate {
             && views.last_app_result.borrow().as_ref() != Some(&result)
         {
             *views.last_app_result.borrow_mut() = Some(result.clone());
+            if !result.error
+                && let Some(id) = &result.title_id
+            {
+                *views.pending_app_selection.borrow_mut() = Some(id.clone());
+            }
             self.set_library_message(&result.message);
         }
     }
@@ -6148,6 +6171,15 @@ impl AppDelegate {
             views
                 .selection_message
                 .setStringValue(&NSString::from_str(""));
+        }
+        if let LibrarySnapshot::Reported(report) = snapshot {
+            let pending = views.pending_app_selection.borrow().clone();
+            if let Some(id) = pending
+                && report.titles.iter().any(|title| title.title_id == id)
+            {
+                *views.selected_title_id.borrow_mut() = Some(id);
+                views.pending_app_selection.borrow_mut().take();
+            }
         }
         let menus =
             LibraryMenus::from_snapshot(snapshot, views.selected_title_id.borrow().as_deref());
@@ -6251,6 +6283,28 @@ impl AppDelegate {
         views.settings.setEnabled(selected.is_some_and(|title| {
             title.installation_state != limen_core::AppInstallationState::NeedsSetup
         }));
+        let needs_setup = selected.is_some_and(|title| {
+            title.installation_state == limen_core::AppInstallationState::NeedsSetup
+        });
+        views.add_app.setTitle(&NSString::from_str(if needs_setup {
+            "Link App…"
+        } else {
+            "Add App…"
+        }));
+        views.add_app.setEnabled(
+            self.ivars()
+                .controller
+                .borrow()
+                .guest_app_inventory()
+                .is_some_and(|report| {
+                    if needs_setup {
+                        report.app_link_supported
+                    } else {
+                        report.app_add_supported
+                    }
+                })
+                && !self.ivars().termination_pending.get(),
+        );
         if let Some(title) = selected
             && title.installation_state == limen_core::AppInstallationState::NeedsSetup
         {
@@ -6261,11 +6315,14 @@ impl AppDelegate {
             for option in &views.compatibility_options {
                 option.picker.setEnabled(false);
             }
-            self.set_library_message("Choose this app’s executable to finish setup.");
+            self.set_library_message("Choose Link App… to select its Windows executable.");
             return;
         }
         if let Some(title) = selected {
-            let message = if title.title_id.starts_with("exe-") {
+            let message = if title.installation_state != limen_core::AppInstallationState::Installed
+            {
+                title.installation_state.label()
+            } else if title.title_id.starts_with("exe-") {
                 "Open this app from the desktop."
             } else if title.uses_title_override {
                 "Custom settings"
@@ -6769,6 +6826,8 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
     anyhow::ensure!(
         !library.play.isEnabled()
             && !library.settings.isEnabled()
+            && library.add_app.title().to_string() == "Link App…"
+            && !library.add_app.isEnabled()
             && library.titles.stringValue().to_string() == "Needs setup · Source: Ubisoft Connect"
             && library
                 .title_picker
@@ -6777,6 +6836,46 @@ fn check_title_settings(delegate: &AppDelegate) -> Result<()> {
         "unresolved install was hidden or given playable/settings controls"
     );
     snapshot_native_view(&library_content, "library-needs-setup")?;
+    let linked_id = format!("exe-{}", "c".repeat(64));
+    *library.pending_app_selection.borrow_mut() = Some(linked_id.clone());
+    delegate.refresh_library_selection(&snapshot); // Result may precede inventory.
+    anyhow::ensure!(
+        library.pending_app_selection.borrow().is_some(),
+        "lost pending link selection"
+    );
+    let mut linked = limen_protocol::LibraryApp {
+        title_id: linked_id.clone(),
+        display_name: "Example Launcher App".into(),
+        installation_state: limen_core::AppInstallationState::Installed,
+        sources: vec![
+            limen_protocol::AppSource::Added,
+            limen_protocol::AppSource::Ubisoft,
+        ],
+    };
+    let linked_snapshot = delegate.library_model()?.snapshot_with_apps(
+        Some(&inventory),
+        Some(std::slice::from_ref(&linked)),
+        None,
+    )?;
+    delegate.refresh_library_selection(&linked_snapshot);
+    anyhow::ensure!(
+        library.selected_title_id.borrow().as_ref() == Some(&linked_id)
+            && library.pending_app_selection.borrow().is_none()
+            && library.settings.isEnabled()
+            && library.add_app.title().to_string() == "Add App…"
+            && !library.play.isEnabled(),
+        "linked executable was not selected or generic launch was enabled prematurely"
+    );
+    linked.installation_state = limen_core::AppInstallationState::Missing;
+    let missing =
+        delegate
+            .library_model()?
+            .snapshot_with_apps(Some(&inventory), Some(&[linked]), None)?;
+    delegate.refresh_library_selection(&missing);
+    anyhow::ensure!(
+        library.titles.stringValue().to_string() == "Missing" && !library.play.isEnabled(),
+        "missing executable still looked available"
+    );
     Ok(())
 }
 

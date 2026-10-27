@@ -266,6 +266,13 @@ then choose **Settings…**. Steam apps appear by name and icon when available.
 Windows programs opened outside Steam appear after Limen has seen them run;
 moving the program creates a new entry, while updating it in place keeps its settings.
 
+Library discovery is still being tested and isn't in the Revelations comparison
+build. In the next discovery build, **Add App…** lets you choose a Windows app,
+installer or shortcut. An app marked **Needs setup** was found in an install
+record but needs its executable: select it and choose **Link App…**.
+Adding or linking an app doesn't start it. **Missing** means its program is no
+longer at the saved location. Continue opening standalone apps from the desktop.
+
 **Use Limen Settings** follows your choices in Settings. Choose **Customize**
 to change a graphics API or compatibility option for this app. APIs detected
 while the app ran appear first. Each API can still use **Use Limen
