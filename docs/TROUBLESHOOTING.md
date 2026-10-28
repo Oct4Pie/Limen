@@ -25,6 +25,13 @@ listed here, please report it (see [Reporting a problem](#reporting-a-problem)).
 
 ## Games
 
+### Path of Exile doesn't open in Vulkan mode
+
+Use Direct3D 11 for now. Launching with `--vulkan` can hang before a game
+window appears, while Wine is loading the program. The Vulkan driver hasn't
+loaded at that point, so changing between KosmicKrisp and MoltenVK doesn't
+resolve this startup bug.
+
 ### The whole desktop stops updating
 
 This can happen while Steam downloads a game, even with no game open.
