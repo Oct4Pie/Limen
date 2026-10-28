@@ -589,6 +589,10 @@ dialogs and cross-route game output still await live acceptance; see
 | Vulkan | Venus / MoltenVK |
 | Linux desktop (compositor) | Zink / Venus / KosmicKrisp |
 
+KosmicKrisp reaches Wolfenstein II Demo's menu and Detroit Demo's menu with
+the pending runtime repair, but other installed titles still have startup
+or content gates. Your saved choice stays as it is.
+
 You can change the route for each API in Settings → Graphics.
 
 ### The routes
