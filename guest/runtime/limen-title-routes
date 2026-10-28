@@ -155,6 +155,10 @@ def selection(path, app_id):
         exports['LIMEN_VULKAN_LANE'] = lane
         exports['LIMEN_GRAPHICS_POLICY_GENERATION'] = str(generation)
     exports |= compatibility_exports(options)
+    # Detroit overlaps native submissions to one VkQueue under Proton/FEX. Keep
+    # its scratch/sequence transaction together; don't affect other titles.
+    if app_id == '1224230':
+        exports['VN_LIMEN_SERIALIZE_SUBMITS'] = '1'
     defaults = snapshot.get('compilation_defaults', {})
     if not isinstance(defaults, dict):
         raise ValueError('invalid compilation defaults')

@@ -34,6 +34,18 @@ def snapshot_v3(profiles, titles=None, generation=1, lane='kosmickrisp', options
 
 
 class TitleRoutes(unittest.TestCase):
+    def test_detroit_submit_serialization_is_per_title_on_both_lanes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'routes.json'
+            for lane in ('kosmickrisp', 'moltenvk'):
+                profiles = dict.fromkeys(MODULE['KEYS'], '')
+                profiles['LIMEN_API_VULKAN_PROFILE'] = 'venus-' + lane
+                path.write_text(json.dumps(snapshot_v3(profiles, lane=lane)))
+                self.assertEqual(MODULE['selection'](path, '1224230')
+                                 ['VN_LIMEN_SERIALIZE_SUBMITS'], '1')
+                self.assertNotIn('VN_LIMEN_SERIALIZE_SUBMITS',
+                                 MODULE['selection'](path, '3132990'))
+
     def test_dxvk_merge_preserves_explicit_keys_text_and_empty_opt_out(self):
         defaults = {'dxgi.customVendorId': '10de', 'dxgi.customDeviceId': '2484'}
         cases = [

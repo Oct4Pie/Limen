@@ -215,8 +215,13 @@ test "$(shasum -a 256 "$compilation_policy_patch" | awk '{print $1}')" = \
 test "$(shasum -a 256 "$compilation_policy_header" | awk '{print $1}')" = \
     5f013291ce45cc5c6f312c7066e46700b6f8430351ad73ee3e400d8d04f13c67 || exit 1
 patches="$patches $compilation_policy_patch"
+submit_serialization_patch="$project_dir/patches/mesa/0030-venus-title-submit-serialization.patch"
+test "$(shasum -a 256 "$submit_serialization_patch" | awk '{print $1}')" = \
+    189e470c0fc8906fba167762a2ef41cf151f9c382a224cd00139fe2eedf8b7c0 || exit 1
+patches="$patches $submit_serialization_patch"
 expected_changed_files=$(printf '%s\n' "$expected_changed_files" \
-    src/virtio/vulkan/limen_compilation_policy.h | LC_ALL=C sort -u)
+    src/virtio/vulkan/limen_compilation_policy.h \
+    src/virtio/vulkan/vn_queue.h | LC_ALL=C sort -u)
 experimental_root=${LIMEN_VENUS_EXPERIMENTAL_BUILD_ROOT:-}
 if test -n "$experimental_root"; then
     experimental_root=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$experimental_root")
