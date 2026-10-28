@@ -675,9 +675,12 @@ class WindowService:
                                          or action in ('add-app', 'link-app', 'refresh-library') else request)
             # Inspect every compositor handle, not the bounded UI list, and
             # retain ownership when a fullscreen app temporarily loses focus.
-            report['display_mode_owned'] = any(
+            windows = getattr(self.bridge, 'windows', None)
+            # A missing observation must defer a host modeset, just like a
+            # disconnected compositor; it must not break unrelated requests.
+            report['display_mode_owned'] = not isinstance(windows, dict) or any(
                 w.get('fullscreen', False) and not w.get('minimized', False)
-                for w in self.bridge.windows.values())
+                for w in windows.values())
             if launching:
                 self.steam.launch(request)
             self.steam.poll()

@@ -101,12 +101,22 @@ class LibrarySteamLaunchTests(unittest.TestCase):
     def test_service_advertises_and_returns_correlated_acknowledgement(self):
         service = CONTROL.WindowService()
         service.bridge = Mock()
+        service.bridge.windows = {}
         service.bridge.request.return_value = {'windows': [], 'message': ''}
         report = service.request(self.request())
         self.assertTrue(report['steam_launch_supported'])
         self.assertEqual(report['steam_launch_result']['request_id'], 1)
         self.assertEqual(report['steam_launch_result']['app_id'], 480)
+        self.assertFalse(report['display_mode_owned'])
         service.bridge.request.assert_called_once_with({'action': 'list'})
+
+    def test_service_defers_modesets_without_a_window_table(self):
+        service = CONTROL.WindowService()
+        service.bridge = Mock(spec=['request'])
+        service.bridge.request.return_value = {'windows': [], 'message': ''}
+        report = service.request(self.request())
+        self.assertTrue(report['display_mode_owned'])
+        self.assertEqual(report['steam_launch_result']['request_id'], 1)
 
 
 if __name__ == '__main__':
