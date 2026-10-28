@@ -254,8 +254,9 @@ default DXVK route.
 ### A mode change reports a swapchain exception
 
 Wine lost a Vulkan extension list needed by guest X11 WSI when it added
-scaling. The cause is narrowed; the Wine repair and rebuilt-runtime check are
-still open.
+scaling. Wine patch 0012 now keeps that list and the rest of the extension
+chain. A rebuilt Proton passes GTA's menu modeset and timed reversion on a
+clone, with the same Social Club GPU process surviving.
 
 ### Windows installers and redistributables
 
