@@ -24,6 +24,15 @@ from tools import graphics_provenance as gate
 
 
 class GraphicsProvenanceTests(unittest.TestCase):
+    def test_runtime_manifest_tracks_the_venus_driver_patch_recipe(self):
+        source = (gate.ROOT / 'scripts/build-runtime-guest').read_text()
+        start = source.index('    write_component venus ')
+        stop = source.index('    write_component dependencies ', start)
+        published = set(re.findall(r'patches/mesa/[A-Za-z0-9_.-]+\.patch', source[start:stop]))
+        required = {str(p.relative_to(gate.ROOT)) for p in
+                    gate.recipe_patches('build-venus-guest')}
+        self.assertFalse(required - published, sorted(required - published))
+
     def test_converter_builder_pins_match_reviewed_local_inputs(self):
         source = (gate.ROOT / "scripts/build-kosmickrisp-host").read_text()
         checked = 0
